@@ -86,6 +86,7 @@ export const precedentMessages = {
   'precedent.copy.submit': 'Create the proposed Project',
   'precedent.copy.submitting': 'Creating',
   'precedent.copy.error': 'Could not create the Project. Try again later.',
+  'precedent.copy.invalid': 'The Project cannot be created as chosen. Choose fewer steps, or reload and choose from the steps that remain.',
   'precedent.agentReady': 'Agent-ready',
   'search.mode.label': 'Kind of search',
 } as const satisfies Record<keyof typeof japanesePrecedentMessages, string>

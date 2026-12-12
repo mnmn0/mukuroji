@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { ProjectPrecedentApiError } from '../../features/precedents/api/projectPrecedent'
+import { formatLocalIsoDate } from '../../features/precedents/model/precedentCopyStartDate'
 import { readPrecedentsBackHref } from '../../features/precedents/model/precedentsPath'
 import { useCopyProjectPrecedent } from '../../features/precedents/mutations/useCopyProjectPrecedent'
 import { useProjectPrecedent } from '../../features/precedents/queries/useProjectPrecedent'
@@ -61,8 +62,9 @@ export function ProjectPrecedentPage() {
           {...(canCopy && read.data && error === undefined && read.data.steps.length > 0 ? {
             copyForm: (
               <ProjectPrecedentCopyForm
-                defaultStartDate={new Date().toISOString().slice(0, 10)}
+                defaultStartDate={formatLocalIsoDate(new Date())}
                 hasError={copier.hasError}
+                isInvalidRequest={copier.isInvalidRequest}
                 isSubmitting={copier.isCopying}
                 // A newly read procedure starts a fresh form.
                 key={`${read.data.teamId}/${read.data.projectId}`}

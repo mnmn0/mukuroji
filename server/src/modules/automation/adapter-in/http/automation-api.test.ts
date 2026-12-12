@@ -3831,6 +3831,137 @@ function createProjectTemplateWithPlanning(): AutomationTemplate {
   }
 }
 
+test('returns a Project template application to pending when the applier\'s authorization changes midway', async () => {
+  const now = '2026-07-16T00:00:00.000Z'
+  const template: AutomationTemplate = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'template-project-authorization',
+    workspaceId: 'user#demo@example.com',
+    kind: 'project',
+    name: 'Standard Project',
+    enabled: true,
+    version: 1,
+    revision: 1,
+    payload: {
+      nameJa: '標準プロジェクト',
+      tone: 'green',
+      workItems: [
+        { title: '要件定義', startOffsetWorkingDays: 0, durationWorkingDays: 2 },
+        { title: '設計', startOffsetWorkingDays: 2, durationWorkingDays: 1 },
+      ],
+    },
+    createdAt: now,
+    updatedAt: now,
+  }
+  let application: AutomationTemplateApplication = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'application_project_authorization',
+    workspaceId: template.workspaceId,
+    actorId: 'demo@example.com',
+    templateId: template.id,
+    templateVersion: template.version,
+    kind: 'project',
+    target: { kind: 'project', teamId: 'core-team', startDate: '2026-12-05' },
+    status: 'pending',
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  }
+  const createdIssues = new Map<string, ReturnType<typeof createBulkRecoveryIssue>>()
+  let failNextCreate = true
+  const teamProjects: Array<{ id: string; name: string; tone: 'green' }> = []
+  configureFakeProjectClients(true, {
+    teamProjects,
+    async projectCreateHook() {
+      teamProjects.push({ id: application.id, name: '標準プロジェクト', tone: 'green' })
+    },
+  })
+  setTestAppDependencies({
+    teamIssues: createTeamIssuesFake({
+      async createTeamIssue(_directoryId, teamId, input) {
+        const id = String(input.idempotencyResourceId)
+        // The applier creates another Project after the first Work Item, so the second write sees
+        // a newer member version.
+        if (createdIssues.size === 1 && failNextCreate) {
+          failNextCreate = false
+          throw createWorkItemAuthorizationChangedError()
+        }
+        const issue = {
+          ...createBulkRecoveryIssue(),
+          id,
+          teamId,
+          title: String(input.title),
+          assignedProjectId: String(input.assignedProjectId),
+        }
+        createdIssues.set(id, issue)
+        return { issue }
+      },
+      async getTeamIssueDetail(_directoryId, _teamId, issueId) {
+        const issue = createdIssues.get(issueId)
+        if (!issue) throw Object.assign(new Error('Work Item not found.'), { status: 404, code: 'TeamIssueNotFound' })
+        return { issue, activity: [], comments: [] }
+      },
+      async getTeamHierarchyEntries() {
+        return [...createdIssues.values()].map((issue) => ({ issue, hierarchyRank: 'm' }))
+      },
+    }),
+    workItemConfigurations: createFakeWorkItemConfigurationClient({
+      async listRelationGraph() {
+        return { relations: [], graphRevision: 0 }
+      },
+      async replaceParent(_workspaceId, _teamId, input) {
+        return {
+          previousParentWorkItemId: null,
+          parentWorkItemId: input.nextParent?.workItemId ?? null,
+          graphRevision: input.expectedGraphRevision + 1,
+        }
+      },
+    }),
+    ruleTemplates: createAutomationRuleTemplatePort({
+      async reserveTemplateApplication() {
+        return structuredClone(application)
+      },
+      async claimTemplateApplication(candidate, _claimNow, leaseExpiresAt) {
+        if (candidate.status !== 'pending' || candidate.revision !== application.revision) return undefined
+        application = { ...candidate, status: 'running', revision: candidate.revision + 1, runnerLeaseExpiresAt: leaseExpiresAt }
+        return structuredClone(application)
+      },
+      createTemplateApplicationCompletionMutation() {
+        throw new Error('A WBS application must not complete inside the Project transaction.')
+      },
+      async getTemplateApplication() {
+        return structuredClone(application)
+      },
+      async getTemplateVersion() {
+        return structuredClone(template)
+      },
+      async saveTemplateApplication(candidate) {
+        application = structuredClone(candidate)
+      },
+    }),
+  })
+  const request = () => app.request(`/api/automation/templates/${template.id}/applications`, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'apply-project-authorization',
+    },
+    body: JSON.stringify({ target: application.target }),
+  })
+
+  const changed = await request()
+  expect(changed.status).toBe(409)
+  expect(await changed.json()).toMatchObject({ code: 'WorkItemAuthorizationChanged' })
+  expect(application.status).toBe('pending')
+  expect(createdIssues.size).toBe(1)
+
+  const resumed = await request()
+  expect(resumed.status).toBe(200)
+  expect(await resumed.json()).toMatchObject({ status: 'succeeded' })
+  expect(createdIssues.size).toBe(2)
+})
+
 test('previews a Project template application with dates, counts, and validation errors without writing', async () => {
   const template = createProjectTemplateWithPlanning()
   const planning = new InMemoryPlanningClient()

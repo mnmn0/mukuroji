@@ -831,12 +831,21 @@ async function saveTemplateApplicationFailureState(
   await automationDependencies.ruleTemplates.saveTemplateApplication(failed, application.revision)
 }
 
+/**
+ * Tells whether a failure ends the template application for good. The applier's authorization
+ * changing midway, such as their member version moving on, is not terminal: the application goes
+ * back to pending so the next authorized request resumes the remaining Work Items.
+ *
+ * @param error - Failure of the application run.
+ * @returns Whether the application is saved as failed.
+ */
 function isTerminalTemplateApplicationError(
   error: unknown,
 ): error is AutomationError | WorkItemConfigurationError | ProjectDataError {
   if (error instanceof AutomationError) return error.category !== 'unavailable' && !error.retryable
   return (error instanceof WorkItemConfigurationError || error instanceof ProjectDataError) &&
-    error.status < 500
+    error.status < 500 &&
+    error.code !== 'WorkItemAuthorizationChanged'
 }
 
 /**

@@ -47,6 +47,8 @@ export type PrecedentCopyProject = {
   id: string
   /** Project name. */
   name: string
+  /** Whether the Project was archived; an archived copy still holds its key. */
+  archived?: boolean
 }
 
 /** The charter fields a copy writes into the new Project. */
@@ -78,8 +80,13 @@ export type PrecedentCopyPlan<Planned> = {
 export type PrecedentCopyPorts<Planned> = {
   /** Reads the past Project's procedure, refusing a Project the caller may not read. */
   readProcedure: () => Promise<ProjectPrecedentResponse>
-  /** Reads the working calendar of the Team. */
+  /** Reads the working calendar of the Team, which the new Project's Work Items are laid out with. */
   readCalendarPolicy: () => Promise<WorkItemScheduleCalendarPolicy>
+  /**
+   * Reads the calendars the past Work Items were scheduled with, so the working days each took
+   * then are counted with the calendar it had then.
+   */
+  readSourceCalendarPolicies: () => Promise<PrecedentSourceCalendars>
   /** Lays the template out from the start date. */
   planWorkItems: (
     template: readonly AutomationProjectTemplateWorkItem[],
@@ -88,7 +95,7 @@ export type PrecedentCopyPorts<Planned> = {
   ) => PrecedentCopyPlan<Planned>
   /** Checks the planned Work Items can be created, before anything is written. */
   preflightWorkItems: (workItems: readonly Planned[]) => Promise<void>
-  /** Lists the Projects of the Workspace whose ID starts with the prefix, read consistently. */
+  /** Lists the Projects of the Workspace whose ID starts with the prefix, archived ones included, read consistently. */
   listProjectsWithIdPrefix: (prefix: string) => Promise<PrecedentCopyProject[]>
   /** Creates the proposed Project with a fixed ID, or returns it when it already exists. */
   createProposedProject: (projectId: string, name: string) => Promise<PrecedentCopyProject>
@@ -100,6 +107,14 @@ export type PrecedentCopyPorts<Planned> = {
   createWorkItems: (projectId: string, workItems: readonly Planned[]) => Promise<number>
   /** Refreshes derived views of the new Project; failures do not fail the copy. */
   afterCopy: (projectId: string) => Promise<void>
+}
+
+/** Calendars of the past Project: one for each Work Item that had a schedule, and the Project's own. */
+export type PrecedentSourceCalendars = {
+  /** Calendar of each past Work Item's schedule, by Work Item ID. */
+  byWorkItemId: ReadonlyMap<string, WorkItemScheduleCalendarPolicy>
+  /** Calendar of the past Project, for a Work Item the map does not name. */
+  project: WorkItemScheduleCalendarPolicy
 }
 
 /** What the copy is about and who asks for it. */
@@ -151,8 +166,11 @@ export async function copyProjectPrecedent<Planned>(
     throw new PrecedentCopyError('InvalidPrecedentCopy', 'Every chosen step must be a step of the past Project.')
   }
   const chosen = procedure.steps.filter((step) => request.stepWorkItemIds.includes(step.workItemId))
-  const calendarPolicy = await ports.readCalendarPolicy()
-  const template = layOutPrecedentSteps(chosen, calendarPolicy)
+  const [calendarPolicy, sourceCalendars] = await Promise.all([ports.readCalendarPolicy(), ports.readSourceCalendarPolicies()])
+  const template = layOutPrecedentSteps(
+    chosen,
+    (workItemId) => sourceCalendars.byWorkItemId.get(workItemId) ?? sourceCalendars.project,
+  )
   const plan = ports.planWorkItems(template, request.startDate, calendarPolicy)
   if (plan.workItems.length > PRECEDENT_COPY_MAX_WORK_ITEMS) {
     throw new PrecedentCopyError(
@@ -160,7 +178,6 @@ export async function copyProjectPrecedent<Planned>(
       `A copy can create at most ${PRECEDENT_COPY_MAX_WORK_ITEMS} Work Items. Choose fewer steps.`,
     )
   }
-  await ports.preflightWorkItems(plan.workItems)
 
   const { keyPrefix, copyId } = createPrecedentCopyId(input, {
     template,
@@ -169,12 +186,15 @@ export async function copyProjectPrecedent<Planned>(
     tags: procedure.tags,
   })
   const earlier = await ports.listProjectsWithIdPrefix(keyPrefix)
-  if (earlier.some((project) => project.id !== copyId)) {
+  if (earlier.some((project) => project.id !== copyId || project.archived)) {
     throw new PrecedentCopyError(
       'PrecedentCopyConflict',
-      'This Idempotency-Key was already used for a copy with other input, or the past Project changed since. Start a new copy.',
+      'This Idempotency-Key was already used for a copy with other input or an archived copy, or the past Project changed since. Start a new copy.',
     )
   }
+  // A copy that already created its Project resumes as it is; only a new copy checks first that
+  // every Work Item can be created, so nothing is written for a plan that cannot finish.
+  if (earlier.length === 0) await ports.preflightWorkItems(plan.workItems)
   const project = await ports.createProposedProject(copyId, request.name)
   const charter = await ports.readCharter(project.id)
   if (charter.precedentProjectId !== input.projectId) {
@@ -237,23 +257,25 @@ export function createPrecedentCopyId(
 /**
  * Lays the chosen steps out one after another, each taking the working days it took then.
  *
- * A step or Work Item without both actual dates takes one working day. A Work Item starts as
- * many working days into its step as passed before it started then, so one that started on a
- * weekend or holiday starts on the next working day.
+ * Working days are counted with the calendar each past Work Item had, and the template keeps
+ * only the counts, so the new Project lays them out on its own calendar. A step or Work Item
+ * without both actual dates takes one working day. A Work Item starts as many working days into
+ * its step as passed before it started then, counted with the step's calendar, so one that
+ * started on a day off starts on the next working day.
  *
  * @param steps - Chosen steps in the order they were carried out.
- * @param calendarPolicy - Working calendar of the Team.
+ * @param calendarOf - Calendar a past Work Item was scheduled with.
  * @returns The template WBS of the new Project.
  */
 export function layOutPrecedentSteps(
   steps: readonly ProjectPrecedentStep[],
-  calendarPolicy: WorkItemScheduleCalendarPolicy,
+  calendarOf: (workItemId: string) => WorkItemScheduleCalendarPolicy,
 ): AutomationProjectTemplateWorkItem[] {
-  /** Counts the working days of an inclusive range, at least one. */
-  const workingDays = (start: string | undefined, end: string | undefined) =>
+  /** Counts the working days of an inclusive range under a calendar, at least one. */
+  const workingDays = (start: string | undefined, end: string | undefined, calendarPolicy: WorkItemScheduleCalendarPolicy) =>
     start && end && start <= end ? Math.max(1, calculateWorkItemScheduleDurationDays(start, end, calendarPolicy)) : 1
-  /** Counts the working days from `start` up to but not including `date`. */
-  const workingDaysBefore = (start: string, date: string) =>
+  /** Counts the working days from `start` up to but not including `date` under a calendar. */
+  const workingDaysBefore = (start: string, date: string, calendarPolicy: WorkItemScheduleCalendarPolicy) =>
     start < date ? calculateWorkItemScheduleDurationDays(start, previousIsoDate(date), calendarPolicy) : 0
   let offset = 0
   return steps.map((step) => {
@@ -262,13 +284,13 @@ export function layOutPrecedentSteps(
       ? step.done.map((workItem): AutomationProjectTemplateWorkItem => ({
           title: workItem.title,
           startOffsetWorkingDays: step.actualStartDate && workItem.actualStartDate && step.actualStartDate <= workItem.actualStartDate
-            ? workingDaysBefore(step.actualStartDate, workItem.actualStartDate)
+            ? workingDaysBefore(step.actualStartDate, workItem.actualStartDate, calendarOf(step.workItemId))
             : 0,
-          durationWorkingDays: workingDays(workItem.actualStartDate, workItem.actualEndDate),
+          durationWorkingDays: workingDays(workItem.actualStartDate, workItem.actualEndDate, calendarOf(workItem.workItemId)),
         }))
       : []
     const duration = Math.max(
-      workingDays(step.actualStartDate, step.actualEndDate),
+      workingDays(step.actualStartDate, step.actualEndDate, calendarOf(step.workItemId)),
       ...children.map((child) => child.startOffsetWorkingDays + child.durationWorkingDays),
     )
     const item: AutomationProjectTemplateWorkItem = {

@@ -60,6 +60,7 @@ import {
   createProjectDirectoryProject,
   createProjectDirectoryTeam,
   type CreateProjectDirectoryProjectInput,
+  getProjectDirectory,
   type CreateProjectDirectoryTeamInput,
   type ProjectDirectoryTeam,
   replaceProjectQuickAccess,
@@ -254,7 +255,8 @@ export type WorkspaceRouteContextValue = {
   ) => Promise<void>
   /**
    * Reloads the shared Project directory after a feature created a Project through its own
-   * endpoint; set when the current user may manage workspace structure.
+   * endpoint, rejecting when the directory could not be read again; set when the current user
+   * may manage workspace structure.
    */
   onProjectCreated?: () => Promise<void>
   /** Archives a team when the current user may manage workspace structure. */
@@ -750,13 +752,18 @@ export function WorkspaceRouteProvider() {
     mutationRequestRunner,
   ])
 
-  /** Refreshes the shared project directory cache after a Project was created elsewhere. */
+  /**
+   * Refreshes the shared project directory cache after a Project was created elsewhere. The
+   * directory is read here rather than revalidated, because a failed revalidation keeps the old
+   * data and resolves; a failed read rejects, so the caller does not open a Project it cannot show.
+   */
   const handleProjectCreated = useCallback(async () => {
+    if (!accessToken) throw new Error('The session is not ready.')
     await Promise.all([
-      mutateProjectDirectory(),
+      mutateProjectDirectory(getProjectDirectory(accessToken, locale), { revalidate: false }),
       mutateDirectoryAdministration(isDirectoryAdministrationKey),
     ])
-  }, [mutateDirectoryAdministration, mutateProjectDirectory])
+  }, [accessToken, locale, mutateDirectoryAdministration, mutateProjectDirectory])
 
   /** Creates a project and refreshes the shared project directory cache. */
   const handleCreateProject = useCallback(async (

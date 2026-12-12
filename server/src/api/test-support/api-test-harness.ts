@@ -2702,7 +2702,12 @@ function configureFakeProjectClients(
             nameJa: 'コアチーム',
             nameEn: 'Core Team',
             projects: [
-              { id: 'refero', nameJa: 'Refero', nameEn: 'Refero', tone: 'blue' },
+              ...(options.teamProjects ?? [{ id: 'refero', name: 'Refero', tone: 'blue' }]).map((project) => ({
+                id: project.id,
+                nameJa: project.name,
+                nameEn: project.name,
+                tone: project.tone,
+              })),
               {
                 id: 'old-project',
                 nameJa: '旧プロジェクト',

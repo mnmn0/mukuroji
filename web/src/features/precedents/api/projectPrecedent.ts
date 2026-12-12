@@ -124,19 +124,26 @@ export async function createProjectFromPrecedent(
   if (!response.ok) {
     throw new ProjectPrecedentApiError(response.status, 'The new Project could not be created.', await readApiErrorCode(response))
   }
+  /** Error for a created response that cannot be read, keeping its real status. */
+  const malformedCopy = () => new ProjectPrecedentApiError(response.status, 'The new Project response was malformed.')
   let body: unknown
   try {
     body = await response.json()
   } catch {
-    throw new ProjectPrecedentApiError(response.status, 'The new Project response was malformed.')
+    throw malformedCopy()
   }
-  if (!isRecord(body) || !isNonnegativeSafeInteger(body.workItemCount)) return malformed()
-  return {
-    teamId: text(body.teamId),
-    projectId: text(body.projectId),
-    name: text(body.name),
-    href: appPath(body.href),
-    workItemCount: body.workItemCount,
+  if (!isRecord(body) || !isNonnegativeSafeInteger(body.workItemCount)) throw malformedCopy()
+  try {
+    return {
+      teamId: text(body.teamId),
+      projectId: text(body.projectId),
+      name: text(body.name),
+      href: appPath(body.href),
+      workItemCount: body.workItemCount,
+    }
+  } catch (error) {
+    if (error instanceof ProjectPrecedentApiError) throw malformedCopy()
+    throw error
   }
 }
 

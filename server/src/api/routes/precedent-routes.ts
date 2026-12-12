@@ -4,6 +4,7 @@ import {
   parseCreateProjectFromPrecedentRequest,
   type CreateProjectFromPrecedentRequest,
   type CreateProjectFromPrecedentResponse,
+  type WorkItemScheduleCalendarPolicy,
 } from '@mukuroji/contracts'
 import { CognitoServiceError } from '../../modules/authentication'
 import { AutomationError } from '../../modules/automation'
@@ -150,10 +151,27 @@ async function copyProjectPrecedentAsCaller(
   // Creating the Project advances the caller's Workspace member version, so later writes act as
   // the member is after that write.
   let writer = principal
+  // The procedure and the past calendars come from one read of the past Work Items.
+  const reader = createProjectPrecedentReader(principal, teamId, projectId)
+  let pastWorkItems: ReturnType<typeof reader.readWorkItems> | undefined
+  const sharedReader: typeof reader = {
+    ...reader,
+    readWorkItems: () => (pastWorkItems ??= reader.readWorkItems()),
+  }
   const { project, workItemCount } = await copyProjectPrecedent<ExpandedProjectTemplateWorkItem>({
-    readProcedure: () =>
-      readProjectPrecedent(createProjectPrecedentReader(principal, teamId, projectId), { teamId, projectId }),
+    readProcedure: () => readProjectPrecedent(sharedReader, { teamId, projectId }),
     readCalendarPolicy: () => readWorkspaceWorkItemCalendarPolicy(workspaceId, { teamId }),
+    readSourceCalendarPolicies: async () => {
+      const [workItems, pastProject] = await Promise.all([
+        sharedReader.readWorkItems(),
+        readWorkspaceWorkItemCalendarPolicy(workspaceId, { teamId, projectId }),
+      ])
+      return {
+        byWorkItemId: new Map(workItems.value.flatMap((workItem): [string, WorkItemScheduleCalendarPolicy][] =>
+          workItem.calendarPolicy ? [[workItem.id, workItem.calendarPolicy]] : [])),
+        project: pastProject,
+      }
+    },
     planWorkItems: (template, startDate, calendarPolicy) => {
       const workItems = expandProjectTemplateWorkItems(template, startDate, calendarPolicy)
       const endDate = workItems.map((workItem) => workItem.schedule.endDate).sort().at(-1)
@@ -161,11 +179,16 @@ async function copyProjectPrecedentAsCaller(
     },
     preflightWorkItems: (workItems) => preflightProjectTemplateWorkItems(principal, teamId, workItems),
     listProjectsWithIdPrefix: async (prefix) => {
-      // Project IDs are reserved across Teams, so every Team is searched; read consistently.
-      const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(workspaceId, 'ja', true)
+      // Project IDs are reserved across Teams, so every Team is searched, archived Projects too:
+      // an archived copy still holds its key.
+      const directory = await workspaceDependencies.projectDirectory.getDirectoryAdministration(workspaceId)
       return directory.teams.flatMap((team) => team.projects)
         .filter((candidate) => candidate.id.startsWith(prefix))
-        .map((candidate) => ({ id: candidate.id, name: candidate.name }))
+        .map((candidate) => ({
+          id: candidate.id,
+          name: candidate.nameJa,
+          ...(candidate.archivedAt === undefined ? {} : { archived: true }),
+        }))
     },
     createProposedProject: async (copyId, name) => {
       const existing = await findProjectTemplateProject(workspaceId, teamId, copyId)

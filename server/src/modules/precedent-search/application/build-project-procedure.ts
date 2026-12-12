@@ -124,7 +124,7 @@ export type ProjectProcedure = {
 }
 
 /** Pull request or merge request addresses of GitHub and GitLab. */
-const PULL_REQUEST_URL = /^https:\/\/(?:github\.com\/[^/]+\/[^/]+\/pull|gitlab\.com\/.+\/-\/merge_requests)\/\d+(?:[/?#]|$)/u
+const PULL_REQUEST_URL = /^https?:\/\/(?:github\.com\/[^/]+\/[^/]+\/pull|gitlab\.com\/.+\/-\/merge_requests)\/\d+(?:[/?#]|$)/u
 
 /** A step while it is assembled, with the IDs of its Work Items. */
 type DraftStep = {

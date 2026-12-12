@@ -5,6 +5,7 @@ import {
   type AutomationProjectTemplateWorkItem,
   type ProjectPrecedentResponse,
   type ProjectPrecedentStep,
+  type WorkItemScheduleCalendarPolicy,
 } from '@mukuroji/contracts'
 import {
   copyProjectPrecedent,
@@ -71,19 +72,21 @@ const input: PrecedentCopyInput = {
  * Builds in-memory ports that record what the copy wrote.
  *
  * @param existingIds - Project IDs that already exist.
+ * @param archivedIds - Existing Project IDs that were archived.
  * @returns The ports and the recorded writes.
  */
-function fakePorts(existingIds: string[] = []) {
+function fakePorts(existingIds: string[] = [], archivedIds: string[] = []) {
   const created: string[] = []
   const charters: PrecedentCopyCharter[] = []
   const ports: PrecedentCopyPorts<AutomationProjectTemplateWorkItem> = {
     readProcedure: async () => procedure,
     readCalendarPolicy: async () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+    readSourceCalendarPolicies: async () => ({ byWorkItemId: new Map(), project: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY }),
     planWorkItems: (template) => ({ workItems: template, endDate: '2027-01-06' }),
     preflightWorkItems: async () => {},
     listProjectsWithIdPrefix: async (prefix) => [...existingIds, ...created]
       .filter((id) => id.startsWith(prefix))
-      .map((id) => ({ id, name: id })),
+      .map((id) => ({ id, name: id, ...(archivedIds.includes(id) ? { archived: true } : {}) })),
     createProposedProject: async (id, name) => {
       if (!created.includes(id)) created.push(id)
       return { id, name }
@@ -147,6 +150,30 @@ describe('copyProjectPrecedent', () => {
     expect(createPrecedentCopyId(input, source)).toEqual(createPrecedentCopyId(input, { ...source }))
   })
 
+  test('refuses the same key once its copy was archived, whatever the input', async () => {
+    const { ports: first, created: earlier } = fakePorts()
+    await copyProjectPrecedent(first, input)
+    const { ports, created } = fakePorts(earlier, earlier)
+    const renamed = { ...input, request: { ...input.request, name: 'Billing once more' } }
+    await expect(copyProjectPrecedent(ports, renamed)).rejects.toMatchObject({ code: 'PrecedentCopyConflict' })
+    await expect(copyProjectPrecedent(ports, input)).rejects.toMatchObject({ code: 'PrecedentCopyConflict' })
+    expect(created).toEqual([])
+  })
+
+  test('resumes a created copy without checking again that its Work Items can be created', async () => {
+    const { ports: first, created: earlier } = fakePorts()
+    const copied = await copyProjectPrecedent(first, input)
+    const { ports } = fakePorts(earlier)
+    const archivedType = {
+      ...ports,
+      preflightWorkItems: async () => {
+        throw new Error('The Work Item Type was archived.')
+      },
+    }
+    await expect(copyProjectPrecedent(archivedType, input)).resolves.toMatchObject({ project: { id: copied.project.id } })
+    await expect(copyProjectPrecedent(archivedType, { ...input, idempotencyKey: 'key-2' })).rejects.toThrow('archived')
+  })
+
   test('refuses a step the past Project does not have', async () => {
     const { ports } = fakePorts()
     const unknown = { ...input, request: { ...input.request, stepWorkItemIds: ['missing'] } }
@@ -156,7 +183,7 @@ describe('copyProjectPrecedent', () => {
 
 describe('layOutPrecedentSteps', () => {
   test('runs the steps one after another, each as long as it took then', () => {
-    const laidOut = layOutPrecedentSteps(procedure.steps, DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)
+    const laidOut = layOutPrecedentSteps(procedure.steps, () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)
     expect(laidOut.map((item) => [item.title, item.startOffsetWorkingDays, item.durationWorkingDays])).toEqual([
       ['Step plan', 0, 3],
       ['Step build', 3, 1],
@@ -174,12 +201,20 @@ describe('layOutPrecedentSteps', () => {
           { workItemId: 'weekend', title: 'Weekend', href: '', statusCategory: 'completed', actualStartDate: '2026-05-09', actualEndDate: '2026-05-11' },
         ],
       }),
-    ], DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)
+    ], () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)
     // Monday to Friday: the weekend start counts the five working days before it, so it lands on Monday.
     expect(laidOut?.children?.map((child) => [child.title, child.startOffsetWorkingDays])).toEqual([
       ['Kickoff', 0],
       ['Tuesday', 1],
       ['Weekend', 5],
     ])
+  })
+
+  test('counts the days a step took with the calendar it had then', () => {
+    const everyDay: WorkItemScheduleCalendarPolicy = { ...DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY, workingWeekdays: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] }
+    const steps = [step('weekend', { actualStartDate: '2026-05-08', actualEndDate: '2026-05-11' })]
+    // Friday to Monday: four working days on a seven-day calendar, two on Monday to Friday.
+    expect(layOutPrecedentSteps(steps, () => everyDay)[0]?.durationWorkingDays).toBe(4)
+    expect(layOutPrecedentSteps(steps, () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)[0]?.durationWorkingDays).toBe(2)
   })
 })

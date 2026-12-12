@@ -18,6 +18,11 @@ export type ProjectPrecedentCopyFormProps = {
   isSubmitting: boolean
   /** Whether the last request failed. */
   hasError: boolean
+  /**
+   * Whether the server refused the request itself, such as too many Work Items or steps that are
+   * gone, so sending it again cannot work.
+   */
+  isInvalidRequest?: boolean
   /** Sends the request. */
   onSubmit: (request: CreateProjectFromPrecedentRequest) => void
   /** Localized message resolver. */
@@ -34,6 +39,7 @@ export type ProjectPrecedentCopyFormProps = {
 export function ProjectPrecedentCopyForm({
   defaultStartDate,
   hasError,
+  isInvalidRequest = false,
   isSubmitting,
   onSubmit,
   procedure,
@@ -120,7 +126,7 @@ export function ProjectPrecedentCopyForm({
             value={description}
           />
         </div>
-        {hasError ? <p className="text-app-caption font-semibold text-[var(--workbench-danger)]" role="alert">{t('precedent.copy.error')}</p> : null}
+        {hasError ? <p className="text-app-caption font-semibold text-[var(--workbench-danger)]" role="alert">{t(isInvalidRequest ? 'precedent.copy.invalid' : 'precedent.copy.error')}</p> : null}
         <button
           className="workbench-button-primary min-h-[44px] w-fit px-4 disabled:cursor-not-allowed disabled:opacity-50"
           disabled={!canSubmit}

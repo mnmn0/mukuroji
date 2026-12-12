@@ -88,6 +88,14 @@ describe('buildProjectProcedure', () => {
     expect(result.steps.flatMap((step) => step.done.map((done) => done.agentReady))).toEqual([undefined, undefined])
   })
 
+  test('marks a finished Work Item with an http pull request link as ready to hand to an agent', () => {
+    const result = buildProjectProcedure(sources({
+      workItems: [workItem('done', null, { hasAcceptanceCriteria: true })],
+      links: new Map([['done', [{ url: 'http://github.com/acme/app/pull/2' }]]]),
+    }))
+    expect(result.steps[0]?.done[0]?.agentReady).toBe(true)
+  })
+
   test('keeps the links of a single top outside every step', () => {
     const result = buildProjectProcedure(sources({
       workItems: [workItem('root', null), workItem('plan', 'root')],

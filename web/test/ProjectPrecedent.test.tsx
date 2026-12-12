@@ -112,10 +112,44 @@ describe('getProjectPrecedent', () => {
     ).catch((caught: unknown) => caught)
     expect(error).toMatchObject({ status: 403, code: 'EnterpriseSessionIpDenied' })
   })
+
+  test('keeps the created status when the copy response cannot be read', async () => {
+    for (const body of ['null', JSON.stringify({ workItemCount: 1, teamId: 'core' })]) {
+      /** Answers with a created response whose body is not a new Project. */
+      const fakeFetch: typeof fetch = async () => new Response(body, { status: 201 })
+      globalThis.fetch = fakeFetch
+      const error = await createProjectFromPrecedent(
+        'token',
+        'core',
+        'billing',
+        { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: ['wi-1'] },
+        createMutationRequestContext(),
+      ).catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ status: 201, message: 'The new Project response was malformed.' })
+    }
+  })
 })
 
 
 describe('ProjectPrecedentCopyForm', () => {
+  test('tells the member to change the request when the server refused its input', () => {
+    /** Renders the form after a failed copy. */
+    const renderFailed = (isInvalidRequest: boolean) => renderToStaticMarkup(
+      <ProjectPrecedentCopyForm
+        defaultStartDate="2027-01-04"
+        hasError
+        isInvalidRequest={isInvalidRequest}
+        isSubmitting={false}
+        onSubmit={() => undefined}
+        procedure={projectPrecedentFixture}
+        t={t}
+      />,
+    )
+    expect(renderFailed(true)).toContain(t('precedent.copy.invalid'))
+    expect(renderFailed(true)).not.toContain(t('precedent.copy.error'))
+    expect(renderFailed(false)).toContain(t('precedent.copy.error'))
+  })
+
   test('starts with every step chosen and the lessons first in the description', () => {
     const html = renderToStaticMarkup(
       <ProjectPrecedentCopyForm
