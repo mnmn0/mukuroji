@@ -4,6 +4,7 @@ import { calendarTimeOffRevisionConflict, memberTimeOffPut } from '../../member-
 import {
   googleCalendarConnectionForbidden,
   googleCalendarRevisionConflict,
+  googleCalendarTransactionConflict,
   type GoogleCalendarCredentialSaveOptions,
   type GoogleCalendarCredential,
   type GoogleCalendarCredentialRecord,
@@ -68,7 +69,8 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
    *   condition check item, and the time-off record, saved in the same table and transaction.
    * @throws CapacityPlanningError 409 when the stored revision differs; 409
    * `CalendarTimeOffRevisionConflict` when the time-off record changed; 403 when the member
-   * condition no longer holds.
+   * condition no longer holds; 409 `GoogleCalendarTransactionConflict` when another transaction was
+   * writing the same items.
    * @throws Error when the member condition is not a DynamoDB condition check.
    */
   async save(record: GoogleCalendarCredentialRecord, expectedRevision: number, options: GoogleCalendarCredentialSaveOptions = {}): Promise<void> {
@@ -88,6 +90,8 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
         await this.documentClient.send(new PutCommand(put))
       } catch (error) {
         if (isRecord(error) && error.name === 'ConditionalCheckFailedException') throw googleCalendarRevisionConflict()
+        // The item was part of another transaction still being written; nothing was written.
+        if (isRecord(error) && error.name === 'TransactionConflictException') throw googleCalendarTransactionConflict()
         throw error
       }
       return
@@ -106,6 +110,9 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
       if (codes[0] === 'ConditionalCheckFailed') throw googleCalendarRevisionConflict()
       if (timeOff && codes[1] === 'ConditionalCheckFailed') throw calendarTimeOffRevisionConflict()
       if (memberCondition && codes[memberIndex] === 'ConditionalCheckFailed') throw googleCalendarConnectionForbidden()
+      // Another transaction was writing the same items; nothing was written, and the write can be
+      // built again from the records and retried.
+      if (codes.includes('TransactionConflict')) throw googleCalendarTransactionConflict()
       throw error
     }
   }

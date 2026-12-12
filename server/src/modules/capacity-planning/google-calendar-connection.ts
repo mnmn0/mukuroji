@@ -32,11 +32,18 @@ export const GOOGLE_CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.e
 const PENDING_TTL_MS = 10 * 60_000
 /**
  * Milliseconds a connection that could not be saved keeps to revoke its token, even when Google used
- * up the connection's own deadline: the token cannot be reached again once the attempt ends.
+ * up the connection's own deadline: the token cannot be reached again once the attempt ends. A
+ * disconnect gives the revocation of the token it removed the same time, within its own deadline.
  */
 const UNSAVED_REVOKE_MS = 3_000
 /** Times a write retries after losing a revision race. */
 const MAX_WRITE_ATTEMPTS = 3
+
+/** What a warning carries to match it to the request that logged it. */
+type LogContext = {
+  /** Correlation ID of the request, if it sent one. */
+  readonly correlationId?: string
+}
 
 /** OAuth client of the deployment that members connect their Google Calendar through. */
 export type GoogleCalendarClientConfig = {
@@ -346,8 +353,10 @@ export class GoogleCalendarConnectionService {
    * @param deadline - Epoch milliseconds by which Google must answer.
    * @param options - `activeMember` reads, once Google has answered, whether the member is still
    *   active, and the condition that keeps them so until the account is written: `undefined` when
-   *   they are not, and no condition where the store cannot check one.
-   * @returns Whether an account was connected, and its calendar name and generation when it was.
+   *   they are not, and no condition where the store cannot check one. `correlationId` is logged
+   *   with every warning of the connection.
+   * @returns Whether an account was connected, and its calendar name and generation when it was;
+   *   also when the account was saved but the answer of its write was lost.
    * @throws CapacityPlanningError 400 when the state is unknown, used, expired, or another member's;
    * 403 when the member lost access while Google answered; 502 when Google refuses the code.
    */
@@ -356,8 +365,9 @@ export class GoogleCalendarConnectionService {
     memberId: string,
     input: { state: string, code?: string },
     deadline: number,
-    options: { activeMember?: () => Promise<{ condition?: GoogleCalendarMemberCondition } | undefined> } = {},
+    options: { activeMember?: () => Promise<{ condition?: GoogleCalendarMemberCondition } | undefined>, correlationId?: string } = {},
   ): Promise<{ connected: boolean, accountName?: string, generation?: number }> {
+    const log = logContext(options.correlationId)
     const config = await this.requireConfig(workspaceId)
     const record = await this.ports.repository.get(workspaceId, memberId)
     const pending = record.pending
@@ -388,7 +398,7 @@ export class GoogleCalendarConnectionService {
     try {
       prepared = await this.prepareCredential(workspaceId, memberId, tokens, consumedRevision + 1, deadline, options.activeMember)
     } catch (error) {
-      await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
+      await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline, log)
       throw error
     }
     const { accountName, credential, memberCondition } = prepared
@@ -409,13 +419,16 @@ export class GoogleCalendarConnectionService {
         })
         return { connected: true, accountName, generation }
       } catch (error) {
-        // A read stored meanwhile changed the time-off record; the fence is built again from it.
-        if (isCalendarTimeOffConflict(error) && attempt < MAX_WRITE_ATTEMPTS) continue
+        // A read stored meanwhile changed the time-off record, or another transaction was writing
+        // the same items; nothing was written, and the fence is built again from the record.
+        if ((isCalendarTimeOffConflict(error) || isTransactionConflict(error)) && attempt < MAX_WRITE_ATTEMPTS) continue
         if (!(error instanceof CapacityPlanningError && error.code === 'GoogleCalendarConnectionConflict')) {
           // A refused member condition, a time-off record that kept changing, or a write whose outcome
           // is unknown: the token is revoked when the record shows that nothing was saved and no
-          // other account may share the grant.
-          await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
+          // other account may share the grant. A write whose answer was lost but which the record
+          // shows saved connected the member, and is answered as connected.
+          const saved = await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline, log, generation)
+          if (saved) return { connected: true, accountName, generation }
           throw error
         }
         // Google revokes the whole grant, not only this token, so the token is revoked only when
@@ -426,9 +439,9 @@ export class GoogleCalendarConnectionService {
         try {
           revocable = await this.onlyDisconnectedSince(workspaceId, memberId)
         } catch (checkError) {
-          console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke a superseded token.', error: checkError instanceof Error ? checkError.name : 'Unknown' }))
+          console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke a superseded token.', ...log, error: checkError instanceof Error ? checkError.name : 'Unknown' }))
         }
-        if (revocable) await this.revokeQuietly(tokens.refreshToken, this.revokeDeadline(deadline))
+        if (revocable) await this.revokeQuietly(tokens.refreshToken, this.revokeDeadline(deadline), log)
         throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
       }
     }
@@ -517,33 +530,52 @@ export class GoogleCalendarConnectionService {
    * @param refreshToken - Plain refresh token.
    * @param deadline - Deadline of the connection; the revocation gets a short time of its own past it
    *   (see {@link revokeDeadline}), counted from after the record read.
+   * @param log - What the warnings carry to match them to the request.
+   * @param generation - Generation of the account this attempt wrote, when it wrote one.
+   * @returns True when the record shows the account of that generation saved, as after a write whose
+   *   answer was lost; the token is then kept.
    */
-  private async revokeUnsavedQuietly(workspaceId: string, memberId: string, consumedRevision: number, refreshToken: string, deadline: number): Promise<void> {
+  private async revokeUnsavedQuietly(
+    workspaceId: string,
+    memberId: string,
+    consumedRevision: number,
+    refreshToken: string,
+    deadline: number,
+    log: LogContext,
+    generation?: number,
+  ): Promise<boolean> {
     let current: GoogleCalendarCredentialRecord
     try {
       current = await this.ports.repository.get(workspaceId, memberId)
     } catch (error) {
       // Without the record it is unknown whether the token was saved, so it is kept.
-      console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke an unsaved token.', error: error instanceof Error ? error.name : 'Unknown' }))
-      return
+      console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke an unsaved token.', ...log, error: error instanceof Error ? error.name : 'Unknown' }))
+      return false
     }
+    // Only this attempt writes its generation, over the revision it used up, so the record shows the
+    // account saved while that write is still the last one.
+    if (generation !== undefined && current.revision === generation && current.credential?.generation === generation) return true
     // Also revoked when the member disconnected meanwhile and nothing was started or connected since:
     // the disconnect could not revoke this token, which it never saw.
-    if (!isOnlyDisconnected(current) && (current.revision !== consumedRevision || current.credential)) return
+    if (!isOnlyDisconnected(current) && (current.revision !== consumedRevision || current.credential)) return false
     // The revocation's own time starts after the record read, so a slow read does not use it up.
-    await this.revokeQuietly(refreshToken, this.revokeDeadline(deadline))
+    await this.revokeQuietly(refreshToken, this.revokeDeadline(deadline), log)
+    return false
   }
 
   /**
    * Disconnects the member's Google Calendar: removes the stored token and drops the events read
    * from it in one transaction, then asks Google to revoke the token. The revocation is best effort
-   * and only logged when Google refuses it.
+   * and only logged when Google refuses it or does not answer in time.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - The signed-in member.
-   * @param deadline - Epoch milliseconds by which the revocation must finish.
+   * @param deadline - Epoch milliseconds by which the whole disconnect must finish; the revocation
+   *   gets a short time of its own once it is known to be revocable, up to this deadline.
+   * @param options - `correlationId` is logged with every warning of the disconnect.
    */
-  async disconnect(workspaceId: string, memberId: string, deadline: number): Promise<void> {
+  async disconnect(workspaceId: string, memberId: string, deadline: number, options: { correlationId?: string } = {}): Promise<void> {
+    const log = logContext(options.correlationId)
     // The record is emptied with a new revision rather than deleted, so the revision never starts
     // over and a connection completing meanwhile cannot save over it. Every account saved before
     // this write has an older generation than its revision, and any account connected later a newer
@@ -567,11 +599,13 @@ export class GoogleCalendarConnectionService {
           removedCredential = record.credential
           break
         }
-        const retryable = isCalendarTimeOffConflict(error) || (error instanceof CapacityPlanningError && error.code === 'GoogleCalendarConnectionConflict')
+        // A lost revision race, a time-off record changed meanwhile, or another transaction writing
+        // the same items wrote nothing, and the disconnect is built again from the records.
+        const retryable = isCalendarTimeOffConflict(error) || isTransactionConflict(error) || (error instanceof CapacityPlanningError && error.code === 'GoogleCalendarConnectionConflict')
         if (!retryable || attempt >= MAX_WRITE_ATTEMPTS) throw error
       }
     }
-    await this.revokeRemoved(workspaceId, memberId, removedCredential, deadline)
+    await this.revokeRemoved(workspaceId, memberId, removedCredential, deadline, log)
   }
 
   /**
@@ -599,20 +633,22 @@ export class GoogleCalendarConnectionService {
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member identifier.
    * @param removedCredential - Account the disconnect removed, if any.
-   * @param deadline - Epoch milliseconds by which Google must answer.
+   * @param deadline - Epoch milliseconds by which the disconnect must finish.
+   * @param log - What the warnings carry to match them to the request.
    */
   private async revokeRemoved(
     workspaceId: string,
     memberId: string,
     removedCredential: GoogleCalendarCredential | undefined,
     deadline: number,
+    log: LogContext,
   ): Promise<void> {
     if (!removedCredential) return
     let token: string | undefined
     try {
       token = await this.ports.cipher.decrypt(removedCredential.refreshToken, workspaceId, memberId)
     } catch (error) {
-      console.warn(JSON.stringify({ message: 'The Google Calendar token could not be decrypted to revoke it.', error: error instanceof Error ? error.name : 'Unknown' }))
+      console.warn(JSON.stringify({ message: 'The Google Calendar token could not be decrypted to revoke it.', ...log, error: error instanceof Error ? error.name : 'Unknown' }))
     }
     if (token === undefined) return
     // Google revokes the whole grant, which a connection the member started since, in another tab,
@@ -625,10 +661,12 @@ export class GoogleCalendarConnectionService {
     try {
       revocable = await this.onlyDisconnectedSince(workspaceId, memberId)
     } catch (error) {
-      console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke a removed token.', error: error instanceof Error ? error.name : 'Unknown' }))
+      console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke a removed token.', ...log, error: error instanceof Error ? error.name : 'Unknown' }))
       return
     }
-    if (revocable) await this.revokeQuietly(token, deadline)
+    // The revocation's own time starts once it is known to be revocable, so the save, the decryption
+    // and the check before it do not use it up; it still ends with the request.
+    if (revocable) await this.revokeQuietly(token, Math.min(deadline, this.now().getTime() + UNSAVED_REVOKE_MS), log)
   }
 
   /**
@@ -636,13 +674,14 @@ export class GoogleCalendarConnectionService {
    *
    * @param refreshToken - Plain refresh token.
    * @param deadline - Epoch milliseconds by which Google must answer.
+   * @param log - What the warning carries to match it to the request.
    */
-  private async revokeQuietly(refreshToken: string, deadline: number): Promise<void> {
+  private async revokeQuietly(refreshToken: string, deadline: number, log: LogContext): Promise<void> {
     try {
       await this.ports.api.revoke(refreshToken, deadline)
     } catch (error) {
       // The member can still remove access in their Google account.
-      console.warn(JSON.stringify({ message: 'The Google Calendar token could not be revoked.', error: error instanceof Error ? error.name : 'Unknown' }))
+      console.warn(JSON.stringify({ message: 'The Google Calendar token could not be revoked.', ...log, error: error instanceof Error ? error.name : 'Unknown' }))
     }
   }
 
@@ -902,6 +941,36 @@ export function googleCalendarConnectionForbidden(): CapacityPlanningError {
  */
 export function googleCalendarRevisionConflict(): CapacityPlanningError {
   return new CapacityPlanningError(409, 'GoogleCalendarConnectionConflict', 'The Google Calendar connection was changed by another request.')
+}
+
+/**
+ * Returns the error of a transaction cancelled because another transaction was writing the same
+ * items; nothing was written, and the write can be built again and retried.
+ *
+ * @returns A 409 capacity-planning error.
+ */
+export function googleCalendarTransactionConflict(): CapacityPlanningError {
+  return new CapacityPlanningError(409, 'GoogleCalendarTransactionConflict', 'The Google Calendar connection was being changed by another request.')
+}
+
+/**
+ * Checks for a transaction cancelled by another transaction on the same items.
+ *
+ * @param error - Thrown value.
+ * @returns Whether it is that conflict.
+ */
+function isTransactionConflict(error: unknown): boolean {
+  return error instanceof CapacityPlanningError && error.code === googleCalendarTransactionConflict().code
+}
+
+/**
+ * Builds what a warning carries to match it to its request.
+ *
+ * @param correlationId - Correlation ID of the request, if any.
+ * @returns The correlation ID, left out when there is none.
+ */
+function logContext(correlationId: string | undefined): LogContext {
+  return correlationId === undefined ? {} : { correlationId }
 }
 
 /**

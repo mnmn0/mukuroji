@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import type { GoogleCalendarCredentialRecord } from '../../google-calendar-connection'
 import { DynamoDbGoogleCalendarCredentialRepository } from './google-calendar-credential-repository'
 
 /** Creates the repository over a DocumentClient whose `send` answers from a script. */
@@ -54,6 +55,33 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
       ],
     })
     expect(inputs).toHaveLength(3)
+  })
+
+  test('tells a transaction cancelled by another transaction apart from a lost race and an unknown failure', async () => {
+    const cancelled = (codes: string[]) => Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) })
+    const { repository } = createRepository((_input, index) => {
+      if (index === 0) throw cancelled(['TransactionConflict', 'None'])
+      if (index === 1) throw cancelled(['None', 'TransactionConflict'])
+      if (index === 2) throw cancelled(['ConditionalCheckFailed', 'TransactionConflict'])
+      throw cancelled(['None', 'ValidationError'])
+    })
+    const record: GoogleCalendarCredentialRecord = { workspaceId: 'workspace-1', memberId: 'member-1', disconnected: true, revision: 2 }
+    const timeOff = { record: { workspaceId: 'workspace-1', memberId: 'member-1', entries: [], excludedIds: [], connections: [], forgottenGeneration: { 'google-calendar': 2 }, revision: 4 }, expectedRevision: 3 }
+
+    await expect(repository.save(record, 1, { timeOff })).rejects.toMatchObject({ status: 409, code: 'GoogleCalendarTransactionConflict' })
+    await expect(repository.save(record, 1, { timeOff })).rejects.toMatchObject({ status: 409, code: 'GoogleCalendarTransactionConflict' })
+    // A failed condition decides the outcome, whatever else cancelled the transaction.
+    await expect(repository.save(record, 1, { timeOff })).rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionConflict' })
+    await expect(repository.save(record, 1, { timeOff })).rejects.toMatchObject({ name: 'TransactionCanceledException' })
+  })
+
+  test('tells a single write that met another transaction on the same item apart from a lost race', async () => {
+    const { repository } = createRepository(() => {
+      throw Object.assign(new Error('conflict'), { name: 'TransactionConflictException' })
+    })
+    const record: GoogleCalendarCredentialRecord = { workspaceId: 'workspace-1', memberId: 'member-1', disconnected: true, revision: 2 }
+
+    await expect(repository.save(record, 1)).rejects.toMatchObject({ status: 409, code: 'GoogleCalendarTransactionConflict' })
   })
 
   test('saves the time-off record in the same transaction and tells its lost race apart', async () => {

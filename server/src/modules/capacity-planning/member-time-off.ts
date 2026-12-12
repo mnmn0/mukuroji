@@ -161,6 +161,23 @@ export class MemberTimeOffService implements MemberTimeOffReader {
   }
 
   /**
+   * Reads the member's own calendars and time off, together with the newest forgotten connection
+   * generation of each calendar from the same read.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - The signed-in member.
+   * @returns The member's calendars and time off as {@link getMine} answers them, and the
+   *   generations forgotten, such as by a disconnect, by calendar.
+   */
+  async getMineWithForgotten(
+    workspaceId: string,
+    memberId: string,
+  ): Promise<{ mine: MyCalendarTimeOff, forgottenGeneration: Partial<Record<CalendarTimeOffSource, number>> }> {
+    const record = await this.repository.get(workspaceId, memberId)
+    return { mine: toMyCalendarTimeOff(record), forgottenGeneration: { ...record.forgottenGeneration } }
+  }
+
+  /**
    * Reads the newest connection generation of a calendar whose reads are forgotten, such as by a
    * disconnect.
    *

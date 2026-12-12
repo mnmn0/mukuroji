@@ -555,6 +555,41 @@ describe('createCapacityPlanningRouter', () => {
     expect((await connected.json()).connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
   })
 
+  test('uses the disconnect already in the time off read for the answer when the time off cannot be read again', async () => {
+    const { googlePorts, router, timeOff } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const get = googlePorts.repository.get.bind(googlePorts.repository)
+    let unreadable = false
+    const reads = spyOn(googlePorts.repository, 'get').mockImplementation(async (workspaceId: string, memberId: string) => {
+      if (unreadable) throw new Error('unavailable')
+      return await get(workspaceId, memberId)
+    })
+    const replace = spyOn(timeOff, 'replaceSource').mockImplementation(async () => {
+      await router.request('/api/me/calendar-time-off/google/connection', { method: 'DELETE', headers })
+      unreadable = true
+      throw new Error('unavailable')
+    })
+    // Only the time off read with the answer is readable; reading it again fails.
+    const fence = spyOn(timeOff, 'readForgottenGeneration').mockRejectedValue(new Error('unavailable'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    let connected: Response
+    try {
+      connected = await router.request('/api/me/calendar-time-off/google/connection', { method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }) })
+    } finally {
+      warn.mockRestore()
+      fence.mockRestore()
+      replace.mockRestore()
+      reads.mockRestore()
+    }
+
+    expect(connected.status).toBe(200)
+    expect((await connected.json()).connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
+    expect(fence).not.toHaveBeenCalled()
+  })
+
   test('shows the connected account in the time-off answers that do not read the calendar', async () => {
     const { googlePorts, router, timeOff } = createFixture({ google: true })
     const headers = { Authorization: 'Bearer token' }
