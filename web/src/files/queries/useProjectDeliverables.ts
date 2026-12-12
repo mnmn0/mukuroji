@@ -4,7 +4,7 @@ import type {
   ProjectDeliverableKindFilter,
   ProjectDeliverablePage,
 } from '@mukuroji/contracts'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import useSWRInfinite from 'swr/infinite'
 import { getProjectDeliverables } from '../api/deliverables'
 
@@ -187,22 +187,21 @@ export function useProjectDeliverables(
       token,
       { approval, kind, unresolvedOnly, ...(cursor ? { cursor } : {}) },
     ),
-    { dedupingInterval: 5_000, revalidateFirstPage: false, shouldRetryOnError: false },
+    {
+      dedupingInterval: 5_000,
+      revalidateFirstPage: false,
+      // With revalidateFirstPage off, pages cached by an earlier visit to the tab would stay as
+      // they were, hiding attachments and approvals changed on the plan tab. Reading every loaded
+      // page again when the list mounts keeps them current.
+      revalidateOnMount: true,
+      shouldRetryOnError: false,
+    },
   )
   const pages = query.data
   const lastPage = pages?.at(-1)
   const { mutate, setSize } = query
   const refresh = useCallback(async () => {
     await mutate()
-  }, [mutate])
-  // revalidateFirstPage is off, so SWR keeps pages cached by an earlier visit to the tab as they
-  // were. Changes made on other tabs (attachments and approvals on the plan tab) would stay hidden,
-  // so a list that mounts on cached pages reads them again once.
-  const remountsOnCachedPages = useRef(pages !== undefined)
-  useEffect(() => {
-    if (!remountsOnCachedPages.current) return
-    remountsOnCachedPages.current = false
-    void mutate()
   }, [mutate])
   const loadMore = useCallback(() => {
     void setSize((size) => size + 1)

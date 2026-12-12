@@ -356,9 +356,12 @@ test('Issue #872: the deliverables tab rereads its cached list when it opens aga
   await expect(tab).not.toContainText('Add the onboarding survey')
   await page.getByTestId('project-tab-budget').click()
   await expect(tab).toHaveCount(0)
+  // Reads closer together than the list's 5 second deduping interval share one request. SWR runs
+  // its reread on an animation frame, which a fake clock would hold back, so real time passes here.
+  await page.waitForTimeout(5_500)
   await page.getByTestId('project-tab-deliverables').click()
+  await expect.poll(() => deliverableReads).toBe(2)
   await expect(tab).toContainText('Add the onboarding survey')
-  expect(deliverableReads).toBe(2)
 })
 
 test('Issue #872: the deliverables tab offers approval reviewers without the Workspace member list', async ({ page }) => {
@@ -462,6 +465,7 @@ test('Issue #872: the deliverables CSV export warns when a later page was cut sh
   await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/files(?:\?.*)?$/, async (route) => {
     await route.fulfill({ json: { files: [] } })
   })
+  await page.clock.install()
   await page.goto('/projects/refero/deliverables?teamId=core-team')
 
   const tab = page.getByTestId('project-deliverables-tab')
