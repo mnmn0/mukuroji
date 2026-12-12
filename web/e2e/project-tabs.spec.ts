@@ -206,6 +206,57 @@ test('Issue #872: the weekly report tab keeps the draft when a reload fails and 
   await expect(labels.last()).toHaveValue('別の人の項目')
 })
 
+test('Issue #872: the weekly report tab keeps a draft whose save failed while an older reload was running', async ({ page }) => {
+  await prepareProjectTabs(page)
+  const upcoming = weeklyReportFormResponseFixture.upcoming
+  if (!upcoming) throw new Error('The fixture has a waiting version.')
+  let reads = 0
+  let saves = 0
+  let releaseReload: () => void = () => {}
+  const reloadHeld = new Promise<void>((resolve) => { releaseReload = resolve })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    if (route.request().method() === 'PUT') {
+      saves += 1
+      await route.fulfill(saves === 1
+        ? { status: 409, json: { code: 'WeeklyReportFormConflict', message: 'Changed.' } }
+        : { status: 500, json: { code: 'InternalError', message: 'Failed.' } })
+      return
+    }
+    reads += 1
+    if (reads === 2) await reloadHeld
+    await route.fulfill({
+      json: reads === 1
+        ? weeklyReportFormResponseFixture
+        : { ...weeklyReportFormResponseFixture, upcoming: { ...upcoming, version: 5, fields: [{ fieldId: 'other', label: '別の人の項目', kind: 'short-text', required: false }] } },
+    })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  await page.getByTestId('weekly-report-fields-add').click()
+  const labels = page.getByTestId('weekly-report-editor').locator('input[type="text"]')
+  await labels.last().fill('来週の懸念')
+  await page.getByTestId('weekly-report-save').click()
+  await page.getByTestId('weekly-report-conflict').getByRole('button', { name: '読み込み直す' }).click()
+
+  // While the reload is held, the manager edits and saves again, and that save fails.
+  await expect.poll(() => reads).toBe(2)
+  await labels.last().fill('再来週の懸念')
+  await page.getByTestId('weekly-report-save').click()
+  await expect.poll(() => saves).toBe(2)
+  await expect(page.getByTestId('weekly-report-save')).toBeEnabled()
+
+  // The older reload then succeeds, but the draft that failed to save stays.
+  const reloadAnswered = page.waitForResponse((response) =>
+    response.request().method() === 'GET' && response.url().includes('/projects/refero/weekly-report-form'))
+  releaseReload()
+  await reloadAnswered
+  await page.waitForTimeout(200)
+  await expect(labels.last()).toHaveValue('再来週の懸念')
+})
+
 test('Issue #872: the weekly report tab sends an idle Enterprise session to sign in', async ({ page }) => {
   await prepareProjectTabs(page)
   await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {

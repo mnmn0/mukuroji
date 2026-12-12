@@ -142,6 +142,9 @@ export function useProjectWeeklyReportFormEditor(
     const request = toSaveProjectWeeklyReportFormRequest(draft, content.value, weeklyReportFormHeadVersion(editorBase))
     setSaveState({ kind: 'saving' })
     saving.current = true
+    // A reload that started before the save must not start the draft again once the save ends,
+    // even when the save fails: the draft it would replace is the one the manager tried to save.
+    restartSequence.current += 1
     try {
       const saved = await guardEnterpriseSession(requestRunner.run(
         `save:${teamId}/${projectId}`,
@@ -149,7 +152,7 @@ export function useProjectWeeklyReportFormEditor(
         (context) => saveProjectWeeklyReportForm(accessToken, teamId, projectId, request, context),
         isRetryable,
       ))
-      // A reload that started before the save must not start the draft again from older items.
+      // A reload that started during the save must not replace the saved items with older ones.
       restartSequence.current += 1
       setReloadFailure(undefined)
       await mutate(saved, { revalidate: false })
@@ -161,6 +164,8 @@ export function useProjectWeeklyReportFormEditor(
       return false
     } finally {
       saving.current = false
+      // A reload that started during the save is dropped too; the manager reloads again if needed.
+      restartSequence.current += 1
     }
   }
 
