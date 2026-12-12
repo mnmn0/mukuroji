@@ -337,6 +337,30 @@ test('Issue #872: the deliverables tab lists files, pinned versions, and pull re
   await page.screenshot({ path: 'test-results/project-tabs/deliverables-mobile.png', fullPage: true })
 })
 
+test('Issue #872: the deliverables tab rereads its cached list when it opens again', async ({ page }) => {
+  await prepareProjectTabs(page)
+  let deliverableReads = 0
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/deliverables(?:\?.*)?$/, async (route) => {
+    deliverableReads += 1
+    // The second visit shows what changed on another tab while the list sat in the cache.
+    const deliverables = deliverableReads === 1 ? projectDeliverableFixtures.slice(0, 1) : projectDeliverableFixtures
+    await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', deliverables } })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/files(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { files: [] } })
+  })
+  await page.goto('/projects/refero/deliverables?teamId=core-team')
+
+  const tab = page.getByTestId('project-deliverables-tab')
+  await expect(tab).toContainText('launch-hero.png')
+  await expect(tab).not.toContainText('Add the onboarding survey')
+  await page.getByTestId('project-tab-budget').click()
+  await expect(tab).toHaveCount(0)
+  await page.getByTestId('project-tab-deliverables').click()
+  await expect.poll(() => deliverableReads).toBe(2)
+  await expect(tab).toContainText('Add the onboarding survey')
+})
+
 test('Issue #872: the deliverables tab offers approval reviewers without the Workspace member list', async ({ page }) => {
   await prepareProjectTabs(page)
   await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/deliverables(?:\?.*)?$/, async (route) => {
@@ -438,6 +462,7 @@ test('Issue #872: the deliverables CSV export warns when a later page was cut sh
   await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/files(?:\?.*)?$/, async (route) => {
     await route.fulfill({ json: { files: [] } })
   })
+  await page.clock.install()
   await page.goto('/projects/refero/deliverables?teamId=core-team')
 
   const tab = page.getByTestId('project-deliverables-tab')
