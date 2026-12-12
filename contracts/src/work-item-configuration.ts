@@ -207,6 +207,15 @@ export type ResolvedWorkItemConfiguration = {
 }
 
 /**
+ * Response of `GET` and `PUT /api/teams/:teamId/work-item-configuration`: the resolved
+ * configuration and whether the caller may change the Team's own configuration.
+ */
+export type TeamWorkItemConfigurationResponse = ResolvedWorkItemConfiguration & {
+  /** Whether the caller may save the Team configuration; the panel is read-only otherwise. */
+  canManage: boolean
+}
+
+/**
  * How a Team treats completing a parent Work Item whose children are not all completed or canceled.
  *
  * - `warn`: the Web asks for confirmation; the server allows the change.
