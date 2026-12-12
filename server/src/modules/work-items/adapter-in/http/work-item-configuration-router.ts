@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono'
-import type { WorkItemConfiguration } from '@mukuroji/contracts'
+import type { TeamWorkItemConfigurationResponse, WorkItemConfiguration } from '@mukuroji/contracts'
 import type { MutationAuditContext } from '../../../audit'
 import type {
   WorkItemConfigurationClient,
@@ -48,6 +48,8 @@ export type WorkItemConfigurationRouterDependencies<
   ): Promise<void>
   /** Requires administration permission for a Team configuration. */
   requireTeamConfigurationAdministration(principal: TPrincipal, teamId: string): Promise<void>
+  /** Reports, without failing on a denial, whether a Team configuration change would be allowed. */
+  canAdministerTeamConfiguration(principal: TPrincipal, teamId: string): Promise<boolean>
   /** Safely parses request JSON. */
   readJson(request: { json: () => Promise<unknown> }): Promise<unknown>
   /** Validates a configuration against the expected scope. */
@@ -141,10 +143,11 @@ export function createWorkItemConfigurationRouter<
     try {
       const principal = await dependencies.authenticate(accessToken, context)
       await dependencies.requireTeamPermission(principal, teamId, 'viewer')
-      return context.json(await dependencies.getWorkItemConfigurations().getTeamConfiguration(
-        principal.directoryId,
-        teamId,
-      ))
+      const [resolved, canManage] = await Promise.all([
+        dependencies.getWorkItemConfigurations().getTeamConfiguration(principal.directoryId, teamId),
+        dependencies.canAdministerTeamConfiguration(principal, teamId),
+      ])
+      return context.json({ ...resolved, canManage } satisfies TeamWorkItemConfigurationResponse)
     } catch (error) {
       return dependencies.mapError(context, error)
     }
@@ -174,7 +177,7 @@ export function createWorkItemConfigurationRouter<
         expectedScope,
       )
       const auditContext = dependencies.createAuditContext(context, principal, configuration)
-      return context.json(await dependencies.getWorkItemConfigurations().saveTeamConfiguration(
+      const saved = await dependencies.getWorkItemConfigurations().saveTeamConfiguration(
         principal.directoryId,
         teamId,
         configuration,
@@ -184,7 +187,8 @@ export function createWorkItemConfigurationRouter<
         },
         [],
         auditContext,
-      ))
+      )
+      return context.json({ ...saved, canManage: true } satisfies TeamWorkItemConfigurationResponse)
     } catch (error) {
       return dependencies.mapError(context, error)
     }

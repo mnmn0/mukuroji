@@ -31,8 +31,6 @@ export type AgentSettingsTeam = {
 export type AgentSettingsPanelContainerProps = {
   /** Session access token. */
   accessToken: string
-  /** Whether the operator may attempt Team configuration changes; the server still requires a Team manager. */
-  canMutateTeamConfiguration: boolean
   /** Whether the operator administers the Workspace and may edit the Workspace agent defaults. */
   canManageWorkspaceConfiguration?: boolean
   /** Locale used by the panel. */
@@ -60,7 +58,6 @@ type AgentSettingsDraftState = {
 export function AgentSettingsPanelContainer({
   accessToken,
   canManageWorkspaceConfiguration = false,
-  canMutateTeamConfiguration,
   locale,
   teams,
 }: AgentSettingsPanelContainerProps) {
@@ -85,7 +82,8 @@ export function AgentSettingsPanelContainer({
   const configurationState: AgentSettingsConfigurationState = configuration
     ? 'ready'
     : configurationQuery.error ? 'error' : 'loading'
-  const readOnly = !canMutateTeamConfiguration || (teamId !== undefined && deniedTeamIds.has(teamId))
+  // The server says per Team whether the operator may save; a denied save also locks the Team.
+  const readOnly = settings?.canManage !== true || (teamId !== undefined && deniedTeamIds.has(teamId))
 
   /**
    * Discards the draft and the save outcome.
