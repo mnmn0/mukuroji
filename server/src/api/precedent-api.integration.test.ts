@@ -661,8 +661,8 @@ test('fills the charter of a copy whose lifecycle moved before it finished, and 
   const charter = await (await request(`/api/teams/core-team/projects/${copyId}/charter`, 'GET')).json() as ProjectCharterState
   // Only the lifecycle moved, so the copy's fields fill the charter nobody saved.
   expect(charter.charter).toMatchObject({ precedentProjectId: projectId, description: 'Lessons first', plannedStartDate: '2027-01-04' })
-  // The Team then grew past every WBS limit, and a member added a task to the copy; the finished
-  // copy is still returned for its key, with the Work Items the copy created.
+  // The Team then grew past every WBS limit, and a member added a task to the copy and archived
+  // a copied one; the finished copy is still returned for its key, with the Work Items it created.
   const teamIssues = getTestAppDependencies().workItems.teamIssues
   const readProjectIssues = teamIssues.getProjectIssues.bind(teamIssues)
   setTestAppDependencies({
@@ -678,7 +678,8 @@ test('fills the charter of a copy whose lifecycle moved before it finished, and 
       },
       /**
        * Lists the copy's Work Items, under the IDs the copy gave them, and one more that a member
-       * added after the copy finished.
+       * added after the copy finished. A member archived the last copied one, so it is listed only
+       * when archived Work Items are asked for.
        *
        * @param directoryId - The Workspace whose Project is read.
        * @param readProjectId - The Project whose Work Items are listed.
@@ -690,6 +691,7 @@ test('fills the charter of a copy whose lifecycle moved before it finished, and 
         const [first] = listed.issues
         if (!first) return listed
         const copied = Array.from({ length: workItemCount }, (_unused, index) => ({ ...first, id: `${readProjectId}_wbs_${index}` }))
+          .slice(0, readOptions?.includeArchived ? workItemCount : workItemCount - 1)
         return { ...listed, issues: [...copied, { ...first, id: 'added-by-member' }] }
       },
     },

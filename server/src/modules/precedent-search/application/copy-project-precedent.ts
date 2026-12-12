@@ -171,7 +171,7 @@ export type PrecedentCopyPorts<Planned> = {
   createWorkItems: (projectId: string, workItems: readonly Planned[]) => Promise<number>
   /**
    * Counts the Work Items the copy created in the new Project, without reading the Team's WBS;
-   * tasks members added since do not count.
+   * tasks members added since do not count, and ones archived since still do.
    */
   countWorkItems: (projectId: string) => Promise<number>
   /** Refreshes derived views of the new Project; failures do not fail the copy. */
