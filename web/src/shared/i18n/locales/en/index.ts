@@ -40,6 +40,7 @@ import { factoryBoardMessages } from './factory-board'
 import { timeTrackingMessages } from './time-tracking'
 import { accountSecurityMessages } from './account-security'
 import { auditLogMessages } from './audit-log'
+import { weeklyReportFormsMessages } from './weekly-report-forms'
 
 /**
  * Verifies that a locale dictionary contains exactly the canonical message keys.
@@ -99,5 +100,6 @@ export const enMessages = defineMessages({
   ...timeTrackingMessages,
   ...accountSecurityMessages,
   ...auditLogMessages,
+  ...weeklyReportFormsMessages,
 })
 import { updatesMessages } from './updates'
