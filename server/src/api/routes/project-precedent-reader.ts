@@ -203,6 +203,22 @@ function namesSameWorkItems(byId: ReadonlyMap<string, TeamIssueResponseItem>, no
 }
 
 /**
+ * Tells whether two reads of the Project's Work Item list hold the same Work Items at the same
+ * revisions, so nothing that the procedure takes from the list changed between them.
+ *
+ * @param before - Readable Work Items of the first read, by ID.
+ * @param after - Readable Work Items of the second read, by ID.
+ * @returns Whether both reads hold the same Work Items unchanged.
+ */
+function listsMatch(
+  before: ReadonlyMap<string, TeamIssueResponseItem>,
+  after: ReadonlyMap<string, TeamIssueResponseItem>,
+) {
+  return before.size === after.size &&
+    [...after.values()].every((issue) => before.get(issue.id)?.revision === issue.revision)
+}
+
+/**
  * Reads the Project's Work Items in WBS order.
  *
  * When the Team is too large for its WBS to be read at once, the Work Items are read without it
@@ -234,18 +250,25 @@ async function readProjectWorkItems(
   let nodes: WorkItemOrderNode[] = []
   let incomplete = false
   let beyondHierarchyLimit = false
-  // The list and the WBS are separate reads, so a Work Item moved between them can be in one only.
-  // The procedure is complete only when both name the same Work Items; one retry covers a move
-  // that landed between the reads, and a lasting difference marks the procedure incomplete.
-  for (let attempt = 1; attempt <= PROJECT_WORK_ITEM_READ_ATTEMPTS; attempt += 1) {
-    let issues: TeamIssueResponseItem[]
+  /** Reads the Project's readable Work Items from the list, by ID; undefined when it is too large. */
+  const readList = async () => {
     try {
-      issues = await readSummaryWorkItems(principal, context, (assigned) => assigned === projectId)
+      const issues = await readSummaryWorkItems(principal, context, (assigned) => assigned === projectId)
+      return new Map(issues.filter(isReadable).map((issue) => [issue.id, issue]))
     } catch (error) {
-      if (error instanceof ProjectDataError && error.status === 413) return { value: [], incomplete: true }
+      if (error instanceof ProjectDataError && error.status === 413) return undefined
       throw error
     }
-    byId = new Map(issues.filter(isReadable).map((issue) => [issue.id, issue]))
+  }
+  // The list and the WBS are separate reads, so a Work Item moved between them can be in one only,
+  // and one renamed and moved between them would pair its old title with its new parent. The list
+  // is read again after the WBS: the procedure is complete only when both lists hold the same Work
+  // Items at the same revisions and the WBS names exactly them. One retry covers a change that
+  // landed between the reads, and a lasting difference marks the procedure incomplete.
+  for (let attempt = 1; attempt <= PROJECT_WORK_ITEM_READ_ATTEMPTS; attempt += 1) {
+    const before = await readList()
+    if (!before) return { value: [], incomplete: true }
+    byId = before
     incomplete = false
     beyondHierarchyLimit = false
     try {
@@ -262,7 +285,11 @@ async function readProjectWorkItems(
       nodes = [...byId.values()].map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, wbsNumber: '' }))
       break
     }
-    if (namesSameWorkItems(byId, nodes)) break
+    const after = await readList()
+    if (!after) return { value: [], incomplete: true }
+    const unchanged = listsMatch(before, after)
+    byId = after
+    if (unchanged && namesSameWorkItems(byId, nodes)) break
     incomplete = attempt === PROJECT_WORK_ITEM_READ_ATTEMPTS
     if (incomplete) beyondHierarchyLimit = false
   }

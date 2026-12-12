@@ -401,6 +401,57 @@ test('refuses a precedent copy when the Work Item list and the WBS name differen
   expect(wbsReads).toBeGreaterThanOrEqual(2)
 })
 
+test('reads the list again after the WBS, and refuses a copy while the Project\'s Work Items keep changing', async () => {
+  const createdProjects: unknown[] = []
+  configureFakeProjectClients(true, {
+    projectLifecycleStates: { 'core-team/refero': 'closed' },
+    role: 'manager',
+    workspaceRole: 'admin',
+    projectCreateHook: (input) => {
+      createdProjects.push(input)
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const [firstStep] = procedure.steps
+  if (!firstStep) throw new Error('The fake Project has no step.')
+  // Every list read sees the Project's Work Items one edit later, as if a member kept renaming
+  // and moving them while the WBS was read.
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const readIssues = teamIssues.getTeamIssues.bind(teamIssues)
+  let listReads = 0
+  setTestAppDependencies({
+    teamIssues: {
+      ...teamIssues,
+      /**
+       * Lists the Team's Work Items with the Project's ones at a new revision on every read.
+       *
+       * @param directoryId - The Workspace whose Team is read.
+       * @param teamId - The Team whose Work Items are listed.
+       * @param readOptions - Options passed through to the fake.
+       * @returns The Work Items, the Project's ones edited once more.
+       */
+      async getTeamIssues(directoryId, teamId, readOptions) {
+        listReads += 1
+        const listed = await readIssues(directoryId, teamId, readOptions)
+        return {
+          ...listed,
+          issues: listed.issues.map((issue) => issue.assignedProjectId === projectId
+            ? { ...issue, revision: issue.revision + listReads, title: `${issue.title} (${listReads})` }
+            : issue),
+        }
+      },
+    },
+  })
+  const body = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [firstStep.workItemId] }
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-edited')
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
+  expect(createdProjects).toEqual([])
+  // Each of the two attempts read the list before and after the WBS.
+  expect(listReads).toBeGreaterThanOrEqual(4)
+})
+
 test('resumes a precedent copy whose own Work Items took the Team past the WBS limit, but starts no new copy there', async () => {
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let failCreates = true
