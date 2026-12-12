@@ -1,9 +1,14 @@
+import type { SaveProjectWeeklyReportFormRequest } from '@mukuroji/contracts'
 import { expect, test, type Page } from '@playwright/test'
 import type { AuthSession } from '../src/auth/session'
 import { projectAgentPolicyFixture } from '../src/features/project-agent-policy/fixtures'
 import { projectBudgetReportFixture, projectExpensesFixture } from '../src/features/time-tracking/reportFixtures'
 import { imageFileFixture, projectDeliverableFixtures } from '../src/files/fixtures'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
+import {
+  weeklyReportFormResponseFixture,
+  weeklyReportTemplateFixtures,
+} from '../src/features/weekly-report-forms/fixtures'
 
 const authSession = {
   accessToken: 'project-tabs-access-token',
@@ -77,6 +82,189 @@ test('Issue #872: the budget tab tells other viewers that only managers see it',
   await page.goto('/projects/refero/budget?teamId=core-team')
 
   await expect(page.getByTestId('project-budget-tab')).toContainText('この Project のマネージャーだけが見られます')
+})
+
+test('Issue #872: the weekly report tab saves the items a manager adds for next week', async ({ page }) => {
+  await prepareProjectTabs(page)
+  const savedBodies: SaveProjectWeeklyReportFormRequest[] = []
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    if (route.request().method() === 'PUT') {
+      const body: SaveProjectWeeklyReportFormRequest = route.request().postDataJSON()
+      savedBodies.push(body)
+      // The saved version carries what was sent, as the API stores it.
+      await route.fulfill({
+        json: {
+          ...weeklyReportFormResponseFixture,
+          upcoming: {
+            ...weeklyReportFormResponseFixture.upcoming,
+            version: 5,
+            effectiveFromWeek: '2026-12-07',
+            fields: body.fields,
+            autoItems: body.autoItems,
+          },
+        },
+      })
+      return
+    }
+    await route.fulfill({ json: weeklyReportFormResponseFixture })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  const tab = page.getByTestId('project-weekly-report-tab')
+  await expect(tab).toContainText('今週の項目')
+  await expect(tab).toContainText('来週からの項目')
+  await expect(page.getByTestId('weekly-report-current-template')).toContainText('テンプレート「標準」v2 から')
+  await expect(page.getByTestId('weekly-report-latest-template')).toContainText('新しい版 v3')
+  await page.screenshot({ path: 'test-results/project-tabs/weekly-report.png', fullPage: true })
+
+  // A manager adds one written item and uses it from next week.
+  await page.getByTestId('weekly-report-fields-add').click()
+  const labels = page.getByTestId('weekly-report-editor').locator('input[type="text"]')
+  await labels.last().fill('来週の懸念')
+  await page.getByTestId('weekly-report-save').click()
+
+  await expect(page.getByTestId('weekly-report-saved')).toContainText('の週から使います')
+  expect(savedBodies).toHaveLength(1)
+  const saved = savedBodies[0]
+  expect(saved).toMatchObject({
+    expectedVersion: 4,
+    autoItems: ['completed-work', 'started-work', 'overdue-work', 'upcoming-work', 'recorded-time'],
+    template: { templateId: 'tpl-standard', templateVersion: 2 },
+  })
+  expect(saved?.fields).toHaveLength(4)
+  expect(saved?.fields.at(-1)).toMatchObject({ label: '来週の懸念', kind: 'short-text', required: false })
+  // The saved item stays both in the items waiting for next week and in the editor that starts again.
+  await expect(page.getByTestId('weekly-report-upcoming')).toContainText('来週の懸念')
+  await expect(labels.last()).toHaveValue('来週の懸念')
+
+  // Phone width: the editor stacks and nothing overflows sideways.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByTestId('weekly-report-save')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await page.screenshot({ path: 'test-results/project-tabs/weekly-report-mobile.png', fullPage: true })
+})
+
+test('Issue #872: the weekly report tab gives a template administrator who may not edit the Project the templates', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { ...weeklyReportFormResponseFixture, canEdit: false } })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  // Publishing templates is a Workspace permission, apart from editing this Project's items.
+  await expect(page.getByTestId('weekly-report-templates')).toBeVisible()
+  await expect(page.getByTestId('weekly-report-template-create')).toBeVisible()
+  await expect(page.getByTestId('weekly-report-editor')).toHaveCount(0)
+})
+
+test('Issue #872: the weekly report tab keeps the draft when a reload fails and starts again after one succeeds', async ({ page }) => {
+  await prepareProjectTabs(page)
+  const upcoming = weeklyReportFormResponseFixture.upcoming
+  if (!upcoming) throw new Error('The fixture has a waiting version.')
+  let reads = 0
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    if (route.request().method() === 'PUT') {
+      await route.fulfill({ status: 409, json: { code: 'WeeklyReportFormConflict', message: 'Changed.' } })
+      return
+    }
+    reads += 1
+    if (reads === 2) {
+      await route.fulfill({ status: 500, json: { code: 'InternalError', message: 'Failed.' } })
+      return
+    }
+    await route.fulfill({
+      json: reads === 1
+        ? weeklyReportFormResponseFixture
+        : { ...weeklyReportFormResponseFixture, upcoming: { ...upcoming, version: 5, fields: [{ fieldId: 'other', label: '別の人の項目', kind: 'short-text', required: false }] } },
+    })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  await page.getByTestId('weekly-report-fields-add').click()
+  const labels = page.getByTestId('weekly-report-editor').locator('input[type="text"]')
+  await labels.last().fill('来週の懸念')
+  await page.getByTestId('weekly-report-save').click()
+  await page.getByTestId('weekly-report-conflict').getByRole('button', { name: '読み込み直す' }).click()
+
+  // The reload fails: the draft stays as typed and the retry is offered.
+  const loadError = page.getByTestId('weekly-report-load-error')
+  await expect(loadError).toBeVisible()
+  await expect(labels.last()).toHaveValue('来週の懸念')
+
+  // The next reload succeeds and the draft starts again from the items another manager saved.
+  await loadError.getByRole('button', { name: '読み込み直す' }).click()
+  await expect(loadError).toHaveCount(0)
+  await expect(labels.last()).toHaveValue('別の人の項目')
+})
+
+test('Issue #872: the weekly report tab keeps a draft whose save failed while an older reload was running', async ({ page }) => {
+  await prepareProjectTabs(page)
+  const upcoming = weeklyReportFormResponseFixture.upcoming
+  if (!upcoming) throw new Error('The fixture has a waiting version.')
+  let reads = 0
+  let saves = 0
+  let releaseReload: () => void = () => {}
+  const reloadHeld = new Promise<void>((resolve) => { releaseReload = resolve })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    if (route.request().method() === 'PUT') {
+      saves += 1
+      await route.fulfill(saves === 1
+        ? { status: 409, json: { code: 'WeeklyReportFormConflict', message: 'Changed.' } }
+        : { status: 500, json: { code: 'InternalError', message: 'Failed.' } })
+      return
+    }
+    reads += 1
+    if (reads === 2) await reloadHeld
+    await route.fulfill({
+      json: reads === 1
+        ? weeklyReportFormResponseFixture
+        : { ...weeklyReportFormResponseFixture, upcoming: { ...upcoming, version: 5, fields: [{ fieldId: 'other', label: '別の人の項目', kind: 'short-text', required: false }] } },
+    })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  await page.getByTestId('weekly-report-fields-add').click()
+  const labels = page.getByTestId('weekly-report-editor').locator('input[type="text"]')
+  await labels.last().fill('来週の懸念')
+  await page.getByTestId('weekly-report-save').click()
+  await page.getByTestId('weekly-report-conflict').getByRole('button', { name: '読み込み直す' }).click()
+
+  // While the reload is held, the manager edits and saves again, and that save fails.
+  await expect.poll(() => reads).toBe(2)
+  await labels.last().fill('再来週の懸念')
+  await page.getByTestId('weekly-report-save').click()
+  await expect.poll(() => saves).toBe(2)
+  await expect(page.getByTestId('weekly-report-save')).toBeEnabled()
+
+  // The older reload then succeeds, but the draft that failed to save stays.
+  const reloadAnswered = page.waitForResponse((response) =>
+    response.request().method() === 'GET' && response.url().includes('/projects/refero/weekly-report-form'))
+  releaseReload()
+  await reloadAnswered
+  await page.waitForTimeout(200)
+  await expect(labels.last()).toHaveValue('再来週の懸念')
+})
+
+test('Issue #872: the weekly report tab sends an idle Enterprise session to sign in', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ status: 403, json: { code: 'EnterpriseSessionIdleTimeout', message: 'The Enterprise session is idle.' } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  await expect(page).toHaveURL(/\/login\?returnTo=/)
 })
 
 test('Issue #872: the members tab warns about a sole manager and shows guest access ends', async ({ page }) => {
