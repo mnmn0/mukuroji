@@ -949,15 +949,36 @@ export async function createProjectTemplatePlanningEntities(
  *
  * @param principal - Workspace administrator applying the template.
  * @returns Workspace member and Enterprise control checks for each write.
- * @throws PlanningError `PlanningAuthorizationChanged` when the applier's role changed since the
- *   request was authorized; a retry authorizes it again.
+ * @throws PlanningError `PlanningAuthorizationChanged` when the applier's role changed or they
+ *   were suspended since the request was authorized; a retry authorizes it again.
  */
 async function createProjectTemplateAuthorizationConditionChecks(principal: WorkspacePrincipal) {
-  const currentMember = await requirePlanningActiveOwner(principal, principal.userKey)
+  const currentMember = await readProjectTemplateActiveApplier(principal)
   if (currentMember.role !== principal.workspaceMember.role) {
     throw new PlanningError(409, 'PlanningAuthorizationChanged', 'Planning authorization changed. Reload and try again.')
   }
   return createPlanningCallerAuthorizationConditionChecks(principal, [currentMember], false)
+}
+
+/**
+ * Reads the template applier as an active Workspace member.
+ *
+ * An applier suspended after the request was authorized is an authorization change, not a
+ * permanent failure: the application stays resumable, and a retry is authorized again.
+ *
+ * @param principal - Workspace member applying the template or copying a precedent.
+ * @returns The applier's current active membership.
+ * @throws PlanningError `PlanningAuthorizationChanged` when the applier is no longer active.
+ */
+async function readProjectTemplateActiveApplier(principal: WorkspacePrincipal) {
+  try {
+    return await requirePlanningActiveOwner(principal, principal.userKey)
+  } catch (error) {
+    if (error instanceof PlanningError && error.code === 'PlanningOwnerInactive') {
+      throw new PlanningError(409, 'PlanningAuthorizationChanged', 'Planning authorization changed. Reload and try again.')
+    }
+    throw error
+  }
 }
 
 /**
