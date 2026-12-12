@@ -921,6 +921,19 @@ export type ProjectDirectoryClient = {
     ownerUserId: string,
   ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]>
   /**
+   * Builds a commit-time condition proving a Project charter does not name a precedent yet.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project whose charter is checked.
+   * @returns A DynamoDB condition check for the dependent transaction.
+   */
+  createProjectCharterWithoutPrecedentConditionCheck?(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]>
+  /**
    * DynamoDB から sidebar 用の team/project 階層を取得します。
    */
   getProjectDirectory(
@@ -1631,6 +1644,47 @@ export class DynamoDbProjectDirectoryClient {
         ExpressionAttributeValues: {
           ':entryType': 'project',
           ':ownerUserId': ownerUserId,
+          ':projectId': projectId,
+          ':teamId': teamId,
+        },
+      },
+    }
+  }
+
+  /**
+   * Builds a commit-time condition proving a Project charter does not name a precedent yet.
+   *
+   * A copy from a precedent writes the charter that names it last, so a write fenced by this
+   * check fails once any attempt of the copy has finished.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project whose charter is checked.
+   * @returns A DynamoDB condition check on the Project row.
+   */
+  async createProjectCharterWithoutPrecedentConditionCheck(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]> {
+    const { project } = await this.readTeamProjectItem(directoryId, teamId, projectId)
+    return {
+      ConditionCheck: {
+        TableName: this.tableName,
+        Key: { directoryId, entryKey: project.entryKey },
+        ConditionExpression:
+          '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND ' +
+          'attribute_not_exists(#archivedAt) AND attribute_not_exists(#charter.#precedentProjectId)',
+        ExpressionAttributeNames: {
+          '#archivedAt': 'archivedAt',
+          '#charter': 'charter',
+          '#entryType': 'entryType',
+          '#precedentProjectId': 'precedentProjectId',
+          '#projectId': 'projectId',
+          '#teamId': 'teamId',
+        },
+        ExpressionAttributeValues: {
+          ':entryType': 'project',
           ':projectId': projectId,
           ':teamId': teamId,
         },

@@ -491,4 +491,30 @@ describe('Project charter persistence', () => {
       },
     })
   })
+
+  test('builds a commit-time fence that the charter does not name a precedent yet', async () => {
+    const { documentClient } = createFakeDocumentClient([teamRow(), projectRow()])
+    const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+
+    const fence = await client.createProjectCharterWithoutPrecedentConditionCheck(workspaceId, 'core-team', 'refero')
+
+    expect(fence).toEqual({
+      ConditionCheck: {
+        TableName: 'DirectoryTable',
+        Key: { directoryId: workspaceId, entryKey: '000010#000010#PROJECT#refero' },
+        ConditionExpression:
+          '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND ' +
+          'attribute_not_exists(#archivedAt) AND attribute_not_exists(#charter.#precedentProjectId)',
+        ExpressionAttributeNames: {
+          '#archivedAt': 'archivedAt',
+          '#charter': 'charter',
+          '#entryType': 'entryType',
+          '#precedentProjectId': 'precedentProjectId',
+          '#projectId': 'projectId',
+          '#teamId': 'teamId',
+        },
+        ExpressionAttributeValues: { ':entryType': 'project', ':projectId': 'refero', ':teamId': 'core-team' },
+      },
+    })
+  })
 })

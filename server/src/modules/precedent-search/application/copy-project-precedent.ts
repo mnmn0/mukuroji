@@ -161,7 +161,9 @@ export type PrecedentCopyResult = {
  * The new Project ID binds the key to the input: the same key and input always resume the same
  * Project, and the same key with other input is refused before anything is written. Two
  * concurrent requests with one key and different input can at worst make two separate copies,
- * each consistent with its own input.
+ * each consistent with its own input. Concurrent requests with one key and the same input finish
+ * one copy: once one of them writes the charter, the placements and the charter save of the others
+ * fail, and they answer with that copy instead of undoing what members changed since.
  *
  * @param ports - Reads and writes as the caller.
  * @param input - Scope, caller, key, and request.
@@ -222,16 +224,35 @@ export async function copyProjectPrecedent<Planned>(
   if ((await ports.readCharter(project.id)).precedentProjectId === input.projectId) {
     return { project, workItemCount: plan.workItems.length }
   }
-  const workItemCount = await ports.createWorkItems(project.id, plan.workItems)
+  /** Tells whether an attempt with the same key finished the copy, which only it names in the charter. */
+  const finishedElsewhere = async () => (await ports.readCharter(project.id)).precedentProjectId === input.projectId
+  const finished = { project, workItemCount: plan.workItems.length }
+  let workItemCount: number
+  try {
+    workItemCount = await ports.createWorkItems(project.id, plan.workItems)
+  } catch (error) {
+    // Placements stop once the charter names the precedent, so a concurrent attempt with the same
+    // key that finished first makes this one fail: answer with that finished copy instead.
+    if (await finishedElsewhere()) return finished
+    throw error
+  }
   // Read again: creating the Work Items does not change the charter, but a member may have.
   const charter = await ports.readCharter(project.id)
-  await ports.saveCharter(project.id, charter.revision, {
-    ...(request.description ? { description: request.description } : {}),
-    ...(procedure.purpose ? { purpose: procedure.purpose } : {}),
-    plannedStartDate: request.startDate,
-    ...(plan.endDate ? { plannedEndDate: plan.endDate } : {}),
-    tags: procedure.tags,
-  })
+  // A concurrent attempt finished meanwhile; writing the charter again would undo members' edits.
+  if (charter.precedentProjectId === input.projectId) return finished
+  try {
+    await ports.saveCharter(project.id, charter.revision, {
+      ...(request.description ? { description: request.description } : {}),
+      ...(procedure.purpose ? { purpose: procedure.purpose } : {}),
+      plannedStartDate: request.startDate,
+      ...(plan.endDate ? { plannedEndDate: plan.endDate } : {}),
+      tags: procedure.tags,
+    })
+  } catch (error) {
+    // The save is guarded by the revision read above, so a concurrent finish makes it fail.
+    if (await finishedElsewhere()) return finished
+    throw error
+  }
   await ports.afterCopy(project.id)
   return { project, workItemCount }
 }

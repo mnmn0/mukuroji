@@ -216,6 +216,8 @@ export async function preflightProjectTemplateWorkItems(
  * @param teamId - Team that owns the Project.
  * @param projectId - Project created by the application.
  * @param workItems - Expanded template Work Items in parent-before-child order.
+ * @param placementConditionChecks - Further checks every parent link and rank commits with, so a
+ *   caller can stop placements once its own record says the work already finished.
  * @returns IDs of the created Work Items in expansion order.
  */
 export async function createProjectTemplateWorkItems(
@@ -225,6 +227,7 @@ export async function createProjectTemplateWorkItems(
   teamId: string,
   projectId: string,
   workItems: readonly ExpandedProjectTemplateWorkItem[],
+  placementConditionChecks: NonNullable<CreateTeamIssueRequestBody['authorizationConditionChecks']> = [],
 ): Promise<string[]> {
   const directoryId = principal.directoryId
   const team = await readTemplateTargetTeam(directoryId, teamId)
@@ -327,7 +330,7 @@ export async function createProjectTemplateWorkItems(
       hierarchyRank,
       graphRevision,
       configuration,
-      authorizationConditionChecks,
+      [...authorizationConditionChecks, ...placementConditionChecks],
     )
   }
   return createdIds

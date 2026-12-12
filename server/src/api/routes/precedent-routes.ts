@@ -227,8 +227,24 @@ async function copyProjectPrecedentAsCaller(
       }, projectId)
     },
     // The Project ID is the copy's ID, so the Work Item IDs derive from the key and the input too.
-    createWorkItems: async (newProjectId, workItems) =>
-      (await createProjectTemplateWorkItems(c, writer, { id: newProjectId }, teamId, newProjectId, workItems)).length,
+    createWorkItems: async (newProjectId, workItems) => {
+      // Placing a Work Item commits only while the charter does not name the precedent, so once
+      // any attempt with the key finished, a concurrent one cannot undo what members moved since.
+      const unfinished = await workspaceDependencies.projectDirectory.createProjectCharterWithoutPrecedentConditionCheck?.(
+        workspaceId,
+        teamId,
+        newProjectId,
+      )
+      return (await createProjectTemplateWorkItems(
+        c,
+        writer,
+        { id: newProjectId },
+        teamId,
+        newProjectId,
+        workItems,
+        unfinished ? [unfinished] : [],
+      )).length
+    },
     afterCopy: (newProjectId) => projectProjectSearchDocumentBestEffort(workspaceId, teamId, newProjectId, 'precedent copy'),
   }, { workspaceId, teamId, projectId, callerKey: principal.userKey, idempotencyKey, request })
   return {

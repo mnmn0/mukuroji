@@ -143,6 +143,58 @@ describe('copyProjectPrecedent', () => {
     expect(charters).toHaveLength(1)
   })
 
+  test('answers a concurrent attempt with the same key with the copy that finished first', async () => {
+    const { ports, charters, placements } = fakePorts()
+    // Both attempts are past the charter check before either places its Work Items.
+    const entered: Array<() => void> = []
+    const bothEntered = new Promise<void>((resolve) => {
+      ports.createWorkItems = async (_projectId, workItems) => {
+        await new Promise<void>((resume) => {
+          entered.push(resume)
+          if (entered.length === 2) resolve()
+        })
+        // Like the charter fence on every placement: nothing commits once the copy finished.
+        if (charters.length > 0) throw new Error('Placement condition failed.')
+        placements.push(workItems.length)
+        return workItems.length
+      }
+    })
+    const first = copyProjectPrecedent(ports, input)
+    const second = copyProjectPrecedent(ports, input)
+    await bothEntered
+    entered[0]?.()
+    const firstResult = await first
+    entered[1]?.()
+    const secondResult = await second
+    expect(secondResult).toEqual(firstResult)
+    expect(placements).toEqual([1])
+    expect(charters).toHaveLength(1)
+  })
+
+  test('does not write the charter again when a concurrent attempt finished during the placement', async () => {
+    const { ports, charters } = fakePorts()
+    const createWorkItems = ports.createWorkItems
+    ports.createWorkItems = async (projectId, workItems) => {
+      const count = await createWorkItems(projectId, workItems)
+      // Another attempt with the key finishes, and a member edits the charter after it.
+      charters.push({ description: 'Edited by a member', plannedStartDate: '2027-01-04', tags: [] })
+      return count
+    }
+    const result = await copyProjectPrecedent(ports, input)
+    expect(result.workItemCount).toBe(1)
+    expect(charters).toEqual([{ description: 'Edited by a member', plannedStartDate: '2027-01-04', tags: [] }])
+  })
+
+  test('answers with the finished copy when its charter save lost to a concurrent finish', async () => {
+    const { ports, charters } = fakePorts()
+    ports.saveCharter = async () => {
+      charters.push({ plannedStartDate: '2027-01-04', tags: [] })
+      throw new Error('Charter revision changed.')
+    }
+    const result = await copyProjectPrecedent(ports, input)
+    expect(result.workItemCount).toBe(1)
+  })
+
   test('refuses a past Project whose Work Items or hierarchy could not be read whole', async () => {
     const { ports, created, placements } = fakePorts()
     ports.readWorkItemsComplete = async () => false
