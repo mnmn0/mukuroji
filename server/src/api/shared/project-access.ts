@@ -684,6 +684,90 @@ export async function requireTeamConfigurationAdministration(
 }
 
 /**
+ * Reports whether the principal may change the Team's configuration, without failing on a denial.
+ * It answers what a Team configuration change route would decide: Workspace business write, then
+ * `teams.manage` at the Team under Enterprise control, otherwise Team configuration administration.
+ *
+ * @param principal - Authenticated Workspace principal of a read request.
+ * @param teamId - Team that owns the configuration.
+ * @returns Whether a Team configuration change would be allowed.
+ */
+export async function canAdministerTeamConfiguration(
+  principal: WorkspacePrincipal,
+  teamId: string,
+): Promise<boolean> {
+  if (principal.workspaceRole === 'guest') return false
+  // The read route authorized a read permission only, so the change route's `teams.manage` is
+  // evaluated at the Team itself. Holding it also passes the change route's business-write check,
+  // which the read request's own permissions cannot tell.
+  if (principal.enterprisePermissions !== undefined) {
+    return hasEnterprisePermissionAtResource(principal, 'teams.manage', {
+      workspaceId: principal.directoryId,
+      kind: 'team',
+      targetId: teamId,
+    })
+  }
+  if (!canWorkspaceBusinessWrite(principal)) return false
+  return await isAllowed(() => requireTeamConfigurationAdministration(principal, teamId))
+}
+
+/**
+ * Reports whether the principal holds the manager role on the Team, without failing on a denial.
+ * It answers what a change route that requires Workspace business write and the Team manager role
+ * would decide. Under Enterprise control that route accepts `teams.manage` granted at the Team or at
+ * one of its Projects.
+ *
+ * @param principal - Authenticated Workspace principal of a read request.
+ * @param team - Team to check, with its Projects.
+ * @param team.id - Team ID.
+ * @param team.projects - Projects of the Team.
+ * @returns Whether a Team manager change would be allowed.
+ */
+export async function canManageTeamAsManager(
+  principal: WorkspacePrincipal,
+  team: { id: string; projects: readonly { id: string }[] },
+): Promise<boolean> {
+  if (principal.workspaceRole === 'guest') return false
+  // The read request's own Team or Project access and permissions come from a read permission, so
+  // the change route's `teams.manage` is evaluated independently at the Team and at each of its
+  // Projects. Holding it also passes the change route's business-write check.
+  if (principal.enterprisePermissions !== undefined) {
+    const workspaceId = principal.directoryId
+    return hasEnterprisePermissionAtResource(principal, 'teams.manage', { workspaceId, kind: 'team', targetId: team.id }) ||
+      team.projects.some((project) => hasEnterprisePermissionAtResource(principal, 'teams.manage', {
+        workspaceId,
+        kind: 'project',
+        targetId: project.id,
+        parentTeamId: team.id,
+      }))
+  }
+  if (!canWorkspaceBusinessWrite(principal)) return false
+  return await isAllowed(() => requireTeamPermission(principal, team.id, 'manager'))
+}
+
+/**
+ * Runs an authorization check and turns a 403 denial into `false`. Other failures, such as a
+ * missing Team or a failed directory read, are thrown.
+ *
+ * @param check - Authorization check that throws on denial.
+ * @returns Whether the check passed.
+ */
+async function isAllowed(check: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await check()
+    return true
+  } catch (error) {
+    if (
+      (error instanceof ProjectDataError || error instanceof WorkspaceAccessError) &&
+      error.status === 403
+    ) {
+      return false
+    }
+    throw error
+  }
+}
+
+/**
  * Rejects removing a Workspace member who still manages Projects.
  *
  * @param directoryId - Workspace directory ID.
@@ -914,6 +998,10 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
 
   if (error.code === 'ProjectLastManager') {
     return c.json({ message: 'At least one project manager is required.' }, 409)
+  }
+
+  if (error.code === 'ProjectManagerCheckExpired') {
+    return c.json({ code: error.code, message: error.message }, 409)
   }
 
   if (error.code === 'WorkspaceMemberInactive') {

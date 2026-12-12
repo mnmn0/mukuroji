@@ -601,7 +601,7 @@ const enterpriseRoutePermissionRules = [
   {
     method: '*',
     pathPattern: '/api/work-item-configuration*',
-    permission: 'work-items.write',
+    permission: 'workspace.manage',
   },
   {
     method: 'GET',
@@ -621,7 +621,7 @@ const enterpriseRoutePermissionRules = [
   {
     method: '*',
     pathPattern: '/api/teams/:teamId/work-item-configuration*',
-    permission: 'work-items.write',
+    permission: 'teams.manage',
   },
   { method: 'GET', pathPattern: '/api/collections*', permission: 'work-items.read' },
   {
