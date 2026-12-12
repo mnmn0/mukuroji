@@ -163,14 +163,13 @@ async function copyProjectPrecedentAsCaller(
   const reader = createProjectPrecedentReader(principal, teamId, projectId, {
     hierarchyAllowance: PRECEDENT_COPY_MAX_WORK_ITEMS,
   })
-  let pastProject: ReturnType<typeof reader.requireProject> | undefined
   let pastWorkItems: ReturnType<typeof reader.readWorkItems> | undefined
   const sharedReader: typeof reader = {
     ...reader,
-    requireProject: () => (pastProject ??= reader.requireProject()),
     readWorkItems: () => (pastWorkItems ??= reader.readWorkItems()),
   }
   const { project, workItemCount } = await copyProjectPrecedent<ExpandedProjectTemplateWorkItem>({
+    // Read again by the procedure, so a Project reopened in between is still refused.
     readPrecedentProject: async () => ({ closed: (await sharedReader.requireProject()).lifecycleState === 'closed' }),
     // The procedure is not sent as a body, so it keeps every placed Work Item.
     readProcedure: () => readProjectPrecedent(sharedReader, { teamId, projectId }, { fitResponse: false }),
