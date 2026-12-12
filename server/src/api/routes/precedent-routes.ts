@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono'
 import {
   parsePrecedentSearchRequest,
   parseCreateProjectFromPrecedentRequest,
+  PROJECT_PRECEDENT_MAX_WORK_ITEMS,
   type CreateProjectFromPrecedentRequest,
   type CreateProjectFromPrecedentResponse,
   type WorkItemScheduleCalendarPolicy,
@@ -160,7 +161,12 @@ async function copyProjectPrecedentAsCaller(
     readWorkItems: () => (pastWorkItems ??= reader.readWorkItems()),
   }
   const { project, workItemCount } = await copyProjectPrecedent<ExpandedProjectTemplateWorkItem>({
-    readProcedure: () => readProjectPrecedent(sharedReader, { teamId, projectId }),
+    // The procedure is not sent as a body, so it keeps every placed Work Item.
+    readProcedure: () => readProjectPrecedent(sharedReader, { teamId, projectId }, { fitResponse: false }),
+    readWorkItemsComplete: async () => {
+      const workItems = await sharedReader.readWorkItems()
+      return !workItems.incomplete && workItems.value.length <= PROJECT_PRECEDENT_MAX_WORK_ITEMS
+    },
     readCalendarPolicy: () => readWorkspaceWorkItemCalendarPolicy(workspaceId, { teamId }),
     readSourceCalendarPolicies: async () => {
       const [workItems, pastProject] = await Promise.all([

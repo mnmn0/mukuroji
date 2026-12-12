@@ -2,6 +2,7 @@ import type { CreateProjectFromPrecedentRequest, CreateProjectFromPrecedentRespo
 import { useEffect, useRef, useState } from 'react'
 import { createMutationRequestContext, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
 import { createProjectFromPrecedent, ProjectPrecedentApiError } from '../api/projectPrecedent'
+import { readPrecedentCopyRefusal, type PrecedentCopyRefusal } from '../model/precedentCopyRefusal'
 
 /** Inputs of the precedent copy controller. */
 export type UseCopyProjectPrecedentOptions = {
@@ -25,8 +26,8 @@ export type CopyProjectPrecedentController = {
   isCopying: boolean
   /** Whether the last copy failed. */
   hasError: boolean
-  /** Whether the server refused the last copy's input, so the same request cannot succeed. */
-  isInvalidRequest: boolean
+  /** Why the server refused the last copy, when the same request cannot succeed. */
+  refusal?: PrecedentCopyRefusal
   /** Creates the new Project from the request and opens it. */
   copy: (request: CreateProjectFromPrecedentRequest) => Promise<void>
 }
@@ -49,7 +50,7 @@ export function useCopyProjectPrecedent({
 }: UseCopyProjectPrecedentOptions): CopyProjectPrecedentController {
   const [isCopying, setIsCopying] = useState(false)
   const [hasError, setHasError] = useState(false)
-  const [isInvalidRequest, setIsInvalidRequest] = useState(false)
+  const [refusal, setRefusal] = useState<PrecedentCopyRefusal>()
   const [pending, setPending] = useState<{ request: string, context: MutationRequestContext }>()
   // A copy keeps running after the screen is left; it then only finishes its writes and reload.
   // The route reuses this screen for another past Project, so leaving it also means the scope
@@ -69,7 +70,7 @@ export function useCopyProjectPrecedent({
     setPending(undefined)
     setIsCopying(false)
     setHasError(false)
-    setIsInvalidRequest(false)
+    setRefusal(undefined)
   }
 
   /** Sends the request, reusing the key of an unfinished identical submission. */
@@ -81,7 +82,7 @@ export function useCopyProjectPrecedent({
     setPending({ request: key, context })
     setIsCopying(true)
     setHasError(false)
-    setIsInvalidRequest(false)
+    setRefusal(undefined)
     /** Tells whether the member is still on this screen for the past Project the copy was sent for. */
     const isCurrent = () => generation.current === submittedGeneration
     try {
@@ -100,11 +101,11 @@ export function useCopyProjectPrecedent({
       // starts a new one; any other failure keeps the key so a retry resumes the same Project.
       if (error instanceof ProjectPrecedentApiError && error.code === 'PrecedentCopyConflict') setPending(undefined)
       setHasError(true)
-      setIsInvalidRequest(error instanceof ProjectPrecedentApiError && error.code === 'InvalidPrecedentCopy')
+      setRefusal(error instanceof ProjectPrecedentApiError ? readPrecedentCopyRefusal(error.code) : undefined)
     } finally {
       if (isCurrent()) setIsCopying(false)
     }
   }
 
-  return { isCopying, hasError, isInvalidRequest, copy }
+  return { isCopying, hasError, ...(refusal ? { refusal } : {}), copy }
 }

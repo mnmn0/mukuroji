@@ -10,6 +10,7 @@ import {
   PROJECT_RAID_TEXT_MAX_LENGTH,
   PROJECT_RAID_TITLE_MAX_LENGTH,
   WORK_ITEM_TITLE_MAX_LENGTH,
+  type ProjectPrecedentResponse,
 } from '@mukuroji/contracts'
 import { expect, test } from 'bun:test'
 import type { ProcedureStumbleSource } from './build-project-procedure'
@@ -266,4 +267,18 @@ test('fits titles within their limits together with long decisions and log entri
   expect(placed).toBeGreaterThan(0)
   expect(placed).toBeLessThan(PROJECT_PRECEDENT_MAX_WORK_ITEMS)
   expect(response.incomplete).toBe(true)
+})
+
+test('keeps every placed Work Item when the procedure is not sent as a response', async () => {
+  const workItems = Array.from({ length: PROJECT_PRECEDENT_MAX_WORK_ITEMS }, (_, index) => ({
+    ...workItem(String(index)),
+    title: '"\\'.repeat(1_000),
+  }))
+  const { reader } = createFakeReader({ workItems })
+  const target = { teamId: 'core', projectId: 'billing' }
+  /** Counts the Work Items a procedure placed under its steps. */
+  const placed = (response: ProjectPrecedentResponse) => response.steps.flatMap((step) => step.done).length
+  const trimmed = await readProjectPrecedent(reader, target)
+  const whole = await readProjectPrecedent(reader, target, { fitResponse: false })
+  expect(placed(whole)).toBeGreaterThan(placed(trimmed))
 })

@@ -7,6 +7,7 @@ import {
 import { useId, useState, type FormEvent } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { createPrecedentCopyDescription } from '../model/precedentCopyDescription'
+import type { PrecedentCopyRefusal } from '../model/precedentCopyRefusal'
 
 /** Props of the form that creates a Project with the same steps. */
 export type ProjectPrecedentCopyFormProps = {
@@ -19,10 +20,11 @@ export type ProjectPrecedentCopyFormProps = {
   /** Whether the last request failed. */
   hasError: boolean
   /**
-   * Whether the server refused the request itself, such as too many Work Items or steps that are
-   * gone, so sending it again cannot work.
+   * Why the server refused the last request, when sending it again cannot work: `invalid` for the
+   * request itself, such as too many Work Items or steps that are gone, and `incomplete` for a
+   * past Project too large to read whole.
    */
-  isInvalidRequest?: boolean
+  refusal?: PrecedentCopyRefusal
   /** Sends the request. */
   onSubmit: (request: CreateProjectFromPrecedentRequest) => void
   /** Localized message resolver. */
@@ -39,10 +41,10 @@ export type ProjectPrecedentCopyFormProps = {
 export function ProjectPrecedentCopyForm({
   defaultStartDate,
   hasError,
-  isInvalidRequest = false,
   isSubmitting,
   onSubmit,
   procedure,
+  refusal,
   t,
 }: ProjectPrecedentCopyFormProps) {
   const headingId = useId()
@@ -103,6 +105,7 @@ export function ProjectPrecedentCopyForm({
             id={nameId}
             maxLength={PROJECT_PRECEDENT_COPY_NAME_MAX_LENGTH}
             onChange={(event) => setName(event.target.value)}
+            required
             value={name}
           />
         </div>
@@ -112,6 +115,7 @@ export function ProjectPrecedentCopyForm({
             className={fieldClassName}
             id={startId}
             onChange={(event) => setStartDate(event.target.value)}
+            required
             type="date"
             value={startDate}
           />
@@ -126,7 +130,7 @@ export function ProjectPrecedentCopyForm({
             value={description}
           />
         </div>
-        {hasError ? <p className="text-app-caption font-semibold text-[var(--workbench-danger)]" role="alert">{t(isInvalidRequest ? 'precedent.copy.invalid' : 'precedent.copy.error')}</p> : null}
+        {hasError ? <p className="text-app-caption font-semibold text-[var(--workbench-danger)]" role="alert">{t(refusal === 'invalid' ? 'precedent.copy.invalid' : refusal === 'incomplete' ? 'precedent.copy.incomplete' : 'precedent.copy.error')}</p> : null}
         <button
           className="workbench-button-primary min-h-[44px] w-fit px-4 disabled:cursor-not-allowed disabled:opacity-50"
           disabled={!canSubmit}

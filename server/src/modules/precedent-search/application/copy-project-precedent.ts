@@ -22,6 +22,11 @@ export type PrecedentCopyErrorCode =
   | 'PrecedentCopyConflict'
   /** The caller's Workspace role changed while copying; a retry with the same key resumes the copy. */
   | 'PrecedentCopyAuthorizationChanged'
+  /**
+   * The past Project's Work Items or their hierarchy could not be read whole, so a step could lose
+   * children; the copy is refused before anything is written.
+   */
+  | 'PrecedentProcedureIncomplete'
 
 /** A precedent copy the caller has to change before sending again. */
 export class PrecedentCopyError extends Error {
@@ -78,8 +83,16 @@ export type PrecedentCopyPlan<Planned> = {
  * the same authorization, audit, and transaction rules as the routes they come from.
  */
 export type PrecedentCopyPorts<Planned> = {
-  /** Reads the past Project's procedure, refusing a Project the caller may not read. */
+  /**
+   * Reads the past Project's procedure with every placed Work Item, refusing a Project the caller
+   * may not read.
+   */
   readProcedure: () => Promise<ProjectPrecedentResponse>
+  /**
+   * Tells whether the past Project's Work Items and their hierarchy were read whole, so every
+   * step keeps all of its children. Links and other records left out do not count.
+   */
+  readWorkItemsComplete: () => Promise<boolean>
   /** Reads the working calendar of the Team, which the new Project's Work Items are laid out with. */
   readCalendarPolicy: () => Promise<WorkItemScheduleCalendarPolicy>
   /**
@@ -160,7 +173,14 @@ export async function copyProjectPrecedent<Planned>(
   input: PrecedentCopyInput,
 ): Promise<PrecedentCopyResult> {
   const { request } = input
+  // The procedure read authorizes the past Project, so the Work Items are checked after it.
   const procedure = await ports.readProcedure()
+  if (!(await ports.readWorkItemsComplete())) {
+    throw new PrecedentCopyError(
+      'PrecedentProcedureIncomplete',
+      'The past Project has more Work Items than a copy can read. Its steps cannot be copied.',
+    )
+  }
   const known = new Set(procedure.steps.map((step) => step.workItemId))
   if (request.stepWorkItemIds.some((id) => !known.has(id))) {
     throw new PrecedentCopyError('InvalidPrecedentCopy', 'Every chosen step must be a step of the past Project.')
@@ -196,17 +216,22 @@ export async function copyProjectPrecedent<Planned>(
   // every Work Item can be created, so nothing is written for a plan that cannot finish.
   if (earlier.length === 0) await ports.preflightWorkItems(plan.workItems)
   const project = await ports.createProposedProject(copyId, request.name)
-  const charter = await ports.readCharter(project.id)
-  if (charter.precedentProjectId !== input.projectId) {
-    await ports.saveCharter(project.id, charter.revision, {
-      ...(request.description ? { description: request.description } : {}),
-      ...(procedure.purpose ? { purpose: procedure.purpose } : {}),
-      plannedStartDate: request.startDate,
-      ...(plan.endDate ? { plannedEndDate: plan.endDate } : {}),
-      tags: procedure.tags,
-    })
+  // The charter naming the precedent is written last, so it records that the copy finished: a
+  // resend of a finished copy returns it without placing the Work Items again, which would undo
+  // what members changed since.
+  if ((await ports.readCharter(project.id)).precedentProjectId === input.projectId) {
+    return { project, workItemCount: plan.workItems.length }
   }
   const workItemCount = await ports.createWorkItems(project.id, plan.workItems)
+  // Read again: creating the Work Items does not change the charter, but a member may have.
+  const charter = await ports.readCharter(project.id)
+  await ports.saveCharter(project.id, charter.revision, {
+    ...(request.description ? { description: request.description } : {}),
+    ...(procedure.purpose ? { purpose: procedure.purpose } : {}),
+    plannedStartDate: request.startDate,
+    ...(plan.endDate ? { plannedEndDate: plan.endDate } : {}),
+    tags: procedure.tags,
+  })
   await ports.afterCopy(project.id)
   return { project, workItemCount }
 }

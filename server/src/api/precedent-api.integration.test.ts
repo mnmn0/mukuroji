@@ -10,6 +10,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { InMemoryPlanningClient, PlanningError } from '../modules/planning/planning'
+import { ProjectDataError } from '../modules/directory'
 import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
@@ -314,6 +315,36 @@ test('writes each copied Work Item only while the caller keeps their authorizati
       }),
     }))
   }
+})
+
+test('refuses a precedent copy whose Work Item hierarchy cannot be read whole, before creating anything', async () => {
+  const createdProjects: unknown[] = []
+  configureFakeProjectClients(true, {
+    role: 'manager',
+    workspaceRole: 'admin',
+    projectCreateHook: (input) => {
+      createdProjects.push(input)
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const [firstStep] = procedure.steps
+  if (!firstStep) throw new Error('The fake Project has no step.')
+  // The Team grew past the hierarchy read limit after the procedure was shown.
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  setTestAppDependencies({
+    teamIssues: {
+      ...teamIssues,
+      async getTeamHierarchyEntries() {
+        throw new ProjectDataError(413, 'WorkItemListLimitExceeded', 'Too many Work Items to read.')
+      },
+    },
+  })
+  const body = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [firstStep.workItemId] }
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-incomplete')
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
+  expect(createdProjects).toEqual([])
 })
 
 test('refuses a precedent copy from a member who cannot create Projects, or with an unknown step', async () => {

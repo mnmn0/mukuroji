@@ -85,6 +85,7 @@ export const precedentMessages = {
   'precedent.copy.submitting': '作っています',
   'precedent.copy.error': 'Project を作れませんでした。時間をおいてもう一度試してください。',
   'precedent.copy.invalid': 'この内容では Project を作れません。手順を減らすか、画面を読み直して残っている手順を選び直してください。',
+  'precedent.copy.incomplete': 'この Project はタスクが多すぎて、手順とその下のタスクを全部読み取れないため、同じ手順では作れません。',
   'precedent.agentReady': '任せられる',
   'search.mode.label': '検索の種類',
 } as const

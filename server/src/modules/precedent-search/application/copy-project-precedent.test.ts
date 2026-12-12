@@ -78,8 +78,10 @@ const input: PrecedentCopyInput = {
 function fakePorts(existingIds: string[] = [], archivedIds: string[] = []) {
   const created: string[] = []
   const charters: PrecedentCopyCharter[] = []
+  const placements: number[] = []
   const ports: PrecedentCopyPorts<AutomationProjectTemplateWorkItem> = {
     readProcedure: async () => procedure,
+    readWorkItemsComplete: async () => true,
     readCalendarPolicy: async () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
     readSourceCalendarPolicies: async () => ({ byWorkItemId: new Map(), project: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY }),
     planWorkItems: (template) => ({ workItems: template, endDate: '2027-01-06' }),
@@ -95,19 +97,25 @@ function fakePorts(existingIds: string[] = [], archivedIds: string[] = []) {
     saveCharter: async (_projectId, _revision, charter) => {
       charters.push(charter)
     },
-    createWorkItems: async (_projectId, workItems) => workItems.length,
+    createWorkItems: async (_projectId, workItems) => {
+      placements.push(workItems.length)
+      return workItems.length
+    },
     afterCopy: async () => {},
   }
-  return { ports, created, charters }
+  return { ports, created, charters, placements }
 }
 
 describe('copyProjectPrecedent', () => {
-  test('creates the proposed Project once and resumes it for the same key and input', async () => {
-    const { ports, created, charters } = fakePorts()
+  test('creates the proposed Project once and returns the finished copy for the same key and input', async () => {
+    const { ports, created, charters, placements } = fakePorts()
     const first = await copyProjectPrecedent(ports, input)
     const again = await copyProjectPrecedent(ports, input)
     expect(again.project.id).toBe(first.project.id)
+    expect(again.workItemCount).toBe(first.workItemCount)
     expect(created).toEqual([first.project.id])
+    // A finished copy does not place its Work Items again, so later edits stay.
+    expect(placements).toEqual([1])
     expect(charters).toEqual([{
       purpose: 'Move billing',
       plannedStartDate: '2027-01-04',
@@ -115,6 +123,33 @@ describe('copyProjectPrecedent', () => {
       tags: ['billing'],
     }])
     expect(first.workItemCount).toBe(1)
+  })
+
+  test('resumes the Work Items of a copy that stopped before its charter was written', async () => {
+    const { ports, charters, placements } = fakePorts()
+    const saveCharter = ports.saveCharter
+    let failCharter = true
+    ports.saveCharter = async (...args) => {
+      if (failCharter) {
+        failCharter = false
+        throw new Error('Charter write failed.')
+      }
+      await saveCharter(...args)
+    }
+    await expect(copyProjectPrecedent(ports, input)).rejects.toThrow('Charter write failed.')
+    expect(charters).toEqual([])
+    await copyProjectPrecedent(ports, input)
+    expect(placements).toEqual([1, 1])
+    expect(charters).toHaveLength(1)
+  })
+
+  test('refuses a past Project whose Work Items or hierarchy could not be read whole', async () => {
+    const { ports, created, placements } = fakePorts()
+    ports.readWorkItemsComplete = async () => false
+    const error = await copyProjectPrecedent(ports, input).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
+    expect(created).toEqual([])
+    expect(placements).toEqual([])
   })
 
   test('refuses the same key with other input before writing anything', async () => {

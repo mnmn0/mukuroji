@@ -64,7 +64,7 @@ export function ProjectPrecedentPage() {
               <ProjectPrecedentCopyForm
                 defaultStartDate={formatLocalIsoDate(new Date())}
                 hasError={copier.hasError}
-                isInvalidRequest={copier.isInvalidRequest}
+                {...(copier.refusal ? { refusal: copier.refusal } : {})}
                 isSubmitting={copier.isCopying}
                 // A newly read procedure starts a fresh form.
                 key={`${read.data.teamId}/${read.data.projectId}`}

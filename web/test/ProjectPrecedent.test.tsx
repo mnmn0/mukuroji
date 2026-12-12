@@ -134,20 +134,28 @@ describe('getProjectPrecedent', () => {
 describe('ProjectPrecedentCopyForm', () => {
   test('tells the member to change the request when the server refused its input', () => {
     /** Renders the form after a failed copy. */
-    const renderFailed = (isInvalidRequest: boolean) => renderToStaticMarkup(
+    const renderFailed = (refusal?: 'invalid' | 'incomplete') => renderToStaticMarkup(
       <ProjectPrecedentCopyForm
         defaultStartDate="2027-01-04"
         hasError
-        isInvalidRequest={isInvalidRequest}
+        {...(refusal ? { refusal } : {})}
         isSubmitting={false}
         onSubmit={() => undefined}
         procedure={projectPrecedentFixture}
         t={t}
       />,
     )
-    expect(renderFailed(true)).toContain(t('precedent.copy.invalid'))
-    expect(renderFailed(true)).not.toContain(t('precedent.copy.error'))
-    expect(renderFailed(false)).toContain(t('precedent.copy.error'))
+    expect(renderFailed('invalid')).toContain(t('precedent.copy.invalid'))
+    expect(renderFailed('invalid')).not.toContain(t('precedent.copy.error'))
+    expect(renderFailed('incomplete')).toContain(t('precedent.copy.incomplete'))
+    expect(renderFailed()).toContain(t('precedent.copy.error'))
+  })
+
+  test('marks the name and the start date as required', () => {
+    const html = renderToStaticMarkup(
+      <ProjectPrecedentCopyForm defaultStartDate="2027-01-04" hasError={false} isSubmitting={false} onSubmit={() => undefined} procedure={projectPrecedentFixture} t={t} />,
+    )
+    expect(html.match(/<input[^>]*required=""[^>]*>/gu)?.filter((input) => !input.includes('type="checkbox"'))).toHaveLength(2)
   })
 
   test('starts with every step chosen and the lessons first in the description', () => {
