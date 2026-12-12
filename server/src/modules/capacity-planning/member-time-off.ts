@@ -161,6 +161,19 @@ export class MemberTimeOffService implements MemberTimeOffReader {
   }
 
   /**
+   * Reads the newest connection generation of a calendar whose reads are forgotten, such as by a
+   * disconnect.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member whose calendar it is.
+   * @param source - Calendar connected per member, such as Google Calendar.
+   * @returns The newest forgotten generation, or `undefined` when none was forgotten.
+   */
+  async readForgottenGeneration(workspaceId: string, memberId: string, source: CalendarTimeOffSource): Promise<number | undefined> {
+    return (await this.repository.get(workspaceId, memberId)).forgottenGeneration?.[source]
+  }
+
+  /**
    * Excludes one event from time off, or includes it again.
    *
    * @param workspaceId - Workspace identifier.

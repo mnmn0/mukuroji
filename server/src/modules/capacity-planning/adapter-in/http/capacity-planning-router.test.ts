@@ -522,6 +522,39 @@ describe('createCapacityPlanningRouter', () => {
     })
   })
 
+  test('does not show the account just connected as failed when another tab disconnected it before the answer', async () => {
+    const { googlePorts, router, timeOff } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const get = googlePorts.repository.get.bind(googlePorts.repository)
+    let unreadable = false
+    const reads = spyOn(googlePorts.repository, 'get').mockImplementation(async (workspaceId: string, memberId: string) => {
+      if (unreadable) throw new Error('unavailable')
+      return await get(workspaceId, memberId)
+    })
+    // The first read is not stored; meanwhile another tab disconnects, and then the connection cannot
+    // be read again for the answer.
+    const replace = spyOn(timeOff, 'replaceSource').mockImplementation(async () => {
+      await router.request('/api/me/calendar-time-off/google/connection', { method: 'DELETE', headers })
+      unreadable = true
+      throw new Error('unavailable')
+    })
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    let connected: Response
+    try {
+      connected = await router.request('/api/me/calendar-time-off/google/connection', { method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }) })
+    } finally {
+      warn.mockRestore()
+      replace.mockRestore()
+      reads.mockRestore()
+    }
+
+    expect(connected.status).toBe(200)
+    expect((await connected.json()).connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
+  })
+
   test('shows the connected account in the time-off answers that do not read the calendar', async () => {
     const { googlePorts, router, timeOff } = createFixture({ google: true })
     const headers = { Authorization: 'Bearer token' }

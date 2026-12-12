@@ -92,7 +92,7 @@ describe('GoogleCalendarConnectionService', () => {
     expect(JSON.stringify(pending)).not.toContain(state)
     expect(pending?.expiresAt).toBe('2026-08-01T00:10:00.000Z')
 
-    expect(await service.complete('workspace-1', 'member-1', { state, code: 'code-1' }, Date.now() + 1_000)).toEqual({ connected: true, accountName: 'one@gmail.com' })
+    expect(await service.complete('workspace-1', 'member-1', { state, code: 'code-1' }, Date.now() + 1_000)).toEqual({ connected: true, accountName: 'one@gmail.com', generation: 3 })
     const stored = await repository.get('workspace-1', 'member-1')
     expect(stored.pending).toBeUndefined()
     expect(stored.credential).toMatchObject({ accountName: 'one@gmail.com', connectedAt: '2026-08-01T00:00:00.000Z' })
@@ -250,7 +250,7 @@ describe('GoogleCalendarConnectionService', () => {
   })
 
   test('does not revoke the grant when another attempt is exchanging its code as a superseded one fails', async () => {
-    const holder: { service?: GoogleCalendarConnectionService, later?: Promise<{ connected: boolean, accountName?: string }> } = {}
+    const holder: { service?: GoogleCalendarConnectionService, later?: Promise<{ connected: boolean, accountName?: string, generation?: number }> } = {}
     let answerLater: (() => void) | undefined
     const laterAnswered = new Promise<void>((resolve) => { answerLater = resolve })
     let reachLater: (() => void) | undefined
@@ -284,17 +284,17 @@ describe('GoogleCalendarConnectionService', () => {
     } finally {
       answerLater?.()
     }
-    expect(await holder.later).toEqual({ connected: true, accountName: 'one@gmail.com' })
+    expect(await holder.later).toEqual({ connected: true, accountName: 'one@gmail.com', generation: 6 })
     expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
   })
   test('does not revoke the removed token when the member connects again while the disconnect finishes', async () => {
     const fixture = createFixture()
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
-    const forget = fixture.timeOff.forgetGeneration.bind(fixture.timeOff)
+    const save = fixture.repository.save.bind(fixture.repository)
     let reconnected = false
-    spyOn(fixture.timeOff, 'forgetGeneration').mockImplementation(async (...args) => {
-      await forget(...args)
-      if (reconnected) return
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
+      if (reconnected || !record.disconnected) return
       reconnected = true
       // Another tab connects the same account before the disconnect reaches Google.
       await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)
@@ -477,24 +477,69 @@ describe('GoogleCalendarConnectionService', () => {
     expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
   })
 
-  test('revokes the removed token even when its events cannot be dropped at the disconnect', async () => {
+  test('keeps the account and its token when its events cannot be dropped at the disconnect', async () => {
     const fixture = createFixture()
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
-    spyOn(fixture.timeOff, 'forgetGeneration').mockRejectedValue(new Error('unavailable'))
+    spyOn(fixture.timeOff, 'planForgetGeneration').mockRejectedValue(new Error('unavailable'))
 
     await expect(fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)).rejects.toThrow('unavailable')
 
-    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
+    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeDefined()
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
+  })
+
+  test('drops the events of the removed account in the same write as the disconnect', async () => {
+    const fixture = createFixture()
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const entry = { id: 'old', source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } }
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry], startedAt: '2026-07-31T23:00:00.000Z', generation: await generationOf(fixture.repository) })
+    const save = fixture.repository.save.bind(fixture.repository)
+    const timeOffWrites: boolean[] = []
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      if (record.disconnected) timeOffWrites.push(options?.timeOff !== undefined)
+      await save(record, expectedRevision, options)
+    })
+
+    await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+
+    expect(timeOffWrites).toEqual([true])
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries).toEqual([])
     expect(fixture.calls).toContain('revoke:refresh-1')
+  })
+
+  test('revokes the removed token when the disconnect was saved but its answer was lost', async () => {
+    const fixture = createFixture()
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const save = fixture.repository.save.bind(fixture.repository)
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
+      if (record.disconnected) throw new Error('timeout')
+    })
+
+    await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+
+    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual(['revoke:refresh-1'])
+  })
+
+  test('fails a disconnect whose answer was lost when the record does not show it was saved', async () => {
+    const fixture = createFixture()
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    spyOn(fixture.repository, 'save').mockRejectedValue(new Error('timeout'))
+
+    await expect(fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)).rejects.toThrow('timeout')
+
+    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeDefined()
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
   })
   test('revokes the removed token when another disconnect lands before it reaches Google', async () => {
     const fixture = createFixture()
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
-    const forget = fixture.timeOff.forgetGeneration.bind(fixture.timeOff)
+    const save = fixture.repository.save.bind(fixture.repository)
     let again = false
-    spyOn(fixture.timeOff, 'forgetGeneration').mockImplementation(async (...args) => {
-      await forget(...args)
-      if (again) return
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
+      if (again || !record.disconnected) return
       again = true
       // The member presses disconnect again, in another tab, while the first one finishes.
       await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
@@ -782,8 +827,14 @@ describe('GoogleCalendarTimeOffReader', () => {
     const { calls, cipher, reader, service } = createFixture()
     await service.complete('workspace-1', 'member-1', { state: await begin(service), code: 'code-1' }, Date.now() + 1_000)
     spyOn(cipher, 'decrypt').mockRejectedValue(new Error('kms down'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
 
-    expect(await reader.read('workspace-1', member, window)).toEqual({ status: 'failed', accountName: 'one@gmail.com', entries: [], generation: 3 })
+    try {
+      expect(await reader.read('workspace-1', member, { ...window, correlationId: 'request-10' })).toEqual({ status: 'failed', accountName: 'one@gmail.com', entries: [], generation: 3 })
+      expect(warn).toHaveBeenCalledWith(JSON.stringify({ message: 'The Google Calendar token could not be decrypted to read.', correlationId: 'request-10', error: 'Error' }))
+    } finally {
+      warn.mockRestore()
+    }
     expect(calls.filter((call) => call.startsWith('refresh:'))).toEqual([])
   })
 
@@ -800,10 +851,26 @@ describe('GoogleCalendarTimeOffReader', () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
 
     try {
-      expect(await reader.read('workspace-1', member, window)).toEqual({ status: 'failed', accountName: 'one@gmail.com', entries: [], generation: 3 })
+      expect(await reader.read('workspace-1', member, { ...window, correlationId: 'request-11' })).toEqual({ status: 'failed', accountName: 'one@gmail.com', entries: [], generation: 3 })
+      expect(warn).toHaveBeenCalledWith(JSON.stringify({ message: 'The Google Calendar connection could not be read again after a read.', correlationId: 'request-11', error: 'Error' }))
     } finally {
       warn.mockRestore()
     }
+  })
+
+  test('stores nothing, and logs the request, when the OAuth client cannot be read now', async () => {
+    const { api, calls, cipher, repository, service } = createFixture()
+    await service.complete('workspace-1', 'member-1', { state: await begin(service), code: 'code-1' }, Date.now() + 1_000)
+    const unreadable = new GoogleCalendarTimeOffReader({ config: { read: async () => { throw new Error('secrets down') } }, repository, cipher, api })
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      expect(await unreadable.read('workspace-1', member, { ...window, correlationId: 'request-12' })).toBeUndefined()
+      expect(warn).toHaveBeenCalledWith(JSON.stringify({ message: 'The Google Calendar secret cannot be read now.', correlationId: 'request-12', error: 'Error' }))
+    } finally {
+      warn.mockRestore()
+    }
+    expect(calls.some((call) => call.startsWith('refresh:'))).toBe(false)
   })
 
   test('stores nothing when the connection cannot be read before the read starts', async () => {
