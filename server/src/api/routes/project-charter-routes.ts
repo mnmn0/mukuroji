@@ -164,6 +164,8 @@ function readProjectRoute(c: Context) {
  * @param projectId - The new Project.
  * @param body - Charter replacement with its expected revision.
  * @param precedentProjectId - Past Project of the same Team the Project was created from.
+ * @param keepStoredPeople - Whether the owner and sponsor already stored keep their snapshots
+ *   instead of being resolved again, for a charter members saved before the copy finished.
  * @returns The committed charter state.
  */
 export async function saveProjectCharterFromPrecedent(
@@ -173,6 +175,7 @@ export async function saveProjectCharterFromPrecedent(
   projectId: string,
   body: unknown,
   precedentProjectId: string,
+  keepStoredPeople = false,
 ) {
   return await updateProjectCharterUseCase(
     {
@@ -184,7 +187,7 @@ export async function saveProjectCharterFromPrecedent(
     { workspaceId: principal.directoryId, teamId, projectId },
     body,
     (update) => createApiMutationContext(c, principal, update),
-    { projectId: precedentProjectId },
+    { projectId: precedentProjectId, keepStoredPeople },
   )
 }
 

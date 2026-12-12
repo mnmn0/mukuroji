@@ -388,6 +388,15 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
   setTestAppDependencies({
     teamIssues: {
       ...teamIssues,
+      /**
+       * Reads the Team's WBS padded with other Projects' Work Items to one past the usual limit,
+       * returning at most `limit + 1` entries so a reader sees the `limit + 1` sentinel it checks.
+       *
+       * @param directoryId - The Workspace whose Team is read.
+       * @param teamId - The Team whose WBS is read.
+       * @param limit - The most entries the reader accepts; one more means the WBS is past it.
+       * @returns The real entries followed by the padding, cut to `limit + 1`.
+       */
       async getTeamHierarchyEntries(directoryId, teamId, limit) {
         const entries = await readEntries(directoryId, teamId, limit)
         const [template] = entries

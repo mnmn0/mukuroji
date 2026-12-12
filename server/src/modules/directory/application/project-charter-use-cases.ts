@@ -98,7 +98,10 @@ export type UpdateProjectCharterPorts<TFence, TAudit> = {
  * @param scope - Project whose charter is replaced; the caller already authorized it.
  * @param body - Untrusted request body.
  * @param auditContext - Builds the audit context of the request.
- * @param precedent - Past Project a new Project is created from; omitted, the stored precedent is kept.
+ * @param precedent - Past Project a new Project is created from; omitted, the stored precedent is
+ *   kept. With `keepStoredPeople`, an owner or sponsor that is already the stored one keeps its
+ *   stored snapshot instead of being resolved again, so linking a precedent to a charter members
+ *   saved does not re-check people nobody named in this write.
  * @returns The committed charter state.
  */
 export async function updateProjectCharterUseCase<TFence, TAudit>(
@@ -106,19 +109,35 @@ export async function updateProjectCharterUseCase<TFence, TAudit>(
   scope: ProjectCharterScope,
   body: unknown,
   auditContext: (update: Record<string, unknown>) => TAudit,
-  precedent?: { projectId: string },
+  precedent?: { projectId: string; keepStoredPeople?: boolean },
 ): Promise<ProjectCharterState> {
   const update = readProjectCharterUpdate(body)
   if (!update.ok) throw new ProjectDataError(400, update.code, update.message)
   // Only a Project created from a precedent names one; an ordinary edit keeps what is stored. The
   // write is compare-and-swap on the revision, so the value read here is the one being replaced.
-  const precedentProjectId = precedent?.projectId ??
-    (await ports.store.getProjectCharter(scope.workspaceId, scope.teamId, scope.projectId)).charter.precedentProjectId
-  const resolve = (userId: string | undefined) =>
-    userId === undefined ? undefined : ports.resolvePerson(scope.workspaceId, userId)
+  const stored = precedent === undefined || precedent.keepStoredPeople === true
+    ? (await ports.store.getProjectCharter(scope.workspaceId, scope.teamId, scope.projectId)).charter
+    : undefined
+  const precedentProjectId = precedent?.projectId ?? stored?.precedentProjectId
+  const kept = precedent?.keepStoredPeople === true ? stored : undefined
+  /**
+   * Resolves one charter person, keeping the stored snapshot when the caller asked for it.
+   *
+   * @param userId - Member key from the update.
+   * @param storedPerson - The same role's person on the stored charter, when kept.
+   * @returns The resolved person, or nothing when the update names none.
+   */
+  const resolve = async (
+    userId: string | undefined,
+    storedPerson: ProjectCharterPerson | undefined,
+  ): Promise<ResolvedProjectCharterPerson<TFence> | undefined> => {
+    if (userId === undefined) return undefined
+    if (storedPerson !== undefined && storedPerson.userId === userId) return { person: storedPerson }
+    return await ports.resolvePerson(scope.workspaceId, userId)
+  }
   const [owner, sponsor] = await Promise.all([
-    resolve(update.value.ownerUserId),
-    resolve(update.value.sponsorUserId),
+    resolve(update.value.ownerUserId, kept?.owner),
+    resolve(update.value.sponsorUserId, kept?.sponsor),
   ])
   const charter = createProjectCharter(update.value, {
     ...(owner === undefined ? {} : { owner: owner.person }),

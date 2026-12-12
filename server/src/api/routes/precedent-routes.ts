@@ -229,11 +229,12 @@ async function copyProjectPrecedentAsCaller(
     },
     saveCharter: async (newProjectId, expectedRevision, charter) => {
       // The write is guarded by the revision the copy read, so a charter changed since fails it.
+      // A charter members saved keeps its people as saved, since the copy names nobody new.
       const stored = await workspaceDependencies.projectDirectory.getProjectCharter(workspaceId, teamId, newProjectId)
       await saveProjectCharterFromPrecedent(c, writer, teamId, newProjectId, {
         expectedRevision,
         charter: mergePrecedentCopyCharter(stored, charter),
-      }, projectId)
+      }, projectId, stored.revision > 0)
     },
     // The Project ID is the copy's ID, so the Work Item IDs derive from the key and the input too.
     createWorkItems: async (newProjectId, workItems) => {

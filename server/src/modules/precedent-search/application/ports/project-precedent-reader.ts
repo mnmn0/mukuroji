@@ -30,7 +30,6 @@ export type PrecedentProcedureWorkItem = ProcedureWorkItemSource & {
   calendarPolicy?: WorkItemScheduleCalendarPolicy
 }
 
-/** A part of the Project's records, and whether some of it was left out. */
 /** The Project's Work Items as one read of them gave them. */
 export type PrecedentWorkItemsRead = PartialRead<readonly PrecedentProcedureWorkItem[]> & {
   /**
@@ -40,6 +39,7 @@ export type PrecedentWorkItemsRead = PartialRead<readonly PrecedentProcedureWork
   beyondHierarchyLimit?: boolean
 }
 
+/** A part of the Project's records, and whether some of it was left out. */
 export type PartialRead<T> = {
   /** What was read. */
   value: T
