@@ -1794,6 +1794,19 @@ test('shows an overload notification only through a readable Project that has th
     headers: { Authorization: 'Bearer test-token' },
   })).status).toBe(200)
   expect(unique.visibility).toEqual(new Map([[named.id, true]]))
+  // An archived Project of another Team with the same ID still leaves the membership ambiguous.
+  configureFakeProjectClients(true, {
+    workspaceRole: 'member',
+    teamProjects: [{ id: 'refero', name: 'Refero', tone: 'blue' }],
+    archivedProjectOwnerTeamIds: { refero: ['other-team'] },
+    projectAccesses: [{ projectId: 'refero', role: 'viewer', teamId: 'core-team' }],
+  })
+  const archivedOwner = createNotificationVisibilityProbe([named])
+  setTestAppDependencies({ notifications: archivedOwner.client })
+  expect((await app.request('/api/notifications', {
+    headers: { Authorization: 'Bearer test-token' },
+  })).status).toBe(200)
+  expect(archivedOwner.visibility).toEqual(new Map([[named.id, false]]))
 
   // A Workspace guest cannot open workload planning, so a readable Project does not admit it.
   configureFakeProjectClients(true, {

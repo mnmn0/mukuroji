@@ -705,6 +705,24 @@ export async function createNotificationVisibilityFilter(
     }
     return writers
   }
+  const projectOwnerTeamIds = new Map<string, Promise<string[]>>()
+  /**
+   * Reports whether a Project ID belongs to one Team only, archived Project rows included, once
+   * per Project ID.
+   *
+   * @param teamId - Team the caller attributes the Project to.
+   * @param projectId - Project identifier.
+   * @returns Whether that Team is the Project's only owner.
+   */
+  const isProjectOwnedOnlyBy = async (teamId: string, projectId: string) => {
+    let owners = projectOwnerTeamIds.get(projectId)
+    if (!owners) {
+      owners = workspaceDependencies.projectDirectory.listProjectOwnerTeamIds(principal.directoryId, projectId)
+      projectOwnerTeamIds.set(projectId, owners)
+    }
+    const resolved = await owners
+    return resolved.length === 1 && resolved[0] === teamId
+  }
   /**
    * Reports whether the principal can still read the member an overload notification names.
    *
@@ -715,7 +733,8 @@ export async function createNotificationVisibilityFilter(
    *
    * @param notification - Stored workload overload notification.
    * Project member rows carry no Team, so only Projects whose owning Team is unique in the
-   * directory count as proof that the member belongs to the notification's Team.
+   * directory, archived Project rows included, count as proof that the member belongs to the
+   * notification's Team.
    *
    * @returns Whether one of the member's current Projects in the Team is readable.
    */
@@ -731,11 +750,11 @@ export async function createNotificationVisibilityFilter(
     const projects = (directory.teams.find((team) => team.id === teamId)?.projects ?? [])
       .filter((project) =>
         (!notification.projectId || project.id === notification.projectId) &&
-        // Member rows carry no Team, so a Project ID shared by several Teams proves nothing.
-        projectTeamIds.get(project.id)?.size === 1 &&
         (teamGranted || workItemReadableProjectScopeKeys.has(`${teamId}\0${project.id}`))
       )
     for (const project of projects) {
+      // Member rows carry no Team, so a Project ID another Team also holds, even archived, proves nothing.
+      if (!await isProjectOwnedOnlyBy(teamId, project.id)) continue
       if ((await readProjectWriterKeys(teamId, project.id)).has(member)) return true
     }
     return false

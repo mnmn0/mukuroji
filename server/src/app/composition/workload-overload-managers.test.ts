@@ -35,11 +35,22 @@ test('adds Project-scoped Enterprise managers to the roster, not Team-wide manag
    * @param targetId - Project ID.
    * @returns The Project scope.
    */
-  const project = (targetId: string) => ({ workspaceId: 'w', kind: 'project' as const, targetId, parentTeamId: 'core' })
+  const project = (targetId: string): EnterpriseRoleAssignment['scope'] => ({ workspaceId: 'w', kind: 'project', targetId, parentTeamId: 'core' })
 
   const result = addEnterpriseProjectManagers(rosters, {
-    customRoles: [],
+    // A role that manages the Project without reading its Work Items could not be delivered to.
+    customRoles: [{
+      workspaceId: 'w',
+      roleId: 'custom:budget-owner',
+      name: 'Budget owner',
+      permissions: ['projects.read', 'projects.manage'],
+      guestAssignable: false,
+      revision: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }],
     roleAssignments: [
+      assignment('budget@example.com', 'custom:budget-owner', project('api')),
       assignment('Lead@Example.com', 'project:manager', project('web')),
       assignment('pm@example.com', 'project:manager', project('web')),
       assignment('viewer@example.com', 'project:viewer', project('api')),
