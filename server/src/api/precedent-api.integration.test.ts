@@ -594,11 +594,11 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
  * stops before its top-level Work Item is ranked, then sends the copy again.
  *
  * @param archive - When a member archives the copy's top-level Work Item: never, before the
- *   retry, or while the retry reads the WBS for the ranks. An archived one leaves the retry
- *   reading the WBS still cut at the limit.
+ *   retry, or while the retry reads the WBS for the ranks; or deletes it during that read. An
+ *   archived or deleted one leaves the retry reading the WBS still cut at the limit.
  * @returns The retry's status, the Work Items it placed, and the copy's charter afterwards.
  */
-async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry') {
+async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry') {
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let createdWorkItems = 0
   // Whether the copy's Work Items exist, as they do once the first attempt created them.
@@ -607,6 +607,8 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   let archived = false
   // Whether the retry has reached the copy's own Work Items, past reading the past Project.
   let readingCopy = false
+  // Whether a member deleted the copy's top-level Work Item while the retry read the WBS.
+  let deleted = false
   configureFakeProjectClients(true, {
     projectLifecycleStates: { 'core-team/refero': 'closed' },
     role: 'manager',
@@ -618,7 +620,10 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
       }
     },
     detailReadHook: async (issueId) => {
-      if (issueId.includes('_wbs_') && !copiedExist) throw { status: 404, code: 'TeamIssueNotFound', message: 'Issue was not found.' }
+      // The copy's Work Item is missing only until the first attempt created it.
+      if (issueId.includes('_wbs_') && !copiedExist && createdWorkItems === 0) {
+        throw { status: 404, code: 'TeamIssueNotFound', message: 'Issue was not found.' }
+      }
     },
     issueCreateHook: () => {
       createdWorkItems += 1
@@ -660,16 +665,19 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
     teamIssues: {
       ...teamIssues,
       /**
-       * Reads a Work Item, with the copy's first one archived once a member archived it.
+       * Reads a Work Item, with the copy's first one archived or deleted once a member did so.
        *
        * @param directoryId - The Workspace whose Team is read.
        * @param teamId - The Team that owns the Work Item.
        * @param issueId - The Work Item read.
        * @param readOptions - Options passed through to the fake.
-       * @returns The Work Item, archived when it is the copy's first one.
+       * @returns The Work Item, archived when it is the copy's first one; a deleted one is not found.
        */
       async getTeamIssueDetail(directoryId, teamId, issueId, readOptions) {
         if (copyId !== '' && issueId.startsWith(`${copyId}_wbs_`)) readingCopy = true
+        if (deleted && issueId === `${copyId}_wbs_0`) {
+          throw { status: 404, code: 'TeamIssueNotFound', message: 'Issue was not found.' }
+        }
         const detail = await readDetail(directoryId, teamId, issueId, readOptions)
         return archived && issueId === `${copyId}_wbs_0`
           ? { ...detail, issue: { ...detail.issue, archivedAt: '2027-01-01T00:00:00.000Z' } }
@@ -700,6 +708,7 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
         if (createdWorkItems === 0 || (copiedExist && !readingCopy)) return entries
         // Archived after the retry read the copy's Work Items, and before this read for the ranks.
         if (archive === 'duringRetry' && readingCopy) archived = true
+        if (archive === 'deletedDuringRetry' && readingCopy) deleted = true
         return Array.from({ length: limit + 1 }, (_unused, index) => ({
           issue: { ...template.issue, id: `other-${index}`, assignedProjectId: 'other' },
           hierarchyRank: `a${String(index).padStart(5, '0')}`,
@@ -744,6 +753,13 @@ test('finishes a precedent copy whose only top-level Work Item a member archived
 
 test('finishes a precedent copy whose top-level Work Item a member archived while the retry read the WBS', async () => {
   const retry = await copyPrecedentAfterCutRanks('duringRetry')
+  expect(retry.status).toBe(201)
+  expect(retry.placements.map((placement) => placement.workItemId)).not.toContain(`${retry.copyId}_wbs_0`)
+  expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
+})
+
+test('finishes a precedent copy whose top-level Work Item a member deleted while the retry read the WBS', async () => {
+  const retry = await copyPrecedentAfterCutRanks('deletedDuringRetry')
   expect(retry.status).toBe(201)
   expect(retry.placements.map((placement) => placement.workItemId)).not.toContain(`${retry.copyId}_wbs_0`)
   expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
