@@ -550,15 +550,15 @@ async function executeAutomationTemplateApplication(
         planningEntities,
       )
       const createsContent = expandedWorkItems.length > 0 || planningEntities.length > 0
-      /** Builds the receipt result once the number of Planning entities that exist is known. */
-      const createResult = (planningEntityCount: number) => ({
+      /** Builds the receipt result once the numbers of Planning entities and dependencies that exist are known. */
+      const createResult = (planningEntityCount: number, dependencyCount = templateDependencies.length) => ({
         kind: 'project' as const,
         teamId: target.teamId,
         projectId: application.id,
         name: names.nameJa,
         ...(expandedWorkItems.length > 0 ? { workItemCount: expandedWorkItems.length } : {}),
         ...(planningEntityCount > 0 ? { planningEntityCount } : {}),
-        ...(templateDependencies.length > 0 ? { dependencyCount: templateDependencies.length } : {}),
+        ...(dependencyCount > 0 ? { dependencyCount } : {}),
       })
       // A retry of a WBS application resumes with the Project that an earlier attempt created.
       const existingProject = createsContent
@@ -610,7 +610,7 @@ async function executeAutomationTemplateApplication(
         )
       }
       if (createsContent) {
-        const workItemIds = expandedWorkItems.length > 0
+        const { workItemIds, deletedIds } = expandedWorkItems.length > 0
           ? await createProjectTemplateWorkItems(
               c,
               principal,
@@ -618,8 +618,13 @@ async function executeAutomationTemplateApplication(
               target.teamId,
               response.project.id,
               expandedWorkItems,
+              [],
+              undefined,
+              false,
+              // Only an application whose Project already existed may have created Work Items.
+              existingProject !== undefined,
             )
-          : []
+          : { workItemIds: [], deletedIds: new Set<string>() }
         // Milestones left out under a Phase someone archived or moved are not counted.
         const planningEntityCount = await createProjectTemplatePlanningEntities(
           c,
@@ -629,13 +634,15 @@ async function executeAutomationTemplateApplication(
           response.project.id,
           planningEntities,
         )
-        await createProjectTemplateDependencies(
+        // Dependencies left out at Work Items a member deleted are not counted.
+        const dependencyCount = await createProjectTemplateDependencies(
           principal,
           application,
           target.teamId,
           templateDependencies,
           expandedWorkItems,
           workItemIds,
+          deletedIds,
         )
         const {
           runnerLeaseExpiresAt: _runnerLeaseExpiresAt,
@@ -648,7 +655,7 @@ async function executeAutomationTemplateApplication(
             ...base,
             status: 'succeeded',
             revision: application.revision + 1,
-            result: createResult(planningEntityCount),
+            result: createResult(planningEntityCount, dependencyCount),
             updatedAt: new Date().toISOString(),
           },
           application.revision,
@@ -831,12 +838,21 @@ async function saveTemplateApplicationFailureState(
   await automationDependencies.ruleTemplates.saveTemplateApplication(failed, application.revision)
 }
 
+/**
+ * Tells whether a failure ends the template application for good. The applier's authorization
+ * changing midway, such as their member version moving on, is not terminal: the application goes
+ * back to pending so the next authorized request resumes the remaining Work Items.
+ *
+ * @param error - Failure of the application run.
+ * @returns Whether the application is saved as failed.
+ */
 function isTerminalTemplateApplicationError(
   error: unknown,
 ): error is AutomationError | WorkItemConfigurationError | ProjectDataError {
   if (error instanceof AutomationError) return error.category !== 'unavailable' && !error.retryable
   return (error instanceof WorkItemConfigurationError || error instanceof ProjectDataError) &&
-    error.status < 500
+    error.status < 500 &&
+    error.code !== 'WorkItemAuthorizationChanged'
 }
 
 /**

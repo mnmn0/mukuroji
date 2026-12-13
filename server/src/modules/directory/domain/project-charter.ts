@@ -325,6 +325,7 @@ export function decideProjectLifecycleTransition(
  *
  * @param update - Normalized update.
  * @param people - Display snapshots of the referenced owner and sponsor.
+ * @param precedentProjectId - Past Project this Project was created from, kept across edits.
  * @returns The charter to persist.
  */
 export function createProjectCharter(
@@ -335,6 +336,7 @@ export function createProjectCharter(
     /** Resolved sponsor, required when the update names one. */
     sponsor?: ProjectCharterPerson
   },
+  precedentProjectId?: string,
 ): ProjectCharter {
   return {
     ...(update.code === undefined ? {} : { code: update.code }),
@@ -346,6 +348,7 @@ export function createProjectCharter(
     ...(update.plannedEndDate === undefined ? {} : { plannedEndDate: update.plannedEndDate }),
     tags: [...update.tags],
     repositoryUrls: [...update.repositoryUrls],
+    ...(precedentProjectId === undefined ? {} : { precedentProjectId }),
   }
 }
 
@@ -392,7 +395,9 @@ export function isStoredProjectCharter(value: unknown): value is ProjectCharter 
     (value.owner !== undefined && !isStoredProjectCharterPerson(value.owner)) ||
     (value.sponsor !== undefined && !isStoredProjectCharterPerson(value.sponsor)) ||
     !Array.isArray(value.tags) ||
-    !Array.isArray(value.repositoryUrls)
+    !Array.isArray(value.repositoryUrls) ||
+    (value.precedentProjectId !== undefined &&
+      (typeof value.precedentProjectId !== 'string' || value.precedentProjectId.length === 0))
   ) {
     return false
   }
@@ -439,6 +444,7 @@ export function listChangedProjectCharterFields(before: ProjectCharter, after: P
     'plannedEndDate',
     'tags',
     'repositoryUrls',
+    'precedentProjectId',
   ]
   return fields.filter((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]))
 }

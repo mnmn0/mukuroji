@@ -99,6 +99,11 @@ export type ProjectCharter = {
   tags: string[]
   /** Related source repository HTTPS URLs. */
   repositoryUrls: string[]
+  /**
+   * Past Project of the same Team this Project was created from with the same steps (#865,
+   * ADR 0136). Set only when the Project is created from a precedent; charter edits keep it.
+   */
+  precedentProjectId?: string
 }
 
 /** Charter fields shown in the Project directory. */

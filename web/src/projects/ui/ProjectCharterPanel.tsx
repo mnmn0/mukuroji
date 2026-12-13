@@ -254,6 +254,19 @@ export function ProjectCharterPanel({
         </div>
       </div>
 
+      {state.charter.precedentProjectId ? (
+        <p className="text-sm font-medium text-fg-505967">
+          {t('projects.charter.precedent')}{' '}
+          <Link
+            className="font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
+            data-testid="project-charter-precedent"
+            to={`/projects/${encodeURIComponent(state.charter.precedentProjectId)}/precedent?${new URLSearchParams({ teamId: state.teamId }).toString()}`}
+          >
+            {t('projects.charter.precedent.open')}
+          </Link>
+        </p>
+      ) : null}
+
       {state.lifecycleState === 'closed' ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
           <p className="text-sm font-semibold text-fg-slate-700">{t('projects.charter.lifecycle.closedNotice')}</p>

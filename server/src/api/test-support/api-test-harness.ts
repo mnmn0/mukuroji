@@ -2133,6 +2133,18 @@ function configureFakeProjectClients(
     changedTeamKeyPrefixes.get(teamId)
       ?? options.teamWorkItemKeyPrefixes?.[teamId]
       ?? { lastNumber: 0, previousPrefixes: [] }
+  /** Work Items created through this fake, by Team, which its WBS lists after the fixture ones. */
+  const createdTeamIssues = new Map<string, CanonicalWorkItem[]>()
+  /**
+   * Whether a Work Item ID is one a template application creates that this fake has not created,
+   * so its detail read finds nothing until it is created, as in the stored table.
+   *
+   * @param teamId - Team that would own the Work Item.
+   * @param issueId - Work Item ID read.
+   * @returns True for an uncreated template Work Item ID.
+   */
+  const isUncreatedTemplateWorkItem = (teamId: string, issueId: string) =>
+    /_wbs_\d+$/.test(issueId) && !createdTeamIssues.get(teamId)?.some((issue) => issue.id === issueId)
   const createFakeTeamIssues = (teamId: string) =>
     Array.from({ length: options.teamIssueCount ?? 1 }, (_, index) => ({
       schemaVersion: WORK_ITEM_SCHEMA_VERSION,
@@ -2727,7 +2739,12 @@ function configureFakeProjectClients(
             nameJa: 'コアチーム',
             nameEn: 'Core Team',
             projects: [
-              { id: 'refero', nameJa: 'Refero', nameEn: 'Refero', tone: 'blue' },
+              ...(options.teamProjects ?? [{ id: 'refero', name: 'Refero', tone: 'blue' }]).map((project) => ({
+                id: project.id,
+                nameJa: project.name,
+                nameEn: project.name,
+                tone: project.tone,
+              })),
               {
                 id: 'old-project',
                 nameJa: '旧プロジェクト',
@@ -2861,6 +2878,10 @@ function configureFakeProjectClients(
       /** Returns a copy of the stored charter state, so callers cannot mutate the fake's state. */
       async getProjectCharter(_directoryId, teamId, projectId) {
         return structuredClone(readProjectCharterState(teamId, projectId))
+      },
+      /** Tells whether a charter update was saved for the Project. */
+      async isProjectCharterSaved(_directoryId, teamId, projectId) {
+        return projectCharterUpdates.some((update) => update.teamId === teamId && update.projectId === projectId)
       },
       /** Returns copies of the stored charter states of the Team's Projects that exist. */
       async listProjectCharters(directoryId, teamId, projectIds) {
@@ -3243,6 +3264,21 @@ function configureFakeProjectClients(
     },
     teamIssues: {
       /**
+       * Reads a fake Team's Work Items for its hierarchy, in creation order.
+       *
+       * @param _directoryId - Workspace ID.
+       * @param teamId - Team whose Work Items are read.
+       * @returns The fake Work Items of the Team not deleted or archived, ranked in creation order.
+       */
+      async getTeamHierarchyEntries(_directoryId, teamId) {
+        // Like the stored WBS, Work Items created through this fake are listed after the others.
+        // Deleted and archived Work Items are left out, as the stored WBS leaves them out; each one
+        // listed keeps the rank its position gives it among all of them.
+        return [...createFakeTeamIssues(teamId), ...(createdTeamIssues.get(teamId) ?? [])]
+          .map((issue, index) => ({ issue, hierarchyRank: `m${String(index).padStart(4, '0')}` }))
+          .filter(({ issue }) => !deletedIssueIds.has(issue.id) && !options.detailArchivedIssueIds?.includes(issue.id))
+      },
+      /**
        * Derives member index references from every fake Team partition, like the stored index.
        *
        * @param directoryId - Workspace ID.
@@ -3413,7 +3449,10 @@ function configureFakeProjectClients(
           issueId,
           ...(readOptions ? { readOptions } : {}),
         })
-        await options.detailReadHook?.(issueId)
+        // A Work Item this fake created exists from then on, whatever the hook says of others.
+        if (!createdTeamIssues.get(teamId)?.some((issue) => issue.id === issueId)) {
+          await options.detailReadHook?.(issueId)
+        }
 
         if (options.detailReadError) {
           throw options.detailReadError
@@ -3422,12 +3461,26 @@ function configureFakeProjectClients(
         if (
           issueId === 'wireframe' ||
           deletedIssueIds.has(issueId) ||
-          options.detailMissingIssueIds?.includes(issueId)
+          options.detailMissingIssueIds?.includes(issueId) ||
+          isUncreatedTemplateWorkItem(teamId, issueId)
         ) {
           throw {
             status: 404,
             code: 'TeamIssueNotFound',
             message: 'Issue was not found.',
+          }
+        }
+        // A Work Item this fake created reads back as stored, its Project and schedule included.
+        const stored = createdTeamIssues.get(teamId)?.find((issue) => issue.id === issueId)
+        if (stored) {
+          return {
+            issue: {
+              ...stored,
+              ...(options.detailArchivedIssueIds?.includes(issueId)
+                ? { archivedAt: '2026-06-09T00:00:00.000Z', archivedBy: 'demo@example.com' }
+                : {}),
+            },
+            activity: [],
           }
         }
         const workflowStatusId = options.detailWorkflowStatusIds?.[detailReadIndex] ??
@@ -3517,11 +3570,12 @@ function configureFakeProjectClients(
         })
 
         const schedule = resolveApiTestWorkItemSchedule(input.schedule)
-        return {
+        const created = {
           issue: {
             schemaVersion: WORK_ITEM_SCHEMA_VERSION,
             revision: 1,
-            id: 'new-issue',
+            // Like the DynamoDB adapter, a create with a deterministic ID stores it under that ID.
+            id: typeof input.idempotencyResourceId === 'string' ? input.idempotencyResourceId : 'new-issue',
             teamId,
             assignedProjectId: typeof input.assignedProjectId === 'string'
               ? input.assignedProjectId
@@ -3553,8 +3607,13 @@ function configureFakeProjectClients(
             createdAt: '2026-06-08T00:00:00.000Z',
             updatedAt: '2026-06-08T00:00:00.000Z',
             source: 'dynamodb',
-          },
+          } satisfies CanonicalWorkItem,
         }
+        const stored = createdTeamIssues.get(teamId) ?? []
+        if (!stored.some((issue) => issue.id === created.issue.id)) {
+          createdTeamIssues.set(teamId, [...stored, created.issue])
+        }
+        return created
       },
       async updateTeamIssue(directoryId, teamId, issueId, input, actorUserId, _auditContext, idempotency) {
         await options.issueUpdateHook?.({

@@ -27,15 +27,18 @@ const HIERARCHY_READ_ATTEMPTS = 3
  * @param directoryId - Workspace directory ID.
  * @param teamId - Team whose hierarchy is read.
  * @param isReadable - Whether the reader may see a Work Item.
+ * @param maxItems - Most non-archived Work Items the Team may have to be read at once; only a
+ *   caller that bounds its own extra reads may raise it above {@link WORK_ITEM_HIERARCHY_MAX_ITEMS}.
  * @returns Readable nodes in outline order with WBS numbers and roll-ups.
  * @throws ProjectDataError `413 WorkItemListLimitExceeded` when the Team has more than
- *   {@link WORK_ITEM_HIERARCHY_MAX_ITEMS} non-archived Work Items.
+ *   `maxItems` non-archived Work Items.
  * @throws ProjectDataError `503 WorkItemHierarchyUnavailable` when the adapter cannot read it.
  */
 export async function readTeamWorkItemHierarchy(
   directoryId: string,
   teamId: string,
   isReadable: (issue: TeamIssueResponseItem) => boolean,
+  maxItems = WORK_ITEM_HIERARCHY_MAX_ITEMS,
 ): Promise<TeamWorkItemHierarchyResponse> {
   const { teamIssues, workItemConfigurations } = workItemDependencies
   if (!teamIssues.getTeamHierarchyEntries) {
@@ -53,12 +56,12 @@ export async function readTeamWorkItemHierarchy(
     : (await workItemConfigurations.listRelationGraph(directoryId, teamId)).graphRevision
   /** Reads the Team's Work Items, refusing a Team too large to read at once. */
   const readEntries = async () => {
-    const read = await getTeamHierarchyEntries(directoryId, teamId, WORK_ITEM_HIERARCHY_MAX_ITEMS)
-    if (read.length > WORK_ITEM_HIERARCHY_MAX_ITEMS) {
+    const read = await getTeamHierarchyEntries(directoryId, teamId, maxItems)
+    if (read.length > maxItems) {
       throw new ProjectDataError(
         413,
         'WorkItemListLimitExceeded',
-        `This Team has more than ${WORK_ITEM_HIERARCHY_MAX_ITEMS} Work Items, so its hierarchy ` +
+        `This Team has more than ${maxItems} Work Items, so its hierarchy ` +
           'cannot be read at once. Archive finished Work Items to read it.',
       )
     }

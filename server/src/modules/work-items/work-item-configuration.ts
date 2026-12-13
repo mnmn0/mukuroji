@@ -919,6 +919,8 @@ type RelationTransactionInput = {
   edgeMutations: NonNullable<TransactWriteCommandInput['TransactItems']>
   /** Configuration guards appended after the relation rows. */
   configurationConditionChecks: NonNullable<TransactWriteCommandInput['TransactItems']>
+  /** Caller authorization checks appended after the configuration guards. */
+  authorizationConditionChecks?: NonNullable<TransactWriteCommandInput['TransactItems']>
   /** Endpoint audit events appended after the relation rows and guards. */
   auditPuts: NonNullable<TransactWriteCommandInput['TransactItems']>
   /** Caller writes, such as an idempotency receipt, appended after every other item. */
@@ -1072,6 +1074,8 @@ export type WorkItemConfigurationClient = {
    * @param input - Child, observed current parent, and requested next parent snapshots.
    * @param configurationConditionChecks - Configuration guards committed with the new parent link.
    * @param audit - Request audit input for the endpoint events committed with a parent change.
+   * @param authorizationConditionChecks - Caller authorization checks committed with every write,
+   *   so a caller suspended or stripped of a grant meanwhile writes nothing.
    * @returns The previous and next parent IDs with the resulting graph revision.
    */
   replaceParent(
@@ -1080,6 +1084,7 @@ export type WorkItemConfigurationClient = {
     input: ReplaceWorkItemParentInput,
     configurationConditionChecks?: NonNullable<TransactWriteCommandInput['TransactItems']>,
     audit?: WorkItemRelationAuditInput,
+    authorizationConditionChecks?: NonNullable<TransactWriteCommandInput['TransactItems']>,
   ): Promise<WorkItemParentMutationResponse>
 }
 
@@ -2402,6 +2407,7 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
    * @param input - Child, observed current parent, and requested next parent snapshots.
    * @param configurationConditionChecks - Configuration guards committed with the new parent link.
    * @param audit - Request audit input for the endpoint events committed with a parent change.
+   * @param authorizationConditionChecks - Caller authorization checks committed with every write.
    * @returns The previous and next parent IDs with the resulting graph revision.
    */
   async replaceParent(
@@ -2410,6 +2416,7 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
     input: ReplaceWorkItemParentInput,
     configurationConditionChecks: NonNullable<TransactWriteCommandInput['TransactItems']> = [],
     audit?: WorkItemRelationAuditInput,
+    authorizationConditionChecks: NonNullable<TransactWriteCommandInput['TransactItems']> = [],
   ): Promise<WorkItemParentMutationResponse> {
     await this.ensureTable()
     this.assertRelationAuditInput(workspaceId, audit)
@@ -2469,6 +2476,7 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
             )],
             [child],
           ),
+          authorizationConditionChecks,
         )
         return { previousParentWorkItemId, parentWorkItemId, graphRevision }
       }
@@ -2563,6 +2571,7 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
         ...added.map((relation) => createRelationPut(this.tableName, workspaceId, teamId, relation)),
       ],
       configurationConditionChecks: normalized.nextParent ? configurationConditionChecks : [],
+      authorizationConditionChecks,
       auditPuts: this.createRelationAuditPuts(workspaceId, teamId, audit, createdAt, graph.revision + 1, [
         {
           workItemId: child.workItemId,
@@ -2637,6 +2646,7 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
    *   reorder, checked again in the transaction; omitted for a top-level Work Item.
    * @param createAuditPuts - Builds the reorder audit event Puts committed with the rank, given the
    *   commit timestamp and the graph revision the reorder writes.
+   * @param authorizationConditionChecks - Caller authorization checks committed with the rank.
    * @returns The graph revision after the reorder.
    */
   private async writeHierarchyRank(
@@ -2653,6 +2663,7 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
       occurredAt: string,
       graphRevision: number,
     ) => NonNullable<TransactWriteCommandInput['TransactItems']> = () => [],
+    authorizationConditionChecks: NonNullable<TransactWriteCommandInput['TransactItems']> = [],
   ): Promise<number> {
     const item = createRelationEndpointTransactionItem(
       this.workItemsTableName,
@@ -2682,6 +2693,7 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
                 ...authorization.configurationConditionChecks,
               ]
             : []),
+          ...authorizationConditionChecks,
           // Audit Puts come last so the fence indexes checked below keep their positions.
           ...createAuditPuts(new Date().toISOString(), graph.revision + 1),
         ],
@@ -2689,6 +2701,9 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
       return graph.revision + 1
     } catch (error) {
       const itemCount = 2 + (authorization ? 1 + authorization.configurationConditionChecks.length : 0)
+      if (authorizationConditionChecks.some((_, index) => isTransactionConditionalFailureAt(error, itemCount + index))) {
+        throw createRelationAuthorizationChangedError()
+      }
       if (Array.from({ length: itemCount }, (_, index) => index)
         .some((index) => isTransactionConditionalFailureAt(error, index))) {
         throw new WorkItemConfigurationError(
@@ -3290,16 +3305,28 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
    * @param workspaceId - Workspace that owns the relation graph.
    * @param teamId - Team whose relation graph is read.
    * @returns Current positive revision, or zero before graph metadata exists.
+   * @throws WorkItemConfigurationError `503 WorkItemRelationGraphUnavailable` when DynamoDB
+   *   throttles the read or fails on its side, so a caller can retry or report it as temporary.
    */
   async getRelationGraphRevision(workspaceId: string, teamId: string): Promise<number> {
-    const response = await this.documentClient.send(new GetCommand({
-      TableName: this.tableName,
-      Key: {
-        scopeKey: createWorkItemConfigurationScopeKey(workspaceId, 'team', teamId),
-        recordKey: RELATION_GRAPH_RECORD_KEY,
-      },
-      ConsistentRead: true,
-    }))
+    let response: GetCommandOutput
+    try {
+      response = await this.documentClient.send(new GetCommand({
+        TableName: this.tableName,
+        Key: {
+          scopeKey: createWorkItemConfigurationScopeKey(workspaceId, 'team', teamId),
+          recordKey: RELATION_GRAPH_RECORD_KEY,
+        },
+        ConsistentRead: true,
+      }))
+    } catch (error) {
+      if (!isTransientDynamoDbReadError(error)) throw error
+      throw new WorkItemConfigurationError(
+        503,
+        'WorkItemRelationGraphUnavailable',
+        'The relation graph revision could not be read now. Retry the request.',
+      )
+    }
     if (!response.Item) {
       return 0
     }
@@ -3437,6 +3464,7 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
       graphMutation,
       ...input.edgeMutations,
       ...input.configurationConditionChecks,
+      ...(input.authorizationConditionChecks ?? []),
       ...input.auditPuts,
       ...(input.coWrites ?? []),
     ]
@@ -3458,6 +3486,12 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
           'WorkItemConfigurationRevisionConflict',
           'Work Item configuration changed during the relation mutation.',
         )
+      }
+      const authorizationConditionStartIndex = configurationConditionStartIndex + input.configurationConditionChecks.length
+      if ((input.authorizationConditionChecks ?? []).some((_, index) =>
+        isTransactionConditionalFailureAt(error, authorizationConditionStartIndex + index)
+      )) {
+        throw createRelationAuthorizationChangedError()
       }
       if (isPermanentTransactionRejection(error)) {
         throw createRelationStoragePermanentError()
@@ -5062,6 +5096,20 @@ function isPermanentTransactionRejection(error: unknown) {
 }
 
 /**
+ * Creates the error for a relation or rank write whose caller lost the authorization it was
+ * checked with before the commit.
+ *
+ * @returns `409 WorkItemAuthorizationChanged`, the same code a Work Item write reports.
+ */
+function createRelationAuthorizationChangedError() {
+  return new WorkItemConfigurationError(
+    409,
+    'WorkItemAuthorizationChanged',
+    'Work Item authorization changed during the relation mutation.',
+  )
+}
+
+/**
  * Creates the non-retryable error for a relation or rank write that storage rejected.
  *
  * @returns `502 WorkItemRelationStoragePermanent`, which is neither a conflict nor transient.
@@ -5121,4 +5169,28 @@ function toPersistenceError(error: unknown) {
     code,
     'Work Item configuration storage is unavailable.',
   )
+}
+
+/** DynamoDB error names that mean a read can succeed when it is sent again. */
+const TRANSIENT_DYNAMODB_READ_ERROR_NAMES = [
+  'ProvisionedThroughputExceededException',
+  'ThrottlingException',
+  'RequestLimitExceeded',
+  'InternalServerError',
+  'TimeoutError',
+]
+
+/**
+ * Tells whether a DynamoDB read failed for a reason a later attempt can get past: throttling, a
+ * timeout, or a failure on the service side.
+ *
+ * @param error - Error thrown by the DynamoDB document client.
+ * @returns Whether the read is worth sending again.
+ */
+function isTransientDynamoDbReadError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  if (TRANSIENT_DYNAMODB_READ_ERROR_NAMES.includes(error.name)) return true
+  const metadata: unknown = Reflect.get(error, '$metadata')
+  const status = typeof metadata === 'object' && metadata !== null ? Reflect.get(metadata, 'httpStatusCode') : undefined
+  return typeof status === 'number' && status >= 500
 }

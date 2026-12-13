@@ -117,6 +117,26 @@ describe('Project charter persistence', () => {
     })
   })
 
+  test('tells a saved charter from one only a lifecycle change moved', async () => {
+    const { documentClient } = createFakeDocumentClient([
+      teamRow(),
+      projectRow({ lifecycleState: 'on-hold', charterRevision: 1 }),
+      projectRow({
+        entryKey: '000010#000020#PROJECT#billing',
+        projectId: 'billing',
+        projectSortOrder: 20,
+        nameJa: 'Billing',
+        nameEn: 'Billing',
+        charterRevision: 1,
+        charter: { tags: [], repositoryUrls: [] },
+      }),
+    ])
+    const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+
+    await expect(client.isProjectCharterSaved(workspaceId, 'core-team', 'refero')).resolves.toBe(false)
+    await expect(client.isProjectCharterSaved(workspaceId, 'core-team', 'billing')).resolves.toBe(true)
+  })
+
   test('reads several charters of one Team with one directory query', async () => {
     let queries = 0
     const { documentClient } = createFakeDocumentClient([
@@ -488,6 +508,57 @@ describe('Project charter persistence', () => {
           ':projectId': 'refero',
           ':teamId': 'core-team',
         },
+      },
+    })
+  })
+
+  test('builds a commit-time fence that a precedent is still closed and not archived', async () => {
+    const { documentClient } = createFakeDocumentClient([teamRow(), projectRow()])
+    const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+
+    const fence = await client.createClosedProjectConditionCheck(workspaceId, 'core-team', 'refero')
+
+    expect(fence).toEqual({
+      ConditionCheck: {
+        TableName: 'DirectoryTable',
+        Key: { directoryId: workspaceId, entryKey: '000010#000010#PROJECT#refero' },
+        ConditionExpression:
+          '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND ' +
+          'attribute_not_exists(#archivedAt) AND #lifecycleState = :closed',
+        ExpressionAttributeNames: {
+          '#archivedAt': 'archivedAt',
+          '#entryType': 'entryType',
+          '#lifecycleState': 'lifecycleState',
+          '#projectId': 'projectId',
+          '#teamId': 'teamId',
+        },
+        ExpressionAttributeValues: { ':closed': 'closed', ':entryType': 'project', ':projectId': 'refero', ':teamId': 'core-team' },
+      },
+    })
+  })
+
+  test('builds a commit-time fence that the charter does not name a precedent yet', async () => {
+    const { documentClient } = createFakeDocumentClient([teamRow(), projectRow()])
+    const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+
+    const fence = await client.createProjectCharterWithoutPrecedentConditionCheck(workspaceId, 'core-team', 'refero')
+
+    expect(fence).toEqual({
+      ConditionCheck: {
+        TableName: 'DirectoryTable',
+        Key: { directoryId: workspaceId, entryKey: '000010#000010#PROJECT#refero' },
+        ConditionExpression:
+          '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND ' +
+          'attribute_not_exists(#archivedAt) AND attribute_not_exists(#charter.#precedentProjectId)',
+        ExpressionAttributeNames: {
+          '#archivedAt': 'archivedAt',
+          '#charter': 'charter',
+          '#entryType': 'entryType',
+          '#precedentProjectId': 'precedentProjectId',
+          '#projectId': 'projectId',
+          '#teamId': 'teamId',
+        },
+        ExpressionAttributeValues: { ':entryType': 'project', ':projectId': 'refero', ':teamId': 'core-team' },
       },
     })
   })

@@ -100,6 +100,77 @@ describe('updateProjectCharterUseCase', () => {
     expect(writes).toMatchObject([{ fences: ['fence:sponsor@example.com'], authorization: ['fence:caller'] }])
   })
 
+  test('keeps the stored people when asked, and resolves only a person the write changes', async () => {
+    const { store, writes } = createFakeStore({
+      revision: 1,
+      charter: {
+        owner: { userId: 'pm@example.com', displayName: 'Saved PM' },
+        sponsor: { userId: 'gone@example.com', displayName: 'Former sponsor' },
+        tags: [],
+        repositoryUrls: [],
+      },
+    })
+    const resolved: string[] = []
+    const ports = {
+      store,
+      /**
+       * Resolves only the new sponsor; the stored people are inactive and must not be resolved.
+       *
+       * @param _workspaceId - Workspace of the charter.
+       * @param userId - Member key being resolved.
+       * @returns The resolved person and its fence.
+       */
+      async resolvePerson(_workspaceId: string, userId: string) {
+        resolved.push(userId)
+        if (userId !== 'new@example.com') throw new Error(`must not resolve ${userId}`)
+        return { person: { userId, displayName: 'New' }, fence: `fence:${userId}` }
+      },
+      projectSearchDocument: async () => undefined,
+      callerAuthorization,
+    }
+    const linked = await updateProjectCharterUseCase(
+      ports,
+      scope,
+      { expectedRevision: 1, charter: { ownerUserId: 'pm@example.com', sponsorUserId: 'gone@example.com' } },
+      () => undefined,
+      { projectId: 'past', keepStoredPeople: true },
+    )
+    expect(linked.charter).toMatchObject({
+      owner: { userId: 'pm@example.com', displayName: 'Saved PM' },
+      sponsor: { userId: 'gone@example.com', displayName: 'Former sponsor' },
+      precedentProjectId: 'past',
+    })
+    expect(writes).toMatchObject([{ fences: [] }])
+
+    await updateProjectCharterUseCase(
+      ports,
+      scope,
+      { expectedRevision: 2, charter: { ownerUserId: 'pm@example.com', sponsorUserId: 'new@example.com' } },
+      () => undefined,
+      { projectId: 'past', keepStoredPeople: true },
+    )
+    expect(resolved).toEqual(['new@example.com'])
+    expect(writes.at(-1)).toMatchObject({ fences: ['fence:new@example.com'] })
+  })
+
+  test('resolves stored people again on an ordinary edit', async () => {
+    const { store } = createFakeStore({
+      revision: 1,
+      charter: { sponsor: { userId: 'gone@example.com', displayName: 'Former sponsor' }, tags: [], repositoryUrls: [] },
+    })
+    await expect(updateProjectCharterUseCase(
+      {
+        store,
+        resolvePerson: () => Promise.reject(new Error('inactive')),
+        projectSearchDocument: async () => undefined,
+        callerAuthorization,
+      },
+      scope,
+      { expectedRevision: 1, charter: { sponsorUserId: 'gone@example.com' } },
+      () => undefined,
+    )).rejects.toThrow('inactive')
+  })
+
   test('rejects an invalid body before resolving anyone', async () => {
     const { store, writes } = createFakeStore()
     await expect(updateProjectCharterUseCase(

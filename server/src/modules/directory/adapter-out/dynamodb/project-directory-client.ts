@@ -921,6 +921,32 @@ export type ProjectDirectoryClient = {
     ownerUserId: string,
   ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]>
   /**
+   * Builds a commit-time condition proving a Project charter does not name a precedent yet.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project whose charter is checked.
+   * @returns A DynamoDB condition check for the dependent transaction.
+   */
+  createProjectCharterWithoutPrecedentConditionCheck?(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]>
+  /**
+   * Builds a commit-time condition proving a Project is closed and not archived.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project checked.
+   * @returns A DynamoDB condition check for the dependent transaction.
+   */
+  createClosedProjectConditionCheck?(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]>
+  /**
    * DynamoDB から sidebar 用の team/project 階層を取得します。
    */
   getProjectDirectory(
@@ -1275,6 +1301,21 @@ export type ProjectDirectoryClient = {
     teamId: string,
     projectId: string,
   ): Promise<ProjectCharterState>
+  /**
+   * Tells whether anyone saved the charter of one Team-owned Project. A lifecycle change shares
+   * the charter revision, so only this tells an untouched charter from one saved with its fields
+   * cleared.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project identifier.
+   * @returns Whether a charter was ever saved.
+   */
+  isProjectCharterSaved?(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<boolean>
   /**
    * Reads the charters and lifecycles of several Projects of one Team with one directory read.
    *
@@ -1640,6 +1681,88 @@ export class DynamoDbProjectDirectoryClient {
         ExpressionAttributeValues: {
           ':entryType': 'project',
           ':ownerUserId': ownerUserId,
+          ':projectId': projectId,
+          ':teamId': teamId,
+        },
+      },
+    }
+  }
+
+  /**
+   * Builds a commit-time condition proving a Project charter does not name a precedent yet.
+   *
+   * A copy from a precedent writes the charter that names it last, so a write fenced by this
+   * check fails once any attempt of the copy has finished.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project whose charter is checked.
+   * @returns A DynamoDB condition check on the Project row.
+   */
+  async createProjectCharterWithoutPrecedentConditionCheck(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]> {
+    const { project } = await this.readTeamProjectItem(directoryId, teamId, projectId)
+    return {
+      ConditionCheck: {
+        TableName: this.tableName,
+        Key: { directoryId, entryKey: project.entryKey },
+        ConditionExpression:
+          '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND ' +
+          'attribute_not_exists(#archivedAt) AND attribute_not_exists(#charter.#precedentProjectId)',
+        ExpressionAttributeNames: {
+          '#archivedAt': 'archivedAt',
+          '#charter': 'charter',
+          '#entryType': 'entryType',
+          '#precedentProjectId': 'precedentProjectId',
+          '#projectId': 'projectId',
+          '#teamId': 'teamId',
+        },
+        ExpressionAttributeValues: {
+          ':entryType': 'project',
+          ':projectId': projectId,
+          ':teamId': teamId,
+        },
+      },
+    }
+  }
+
+  /**
+   * Builds a commit-time condition proving a Project is closed and not archived.
+   *
+   * A copy from a precedent commits its new Project with this check, so a precedent reopened after
+   * the copy read it as closed stops the copy before anything is written.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project checked.
+   * @returns A DynamoDB condition check on the Project row.
+   */
+  async createClosedProjectConditionCheck(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]> {
+    const { project } = await this.readTeamProjectItem(directoryId, teamId, projectId)
+    return {
+      ConditionCheck: {
+        TableName: this.tableName,
+        Key: { directoryId, entryKey: project.entryKey },
+        ConditionExpression:
+          '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND ' +
+          'attribute_not_exists(#archivedAt) AND #lifecycleState = :closed',
+        ExpressionAttributeNames: {
+          '#archivedAt': 'archivedAt',
+          '#entryType': 'entryType',
+          '#lifecycleState': 'lifecycleState',
+          '#projectId': 'projectId',
+          '#teamId': 'teamId',
+        },
+        ExpressionAttributeValues: {
+          ':closed': 'closed',
+          ':entryType': 'project',
           ':projectId': projectId,
           ':teamId': teamId,
         },
@@ -4280,6 +4403,23 @@ export class DynamoDbProjectDirectoryClient {
   async getProjectCharter(directoryId: string, teamId: string, projectId: string) {
     try {
       return toProjectCharterState((await this.readTeamProjectItem(directoryId, teamId, projectId)).project)
+    } catch (error) {
+      if (error instanceof ProjectDataError) throw error
+      throw toProjectDataError(error)
+    }
+  }
+
+  /**
+   * Tells whether anyone saved the charter of one Team-owned Project.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project identifier.
+   * @returns Whether the Project row holds a saved charter.
+   */
+  async isProjectCharterSaved(directoryId: string, teamId: string, projectId: string) {
+    try {
+      return (await this.readTeamProjectItem(directoryId, teamId, projectId)).project.charter !== undefined
     } catch (error) {
       if (error instanceof ProjectDataError) throw error
       throw toProjectDataError(error)

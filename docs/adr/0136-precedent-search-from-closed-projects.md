@@ -35,8 +35,17 @@
    当時のメンバーは Workspace の在籍（利用停止・期限切れなら在籍なし）を添える。権限は Team と Project の viewer
    （Enterprise は Project の `projects.read`）で、Team の Work Item が WBS の上限を超えると WBS なしで並べて `incomplete` を返す。
    近況は近況の API と同じく `planning.read` が要り（Enterprise で無ければ近況を出さない）、その Project の Team だけを読む。
-7. 「同じ手順で新規作成」のために、charter に `precedentProjectId`（同じ Team の元 Project）を足す（後続の PR）。
-   元の Project は変えない。
+7. 「同じ手順で新規作成」（`POST /api/teams/{teamId}/projects/{projectId}/precedent/copies`、Idempotency-Key 必須）は、Project の作成と同じく
+   Workspace 管理者だけが使える（Enterprise では新しい Project が入る Team で `projects.write` も要る）。選んだ手順を当時かかった稼働日数のまま開始日から順に並べ（実績の日付がない手順・タスクは 1 日）、
+   Project テンプレートの WBS 作成（`createProjectTemplateWorkItems`）を流用して提案中（`proposed`）の Project に作る。
+   charter には `precedentProjectId`（同じ Team の元 Project）、元の目的とタグ、開始・終了予定日、画面で先に入れた教訓を含む説明を保存する。
+   `precedentProjectId` は作成のときだけ設定し、以後の charter 編集は前の値を保つ。元の Project は変えない。
+   新しい Project の ID は Idempotency-Key と入力、読み取った手順の並び・稼働日カレンダー・目的とタグから作り、同じキーと入力の再送は
+   同じ Project を作り終え、同じキーで入力が違うか元の Project・カレンダーが変わっていれば何も書かずに 409 で断る（途中まで作った
+   copy を別の計画で作り終えないため。計画は保存せず、ID に含めた指紋で固定する。画面はこの `PrecedentCopyConflict` のあとだけ新しいキーでやり直し、ほかの失敗では同じキーで再開する）。
+   Project の作成で呼び出し元の Workspace member の版が進むので、charter と Work Item の書き込みは member を読み直してから行い、
+   その間に役割が変わっていれば 409（`PrecedentCopyAuthorizationChanged`、同じキーで再開できる）で断る。作成の流れは precedent-search module の use case が持ち、route は認可と adapter の受け渡しだけをする。
+   受け入れ条件と PR のリンクが残っているタスクは手順の画面で「任せられる」と示す。
 
 ## 検討した選択肢
 

@@ -843,6 +843,12 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/projects',
     permission: 'projects.write',
   },
+  // Creating a Project from a precedent creates a Project, like the route above (#865, ADR 0136).
+  {
+    method: 'POST',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/precedent/copies',
+    permission: 'projects.write',
+  },
   {
     method: 'PATCH',
     pathPattern: '/api/teams/:teamId/archive',

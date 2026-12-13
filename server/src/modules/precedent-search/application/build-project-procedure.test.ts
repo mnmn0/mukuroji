@@ -26,6 +26,7 @@ function workItem(
     statusCategory: 'completed',
     assigneeKey: 'owner@example.com',
     contributorKeys: [],
+    hasAcceptanceCriteria: false,
     ...overrides,
   }
 }
@@ -56,7 +57,7 @@ describe('buildProjectProcedure', () => {
       workItems: [
         workItem('root', null),
         workItem('design', 'root'),
-        workItem('design-a', 'design', { actualStartDate: '2026-05-10', actualEndDate: '2026-05-20' }),
+        workItem('design-a', 'design', { actualStartDate: '2026-05-10', actualEndDate: '2026-05-20', hasAcceptanceCriteria: true }),
         workItem('plan', 'root', { actualStartDate: '2026-05-01', actualEndDate: '2026-05-05' }),
         workItem('later', 'root'),
       ],
@@ -71,7 +72,28 @@ describe('buildProjectProcedure', () => {
       href: '/projects/billing/plan?teamId=core&issueId=design',
       deliverables: [{ url: 'https://github.com/acme/app/pull/1', title: 'PR 1', workItemId: 'design-a' }],
     })
-    expect(design?.done.map((done) => done.workItemId)).toEqual(['design-a'])
+    expect(design?.done).toEqual([expect.objectContaining({ workItemId: 'design-a', agentReady: true })])
+    expect(plan?.done[0]?.agentReady).toBeUndefined()
+  })
+
+  test('does not mark an unfinished or canceled Work Item as ready to hand to an agent', () => {
+    const pullRequest = [{ url: 'https://github.com/acme/app/pull/2' }]
+    const result = buildProjectProcedure(sources({
+      workItems: [
+        workItem('started', null, { statusCategory: 'started', hasAcceptanceCriteria: true }),
+        workItem('canceled', null, { statusCategory: 'canceled', hasAcceptanceCriteria: true }),
+      ],
+      links: new Map([['started', pullRequest], ['canceled', pullRequest]]),
+    }))
+    expect(result.steps.flatMap((step) => step.done.map((done) => done.agentReady))).toEqual([undefined, undefined])
+  })
+
+  test('marks a finished Work Item with an http pull request link as ready to hand to an agent', () => {
+    const result = buildProjectProcedure(sources({
+      workItems: [workItem('done', null, { hasAcceptanceCriteria: true })],
+      links: new Map([['done', [{ url: 'http://github.com/acme/app/pull/2' }]]]),
+    }))
+    expect(result.steps[0]?.done[0]?.agentReady).toBe(true)
   })
 
   test('keeps the links of a single top outside every step', () => {

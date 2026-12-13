@@ -1,12 +1,14 @@
+import { WORK_ITEM_HIERARCHY_MAX_ITEMS } from '@mukuroji/contracts'
 import type {
   PartialRead,
   PrecedentProcedureWorkItem,
+  PrecedentWorkItemsRead,
   ProcedureMemberSource,
   ProcedureUpdateSource,
   ProjectPrecedentReader,
 } from '../../modules/precedent-search'
 import { ProjectDataError } from '../../modules/directory'
-import { currentWorkItemWebLinks, type TeamIssueResponseItem } from '../../modules/work-items'
+import { currentWorkItemWebLinks, type TeamIssueResponseItem, WorkItemConfigurationError } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import {
@@ -26,6 +28,15 @@ const LINK_READ_CONCURRENCY = 8
 /** Caller's Team context at viewer level. */
 type TeamContext = Awaited<ReturnType<typeof requireTeamPermission>>
 
+/** Options of {@link createProjectPrecedentReader}. */
+export type ProjectPrecedentReaderOptions = {
+  /**
+   * Work Items the Team may have past the usual hierarchy limit and still have its WBS read; a
+   * read that needs them says so.
+   */
+  hierarchyAllowance?: number
+}
+
 /**
  * Creates the reads a past Project's procedure needs, bound to one caller and Project (#865).
  *
@@ -36,12 +47,14 @@ type TeamContext = Awaited<ReturnType<typeof requireTeamPermission>>
  * @param principal - Caller.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
+ * @param options - How far past the usual hierarchy limit the WBS may still be read.
  * @returns Reads limited to what the caller may see.
  */
 export function createProjectPrecedentReader(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,
+  options: ProjectPrecedentReaderOptions = {},
 ): ProjectPrecedentReader {
   const workspaceId = principal.directoryId
   const scope = { workspaceId, teamId, projectId }
@@ -109,7 +122,7 @@ export function createProjectPrecedentReader(
     },
     /** Reads the Project's readable Work Items in WBS order. */
     readWorkItems() {
-      return readProjectWorkItems(principal, requireContext(), projectId)
+      return readProjectWorkItems(principal, requireContext(), projectId, options.hierarchyAllowance ?? 0)
     },
     /**
      * Reads the current links of the given Work Items.
@@ -164,6 +177,47 @@ async function isStillInProject(
   }
 }
 
+/** Reads of the Project's Work Item list and WBS tried until both name the same Work Items. */
+const PROJECT_WORK_ITEM_READ_ATTEMPTS = 2
+
+/** One Work Item's place in the Team's WBS, as the procedure orders Work Items by. */
+type WorkItemOrderNode = {
+  /** The Work Item. */
+  workItemId: string
+  /** Its parent in the WBS, or `null` for a root. */
+  parentWorkItemId: string | null
+  /** Its WBS number; empty when the WBS could not be read. */
+  wbsNumber: string
+}
+
+/**
+ * Tells whether the Project's Work Item list and its WBS name the same Work Items.
+ *
+ * @param byId - Readable Work Items of the Project from the list, by ID.
+ * @param nodes - Readable Work Items of the Project from the WBS.
+ * @returns Whether every Work Item is in both reads.
+ */
+function namesSameWorkItems(byId: ReadonlyMap<string, TeamIssueResponseItem>, nodes: readonly WorkItemOrderNode[]) {
+  const inWbs = new Set(nodes.map((node) => node.workItemId))
+  return inWbs.size === byId.size && [...byId.keys()].every((id) => inWbs.has(id))
+}
+
+/**
+ * Tells whether two reads of the Project's Work Item list hold the same Work Items at the same
+ * revisions, so nothing that the procedure takes from the list changed between them.
+ *
+ * @param before - Readable Work Items of the first read, by ID.
+ * @param after - Readable Work Items of the second read, by ID.
+ * @returns Whether both reads hold the same Work Items unchanged.
+ */
+function listsMatch(
+  before: ReadonlyMap<string, TeamIssueResponseItem>,
+  after: ReadonlyMap<string, TeamIssueResponseItem>,
+) {
+  return before.size === after.size &&
+    [...after.values()].every((issue) => before.get(issue.id)?.revision === issue.revision)
+}
+
 /**
  * Reads the Project's Work Items in WBS order.
  *
@@ -174,35 +228,97 @@ async function isStillInProject(
  * @param principal - Caller.
  * @param context - Caller's Team context at viewer level.
  * @param projectId - Project ID.
- * @returns The Work Items as the procedure reads them, and whether some were left out.
+ * @param hierarchyAllowance - Work Items the Team may have past the usual hierarchy limit.
+ * @returns The Work Items as the procedure reads them, whether some were left out, and whether
+ *   the WBS needed the allowance.
  */
 async function readProjectWorkItems(
   principal: WorkspacePrincipal,
   context: TeamContext,
   projectId: string,
-): Promise<PartialRead<PrecedentProcedureWorkItem[]>> {
+  hierarchyAllowance: number,
+): Promise<PrecedentWorkItemsRead & { value: PrecedentProcedureWorkItem[] }> {
   const canRead = createProjectReadCheck(principal, context)
   /** Whether a Work Item belongs to the Project and the caller may read it. */
   const isReadable = (issue: TeamIssueResponseItem) => issue.assignedProjectId === projectId && canRead(projectId)
   // Without Work Item access to this Project, the Team's Work Items are not read at all.
   if (!canRead(projectId)) return { value: [], incomplete: false }
-  let issues: TeamIssueResponseItem[]
-  try {
-    issues = await readSummaryWorkItems(principal, context, (assigned) => assigned === projectId)
-  } catch (error) {
-    if (error instanceof ProjectDataError && error.status === 413) return { value: [], incomplete: true }
-    throw error
+  /** Reads the Team's current relation graph revision, which every parent change moves. */
+  const readGraphRevision = async () => {
+    const { workItemConfigurations } = workItemDependencies
+    return workItemConfigurations.getRelationGraphRevision
+      ? await workItemConfigurations.getRelationGraphRevision(principal.directoryId, context.team.id)
+      : (await workItemConfigurations.listRelationGraph(principal.directoryId, context.team.id)).graphRevision
   }
-  issues = issues.filter(isReadable)
-  const byId = new Map(issues.map((issue) => [issue.id, issue]))
-  let nodes: { workItemId: string, parentWorkItemId: string | null, wbsNumber: string }[]
+  /**
+   * Reads the Team's WBS for a Team of at most `maxItems` Work Items, and whether no parent
+   * changed after the revision the WBS was read at, so its parents are of one moment. A revision
+   * read that fails for now answers 503 like a WBS read does, so the procedure is incomplete; a
+   * stored graph that cannot be read is rethrown as it is.
+   */
+  const readNodes = async (maxItems: number) => {
+    try {
+      const hierarchy = await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable, maxItems)
+      return { nodes: hierarchy.nodes, settled: (await readGraphRevision()) === hierarchy.graphRevision }
+    } catch (error) {
+      // Only a read that failed for now makes the procedure incomplete; a stored graph that cannot
+      // be read, such as an unknown schema version, fails the request closed.
+      if (!(error instanceof WorkItemConfigurationError) || error.code !== 'WorkItemRelationGraphUnavailable') throw error
+      throw new ProjectDataError(503, error.code, error.message)
+    }
+  }
+  let byId = new Map<string, TeamIssueResponseItem>()
+  let nodes: WorkItemOrderNode[] = []
   let incomplete = false
-  try {
-    nodes = (await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable)).nodes
-  } catch (error) {
-    if (!(error instanceof ProjectDataError) || (error.status !== 413 && error.status !== 503)) throw error
-    incomplete = true
-    nodes = issues.map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, wbsNumber: '' }))
+  let beyondHierarchyLimit = false
+  /** Reads the Project's readable Work Items from the list, by ID; undefined when it is too large. */
+  const readList = async () => {
+    try {
+      const issues = await readSummaryWorkItems(principal, context, (assigned) => assigned === projectId)
+      return new Map(issues.filter(isReadable).map((issue) => [issue.id, issue]))
+    } catch (error) {
+      if (error instanceof ProjectDataError && error.status === 413) return undefined
+      throw error
+    }
+  }
+  // The list and the WBS are separate reads, so a Work Item moved between them can be in one only,
+  // and one renamed and moved between them would pair its old title with its new parent. The list
+  // is read again after the WBS: the procedure is complete only when both lists hold the same Work
+  // Items at the same revisions, no parent moved after the WBS was read, and the WBS names exactly
+  // them. One retry covers a change that landed between the reads, and a lasting difference marks
+  // the procedure incomplete.
+  for (let attempt = 1; attempt <= PROJECT_WORK_ITEM_READ_ATTEMPTS; attempt += 1) {
+    const before = await readList()
+    if (!before) return { value: [], incomplete: true }
+    byId = before
+    incomplete = false
+    beyondHierarchyLimit = false
+    let settled = false
+    try {
+      let read: Awaited<ReturnType<typeof readNodes>>
+      try {
+        read = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS)
+      } catch (error) {
+        if (!(error instanceof ProjectDataError) || error.status !== 413 || hierarchyAllowance <= 0) throw error
+        read = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS + hierarchyAllowance)
+        beyondHierarchyLimit = true
+      }
+      nodes = read.nodes
+      settled = read.settled
+    } catch (error) {
+      if (!(error instanceof ProjectDataError) || (error.status !== 413 && error.status !== 503)) throw error
+      incomplete = true
+      nodes = [...byId.values()].map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, wbsNumber: '' }))
+      break
+    }
+    const after = await readList()
+    if (!after) return { value: [], incomplete: true }
+    const unchanged = listsMatch(before, after)
+    byId = after
+    // A parent change does not move a Work Item's revision, so the graph revision covers moves.
+    if (settled && unchanged && namesSameWorkItems(byId, nodes)) break
+    incomplete = attempt === PROJECT_WORK_ITEM_READ_ATTEMPTS
+    if (incomplete) beyondHierarchyLimit = false
   }
   const workItems = nodes.flatMap((node): PrecedentProcedureWorkItem[] => {
     const issue = byId.get(node.workItemId)
@@ -220,9 +336,11 @@ async function readProjectWorkItems(
       ...(issue.assigneeName ? { assigneeName: issue.assigneeName } : {}),
       contributorKeys: (issue.contributorAssignments ?? []).flatMap((assignment) =>
         assignment.memberUserId ? [assignment.memberUserId] : []),
+      hasAcceptanceCriteria: (issue.acceptanceCriteria?.length ?? 0) > 0,
+      calendarPolicy: issue.schedule.calendarPolicy,
     }]
   })
-  return { value: workItems, incomplete }
+  return { value: workItems, incomplete, ...(beyondHierarchyLimit ? { beyondHierarchyLimit } : {}) }
 }
 
 /**

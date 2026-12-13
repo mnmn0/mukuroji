@@ -1496,6 +1496,41 @@ test('preserves unexpected usage validation failures after releasing the lock', 
   expect(sentCommands).toEqual(['PutCommand', 'DeleteCommand'])
 })
 
+test('reports a throttled or failed relation graph revision read as temporarily unavailable', async () => {
+  const failures: unknown[] = [
+    Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' }),
+    Object.assign(new Error('Service failed'), { name: 'UnknownError', $metadata: { httpStatusCode: 500 } }),
+  ]
+  const accessDenied = Object.assign(new Error('Denied'), { name: 'AccessDeniedException', $metadata: { httpStatusCode: 400 } })
+  let failure: unknown
+  const documentClient = {
+    /**
+     * Fails every read with the current failure.
+     *
+     * @returns Never; the read always fails.
+     */
+    async send() {
+      throw failure
+    },
+  } as unknown as DynamoDBDocumentClient
+  const client = new DynamoDbWorkItemConfigurationClient(
+    'configuration-table',
+    'work-items-table',
+    documentClient,
+    {} as DynamoDBClient,
+  )
+
+  for (const transient of failures) {
+    failure = transient
+    const caught = await client.getRelationGraphRevision('workspace-1', 'core-team').catch((error: unknown) => error)
+    expect(caught).toBeInstanceOf(WorkItemConfigurationError)
+    expect(caught).toMatchObject({ status: 503, code: 'WorkItemRelationGraphUnavailable' })
+  }
+  // A failure a retry cannot fix is passed on as it is.
+  failure = accessDenied
+  expect(await client.getRelationGraphRevision('workspace-1', 'core-team').catch((error: unknown) => error)).toBe(accessDenied)
+})
+
 test('reads zero and the stored canonical relation graph revision consistently', async () => {
   const reads: Record<string, unknown>[] = []
   let storedRevision: number | undefined
@@ -2543,6 +2578,47 @@ test('checks no parent when reordering top-level Work Items', async () => {
 
   expect(store.transactions).toHaveLength(1)
   expect(store.transactions[0]?.TransactItems).toHaveLength(2)
+})
+
+test('commits the caller authorization checks with a reorder and a parent change', async () => {
+  const authorizationCheck = {
+    ConditionCheck: {
+      TableName: 'workspace-access-table',
+      Key: { workspaceId: 'workspace-1', recordKey: 'MEMBER#owner@example.com' },
+      ConditionExpression: '#version = :version',
+      ExpressionAttributeNames: { '#version': 'version' },
+      ExpressionAttributeValues: { ':version': 4 },
+    },
+  }
+  const reorder = { child: { workItemId: 'task', expectedRevision: 3 }, expectedGraphRevision: 5, hierarchyRank: 'm' }
+  const move = { child: { workItemId: 'task', expectedRevision: 3 }, nextParent: { workItemId: 'phase-a', expectedRevision: 1 }, expectedGraphRevision: 5 }
+
+  const store = createInMemoryRelationStore()
+  store.seedGraph(5, 0)
+  await store.createClient().replaceParent('workspace-1', 'core-team', reorder, [], undefined, [authorizationCheck])
+  expect(store.transactions[0]?.TransactItems).toContainEqual(authorizationCheck)
+
+  // A caller suspended or stripped of a grant since the checks were built writes nothing.
+  const canceledReorder = createInMemoryRelationStore({
+    cancelTransactions: true,
+    cancellationReasons: ['None', 'None', 'ConditionalCheckFailed'],
+  })
+  canceledReorder.seedGraph(5, 0)
+  await expect(canceledReorder.createClient().replaceParent('workspace-1', 'core-team', reorder, [], undefined, [authorizationCheck]))
+    .rejects.toMatchObject({ code: 'WorkItemAuthorizationChanged', status: 409 })
+
+  const canceledMove = createInMemoryRelationStore({
+    cancelTransactions: true,
+    cancellationReasons: ['None', 'None', 'None', 'None', 'None', 'ConditionalCheckFailed'],
+  })
+  canceledMove.seedGraph(5, 0)
+  await expect(canceledMove.createClient().replaceParent('workspace-1', 'core-team', move, [], undefined, [authorizationCheck]))
+    .rejects.toMatchObject({ code: 'WorkItemAuthorizationChanged', status: 409 })
+  const moved = createInMemoryRelationStore()
+  moved.seedGraph(5, 0)
+  await moved.createClient().replaceParent('workspace-1', 'core-team', move, [], undefined, [authorizationCheck])
+  const movedItems = moved.transactions[0]?.TransactItems
+  expect(Array.isArray(movedItems) ? movedItems[5] : undefined).toEqual(authorizationCheck)
 })
 
 test('classifies a canceled reorder by its cancellation reasons', async () => {

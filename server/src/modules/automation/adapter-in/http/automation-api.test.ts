@@ -3502,6 +3502,7 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   let placementAttempts = 0
   let movedByUser = false
   const placementAuditKeys: string[] = []
+  const placementAuthorizationChecks: unknown[][] = []
   const currentRanks = new Map([
     ['application_project_wbs_wbs_0', 'm'],
     ['application_project_wbs_wbs_1', 'q'],
@@ -3560,7 +3561,8 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
           graphRevision: 0,
         }
       },
-      async replaceParent(workspaceId, _teamId, input, _conditionChecks, audit) {
+      async replaceParent(workspaceId, _teamId, input, _conditionChecks, audit, authorizationConditionChecks = []) {
+        placementAuthorizationChecks.push([...authorizationConditionChecks])
         expect(audit?.actorMemberKey).toBe('demo@example.com')
         expect(audit?.context.workspaceId).toBe(workspaceId)
         placementAuditKeys.push(String(audit?.context.idempotencyKeyHash))
@@ -3635,6 +3637,20 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   const createdProject = teamProjects[0]
   if (!createdProject) throw new Error('The first attempt must create the Project.')
   createdProject.name = '標準プロジェクト（改名済み）'
+  // The applier's member row moves on before the retry, as another write of theirs would move it.
+  const workspaceAccess = getTestAppDependencies().workspace.workspaceAccess
+  const applier = await workspaceAccess.getActiveMember('user#demo@example.com', 'demo@example.com')
+  if (!applier) throw new Error('The fake has no applier.')
+  setTestAppDependencies({
+    workspaceAccess: {
+      ...workspaceAccess,
+      async getActiveMember(workspaceId, memberKey) {
+        const member = await workspaceAccess.getActiveMember(workspaceId, memberKey)
+        return member ? { ...member, version: member.version + 1 } : member
+      },
+    },
+  })
+  placementAuthorizationChecks.length = 0
   // The first attempt may have stopped before projecting what it created; the retry restores it.
   const projected: string[] = []
   setTestAppDependencies({
@@ -3692,6 +3708,25 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
     },
   ])
   expect(createdInputs).toHaveLength(4)
+  // Every Work Item and placement is written only while the applier is still the active member
+  // they were, so suspending them midway stops the rest.
+  /**
+   * Matches the check that the applier is still active at the member version read for the write.
+   *
+   * @param version - Member version the write was authorized with.
+   * @returns The matcher.
+   */
+  const memberCheck = (version: number) => expect.objectContaining({
+    ConditionCheck: expect.objectContaining({
+      Key: expect.objectContaining({ recordKey: 'MEMBER#demo@example.com' }),
+      ConditionExpression: expect.stringContaining('#status = :active AND #version = :expectedVersion'),
+      ExpressionAttributeValues: expect.objectContaining({ ':active': 'active', ':expectedVersion': version }),
+    }),
+  })
+  // The first attempt created every Work Item at the version then; the retry placed them at the new one.
+  for (const input of createdInputs) expect(input.authorizationConditionChecks).toContainEqual(memberCheck(applier.version))
+  expect(placementAuthorizationChecks.length).toBeGreaterThan(0)
+  for (const checks of placementAuthorizationChecks) expect(checks).toContainEqual(memberCheck(applier.version + 1))
   // Audit event IDs come from the idempotency key, so every placement needs its own.
   expect(new Set(placementAuditKeys).size).toBe(placementAuditKeys.length)
   const topLevelStart = 'k'
@@ -3716,6 +3751,263 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
       hierarchyRank: createWorkItemHierarchyRankBetween(topLevelStart),
     },
   ])
+})
+
+test.each([
+  { mode: 'deleted' },
+  { mode: 'createdConcurrently' },
+] as const)('resumes a Project template application whose created top-level Work Item a member deleted, ranking the others in template order and leaving out its dependency ($mode)', async ({ mode }) => {
+  const now = '2026-07-16T00:00:00.000Z'
+  const template: AutomationTemplate = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'template-project-deleted',
+    workspaceId: 'user#demo@example.com',
+    kind: 'project',
+    name: 'Three steps',
+    enabled: true,
+    version: 1,
+    revision: 1,
+    payload: {
+      nameJa: '三つの手順',
+      tone: 'green',
+      workItems: [
+        { title: 'A', startOffsetWorkingDays: 0, durationWorkingDays: 1 },
+        { title: 'B', startOffsetWorkingDays: 1, durationWorkingDays: 1 },
+        { title: 'C', startOffsetWorkingDays: 2, durationWorkingDays: 1 },
+      ],
+      dependencies: [
+        { predecessor: '1', successor: '2', type: 'finish-to-start', lagDays: 0 },
+        { predecessor: '2', successor: '3', type: 'finish-to-start', lagDays: 0 },
+      ],
+    },
+    createdAt: now,
+    updatedAt: now,
+  }
+  let application: AutomationTemplateApplication = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'application_project_deleted',
+    workspaceId: template.workspaceId,
+    actorId: 'demo@example.com',
+    templateId: template.id,
+    templateVersion: template.version,
+    kind: 'project',
+    target: { kind: 'project', teamId: 'core-team', startDate: '2026-12-07' },
+    status: 'pending',
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  }
+  const createdIssues = new Map<string, ReturnType<typeof createBulkRecoveryIssue>>()
+  // Creation audit events by ID; they outlive a deleted Work Item as the audit table's do.
+  const auditEvents = new Map<string, ReturnType<typeof createAuditEvent>>()
+  const placementInputs: Array<{ workItemId: string, hierarchyRank?: string }> = []
+  // Each Work Item a create was attempted for; an attempt takes the Team's next number.
+  const createAttempts: string[] = []
+  let placementAttempts = 0
+  const currentRanks = new Map([
+    ['application_project_deleted_wbs_1', 'm'],
+    ['application_project_deleted_wbs_2', 'p'],
+  ])
+  // The Work Item a concurrent attempt stores once its creation's audit event is read.
+  let concurrentlyCreated: ReturnType<typeof createBulkRecoveryIssue> | undefined
+  const teamProjects: Array<{ id: string; name: string; tone: 'green' }> = []
+  configureFakeProjectClients(true, {
+    teamProjects,
+    // The applier manages the Project the application creates, as the dependencies require.
+    projectAccesses: [{ projectId: 'application_project_deleted', role: 'manager', teamId: 'core-team' }],
+    async projectCreateHook() {
+      teamProjects.push({ id: application.id, name: '三つの手順', tone: 'green' })
+    },
+  })
+  const planning = new InMemoryPlanningClient()
+  setTestAppDependencies({
+    planning,
+    auditEvents: {
+      /**
+       * Reads a recorded creation audit event.
+       *
+       * @param _workspaceId - The Workspace whose event is read.
+       * @param eventId - The event's deterministic ID.
+       * @returns The event, or undefined when none was recorded.
+       */
+      async getEvent(_workspaceId, eventId) {
+        const event = auditEvents.get(eventId)
+        // A concurrent attempt with the same key finishes creating it while its event is read.
+        const pending = concurrentlyCreated
+        if (pending && event?.entity.id === `team/core-team/issue/${pending.id}`) {
+          concurrentlyCreated = undefined
+          createdIssues.set(pending.id, pending)
+        }
+        return event
+      },
+      /**
+       * Lists no events; the application reads events by ID only.
+       *
+       * @returns No events.
+       */
+      async query() {
+        return { events: [] }
+      },
+    },
+    teamIssues: createTeamIssuesFake({
+      async createTeamIssue(_directoryId, teamId, input, _actorUserId, context) {
+        const id = String(input.idempotencyResourceId)
+        createAttempts.push(id)
+        if (!context) throw new Error('A template Work Item is created with an audit context.')
+        const event = createAuditEvent({
+          context,
+          eventType: 'work-item.created',
+          entity: { type: 'work-item', id: `team/${teamId}/issue/${id}` },
+          expiresAt: 4_102_444_800,
+        })
+        // The creation's audit event refuses creating a deleted Work Item again under its ID.
+        if (auditEvents.has(event.eventId)) {
+          throw new ProjectDataError(409, 'ConditionalCheckFailedException', 'The transaction condition failed.')
+        }
+        auditEvents.set(event.eventId, event)
+        const schedule = normalizeWorkItemSchedule(input.schedule)
+        if (schedule.mode !== 'date-range') throw new Error('Template Work Items carry a date range.')
+        const issue = {
+          ...createBulkRecoveryIssue(),
+          id,
+          teamId,
+          title: String(input.title),
+          assignedProjectId: String(input.assignedProjectId),
+          schedule,
+          dueDate: schedule.endDate,
+        }
+        createdIssues.set(id, issue)
+        return { issue }
+      },
+      async getTeamIssueDetail(_directoryId, _teamId, issueId) {
+        const issue = createdIssues.get(issueId)
+        if (!issue) throw Object.assign(new Error('Work Item not found.'), { status: 404, code: 'TeamIssueNotFound' })
+        return { issue, activity: [], comments: [] }
+      },
+      async getTeamHierarchyEntries() {
+        return [...createdIssues.values()].map((issue) => ({
+          issue,
+          hierarchyRank: currentRanks.get(issue.id) ?? 'a',
+        }))
+      },
+    }),
+    workItemConfigurations: createFakeWorkItemConfigurationClient({
+      async listRelationGraph() {
+        return { relations: [], graphRevision: 0 }
+      },
+      async replaceParent(_workspaceId, _teamId, input) {
+        placementAttempts += 1
+        if (placementAttempts === 1) {
+          throw new WorkItemConfigurationError(409, 'WorkItemRelationGraphConflict', 'Work Item relations changed.')
+        }
+        placementInputs.push({
+          workItemId: input.child.workItemId,
+          ...(input.hierarchyRank ? { hierarchyRank: input.hierarchyRank } : {}),
+        })
+        return {
+          previousParentWorkItemId: null,
+          parentWorkItemId: null,
+          graphRevision: input.expectedGraphRevision + 1,
+        }
+      },
+    }),
+    ruleTemplates: createAutomationRuleTemplatePort({
+      async reserveTemplateApplication() {
+        return structuredClone(application)
+      },
+      async claimTemplateApplication(candidate, _claimNow, leaseExpiresAt) {
+        if (candidate.status !== 'pending' || candidate.revision !== application.revision) return undefined
+        application = {
+          ...candidate,
+          status: 'running',
+          revision: candidate.revision + 1,
+          runnerLeaseExpiresAt: leaseExpiresAt,
+        }
+        return structuredClone(application)
+      },
+      createTemplateApplicationCompletionMutation() {
+        throw new Error('A WBS application must not complete inside the Project transaction.')
+      },
+      async getTemplateApplication() {
+        return structuredClone(application)
+      },
+      async getTemplateVersion() {
+        return structuredClone(template)
+      },
+      async saveTemplateApplication(candidate) {
+        application = structuredClone(candidate)
+      },
+    }),
+  })
+
+  const request = () => app.request(
+    `/api/automation/templates/${template.id}/applications`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'apply-project-deleted',
+      },
+      body: JSON.stringify({ target: { kind: 'project', teamId: 'core-team', startDate: '2026-12-07' } }),
+    },
+  )
+
+  expect((await request()).status).toBe(409)
+  expect(createdIssues.size).toBe(3)
+  // A member deletes the first top-level Work Item before the retry.
+  const first = createdIssues.get('application_project_deleted_wbs_0')
+  createdIssues.delete('application_project_deleted_wbs_0')
+  createAttempts.length = 0
+  if (mode === 'createdConcurrently') {
+    concurrentlyCreated = first
+    const response = await request()
+    expect(response.status).toBe(200)
+    // Read again after its creation's event, it is reused instead of left out as deleted.
+    expect(await response.json()).toMatchObject({ status: 'succeeded', result: { dependencyCount: 2 } })
+    expect(createAttempts).toEqual([])
+    expect(placementInputs.map((input) => input.workItemId)).toEqual([
+      'application_project_deleted_wbs_0',
+      'application_project_deleted_wbs_1',
+      'application_project_deleted_wbs_2',
+    ])
+    return
+  }
+
+  const response = await request()
+  expect(response.status).toBe(200)
+  // Only the dependency between the two Work Items left is counted.
+  expect(await response.json()).toMatchObject({ status: 'succeeded', result: { dependencyCount: 1 } })
+  // It stays deleted, and the other two keep the template's order from the lowest current rank.
+  expect(createdIssues.has('application_project_deleted_wbs_0')).toBe(false)
+  // Its creation is found in the audit log before a create would take a number for it.
+  expect(createAttempts).toEqual([])
+  expect(placementInputs).toEqual([
+    { workItemId: 'application_project_deleted_wbs_1', hierarchyRank: 'm' },
+    { workItemId: 'application_project_deleted_wbs_2', hierarchyRank: createWorkItemHierarchyRankBetween('m') },
+  ])
+  // The dependency from the deleted Work Item is left out; the one between the others is created.
+  const snapshot = await planning.get(template.workspaceId, {
+    workItems: [...createdIssues.values()].map((issue) => ({
+      id: issue.id,
+      revision: issue.revision,
+      teamId: issue.teamId,
+      title: issue.title,
+      projectId: application.id,
+      statusCategory: issue.statusCategory,
+      dueDate: issue.dueDate,
+      schedule: issue.schedule,
+    })),
+  })
+  expect(snapshot.workItemDependencies.map((dependency) => ({
+    id: dependency.id,
+    predecessor: dependency.predecessor.workItemId,
+    successor: dependency.successor.workItemId,
+  }))).toEqual([{
+    id: 'application_project_deleted_dep_1',
+    predecessor: 'application_project_deleted_wbs_1',
+    successor: 'application_project_deleted_wbs_2',
+  }])
 })
 
 /**
@@ -3841,6 +4133,275 @@ function createProjectTemplateWithPlanning(): AutomationTemplate {
     updatedAt: now,
   }
 }
+
+test('returns a Project template application to pending when the applier\'s authorization changes midway', async () => {
+  const now = '2026-07-16T00:00:00.000Z'
+  const template: AutomationTemplate = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'template-project-authorization',
+    workspaceId: 'user#demo@example.com',
+    kind: 'project',
+    name: 'Standard Project',
+    enabled: true,
+    version: 1,
+    revision: 1,
+    payload: {
+      nameJa: '標準プロジェクト',
+      tone: 'green',
+      workItems: [
+        { title: '要件定義', startOffsetWorkingDays: 0, durationWorkingDays: 2 },
+        { title: '設計', startOffsetWorkingDays: 2, durationWorkingDays: 1 },
+      ],
+    },
+    createdAt: now,
+    updatedAt: now,
+  }
+  let application: AutomationTemplateApplication = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'application_project_authorization',
+    workspaceId: template.workspaceId,
+    actorId: 'demo@example.com',
+    templateId: template.id,
+    templateVersion: template.version,
+    kind: 'project',
+    target: { kind: 'project', teamId: 'core-team', startDate: '2026-12-05' },
+    status: 'pending',
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  }
+  const createdIssues = new Map<string, ReturnType<typeof createBulkRecoveryIssue>>()
+  let failNextCreate = true
+  const teamProjects: Array<{ id: string; name: string; tone: 'green' }> = []
+  configureFakeProjectClients(true, {
+    teamProjects,
+    async projectCreateHook() {
+      teamProjects.push({ id: application.id, name: '標準プロジェクト', tone: 'green' })
+    },
+  })
+  setTestAppDependencies({
+    teamIssues: createTeamIssuesFake({
+      async createTeamIssue(_directoryId, teamId, input) {
+        const id = String(input.idempotencyResourceId)
+        // The applier creates another Project after the first Work Item, so the second write sees
+        // a newer member version.
+        if (createdIssues.size === 1 && failNextCreate) {
+          failNextCreate = false
+          throw createWorkItemAuthorizationChangedError()
+        }
+        const issue = {
+          ...createBulkRecoveryIssue(),
+          id,
+          teamId,
+          title: String(input.title),
+          assignedProjectId: String(input.assignedProjectId),
+        }
+        createdIssues.set(id, issue)
+        return { issue }
+      },
+      async getTeamIssueDetail(_directoryId, _teamId, issueId) {
+        const issue = createdIssues.get(issueId)
+        if (!issue) throw Object.assign(new Error('Work Item not found.'), { status: 404, code: 'TeamIssueNotFound' })
+        return { issue, activity: [], comments: [] }
+      },
+      async getTeamHierarchyEntries() {
+        return [...createdIssues.values()].map((issue) => ({ issue, hierarchyRank: 'm' }))
+      },
+    }),
+    workItemConfigurations: createFakeWorkItemConfigurationClient({
+      async listRelationGraph() {
+        return { relations: [], graphRevision: 0 }
+      },
+      async replaceParent(_workspaceId, _teamId, input) {
+        return {
+          previousParentWorkItemId: null,
+          parentWorkItemId: input.nextParent?.workItemId ?? null,
+          graphRevision: input.expectedGraphRevision + 1,
+        }
+      },
+    }),
+    ruleTemplates: createAutomationRuleTemplatePort({
+      async reserveTemplateApplication() {
+        return structuredClone(application)
+      },
+      async claimTemplateApplication(candidate, _claimNow, leaseExpiresAt) {
+        if (candidate.status !== 'pending' || candidate.revision !== application.revision) return undefined
+        application = { ...candidate, status: 'running', revision: candidate.revision + 1, runnerLeaseExpiresAt: leaseExpiresAt }
+        return structuredClone(application)
+      },
+      createTemplateApplicationCompletionMutation() {
+        throw new Error('A WBS application must not complete inside the Project transaction.')
+      },
+      async getTemplateApplication() {
+        return structuredClone(application)
+      },
+      async getTemplateVersion() {
+        return structuredClone(template)
+      },
+      async saveTemplateApplication(candidate) {
+        application = structuredClone(candidate)
+      },
+    }),
+  })
+  const request = () => app.request(`/api/automation/templates/${template.id}/applications`, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'apply-project-authorization',
+    },
+    body: JSON.stringify({ target: application.target }),
+  })
+
+  const changed = await request()
+  expect(changed.status).toBe(409)
+  expect(await changed.json()).toMatchObject({ code: 'WorkItemAuthorizationChanged' })
+  expect(application.status).toBe('pending')
+  expect(createdIssues.size).toBe(1)
+
+  const resumed = await request()
+  expect(resumed.status).toBe(200)
+  expect(await resumed.json()).toMatchObject({ status: 'succeeded' })
+  expect(createdIssues.size).toBe(2)
+})
+
+test('keeps a Project template application resumable when the applier is suspended midway', async () => {
+  const now = '2026-07-16T00:00:00.000Z'
+  const template: AutomationTemplate = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'template-project-suspended',
+    workspaceId: 'user#demo@example.com',
+    kind: 'project',
+    name: 'Standard Project',
+    enabled: true,
+    version: 1,
+    revision: 1,
+    payload: {
+      nameJa: '標準プロジェクト',
+      tone: 'green',
+      workItems: [
+        { title: '要件定義', startOffsetWorkingDays: 0, durationWorkingDays: 2 },
+        { title: '設計', startOffsetWorkingDays: 2, durationWorkingDays: 1 },
+      ],
+    },
+    createdAt: now,
+    updatedAt: now,
+  }
+  let application: AutomationTemplateApplication = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'application_project_suspended',
+    workspaceId: template.workspaceId,
+    actorId: 'demo@example.com',
+    templateId: template.id,
+    templateVersion: template.version,
+    kind: 'project',
+    target: { kind: 'project', teamId: 'core-team', startDate: '2026-12-05' },
+    status: 'pending',
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  }
+  const createdIssues = new Map<string, ReturnType<typeof createBulkRecoveryIssue>>()
+  let suspendApplier = false
+  const teamProjects: Array<{ id: string; name: string; tone: 'green' }> = []
+  configureFakeProjectClients(true, {
+    teamProjects,
+    async projectCreateHook() {
+      teamProjects.push({ id: application.id, name: '標準プロジェクト', tone: 'green' })
+      // The applier is suspended right after the Project is created, before any Work Item.
+      suspendApplier = true
+    },
+  })
+  const workspaceAccess = getTestAppDependencies().workspace.workspaceAccess
+  setTestAppDependencies({
+    workspaceAccess: {
+      ...workspaceAccess,
+      async getActiveMember(workspaceId, memberKey) {
+        return suspendApplier ? undefined : workspaceAccess.getActiveMember(workspaceId, memberKey)
+      },
+    },
+  })
+  setTestAppDependencies({
+    teamIssues: createTeamIssuesFake({
+      async createTeamIssue(_directoryId, teamId, input) {
+        const id = String(input.idempotencyResourceId)
+        const issue = {
+          ...createBulkRecoveryIssue(),
+          id,
+          teamId,
+          title: String(input.title),
+          assignedProjectId: String(input.assignedProjectId),
+        }
+        createdIssues.set(id, issue)
+        return { issue }
+      },
+      async getTeamIssueDetail(_directoryId, _teamId, issueId) {
+        const issue = createdIssues.get(issueId)
+        if (!issue) throw Object.assign(new Error('Work Item not found.'), { status: 404, code: 'TeamIssueNotFound' })
+        return { issue, activity: [], comments: [] }
+      },
+      async getTeamHierarchyEntries() {
+        return [...createdIssues.values()].map((issue) => ({ issue, hierarchyRank: 'm' }))
+      },
+    }),
+    workItemConfigurations: createFakeWorkItemConfigurationClient({
+      async listRelationGraph() {
+        return { relations: [], graphRevision: 0 }
+      },
+      async replaceParent(_workspaceId, _teamId, input) {
+        return {
+          previousParentWorkItemId: null,
+          parentWorkItemId: input.nextParent?.workItemId ?? null,
+          graphRevision: input.expectedGraphRevision + 1,
+        }
+      },
+    }),
+    ruleTemplates: createAutomationRuleTemplatePort({
+      async reserveTemplateApplication() {
+        return structuredClone(application)
+      },
+      async claimTemplateApplication(candidate, _claimNow, leaseExpiresAt) {
+        if (candidate.status !== 'pending' || candidate.revision !== application.revision) return undefined
+        application = { ...candidate, status: 'running', revision: candidate.revision + 1, runnerLeaseExpiresAt: leaseExpiresAt }
+        return structuredClone(application)
+      },
+      createTemplateApplicationCompletionMutation() {
+        throw new Error('A WBS application must not complete inside the Project transaction.')
+      },
+      async getTemplateApplication() {
+        return structuredClone(application)
+      },
+      async getTemplateVersion() {
+        return structuredClone(template)
+      },
+      async saveTemplateApplication(candidate) {
+        application = structuredClone(candidate)
+      },
+    }),
+  })
+  const request = () => app.request(`/api/automation/templates/${template.id}/applications`, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'apply-project-suspended',
+    },
+    body: JSON.stringify({ target: application.target }),
+  })
+
+  const suspended = await request()
+  expect(suspended.status).toBe(409)
+  expect(await suspended.json()).toMatchObject({ code: 'AutomationTemplatePlanningConflict' })
+  expect(application.status).toBe('pending')
+  expect(createdIssues.size).toBe(0)
+
+  // Once reactivated, the same key resumes the remaining Work Items.
+  suspendApplier = false
+  const resumed = await request()
+  expect(resumed.status).toBe(200)
+  expect(await resumed.json()).toMatchObject({ status: 'succeeded' })
+  expect(createdIssues.size).toBe(2)
+})
 
 test('previews a Project template application with dates, counts, and validation errors without writing', async () => {
   const template = createProjectTemplateWithPlanning()

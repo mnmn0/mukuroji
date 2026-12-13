@@ -1,4 +1,4 @@
-import type { ProjectCharterState, ProjectRetrospective } from '@mukuroji/contracts'
+import type { ProjectCharterState, ProjectRetrospective, WorkItemScheduleCalendarPolicy } from '@mukuroji/contracts'
 import type {
   ProcedureDecisionSource,
   ProcedureLinkSource,
@@ -26,6 +26,17 @@ export type PrecedentDecisionEntry = ProcedureDecisionSource & {
 export type PrecedentProcedureWorkItem = ProcedureWorkItemSource & {
   /** When the Work Item was created, as an ISO timestamp. */
   createdAt: string
+  /** Calendar the Work Item's schedule counted working days with. */
+  calendarPolicy?: WorkItemScheduleCalendarPolicy
+}
+
+/** The Project's Work Items as one read of them gave them. */
+export type PrecedentWorkItemsRead = PartialRead<readonly PrecedentProcedureWorkItem[]> & {
+  /**
+   * Whether the Team's WBS could be read only with the extra Work Items the reader was allowed
+   * past the usual hierarchy limit.
+   */
+  beyondHierarchyLimit?: boolean
 }
 
 /** A part of the Project's records, and whether some of it was left out. */
@@ -85,7 +96,7 @@ export interface ProjectPrecedentReader {
    *
    * @returns Work Items, incomplete when the WBS or the Work Items were over the read limit.
    */
-  readWorkItems(): Promise<PartialRead<readonly PrecedentProcedureWorkItem[]>>
+  readWorkItems(): Promise<PrecedentWorkItemsRead>
   /**
    * Reads the current links of the given Work Items.
    *
