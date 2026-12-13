@@ -957,6 +957,12 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
  * @param placements - Placements the copy wrote.
  */
 function expectBothStepsRankedInOrder(copyId: string, placements: readonly { workItemId: string, hierarchyRank?: string }[]) {
+  /**
+   * Finds the rank a placement gave a Work Item.
+   *
+   * @param workItemId - The Work Item looked up.
+   * @returns Its rank, or undefined when no placement named it or the placement carried no rank.
+   */
   const rankOf = (workItemId: string) => placements.find((placement) => placement.workItemId === workItemId)?.hierarchyRank
   const first = rankOf(`${copyId}_wbs_0`)
   const second = rankOf(`${copyId}_wbs_1`)

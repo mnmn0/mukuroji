@@ -3730,6 +3730,195 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   ])
 })
 
+test('resumes a Project template application whose created top-level Work Item a member deleted, ranking the others in template order', async () => {
+  const now = '2026-07-16T00:00:00.000Z'
+  const template: AutomationTemplate = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'template-project-deleted',
+    workspaceId: 'user#demo@example.com',
+    kind: 'project',
+    name: 'Three steps',
+    enabled: true,
+    version: 1,
+    revision: 1,
+    payload: {
+      nameJa: '三つの手順',
+      tone: 'green',
+      workItems: [
+        { title: 'A', startOffsetWorkingDays: 0, durationWorkingDays: 1 },
+        { title: 'B', startOffsetWorkingDays: 1, durationWorkingDays: 1 },
+        { title: 'C', startOffsetWorkingDays: 2, durationWorkingDays: 1 },
+      ],
+    },
+    createdAt: now,
+    updatedAt: now,
+  }
+  let application: AutomationTemplateApplication = {
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    id: 'application_project_deleted',
+    workspaceId: template.workspaceId,
+    actorId: 'demo@example.com',
+    templateId: template.id,
+    templateVersion: template.version,
+    kind: 'project',
+    target: { kind: 'project', teamId: 'core-team', startDate: '2026-12-07' },
+    status: 'pending',
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  }
+  const createdIssues = new Map<string, ReturnType<typeof createBulkRecoveryIssue>>()
+  // Creation audit events by ID; they outlive a deleted Work Item as the audit table's do.
+  const auditEvents = new Map<string, ReturnType<typeof createAuditEvent>>()
+  const placementInputs: Array<{ workItemId: string, hierarchyRank?: string }> = []
+  let placementAttempts = 0
+  const currentRanks = new Map([
+    ['application_project_deleted_wbs_1', 'm'],
+    ['application_project_deleted_wbs_2', 'p'],
+  ])
+  const teamProjects: Array<{ id: string; name: string; tone: 'green' }> = []
+  configureFakeProjectClients(true, {
+    teamProjects,
+    async projectCreateHook() {
+      teamProjects.push({ id: application.id, name: '三つの手順', tone: 'green' })
+    },
+  })
+  setTestAppDependencies({
+    auditEvents: {
+      /**
+       * Reads a recorded creation audit event.
+       *
+       * @param _workspaceId - The Workspace whose event is read.
+       * @param eventId - The event's deterministic ID.
+       * @returns The event, or undefined when none was recorded.
+       */
+      async getEvent(_workspaceId, eventId) {
+        return auditEvents.get(eventId)
+      },
+      /**
+       * Lists no events; the application reads events by ID only.
+       *
+       * @returns No events.
+       */
+      async query() {
+        return { events: [] }
+      },
+    },
+    teamIssues: createTeamIssuesFake({
+      async createTeamIssue(_directoryId, teamId, input, _actorUserId, context) {
+        const id = String(input.idempotencyResourceId)
+        if (!context) throw new Error('A template Work Item is created with an audit context.')
+        const event = createAuditEvent({
+          context,
+          eventType: 'work-item.created',
+          entity: { type: 'work-item', id: `team/${teamId}/issue/${id}` },
+          expiresAt: 4_102_444_800,
+        })
+        // The creation's audit event refuses creating a deleted Work Item again under its ID.
+        if (auditEvents.has(event.eventId)) {
+          throw new ProjectDataError(409, 'ConditionalCheckFailedException', 'The transaction condition failed.')
+        }
+        auditEvents.set(event.eventId, event)
+        const issue = {
+          ...createBulkRecoveryIssue(),
+          id,
+          teamId,
+          title: String(input.title),
+          assignedProjectId: String(input.assignedProjectId),
+        }
+        createdIssues.set(id, issue)
+        return { issue }
+      },
+      async getTeamIssueDetail(_directoryId, _teamId, issueId) {
+        const issue = createdIssues.get(issueId)
+        if (!issue) throw Object.assign(new Error('Work Item not found.'), { status: 404, code: 'TeamIssueNotFound' })
+        return { issue, activity: [], comments: [] }
+      },
+      async getTeamHierarchyEntries() {
+        return [...createdIssues.values()].map((issue) => ({
+          issue,
+          hierarchyRank: currentRanks.get(issue.id) ?? 'a',
+        }))
+      },
+    }),
+    workItemConfigurations: createFakeWorkItemConfigurationClient({
+      async listRelationGraph() {
+        return { relations: [], graphRevision: 0 }
+      },
+      async replaceParent(_workspaceId, _teamId, input) {
+        placementAttempts += 1
+        if (placementAttempts === 1) {
+          throw new WorkItemConfigurationError(409, 'WorkItemRelationGraphConflict', 'Work Item relations changed.')
+        }
+        placementInputs.push({
+          workItemId: input.child.workItemId,
+          ...(input.hierarchyRank ? { hierarchyRank: input.hierarchyRank } : {}),
+        })
+        return {
+          previousParentWorkItemId: null,
+          parentWorkItemId: null,
+          graphRevision: input.expectedGraphRevision + 1,
+        }
+      },
+    }),
+    ruleTemplates: createAutomationRuleTemplatePort({
+      async reserveTemplateApplication() {
+        return structuredClone(application)
+      },
+      async claimTemplateApplication(candidate, _claimNow, leaseExpiresAt) {
+        if (candidate.status !== 'pending' || candidate.revision !== application.revision) return undefined
+        application = {
+          ...candidate,
+          status: 'running',
+          revision: candidate.revision + 1,
+          runnerLeaseExpiresAt: leaseExpiresAt,
+        }
+        return structuredClone(application)
+      },
+      createTemplateApplicationCompletionMutation() {
+        throw new Error('A WBS application must not complete inside the Project transaction.')
+      },
+      async getTemplateApplication() {
+        return structuredClone(application)
+      },
+      async getTemplateVersion() {
+        return structuredClone(template)
+      },
+      async saveTemplateApplication(candidate) {
+        application = structuredClone(candidate)
+      },
+    }),
+  })
+
+  const request = () => app.request(
+    `/api/automation/templates/${template.id}/applications`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'apply-project-deleted',
+      },
+      body: JSON.stringify({ target: { kind: 'project', teamId: 'core-team', startDate: '2026-12-07' } }),
+    },
+  )
+
+  expect((await request()).status).toBe(409)
+  expect(createdIssues.size).toBe(3)
+  // A member deletes the first top-level Work Item before the retry.
+  createdIssues.delete('application_project_deleted_wbs_0')
+
+  const response = await request()
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ status: 'succeeded' })
+  // It stays deleted, and the other two keep the template's order from the lowest current rank.
+  expect(createdIssues.has('application_project_deleted_wbs_0')).toBe(false)
+  expect(placementInputs).toEqual([
+    { workItemId: 'application_project_deleted_wbs_1', hierarchyRank: 'm' },
+    { workItemId: 'application_project_deleted_wbs_2', hierarchyRank: createWorkItemHierarchyRankBetween('m') },
+  ])
+})
+
 /**
  * Builds the in-memory Work Item and Planning fakes a Project template with Planning content uses.
  *

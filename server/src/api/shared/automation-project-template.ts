@@ -318,7 +318,6 @@ export async function createProjectTemplateWorkItems(
       if (!await wasTemplateWorkItemDeleted(c, principal, teamId, idempotencyResourceId, error)) throw error
       createdIds.push(idempotencyResourceId)
       deletedIds.add(idempotencyResourceId)
-      archivedIds.add(idempotencyResourceId)
       continue
     }
     createdIds.push(response.issue.id)
@@ -339,6 +338,7 @@ export async function createProjectTemplateWorkItems(
     workItems,
     createdIds,
     hierarchyReadLimit,
+    deletedIds,
     requireTopLevelRanks ? { archivedIds } : undefined,
   )
   const graph = await workItemDependencies.workItemConfigurations.listRelationGraph(directoryId, teamId)
@@ -442,6 +442,8 @@ async function readTemplateWorkItem(directoryId: string, teamId: string, workIte
  * @param workItems - Expanded template Work Items.
  * @param createdIds - Work Item IDs in expansion order.
  * @param hierarchyReadLimit - Most Work Items the Team's WBS is read with.
+ * @param deletedIds - Work Items an earlier attempt created that a member deleted since; they are
+ *   left out of the top-level ranks either way, so they never leave the others unranked.
  * @param required - When given, the top-level Work Items are ranked without the archived ones,
  *   those the WBS lacks are read again in case they were archived or deleted since, and a rank
  *   still missing fails instead of leaving the top-level ranks undefined.
@@ -457,6 +459,7 @@ async function createTemplateWorkItemRanks(
   workItems: readonly ExpandedProjectTemplateWorkItem[],
   createdIds: readonly string[],
   hierarchyReadLimit: number,
+  deletedIds: ReadonlySet<string>,
   required?: { archivedIds: ReadonlySet<string> },
 ): Promise<Array<string | undefined>> {
   const readHierarchyEntries = workItemDependencies.teamIssues.getTeamHierarchyEntries
@@ -477,18 +480,20 @@ async function createTemplateWorkItemRanks(
     for (const workItem of workItems) {
       const workItemId = createdIds[workItem.index]
       if (workItem.parentIndex !== undefined || !workItemId) continue
-      if (archivedIds.has(workItemId) || currentRanks.has(workItemId)) continue
+      if (archivedIds.has(workItemId) || deletedIds.has(workItemId) || currentRanks.has(workItemId)) continue
       const current = await readTemplateWorkItem(directoryId, teamId, workItemId)
       if (!current || current.archivedAt !== undefined) archivedIds.add(workItemId)
     }
   }
   /**
-   * Whether a Work Item is an archived one the required ranks leave out. One the WBS lists was
-   * restored since it was read as archived, so it is ranked.
+   * Whether a Work Item is left out of the top-level ranks: a deleted one always, and an archived
+   * one when the ranks are required. One the WBS lists was restored since it was read as archived,
+   * so it is ranked.
    */
   const leftOut = (workItem: ExpandedProjectTemplateWorkItem) => {
     const workItemId = createdIds[workItem.index] ?? ''
-    return required !== undefined && archivedIds.has(workItemId) && !currentRanks.has(workItemId)
+    if (currentRanks.has(workItemId)) return false
+    return deletedIds.has(workItemId) || (required !== undefined && archivedIds.has(workItemId))
   }
   const topLevelRanks = workItems
     .filter((workItem) => workItem.parentIndex === undefined && !leftOut(workItem))
