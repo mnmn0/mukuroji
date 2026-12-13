@@ -3730,7 +3730,7 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   ])
 })
 
-test('resumes a Project template application whose created top-level Work Item a member deleted, ranking the others in template order', async () => {
+test('resumes a Project template application whose created top-level Work Item a member deleted, ranking the others in template order and leaving out its dependency', async () => {
   const now = '2026-07-16T00:00:00.000Z'
   const template: AutomationTemplate = {
     schemaVersion: AUTOMATION_SCHEMA_VERSION,
@@ -3748,6 +3748,10 @@ test('resumes a Project template application whose created top-level Work Item a
         { title: 'A', startOffsetWorkingDays: 0, durationWorkingDays: 1 },
         { title: 'B', startOffsetWorkingDays: 1, durationWorkingDays: 1 },
         { title: 'C', startOffsetWorkingDays: 2, durationWorkingDays: 1 },
+      ],
+      dependencies: [
+        { predecessor: '1', successor: '2', type: 'finish-to-start', lagDays: 0 },
+        { predecessor: '2', successor: '3', type: 'finish-to-start', lagDays: 0 },
       ],
     },
     createdAt: now,
@@ -3779,11 +3783,15 @@ test('resumes a Project template application whose created top-level Work Item a
   const teamProjects: Array<{ id: string; name: string; tone: 'green' }> = []
   configureFakeProjectClients(true, {
     teamProjects,
+    // The applier manages the Project the application creates, as the dependencies require.
+    projectAccesses: [{ projectId: 'application_project_deleted', role: 'manager', teamId: 'core-team' }],
     async projectCreateHook() {
       teamProjects.push({ id: application.id, name: '三つの手順', tone: 'green' })
     },
   })
+  const planning = new InMemoryPlanningClient()
   setTestAppDependencies({
+    planning,
     auditEvents: {
       /**
        * Reads a recorded creation audit event.
@@ -3819,12 +3827,16 @@ test('resumes a Project template application whose created top-level Work Item a
           throw new ProjectDataError(409, 'ConditionalCheckFailedException', 'The transaction condition failed.')
         }
         auditEvents.set(event.eventId, event)
+        const schedule = normalizeWorkItemSchedule(input.schedule)
+        if (schedule.mode !== 'date-range') throw new Error('Template Work Items carry a date range.')
         const issue = {
           ...createBulkRecoveryIssue(),
           id,
           teamId,
           title: String(input.title),
           assignedProjectId: String(input.assignedProjectId),
+          schedule,
+          dueDate: schedule.endDate,
         }
         createdIssues.set(id, issue)
         return { issue }
@@ -3917,6 +3929,28 @@ test('resumes a Project template application whose created top-level Work Item a
     { workItemId: 'application_project_deleted_wbs_1', hierarchyRank: 'm' },
     { workItemId: 'application_project_deleted_wbs_2', hierarchyRank: createWorkItemHierarchyRankBetween('m') },
   ])
+  // The dependency from the deleted Work Item is left out; the one between the others is created.
+  const snapshot = await planning.get(template.workspaceId, {
+    workItems: [...createdIssues.values()].map((issue) => ({
+      id: issue.id,
+      revision: issue.revision,
+      teamId: issue.teamId,
+      title: issue.title,
+      projectId: application.id,
+      statusCategory: issue.statusCategory,
+      dueDate: issue.dueDate,
+      schedule: issue.schedule,
+    })),
+  })
+  expect(snapshot.workItemDependencies.map((dependency) => ({
+    id: dependency.id,
+    predecessor: dependency.predecessor.workItemId,
+    successor: dependency.successor.workItemId,
+  }))).toEqual([{
+    id: 'application_project_deleted_dep_1',
+    predecessor: 'application_project_deleted_wbs_1',
+    successor: 'application_project_deleted_wbs_2',
+  }])
 })
 
 /**

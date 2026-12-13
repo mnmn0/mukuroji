@@ -203,6 +203,14 @@ export async function preflightProjectTemplateWorkItems(
   }
 }
 
+/** Work Items a Project template application created, as {@link createProjectTemplateWorkItems} returns them. */
+export interface ProjectTemplateWorkItemsResult {
+  /** Created Work Item IDs in expansion order, including the deleted ones. */
+  workItemIds: string[]
+  /** Work Items an earlier attempt created that a member deleted since; they were not created again. */
+  deletedIds: ReadonlySet<string>
+}
+
 /**
  * Creates a template's Work Items in the new Project, links each child to its parent, and stores
  * sibling ranks in outline order.
@@ -227,7 +235,8 @@ export async function preflightProjectTemplateWorkItems(
  *   in creation order. Top-level Work Items a member archived or deleted are left out of the
  *   ranks then, so they never block the others. A Work Item an earlier attempt created and a
  *   member deleted since is not created again, and neither it nor its children are placed.
- * @returns IDs of the created Work Items in expansion order.
+ * @returns IDs of the created Work Items in expansion order, and those among them that a member
+ *   deleted after an earlier attempt created them.
  * @throws AutomationError `WorkItemHierarchyTooLarge` when `requireTopLevelRanks` is set and the
  *   top-level ranks cannot all be read; a retry creates nothing again and places the rest.
  */
@@ -241,7 +250,7 @@ export async function createProjectTemplateWorkItems(
   placementConditionChecks: NonNullable<CreateTeamIssueRequestBody['authorizationConditionChecks']> = [],
   hierarchyReadLimit = WORK_ITEM_HIERARCHY_MAX_ITEMS,
   requireTopLevelRanks = false,
-): Promise<string[]> {
+): Promise<ProjectTemplateWorkItemsResult> {
   const directoryId = principal.directoryId
   const team = await readTemplateTargetTeam(directoryId, teamId)
   const configuration = await workItemDependencies.workItemConfigurations.getTeamConfiguration(
@@ -371,7 +380,7 @@ export async function createProjectTemplateWorkItems(
       [...authorizationConditionChecks, ...placementConditionChecks],
     )
   }
-  return createdIds
+  return { workItemIds: createdIds, deletedIds }
 }
 
 /**
@@ -480,9 +489,11 @@ async function createTemplateWorkItemRanks(
     for (const workItem of workItems) {
       const workItemId = createdIds[workItem.index]
       if (workItem.parentIndex !== undefined || !workItemId) continue
-      if (archivedIds.has(workItemId) || deletedIds.has(workItemId) || currentRanks.has(workItemId)) continue
+      if (deletedIds.has(workItemId) || currentRanks.has(workItemId)) continue
+      // One read as archived earlier is read again too: restored since, it must be ranked.
       const current = await readTemplateWorkItem(directoryId, teamId, workItemId)
       if (!current || current.archivedAt !== undefined) archivedIds.add(workItemId)
+      else archivedIds.delete(workItemId)
     }
   }
   /**
@@ -1131,6 +1142,8 @@ async function createProjectTemplateWorkItemAuthorizationConditionChecks(princip
  * @param dependencies - Template dependencies.
  * @param workItems - Expanded template Work Items.
  * @param workItemIds - Created Work Item IDs in expansion order.
+ * @param deletedIds - Work Items a member deleted after an earlier attempt created them; a
+ *   dependency with one of them at either end is left out, and any other missing end still fails.
  */
 export async function createProjectTemplateDependencies(
   principal: WorkspacePrincipal,
@@ -1139,6 +1152,7 @@ export async function createProjectTemplateDependencies(
   dependencies: readonly AutomationProjectTemplateDependency[],
   workItems: readonly ExpandedProjectTemplateWorkItem[],
   workItemIds: readonly string[],
+  deletedIds: ReadonlySet<string> = new Set(),
 ) {
   if (dependencies.length === 0) return
   const directoryId = principal.directoryId
@@ -1154,7 +1168,7 @@ export async function createProjectTemplateDependencies(
       dependencies.flatMap((dependency) => [
         idByWbsNumber.get(dependency.predecessor),
         idByWbsNumber.get(dependency.successor),
-      ]),
+      ]).filter((id) => id === undefined || !deletedIds.has(id)),
     )
     let snapshot = await workItemDependencies.planning.get(directoryId, workItemState)
     for (const [position, dependency] of dependencies.entries()) {
@@ -1162,6 +1176,11 @@ export async function createProjectTemplateDependencies(
       if (snapshot.workItemDependencies.some((candidate) => candidate.id === id)) continue
       const predecessorId = idByWbsNumber.get(dependency.predecessor)
       const successorId = idByWbsNumber.get(dependency.successor)
+      // A member deleted one of its ends after an earlier attempt created it; it stays deleted.
+      if (
+        (predecessorId !== undefined && deletedIds.has(predecessorId)) ||
+        (successorId !== undefined && deletedIds.has(successorId))
+      ) continue
       if (
         !predecessorId ||
         !successorId ||

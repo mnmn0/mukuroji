@@ -270,7 +270,7 @@ async function copyProjectPrecedentAsCaller(
         // A copy is recorded as finished once it returns, so it fails instead of leaving its
         // steps unplaced; a retry with the same key places them once the WBS can be read.
         true,
-      )).length
+      )).workItemIds.length
     },
     afterCopy: (newProjectId) => projectProjectSearchDocumentBestEffort(workspaceId, teamId, newProjectId, 'precedent copy'),
   }, { workspaceId, teamId, projectId, callerKey: principal.userKey, idempotencyKey, request })

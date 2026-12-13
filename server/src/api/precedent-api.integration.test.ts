@@ -732,15 +732,17 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
  * @param archive - When a member archives the copy's top-level Work Item: never, before the
  *   retry, or while the retry reads the WBS for the ranks; deletes it during that read; or
  *   archives it during that read and restores it right after; or archives it before the retry
- *   and restores it before that read; or deletes it before the retry. An archived one, or one
+ *   and restores it before that read; or archives it before the retry and restores it right after
+ *   that read; or deletes it before the retry. An archived one, or one
  *   deleted during the read, leaves the retry reading the WBS still cut at the limit; a restored
  *   one, or one deleted before the retry, the whole WBS.
  * @returns The retry's status, the Work Items it placed, the copy's charter afterwards, and a
  *   second retry that reads the WBS whole.
  */
-async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry' | 'deletedBeforeRetry' | 'restoredAfterRead' | 'restoredBeforeRead') {
+async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry' | 'deletedBeforeRetry' | 'restoredAfterRead' | 'restoredBeforeRead' | 'archivedThenRestoredAfterRead') {
   // Whether the retry reads the WBS whole, so it can rank a second top-level Work Item.
-  const wholeOnRetry = archive === 'never' || archive === 'restoredAfterRead' || archive === 'restoredBeforeRead' || archive === 'deletedBeforeRetry'
+  const wholeOnRetry = archive === 'never' || archive === 'restoredAfterRead' || archive === 'restoredBeforeRead' || archive === 'deletedBeforeRetry' ||
+    archive === 'archivedThenRestoredAfterRead'
   const stepCount = wholeOnRetry ? 2 : 1
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let createdWorkItems = 0
@@ -755,7 +757,7 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   // Creation audit events by ID, kept as the audit table keeps them after a Work Item is deleted.
   const auditEvents = new Map<string, ReturnType<typeof createAuditEvent>>()
   // Whether the WBS read for the ranks leaves out the copy's first Work Item, archived and restored around it.
-  let hideRestored = archive === 'restoredAfterRead'
+  let hideRestored = archive === 'restoredAfterRead' || archive === 'archivedThenRestoredAfterRead'
   configureFakeProjectClients(true, {
     // Two steps give the copy two top-level Work Items; with one archived or deleted while the WBS
     // stays cut, the other could not be ranked, so those cases copy a single step.
@@ -898,6 +900,8 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
           // The whole WBS holds the copy's unarchived Work Items, which the fake lists once created;
           // one archived while this read ran, and restored right after it, is left out too.
           const hidden = archived || hideRestored || deleted
+          // Read as archived before the retry, and restored right after this read left it out.
+          if (archive === 'archivedThenRestoredAfterRead' && readingCopy) archived = false
           return entries.filter((entry) => !hidden || entry.issue.id !== `${copyId}_wbs_0`)
         }
         // The past Project is read whole; only the ranks, read after the copy's Work Items, are cut.
@@ -922,7 +926,7 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   expect(unfinished.charter.precedentProjectId).toBeUndefined()
   const created = createdWorkItems
   copiedExist = true
-  archived = archive === 'beforeRetry' || archive === 'restoredBeforeRead'
+  archived = archive === 'beforeRetry' || archive === 'restoredBeforeRead' || archive === 'archivedThenRestoredAfterRead'
   deleted = archive === 'deletedBeforeRetry'
   // Without the archived Work Item to leave out, the retry reads the WBS whole.
   truncateRanks = !wholeOnRetry
@@ -1017,6 +1021,18 @@ test('finishes a precedent copy whose top-level Work Item a member deleted befor
 test('does not finish a precedent copy whose top-level Work Item was restored after the WBS read left it out', async () => {
   const retry = await copyPrecedentAfterCutRanks('restoredAfterRead')
   // The other top-level Work Item was in the WBS, but the copy still stops before its charter.
+  expect(retry.status).toBe(409)
+  expect(retry.charter.precedentProjectId).toBeUndefined()
+  // Once the WBS lists both, a retry ranks both and finishes.
+  const again = await retry.retryAgain()
+  expect(again.status).toBe(201)
+  expectBothStepsRankedInOrder(retry.copyId, again.ranked)
+  expect(again.precedentProjectId).toBe(retry.precedentProjectId)
+})
+
+test('does not finish a precedent copy whose top-level Work Item, read as archived, was restored after the WBS read left it out', async () => {
+  const retry = await copyPrecedentAfterCutRanks('archivedThenRestoredAfterRead')
+  // Read again, it is unarchived and must be ranked, so the copy stops before its charter.
   expect(retry.status).toBe(409)
   expect(retry.charter.precedentProjectId).toBeUndefined()
   // Once the WBS lists both, a retry ranks both and finishes.

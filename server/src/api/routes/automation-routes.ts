@@ -610,7 +610,7 @@ async function executeAutomationTemplateApplication(
         )
       }
       if (createsContent) {
-        const workItemIds = expandedWorkItems.length > 0
+        const { workItemIds, deletedIds } = expandedWorkItems.length > 0
           ? await createProjectTemplateWorkItems(
               c,
               principal,
@@ -619,7 +619,7 @@ async function executeAutomationTemplateApplication(
               response.project.id,
               expandedWorkItems,
             )
-          : []
+          : { workItemIds: [], deletedIds: new Set<string>() }
         // Milestones left out under a Phase someone archived or moved are not counted.
         const planningEntityCount = await createProjectTemplatePlanningEntities(
           c,
@@ -636,6 +636,7 @@ async function executeAutomationTemplateApplication(
           templateDependencies,
           expandedWorkItems,
           workItemIds,
+          deletedIds,
         )
         const {
           runnerLeaseExpiresAt: _runnerLeaseExpiresAt,
