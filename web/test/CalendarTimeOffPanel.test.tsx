@@ -215,9 +215,12 @@ test('keeps the callback for a remount after the fragment was removed until it i
   expect(takeGoogleCalendarCallback('')).toBeUndefined()
 
   const next = takeGoogleCalendarCallback('#state=t&cancelled=true')
-  forgetGoogleCalendarCallback({ state: 't' })
+  // A second read of the same fragment, as in a StrictMode double render, keeps the callback.
+  expect(takeGoogleCalendarCallback('#state=t&cancelled=true')).toBe(next)
+  // Finishing an older callback keeps the newer one.
+  forgetGoogleCalendarCallback({ state: 's', code: 'c' })
   expect(takeGoogleCalendarCallback('')).toBe(next)
-  if (next) forgetGoogleCalendarCallback(next)
+  forgetGoogleCalendarCallback({ state: 't' })
   expect(takeGoogleCalendarCallback('')).toBeUndefined()
 })
 

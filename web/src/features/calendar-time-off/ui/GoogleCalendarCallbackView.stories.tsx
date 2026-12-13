@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { createTranslator } from '../../../shared/i18n/i18n'
 import { GoogleCalendarCallbackView } from './GoogleCalendarCallbackView'
 
+/** Storybook metadata for the Google Calendar callback view, wrapped in a router for its link. */
 const meta = {
   title: 'Settings/GoogleCalendarCallbackView',
   component: GoogleCalendarCallbackView,

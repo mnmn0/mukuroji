@@ -56,7 +56,8 @@ export function completeGoogleCalendarConnectionOnce(
 /**
  * Reads the callback values for the callback page and remembers them for a later mount.
  *
- * A non-empty fragment replaces the remembered callback, even with an invalid one. An empty
+ * A non-empty fragment replaces the remembered callback, even with an invalid one, unless it
+ * holds the same values, in which case the remembered callback is returned as is. An empty
  * fragment, which the page leaves after removing the code from the URL, returns the callback
  * read earlier until {@link forgetGoogleCalendarCallback} drops it.
  *
@@ -65,7 +66,10 @@ export function completeGoogleCalendarConnectionOnce(
  */
 export function takeGoogleCalendarCallback(hash: string): GoogleCalendarCallbackFragment | undefined {
   if (hash === '' || hash === '#') return rememberedCallback
-  rememberedCallback = readGoogleCalendarCallbackFragment(hash)
+  const next = readGoogleCalendarCallbackFragment(hash)
+  // Reading the same fragment again, as a StrictMode double render does, keeps the same callback.
+  if (next && rememberedCallback && sameCallback(next, rememberedCallback)) return rememberedCallback
+  rememberedCallback = next
   return rememberedCallback
 }
 
@@ -75,5 +79,16 @@ export function takeGoogleCalendarCallback(hash: string): GoogleCalendarCallback
  * @param callback - Callback the page finished; a newer remembered callback is kept.
  */
 export function forgetGoogleCalendarCallback(callback: GoogleCalendarCallbackFragment): void {
-  if (rememberedCallback === callback) rememberedCallback = undefined
+  if (rememberedCallback && sameCallback(rememberedCallback, callback)) rememberedCallback = undefined
+}
+
+/**
+ * Tells whether two callbacks carry the same state and code.
+ *
+ * @param left - One callback.
+ * @param right - The other callback.
+ * @returns Whether both have the same state and the same code, or both have no code.
+ */
+function sameCallback(left: GoogleCalendarCallbackFragment, right: GoogleCalendarCallbackFragment): boolean {
+  return left.state === right.state && left.code === right.code
 }

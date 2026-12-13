@@ -16811,9 +16811,21 @@ test.describe('authenticated task page', () => {
     })
     await expect(page).toHaveURL(/\/home$/u)
     await expect(page.getByTestId('calendar-time-off-panel')).toHaveCount(0)
+    const consentRequests: string[] = []
+    await page.route('https://accounts.google.com/**', async (route) => {
+      consentRequests.push(route.request().url())
+      await route.fulfill({ body: '' })
+    })
+    const authorizationAnswered = page.waitForEvent('requestfinished', (request) =>
+      request.url().includes('/api/me/calendar-time-off/google/authorization'))
     releaseAuthorization()
-    await page.waitForTimeout(500)
+    await authorizationAnswered
+    // Let the page read the answer before checking that it stayed.
+    await page.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => setTimeout(resolve, 0))
+    }))
     await expect(page).toHaveURL(/\/home$/u)
+    expect(consentRequests).toEqual([])
   })
 
   test('Issue #431: 管理者がメンバーの表示名を修正できる', async ({ page }) => {
