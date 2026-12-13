@@ -10,6 +10,7 @@ import {
 } from '@mukuroji/contracts'
 import { CognitoServiceError } from '../../modules/authentication'
 import { AutomationError } from '../../modules/automation'
+import { ProjectDataError } from '../../modules/directory'
 import {
   copyProjectPrecedent,
   mergePrecedentCopyCharter,
@@ -28,7 +29,7 @@ import {
 import { readWorkspaceWorkItemCalendarPolicy } from '../shared/workspace-calendar'
 import { toWorkItemConfigurationErrorResponse } from '../shared/collaboration-access'
 import { mapAutomationErrorStatus } from '../shared/automation-access'
-import { workspaceDependencies } from '../shared/app-dependencies'
+import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/http'
 import {
   createApiMutationContext,
@@ -156,6 +157,9 @@ async function copyProjectPrecedentAsCaller(
   // Creating the Project advances the caller's Workspace member version, so later writes act as
   // the member is after that write.
   let writer = principal
+  // Whether the copy's Project existed before this request, so an earlier attempt may have
+  // created some of its Work Items.
+  let resumedCopy = false
   // The procedure and the past calendars come from one read of the past Work Items.
   // A copy adds at most its own Work Items to the Team, so the past Project's WBS stays readable
   // for a resume even when the copy took the Team past the usual hierarchy limit.
@@ -198,7 +202,10 @@ async function copyProjectPrecedentAsCaller(
       const endDate = workItems.map((workItem) => workItem.schedule.endDate).sort().at(-1)
       return { workItems, ...(endDate ? { endDate } : {}) }
     },
-    preflightWorkItems: (workItems) => preflightProjectTemplateWorkItems(principal, teamId, workItems),
+    preflightWorkItems: async (workItems) => {
+      await preflightProjectTemplateWorkItems(principal, teamId, workItems)
+      await requireTeamOutlineRoom(workspaceId, teamId, workItems.length)
+    },
     listProjectsWithIdPrefix: async (prefix) => {
       // Project IDs are reserved across Teams, so every Team is searched, archived Projects too:
       // an archived copy still holds its key.
@@ -213,17 +220,37 @@ async function copyProjectPrecedentAsCaller(
     },
     createProposedProject: async (copyId, name) => {
       const existing = await findProjectTemplateProject(workspaceId, teamId, copyId)
+      resumedCopy = existing !== undefined
       if (existing) return { id: existing.id, name: existing.name }
-      const { project: created } = await workspaceDependencies.projectDirectory.createProject(
+      // The precedent was read as closed, but may be reopened before the Project commits.
+      const precedentClosed = await workspaceDependencies.projectDirectory.createClosedProjectConditionCheck?.(
         workspaceId,
         teamId,
-        { name, lifecycleState: 'proposed', idempotencyResourceId: copyId },
-        { userKey: principal.userKey, workspaceMemberVersion: principal.workspaceMember.version },
-        createApiMutationContext(c, principal, { teamId, precedentProjectId: projectId, ...request }, copyId),
-        // An Enterprise grant revoked since the route was authorized rejects the Project itself,
-        // not only the charter and Work Items written after it.
-        principal.enterprisePermissions === undefined ? [] : createEnterpriseAuthorizationConditionChecks(principal),
+        projectId,
       )
+      let created: Awaited<ReturnType<typeof workspaceDependencies.projectDirectory.createProject>>['project']
+      try {
+        ({ project: created } = await workspaceDependencies.projectDirectory.createProject(
+          workspaceId,
+          teamId,
+          { name, lifecycleState: 'proposed', idempotencyResourceId: copyId },
+          { userKey: principal.userKey, workspaceMemberVersion: principal.workspaceMember.version },
+          createApiMutationContext(c, principal, { teamId, precedentProjectId: projectId, ...request }, copyId),
+          // An Enterprise grant revoked since the route was authorized rejects the Project itself,
+          // not only the charter and Work Items written after it.
+          [
+            ...(principal.enterprisePermissions === undefined ? [] : createEnterpriseAuthorizationConditionChecks(principal)),
+            ...(precedentClosed ? [precedentClosed] : []),
+          ],
+        ))
+      } catch (error) {
+        // A precedent reopened meanwhile fails the creation on its check; say so, as before reading it.
+        const precedent = await workspaceDependencies.projectDirectory.getProjectCharter(workspaceId, teamId, projectId)
+        if (precedent.lifecycleState !== 'closed') {
+          throw new PrecedentCopyError('InvalidPrecedentCopy', 'Only a closed Project can be copied.')
+        }
+        throw error
+      }
       writer = await readCopyWriterAfterProjectCreation(principal)
       return { id: created.id, name: created.name }
     },
@@ -232,6 +259,7 @@ async function copyProjectPrecedentAsCaller(
       return {
         revision: state.revision,
         ...(state.charter.precedentProjectId ? { precedentProjectId: state.charter.precedentProjectId } : {}),
+        ...(state.lifecycleState === 'archived' ? { archived: true } : {}),
       }
     },
     saveCharter: async (newProjectId, expectedRevision, charter) => {
@@ -264,12 +292,18 @@ async function copyProjectPrecedentAsCaller(
         teamId,
         newProjectId,
         workItems,
-        unfinished ? [unfinished] : [],
+        [
+          ...(unfinished ? [unfinished] : []),
+          // A Team archived after the Work Items were created stops the placements too.
+          ...(await workspaceDependencies.projectDirectory.createActiveReferenceConditionChecks?.(workspaceId, teamId) ?? []),
+        ],
         // The copy's own Work Items may take the Team past the usual WBS limit, as on a resume.
         WORK_ITEM_HIERARCHY_MAX_ITEMS + PRECEDENT_COPY_MAX_WORK_ITEMS,
         // A copy is recorded as finished once it returns, so it fails instead of leaving its
         // steps unplaced; a retry with the same key places them once the WBS can be read.
         true,
+        // Only a copy whose Project already existed may have created Work Items.
+        resumedCopy,
       )).workItemIds.length
     },
     afterCopy: (newProjectId) => projectProjectSearchDocumentBestEffort(workspaceId, teamId, newProjectId, 'precedent copy'),
@@ -281,6 +315,34 @@ async function copyProjectPrecedentAsCaller(
     href: `/projects/${encodeURIComponent(project.id)}/overview?${new URLSearchParams({ teamId }).toString()}`,
     workItemCount,
   }
+}
+
+/**
+ * Refuses a new copy that would take the Team past the Work Items its outline can list, which
+ * would leave the Team's outline unreadable. A resumed copy is not checked: it may already have
+ * taken the Team past the limit with its own Work Items.
+ *
+ * @param workspaceId - Workspace directory ID.
+ * @param teamId - Team the copy adds Work Items to.
+ * @param count - Work Items the copy creates.
+ * @throws PrecedentCopyError `InvalidPrecedentCopy` when the Team has no room for them.
+ */
+async function requireTeamOutlineRoom(workspaceId: string, teamId: string, count: number) {
+  const readEntries = workItemDependencies.teamIssues.getTeamHierarchyEntries
+  if (!readEntries) return
+  let listed: number
+  try {
+    listed = (await readEntries.call(workItemDependencies.teamIssues, workspaceId, teamId, WORK_ITEM_HIERARCHY_MAX_ITEMS)).length
+  } catch (error) {
+    // A Team that grew past the limit since its WBS was read has no room either.
+    if (!(error instanceof ProjectDataError) || error.status !== 413) throw error
+    listed = WORK_ITEM_HIERARCHY_MAX_ITEMS + 1
+  }
+  if (listed + count <= WORK_ITEM_HIERARCHY_MAX_ITEMS) return
+  throw new PrecedentCopyError(
+    'InvalidPrecedentCopy',
+    `The Team can list at most ${WORK_ITEM_HIERARCHY_MAX_ITEMS} Work Items in its outline. Choose fewer steps.`,
+  )
 }
 
 /**

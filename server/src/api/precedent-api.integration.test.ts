@@ -352,6 +352,8 @@ test('creates a proposed Project with the chosen steps of a precedent and keeps 
 test('writes each copied Work Item only while the caller keeps their authorization', async () => {
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   const workItemCreates: unknown[][] = []
+  // Whether the copy created its Project, which advances the caller's member version.
+  let projectCreated = false
   configureFakeProjectClients(true, {
     projectLifecycleStates: { 'core-team/refero': 'closed' },
     role: 'manager',
@@ -361,6 +363,7 @@ test('writes each copied Work Item only while the caller keeps their authorizati
       if (typeof input.idempotencyResourceId === 'string') {
         directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
       }
+      projectCreated = true
     },
     // The fake reads every Work Item as existing; the copy's own must be missing to be created.
     detailReadHook: async (issueId) => {
@@ -373,24 +376,61 @@ test('writes each copied Work Item only while the caller keeps their authorizati
   const { projectId } = await readFakeProject()
   const procedure = await readPrecedentProcedure(projectId)
   const body = { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: procedure.steps.map((step) => step.workItemId) }
+  const workspaceAccess = getTestAppDependencies().workspace.workspaceAccess
+  const before = await workspaceAccess.getActiveMember('user#demo@example.com', 'demo@example.com')
+  if (!before) throw new Error('The fake has no caller member.')
+  const projectDirectory = getTestAppDependencies().workspace.projectDirectory
+  const updateProjectCharter = projectDirectory.updateProjectCharter.bind(projectDirectory)
+  // The authorization checks each charter save carried.
+  const charterSaves: unknown[][] = []
+  setTestAppDependencies({
+    workspaceAccess: {
+      ...workspaceAccess,
+      /**
+       * Reads the caller one version further once the copy created its Project, as the DynamoDB
+       * adapter does after the Project write advanced it.
+       *
+       * @param workspaceId - The Workspace whose member is read.
+       * @param memberKey - The member read.
+       * @returns The member, at the advanced version after the Project was created.
+       */
+      async getActiveMember(workspaceId, memberKey) {
+        const member = await workspaceAccess.getActiveMember(workspaceId, memberKey)
+        return member && projectCreated ? { ...member, version: member.version + 1 } : member
+      },
+    },
+    projectDirectory: {
+      ...projectDirectory,
+      /**
+       * Records the authorization checks of each charter save before saving it as the fake does.
+       *
+       * @param args - The save as the fake takes it.
+       * @returns The fake's saved charter.
+       */
+      async updateProjectCharter(...args: Parameters<typeof updateProjectCharter>) {
+        charterSaves.push([...(args[7] ?? [])])
+        return updateProjectCharter(...args)
+      },
+    },
+  })
 
   const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-lost')
   expect(response.status).toBe(201)
   expect(workItemCreates).toHaveLength((await readPrecedentCopy(response)).workItemCount)
   expect(workItemCreates.length).toBeGreaterThan(0)
-  // The caller as the copy writes with them: an active member at the version they hold now.
-  const caller = await getTestAppDependencies().workspace.workspaceAccess.getActiveMember('user#demo@example.com', 'demo@example.com')
-  if (!caller) throw new Error('The fake has no caller member.')
-  for (const checks of workItemCreates) {
-    expect(checks).toContainEqual(expect.objectContaining({
-      ConditionCheck: expect.objectContaining({
-        Key: { workspaceId: 'user#demo@example.com', recordKey: 'MEMBER#demo@example.com' },
-        ConditionExpression: expect.stringContaining('#status = :active AND #version = :expectedVersion'),
-        ExpressionAttributeNames: expect.objectContaining({ '#status': 'status', '#version': 'version' }),
-        ExpressionAttributeValues: expect.objectContaining({ ':active': 'active', ':expectedVersion': caller.version }),
-      }),
-    }))
-  }
+  // The caller as the copy writes with them: an active member at the version the Project write
+  // advanced them to, for the Work Items and the charter alike.
+  const memberAtAdvancedVersion = expect.objectContaining({
+    ConditionCheck: expect.objectContaining({
+      Key: { workspaceId: 'user#demo@example.com', recordKey: 'MEMBER#demo@example.com' },
+      ConditionExpression: expect.stringContaining('#status = :active AND #version = :expectedVersion'),
+      ExpressionAttributeNames: expect.objectContaining({ '#status': 'status', '#version': 'version' }),
+      ExpressionAttributeValues: expect.objectContaining({ ':active': 'active', ':expectedVersion': before.version + 1 }),
+    }),
+  })
+  for (const checks of workItemCreates) expect(checks).toContainEqual(memberAtAdvancedVersion)
+  expect(charterSaves).toHaveLength(1)
+  expect(charterSaves[0]).toContainEqual(memberAtAdvancedVersion)
 })
 
 test('refuses a precedent copy whose Work Item hierarchy cannot be read whole, before creating anything', async () => {
@@ -627,6 +667,126 @@ test('fails a procedure read closed when the stored relation graph cannot be rea
   expect(await response.json()).not.toHaveProperty('steps')
 })
 
+test('creates a precedent copy\'s Project only while the precedent stays closed', async () => {
+  const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+  configureFakeProjectClients(true, {
+    projectLifecycleStates: { 'core-team/refero': 'closed' },
+    role: 'manager',
+    workspaceRole: 'admin',
+    teamProjects: directoryProjects,
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await readPrecedentProcedure(projectId)
+  const projectDirectory = getTestAppDependencies().workspace.projectDirectory
+  const getProjectCharter = projectDirectory.getProjectCharter.bind(projectDirectory)
+  // Whether a member reopened the precedent after the copy read it as closed.
+  let reopened = false
+  const closedCheck = {
+    ConditionCheck: { TableName: 'DirectoryTable', Key: { directoryId: 'user#demo@example.com', entryKey: 'PROJECT#refero' }, ConditionExpression: 'closed' },
+  }
+  setTestAppDependencies({
+    projectDirectory: {
+      ...projectDirectory,
+      /**
+       * Builds the precedent's closed check the Project creation commits with.
+       *
+       * @returns A recognizable check.
+       */
+      async createClosedProjectConditionCheck() {
+        return closedCheck
+      },
+      /**
+       * Creates the Project as the DynamoDB adapter would: the reopened precedent fails its check.
+       *
+       * @param args - The creation as the fake takes it.
+       * @returns Never; the creation is refused.
+       */
+      async createProject(...args: Parameters<typeof projectDirectory.createProject>) {
+        expect(args[5]).toContainEqual(closedCheck)
+        reopened = true
+        throw new ProjectDataError(409, 'ConditionalCheckFailedException', 'The transaction condition failed.')
+      },
+      /**
+       * Reads a charter, the precedent active once a member reopened it.
+       *
+       * @param args - The read as the fake takes it.
+       * @returns The charter state.
+       */
+      async getProjectCharter(...args: Parameters<typeof getProjectCharter>) {
+        const state = await getProjectCharter(...args)
+        return reopened && args[2] === projectId ? { ...state, lifecycleState: 'active' } : state
+      },
+    },
+  })
+  const response = await request(
+    `/api/teams/core-team/projects/${projectId}/precedent/copies`,
+    'POST',
+    { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: [procedure.steps[0]?.workItemId] },
+    'copy-reopened',
+  )
+  expect(response.status).toBe(400)
+  expect(await response.json()).toMatchObject({ code: 'InvalidPrecedentCopy', message: 'Only a closed Project can be copied.' })
+})
+
+test('refuses a new precedent copy that would take the Team past the Work Items its outline lists', async () => {
+  const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+  let createdWorkItems = 0
+  configureFakeProjectClients(true, {
+    projectLifecycleStates: { 'core-team/refero': 'closed' },
+    role: 'manager',
+    workspaceRole: 'admin',
+    teamProjects: directoryProjects,
+    projectCreateHook: (input) => {
+      if (typeof input.idempotencyResourceId === 'string') {
+        directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
+      }
+    },
+    issueCreateHook: () => {
+      createdWorkItems += 1
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await readPrecedentProcedure(projectId)
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const readEntries = teamIssues.getTeamHierarchyEntries?.bind(teamIssues)
+  if (!readEntries) throw new Error('The fake has no hierarchy read.')
+  setTestAppDependencies({
+    teamIssues: {
+      ...teamIssues,
+      /**
+       * Reads the Team's WBS padded with other Projects' Work Items to exactly the outline limit,
+       * so the past Project is still read whole but no Work Item can be added.
+       *
+       * @param directoryId - The Workspace whose Team is read.
+       * @param teamId - The Team whose WBS is read.
+       * @param limit - The most entries the reader accepts.
+       * @returns The real entries followed by the padding.
+       */
+      async getTeamHierarchyEntries(directoryId, teamId, limit) {
+        const entries = await readEntries(directoryId, teamId, limit)
+        const [template] = entries
+        if (!template) return entries
+        const padding = Array.from({ length: WORK_ITEM_HIERARCHY_MAX_ITEMS - entries.length }, (_unused, index) => ({
+          issue: { ...template.issue, id: `other-${index}`, assignedProjectId: 'other' },
+          hierarchyRank: `z${String(index).padStart(5, '0')}`,
+        }))
+        return [...entries, ...padding]
+      },
+    },
+  })
+  const response = await request(
+    `/api/teams/core-team/projects/${projectId}/precedent/copies`,
+    'POST',
+    { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: [procedure.steps[0]?.workItemId] },
+    'copy-into-full-team',
+  )
+  expect(response.status).toBe(400)
+  expect(await response.json()).toMatchObject({ code: 'InvalidPrecedentCopy' })
+  // Nothing was written.
+  expect(directoryProjects).toHaveLength(1)
+  expect(createdWorkItems).toBe(0)
+})
+
 test('resumes a precedent copy whose own Work Items took the Team past the WBS limit, but starts no new copy there', async () => {
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let failCreates = true
@@ -798,6 +958,8 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   const workspaceAuditEvents = getTestAppDependencies().workspace.auditEvents
   // Each placement the copy wrote: the Work Item, the Project it was placed under, and its rank.
   const placements: { workItemId: string, assignedProjectId?: string, hierarchyRank?: string }[] = []
+  // The condition checks each placement committed with.
+  const placementChecks: unknown[][] = []
   setTestAppDependencies({
     auditEvents: {
       ...workspaceAuditEvents,
@@ -815,22 +977,22 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
     workItemConfigurations: {
       ...workItemConfigurations,
       /**
-       * Records each placement before applying it as the fake does.
+       * Records each placement and the authorization checks it commits with, before applying it
+       * as the fake does.
        *
-       * @param workspaceId - The Workspace whose Team is written.
-       * @param teamId - The Team whose relation graph is written.
-       * @param input - The placement.
-       * @param conditionChecks - Checks the placement commits with.
-       * @param options - Audit options.
+       * @param args - The placement as the fake takes it: Workspace, Team, placement, configuration
+       *   checks, audit, and authorization checks.
        * @returns The fake's placement result.
        */
-      async replaceParent(workspaceId, teamId, input, conditionChecks, options) {
+      async replaceParent(...args: Parameters<typeof replaceParent>) {
+        const [, , input, , , authorizationChecks] = args
+        placementChecks.push([...(authorizationChecks ?? [])])
         placements.push({
           workItemId: input.child.workItemId,
           ...(input.child.assignedProjectId ? { assignedProjectId: input.child.assignedProjectId } : {}),
           ...(input.hierarchyRank ? { hierarchyRank: input.hierarchyRank } : {}),
         })
-        return replaceParent(workspaceId, teamId, input, conditionChecks, options)
+        return replaceParent(...args)
       },
     },
     teamIssues: {
@@ -951,7 +1113,7 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
       precedentProjectId: charter.charter.precedentProjectId,
     }
   }
-  return { status: resumed.status, placements, copyId, precedentProjectId: projectId, charter: finished.charter, retryAgain }
+  return { status: resumed.status, placements, placementChecks, copyId, precedentProjectId: projectId, charter: finished.charter, retryAgain }
 }
 
 /**
@@ -981,6 +1143,13 @@ test('does not finish a precedent copy whose top-level Work Items could not all 
   expectBothStepsRankedInOrder(retry.copyId, retry.placements)
   // Every placement names the copy's Project, never the past one.
   expect(retry.placements.map((placement) => placement.assignedProjectId)).toEqual(retry.placements.map(() => retry.copyId))
+  // Each placement commits only while the Team is still active, so archiving it midway stops them.
+  expect(retry.placementChecks.length).toBeGreaterThan(0)
+  for (const checks of retry.placementChecks) {
+    expect(checks).toContainEqual(expect.objectContaining({
+      ConditionCheck: expect.objectContaining({ Key: { directoryId: 'user#demo@example.com', entryKey: 'TEAM#core-team' } }),
+    }))
+  }
   expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
 })
 

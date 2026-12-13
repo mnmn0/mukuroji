@@ -3637,6 +3637,20 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   const createdProject = teamProjects[0]
   if (!createdProject) throw new Error('The first attempt must create the Project.')
   createdProject.name = '標準プロジェクト（改名済み）'
+  // The applier's member row moves on before the retry, as another write of theirs would move it.
+  const workspaceAccess = getTestAppDependencies().workspace.workspaceAccess
+  const applier = await workspaceAccess.getActiveMember('user#demo@example.com', 'demo@example.com')
+  if (!applier) throw new Error('The fake has no applier.')
+  setTestAppDependencies({
+    workspaceAccess: {
+      ...workspaceAccess,
+      async getActiveMember(workspaceId, memberKey) {
+        const member = await workspaceAccess.getActiveMember(workspaceId, memberKey)
+        return member ? { ...member, version: member.version + 1 } : member
+      },
+    },
+  })
+  placementAuthorizationChecks.length = 0
   // The first attempt may have stopped before projecting what it created; the retry restores it.
   const projected: string[] = []
   setTestAppDependencies({
@@ -3696,14 +3710,23 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   expect(createdInputs).toHaveLength(4)
   // Every Work Item and placement is written only while the applier is still the active member
   // they were, so suspending them midway stops the rest.
-  const memberCheck = expect.objectContaining({
+  /**
+   * Matches the check that the applier is still active at the member version read for the write.
+   *
+   * @param version - Member version the write was authorized with.
+   * @returns The matcher.
+   */
+  const memberCheck = (version: number) => expect.objectContaining({
     ConditionCheck: expect.objectContaining({
       Key: expect.objectContaining({ recordKey: 'MEMBER#demo@example.com' }),
+      ConditionExpression: expect.stringContaining('#status = :active AND #version = :expectedVersion'),
+      ExpressionAttributeValues: expect.objectContaining({ ':active': 'active', ':expectedVersion': version }),
     }),
   })
-  for (const input of createdInputs) expect(input.authorizationConditionChecks).toContainEqual(memberCheck)
+  // The first attempt created every Work Item at the version then; the retry placed them at the new one.
+  for (const input of createdInputs) expect(input.authorizationConditionChecks).toContainEqual(memberCheck(applier.version))
   expect(placementAuthorizationChecks.length).toBeGreaterThan(0)
-  for (const checks of placementAuthorizationChecks) expect(checks).toContainEqual(memberCheck)
+  for (const checks of placementAuthorizationChecks) expect(checks).toContainEqual(memberCheck(applier.version + 1))
   // Audit event IDs come from the idempotency key, so every placement needs its own.
   expect(new Set(placementAuditKeys).size).toBe(placementAuditKeys.length)
   const topLevelStart = 'k'
@@ -3775,6 +3798,8 @@ test('resumes a Project template application whose created top-level Work Item a
   // Creation audit events by ID; they outlive a deleted Work Item as the audit table's do.
   const auditEvents = new Map<string, ReturnType<typeof createAuditEvent>>()
   const placementInputs: Array<{ workItemId: string, hierarchyRank?: string }> = []
+  // Each Work Item a create was attempted for; an attempt takes the Team's next number.
+  const createAttempts: string[] = []
   let placementAttempts = 0
   const currentRanks = new Map([
     ['application_project_deleted_wbs_1', 'm'],
@@ -3815,6 +3840,7 @@ test('resumes a Project template application whose created top-level Work Item a
     teamIssues: createTeamIssuesFake({
       async createTeamIssue(_directoryId, teamId, input, _actorUserId, context) {
         const id = String(input.idempotencyResourceId)
+        createAttempts.push(id)
         if (!context) throw new Error('A template Work Item is created with an audit context.')
         const event = createAuditEvent({
           context,
@@ -3919,12 +3945,16 @@ test('resumes a Project template application whose created top-level Work Item a
   expect(createdIssues.size).toBe(3)
   // A member deletes the first top-level Work Item before the retry.
   createdIssues.delete('application_project_deleted_wbs_0')
+  createAttempts.length = 0
 
   const response = await request()
   expect(response.status).toBe(200)
-  expect(await response.json()).toMatchObject({ status: 'succeeded' })
+  // Only the dependency between the two Work Items left is counted.
+  expect(await response.json()).toMatchObject({ status: 'succeeded', result: { dependencyCount: 1 } })
   // It stays deleted, and the other two keep the template's order from the lowest current rank.
   expect(createdIssues.has('application_project_deleted_wbs_0')).toBe(false)
+  // Its creation is found in the audit log before a create would take a number for it.
+  expect(createAttempts).toEqual([])
   expect(placementInputs).toEqual([
     { workItemId: 'application_project_deleted_wbs_1', hierarchyRank: 'm' },
     { workItemId: 'application_project_deleted_wbs_2', hierarchyRank: createWorkItemHierarchyRankBetween('m') },

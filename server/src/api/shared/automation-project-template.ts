@@ -235,6 +235,8 @@ export interface ProjectTemplateWorkItemsResult {
  *   in creation order. Top-level Work Items a member archived or deleted are left out of the
  *   ranks then, so they never block the others. A Work Item an earlier attempt created and a
  *   member deleted since is not created again, and neither it nor its children are placed.
+ * @param resumed - Whether an earlier attempt of the application may have created Work Items, as
+ *   when its Project already existed; a missing one is then looked up in the audit log first.
  * @returns IDs of the created Work Items in expansion order, and those among them that a member
  *   deleted after an earlier attempt created them.
  * @throws AutomationError `WorkItemHierarchyTooLarge` when `requireTopLevelRanks` is set and the
@@ -250,6 +252,7 @@ export async function createProjectTemplateWorkItems(
   placementConditionChecks: NonNullable<CreateTeamIssueRequestBody['authorizationConditionChecks']> = [],
   hierarchyReadLimit = WORK_ITEM_HIERARCHY_MAX_ITEMS,
   requireTopLevelRanks = false,
+  resumed = false,
 ): Promise<ProjectTemplateWorkItemsResult> {
   const directoryId = principal.directoryId
   const team = await readTemplateTargetTeam(directoryId, teamId)
@@ -268,6 +271,13 @@ export async function createProjectTemplateWorkItems(
   for (const workItem of workItems) {
     const idempotencyResourceId = `${application.id}_wbs_${workItem.index}`
     const existing = await readTemplateWorkItem(directoryId, teamId, idempotencyResourceId)
+    // On a resume, one missing that an earlier attempt created was deleted since: it is left out
+    // before creating it would take the Team's next Work Item number.
+    if (!existing && resumed && await wasTemplateWorkItemCreatedBestEffort(c, principal, teamId, idempotencyResourceId)) {
+      createdIds.push(idempotencyResourceId)
+      deletedIds.add(idempotencyResourceId)
+      continue
+    }
     if (existing) {
       createdIds.push(existing.id)
       if (existing.archivedAt !== undefined) archivedIds.add(existing.id)
@@ -408,6 +418,53 @@ async function wasTemplateWorkItemDeleted(
     return false
   }
   if (await readTemplateWorkItem(principal.directoryId, teamId, workItemId)) return false
+  return hasTemplateWorkItemCreationEvent(c, principal, teamId, workItemId)
+}
+
+/**
+ * Looks up, before creating a missing template Work Item again, whether an earlier attempt created
+ * it. A failed read answers no: creating it then still refuses a deleted one on its audit event,
+ * at the cost of the Team number the creation takes first.
+ *
+ * @param c - Hono request context the creation's audit context is derived from.
+ * @param principal - Workspace administrator applying the template.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Deterministic template Work Item ID.
+ * @returns Whether the creation's audit event was read and exists.
+ */
+async function wasTemplateWorkItemCreatedBestEffort(
+  c: Context,
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+) {
+  try {
+    return await hasTemplateWorkItemCreationEvent(c, principal, teamId, workItemId)
+  } catch (error) {
+    console.warn('Template Work Item creation audit lookup failed; creating it decides instead.', {
+      workItemId,
+      errorName: error instanceof Error ? error.name : typeof error,
+    })
+    return false
+  }
+}
+
+/**
+ * Whether the audit log records that the same administrator created a template Work Item before,
+ * under the creation's own deterministic event ID.
+ *
+ * @param c - Hono request context the creation's audit context is derived from.
+ * @param principal - Workspace administrator applying the template.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Deterministic template Work Item ID, also its creation's idempotency key.
+ * @returns Whether the creation's audit event exists.
+ */
+async function hasTemplateWorkItemCreationEvent(
+  c: Context,
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+) {
   const entity: Parameters<typeof createAuditEventId>[2] = {
     type: 'work-item',
     id: createTeamIssueAuditEntityId(teamId, workItemId),
@@ -1144,6 +1201,8 @@ async function createProjectTemplateWorkItemAuthorizationConditionChecks(princip
  * @param workItemIds - Created Work Item IDs in expansion order.
  * @param deletedIds - Work Items a member deleted after an earlier attempt created them; a
  *   dependency with one of them at either end is left out, and any other missing end still fails.
+ * @returns How many of the template's dependencies exist now: those an earlier attempt created
+ *   and those created now, without the ones left out.
  */
 export async function createProjectTemplateDependencies(
   principal: WorkspacePrincipal,
@@ -1153,10 +1212,20 @@ export async function createProjectTemplateDependencies(
   workItems: readonly ExpandedProjectTemplateWorkItem[],
   workItemIds: readonly string[],
   deletedIds: ReadonlySet<string> = new Set(),
-) {
-  if (dependencies.length === 0) return
+): Promise<number> {
+  if (dependencies.length === 0) return 0
   const directoryId = principal.directoryId
   const idByWbsNumber = new Map(workItems.map((workItem) => [workItem.wbsNumber, workItemIds[workItem.index]]))
+  /** Whether a template WBS number names a Work Item a member deleted after it was created. */
+  const isDeleted = (wbsNumber: string) => {
+    const id = idByWbsNumber.get(wbsNumber)
+    return id !== undefined && deletedIds.has(id)
+  }
+  // A member deleted one of its ends after an earlier attempt created it; it stays deleted, and
+  // its ends are not read for it. Each keeps its position, which its ID derives from.
+  const kept = [...dependencies.entries()]
+    .filter(([, dependency]) => !isDeleted(dependency.predecessor) && !isDeleted(dependency.successor))
+  if (kept.length === 0) return 0
   try {
     const authorizationConditionChecks = await createProjectTemplateAuthorizationConditionChecks(principal)
     const readContext = await createConsistentProjectTemplateReadContext(principal)
@@ -1165,22 +1234,17 @@ export async function createProjectTemplateDependencies(
     const workItemState = await readProjectTemplateDependencyEndpoints(
       directoryId,
       teamId,
-      dependencies.flatMap((dependency) => [
+      kept.flatMap(([, dependency]) => [
         idByWbsNumber.get(dependency.predecessor),
         idByWbsNumber.get(dependency.successor),
-      ]).filter((id) => id === undefined || !deletedIds.has(id)),
+      ]),
     )
     let snapshot = await workItemDependencies.planning.get(directoryId, workItemState)
-    for (const [position, dependency] of dependencies.entries()) {
+    for (const [position, dependency] of kept) {
       const id = `${application.id}_dep_${position}`
       if (snapshot.workItemDependencies.some((candidate) => candidate.id === id)) continue
       const predecessorId = idByWbsNumber.get(dependency.predecessor)
       const successorId = idByWbsNumber.get(dependency.successor)
-      // A member deleted one of its ends after an earlier attempt created it; it stays deleted.
-      if (
-        (predecessorId !== undefined && deletedIds.has(predecessorId)) ||
-        (successorId !== undefined && deletedIds.has(successorId))
-      ) continue
       if (
         !predecessorId ||
         !successorId ||
@@ -1215,6 +1279,7 @@ export async function createProjectTemplateDependencies(
       )
       snapshot = response.planning
     }
+    return kept.length
   } catch (error) {
     // The template's own dates were checked before anything was written, so a conflict here comes
     // from dates someone changed on the created Work Items; after fixing them, a retry resumes.

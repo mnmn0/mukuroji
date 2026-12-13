@@ -344,6 +344,17 @@ describe('copyProjectPrecedent', () => {
     expect(created).toEqual([])
   })
 
+  test('refuses a finished copy archived after the Projects were listed, as the charter read tells', async () => {
+    const { ports, created, placements } = fakePorts()
+    await copyProjectPrecedent(ports, input)
+    // The list still shows the copy unarchived; the charter read made after it says archived.
+    const readCharter = ports.readCharter
+    ports.readCharter = async (projectId) => ({ ...await readCharter(projectId), archived: true })
+    await expect(copyProjectPrecedent(ports, input)).rejects.toMatchObject({ code: 'PrecedentCopyConflict' })
+    expect(created).toHaveLength(1)
+    expect(placements).toEqual([1])
+  })
+
   test('resumes a created copy without checking again that its Work Items can be created', async () => {
     const { ports: first, created: earlier } = fakePorts()
     const copied = await copyProjectPrecedent(first, input)

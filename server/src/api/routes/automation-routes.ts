@@ -550,15 +550,15 @@ async function executeAutomationTemplateApplication(
         planningEntities,
       )
       const createsContent = expandedWorkItems.length > 0 || planningEntities.length > 0
-      /** Builds the receipt result once the number of Planning entities that exist is known. */
-      const createResult = (planningEntityCount: number) => ({
+      /** Builds the receipt result once the numbers of Planning entities and dependencies that exist are known. */
+      const createResult = (planningEntityCount: number, dependencyCount = templateDependencies.length) => ({
         kind: 'project' as const,
         teamId: target.teamId,
         projectId: application.id,
         name: names.nameJa,
         ...(expandedWorkItems.length > 0 ? { workItemCount: expandedWorkItems.length } : {}),
         ...(planningEntityCount > 0 ? { planningEntityCount } : {}),
-        ...(templateDependencies.length > 0 ? { dependencyCount: templateDependencies.length } : {}),
+        ...(dependencyCount > 0 ? { dependencyCount } : {}),
       })
       // A retry of a WBS application resumes with the Project that an earlier attempt created.
       const existingProject = createsContent
@@ -618,6 +618,11 @@ async function executeAutomationTemplateApplication(
               target.teamId,
               response.project.id,
               expandedWorkItems,
+              [],
+              undefined,
+              false,
+              // Only an application whose Project already existed may have created Work Items.
+              existingProject !== undefined,
             )
           : { workItemIds: [], deletedIds: new Set<string>() }
         // Milestones left out under a Phase someone archived or moved are not counted.
@@ -629,7 +634,8 @@ async function executeAutomationTemplateApplication(
           response.project.id,
           planningEntities,
         )
-        await createProjectTemplateDependencies(
+        // Dependencies left out at Work Items a member deleted are not counted.
+        const dependencyCount = await createProjectTemplateDependencies(
           principal,
           application,
           target.teamId,
@@ -649,7 +655,7 @@ async function executeAutomationTemplateApplication(
             ...base,
             status: 'succeeded',
             revision: application.revision + 1,
-            result: createResult(planningEntityCount),
+            result: createResult(planningEntityCount, dependencyCount),
             updatedAt: new Date().toISOString(),
           },
           application.revision,

@@ -934,6 +934,19 @@ export type ProjectDirectoryClient = {
     projectId: string,
   ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]>
   /**
+   * Builds a commit-time condition proving a Project is closed and not archived.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project checked.
+   * @returns A DynamoDB condition check for the dependent transaction.
+   */
+  createClosedProjectConditionCheck?(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]>
+  /**
    * DynamoDB から sidebar 用の team/project 階層を取得します。
    */
   getProjectDirectory(
@@ -1708,6 +1721,47 @@ export class DynamoDbProjectDirectoryClient {
           '#teamId': 'teamId',
         },
         ExpressionAttributeValues: {
+          ':entryType': 'project',
+          ':projectId': projectId,
+          ':teamId': teamId,
+        },
+      },
+    }
+  }
+
+  /**
+   * Builds a commit-time condition proving a Project is closed and not archived.
+   *
+   * A copy from a precedent commits its new Project with this check, so a precedent reopened after
+   * the copy read it as closed stops the copy before anything is written.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project checked.
+   * @returns A DynamoDB condition check on the Project row.
+   */
+  async createClosedProjectConditionCheck(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<NonNullable<TransactWriteCommandInput['TransactItems']>[number]> {
+    const { project } = await this.readTeamProjectItem(directoryId, teamId, projectId)
+    return {
+      ConditionCheck: {
+        TableName: this.tableName,
+        Key: { directoryId, entryKey: project.entryKey },
+        ConditionExpression:
+          '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND ' +
+          'attribute_not_exists(#archivedAt) AND #lifecycleState = :closed',
+        ExpressionAttributeNames: {
+          '#archivedAt': 'archivedAt',
+          '#entryType': 'entryType',
+          '#lifecycleState': 'lifecycleState',
+          '#projectId': 'projectId',
+          '#teamId': 'teamId',
+        },
+        ExpressionAttributeValues: {
+          ':closed': 'closed',
           ':entryType': 'project',
           ':projectId': projectId,
           ':teamId': teamId,

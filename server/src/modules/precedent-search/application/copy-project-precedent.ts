@@ -160,8 +160,11 @@ export type PrecedentCopyPorts<Planned> = {
   listProjectsWithIdPrefix: (prefix: string) => Promise<PrecedentCopyProject[]>
   /** Creates the proposed Project with a fixed ID, or returns it when it already exists. */
   createProposedProject: (projectId: string, name: string) => Promise<PrecedentCopyProject>
-  /** Reads the charter revision and the precedent it names, if any. */
-  readCharter: (projectId: string) => Promise<{ revision: number, precedentProjectId?: string }>
+  /**
+   * Reads the charter revision, the precedent it names, if any, and whether the Project is
+   * archived, all from one strongly consistent read.
+   */
+  readCharter: (projectId: string) => Promise<{ revision: number, precedentProjectId?: string, archived?: boolean }>
   /**
    * Saves the precedent link, with the copy's charter fields when nobody saved the charter yet;
    * a charter saved while the copy was unfinished is kept as it is.
@@ -277,12 +280,7 @@ export async function copyProjectPrecedent<Planned>(
     tags: procedure.tags,
   })
   const earlier = await ports.listProjectsWithIdPrefix(keyPrefix)
-  if (earlier.some((project) => project.id !== copyId || project.archived)) {
-    throw new PrecedentCopyError(
-      'PrecedentCopyConflict',
-      'This Idempotency-Key was already used for a copy with other input or an archived copy, or the past Project changed since. Start a new copy.',
-    )
-  }
+  if (earlier.some((project) => project.id !== copyId || project.archived)) throw archivedCopyConflict()
   // A copy that already created its Project resumes as it is; only a new copy checks first that
   // every Work Item can be created, so nothing is written for a plan that cannot finish.
   if (earlier.length === 0) {
@@ -294,7 +292,10 @@ export async function copyProjectPrecedent<Planned>(
   // The charter naming the precedent is written last, so it records that the copy finished: a
   // resend of a finished copy returns it without placing the Work Items again, which would undo
   // what members changed since.
-  if ((await ports.readCharter(project.id)).precedentProjectId === input.projectId) {
+  const stored = await ports.readCharter(project.id)
+  // Archived after the Projects were listed: the key stays taken, as for a copy listed archived.
+  if (stored.archived) throw archivedCopyConflict()
+  if (stored.precedentProjectId === input.projectId) {
     return { project, workItemCount: plan.workItems.length }
   }
   /** Tells whether an attempt with the same key finished the copy, which only it names in the charter. */
@@ -331,6 +332,18 @@ export async function copyProjectPrecedent<Planned>(
 }
 
 /**
+ * Builds the refusal of a key already used for a copy with other input or an archived copy.
+ *
+ * @returns The conflict to throw.
+ */
+function archivedCopyConflict() {
+  return new PrecedentCopyError(
+    'PrecedentCopyConflict',
+    'This Idempotency-Key was already used for a copy with other input or an archived copy, or the past Project changed since. Start a new copy.',
+  )
+}
+
+/**
  * Finds the copy this key and request already finished, without reading the past Project's WBS.
  *
  * Only a lone, unarchived copy whose ID carries this request and whose charter names the
@@ -351,7 +364,10 @@ async function findFinishedCopy<Planned>(
   const earlier = await ports.listProjectsWithIdPrefix(keyPrefix)
   const [project] = earlier
   if (earlier.length !== 1 || !project || project.archived || !project.id.startsWith(requestPrefix)) return undefined
-  if ((await ports.readCharter(project.id)).precedentProjectId !== input.projectId) return undefined
+  // The lifecycle comes from the same read as the marker, so a copy archived since the Projects
+  // were listed is not answered as finished.
+  const charter = await ports.readCharter(project.id)
+  if (charter.archived || charter.precedentProjectId !== input.projectId) return undefined
   const workItemCount = readPrecedentCopyWorkItemCount(project.id, requestPrefix)
   return workItemCount === undefined ? undefined : { project, workItemCount }
 }

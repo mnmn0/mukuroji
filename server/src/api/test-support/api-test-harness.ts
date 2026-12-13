@@ -3268,12 +3268,15 @@ function configureFakeProjectClients(
        *
        * @param _directoryId - Workspace ID.
        * @param teamId - Team whose Work Items are read.
-       * @returns Every fake Work Item of the Team, ranked in creation order.
+       * @returns The fake Work Items of the Team not deleted or archived, ranked in creation order.
        */
       async getTeamHierarchyEntries(_directoryId, teamId) {
         // Like the stored WBS, Work Items created through this fake are listed after the others.
+        // Deleted and archived Work Items are left out, as the stored WBS leaves them out; each one
+        // listed keeps the rank its position gives it among all of them.
         return [...createFakeTeamIssues(teamId), ...(createdTeamIssues.get(teamId) ?? [])]
           .map((issue, index) => ({ issue, hierarchyRank: `m${String(index).padStart(4, '0')}` }))
+          .filter(({ issue }) => !deletedIssueIds.has(issue.id) && !options.detailArchivedIssueIds?.includes(issue.id))
       },
       /**
        * Derives member index references from every fake Team partition, like the stored index.
