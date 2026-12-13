@@ -346,9 +346,17 @@ export async function createProjectTemplateWorkItems(
         deletedIds.add(idempotencyResourceId)
         continue
       }
-      // A concurrent attempt with the same key created it meanwhile; it is reused like one read before.
+      // A concurrent attempt with the same key created it meanwhile; it is reused like one read
+      // before, including repairing a projection that attempt may have stopped before writing.
       createdIds.push(conflict.id)
       if (conflict.archivedAt !== undefined) archivedIds.add(conflict.id)
+      await projectCreatedWorkItemSearchDocumentBestEffort(
+        directoryId,
+        conflict,
+        true,
+        'template Work Item creation',
+        c.req.header('X-Correlation-Id'),
+      )
       continue
     }
     createdIds.push(response.issue.id)
