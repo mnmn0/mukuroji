@@ -270,13 +270,18 @@ export async function createProjectTemplateWorkItems(
   const deletedIds = new Set<string>()
   for (const workItem of workItems) {
     const idempotencyResourceId = `${application.id}_wbs_${workItem.index}`
-    const existing = await readTemplateWorkItem(directoryId, teamId, idempotencyResourceId)
+    let existing = await readTemplateWorkItem(directoryId, teamId, idempotencyResourceId)
     // On a resume, one missing that an earlier attempt created was deleted since: it is left out
     // before creating it would take the Team's next Work Item number.
     if (!existing && resumed && await wasTemplateWorkItemCreatedBestEffort(c, principal, teamId, idempotencyResourceId)) {
-      createdIds.push(idempotencyResourceId)
-      deletedIds.add(idempotencyResourceId)
-      continue
+      // A concurrent attempt with the same key may have created it after the first read; only
+      // one still missing once its creation's audit event is read was deleted.
+      existing = await readTemplateWorkItem(directoryId, teamId, idempotencyResourceId)
+      if (!existing) {
+        createdIds.push(idempotencyResourceId)
+        deletedIds.add(idempotencyResourceId)
+        continue
+      }
     }
     if (existing) {
       createdIds.push(existing.id)
@@ -332,11 +337,18 @@ export async function createProjectTemplateWorkItems(
         ),
       )
     } catch (error) {
-      // An earlier attempt created it and a member deleted it since: its creation's audit event
-      // refuses creating it again, so it stays deleted and the rest goes on.
-      if (!await wasTemplateWorkItemDeleted(c, principal, teamId, idempotencyResourceId, error)) throw error
-      createdIds.push(idempotencyResourceId)
-      deletedIds.add(idempotencyResourceId)
+      const conflict = await readTemplateWorkItemCreateConflict(c, principal, teamId, idempotencyResourceId, error)
+      if (conflict === undefined) throw error
+      if (conflict === 'deleted') {
+        // An earlier attempt created it and a member deleted it since: its creation's audit event
+        // refuses creating it again, so it stays deleted and the rest goes on.
+        createdIds.push(idempotencyResourceId)
+        deletedIds.add(idempotencyResourceId)
+        continue
+      }
+      // A concurrent attempt with the same key created it meanwhile; it is reused like one read before.
+      createdIds.push(conflict.id)
+      if (conflict.archivedAt !== undefined) archivedIds.add(conflict.id)
       continue
     }
     createdIds.push(response.issue.id)
@@ -394,20 +406,22 @@ export async function createProjectTemplateWorkItems(
 }
 
 /**
- * Whether creating a template Work Item failed because an earlier attempt of the same application
- * created it and a member deleted it since. Only a conflict on a Work Item still missing is read
- * further, from the creation's audit event: its ID derives from the Work Item's own idempotency
- * key, so the event outlives the deletion and refuses the same creation again, which would fail
- * every retry by the same administrator.
+ * Explains a failed creation of a template Work Item that may be a conflict with the same Work
+ * Item. Only a conflict is read further: the creation's audit event is read first and the row
+ * after it, so a Work Item a concurrent attempt with the same key created meanwhile is reused,
+ * and only one still missing after its creation's event is treated as deleted. The event's ID
+ * derives from the Work Item's own idempotency key, so it outlives the deletion and refuses the
+ * same creation again, which would fail every retry by the same administrator.
  *
  * @param c - Hono request context the creation's audit context is derived from.
  * @param principal - Workspace administrator applying the template.
  * @param teamId - Team that owns the Work Item.
  * @param workItemId - Deterministic template Work Item ID, also its creation's idempotency key.
  * @param error - Failure of creating the Work Item.
- * @returns Whether the Work Item was created before and is deleted now.
+ * @returns The Work Item stored now, `'deleted'` when it was created before and is deleted now,
+ *   or `undefined` when the failure is not explained by either.
  */
-async function wasTemplateWorkItemDeleted(
+async function readTemplateWorkItemCreateConflict(
   c: Context,
   principal: WorkspacePrincipal,
   teamId: string,
@@ -415,10 +429,12 @@ async function wasTemplateWorkItemDeleted(
   error: unknown,
 ) {
   if (!(error instanceof ProjectDataError) || error.status !== 409 || error.code !== 'ConditionalCheckFailedException') {
-    return false
+    return undefined
   }
-  if (await readTemplateWorkItem(principal.directoryId, teamId, workItemId)) return false
-  return hasTemplateWorkItemCreationEvent(c, principal, teamId, workItemId)
+  const created = await hasTemplateWorkItemCreationEvent(c, principal, teamId, workItemId)
+  const stored = await readTemplateWorkItem(principal.directoryId, teamId, workItemId)
+  if (stored) return stored
+  return created ? 'deleted' : undefined
 }
 
 /**
@@ -443,6 +459,7 @@ async function wasTemplateWorkItemCreatedBestEffort(
   } catch (error) {
     console.warn('Template Work Item creation audit lookup failed; creating it decides instead.', {
       workItemId,
+      correlationId: c.req.header('X-Correlation-Id'),
       errorName: error instanceof Error ? error.name : typeof error,
     })
     return false

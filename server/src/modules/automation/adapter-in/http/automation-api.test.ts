@@ -3753,7 +3753,10 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   ])
 })
 
-test('resumes a Project template application whose created top-level Work Item a member deleted, ranking the others in template order and leaving out its dependency', async () => {
+test.each([
+  { mode: 'deleted' },
+  { mode: 'createdConcurrently' },
+] as const)('resumes a Project template application whose created top-level Work Item a member deleted, ranking the others in template order and leaving out its dependency ($mode)', async ({ mode }) => {
   const now = '2026-07-16T00:00:00.000Z'
   const template: AutomationTemplate = {
     schemaVersion: AUTOMATION_SCHEMA_VERSION,
@@ -3805,6 +3808,8 @@ test('resumes a Project template application whose created top-level Work Item a
     ['application_project_deleted_wbs_1', 'm'],
     ['application_project_deleted_wbs_2', 'p'],
   ])
+  // The Work Item a concurrent attempt stores once its creation's audit event is read.
+  let concurrentlyCreated: ReturnType<typeof createBulkRecoveryIssue> | undefined
   const teamProjects: Array<{ id: string; name: string; tone: 'green' }> = []
   configureFakeProjectClients(true, {
     teamProjects,
@@ -3826,7 +3831,14 @@ test('resumes a Project template application whose created top-level Work Item a
        * @returns The event, or undefined when none was recorded.
        */
       async getEvent(_workspaceId, eventId) {
-        return auditEvents.get(eventId)
+        const event = auditEvents.get(eventId)
+        // A concurrent attempt with the same key finishes creating it while its event is read.
+        const pending = concurrentlyCreated
+        if (pending && event?.entity.id === `team/core-team/issue/${pending.id}`) {
+          concurrentlyCreated = undefined
+          createdIssues.set(pending.id, pending)
+        }
+        return event
       },
       /**
        * Lists no events; the application reads events by ID only.
@@ -3944,8 +3956,23 @@ test('resumes a Project template application whose created top-level Work Item a
   expect((await request()).status).toBe(409)
   expect(createdIssues.size).toBe(3)
   // A member deletes the first top-level Work Item before the retry.
+  const first = createdIssues.get('application_project_deleted_wbs_0')
   createdIssues.delete('application_project_deleted_wbs_0')
   createAttempts.length = 0
+  if (mode === 'createdConcurrently') {
+    concurrentlyCreated = first
+    const response = await request()
+    expect(response.status).toBe(200)
+    // Read again after its creation's event, it is reused instead of left out as deleted.
+    expect(await response.json()).toMatchObject({ status: 'succeeded', result: { dependencyCount: 2 } })
+    expect(createAttempts).toEqual([])
+    expect(placementInputs.map((input) => input.workItemId)).toEqual([
+      'application_project_deleted_wbs_0',
+      'application_project_deleted_wbs_1',
+      'application_project_deleted_wbs_2',
+    ])
+    return
+  }
 
   const response = await request()
   expect(response.status).toBe(200)
