@@ -110,3 +110,33 @@ describe('connector OAuth callback secrets', () => {
     expect(redirect).not.toContain('signed-state')
   })
 })
+
+describe('Google Calendar callback secrets', () => {
+  const callbackPath = '/settings/calendar-time-off/google-callback#state=pending-state&code=google-code'
+  const restartPath = '/settings#settings-calendar-integration'
+
+  test('never carry the callback fragment into a login return path', () => {
+    for (const path of [
+      callbackPath,
+      '/settings/calendar-time-off/google-callback/#state=pending-state&cancelled=true',
+      '/Settings/Calendar-Time-Off/GOOGLE-CALLBACK#state=pending-state&code=google-code',
+      '/settings/calendar-time-off/%67oogle-callback#state=pending-state&code=google-code',
+      '/settings/calendar-time-off%2Fgoogle-callback#state=pending-state&code=google-code',
+    ]) {
+      expect(resolveSafeLoginReturnPath(path)).toBe(restartPath)
+    }
+  })
+
+  test('keep a path with malformed percent-encoding without throwing', () => {
+    expect(() => resolveSafeLoginReturnPath('/settings/calendar-time-off/%E0%A4%A')).not.toThrow()
+    expect(resolveSafeLoginReturnPath('/settings/calendar-time-off/%E0%A4%A')).not.toBe(restartPath)
+  })
+
+  test('send a signed-out member to the calendar settings without the authorization code', () => {
+    const redirect = buildLoginRedirectPath(callbackPath)
+
+    expect(redirect).toBe(`/?returnTo=${encodeURIComponent(restartPath)}`)
+    expect(redirect).not.toContain('google-code')
+    expect(redirect).not.toContain('pending-state')
+  })
+})

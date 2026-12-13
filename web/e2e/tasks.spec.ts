@@ -16733,6 +16733,101 @@ test.describe('authenticated task page', () => {
     await expect(panel.getByTestId('slack-destination-status')).toHaveText('Webhook は登録されていません')
   })
 
+  test('Issue #875: スマートフォン幅の設定画面でカレンダーから読み取った休暇を除外できる', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const patchBodies: unknown[] = []
+    const connections = [
+      { source: 'outlook-calendar', mode: 'organization', status: 'connected', readAt: '2026-12-03T00:00:00.000Z' },
+      { source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true },
+    ]
+    let excluded = false
+    let revision = 1
+    /** Current calendar time off of the scenario. */
+    const body = () => ({
+      connections,
+      entries: [{
+        id: 'outlook-calendar:meeting',
+        source: 'outlook-calendar',
+        title: '休み明けの振り返り',
+        detectedBy: 'keyword',
+        span: { kind: 'timed', startAt: '2026-12-11T01:00:00.000Z', endAt: '2026-12-11T02:00:00.000Z' },
+        excluded,
+      }],
+      revision,
+    })
+    await page.route('**/api/me/calendar-time-off/entries/**', async (route) => {
+      expect(route.request().method()).toBe('PATCH')
+      patchBodies.push(route.request().postDataJSON())
+      excluded = true
+      revision += 1
+      await route.fulfill({ json: body() })
+    })
+    await page.route('**/api/me/calendar-time-off', async (route) => {
+      await route.fulfill({ json: body() })
+    })
+
+    await page.goto('/settings#settings-calendar-integration')
+    const panel = page.getByTestId('calendar-time-off-panel')
+    await expect(panel).toBeVisible()
+    await expect(panel.getByTestId('calendar-time-off-connection-google-calendar')).toContainText('接続する')
+    const entry = panel.getByTestId('calendar-time-off-entry')
+    await expect(entry).toContainText('休み明けの振り返り')
+    await entry.getByRole('button', { name: '休暇ではない', exact: true }).click()
+    await expect(entry).toContainText('除外中')
+    await expect(entry.getByRole('button', { name: '休暇に戻す', exact: true })).toBeVisible()
+    expect(patchBodies).toEqual([{ excluded: true, expectedRevision: 1 }])
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    expect(overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('Issue #875: 接続を押してすぐ設定画面を離れると Google の同意画面へ移らない', async ({ page }) => {
+    let releaseAuthorization: () => void = () => undefined
+    const authorizationReleased = new Promise<void>((resolve) => {
+      releaseAuthorization = resolve
+    })
+    let authorizationRequested = false
+    await page.route('**/api/me/calendar-time-off/google/authorization', async (route) => {
+      authorizationRequested = true
+      await authorizationReleased
+      await route.fulfill({ json: { authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=late' } })
+    })
+    await page.route('**/api/me/calendar-time-off', async (route) => {
+      await route.fulfill({
+        json: {
+          connections: [{ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true }],
+          entries: [],
+          revision: 0,
+        },
+      })
+    })
+
+    await page.goto('/settings#settings-calendar-integration')
+    const google = page.getByTestId('calendar-time-off-connection-google-calendar')
+    await google.getByRole('button', { name: '接続する', exact: true }).click()
+    await expect.poll(() => authorizationRequested).toBe(true)
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/home')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/\/home$/u)
+    await expect(page.getByTestId('calendar-time-off-panel')).toHaveCount(0)
+    const consentRequests: string[] = []
+    await page.route('https://accounts.google.com/**', async (route) => {
+      consentRequests.push(route.request().url())
+      await route.fulfill({ body: '' })
+    })
+    const authorizationAnswered = page.waitForEvent('requestfinished', (request) =>
+      request.url().includes('/api/me/calendar-time-off/google/authorization'))
+    releaseAuthorization()
+    await authorizationAnswered
+    // Let the page read the answer before checking that it stayed.
+    await page.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => setTimeout(resolve, 0))
+    }))
+    await expect(page).toHaveURL(/\/home$/u)
+    expect(consentRequests).toEqual([])
+  })
+
   test('Issue #431: 管理者がメンバーの表示名を修正できる', async ({ page }) => {
     const renameBodies: unknown[] = []
     await page.route('**/api/workspace/members/sato%40example.com/name', async (route) => {
