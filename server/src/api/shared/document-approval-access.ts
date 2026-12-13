@@ -2,17 +2,21 @@ import { APPROVAL_MAX_REVIEWERS, type ApprovalRequest } from '@mukuroji/contract
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import type { Context } from 'hono'
 import { ProjectDataError } from '../../modules/directory'
+import { DocumentError } from '../../modules/documents'
 import type { DocumentVersionApprovalRequest } from '../../modules/documents/adapter-in/http/document-api'
 import { FileProofingError } from '../../modules/files/file-proofing'
-import { workItemDependencies } from './app-dependencies'
+import { ambientAutomationActionExecutorDependencies, workItemDependencies } from './app-dependencies'
 import { loadWorkItemFileProofingContext } from './collaboration-access'
 import { requireApprovalReviewers } from './file-approval-access'
+import { canMemberReadDocument } from './member-document-access'
+import { createMemberWorkItemVisibilityReads } from './member-work-item-visibility'
 import {
   createApiMutationContext,
   hasEnterprisePermissionAtResource,
   type WorkspacePrincipal,
 } from './project-access'
 import { isRecord } from './value-guards'
+import { type WorkspaceMember } from '../../modules/workspace-access/workspace-access'
 import { loadAuthorizedTeamIssue } from './work-item-access'
 
 /** Maximum length of one reviewer member key accepted from a request. */
@@ -29,7 +33,8 @@ const REVIEWER_MEMBER_KEY_MAX_LENGTH = 320
  * @param subjectConditionChecks - Document owner's checks that keep the requester's Document edit
  *   permission and the pinned version unchanged until the approval is saved.
  * @returns The created approval request.
- * @throws FileProofingError when the principal cannot write the Work Item or the reviewers are invalid.
+ * @throws FileProofingError when the principal cannot write the Work Item, or a reviewer is invalid
+ *   or cannot read the Document.
  */
 export async function createAuthorizedDocumentVersionApproval(
   c: Context,
@@ -85,7 +90,46 @@ export async function createAuthorizedDocumentVersionApproval(
     input,
     createApiMutationContext(c, principal, { ...input, teamId: request.teamId, issueId: request.issueId }),
     subjectConditionChecks,
+    // A retry of a saved request returns it even if a reviewer has since lost Document access.
+    () => requireReviewersReadDocument(principal.directoryId, request.documentId, reviewerMembers),
   )
+}
+
+/**
+ * Requires every reviewer to be able to read the Document, so a reviewer can open the pinned
+ * version they are asked to decide on. The requester's own Document access says nothing about
+ * the reviewers', whose ACL, Project roles, and Enterprise roles can differ.
+ *
+ * @param workspaceId - Workspace that owns the Document.
+ * @param documentId - Document whose version is reviewed.
+ * @param reviewers - Active reviewer memberships.
+ * @throws DocumentError `409 ApprovalReviewerDocumentAccessDenied` whose details list, under
+ *   `reviewerMemberKeys`, every reviewer who cannot read the Document.
+ */
+async function requireReviewersReadDocument(
+  workspaceId: string,
+  documentId: string,
+  reviewers: ReadonlyArray<Pick<WorkspaceMember, 'email' | 'memberKey' | 'role'>>,
+) {
+  const dependencies = {
+    ...ambientAutomationActionExecutorDependencies,
+    documents: workItemDependencies.documents,
+  }
+  const reads = createMemberWorkItemVisibilityReads(workspaceId, dependencies)
+  const readable = await Promise.all(reviewers.map((reviewer) =>
+    canMemberReadDocument(reviewer, workspaceId, documentId, dependencies, reads)
+  ))
+  const denied = reviewers
+    .filter((_reviewer, index) => !readable[index])
+    .map((reviewer) => reviewer.memberKey)
+  if (denied.length > 0) {
+    throw new DocumentError(
+      409,
+      'ApprovalReviewerDocumentAccessDenied',
+      `Reviewers cannot read the Document: ${denied.join(', ')}.`,
+      { reviewerMemberKeys: denied },
+    )
+  }
 }
 
 /**

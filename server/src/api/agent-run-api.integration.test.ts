@@ -2705,7 +2705,7 @@ describe('Web Agent Run routes', () => {
       projectBriefs: { refero: 'Visible brief', secret: 'Hidden brief' }, updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
     })
     const read = await app.request('http://localhost/api/teams/core-team/agent-settings', { headers })
-    expect(await read.json()).toMatchObject({ brief: 'Team brief', projectBriefs: { refero: 'Visible brief' } })
+    expect(await read.json()).toMatchObject({ brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, canManage: true })
     const service = createCanonicalPublicAgentRunService()
     expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))).toEqual({
       schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false,
@@ -2758,6 +2758,9 @@ describe('Web Agent Run routes', () => {
 
   test('rejects Agent settings changes from Team members', async () => {
     configureUnstartedAssignedWorkItem({ role: 'member' })
+    const read = await app.request('http://localhost/api/teams/core-team/agent-settings', { headers })
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({ canManage: false })
     const response = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
     })

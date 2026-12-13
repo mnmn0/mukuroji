@@ -6,6 +6,7 @@ import {
   timeTrackingFixtureMemberNames,
   timeTrackingFixtureWeekStart,
   weeklyReportFixtureSaved,
+  weeklyReportFixtureSubmission,
 } from '../fixtures'
 import { createWeekPeriod } from '../model/timePeriod'
 import { TeamWeeklyReports } from './TeamWeeklyReports'
@@ -50,4 +51,34 @@ export const Default: Story = {
 /** The reader manages no Project of the Team. */
 export const Forbidden: Story = {
   args: { isForbidden: true, members: undefined },
+}
+
+/** The selected member answered the Project questions: yes or no, several choices and a long text. */
+export const WithProjectAnswers: Story = {
+  args: {
+    projectNames: { billing: '請求基盤の刷新' },
+    selectedReport: {
+      ...weeklyReportFixtureSaved,
+      draft: undefined,
+      submission: {
+        ...weeklyReportFixtureSubmission,
+        projectAnswers: [{
+          projectId: 'billing',
+          formVersion: 2,
+          fields: [
+            { fieldId: 'on-track', label: '予定どおり進んでいますか', kind: 'yes-no' },
+            { fieldId: 'areas', label: '今週触った領域', kind: 'checkbox', options: ['API', '画面', 'データ移行'] },
+            { fieldId: 'notes', label: '来週に向けた相談', kind: 'long-text' },
+          ],
+          values: { 'on-track': true, areas: ['API', 'データ移行'], notes: '移行のリハーサル日程を Team で決めたいです。' },
+        }],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('請求基盤の刷新')).toBeVisible()
+    await expect(canvas.getByText('はい')).toBeVisible()
+    await expect(canvas.getByText('移行のリハーサル日程を Team で決めたいです。')).toBeVisible()
+  },
 }

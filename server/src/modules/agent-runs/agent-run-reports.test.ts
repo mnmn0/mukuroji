@@ -317,6 +317,13 @@ describe('DynamoDB Agent Run reports', () => {
     const exactPage = await new DynamoDbAgentRunStore(exact.client, 'AgentRuns').listWorkItemReports('workspace-1', 'core', 'task-1', undefined, 1)
     expect(exactPage).toEqual({ reports: [expect.objectContaining({ sequence: 1 })] })
     expect(exact.commands).toHaveLength(2)
+    // A single-Query page that stops at 1 MB reads once and keeps a cursor, so the caller sees it is partial.
+    const capped = createClient([{ Items: [item], LastEvaluatedKey: { directoryTeamId: item.directoryTeamId, recordKey: item.recordKey } }, { Items: [] }])
+    const cappedPage = await new DynamoDbAgentRunStore(capped.client, 'AgentRuns')
+      .listWorkItemReports('workspace-1', 'core', 'task-1', undefined, 20, { singleQuery: true })
+    expect(cappedPage.reports).toHaveLength(1)
+    expect(cappedPage.nextCursor).toBeString()
+    expect(capped.commands).toHaveLength(1)
     // More reports than the limit continue after the last returned report.
     const older = { ...item, recordKey: `${reportPrefix('task-1')}2026-10-21T00:00:00.000Z#${run.runId}#000001`, createdAt: '2026-10-21T00:00:00.000Z' }
     const more = createClient([{ Items: [item, older] }])

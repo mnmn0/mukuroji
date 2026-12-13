@@ -1081,7 +1081,6 @@ export const workspaceMessages = {
   'sidebar.nav.home': 'Home',
   'sidebar.nav.myTasks': 'My tasks',
   'sidebar.nav.inbox': 'Inbox',
-  'sidebar.nav.requests': 'Requests',
   'sidebar.nav.customers': 'Customers',
   'sidebar.nav.collections': 'Collections',
   'sidebar.nav.documents': 'Documents',

@@ -9,6 +9,14 @@ export {
   type WorkItemScheduleConfirmationReservationRequest,
 } from './application/use-cases/confirm-work-item-schedule-change'
 export {
+  deriveWebWorkItemCreateIdentity,
+  replayIdempotentWorkItemCreate,
+  type ReplayIdempotentWorkItemCreatePorts,
+  type ReplayableWorkItemCreate,
+  type WebWorkItemCreateIdentity,
+  type WebWorkItemCreateIdentityCommand,
+} from './application/use-cases/replay-idempotent-work-item-create'
+export {
   createTeamWorkItemHierarchyResponse,
   type CreateTeamWorkItemHierarchyInput,
   type TeamWorkItemHierarchySourceEntry,

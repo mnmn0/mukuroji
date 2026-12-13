@@ -1,5 +1,5 @@
 import type { DocumentRelationTarget } from '@mukuroji/contracts'
-import useSWR from 'swr'
+import useSWR, { useSWRConfig } from 'swr'
 import {
   getDocumentBacklinks,
   getDocumentBacklinksBatch,
@@ -58,6 +58,38 @@ export function useDocumentCollection(accessToken?: string, enabled = true) {
 }
 
 /**
+ * Builds the SWR key of a Document's detail.
+ *
+ * @param accessToken - Documents API access token.
+ * @param documentId - Document ID.
+ * @returns The cache key.
+ */
+function documentDetailKey(accessToken: string, documentId: string) {
+  return ['document', accessToken, documentId] as const
+}
+
+/**
+ * Returns a function that puts a Document read outside {@link useDocument} into the cache of that
+ * Document, unless the cache already holds a later revision. The read Document names its own
+ * cache entry, so a read that returns after moving to another Document leaves that one alone.
+ * The writer resolves to the Document the cache kept, so the caller acts on the newer one.
+ *
+ * @returns The cache writer.
+ */
+export function useLatestDocumentCacheWriter() {
+  const { mutate } = useSWRConfig()
+  return async (accessToken: string, latest: Awaited<ReturnType<typeof getDocument>>) => {
+    const kept = await mutate(
+      documentDetailKey(accessToken, latest.id),
+      (current: Awaited<ReturnType<typeof getDocument>> | undefined) =>
+        current && current.revision > latest.revision ? current : latest,
+      { revalidate: false },
+    )
+    return kept ?? latest
+  }
+}
+
+/**
  * 編集対象 Document の最新detailをpolling取得します。
  *
  * @param accessToken - Documents API の access token です。
@@ -73,7 +105,7 @@ export function useDocument(
   realtime = false,
 ) {
   const key = accessToken && documentId && enabled
-    ? ['document', accessToken, documentId] as const
+    ? documentDetailKey(accessToken, documentId)
     : null
 
   return useSWR(

@@ -37,6 +37,7 @@ export const READ_ONLY_POST_ROUTES: readonly string[] = Object.freeze([
   '/api/v1/ask/candidates',
   '/api/bulk-operations/preview',
   '/api/document-backlinks/batch',
+  '/api/precedents/search',
   '/api/enterprise/security/policy/preview',
   '/api/teams/:teamId/issues/:issueId/schedule/preview',
   '/api/teams/:teamId/issues/:issueId/work-item-type-preview',

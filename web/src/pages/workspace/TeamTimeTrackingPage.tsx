@@ -312,6 +312,7 @@ export function TeamTimeTrackingPage() {
               locale={workspace.locale}
               memberNames={memberNames}
               onMoveWeek={moveWeek}
+              projectNames={projectNames}
               teamId={teamId}
               weekStart={weekStart}
               weekStartDay={calendarSettings.settings.weekStartDay}

@@ -25,6 +25,12 @@ export type AvailabilityOutlookFieldProps = {
  */
 export function AvailabilityOutlookField({ outlook, hasLoadError, locale, t, onReload }: AvailabilityOutlookFieldProps) {
   const notice = outlook ? outlookCalendarNotice(outlook.connections) : undefined
+  /**
+   * Formats a duration in hours with its unit.
+   *
+   * @param minutes - Duration in minutes.
+   * @returns The localized hours followed by the unit.
+   */
   const hours = (minutes: number) => `${formatHours(minutes, locale)} ${t('calendarTimeOff.outlook.hours')}`
   return (
     <section

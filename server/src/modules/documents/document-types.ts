@@ -16,6 +16,7 @@ import type {
   DocumentRelation,
   DocumentRelationTarget,
   DocumentScope,
+  DocumentVersion,
   WhiteboardContent,
 } from '@mukuroji/contracts'
 import type { MutationAuditContext } from '../audit'
@@ -88,6 +89,11 @@ export type ListDocumentsRequest = {
   parentId?: string
   /** Archive 済み node を取得するかどうかです。 */
   archived?: boolean
+  /**
+   * Leaves folders out of the page, so their visible child counts are never computed. A folder
+   * still bounds the scope, archive, and ACL checks of the Documents under it.
+   */
+  documentsOnly?: boolean
   /** 一 page の最大 node 数です。 */
   limit?: number
   /** 前 page が返した opaque cursor です。 */
@@ -313,6 +319,40 @@ export type ListDocumentVersionsRequest = {
   limit?: number
   /** 前 page が返した opaque cursor です。 */
   cursor?: string
+}
+
+/**
+ * 名前を付けて固定した version だけを取得する store input です。
+ */
+export type ListPinnedDocumentVersionsRequest = {
+  /** Canonical Workspace ID です。 */
+  workspaceId: string
+  /** Version を取得する Document ID です。 */
+  documentId: string
+  /** 現在 viewer の認可 snapshot です。 */
+  access: DocumentAccessContext
+  /** 返す固定 version の最大数です。 */
+  limit?: number
+  /**
+   * 呼び出し元が Document を見つけた Project の ID です。指定すると、Document がいまこの Project に
+   * 属し archive されていないときだけ固定 version を返し、別の Project へ移った Document や archive
+   * 済みの Document は固定 version なしとして扱います。
+   */
+  projectId?: string
+}
+
+/**
+ * 名前を付けて固定した version の読み取り結果です。
+ */
+export type PinnedDocumentVersionsResponse = {
+  /** 固定した version です。新しい revision 順に並びます。 */
+  versions: DocumentVersion[]
+  /**
+   * `limit` を超える固定 version が残っている、または Query page 予算で history を読み切らな
+   * かったときだけ `true` です。上限到達を成功として隠さず、返していない古い固定 version が
+   * あることを呼び出し元へ伝えます。
+   */
+  truncated?: true
 }
 
 /**

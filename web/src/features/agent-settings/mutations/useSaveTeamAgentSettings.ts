@@ -1,4 +1,4 @@
-import type { AgentSettings, UpdateAgentSettingsRequest } from '@mukuroji/contracts'
+import type { TeamAgentSettingsResponse, UpdateAgentSettingsRequest } from '@mukuroji/contracts'
 import { useCallback, useRef, useState } from 'react'
 import type { KeyedMutator } from 'swr'
 import {
@@ -41,7 +41,7 @@ export type UseSaveTeamAgentSettingsOptions = {
   /** Team whose settings are saved. */
   teamId: string
   /** Mutator of the Team's settings query, which receives the saved settings. */
-  mutateSettings: KeyedMutator<AgentSettings>
+  mutateSettings: KeyedMutator<TeamAgentSettingsResponse>
 }
 
 /** Save action and its state for one Team's Agent settings. */

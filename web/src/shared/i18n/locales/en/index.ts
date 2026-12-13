@@ -16,6 +16,7 @@ import { publicMessages } from './public'
 import { securityMessages } from './security'
 import { projectsMessages } from './projects'
 import { decisionLogMessages } from './decision-log'
+import { projectDocumentsTabMessages } from './project-documents-tab'
 import { capacityPlanningMessages } from './capacity-planning'
 import { triageMessages } from './triage'
 import { aiAssistanceMessages } from './ai-assistance'
@@ -29,6 +30,7 @@ import { slackIngestMessages } from './slack-ingest'
 import { githubReviewsMessages } from './github-reviews'
 import { planMessages } from './plan'
 import { workspaceAskMessages } from './workspace-ask'
+import { precedentMessages } from './precedents'
 import { connectorOAuthMessages } from './connector-oauth'
 import { connectorCatalogMessages } from './connector-catalog'
 import { developerPlatformMessages } from './developer-platform'
@@ -39,6 +41,7 @@ import { factoryBoardMessages } from './factory-board'
 import { timeTrackingMessages } from './time-tracking'
 import { accountSecurityMessages } from './account-security'
 import { auditLogMessages } from './audit-log'
+import { weeklyReportFormsMessages } from './weekly-report-forms'
 
 /**
  * Verifies that a locale dictionary contains exactly the canonical message keys.
@@ -74,6 +77,7 @@ export const enMessages = defineMessages({
   ...securityMessages,
   ...projectsMessages,
   ...decisionLogMessages,
+  ...projectDocumentsTabMessages,
   ...capacityPlanningMessages,
   ...triageMessages,
   ...aiAssistanceMessages,
@@ -87,6 +91,7 @@ export const enMessages = defineMessages({
   ...githubReviewsMessages,
   ...planMessages,
   ...workspaceAskMessages,
+  ...precedentMessages,
   ...connectorOAuthMessages,
   ...connectorCatalogMessages,
   ...developerPlatformMessages,
@@ -97,5 +102,6 @@ export const enMessages = defineMessages({
   ...timeTrackingMessages,
   ...accountSecurityMessages,
   ...auditLogMessages,
+  ...weeklyReportFormsMessages,
 })
 import { updatesMessages } from './updates'

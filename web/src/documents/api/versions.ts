@@ -507,7 +507,26 @@ function createApiErrorFromBody(status: number, value: unknown) {
       ? record.message
       : 'Unable to complete the document request.',
     typeof record.code === 'string' ? record.code : undefined,
+    readDeniedReviewerMemberKeys(record.code, record.details),
   )
+}
+
+/**
+ * Validates the reviewers an `ApprovalReviewerDocumentAccessDenied` error names in its details.
+ * Entries that are not member keys are dropped; nothing usable leaves the error without reviewers,
+ * so the caller shows the generic failure.
+ *
+ * @param code - Error code from the response body.
+ * @param details - Unvalidated `details` from the response body.
+ * @returns The refused reviewer member keys, or undefined when the error names none.
+ */
+function readDeniedReviewerMemberKeys(code: unknown, details: unknown): string[] | undefined {
+  if (code !== 'ApprovalReviewerDocumentAccessDenied') return undefined
+  if (typeof details !== 'object' || details === null || !('reviewerMemberKeys' in details)) return undefined
+  const keys: unknown = details.reviewerMemberKeys
+  if (!Array.isArray(keys)) return undefined
+  const reviewerKeys = keys.filter((key): key is string => typeof key === 'string' && key.length > 0)
+  return reviewerKeys.length > 0 ? reviewerKeys : undefined
 }
 
 /**

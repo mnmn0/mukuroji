@@ -302,8 +302,6 @@ function TabIcon({ tab }: { /** Task view represented by the glyph. */ tab: Task
     board: 'B',
     gantt: 'G',
     calendar: 'C',
-    file: 'F',
-    permissions: 'P',
   }
 
   return (

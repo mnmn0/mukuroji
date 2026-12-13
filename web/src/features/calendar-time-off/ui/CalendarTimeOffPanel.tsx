@@ -66,7 +66,8 @@ function connectionHint(connection: CalendarTimeOffConnection): MessageKey | und
     if (connection.status === 'needs-reauth') return 'calendarTimeOff.organizationNeedsReauth'
     return undefined
   }
-  return connection.status === 'not-connected' && !connection.connectable
+  // Without OAuth settings the member can neither connect nor reconnect, only disconnect.
+  return connection.status !== 'connected' && !connection.connectable
     ? 'calendarTimeOff.googleUnavailable'
     : undefined
 }

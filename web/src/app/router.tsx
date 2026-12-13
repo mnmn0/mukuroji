@@ -22,10 +22,6 @@ function lazyPage(load: () => Promise<ComponentType>): LazyRouteFunction<RouteOb
   return async () => ({ Component: await loadPageWithReload(load) })
 }
 
-/** Page of a Project tab that has not been built yet. */
-const projectTabPlaceholder = lazyPage(async () =>
-  (await import('../pages/workspace/ProjectTabPlaceholderPage')).ProjectTabPlaceholderPage)
-
 /**
  * Route definitions for the complete application.
  *
@@ -88,6 +84,10 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '/ask',
                     lazy: lazyPage(async () => (await import('../pages/workspace/AskPage')).AskPage),
+                  },
+                  {
+                    path: '/precedents',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/PrecedentsPage')).PrecedentsPage),
                   },
                   {
                     path: '/help',
@@ -162,8 +162,8 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/ProjectsPage')).ProjectsPage),
                   },
                   {
-                    path: '/requests',
-                    lazy: lazyPage(async () => (await import('../requests/RequestIntakePage')).RequestIntakePage),
+                    path: '/request-forms',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/RequestFormsPage')).RequestFormsPage),
                   },
                   {
                     path: '/my-requests',
@@ -241,19 +241,35 @@ export const appRoutes: RouteObject[] = [
                         path: 'plan',
                         lazy: lazyPage(async () => (await import('../pages/workspace/TaskPage')).TaskPage),
                       },
-                      { path: 'records', lazy: projectTabPlaceholder },
-                      { path: 'documents', lazy: projectTabPlaceholder },
-                      { path: 'weekly-report', lazy: projectTabPlaceholder },
+                      {
+                        path: 'records',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectRecordsPage')).ProjectRecordsPage),
+                      },
+                      {
+                        path: 'documents',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectDocumentsPage')).ProjectDocumentsPage),
+                      },
+                      {
+                        path: 'weekly-report',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectWeeklyReportPage')).ProjectWeeklyReportPage),
+                      },
                       {
                         path: 'budget',
                         lazy: lazyPage(async () => (await import('../pages/workspace/ProjectBudgetPage')).ProjectBudgetPage),
                       },
-                      { path: 'deliverables', lazy: projectTabPlaceholder },
+                      {
+                        path: 'deliverables',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectDeliverablesPage')).ProjectDeliverablesPage),
+                      },
                       {
                         path: 'members',
                         lazy: lazyPage(async () => (await import('../pages/workspace/ProjectMembersPage')).ProjectMembersPage),
                       },
                     ],
+                  },
+                  {
+                    path: '/projects/:projectId/precedent',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/ProjectPrecedentPage')).ProjectPrecedentPage),
                   },
                 ],
               },

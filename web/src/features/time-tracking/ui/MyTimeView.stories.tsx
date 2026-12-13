@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { useState, type ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../../shared/i18n/i18n'
@@ -14,6 +15,7 @@ import {
   myTimeFixtureWorkItems,
 } from '../myTimeFixtures'
 import { buildMyWeek } from '../model/myWeek'
+import type { MyWeekAnswerDrafts } from '../model/myWeekQuestions'
 import type { WeeklyReportActionResult } from '../model/myWeekSubmission'
 import type { TimeEntryCandidateConfirmResult } from '../mutations/useConfirmTimeEntryCandidates'
 import { MyTimeView } from './MyTimeView'
@@ -45,10 +47,31 @@ const candidateWeek = buildMyWeek({
   candidates: createMyTimeFixtureCandidates(),
 })
 
+
+/**
+ * Holds the typed answers the way the page does, so answers typed in a story stay on screen.
+ *
+ * @param props - Story arguments of the view.
+ * @returns The view with its answers kept in state.
+ */
+function MyTimeViewWithAnswers(props: ComponentProps<typeof MyTimeView>) {
+  const [answerDrafts, setAnswerDrafts] = useState<MyWeekAnswerDrafts>(props.answerDrafts)
+  return (
+    <MyTimeView
+      {...props}
+      answerDrafts={answerDrafts}
+      onAnswerDraftChange={(key, inputs) => {
+        props.onAnswerDraftChange(key, inputs)
+        setAnswerDrafts((current) => ({ ...current, [key]: inputs }))
+      }}
+    />
+  )
+}
 /** Metadata of the member's time and weekly report page stories. */
 const meta = {
   title: 'Application/Time Tracking/My Time',
   component: MyTimeView,
+  render: (args) => <MyTimeViewWithAnswers {...args} />,
   parameters: { layout: 'fullscreen' },
   decorators: [(Story) => (
     <MemoryRouter initialEntries={['/time']}>
@@ -61,6 +84,9 @@ const meta = {
     t: createTranslator('ja'),
     formatters: createTimeTrackingFormatters('ja'),
     days,
+    answerDrafts: {},
+    onAnswerDraftChange: fn(),
+    hasWeekStarted: true,
     isCurrentWeek: true,
     today,
     week: draftWeek,
@@ -79,6 +105,26 @@ const meta = {
     projectNames: {
       'dev-team': { billing: '請求基盤', payments: '決済' },
       'core-team': { refero: 'Refero' },
+    },
+    questionReads: {
+      'dev-team': {
+        status: 'loaded',
+        forms: [{
+          teamId: 'dev-team',
+          projectId: 'billing',
+          version: 1,
+          effectiveFromWeek: days[0] ?? '',
+          fields: [
+            { fieldId: 'risk', label: '今週のリスク', kind: 'select', required: false, options: ['低', '中', '高'] },
+            { fieldId: 'demo', label: 'デモできる状態ですか', kind: 'yes-no', required: false },
+            { fieldId: 'memo', label: 'マネージャーへの連絡', kind: 'long-text', required: false },
+          ],
+          autoItems: [],
+          updatedAt: '2026-11-30T00:00:00.000Z',
+          updatedBy: 'manager',
+        }],
+      },
+      'core-team': { status: 'loaded', forms: [] },
     },
     workItemOptions: {
       'dev-team': [{ id: 'invoice-pdf', title: '請求書 PDF の文字化けを直す' }, { id: 'monthly-report', title: '月次レポートの集計を速くする' }],

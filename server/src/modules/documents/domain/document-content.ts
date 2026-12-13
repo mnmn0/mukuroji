@@ -615,6 +615,7 @@ function applyDocumentOperation(document: DocumentDetail, operation: DocumentOpe
     }
     case 'upsert-relation':
       validateRelation(operation.relation, document)
+      assertLinkedChecklistItemExists(operation.relation, document)
       upsertById(document.relations, operation.relation)
       return
     case 'delete-relation':
@@ -1111,6 +1112,57 @@ function validateBounds(bounds: WhiteboardObject['bounds']): void {
   }
   if (bounds.width <= 0 || bounds.height <= 0) {
     throw new DocumentError(400, 'InvalidWhiteboardBounds', 'Whiteboard width and height must be positive.')
+  }
+}
+
+/**
+ * Compares two flat records by their fields, whatever order the fields were stored in.
+ *
+ * @param left - First record.
+ * @param right - Second record.
+ * @returns Whether both have the same fields with the same values.
+ */
+function sameFlatRecord(left: object, right: object): boolean {
+  const leftEntries = Object.entries(left)
+  const rightValues = new Map<string, unknown>(Object.entries(right))
+  return leftEntries.length === rightValues.size &&
+    leftEntries.every(([field, value]) => rightValues.has(field) && rightValues.get(field) === value)
+}
+
+/** Relation ID prefix of a checklist item turned into a Work Item, as `checklist-item:<blockId>:<itemId>`. */
+const CHECKLIST_ITEM_RELATION_ID_PREFIX = 'checklist-item:'
+
+/**
+ * Refuses a new or changed link from a checklist item that is no longer in its block.
+ *
+ * The relation source names only the block, so a link saved after another editor removed the
+ * item would point at nothing the page shows. The check runs on the Document the operation is
+ * applied to, so it holds at the write. Saving a link identical to the stored one is allowed,
+ * and whole-Document validation does not check stored links, since removing a linked item keeps
+ * its relation.
+ *
+ * @param relation - Relation being saved.
+ * @param document - Document the operation is applied to.
+ */
+function assertLinkedChecklistItemExists(relation: DocumentRelation, document: DocumentDetail): void {
+  if (relation.source.kind !== 'block') return
+  // Saving the same link again, as a retry after a lost response does, keeps it as it is.
+  const stored = document.relations.find(({ id }) => id === relation.id)
+  if (
+    stored &&
+    sameFlatRecord(stored.source, relation.source) &&
+    sameFlatRecord(stored.target, relation.target)
+  ) {
+    return
+  }
+  const prefix = `${CHECKLIST_ITEM_RELATION_ID_PREFIX}${relation.source.blockId}:`
+  if (!relation.id.startsWith(prefix)) return
+  const itemId = relation.id.slice(prefix.length)
+  const blockId = relation.source.blockId
+  const blocks = document.kind === 'page' || document.kind === 'template' ? document.blocks : []
+  const block = blocks.find(({ id }) => id === blockId)
+  if (block?.type !== 'checklist' || !block.items.some(({ id }) => id === itemId)) {
+    throw new DocumentError(409, 'DocumentRelationSourceMissing', 'Relation references a missing checklist item.')
   }
 }
 

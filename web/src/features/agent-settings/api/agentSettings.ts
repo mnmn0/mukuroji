@@ -1,6 +1,7 @@
 import {
   AGENT_SETTINGS_SCHEMA_VERSION,
   type AgentSettings,
+  type TeamAgentSettingsResponse,
   type UpdateAgentSettingsRequest,
   type UpdateWorkspaceAgentDefaultsRequest,
   type WorkspaceAgentDefaults,
@@ -32,7 +33,7 @@ const workspaceAgentDefaultsPath = `${apiBaseUrl}/workspace/agent-defaults`
 export async function getTeamAgentSettings(
   accessToken: string,
   teamId: string,
-): Promise<AgentSettings> {
+): Promise<TeamAgentSettingsResponse> {
   const data = await requestJson(createAgentSettingsPath(teamId), accessToken)
   return requireAgentSettings(data, teamId)
 }
@@ -52,7 +53,7 @@ export async function updateTeamAgentSettings(
   teamId: string,
   input: UpdateAgentSettingsRequest,
   mutationContext: MutationRequestContext,
-): Promise<AgentSettings> {
+): Promise<TeamAgentSettingsResponse> {
   const data = await requestJson(createAgentSettingsPath(teamId), accessToken, {
     body: JSON.stringify(input),
     headers: {
@@ -228,14 +229,15 @@ function requireWorkspaceAgentDefaults(data: unknown): WorkspaceAgentDefaults {
  *
  * @param data - Parsed response body.
  * @param teamId - Team that was requested.
- * @returns Validated settings.
+ * @returns Validated settings and whether the caller may change them.
  */
-function requireAgentSettings(data: unknown, teamId: string): AgentSettings {
+function requireAgentSettings(data: unknown, teamId: string): TeamAgentSettingsResponse {
   const settings = readAgentSettings(data)
   if (!settings || settings.teamId !== teamId) {
     throw new AgentSettingsApiError(502, 'Agent settings returned an unexpected response.')
   }
-  return settings
+  // Only an explicit grant makes the panel editable; anything else stays read-only.
+  return { ...settings, canManage: isRecord(data) && data.canManage === true }
 }
 
 /**

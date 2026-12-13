@@ -276,8 +276,7 @@ function currentWeekStart(calendar: WorkspaceCalendarSettings, at: Date) {
  * @param week - Untrusted `week` query value.
  * @param calendar - Workspace calendar settings.
  * @returns The first day of the requested week as `YYYY-MM-DD`.
- * @throws ProjectDataError 400 for an invalid date, a date that does not start a Workspace week,
- *   or a week more than one week ahead.
+ * @throws ProjectDataError 400 for an invalid date or a week more than one week ahead.
  */
 function readRequestedWeek(week: string | undefined, calendar: WorkspaceCalendarSettings) {
   const current = currentWeekStart(calendar, new Date())
@@ -285,10 +284,8 @@ function readRequestedWeek(week: string | undefined, calendar: WorkspaceCalendar
   if (!isWeeklyReportDate(week)) {
     throw new ProjectDataError(400, 'InvalidWeeklyReportForm', 'The week must be a YYYY-MM-DD date.')
   }
-  // A week is named by its first day, which the response echoes and the forms are keyed by.
-  if (workspaceWeekContaining(week, calendar.weekStartDay).from !== week) {
-    throw new ProjectDataError(400, 'InvalidWeeklyReportForm', 'The week must be the first day of a Workspace week.')
-  }
+  // A report stored before the Workspace changed its week start day keeps its old first day, so
+  // any day is read as given, as the submission checks the answers against it (ADR 0140).
   // The questions of a week that has not been reached yet are not decided, because a manager may
   // still change them; one week ahead covers a client that already shows next week.
   if (week > addDays(current, 7)) {

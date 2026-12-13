@@ -103,7 +103,8 @@ describe('Agent settings response validation', () => {
 describe('Agent settings API', () => {
   test('reads a Team and rejects a response for another Team', async () => {
     const requests = installFetch(agentSettingsFixture)
-    expect(await getTeamAgentSettings('token', 'team-platform')).toEqual(agentSettingsFixture)
+    // Without an explicit grant from the server the settings stay read-only.
+    expect(await getTeamAgentSettings('token', 'team-platform')).toEqual({ ...agentSettingsFixture, canManage: false })
     expect(requests[0]?.url).toEndWith('/teams/team-platform/agent-settings')
     expect(new Headers(requests[0]?.init.headers).get('Authorization')).toBe('Bearer token')
 
@@ -111,6 +112,13 @@ describe('Agent settings API', () => {
     const error = await getTeamAgentSettings('token', 'team-platform').catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(AgentSettingsApiError)
     expect(error).toMatchObject({ status: 502 })
+  })
+
+  test('reports whether the caller may change the Team settings', async () => {
+    installFetch({ ...agentSettingsFixture, canManage: true })
+    expect((await getTeamAgentSettings('token', 'team-platform')).canManage).toBeTrue()
+    installFetch({ ...agentSettingsFixture, canManage: 'yes' })
+    expect((await getTeamAgentSettings('token', 'team-platform')).canManage).toBeFalse()
   })
 
   test('sends the full replacement with idempotency headers', async () => {

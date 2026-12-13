@@ -113,6 +113,13 @@ describe('parseWeeklyReportFormContent', () => {
     expect(parseWeeklyReportFormContent({ fields: [field({ kind: 'yes-no' })] }).ok).toBe(true)
   })
 
+  test('keeps each option on one line, so the editor can show it unchanged', () => {
+    for (const option of ['A\nB', 'A\r\nB', 'A B']) {
+      expect(parseWeeklyReportFormContent({ fields: [field({ kind: 'select', options: [option] })] }).ok).toBe(false)
+    }
+    expect(parseWeeklyReportFormContent({ fields: [field({ kind: 'select', options: ['A', 'B'] })] }).ok).toBe(true)
+  })
+
   test('refuses a question whose ID, label, or required flag is unusable', () => {
     expect(parseWeeklyReportFormContent({ fields: [field({ fieldId: 'a b' })] }).ok).toBe(false)
     expect(parseWeeklyReportFormContent({ fields: [field({ fieldId: '-lead' })] }).ok).toBe(false)

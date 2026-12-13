@@ -27,7 +27,7 @@ export const OverdueAndPending: Story = {
     await expect(canvas.getByRole('heading', { name: 'Your risks, issues, and change requests' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Move the launch by one week' })).toHaveAttribute(
       'href',
-      '/projects/brand-refresh/plan?teamId=design-team&tab=permissions',
+      '/projects/brand-refresh/records?teamId=design-team',
     )
     await expect(canvas.getAllByText('Review overdue')).toHaveLength(2)
     await expect(canvas.getByText('Decision pending')).toBeVisible()

@@ -11,6 +11,8 @@ export type ProjectDocumentsPage = {
   documents: DocumentSummary[]
   /** Cursor for the next page when more tree rows remain. */
   nextCursor?: string
+  /** Whether the viewer may create a Document in the Project, as the server answered. */
+  canCreate: boolean
 }
 
 /**
@@ -25,7 +27,8 @@ export type ProjectDocumentsPage = {
  * @param projectId - Project whose Documents are listed.
  * @param cursor - Continuation cursor from the previous page.
  * @param signal - Optional abort signal.
- * @returns Documents found and the cursor to continue from, if any.
+ * @returns Documents found, the cursor to continue from, if any, and whether the viewer may
+ *   create a Document in the Project.
  */
 export async function getProjectDocumentsPage(
   accessToken: string,
@@ -35,6 +38,7 @@ export async function getProjectDocumentsPage(
 ): Promise<ProjectDocumentsPage> {
   const documents = new Map<string, DocumentSummary>()
   let nextCursor = cursor
+  let canCreate = false
   for (
     let page = 0;
     page < PROJECT_DOCUMENT_TREE_PAGES_PER_REQUEST;
@@ -46,10 +50,12 @@ export async function getProjectDocumentsPage(
       signal,
     })
     for (const node of response.nodes) documents.set(node.id, node)
+    if (page === 0) canCreate = response.canCreate === true
     nextCursor = response.nextCursor
     if (!nextCursor) break
   }
   return {
+    canCreate,
     documents: [...documents.values()],
     ...(nextCursor ? { nextCursor } : {}),
   }

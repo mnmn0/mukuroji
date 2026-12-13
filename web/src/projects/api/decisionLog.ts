@@ -1,7 +1,9 @@
 import {
+  parseProjectDecisionCandidatesResponse,
   parseProjectDecisionEntryResponse,
   parseProjectDecisionLogResponse,
   parseTeamDecisionLogResponse,
+  type ProjectDecisionCandidatesResponse,
   type ProjectDecisionEntryInput,
   type ProjectDecisionEntryResponse,
   type ProjectDecisionLogResponse,
@@ -80,6 +82,64 @@ export async function getTeamDecisionLog(
   const parsed = parseTeamDecisionLogResponse(await readResponse(response, 'projects.decisionLog.error.loading'))
   if (!parsed || parsed.teamId !== teamId) throw new ProjectDirectoryApiError(502, 'projects.decisionLog.error.loading')
   return parsed
+}
+
+/**
+ * Reads the decision candidates of one Project: Slack messages and decision records in GitHub
+ * that are not yet in the log (ADR 0133).
+ *
+ * @param accessToken - Bearer token of the current session.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project identifier.
+ * @returns The validated candidates, newest first.
+ * @throws ProjectDirectoryApiError when the request fails or the response is malformed.
+ */
+export async function getProjectDecisionCandidates(
+  accessToken: string,
+  teamId: string,
+  projectId: string,
+): Promise<ProjectDecisionCandidatesResponse> {
+  const response = await fetch(`${projectsApiBaseUrl}${createCandidatesPath(teamId, projectId)}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  })
+  const parsed = parseProjectDecisionCandidatesResponse(await readResponse(response, 'projects.decisionLog.candidates.error.loading'))
+  if (!parsed || parsed.teamId !== teamId || parsed.projectId !== projectId) {
+    throw new ProjectDirectoryApiError(502, 'projects.decisionLog.candidates.error.loading')
+  }
+  return parsed
+}
+
+/**
+ * Dismisses one decision candidate so the Project no longer shows it.
+ *
+ * @param accessToken - Bearer token of the current session.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project identifier.
+ * @param candidateId - Candidate identifier.
+ * @throws ProjectDirectoryApiError when the request fails.
+ */
+export async function dismissProjectDecisionCandidate(
+  accessToken: string,
+  teamId: string,
+  projectId: string,
+  candidateId: string,
+): Promise<void> {
+  const response = await fetch(
+    `${projectsApiBaseUrl}${createCandidatesPath(teamId, projectId)}/${encodeURIComponent(candidateId)}/dismiss`,
+    { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  await readResponse(response, 'projects.decisionLog.candidates.error.dismissing')
+}
+
+/**
+ * Builds the API path of one Project's decision candidates.
+ *
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project identifier.
+ * @returns The API path below the projects base URL.
+ */
+function createCandidatesPath(teamId: string, projectId: string) {
+  return `/teams/${encodeURIComponent(teamId)}/projects/${encodeURIComponent(projectId)}/decision-candidates`
 }
 
 /**

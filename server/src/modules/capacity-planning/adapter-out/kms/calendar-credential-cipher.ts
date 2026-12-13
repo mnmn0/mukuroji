@@ -34,16 +34,18 @@ export type CalendarCredentialKmsClient = {
 /**
  * Builds the KMS encryption context; IAM grants are conditioned on its service and purpose.
  *
+ * KMS writes the encryption context to CloudTrail in plain text, so it names no member: a member
+ * identifier is an email address. The ciphertext is bound to the member by the AES-GCM additional
+ * data instead, which is never logged.
+ *
  * @param workspaceId - Owning Workspace.
- * @param memberId - Owning member.
  * @returns Encryption context authenticated by KMS.
  */
-export function createCalendarCredentialEncryptionContext(workspaceId: string, memberId: string): Record<string, string> {
+export function createCalendarCredentialEncryptionContext(workspaceId: string): Record<string, string> {
   return {
     'mukuroji:service': 'capacity-planning',
     'mukuroji:purpose': 'calendar-credential',
     'mukuroji:workspace': workspaceId,
-    'mukuroji:member': memberId,
   }
 }
 
@@ -62,7 +64,7 @@ export function createKmsCalendarCredentialCipher(
     async encrypt(plaintext, workspaceId, memberId) {
       let generated: { plaintext: Uint8Array, ciphertextBlob: Uint8Array } | undefined
       try {
-        generated = await kmsClient.generateDataKey({ keyId, encryptionContext: createCalendarCredentialEncryptionContext(workspaceId, memberId) })
+        generated = await kmsClient.generateDataKey({ keyId, encryptionContext: createCalendarCredentialEncryptionContext(workspaceId) })
         if (generated.plaintext.byteLength !== 32 || generated.ciphertextBlob.byteLength === 0) {
           throw new Error('KMS returned invalid data key material.')
         }
@@ -82,7 +84,7 @@ export function createKmsCalendarCredentialCipher(
         decrypted = await kmsClient.decrypt({
           keyId,
           ciphertextBlob: Buffer.from(encryptedDataKey, 'base64url'),
-          encryptionContext: createCalendarCredentialEncryptionContext(workspaceId, memberId),
+          encryptionContext: createCalendarCredentialEncryptionContext(workspaceId),
         })
         if (decrypted.plaintext.byteLength !== 32) throw new Error('Invalid data key.')
         return openWithKey(Buffer.from(decrypted.plaintext), sealed.join('.'), createAad(workspaceId, memberId))
@@ -119,12 +121,25 @@ export function createLocalCalendarCredentialCipher(key: Uint8Array): CalendarCr
   }
 }
 
-/** Builds the AES-GCM additional data that binds a ciphertext to its Workspace and member. */
+/**
+ * Builds the AES-GCM additional data that binds a ciphertext to its Workspace and member.
+ *
+ * @param workspaceId - Owning Workspace.
+ * @param memberId - Owning member.
+ * @returns Additional data; decryption must pass the same value as encryption did.
+ */
 function createAad(workspaceId: string, memberId: string): Buffer {
   return Buffer.from(`mukuroji:calendar-credential:v1\0${workspaceId}\0${memberId}`, 'utf8')
 }
 
-/** Encrypts with AES-256-GCM and returns `iv.ciphertext.tag` in base64url. */
+/**
+ * Encrypts with AES-256-GCM under a fresh IV.
+ *
+ * @param key - 32-byte AES key.
+ * @param plaintext - Value to protect.
+ * @param aad - Additional data from {@link createAad}; the same value is needed to decrypt.
+ * @returns `iv.ciphertext.tag`, each part in base64url.
+ */
 function sealWithKey(key: Buffer, plaintext: string, aad: Buffer): string {
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
@@ -133,7 +148,15 @@ function sealWithKey(key: Buffer, plaintext: string, aad: Buffer): string {
   return [iv, encrypted, cipher.getAuthTag()].map((part) => part.toString('base64url')).join('.')
 }
 
-/** Authenticates and decrypts an `iv.ciphertext.tag` value. */
+/**
+ * Authenticates and decrypts a value sealed by {@link sealWithKey}.
+ *
+ * @param key - 32-byte AES key used to seal it.
+ * @param sealed - `iv.ciphertext.tag` in base64url.
+ * @param aad - Additional data; must equal the value used to seal it.
+ * @returns The plaintext.
+ * @throws Error when the value is malformed, or the key or additional data does not match.
+ */
 function openWithKey(key: Buffer, sealed: string, aad: Buffer): string {
   const [iv, encrypted, tag, extra] = sealed.split('.')
   if (!iv || !encrypted || !tag || extra !== undefined) throw new Error('Invalid envelope.')
@@ -143,12 +166,20 @@ function openWithKey(key: Buffer, sealed: string, aad: Buffer): string {
   return Buffer.concat([decipher.update(Buffer.from(encrypted, 'base64url')), decipher.final()]).toString('utf8')
 }
 
-/** Creates the stable error that never reveals key material or KMS details. */
+/**
+ * Creates the stable error that never reveals key material or KMS details.
+ *
+ * @returns A 503 capacity-planning error.
+ */
 function protectionFailedError(): CapacityPlanningError {
   return new CapacityPlanningError(503, 'CalendarCredentialUnavailable', 'The calendar connection could not be protected or read.')
 }
 
-/** Adapts the AWS SDK KMS client to the minimal envelope boundary. */
+/**
+ * Adapts the AWS SDK KMS client to the minimal envelope boundary.
+ *
+ * @returns The KMS operations backed by the AWS SDK client.
+ */
 function createDefaultKmsClient(): CalendarCredentialKmsClient {
   const client = new KMSClient({})
   return {

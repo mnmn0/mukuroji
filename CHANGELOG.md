@@ -146,6 +146,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Changed
 
+- server API: Work Item を作る API（`POST /api/teams/{teamId}/issues` など）の `customFieldValues` で値を `null` にした項目は、既定値を入れず空欄で作ります。
+  これまでは作成時の `null` を拒否していました。必須項目に `null` を送ると拒否します。ただし `quickCapture` では必須項目を空欄で作れるので、必須項目の `null` も空欄として受け付けます（#867）。
 - server API: `POST /api/teams/{teamId}/time-entries` は、同じ `Idempotency-Key` で作った工数がその後消されるか、別の Work Item・日へ移されていると（同じ日の中で時刻を変えただけなら返します）、
   その工数を返さずに `409 TimeEntryCreationReplayStale` を返します。別の key で送り直してください（#864）。
 - server API: `POST /api/v1/agent-telemetry/v1/logs` は `api_request` の `duration_ms` に加えて `tool_result`・`tool_decision`・

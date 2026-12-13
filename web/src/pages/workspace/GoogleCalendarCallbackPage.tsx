@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import {
   completeGoogleCalendarConnectionOnce,
-  readGoogleCalendarCallbackFragment,
+  forgetGoogleCalendarCallback,
+  takeGoogleCalendarCallback,
 } from '../../features/calendar-time-off/mutations/completeGoogleCalendarConnection'
+import { GoogleCalendarCallbackView } from '../../features/calendar-time-off/ui/GoogleCalendarCallbackView'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { settingsPanelPath } from '../../workspace/model/settingsSections'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
@@ -17,7 +19,8 @@ const calendarSettingsPath = settingsPanelPath('calendar-integration')
  *
  * The API callback hands the state and code to this page in the URL fragment. Completing the
  * connection here, with the member's access token, lets the server require that the member who
- * started the connection is the one finishing it.
+ * started the connection is the one finishing it. The callback outlives this page's mount, so a
+ * remount after the shared Workspace error view still finishes with the same result.
  *
  * @returns Connection progress or failure inside the shared Workspace shell.
  */
@@ -26,7 +29,7 @@ export function GoogleCalendarCallbackPage() {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const location = useLocation()
   const navigate = useNavigate()
-  const [callback] = useState(() => readGoogleCalendarCallbackFragment(location.hash))
+  const [callback] = useState(() => takeGoogleCalendarCallback(location.hash))
   const [failed, setFailed] = useState(callback === undefined)
   const hasFragment = location.hash !== ''
   const accessToken = workspace.accessToken
@@ -43,7 +46,9 @@ export function GoogleCalendarCallbackPage() {
     let active = true
     completeGoogleCalendarConnectionOnce(accessToken, callback).then(
       () => {
-        if (active) void navigate(calendarSettingsPath, { replace: true })
+        if (!active) return
+        forgetGoogleCalendarCallback(callback)
+        void navigate(calendarSettingsPath, { replace: true })
       },
       () => {
         if (active) setFailed(true)
@@ -56,26 +61,7 @@ export function GoogleCalendarCallbackPage() {
 
   return (
     <WorkspaceRouteContent>
-      <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
-        {failed ? (
-          <div className="grid max-w-xl gap-3" role="alert">
-            <p className="text-base font-semibold text-[var(--workbench-text)]">
-              {t('calendarTimeOff.callback.failed')}
-            </p>
-            <Link
-              className="justify-self-start text-sm font-semibold text-[var(--workbench-primary-text)] underline"
-              replace
-              to={calendarSettingsPath}
-            >
-              {t('calendarTimeOff.callback.back')}
-            </Link>
-          </div>
-        ) : (
-          <p aria-live="polite" className="text-sm text-[var(--workbench-muted)]" role="status">
-            {t('calendarTimeOff.callback.completing')}
-          </p>
-        )}
-      </div>
+      <GoogleCalendarCallbackView failed={failed} settingsPath={calendarSettingsPath} t={t} />
     </WorkspaceRouteContent>
   )
 }

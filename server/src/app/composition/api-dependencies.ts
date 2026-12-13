@@ -562,13 +562,14 @@ function createCapacityPlanningDataSource(
 function createInMemoryCapacityPlanningDependencies(
   timeTrackingService: TimeTrackingService,
 ): CapacityPlanningDependencies {
-  const memberTimeOffService = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+  const memberTimeOffRepository = new InMemoryMemberTimeOffRepository()
+  const memberTimeOffService = new MemberTimeOffService(memberTimeOffRepository)
   return {
     calendarTimeOffRefresher: new CalendarTimeOffRefresher([], memberTimeOffService),
     // No OAuth client, so isolated tests see Google Calendar as not connectable.
     googleCalendarConnection: new GoogleCalendarConnectionService({
       config: { read: async () => undefined },
-      repository: new InMemoryGoogleCalendarCredentialRepository(),
+      repository: new InMemoryGoogleCalendarCredentialRepository(memberTimeOffRepository),
       cipher: createLocalCalendarCredentialCipher(LOCAL_DEVELOPMENT_CALENDAR_CREDENTIAL_KEY),
       api: new HttpGoogleCalendarApi(),
       timeOff: memberTimeOffService,

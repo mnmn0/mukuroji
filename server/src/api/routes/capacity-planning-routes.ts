@@ -12,6 +12,7 @@ import { CapacityPlanningError } from '../../modules/capacity-planning'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { requireAppDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { toCognitoDirectoryErrorResponse } from '../shared/enterprise-access'
+import { readGoogleCalendarMemberCondition } from '../shared/google-calendar-member-condition'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import { readWorkspaceCalendarSettingsOf, readWorkspaceWorkloadCalendarPolicy } from '../shared/workspace-calendar'
 import {
@@ -39,6 +40,11 @@ const capacityPlanningDependencies = {
   get calendarTimeOffRefresher() {
     return requireAppDependencies().capacityPlanning.calendarTimeOffRefresher
   },
+  /**
+   * Gets the Google Calendar connection service of the current app dependencies.
+   *
+   * @returns The connection service.
+   */
   get googleCalendarConnection() {
     return requireAppDependencies().capacityPlanning.googleCalendarConnection
   },
@@ -249,6 +255,8 @@ export function registerCapacityPlanningRoutes(routeApp: Hono): void {
         !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= Date.now())
       return active ? member.email : undefined
     },
+    readActiveMemberCondition: async (principal, until) =>
+      await readGoogleCalendarMemberCondition(workspaceDependencies.workspaceAccess, principal.directoryId, principal.userKey, until),
     readJson,
     mapError: toCapacityPlanningErrorResponse,
   }))

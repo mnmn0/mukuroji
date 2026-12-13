@@ -4,6 +4,7 @@ import { createTranslator } from '../../../shared/i18n/i18n'
 import { availabilityOutlookFixture } from '../fixtures'
 import { AvailabilityOutlookField } from './AvailabilityOutlookField'
 
+/** Storybook metadata for the read-only availability outlook field. */
 const meta = {
   title: 'Time/AvailabilityOutlookField',
   component: AvailabilityOutlookField,
@@ -18,6 +19,7 @@ const meta = {
 
 export default meta
 
+/** Story of the availability outlook field. */
 type Story = StoryObj<typeof meta>
 
 /** Next week with time off read from the calendars. */

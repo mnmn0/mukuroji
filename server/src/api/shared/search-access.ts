@@ -2,7 +2,11 @@ import type { Context } from 'hono'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { CognitoServiceError } from '../../modules/authentication'
 import { type ProjectDirectoryResponse } from '../../modules/directory'
-import { type TeamIssueResponseItem } from '../../modules/work-items'
+import { isTeamIssueNotFoundError, type TeamIssueResponseItem } from '../../modules/work-items'
+import {
+  createWorkItemRelationIds,
+  WORK_ITEM_PROJECTED_RELATION_TYPES,
+} from '../../modules/work-items/work-item-configuration'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import {
   WorkspaceSearchError,
@@ -25,6 +29,8 @@ import {
   workspaceDependencies,
 } from './app-dependencies'
 import {
+  createWorkItemSearchDocument,
+  workItemSearchWriteOptions,
   projectWorkItemSearchDocumentBestEffort,
   readDocumentAuthorizationSnapshot,
   resolveEnterpriseDocumentScopeAccess,
@@ -73,6 +79,182 @@ export async function projectWorkItemMutationSearchDocumentBestEffort(
     return
   }
   await projectWorkItemSearchDocumentBestEffort(workspaceId, issue, operation)
+}
+
+/**
+ * Projects a Work Item a create returned without failing the request.
+ *
+ * A new Work Item has no relations yet, so it is projected without reading them. A replay returns
+ * a row stored earlier, which may have gained relations or been archived since; it is repaired from
+ * the row as stored now, settling an archive or restore that lands meanwhile.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param issue - Work Item the create returned.
+ * @param replayed - Whether the create returned a row stored earlier.
+ * @param operation - Operation name used in logs.
+ * @param correlationId - Correlation ID of the request, for the failure log.
+ * @returns Nothing; the projection is best-effort.
+ */
+export async function projectCreatedWorkItemSearchDocumentBestEffort(
+  workspaceId: string,
+  issue: TeamIssueResponseItem,
+  replayed: boolean,
+  operation: string,
+  correlationId: string | undefined,
+) {
+  if (replayed) {
+    await repairReplayedWorkItemSearchDocumentBestEffort(workspaceId, issue.teamId, issue.id, operation, correlationId)
+    return
+  }
+  await projectWorkItemSearchDocumentBestEffort(workspaceId, issue, operation, [])
+}
+
+/** Reads of the replayed Work Item a repair makes at most before it gives up on settling. */
+const REPLAY_SEARCH_REPAIR_MAX_READS = 3
+
+/**
+ * Restores the search document of a Work Item a replay returns without reaching the storage
+ * adapter, such as a stored receipt or an already converted Request.
+ *
+ * The first send may have committed the Work Item and then failed to project it. The Work Item is
+ * read strongly as stored now, with its current relations, and an archived one stays out of search.
+ * The search document carries no archive state, so an archive or restore that lands between the
+ * read and the write would leave it wrong; the Work Item and its relations are read again after
+ * the write, and a changed revision or relation projects that state instead. A Work Item deleted
+ * meanwhile has its document removed again. Other failures only log, as for the first send.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item the replay returns.
+ * @param operation - Operation name used in logs.
+ * @param correlationId - Correlation ID of the replayed request, for the failure log.
+ * @returns Nothing; the projection is best-effort.
+ */
+export async function repairReplayedWorkItemSearchDocumentBestEffort(
+  workspaceId: string,
+  teamId: string,
+  workItemId: string,
+  operation: string,
+  correlationId: string | undefined,
+) {
+  if (!isWorkspaceSearchProjectionEnabled()) return
+  try {
+    let issue = await readReplayedWorkItem(workspaceId, teamId, workItemId)
+    for (let read = 1; read < REPLAY_SEARCH_REPAIR_MAX_READS; read += 1) {
+      const projectedRelationIds = await writeReplayedWorkItemSearchDocument(workspaceId, issue)
+      const current = await readReplayedWorkItem(workspaceId, teamId, workItemId)
+      // A relation added or removed meanwhile does not advance the revision, so the relations
+      // projected are read again too before the repair counts as settled.
+      if (
+        current.revision === issue.revision &&
+        current.archivedAt === issue.archivedAt &&
+        (projectedRelationIds === undefined ||
+          sameRelationIds(projectedRelationIds, await readProjectedRelationIds(workspaceId, current)))
+      ) {
+        return
+      }
+      issue = current
+    }
+    await writeReplayedWorkItemSearchDocument(workspaceId, issue)
+  } catch (error) {
+    // The Work Item was deleted meanwhile, and its deletion removed the search document before the
+    // repair may have written it back, so the document is removed again.
+    if (isTeamIssueNotFoundError(error)) {
+      await deleteWorkspaceSearchDocumentBestEffort(workspaceId, 'work-item', `team/${teamId}/issue/${workItemId}`, operation)
+      return
+    }
+    console.error(`Workspace search projection failed after ${operation}.`, {
+      correlationId,
+      ...describeSafeError(error),
+    })
+  }
+}
+
+/**
+ * Writes the search document of a replayed Work Item as read, letting a failure reach the repair
+ * so it is logged with the replayed request's correlation ID.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param issue - Work Item as read.
+ * @returns The relation IDs written, or undefined once an archived Work Item's document is removed.
+ */
+async function writeReplayedWorkItemSearchDocument(workspaceId: string, issue: TeamIssueResponseItem) {
+  const entityId = `team/${issue.teamId}/issue/${issue.id}`
+  // The search document has no archive state, so an archived Work Item stays out of search. The
+  // delete is fenced by the archived revision, so a restore projected meanwhile is not removed.
+  if (issue.archivedAt) {
+    await workItemDependencies.workspaceSearch.deleteDocument(workspaceId, 'work-item', entityId, workItemSearchWriteOptions(issue))
+    return undefined
+  }
+  const relationIds = await readProjectedRelationIds(workspaceId, issue)
+  await workItemDependencies.workspaceSearch.upsertDocument(
+    createWorkItemSearchDocument(workspaceId, issue, relationIds),
+    workItemSearchWriteOptions(issue),
+  )
+  return relationIds
+}
+
+/**
+ * Reads the relations of a Work Item that its search document carries.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param issue - Work Item as read.
+ * @returns The projected relation IDs.
+ */
+async function readProjectedRelationIds(workspaceId: string, issue: TeamIssueResponseItem) {
+  const { relations } = await workItemDependencies.workItemConfigurations.listRelations(
+    workspaceId,
+    issue.teamId,
+    issue.id,
+    { types: WORK_ITEM_PROJECTED_RELATION_TYPES },
+  )
+  return createWorkItemRelationIds(relations, issue.id)
+}
+
+/**
+ * Compares two lists of relation IDs regardless of order.
+ *
+ * @param left - First list.
+ * @param right - Second list.
+ * @returns Whether both hold the same IDs.
+ */
+function sameRelationIds(left: readonly string[], right: readonly string[]) {
+  if (left.length !== right.length) return false
+  const remaining = new Set(right)
+  return left.every((id) => remaining.has(id))
+}
+
+/**
+ * Reads a replayed Work Item strongly, so one committed just before is seen.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item the replay returns.
+ * @returns The Work Item as stored now.
+ */
+async function readReplayedWorkItem(workspaceId: string, teamId: string, workItemId: string) {
+  return (await workItemDependencies.teamIssues.getTeamIssueDetail(workspaceId, teamId, workItemId, {
+    consistentIssueRead: true,
+    includeEvents: false,
+  })).issue
+}
+
+/**
+ * Classifies a failure for a log without its message, which may carry stored values.
+ *
+ * @param error - Failure to classify.
+ * @returns The error name, code, and status when present.
+ */
+function describeSafeError(error: unknown) {
+  if (typeof error !== 'object' || error === null) return { errorName: typeof error }
+  const name = 'name' in error && typeof error.name === 'string' ? error.name : undefined
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : undefined
+  const status = 'status' in error && typeof error.status === 'number' ? error.status : undefined
+  return {
+    ...(name ? { errorName: name } : {}),
+    ...(code ? { errorCode: code } : {}),
+    ...(status === undefined ? {} : { errorStatus: status }),
+  }
 }
 
 /** Search と saved view authorization に使う current directory snapshot です。 */

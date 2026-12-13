@@ -17,7 +17,7 @@ import {
 } from '../../capacity-planning'
 import type { MemberTimeOffService } from '../../member-time-off'
 import type { CalendarTimeOffRefresher } from '../../calendar-time-off-reading'
-import { GOOGLE_CALENDAR_CALLBACK_PATH, type GoogleCalendarConnectionService } from '../../google-calendar-connection'
+import { GOOGLE_CALENDAR_CALLBACK_PATH, type GoogleCalendarConnectionService, type GoogleCalendarMemberCondition } from '../../google-calendar-connection'
 
 /** Milliseconds after a successful read during which a member cannot read again. */
 const CALENDAR_REFRESH_INTERVAL_MS = 60_000
@@ -28,8 +28,13 @@ const CALENDAR_REFRESH_BUDGET_MS = 12_000
  * new calendar, so a connection stays within the API's 20-second limit.
  */
 const GOOGLE_CONNECT_BUDGET_MS = 7_000
-/** Milliseconds Google may take to revoke a token on disconnect. */
-const GOOGLE_REVOKE_BUDGET_MS = 3_000
+/** How long a member's access must last after it is checked for the account write to rely on it. */
+const ACTIVE_MEMBER_WRITE_MARGIN_MS = 60_000
+/**
+ * Milliseconds a disconnect may take, its save and the revocation at Google included, so it and its
+ * answer stay within the API's 20-second limit; the revocation gets a short time of its own within it.
+ */
+const GOOGLE_DISCONNECT_BUDGET_MS = 15_000
 /** Longest state or code accepted from Google's callback. */
 const GOOGLE_CALLBACK_VALUE_MAX_LENGTH = 4_096
 
@@ -117,6 +122,13 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
    * is not active now. Read again before each calendar read and before its result is stored.
    */
   readMemberEmail(principal: Principal): Promise<string | undefined>
+  /**
+   * Reads whether the principal's membership is active and stays so until `until`, with the
+   * transaction condition that keeps it unchanged until a write commits: `undefined` when it is not
+   * active or its access expires by then, and no condition where the member store cannot check one.
+   * The condition pins the member's version, and with it the expiry checked here.
+   */
+  readActiveMemberCondition(principal: Principal, until: number): Promise<{ condition?: GoogleCalendarMemberCondition } | undefined>
   /**
    * Reads the Workspace calendar that inheriting profiles follow; the default Workspace calendar
    * is used when omitted.
@@ -229,7 +241,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
 
   router.get('/api/me/calendar-time-off', async (context) => {
     return await withAuthenticated(context, dependencies, async (principal) => {
-      return context.json(await readMyCalendarTimeOff(principal, dependencies))
+      return context.json(await readMyCalendarTimeOff(principal, dependencies, googleAccountAnswer(context)))
     })
   })
 
@@ -247,11 +259,12 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         { memberId: principal.userKey, email },
         {
           budgetMs: CALENDAR_REFRESH_BUDGET_MS,
+          ...readCorrelationId(context.req.header('X-Correlation-Id')),
           // Access can end while Microsoft answers; the read is then neither continued nor stored.
           mayRead: async () => await dependencies.readMemberEmail(principal) !== undefined,
         },
       )
-      return context.json(await readMyCalendarTimeOff(principal, dependencies))
+      return context.json(await readMyCalendarTimeOff(principal, dependencies, googleAccountAnswer(context)))
     })
   })
 
@@ -293,25 +306,44 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
       }
       const code = readCallbackValue(body.code)
       const email = await requireMemberEmail(principal, dependencies)
-      const { connected } = await dependencies.getGoogleCalendarConnection().complete(
+      const { connected, accountName, generation } = await dependencies.getGoogleCalendarConnection().complete(
         principal.directoryId,
         principal.userKey,
         { state, ...(code === undefined ? {} : { code }) },
         Date.now() + GOOGLE_CONNECT_BUDGET_MS,
+        // Access can end while Google answers or while the account is written; it is then not kept.
+        // An expiry is not a write the condition sees, so access must outlast the write by a margin.
+        {
+          activeMember: async () => await dependencies.readActiveMemberCondition(principal, Date.now() + ACTIVE_MEMBER_WRITE_MARGIN_MS),
+          ...readCorrelationId(context.req.header('X-Correlation-Id')),
+        },
       )
-      if (connected) {
+      if (!connected) return context.json(await readMyCalendarTimeOff(principal, dependencies, googleAccountAnswer(context)))
+      // The account is connected from here on, whether or not its first read is stored; a first
+      // read that stored nothing shows as a failed read of the connected account, here and in every
+      // later read of the member's calendars, until a read is stored.
+      try {
         await dependencies.getCalendarTimeOffRefresher().refreshMember(
           principal.directoryId,
           { memberId: principal.userKey, email },
           {
             budgetMs: GOOGLE_CONNECT_BUDGET_MS,
             sources: ['google-calendar'],
+            ...readCorrelationId(context.req.header('X-Correlation-Id')),
             // Access can end while Google answers; the read is then neither continued nor stored.
             mayRead: async () => await dependencies.readMemberEmail(principal) !== undefined,
           },
         )
+      } catch (error) {
+        console.warn(JSON.stringify({
+          message: 'The first read of a connected Google Calendar could not be stored.',
+          ...readCorrelationId(context.req.header('X-Correlation-Id')),
+          error: error instanceof Error ? error.name : 'Unknown',
+        }))
       }
-      return context.json(await readMyCalendarTimeOff(principal, dependencies))
+      // The account just connected stands in when the connection cannot be read again for the answer.
+      const connectedAccount = accountName === undefined || generation === undefined ? undefined : { accountName, generation }
+      return context.json(await readMyCalendarTimeOff(principal, dependencies, googleAccountAnswer(context, connectedAccount)))
     })
   })
 
@@ -320,9 +352,10 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
       await dependencies.getGoogleCalendarConnection().disconnect(
         principal.directoryId,
         principal.userKey,
-        Date.now() + GOOGLE_REVOKE_BUDGET_MS,
+        Date.now() + GOOGLE_DISCONNECT_BUDGET_MS,
+        readCorrelationId(context.req.header('X-Correlation-Id')),
       )
-      return context.json(await readMyCalendarTimeOff(principal, dependencies))
+      return context.json(await readMyCalendarTimeOff(principal, dependencies, googleAccountAnswer(context)))
     })
   })
 
@@ -338,7 +371,10 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         readRequiredString(context.req.param('entryId'), 'Time-off entry ID'),
         { excluded: body.excluded, expectedRevision: readRequiredInteger(body.expectedRevision, 'Expected revision') },
       )
-      return context.json(markConnectable(result, await dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId)))
+      return context.json(markConnectable(
+        await showConnectedGoogleAccount(result, principal, dependencies, googleAccountAnswer(context)),
+        await dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId),
+      ))
     })
   })
 
@@ -360,7 +396,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         }),
         dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey),
       ])
-      return context.json({ ...outlook, connections: mine.connections })
+      return context.json({ ...outlook, connections: (await showConnectedGoogleAccount(mine, principal, dependencies, googleAccountAnswer(context))).connections })
     })
   })
 
@@ -566,21 +602,160 @@ function auditOptions<Principal extends CapacityPlanningPrincipal>(
 }
 
 /**
- * Reads the principal's calendars and time off, marking the calendars they can connect.
+ * Reads the member's calendar time off as every endpoint answers it.
  *
  * @param principal - Authenticated caller.
  * @param dependencies - Router dependencies.
+ * @param answer - How the Google account is shown when it cannot be read (see {@link GoogleAccountAnswer}).
  * @returns The member's calendar time off.
  */
 async function readMyCalendarTimeOff<Principal extends CapacityPlanningPrincipal>(
   principal: Principal,
   dependencies: CapacityPlanningRouterDependencies<Principal>,
+  answer: GoogleAccountAnswer,
 ): Promise<MyCalendarTimeOff> {
-  const [mine, connectable] = await Promise.all([
-    dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey),
+  const [{ mine, forgottenGeneration }, connectable] = await Promise.all([
+    dependencies.getMemberTimeOff().getMineWithForgotten(principal.directoryId, principal.userKey),
     dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId),
   ])
-  return markConnectable(mine, connectable)
+  return markConnectable(await showConnectedGoogleAccount(mine, principal, dependencies, answer, forgottenGeneration['google-calendar']), connectable)
+}
+
+/** How an answer shows the member's Google account when the connection cannot be read for it. */
+interface GoogleAccountAnswer {
+  /** Correlation ID of the request, for the warning logged when the connection cannot be read. */
+  readonly correlationId?: string
+  /**
+   * Google account just connected, shown when the connection cannot be read again unless the
+   * member's time off shows it was disconnected since.
+   */
+  readonly connectedAccount?: ConnectedGoogleAccount
+}
+
+/** Google account a connection just saved. */
+interface ConnectedGoogleAccount {
+  /** Calendar name of the account. */
+  readonly accountName: string
+  /** Connection generation of the account. */
+  readonly generation: number
+}
+
+/**
+ * Reads how an answer shows the member's Google account, from the request.
+ *
+ * @param context - Request context.
+ * @param connectedAccount - Google account just connected, if any.
+ * @returns The request's correlation ID and the account just connected.
+ */
+function googleAccountAnswer(context: Context, connectedAccount?: ConnectedGoogleAccount): GoogleAccountAnswer {
+  return {
+    ...readCorrelationId(context.req.header('X-Correlation-Id')),
+    ...(connectedAccount === undefined ? {} : { connectedAccount }),
+  }
+}
+
+/**
+ * Shows a connected Google account for which no read is stored as a failed read of it, in every
+ * answer that carries the member's calendars. Nothing is written, so a disconnect sent meanwhile is
+ * not undone; the account is read after the stored reads, so one disconnected meanwhile shows as not
+ * connected.
+ *
+ * @param mine - The member's calendar time off as stored.
+ * @param principal - Authenticated caller.
+ * @param dependencies - Router dependencies.
+ * @param answer - How the Google account is shown when it cannot be read (see {@link GoogleAccountAnswer}).
+ * @param forgottenGeneration - Newest Google generation the stored time off forgot, from the same
+ *   read as `mine`, if any.
+ * @returns The same value, with Google shown as failed when an account is connected but not read.
+ */
+async function showConnectedGoogleAccount<Principal extends CapacityPlanningPrincipal>(
+  mine: MyCalendarTimeOff,
+  principal: Principal,
+  dependencies: CapacityPlanningRouterDependencies<Principal>,
+  answer: GoogleAccountAnswer,
+  forgottenGeneration?: number,
+): Promise<MyCalendarTimeOff> {
+  const google = mine.connections.find((entry) => entry.source === 'google-calendar')
+  if (google?.status !== 'not-connected') return mine
+  let accountName: string | undefined
+  try {
+    accountName = (await dependencies.getGoogleCalendarConnection().readConnectedAccount(principal.directoryId, principal.userKey))?.accountName
+  } catch (error) {
+    // The stored calendars are still answered; only a connection just completed is shown from what it returned.
+    console.warn(JSON.stringify({
+      message: 'The Google Calendar connection could not be read for the answer.',
+      ...(answer.correlationId === undefined ? {} : { correlationId: answer.correlationId }),
+      error: error instanceof Error ? error.name : 'Unknown',
+    }))
+    accountName = await connectedAccountStillShown(principal, dependencies, answer, forgottenGeneration)
+  }
+  return accountName === undefined ? mine : markFirstReadFailed(mine, accountName)
+}
+
+/**
+ * Reads whether the account a connection just saved is still shown when the connection cannot be
+ * read again: a disconnect since then fenced its generation in the member's time off, and the
+ * account is then shown as not connected. Nothing is written.
+ *
+ * @param principal - Authenticated caller.
+ * @param dependencies - Router dependencies.
+ * @param answer - How the Google account is shown when it cannot be read.
+ * @param forgottenGeneration - Newest Google generation forgotten in the time off read for the
+ *   answer, if any; when it already fences the account, the time off is not read again.
+ * @returns The calendar name to show, or `undefined` when no account was just connected or it was
+ * disconnected since.
+ */
+async function connectedAccountStillShown<Principal extends CapacityPlanningPrincipal>(
+  principal: Principal,
+  dependencies: CapacityPlanningRouterDependencies<Principal>,
+  answer: GoogleAccountAnswer,
+  forgottenGeneration: number | undefined,
+): Promise<string | undefined> {
+  const connected = answer.connectedAccount
+  if (!connected) return undefined
+  if (forgottenGeneration !== undefined && forgottenGeneration >= connected.generation) return undefined
+  let forgotten: number | undefined
+  try {
+    forgotten = await dependencies.getMemberTimeOff().readForgottenGeneration(principal.directoryId, principal.userKey, 'google-calendar')
+  } catch (error) {
+    // Unknown whether a disconnect followed: the account just saved is still shown, as before.
+    console.warn(JSON.stringify({
+      message: 'The calendar time off could not be read to check a Google Calendar just connected.',
+      ...(answer.correlationId === undefined ? {} : { correlationId: answer.correlationId }),
+      error: error instanceof Error ? error.name : 'Unknown',
+    }))
+    return connected.accountName
+  }
+  return forgotten !== undefined && forgotten >= connected.generation ? undefined : connected.accountName
+}
+
+/**
+ * Shows a connected Google Calendar for which no read is stored, such as one whose first read
+ * failed, as a failed read of that account rather than as not connected.
+ *
+ * @param mine - The member's calendar time off.
+ * @param accountName - Calendar name of the account connected now.
+ * @returns The same value with Google Calendar shown as failed when nothing was stored for it.
+ */
+function markFirstReadFailed(mine: MyCalendarTimeOff, accountName: string): MyCalendarTimeOff {
+  return {
+    ...mine,
+    connections: mine.connections.map((connection) =>
+      connection.source === 'google-calendar' && connection.status === 'not-connected'
+        ? { ...connection, status: 'failed', accountName }
+        : connection),
+  }
+}
+
+/**
+ * Reads the correlation ID the common middleware put on the request, for a log line.
+ *
+ * @param header - Value of the `X-Correlation-Id` request header.
+ * @returns The correlation ID, or nothing when the header is empty.
+ */
+function readCorrelationId(header: string | undefined): { correlationId?: string } {
+  const correlationId = header?.trim()
+  return correlationId ? { correlationId } : {}
 }
 
 /**

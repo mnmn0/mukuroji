@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(737)
-  expect(new Set(inventory).size).toBe(733)
+  expect(inventory).toHaveLength(742)
+  expect(new Set(inventory).size).toBe(738)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -51,10 +51,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/me/calendar-time-off')
   expect(inventory).toContain('PATCH /api/me/calendar-time-off/entries/:entryId')
   expect(inventory).toContain('POST /api/me/calendar-time-off/refresh')
-  expect(inventory).toContain('POST /api/me/calendar-time-off/google/authorization')
-  expect(inventory).toContain('GET /api/public/calendar-time-off/google/callback')
-  expect(inventory).toContain('POST /api/me/calendar-time-off/google/connection')
-  expect(inventory).toContain('DELETE /api/me/calendar-time-off/google/connection')
   expect(inventory).toContain('GET /api/me/availability-outlook')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
@@ -286,6 +282,9 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   // Questions (#829, ADR 0124): source candidates for the Web and for coding agents.
   expect(inventory).toContain('POST /api/ask/candidates')
   expect(inventory).toContain('POST /api/v1/ask/candidates')
+  // Precedent search (#865, ADR 0136): closed Projects close to a question.
+  expect(inventory).toContain('POST /api/precedents/search')
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/precedent')
   // Attachment refs for coding agents (#409).
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
@@ -296,7 +295,12 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/approvals/reviewer-candidates')
+  expect(inventory).toContain('GET /api/teams/:teamId/triage-entries/:entryId/form-submission')
+  expect(inventory).toContain(
+    'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
+  )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '2861cd67404f84f98c41ce731feed99254058b617328d121a69fe48be9f83a06',
+    'c2917eb3c584bf1c5f8eca7d96c17959f38bd3707898ab4ef1145c5594629847',
   )
 })

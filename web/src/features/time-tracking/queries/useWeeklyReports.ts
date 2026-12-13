@@ -1,7 +1,15 @@
 import useSWR from 'swr'
-import { getTeamMonthlySummary, getTeamWeeklyReportStatus, getTeamWeeklySummary, getWeeklyReport, listWeeklyReportHistory } from '../api/weeklyReports'
+import {
+  getMyWeeklyReportForms,
+  getTeamMonthlySummary,
+  getTeamWeeklyReportStatus,
+  getTeamWeeklySummary,
+  getWeeklyReport,
+  listWeeklyReportHistory,
+} from '../api/weeklyReports'
 import type { MyWeekReportRead, MyWeekReportReads } from '../model/myWeek'
 import { mergeMyWeeklyReportHistory, type MyWeeklyReportTeamHistory } from '../model/myWeeklyReportHistory'
+import type { MyWeekQuestionRead, MyWeekQuestionReads } from '../model/myWeekQuestions'
 import { timeTrackingQueryConfig, timeTrackingQueryKeyRoot } from './timeTrackingQueryKeys'
 
 /**
@@ -50,6 +58,37 @@ export function useMyWeeklyReports(
     const reads = await Promise.all(teamIds.map(async (teamId): Promise<[string, MyWeekReportRead]> => {
       try {
         return [teamId, { status: 'loaded', report: await getWeeklyReport(token, teamId, member, week) }]
+      } catch (error) {
+        return [teamId, { status: 'failed', error }]
+      }
+    }))
+    return Object.fromEntries(reads)
+  }, timeTrackingQueryConfig)
+}
+
+/**
+ * Loads the questions the member's Projects ask in a week, from every Team that takes a weekly
+ * report. Each Team is read on its own, so one Team that fails does not hide the others.
+ *
+ * @param accessToken - Bearer token, or undefined while signed out.
+ * @param teamIds - Teams the member submits weekly reports to.
+ * @param weekStart - First day of the week.
+ * @param enabled - Whether the query may run.
+ * @returns SWR state of each Team's questions, keyed by Team ID.
+ */
+export function useMyWeeklyReportForms(
+  accessToken: string | undefined,
+  teamIds: readonly string[],
+  weekStart: string,
+  enabled: boolean,
+) {
+  const key = accessToken && enabled
+    ? [timeTrackingQueryKeyRoot, 'my-weekly-report-forms', accessToken, weekStart, teamIds.join('\u0000')] as const
+    : null
+  return useSWR(key, async ([, , token, week]): Promise<MyWeekQuestionReads> => {
+    const reads = await Promise.all(teamIds.map(async (teamId): Promise<[string, MyWeekQuestionRead]> => {
+      try {
+        return [teamId, { status: 'loaded', forms: await getMyWeeklyReportForms(token, teamId, week) }]
       } catch (error) {
         return [teamId, { status: 'failed', error }]
       }

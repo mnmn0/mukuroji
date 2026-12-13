@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import useSWR from 'swr'
 import type { DocumentDetail, DocumentNode } from '@mukuroji/contracts'
 import { getDocument } from '../api'
@@ -15,7 +16,7 @@ export type ProjectActionItemsResult = {
   items: ProjectActionItem[]
   /** Pages that could not be read, so their items are missing. */
   failedCount: number
-  /** Pages left out by the read limit. */
+  /** Pages left out by the read limit among the Documents read so far. */
   skippedCount: number
 }
 
@@ -28,7 +29,8 @@ export type ProjectActionItemsResult = {
  *
  * @param accessToken - Workspace API token; omission disables the query.
  * @param documents - Project Documents read so far, or undefined while they load.
- * @returns SWR state of the action items.
+ * @returns The action items, the read error, whether they are loading, and a reload. The
+ *   skipped count follows the Documents read so far even when the chosen pages stay the same.
  */
 export function useProjectActionItems(
   accessToken: string | undefined,
@@ -42,9 +44,9 @@ export function useProjectActionItems(
   const key = accessToken && selection
     ? ['project-action-items', accessToken, documentKey ?? ''] as const
     : null
-  return useSWR(
+  const query = useSWR(
     key,
-    async ([, token]): Promise<ProjectActionItemsResult> => {
+    async ([, token]): Promise<Omit<ProjectActionItemsResult, 'skippedCount'>> => {
       const chosen = selection?.documents ?? []
       const results = await Promise.allSettled(
         chosen.map((document) => getDocument(token, document.id)),
@@ -66,9 +68,17 @@ export function useProjectActionItems(
       return {
         failedCount,
         items: collectOpenActionItems(details),
-        skippedCount: selection?.skippedCount ?? 0,
       }
     },
     { revalidateOnFocus: false, shouldRetryOnError: false },
   )
+  // Loading more older pages leaves the chosen pages and the key unchanged, so the skipped count
+  // comes from the current selection rather than from the last read.
+  const skippedCount = selection?.skippedCount ?? 0
+  const fetched = query.data
+  const data = useMemo<ProjectActionItemsResult | undefined>(
+    () => fetched && { ...fetched, skippedCount },
+    [fetched, skippedCount],
+  )
+  return { data, error: query.error, isLoading: query.isLoading, mutate: query.mutate }
 }

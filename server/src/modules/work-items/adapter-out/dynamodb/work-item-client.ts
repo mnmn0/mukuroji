@@ -1517,6 +1517,15 @@ export type CreateSourceRequesterCompletionTransactionItemsInput = {
   correlationId?: string
 }
 
+/** Result of creating a Work Item, telling whether it was stored by an earlier send. */
+export type CreateTeamIssueResult = CreateTeamIssueResponse & {
+  /**
+   * True when a concurrent send with the same idempotency key stored the Work Item first and
+   * this create returned that stored row instead of writing one.
+   */
+  idempotentReplay?: boolean
+}
+
 export type TeamIssuesClient = {
   /** Prepares de-identified duplicate-source context for an atomic Triage merge.
    *
@@ -1686,6 +1695,22 @@ export type TeamIssuesClient = {
     options?: TeamIssueDetailReadOptions,
   ): Promise<TeamIssueDetailResponse>
   /**
+   * Returns the Work Item an earlier create with the same deterministic ID already stored, so a
+   * retry gets it back before the current settings are validated again.
+   *
+   * @param directoryId - Workspace directory that owns the Team partition.
+   * @param teamId - Team the create targets.
+   * @param issueId - Deterministic Work Item ID derived from the Idempotency-Key.
+   * @param requestDigest - Digest of the create body sent with that key.
+   * @returns The stored Work Item, or undefined when no create with that ID was stored.
+   */
+  findIdempotentTeamIssueCreate?(
+    directoryId: string,
+    teamId: string,
+    issueId: string,
+    requestDigest: string,
+  ): Promise<CreateTeamIssueResponse | undefined>
+  /**
    * DynamoDB に team issue を作成します。
    */
   createTeamIssue(
@@ -1696,7 +1721,7 @@ export type TeamIssuesClient = {
     auditContext?: MutationAuditContext,
     requestConversion?: RequestConversionTransactionInput,
     triageAcceptance?: TriageAcceptanceTransactionInput,
-  ): Promise<CreateTeamIssueResponse>
+  ): Promise<CreateTeamIssueResult>
   /**
    * DynamoDB の team issue を更新します。
    */
@@ -2782,7 +2807,7 @@ export class DynamoDbTeamIssuesClient {
       (idempotentIssueId === undefined) !==
         (idempotentRequestDigest === undefined) ||
       (idempotentIssueId !== undefined &&
-      !/^(?:api|import|triage)-[a-f0-9]{48}$/u.test(idempotentIssueId)) ||
+      !/^(?:api|import|triage|web)-[a-f0-9]{48}$/u.test(idempotentIssueId)) ||
       (idempotentRequestDigest !== undefined &&
         !/^[a-f0-9]{64}$/u.test(idempotentRequestDigest))
     ) {
@@ -2858,7 +2883,7 @@ export class DynamoDbTeamIssuesClient {
           sourceRequestIssueId,
         )
         if (existingSourceIssue?.sourceRequestId === sourceRequestId) {
-          return { issue: toTeamIssueResponseItem(existingSourceIssue) } satisfies CreateTeamIssueResponse
+          return { issue: toTeamIssueResponseItem(existingSourceIssue), idempotentReplay: true } satisfies CreateTeamIssueResult
         }
       }
 
@@ -3112,26 +3137,13 @@ export class DynamoDbTeamIssuesClient {
         hasTransactionConditionalFailure(error)
       ) {
         if (idempotentIssueId && idempotentRequestDigest) {
-          try {
-            const existing = await this.getRequiredTeamIssueItem(
-              directoryId,
-              teamId,
-              idempotentIssueId,
-              true,
-            )
-            if (existing.importRequestDigest === idempotentRequestDigest) {
-              return {
-                issue: toTeamIssueResponseItem(existing),
-              } satisfies CreateTeamIssueResponse
-            }
-            throw new ProjectDataError(
-              409,
-              'IdempotentWorkItemCreateConflict',
-              'The deterministic Work Item ID belongs to another request.',
-            )
-          } catch (readError) {
-            if (!isTeamIssueNotFoundError(readError)) throw readError
-          }
+          const replayed = await this.findIdempotentTeamIssueCreate(
+            directoryId,
+            teamId,
+            idempotentIssueId,
+            idempotentRequestDigest,
+          )
+          if (replayed) return { ...replayed, idempotentReplay: true }
         }
         if (sourceRequestId) {
           const existingSourceIssue = await this.findTeamIssueItem(
@@ -3140,7 +3152,7 @@ export class DynamoDbTeamIssuesClient {
             createResourceId(`request-${sourceRequestId}`),
           )
           if (existingSourceIssue?.sourceRequestId === sourceRequestId) {
-            return { issue: toTeamIssueResponseItem(existingSourceIssue) } satisfies CreateTeamIssueResponse
+            return { issue: toTeamIssueResponseItem(existingSourceIssue), idempotentReplay: true } satisfies CreateTeamIssueResult
           }
         }
         if (idempotencyResourceId) {
@@ -3167,7 +3179,7 @@ export class DynamoDbTeamIssuesClient {
             workflowSchemaVersion,
             workflowStatusId,
           })) {
-            return { issue: existing.issue } satisfies CreateTeamIssueResponse
+            return { issue: existing.issue, idempotentReplay: true } satisfies CreateTeamIssueResult
           }
         }
         throw createProjectDataConflictError()
@@ -4566,6 +4578,39 @@ export class DynamoDbTeamIssuesClient {
     return (Math.floor(highest / 10) + 1) * 10
   }
 
+  /**
+   * Returns the Work Item an earlier create with the same deterministic ID already stored.
+   *
+   * @param directoryId - Workspace directory that owns the Team partition.
+   * @param teamId - Team the create targets.
+   * @param issueId - Deterministic Work Item ID derived from the Idempotency-Key.
+   * @param requestDigest - Digest of the create body sent with that key.
+   * @returns The stored Work Item, or undefined when no create with that ID was stored.
+   * @throws ProjectDataError 409 when the stored Work Item came from a different body.
+   */
+  async findIdempotentTeamIssueCreate(
+    directoryId: string,
+    teamId: string,
+    issueId: string,
+    requestDigest: string,
+  ): Promise<CreateTeamIssueResponse | undefined> {
+    await this.ensureLocalTables()
+    // The route calls this lookup directly, so an AWS SDK error is classified here as the
+    // create path classifies it.
+    const existing = await this.findTeamIssueItem(directoryId, teamId, issueId).catch((error: unknown) => {
+      throw error instanceof ProjectDataError ? error : toProjectDataError(error)
+    })
+    if (!existing) return undefined
+    if (existing.importRequestDigest === requestDigest) {
+      return { issue: toTeamIssueResponseItem(existing) } satisfies CreateTeamIssueResponse
+    }
+    throw new ProjectDataError(
+      409,
+      'IdempotentWorkItemCreateConflict',
+      'The deterministic Work Item ID belongs to another request.',
+    )
+  }
+
   private async getRequiredTeamIssueItem(
     directoryId: string,
     teamId: string,
@@ -5174,6 +5219,23 @@ function hasTransactionConditionalFailure(error: unknown) {
   return reasonCodes.includes('ConditionalCheckFailed')
 }
 
+/**
+ * Determines whether a cancelled transaction failed only because a participant was throttled.
+ *
+ * @param error - Error the DynamoDB client threw.
+ * @returns Whether every cancellation reason is `None` or `ThrottlingError` and one is throttling.
+ */
+function hasTransactionThrottlingCancellation(error: unknown) {
+  if (!isAwsNamedError(error, 'TransactionCanceledException') || !isRecord(error)) {
+    return false
+  }
+  const reasons = error.CancellationReasons
+  if (!Array.isArray(reasons)) return false
+  const reasonCodes = reasons.map((reason) => isRecord(reason) ? reason.Code : undefined)
+  return reasonCodes.every((code) => code === 'None' || code === 'ThrottlingError') &&
+    reasonCodes.includes('ThrottlingError')
+}
+
 function isTransactionConditionalFailureAt(error: unknown, index: number) {
   if (!hasTransactionConditionalFailure(error) || !isRecord(error)) {
     return false
@@ -5287,6 +5349,11 @@ async function sleep(ms: number) {
 }
 
 function toProjectDataError(error: unknown) {
+  // A transaction cancelled only because a participant was throttled is a temporary failure, the
+  // same as a throttled single request; conditional failures stay with their own handling.
+  if (hasTransactionThrottlingCancellation(error)) {
+    return new ProjectDataError(400, 'ThrottlingException', 'A DynamoDB transaction was throttled.')
+  }
   const awsError = error as {
     $metadata?: {
       httpStatusCode?: number

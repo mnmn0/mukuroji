@@ -23,6 +23,7 @@ import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-a
 import {
   RequestIntakeError,
   createRequestWorkItemInput,
+  projectTriageFormSubmission,
   type RequestExternalContext,
   type RequestIntakeActor,
   type RequestLinkResolution,
@@ -57,7 +58,10 @@ import {
 import { canMemberViewWorkItemScope } from '../shared/member-work-item-visibility'
 import { TRIAGE_NON_GUEST_MEMBER_CONDITION_OPTIONS } from '../shared/constants'
 import { requireTriageTeamAccess } from '../shared/customer-access'
-import { projectWorkItemSearchDocumentBestEffort } from '../shared/document-access'
+import {
+  projectCreatedWorkItemSearchDocumentBestEffort,
+  repairReplayedWorkItemSearchDocumentBestEffort,
+} from '../shared/search-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import { resolveTrustedRequestSource } from '../../infrastructure/http/trusted-request-source'
 import { readOptionalPositiveQueryInteger } from '../shared/input-parsing'
@@ -1108,7 +1112,21 @@ async function acceptTriageEntryAsNewWorkItem(
     request.entryId,
     request.idempotency,
   )
-  if (replay) return replay
+  if (replay) {
+    // The acceptance committed with its Work Item; only a projection the first send missed is
+    // restored, without accepting again.
+    const workItem = replay.entry.canonicalWorkItem
+    if (workItem) {
+      await repairReplayedWorkItemSearchDocumentBestEffort(
+        request.workspaceId,
+        workItem.teamId,
+        workItem.workItemId,
+        'Triage acceptance replay',
+        request.auditContext.correlationId,
+      )
+    }
+    return replay
+  }
 
   const entry = await workItemDependencies.triage.getEntryForMutation(
     request.workspaceId,
@@ -1271,11 +1289,14 @@ async function acceptTriageEntryAsNewWorkItem(
       transactItems: acceptance.transactItems,
     },
   )
-  await projectWorkItemSearchDocumentBestEffort(
+  // A replay is repaired from the row stored now instead of writing no relations, so it restores
+  // a projection the first send missed without erasing what changed since.
+  await projectCreatedWorkItemSearchDocumentBestEffort(
     request.workspaceId,
     created.issue,
+    created.idempotentReplay === true,
     'Triage acceptance',
-    [],
+    request.auditContext.correlationId,
   )
   return { entry: acceptance.entry, replayed: false }
 }
@@ -1334,19 +1355,21 @@ async function createTriageAcceptanceReferenceConditionChecks(
   return [...referenceChecks, memberCheck]
 }
 
-/** Merges explicit Triage custom-field overrides without mutating Request mappings. */
+/**
+ * Merges explicit Triage custom-field overrides without mutating Request mappings.
+ * A null override is kept, so the created Work Item leaves that field empty instead of taking the
+ * form answer or the field's default.
+ *
+ * @param baseValues - Values mapped from the form submission, if any.
+ * @param overrides - Values the operator chose when accepting, where null means "leave empty".
+ * @returns The merged values, or undefined when neither side has any.
+ */
 function mergeTriageCustomFieldValues(
   baseValues: Record<string, CustomFieldValue> | undefined,
   overrides: Readonly<Record<string, CustomFieldValue | null>> | undefined,
-): Record<string, CustomFieldValue> | undefined {
+): Record<string, CustomFieldValue | null> | undefined {
   if (baseValues === undefined && overrides === undefined) return undefined
-
-  const values = new Map(Object.entries(baseValues ?? {}))
-  for (const [fieldId, value] of Object.entries(overrides ?? {})) {
-    if (value === null) values.delete(fieldId)
-    else values.set(fieldId, value)
-  }
-  return Object.fromEntries(values)
+  return { ...baseValues, ...overrides }
 }
 
 /**
@@ -1387,6 +1410,10 @@ export function registerRequestIntakeRoutes(routeApp: Hono): void {
 
   routeApp.route('/', createTriageRouter({
     getTriage: () => workItemDependencies.triage,
+    readFormSubmission: async (workspaceId, submissionId) =>
+      projectTriageFormSubmission(await workItemDependencies.requestIntake.getSubmission(workspaceId, submissionId)),
+    createFormAttachmentAccess: (workspaceId, submissionId, attachmentId) =>
+      workItemDependencies.requestIntake.createAttachmentAccess(workspaceId, submissionId, attachmentId),
     requireTeamAccess: requireTriageTeamAccess,
     requireWorkItemAccess: requireTriageWorkItemAccess,
     readJson,

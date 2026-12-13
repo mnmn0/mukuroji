@@ -11,6 +11,7 @@ import { AI_ASK_MAX_QUESTION_LENGTH, type SearchEntityType, type WorkspaceSearch
 import { getAuthSession } from '../../auth/session'
 import { createTranslator, getInitialLocale, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { createAskPath } from '../../features/ai-assistance/model/askPath'
+import { createPrecedentsPath } from '../../features/precedents/model/precedentsPath'
 import { resolveSearchResultPath } from '../../search/api'
 import { searchWorkspaceForCommandMenu } from '../../search/queries/commandMenuSearch'
 import {
@@ -235,7 +236,7 @@ export function WorkspaceCommandMenu({
   const navigationItems = useMemo<CommandMenuItem[]>(() => [
     { id: 'nav-home', label: t('sidebar.nav.home'), path: '/home' },
     { id: 'nav-time', label: t('sidebar.timeTracking'), path: '/time' },
-    { id: 'nav-requests', label: t('sidebar.nav.requests'), path: '/requests' },
+    { id: 'nav-request-forms', label: t('requests.forms.title'), path: '/request-forms' },
     { id: 'nav-my-requests', label: t('requests.mine.title'), path: '/my-requests' },
     { id: 'nav-customers', label: t('sidebar.nav.customers'), path: '/customers' },
     { id: 'nav-documents', label: t('sidebar.nav.documents'), path: '/documents' },
@@ -247,6 +248,7 @@ export function WorkspaceCommandMenu({
   const createPath = createQuickCreatePath(currentLocation)
   const quickItems = useMemo<CommandMenuItem[]>(() => [
     { id: 'quick-investigate-status', label: t('sidebar.nav.ask'), path: createAskPath() },
+    { id: 'quick-find-precedents', label: t('precedents.title'), path: createPrecedentsPath() },
     {
       id: 'quick-search',
       label: t('command.quick.search'),
@@ -305,18 +307,24 @@ export function WorkspaceCommandMenu({
     ? navigationItems.filter((item) => `${item.label} ${item.meta ?? ''}`.toLocaleLowerCase().includes(normalizedQuery))
     : navigationItems
   const trimmedQuery = query.trim()
-  const isQuestionTooLong = trimmedQuery.length > AI_ASK_MAX_QUESTION_LENGTH
+  const questionTooLongReason = trimmedQuery.length > AI_ASK_MAX_QUESTION_LENGTH
+    ? t('command.investigate.tooLong')
+        .replace('{max}', () => AI_ASK_MAX_QUESTION_LENGTH.toLocaleString(locale))
+        .replace('{length}', () => trimmedQuery.length.toLocaleString(locale))
+    : undefined
   const investigateItems: CommandMenuItem[] = trimmedQuery
     ? [{
         id: 'investigate-status',
         label: t('command.investigate.status').replace('{query}', () => trimmedQuery),
-        ...(isQuestionTooLong
-          ? {
-              disabledReason: t('command.investigate.tooLong')
-                .replace('{max}', () => AI_ASK_MAX_QUESTION_LENGTH.toLocaleString(locale))
-                .replace('{length}', () => trimmedQuery.length.toLocaleString(locale)),
-            }
-          : { path: createAskPath(trimmedQuery) }),
+        ...(questionTooLongReason === undefined
+          ? { path: createAskPath(trimmedQuery) }
+          : { disabledReason: questionTooLongReason }),
+      }, {
+        id: 'investigate-precedents',
+        label: t('command.investigate.precedents').replace('{query}', () => trimmedQuery),
+        ...(questionTooLongReason === undefined
+          ? { path: createPrecedentsPath(trimmedQuery) }
+          : { disabledReason: questionTooLongReason }),
       }]
     : []
   const itemSections = normalizedQuery

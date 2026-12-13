@@ -16,17 +16,36 @@ export class DocumentsApiError extends Error {
   readonly code?: string
 
   /**
+   * Document を読めないために API が拒否したレビュアーの member key です（検証済み）。
+   */
+  readonly deniedReviewerMemberKeys?: readonly string[]
+
+  /**
    * Documents API error を作成します。
    *
    * @param status - HTTP status code です。
    * @param message - User または log に渡す message です。
    * @param code - API が返した安定 error code です。
+   * @param deniedReviewerMemberKeys - Document を読めないために拒否されたレビュアーです。
    */
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, deniedReviewerMemberKeys?: readonly string[]) {
     super(message)
     this.status = status
     this.code = code
+    this.deniedReviewerMemberKeys = deniedReviewerMemberKeys
   }
+}
+
+/**
+ * Reads the reviewers the server refused because they cannot read the Document.
+ *
+ * @param error - Error thrown while requesting approval.
+ * @returns The refused reviewer member keys, or undefined for any other error.
+ */
+export function readDocumentAccessDeniedReviewers(error: unknown): readonly string[] | undefined {
+  return error instanceof DocumentsApiError && error.code === 'ApprovalReviewerDocumentAccessDenied'
+    ? error.deniedReviewerMemberKeys
+    : undefined
 }
 
 /**

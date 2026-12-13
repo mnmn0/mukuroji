@@ -52,6 +52,6 @@ test('lists overdue reviews and pending change requests the viewer owns, most se
     severity: 'medium',
     reason: 'review-overdue',
     reviewDueDate: '2026-11-20',
-    deepLink: '/projects/web%20app/plan?teamId=core&tab=permissions',
+    deepLink: '/projects/web%20app/records?teamId=core',
   })
 })

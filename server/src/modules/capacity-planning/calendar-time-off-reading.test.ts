@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import {
   calendarReadWindow,
   calendarTimeOffEntryId,
@@ -116,6 +116,63 @@ describe('CalendarTimeOffRefresher', () => {
 
     expect(read).toEqual(['a', 'b'])
     expect(result).toEqual({ read: 2, failed: 0, deferred: 1 })
+  })
+
+  test('starts each run after the last never-read member the previous run reached', async () => {
+    let clock = Date.parse('2026-08-01T00:00:00.000Z')
+    const now = () => new Date(clock)
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const read: string[] = []
+    const reader: CalendarTimeOffSourceReader = {
+      source: 'google-calendar',
+      read: async (_workspaceId, member) => {
+        read.push(member.memberId)
+        clock += 1_000
+        // c connected, but its first read was never stored; a has no calendar.
+        return member.memberId === 'a' ? 'not-connected' : { status: 'connected', entries: [] }
+      },
+    }
+    const members = [{ memberId: 'a', email: 'a@example.com' }, { memberId: 'b', email: 'b@example.com' }, { memberId: 'c', email: 'c@example.com' }]
+    await new CalendarTimeOffRefresher([reader], service, { now }).refreshMember('workspace-1', members[1] ?? { memberId: 'b', email: 'b@example.com' })
+    read.length = 0
+
+    await new CalendarTimeOffRefresher([reader], service, { now }).refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
+    await new CalendarTimeOffRefresher([reader], service, { now }).refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
+
+    expect(read).toEqual(['a', 'b', 'c', 'b'])
+  })
+
+  test('reads from the first never-read member when the saved place cannot be read, and fails after the run either way', async () => {
+    const repository = new InMemoryMemberTimeOffRepository()
+    const service = new MemberTimeOffService(repository)
+    const read: string[] = []
+    const reader: CalendarTimeOffSourceReader = {
+      source: 'google-calendar',
+      read: async (_workspaceId, member) => {
+        read.push(member.memberId)
+        return 'not-connected'
+      },
+    }
+    const members = [{ memberId: 'a', email: 'a@example.com' }, { memberId: 'b', email: 'b@example.com' }]
+    await repository.saveUnreadCursor('workspace-1', 'a')
+    spyOn(repository, 'getUnreadCursor').mockRejectedValue(new Error('unavailable'))
+    const saves = spyOn(repository, 'saveUnreadCursor')
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      await expect(new CalendarTimeOffRefresher([reader], service).refreshMembers('workspace-1', members)).rejects.toThrow('unavailable')
+      expect(read).toEqual(['a', 'b'])
+      // Where the run stopped is still saved for the next run.
+      expect(saves).toHaveBeenCalledWith('workspace-1', 'b')
+
+      saves.mockRejectedValue(new Error('cursor unavailable'))
+      read.length = 0
+      await expect(new CalendarTimeOffRefresher([reader], service).refreshMembers('workspace-1', members)).rejects.toThrow('cursor unavailable')
+      // Every member was still read before the run failed.
+      expect(read).toEqual(['a', 'b'])
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   test('keeps reading connected members when many members have no calendar', async () => {
@@ -241,6 +298,23 @@ describe('CalendarTimeOffRefresher', () => {
     // A member with nothing stored for the calendar is not written again.
     await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })
     expect((await service.getMine('workspace-1', 'm')).revision).toBe(revision + 1)
+  })
+
+  test('drops only the generations a reader saw as gone, keeping an account connected since', async () => {
+    const now = () => new Date('2026-08-01T00:00:00.000Z')
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-03' } })
+    const refresher = new CalendarTimeOffRefresher([{ source: 'google-calendar', read: async () => ({ status: 'not-connected', generationThrough: 4 }) }], service, { now })
+
+    // A read of the removed account is dropped.
+    await service.replaceSource('workspace-1', 'm', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: 3 })
+    await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })
+    expect((await service.getMine('workspace-1', 'm')).entries).toEqual([])
+
+    // A read of an account connected after the record was seen empty, stored first, stays.
+    await service.replaceSource('workspace-1', 'm', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-07-31T22:00:00.000Z', generation: 5 })
+    await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })
+    expect((await service.getMine('workspace-1', 'm')).entries.map((item) => item.id)).toEqual(['new'])
   })
 
   test('counts a read stored as failed because it did not fit as failed', async () => {

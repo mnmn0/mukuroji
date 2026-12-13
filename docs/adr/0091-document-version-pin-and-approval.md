@@ -1,6 +1,6 @@
 # 0091. 名前付き version を TTL なしの snapshot で残し、承認は成果物の Work Item に既存の approval として作る
 
-- 状態: 提案
+- 状態: 提案。一部を置き換え済み（[0144](0144-document-version-reviewer-read-check.md)、レビュアーが Document を読めるかの確認）
 - 日付: 2026-11-24
 - 関連: Issue #421、#354
 

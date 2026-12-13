@@ -129,3 +129,24 @@ export function resolveTriageDeadline(entry: TriageEntry, now: Date = new Date()
     : remainingHours < DUE_SOON_HOURS ? 'soon' : 'later'
   return { dueAt: entry.sla.dueAt, remainingHours, tone }
 }
+
+/**
+ * Chooses the Work Item type shown in the 起票 form.
+ *
+ * A type the operator picked wins. Otherwise the type the form routed the request to is used,
+ * and the first active type is the fallback. Types that are no longer active are skipped.
+ *
+ * @param activeTypes - Active Work Item types of the Team, in display order.
+ * @param selectedTypeId - Type the operator picked in the form, if any.
+ * @param preferredTypeId - Type the request was routed to, if any.
+ * @returns The type to preselect, or undefined when the Team has no active type.
+ */
+export function resolveTriageWorkItemType<T extends { readonly id: string }>(
+  activeTypes: readonly T[],
+  selectedTypeId?: string,
+  preferredTypeId?: string,
+): T | undefined {
+  return activeTypes.find((type) => type.id === selectedTypeId) ??
+    activeTypes.find((type) => type.id === preferredTypeId) ??
+    activeTypes[0]
+}

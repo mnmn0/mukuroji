@@ -163,3 +163,27 @@ export const SavedOwnerAndDeadline: Story = {
     await expect(canvas.getByDisplayValue('2026-12-04')).toBeVisible()
   },
 }
+
+/**
+ * A create whose result is unknown is sent again unchanged, so the values first sent are shown
+ * locked and only the resubmit is offered.
+ */
+export const UncertainCreateRetry: Story = {
+  args: {
+    retryInput: {
+      assigneeUserId: 'sato@example.com',
+      dueDate: '2026-12-04',
+      projectId: 'refero',
+      teamId: 'core-team',
+      title: '見積もりを金曜までに送る（最初に送った内容）',
+    },
+  },
+  beforeEach: () => installMemberStoryFetch('members'),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body)
+    await expect(await canvas.findByText(/同じ内容で送り直します/u)).toBeVisible()
+    await expect(canvas.getByDisplayValue('見積もりを金曜までに送る（最初に送った内容）')).toBeDisabled()
+    await expect(canvas.getByDisplayValue('2026-12-04')).toBeDisabled()
+    await expect(canvas.getByRole('button', { name: /^作成$/u })).toBeEnabled()
+  },
+}

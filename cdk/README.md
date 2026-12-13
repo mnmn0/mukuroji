@@ -896,8 +896,10 @@ origin にするときは deploy access stack の `ApiAllowedOrigins` を更新�
 - Outlook の休暇: 使う場合は[管理者ガイド](../docs/guide/admin.md)の「Outlook の予定から休暇を読み取る」に従って
   Microsoft Entra の app と secret `mukuroji/outlook-calendar` を用意します。API と scheduled-jobs Lambda はこの名前の secret だけを読めます。
 - Google カレンダーの休暇: 使う場合は[管理者ガイド](../docs/guide/admin.md)の「Google カレンダーの予定から休暇を読み取る」に従って
-  Google Cloud の OAuth client と secret `mukuroji/google-calendar` を用意します。メンバーの refresh token は Developer Platform の
-  KMS key で暗号化します（encryption context `mukuroji:service = capacity-planning`、`mukuroji:purpose = calendar-credential`）。
+  Google Cloud の OAuth client と secret `mukuroji/google-calendar` を用意します。いまはメンバーが接続する画面がまだないので、
+  準備できるのは OAuth client と secret までです。メンバーの refresh token は Developer Platform の
+  KMS key で暗号化します（encryption context `mukuroji:service = capacity-planning`、`mukuroji:purpose = calendar-credential`、
+  `mukuroji:workspace`。CloudTrail に平文で残るのでメンバーのメールアドレスは入れません）。
   API は暗号化と復号、scheduled-jobs Lambda は復号だけができます。
 - Data migration: `bun run data:migrate:aws list --function-name <DataMigrationFunctionName>` で登録済みの移行を確認します。
   新しく作った stack には移す既存 row がないので、初回 deploy の後に実行する移行はありません。既存データの backfill

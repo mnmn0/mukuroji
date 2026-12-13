@@ -77,8 +77,9 @@ const updatesRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'updates.title',
 }
+// The two searches share one screen title; the tabs under it name the search (#865).
 const askRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'workspaceAsk.title',
+  titleKey: 'sidebar.search',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workspaceWorkload.title',
@@ -138,9 +139,9 @@ const teamProjectsRouteMetadata: WorkspaceRouteMetadata = {
   ...projectsRouteMetadata,
   activeTeamViewId: 'projects',
 }
-const requestRouteMetadata: WorkspaceRouteMetadata = {
+const requestFormsRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
-  titleKey: 'requests.title',
+  titleKey: 'requests.forms.title',
 }
 const myRequestsRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'requests.mine.title',
@@ -209,6 +210,9 @@ const teamDecisionLogRouteMetadata: WorkspaceRouteMetadata = {
 const projectTabRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
   titleKey: 'projects.overview.title',
+}
+const projectPrecedentRouteMetadata: WorkspaceRouteMetadata = {
+  titleKey: 'precedent.title',
 }
 const emptySessionErrors: readonly unknown[] = []
 
@@ -705,7 +709,7 @@ function resolveWorkspaceRouteMetadata(
     return workItemsRouteMetadata
   }
 
-  if (matchPath('/ask', pathname)) return askRouteMetadata
+  if (matchPath('/ask', pathname) || matchPath('/precedents', pathname)) return askRouteMetadata
 
 
   if (matchPath('/help', pathname)) {
@@ -720,8 +724,8 @@ function resolveWorkspaceRouteMetadata(
     return settingsRouteMetadata
   }
 
-  if (matchPath('/requests', pathname)) {
-    return requestRouteMetadata
+  if (matchPath('/request-forms', pathname)) {
+    return requestFormsRouteMetadata
   }
 
   if (matchPath('/my-requests', pathname)) {
@@ -844,6 +848,19 @@ function resolveWorkspaceRouteMetadata(
     return {
       ...teamTimeTrackingRouteMetadata,
       activeTeamId: decodeWorkspaceRouteParameter(teamTimeTrackingMatch.params.teamId),
+    }
+  }
+
+  // The precedent procedure has its own heading, so it is matched before the generic Project tab.
+  const projectPrecedentMatch = matchPath('/projects/:projectId/precedent', pathname)
+
+  if (projectPrecedentMatch?.params.projectId) {
+    const teamId = new URLSearchParams(search).get('teamId')
+
+    return {
+      ...projectPrecedentRouteMetadata,
+      activeProjectId: decodeWorkspaceRouteParameter(projectPrecedentMatch.params.projectId),
+      activeProjectTeamId: teamId ?? null,
     }
   }
 
