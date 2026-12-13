@@ -278,9 +278,10 @@ describe('copyProjectPrecedent', () => {
 
   test('refuses too many Work Items before laying the steps out', async () => {
     const { ports, created } = fakePorts()
+    // One step ran for over a century, longer than any date range the layout counts days over.
     const steps = Array.from({ length: PRECEDENT_COPY_MAX_WORK_ITEMS + 1 }, (_, index) => step(`s${index}`, {
-      actualStartDate: '2026-01-01',
-      actualEndDate: '2026-12-31',
+      actualStartDate: index === 0 ? '1900-01-01' : '2026-01-01',
+      actualEndDate: index === 0 ? '2026-01-01' : '2026-12-31',
     }))
     ports.readProcedure = async () => ({ ...procedure, steps })
     ports.planWorkItems = () => {

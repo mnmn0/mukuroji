@@ -168,8 +168,12 @@ async function copyProjectPrecedentAsCaller(
     readWorkItems: () => (pastWorkItems ??= reader.readWorkItems()),
   }
   const { project, workItemCount } = await copyProjectPrecedent<ExpandedProjectTemplateWorkItem>({
-    // Read again by the procedure, so a Project reopened in between is still refused.
-    readPrecedentProject: async () => ({ closed: (await sharedReader.requireProject()).lifecycleState === 'closed' }),
+    // The reader authorizes the past Project; its lifecycle is then read consistently from the
+    // charter, so a Project reopened just now is refused. The procedure reads it again.
+    readPrecedentProject: async () => {
+      await sharedReader.requireProject()
+      return { closed: (await sharedReader.readCharter()).lifecycleState === 'closed' }
+    },
     // The procedure is not sent as a body, so it keeps every placed Work Item.
     readProcedure: () => readProjectPrecedent(sharedReader, { teamId, projectId }, { fitResponse: false }),
     readWorkItemsCompleteness: async () => {

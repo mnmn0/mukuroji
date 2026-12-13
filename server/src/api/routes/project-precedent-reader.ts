@@ -243,9 +243,21 @@ async function readProjectWorkItems(
   const isReadable = (issue: TeamIssueResponseItem) => issue.assignedProjectId === projectId && canRead(projectId)
   // Without Work Item access to this Project, the Team's Work Items are not read at all.
   if (!canRead(projectId)) return { value: [], incomplete: false }
-  /** Reads the Team's WBS for a Team of at most `maxItems` Work Items. */
-  const readNodes = async (maxItems: number) =>
-    (await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable, maxItems)).nodes
+  /** Reads the Team's current relation graph revision, which every parent change moves. */
+  const readGraphRevision = async () => {
+    const { workItemConfigurations } = workItemDependencies
+    return workItemConfigurations.getRelationGraphRevision
+      ? await workItemConfigurations.getRelationGraphRevision(principal.directoryId, context.team.id)
+      : (await workItemConfigurations.listRelationGraph(principal.directoryId, context.team.id)).graphRevision
+  }
+  /**
+   * Reads the Team's WBS for a Team of at most `maxItems` Work Items, and whether no parent
+   * changed after the revision the WBS was read at, so its parents are of one moment.
+   */
+  const readNodes = async (maxItems: number) => {
+    const hierarchy = await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable, maxItems)
+    return { nodes: hierarchy.nodes, settled: (await readGraphRevision()) === hierarchy.graphRevision }
+  }
   let byId = new Map<string, TeamIssueResponseItem>()
   let nodes: WorkItemOrderNode[] = []
   let incomplete = false
@@ -263,22 +275,27 @@ async function readProjectWorkItems(
   // The list and the WBS are separate reads, so a Work Item moved between them can be in one only,
   // and one renamed and moved between them would pair its old title with its new parent. The list
   // is read again after the WBS: the procedure is complete only when both lists hold the same Work
-  // Items at the same revisions and the WBS names exactly them. One retry covers a change that
-  // landed between the reads, and a lasting difference marks the procedure incomplete.
+  // Items at the same revisions, no parent moved after the WBS was read, and the WBS names exactly
+  // them. One retry covers a change that landed between the reads, and a lasting difference marks
+  // the procedure incomplete.
   for (let attempt = 1; attempt <= PROJECT_WORK_ITEM_READ_ATTEMPTS; attempt += 1) {
     const before = await readList()
     if (!before) return { value: [], incomplete: true }
     byId = before
     incomplete = false
     beyondHierarchyLimit = false
+    let settled = false
     try {
+      let read: Awaited<ReturnType<typeof readNodes>>
       try {
-        nodes = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS)
+        read = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS)
       } catch (error) {
         if (!(error instanceof ProjectDataError) || error.status !== 413 || hierarchyAllowance <= 0) throw error
-        nodes = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS + hierarchyAllowance)
+        read = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS + hierarchyAllowance)
         beyondHierarchyLimit = true
       }
+      nodes = read.nodes
+      settled = read.settled
     } catch (error) {
       if (!(error instanceof ProjectDataError) || (error.status !== 413 && error.status !== 503)) throw error
       incomplete = true
@@ -289,7 +306,8 @@ async function readProjectWorkItems(
     if (!after) return { value: [], incomplete: true }
     const unchanged = listsMatch(before, after)
     byId = after
-    if (unchanged && namesSameWorkItems(byId, nodes)) break
+    // A parent change does not move a Work Item's revision, so the graph revision covers moves.
+    if (settled && unchanged && namesSameWorkItems(byId, nodes)) break
     incomplete = attempt === PROJECT_WORK_ITEM_READ_ATTEMPTS
     if (incomplete) beyondHierarchyLimit = false
   }

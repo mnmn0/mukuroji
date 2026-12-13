@@ -222,7 +222,8 @@ export async function preflightProjectTemplateWorkItems(
  *   that may have taken the Team past the usual limit with these Work Items allows for them.
  * @param requireTopLevelRanks - Whether to fail when the Team's WBS is larger than the read limit,
  *   so the top-level Work Items cannot be placed in outline order, instead of leaving them in
- *   creation order.
+ *   creation order. Top-level Work Items a member archived are left out of the ranks then, so
+ *   they never block the others.
  * @returns IDs of the created Work Items in expansion order.
  * @throws AutomationError `WorkItemHierarchyTooLarge` when `requireTopLevelRanks` is set and the
  *   top-level ranks cannot all be read; a retry creates nothing again and places the rest.
@@ -248,11 +249,14 @@ export async function createProjectTemplateWorkItems(
   // a grant midway stops the remaining Work Items and placements.
   const authorizationConditionChecks = await createProjectTemplateWorkItemAuthorizationConditionChecks(principal)
   const createdIds: string[] = []
+  // Work Items an earlier attempt created that someone archived since; the WBS no longer has them.
+  const archivedIds = new Set<string>()
   for (const workItem of workItems) {
     const idempotencyResourceId = `${application.id}_wbs_${workItem.index}`
     const existing = await readTemplateWorkItem(directoryId, teamId, idempotencyResourceId)
     if (existing) {
       createdIds.push(existing.id)
+      if (existing.archivedAt !== undefined) archivedIds.add(existing.id)
       // An earlier attempt may have stopped before projecting it; reading the relations stored
       // now restores the document without erasing relations added since.
       await projectCreatedWorkItemSearchDocumentBestEffort(
@@ -319,7 +323,7 @@ export async function createProjectTemplateWorkItems(
     workItems,
     createdIds,
     hierarchyReadLimit,
-    requireTopLevelRanks,
+    requireTopLevelRanks ? { archivedIds } : undefined,
   )
   const graph = await workItemDependencies.workItemConfigurations.listRelationGraph(directoryId, teamId)
   const storedParentIds = new Map(graph.relations
@@ -386,12 +390,12 @@ async function readTemplateWorkItem(directoryId: string, teamId: string, workIte
  * @param workItems - Expanded template Work Items.
  * @param createdIds - Work Item IDs in expansion order.
  * @param hierarchyReadLimit - Most Work Items the Team's WBS is read with.
- * @param requireTopLevelRanks - Whether a Team larger than the read limit fails the ranks instead
- *   of leaving the top-level ones undefined.
+ * @param required - When given, the top-level Work Items are ranked without the archived ones,
+ *   and a WBS read cut at the limit fails instead of leaving the top-level ranks undefined.
  * @returns Rank per expansion index; top-level ranks are undefined when their current ranks cannot
  *   all be read, for example in a Team larger than the hierarchy read limit.
- * @throws AutomationError `WorkItemHierarchyTooLarge` when `requireTopLevelRanks` is set and the
- *   WBS read was cut at the limit before every top-level rank was found.
+ * @throws AutomationError `WorkItemHierarchyTooLarge` when `required` is given and the WBS read
+ *   was cut at the limit before every unarchived top-level rank was found.
  */
 async function createTemplateWorkItemRanks(
   directoryId: string,
@@ -399,7 +403,7 @@ async function createTemplateWorkItemRanks(
   workItems: readonly ExpandedProjectTemplateWorkItem[],
   createdIds: readonly string[],
   hierarchyReadLimit: number,
-  requireTopLevelRanks: boolean,
+  required?: { archivedIds: ReadonlySet<string> },
 ): Promise<Array<string | undefined>> {
   const readHierarchyEntries = workItemDependencies.teamIssues.getTeamHierarchyEntries
   const entries = readHierarchyEntries
@@ -411,13 +415,16 @@ async function createTemplateWorkItemRanks(
       )
     : []
   const currentRanks = new Map(entries.map((entry) => [entry.issue.id, entry.hierarchyRank]))
+  /** Whether a Work Item is an archived one the required ranks leave out. */
+  const leftOut = (workItem: ExpandedProjectTemplateWorkItem) =>
+    required !== undefined && required.archivedIds.has(createdIds[workItem.index] ?? '')
   const topLevelRanks = workItems
-    .filter((workItem) => workItem.parentIndex === undefined)
+    .filter((workItem) => workItem.parentIndex === undefined && !leftOut(workItem))
     .map((workItem) => currentRanks.get(createdIds[workItem.index] ?? ''))
   const allTopLevelRanks = topLevelRanks.every((rank) => rank !== undefined)
-  // The adapter reads one entry past the limit to tell a larger Team apart; a Work Item missing
-  // from a whole read was archived or deleted, which a retry cannot change.
-  if (requireTopLevelRanks && !allTopLevelRanks && entries.length > hierarchyReadLimit) {
+  // The adapter reads one entry past the limit to tell a larger Team apart, so a read cut there
+  // leaves unarchived Work Items out; a retry places them once the WBS can be read whole.
+  if (required && !allTopLevelRanks && entries.length > hierarchyReadLimit) {
     throw new AutomationError(
       'conflict',
       'WorkItemHierarchyTooLarge',
@@ -427,6 +434,7 @@ async function createTemplateWorkItemRanks(
   const topLevelStart = allTopLevelRanks ? [...topLevelRanks].sort()[0] : undefined
   const previousRankByParent = new Map<number, string>()
   return workItems.map((workItem) => {
+    if (workItem.parentIndex === undefined && leftOut(workItem)) return undefined
     const parentKey = workItem.parentIndex ?? -1
     const previous = previousRankByParent.get(parentKey)
     const rank = previous !== undefined

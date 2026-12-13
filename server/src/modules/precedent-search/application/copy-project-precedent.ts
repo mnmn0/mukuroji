@@ -255,18 +255,19 @@ export async function copyProjectPrecedent<Planned>(
     throw new PrecedentCopyError('InvalidPrecedentCopy', 'Every chosen step must be a step of the past Project.')
   }
   const chosen = procedure.steps.filter((step) => request.stepWorkItemIds.includes(step.workItemId))
-  const [calendarPolicy, sourceCalendars] = await Promise.all([ports.readCalendarPolicy(), ports.readSourceCalendarPolicies()])
-  const template = layOutPrecedentSteps(
-    chosen,
-    (workItemId) => sourceCalendars.byWorkItemId.get(workItemId) ?? sourceCalendars.project,
-  )
-  // Counted before the layout, so too many steps get this answer rather than a date range error.
-  if (countTemplateWorkItems(template) > PRECEDENT_COPY_MAX_WORK_ITEMS) {
+  // Counted before any date is worked out, so too many steps get this answer rather than a date
+  // range error from a long step or from the layout.
+  if (countPrecedentStepWorkItems(chosen) > PRECEDENT_COPY_MAX_WORK_ITEMS) {
     throw new PrecedentCopyError(
       'InvalidPrecedentCopy',
       `A copy can create at most ${PRECEDENT_COPY_MAX_WORK_ITEMS} Work Items. Choose fewer steps.`,
     )
   }
+  const [calendarPolicy, sourceCalendars] = await Promise.all([ports.readCalendarPolicy(), ports.readSourceCalendarPolicies()])
+  const template = layOutPrecedentSteps(
+    chosen,
+    (workItemId) => sourceCalendars.byWorkItemId.get(workItemId) ?? sourceCalendars.project,
+  )
   const plan = ports.planWorkItems(template, request.startDate, calendarPolicy)
 
   const { copyId } = createPrecedentCopyId(input, {
@@ -353,6 +354,20 @@ async function findFinishedCopy<Planned>(
   if ((await ports.readCharter(project.id)).precedentProjectId !== input.projectId) return undefined
   const workItemCount = readPrecedentCopyWorkItemCount(project.id, requestPrefix)
   return workItemCount === undefined ? undefined : { project, workItemCount }
+}
+
+/**
+ * Counts the Work Items the chosen steps lay out, without working out any date: each step, and
+ * each Work Item done under a step that has children, as {@link layOutPrecedentSteps} lays them.
+ *
+ * @param steps - Chosen steps.
+ * @returns How many Work Items copying them creates.
+ */
+function countPrecedentStepWorkItems(steps: readonly ProjectPrecedentStep[]): number {
+  return steps.reduce((count, step) => {
+    const hasChildren = step.done.some((workItem) => workItem.workItemId !== step.workItemId)
+    return count + 1 + (hasChildren ? step.done.length : 0)
+  }, 0)
 }
 
 /**
