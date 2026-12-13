@@ -1,5 +1,5 @@
 import type { CalendarTimeOffEntry, MyCalendarTimeOff } from '@mukuroji/contracts'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   beginGoogleCalendarConnection,
   CalendarTimeOffApiError,
@@ -37,6 +37,16 @@ export function useCalendarTimeOff(accessToken: string, navigate: (url: string) 
   const { data, error, isLoading, mutate } = useMyCalendarTimeOffQuery(accessToken)
   const [busyOperation, setBusyOperation] = useState<string>()
   const [notice, setNotice] = useState<CalendarTimeOffNotice>()
+  // Whether the screen that owns these actions is still shown; a consent URL that arrives after
+  // the member left must not take them to Google.
+  const mounted = useRef(false)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => {
     /**
@@ -85,13 +95,16 @@ export function useCalendarTimeOff(accessToken: string, navigate: (url: string) 
   /**
    * Opens the Google consent page; the member comes back to the callback page.
    *
-   * @returns Whether the consent page was opened.
+   * @returns Whether the consent page was opened; `false` also when the member left the screen
+   *   before the consent URL arrived.
    */
   async function connectGoogle(): Promise<boolean> {
     setBusyOperation('connect:google-calendar')
     setNotice(undefined)
     try {
-      navigate(await beginGoogleCalendarConnection(accessToken))
+      const consentUrl = await beginGoogleCalendarConnection(accessToken)
+      if (!mounted.current) return false
+      navigate(consentUrl)
       // Keep the button busy while the browser leaves the page.
       return true
     } catch (failure) {

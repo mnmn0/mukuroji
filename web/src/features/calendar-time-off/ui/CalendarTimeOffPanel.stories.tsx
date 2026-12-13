@@ -28,6 +28,7 @@ const meta = {
 
 export default meta
 
+/** Story of the calendar time-off settings panel. */
 type Story = StoryObj<typeof meta>
 
 /** Both calendars read, with one event excluded. */

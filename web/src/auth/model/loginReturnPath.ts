@@ -18,14 +18,28 @@ const oauthCallbackRestartPaths: ReadonlyMap<string, string> = new Map([
 /**
  * Finds where to restart an OAuth flow whose callback page was opened without a session.
  *
- * The router matches paths case-insensitively, so this check does too.
+ * The router matches decoded paths case-insensitively, so this check does too.
  *
- * @param pathname - URL path without search or hash.
- * @returns The restart path when the path is an OAuth callback page, ignoring a trailing slash
- *   and letter case; otherwise `undefined`.
+ * @param pathname - URL path without search or hash, possibly percent-encoded.
+ * @returns The restart path when the path is an OAuth callback page, ignoring a trailing slash,
+ *   percent-encoding, and letter case; otherwise `undefined`.
  */
 function oauthCallbackRestartPath(pathname: string): string | undefined {
-  return oauthCallbackRestartPaths.get(pathname.replace(/\/+$/u, '').toLowerCase())
+  return oauthCallbackRestartPaths.get(decodePathname(pathname).replace(/\/+$/u, '').toLowerCase())
+}
+
+/**
+ * Decodes percent-encoding in a URL path the way the router does before matching routes.
+ *
+ * @param pathname - URL path without search or hash.
+ * @returns The decoded path, or the path unchanged when its percent-encoding is malformed.
+ */
+function decodePathname(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname)
+  } catch {
+    return pathname
+  }
 }
 
 /**

@@ -12,7 +12,11 @@ import {
 } from '../src/features/calendar-time-off/api/calendarTimeOff'
 import { availabilityOutlookFixture, myCalendarTimeOffFixture } from '../src/features/calendar-time-off/fixtures'
 import { formatCalendarTimeOffSpan, formatHours } from '../src/features/calendar-time-off/model/calendarTimeOffDisplay'
-import { readGoogleCalendarCallbackFragment } from '../src/features/calendar-time-off/mutations/completeGoogleCalendarConnection'
+import {
+  forgetGoogleCalendarCallback,
+  readGoogleCalendarCallbackFragment,
+  takeGoogleCalendarCallback,
+} from '../src/features/calendar-time-off/mutations/completeGoogleCalendarConnection'
 import { AvailabilityOutlookField } from '../src/features/calendar-time-off/ui/AvailabilityOutlookField'
 import {
   CalendarTimeOffPanel,
@@ -100,6 +104,17 @@ test('offers to connect Google only where the Workspace allows it', () => {
   })} />)
   expect(reauth).toContain('接続し直す')
   expect(reauth).toContain('接続を外す')
+
+  const reauthUnavailable = renderToStaticMarkup(<CalendarTimeOffPanel {...panelProps({
+    data: {
+      connections: [{ source: 'google-calendar', mode: 'member', status: 'needs-reauth' }],
+      entries: [],
+      revision: 0,
+    },
+  })} />)
+  expect(reauthUnavailable).toContain('Google カレンダーを接続できません')
+  expect(reauthUnavailable).not.toContain('接続し直す')
+  expect(reauthUnavailable).toContain('接続を外す')
 })
 
 test('shows the notice of a failed change and the load states', () => {
@@ -149,8 +164,15 @@ test('renders the availability outlook read-only with the days off', () => {
 })
 
 test('tells apart a calendar that could not be read from no calendar in the outlook', () => {
+  /** Connection status of one calendar in the outlook. */
   type Status = 'connected' | 'not-connected' | 'needs-reauth' | 'failed'
   const unread: ReadonlyArray<readonly Status[]> = [['needs-reauth', 'not-connected'], ['connected', 'failed']]
+  /**
+   * Renders the outlook with calendars in the given statuses.
+   *
+   * @param statuses - Status of the Outlook and Google calendars, in that order.
+   * @returns The rendered markup.
+   */
   const render = (statuses: readonly Status[]) => renderToStaticMarkup(
     <AvailabilityOutlookField
       hasLoadError={false}
@@ -182,6 +204,21 @@ test('reads the callback fragment once and rejects malformed ones', () => {
   expect(readGoogleCalendarCallbackFragment('#state=s&code=c&code=d')).toBeUndefined()
   expect(readGoogleCalendarCallbackFragment('#state=s&cancelled=true&code=c')).toBeUndefined()
   expect(readGoogleCalendarCallbackFragment('')).toBeUndefined()
+})
+
+test('keeps the callback for a remount after the fragment was removed until it is finished', () => {
+  const callback = takeGoogleCalendarCallback('#state=s&code=c')
+  expect(callback).toEqual({ state: 's', code: 'c' })
+  expect(takeGoogleCalendarCallback('')).toBe(callback)
+
+  expect(takeGoogleCalendarCallback('#error=invalid-callback')).toBeUndefined()
+  expect(takeGoogleCalendarCallback('')).toBeUndefined()
+
+  const next = takeGoogleCalendarCallback('#state=t&cancelled=true')
+  forgetGoogleCalendarCallback({ state: 't' })
+  expect(takeGoogleCalendarCallback('')).toBe(next)
+  if (next) forgetGoogleCalendarCallback(next)
+  expect(takeGoogleCalendarCallback('')).toBeUndefined()
 })
 
 test('sends the calendar time-off requests and validates their responses', async () => {

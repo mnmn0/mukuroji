@@ -13,6 +13,12 @@ const completionsByState = new Map<string, Promise<MyCalendarTimeOff>>()
 export type GoogleCalendarCallbackFragment = CompleteGoogleCalendarTimeOffConnectionInput
 
 /**
+ * Callback read from the last fragment, kept after the page removes the fragment from the URL so
+ * the page still finds it when the shared Workspace error view unmounts and remounts it.
+ */
+let rememberedCallback: GoogleCalendarCallbackFragment | undefined
+
+/**
  * Reads the callback values from the URL fragment.
  *
  * @param hash - `location.hash`, with or without `#`.
@@ -45,4 +51,29 @@ export function completeGoogleCalendarConnectionOnce(
   const completion = completeGoogleCalendarConnection(accessToken, callback)
   completionsByState.set(callback.state, completion)
   return completion
+}
+
+/**
+ * Reads the callback values for the callback page and remembers them for a later mount.
+ *
+ * A non-empty fragment replaces the remembered callback, even with an invalid one. An empty
+ * fragment, which the page leaves after removing the code from the URL, returns the callback
+ * read earlier until {@link forgetGoogleCalendarCallback} drops it.
+ *
+ * @param hash - `location.hash`, with or without `#`.
+ * @returns The callback for this page, or `undefined` when none was handed over.
+ */
+export function takeGoogleCalendarCallback(hash: string): GoogleCalendarCallbackFragment | undefined {
+  if (hash === '' || hash === '#') return rememberedCallback
+  rememberedCallback = readGoogleCalendarCallbackFragment(hash)
+  return rememberedCallback
+}
+
+/**
+ * Drops the remembered callback once the page has left for settings with its result.
+ *
+ * @param callback - Callback the page finished; a newer remembered callback is kept.
+ */
+export function forgetGoogleCalendarCallback(callback: GoogleCalendarCallbackFragment): void {
+  if (rememberedCallback === callback) rememberedCallback = undefined
 }

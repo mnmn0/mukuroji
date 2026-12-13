@@ -16780,6 +16780,42 @@ test.describe('authenticated task page', () => {
     expect(overflow).toBeLessThanOrEqual(0)
   })
 
+  test('Issue #875: 接続を押してすぐ設定画面を離れると Google の同意画面へ移らない', async ({ page }) => {
+    let releaseAuthorization: () => void = () => undefined
+    const authorizationReleased = new Promise<void>((resolve) => {
+      releaseAuthorization = resolve
+    })
+    let authorizationRequested = false
+    await page.route('**/api/me/calendar-time-off/google/authorization', async (route) => {
+      authorizationRequested = true
+      await authorizationReleased
+      await route.fulfill({ json: { authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=late' } })
+    })
+    await page.route('**/api/me/calendar-time-off', async (route) => {
+      await route.fulfill({
+        json: {
+          connections: [{ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true }],
+          entries: [],
+          revision: 0,
+        },
+      })
+    })
+
+    await page.goto('/settings#settings-calendar-integration')
+    const google = page.getByTestId('calendar-time-off-connection-google-calendar')
+    await google.getByRole('button', { name: '接続する', exact: true }).click()
+    await expect.poll(() => authorizationRequested).toBe(true)
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/home')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/\/home$/u)
+    await expect(page.getByTestId('calendar-time-off-panel')).toHaveCount(0)
+    releaseAuthorization()
+    await page.waitForTimeout(500)
+    await expect(page).toHaveURL(/\/home$/u)
+  })
+
   test('Issue #431: 管理者がメンバーの表示名を修正できる', async ({ page }) => {
     const renameBodies: unknown[] = []
     await page.route('**/api/workspace/members/sato%40example.com/name', async (route) => {
