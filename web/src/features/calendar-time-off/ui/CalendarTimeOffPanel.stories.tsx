@@ -8,6 +8,7 @@ import { CalendarTimeOffPanel } from './CalendarTimeOffPanel'
 /** Formats a timestamp in Japan time for stable stories. */
 const formatter = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Tokyo' })
 
+/** Storybook metadata for the calendar time-off settings panel. */
 const meta = {
   title: 'Settings/CalendarTimeOffPanel',
   component: CalendarTimeOffPanel,
