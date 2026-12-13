@@ -23,7 +23,7 @@ function assignment(principalId: string, overrides: Partial<EnterpriseRoleAssign
 }
 
 test('lists members whose role manages the Project or its Team, once each', () => {
-  const keys = listEnterpriseProjectManagerKeys({
+  const snapshot = {
     customRoles: [{
       workspaceId: 'w',
       roleId: 'custom:budget-owner',
@@ -43,8 +43,12 @@ test('lists members whose role manages the Project or its Team, once each', () =
       assignment('other-team@example.com', { scope: { workspaceId: 'w', kind: 'project', targetId: 'p', parentTeamId: 'other' } }),
       assignment('other-project@example.com', { scope: { workspaceId: 'w', kind: 'project', targetId: 'q', parentTeamId: 't' } }),
     ],
-  }, 't', 'p')
-  expect(keys).toEqual(['manager@example.com', 'custom@example.com'])
+  } satisfies Pick<EnterpriseIdentitySnapshot, 'customRoles' | 'roleAssignments'>
+  expect(listEnterpriseProjectManagerKeys(snapshot, 't', 'p')).toEqual(['manager@example.com', 'custom@example.com'])
+  // Limited to the Project itself, a Team-wide manager is left out.
+  expect(listEnterpriseProjectManagerKeys(snapshot, 't', 'p', { projectScopeOnly: true })).toEqual(['manager@example.com'])
+  // The custom role manages but cannot read Work Items, so requiring that leaves it out.
+  expect(listEnterpriseProjectManagerKeys(snapshot, 't', 'p', { alsoRequired: ['work-items.read'] })).toEqual(['manager@example.com'])
 })
 
 test('evaluates a member against the Enterprise roles that govern them', () => {

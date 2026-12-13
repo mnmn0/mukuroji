@@ -1725,6 +1725,8 @@ function configureFakeProjectClients(
       issueId: string
     }) => Promise<void> | void
     teamProjects?: Array<{ id: string; name: string; tone: 'blue' | 'purple' | 'green' | 'yellow' }>
+    /** Teams whose archived Project rows reuse a Project ID, keyed by that Project ID. */
+    archivedProjectOwnerTeamIds?: Readonly<Record<string, readonly string[]>>
     /** Initial lifecycle states keyed by `teamId/projectId`; other Projects are `active`. */
     projectLifecycleStates?: Readonly<Record<string, ProjectLifecycleState>>
     /** Lifecycle states, keyed by `teamId/projectId`, that only the batched charter read sees, as if changed after the directory listing. */
@@ -2615,6 +2617,15 @@ function configureFakeProjectClients(
         }
 
         return role
+      },
+      /** Lists the Teams of the fake directory, archived Projects included, that hold the Project ID. */
+      async listProjectOwnerTeamIds(_directoryId, projectId) {
+        const owners = [
+          ...((options.teamProjects ?? [{ id: 'refero' }]).some((project) => project.id === projectId) ? ['core-team'] : []),
+          ...(options.additionalTeams ?? []).filter((team) => team.projects.some((project) => project.id === projectId)).map((team) => team.id),
+          ...(options.archivedProjectOwnerTeamIds?.[projectId] ?? []),
+        ]
+        return [...new Set(owners)].sort()
       },
       async getProjectMembers(directoryId, projectId) {
         calls.memberReads.push({ directoryId, projectId })

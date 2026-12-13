@@ -113,6 +113,7 @@ export function defineNotificationScheduleJob(input: NotificationScheduleJobInpu
     agentRunsTable,
     analyticsTable,
     auditEventsTable,
+    capacityPlanningTable,
     customersTable,
     enterpriseIdentityTable,
     notificationsTable,
@@ -134,6 +135,8 @@ export function defineNotificationScheduleJob(input: NotificationScheduleJobInpu
       ANALYTICS_TABLE_NAME: analyticsTable.tableName,
       AUDIT_EVENTS_TABLE_NAME: auditEventsTable.tableName,
       AUDIT_RETENTION_DAYS: auditRetentionDays.valueAsString,
+      // Team workload and calendar time off, read to tell Team managers about overload (ADR 0135).
+      CAPACITY_PLANNING_TABLE_NAME: capacityPlanningTable.tableName,
       CUSTOMERS_TABLE_NAME: customersTable.tableName,
       // Enterprise roles can make a member a Project manager who gets budget alerts (ADR 0105).
       ENTERPRISE_IDENTITY_TABLE_NAME: enterpriseIdentityTable.tableName,
@@ -154,6 +157,11 @@ export function defineNotificationScheduleJob(input: NotificationScheduleJobInpu
     },
     grant: (grantee) => {
       workspaceAuditPseudonymSecret.grantRead(grantee);
+      // Read-only Team workload states and calendar time off for workload overload alerts (ADR 0135).
+      grantee.addToPrincipalPolicy(new iam.PolicyStatement({
+        actions: ['dynamodb:GetItem', 'dynamodb:Query'],
+        resources: [capacityPlanningTable.tableArn],
+      }));
       // Read-only Enterprise snapshot for the managers of a Project's budget alert.
       grantee.addToPrincipalPolicy(new iam.PolicyStatement({
         actions: ['dynamodb:GetItem', 'dynamodb:Query'],

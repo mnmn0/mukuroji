@@ -1026,6 +1026,15 @@ export type ProjectDirectoryClient = {
     teamId?: string,
   ): Promise<ProjectMembersResponse>
   /**
+   * Lists every Team that has a directory row for a Project ID, archived Projects and Teams
+   * included, so a caller can tell whether member rows, which carry no Team, belong to one Team.
+   *
+   * @param directoryId - Workspace directory ID.
+   * @param projectId - Project ID.
+   * @returns Owner Team IDs, sorted and without duplicates.
+   */
+  listProjectOwnerTeamIds(directoryId: string, projectId: string): Promise<string[]>
+  /**
    * DynamoDB の project member role を作成または更新します。
    *
    * With `options.demotionOnly`, only lowers the role of an existing Project member, so a member
@@ -2299,6 +2308,19 @@ export class DynamoDbProjectDirectoryClient {
 
       throw toProjectDataError(error)
     }
+  }
+
+  /**
+   * Lists every Team that has a directory row for a Project ID, archived rows included.
+   *
+   * @param directoryId - Workspace directory ID.
+   * @param projectId - Project ID.
+   * @returns Owner Team IDs, sorted and without duplicates.
+   */
+  async listProjectOwnerTeamIds(directoryId: string, projectId: string) {
+    const items = await this.readValidDirectoryItems(directoryId, true)
+    return [...new Set(items.flatMap((item) =>
+      item.entryType === 'project' && item.projectId === projectId ? [item.teamId] : []))].sort()
   }
 
   /**

@@ -30,6 +30,7 @@ const LOCAL_TABLE_BINDINGS: readonly LocalTableBinding[] = [
   { resource: 'collaborationTable', tableName: 'mukuroji-collaboration-local', tableNameVariable: 'COLLABORATION_TABLE_NAME' },
   { resource: 'notificationsTable', tableName: 'mukuroji-notifications-local', tableNameVariable: 'NOTIFICATIONS_TABLE_NAME' },
   { resource: 'processedAuditEventsTable', tableName: 'mukuroji-processed-audit-events-local', tableNameVariable: 'PROCESSED_AUDIT_EVENTS_TABLE_NAME' },
+  { resource: 'capacityPlanningTable', tableName: 'mukuroji-capacity-planning-local', tableNameVariable: 'CAPACITY_PLANNING_TABLE_NAME' },
   { resource: 'developerPlatformTable', tableName: 'mukuroji-developer-platform-local', tableNameVariable: 'DEVELOPER_PLATFORM_TABLE_NAME' },
   { resource: 'pushSubscriptionsTable', tableName: 'mukuroji-push-subscriptions-local', tableNameVariable: 'PUSH_SUBSCRIPTIONS_TABLE_NAME' },
   { resource: 'agentRunsTable', tableName: 'mukuroji-agent-runs-local', tableNameVariable: 'AGENT_RUNS_TABLE_NAME' },

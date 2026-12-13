@@ -1,4 +1,4 @@
-import type { EnterpriseIdentitySnapshot, EnterpriseRoleAssignment } from '@mukuroji/contracts'
+import type { EnterpriseIdentitySnapshot, EnterprisePermissionId, EnterpriseRoleAssignment } from '@mukuroji/contracts'
 import {
   evaluateEnterpriseAccess,
   resolveEnterpriseDirectoryPrincipal,
@@ -16,6 +16,8 @@ import {
  * @param assignment - Role assignment to test.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
+ * @param projectScopeOnly - Whether only assignments scoped to the Project itself count.
+ * @param alsoRequired - Further permissions the same role must grant.
  * @returns Whether the assignment grants manager access to the Project.
  */
 function grantsProjectManagement(
@@ -23,13 +25,17 @@ function grantsProjectManagement(
   assignment: EnterpriseRoleAssignment,
   teamId: string,
   projectId: string,
+  projectScopeOnly: boolean,
+  alsoRequired: readonly EnterprisePermissionId[],
 ) {
   if (assignment.principalKind !== 'member') return false
   const { scope } = assignment
   const inScope = scope.kind === 'project'
     ? scope.targetId === projectId && scope.parentTeamId === teamId
-    : scope.kind === 'team' && scope.targetId === teamId
-  return inScope && resolveEnterpriseRolePermissions(snapshot.customRoles, assignment.roleId).includes('projects.manage')
+    : !projectScopeOnly && scope.kind === 'team' && scope.targetId === teamId
+  if (!inScope) return false
+  const permissions = resolveEnterpriseRolePermissions(snapshot.customRoles, assignment.roleId)
+  return permissions.includes('projects.manage') && alsoRequired.every((permission) => permissions.includes(permission))
 }
 
 /**
@@ -38,15 +44,27 @@ function grantsProjectManagement(
  * @param snapshot - Enterprise state of the Workspace.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
+ * @param options - Narrows the assignments that count.
+ * @param options.projectScopeOnly - Leaves out Team-wide assignments, so only managers of this
+ *   Project itself are listed.
+ * @param options.alsoRequired - Permissions the same role must grant besides `projects.manage`.
  * @returns Member keys of the managers, without duplicates.
  */
 export function listEnterpriseProjectManagerKeys(
   snapshot: Pick<EnterpriseIdentitySnapshot, 'customRoles' | 'roleAssignments'>,
   teamId: string,
   projectId: string,
+  options: {
+    /** Leaves out Team-wide assignments, so only managers of the Project itself are listed. */
+    projectScopeOnly?: boolean
+    /** Permissions the same role must grant besides `projects.manage`. */
+    alsoRequired?: readonly EnterprisePermissionId[]
+  } = {},
 ): string[] {
+  const projectScopeOnly = options.projectScopeOnly === true
+  const alsoRequired = options.alsoRequired ?? []
   return [...new Set(snapshot.roleAssignments
-    .filter((assignment) => grantsProjectManagement(snapshot, assignment, teamId, projectId))
+    .filter((assignment) => grantsProjectManagement(snapshot, assignment, teamId, projectId, projectScopeOnly, alsoRequired))
     .map((assignment) => assignment.principalId))]
 }
 

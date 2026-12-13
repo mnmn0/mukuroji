@@ -106,6 +106,14 @@ export const NOTIFICATION_MESSAGE_TEMPLATES = {
     en: 'The Project budget is {percent}% used, reaching its {threshold}% alert.',
     ja: 'Project の予算消化率が {percent}% になり、通知の閾値 {threshold}% に達しました。',
   },
+  'workload.overloaded': {
+    en: '{member} is planned at {percent}% of their working time in the week of {weekStart}.',
+    ja: '{member} さんの {weekStart} の週の稼働が {percent}% で、勤務時間を超えています。',
+  },
+  'workload.overloaded-unnamed': {
+    en: 'A member is planned at {percent}% of their working time in the week of {weekStart}.',
+    ja: 'メンバーの {weekStart} の週の稼働が {percent}% で、勤務時間を超えています。',
+  },
   'github.review-requested': {
     en: 'Your review was requested on {repository}#{number}: {title}',
     ja: '{repository}#{number} のレビューを頼まれました: {title}',
