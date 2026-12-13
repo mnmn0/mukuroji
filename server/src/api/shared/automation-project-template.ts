@@ -220,10 +220,10 @@ export async function preflightProjectTemplateWorkItems(
  *   caller can stop placements once its own record says the work already finished.
  * @param hierarchyReadLimit - Most Work Items the Team's WBS is read with for the ranks; a caller
  *   that may have taken the Team past the usual limit with these Work Items allows for them.
- * @param requireTopLevelRanks - Whether to fail when the Team's WBS is larger than the read limit,
- *   so the top-level Work Items cannot be placed in outline order, instead of leaving them in
- *   creation order. Top-level Work Items a member archived are left out of the ranks then, so
- *   they never block the others.
+ * @param requireTopLevelRanks - Whether to fail when a top-level Work Item's rank cannot be read,
+ *   for example in a Team larger than the read limit, instead of leaving the top-level Work Items
+ *   in creation order. Top-level Work Items a member archived or deleted are left out of the
+ *   ranks then, so they never block the others.
  * @returns IDs of the created Work Items in expansion order.
  * @throws AutomationError `WorkItemHierarchyTooLarge` when `requireTopLevelRanks` is set and the
  *   top-level ranks cannot all be read; a retry creates nothing again and places the rest.
@@ -391,12 +391,13 @@ async function readTemplateWorkItem(directoryId: string, teamId: string, workIte
  * @param createdIds - Work Item IDs in expansion order.
  * @param hierarchyReadLimit - Most Work Items the Team's WBS is read with.
  * @param required - When given, the top-level Work Items are ranked without the archived ones,
- *   those the WBS lacks are read again in case they were archived or deleted since, and a WBS
- *   read cut at the limit fails instead of leaving the top-level ranks undefined.
+ *   those the WBS lacks are read again in case they were archived or deleted since, and a rank
+ *   still missing fails instead of leaving the top-level ranks undefined.
  * @returns Rank per expansion index; top-level ranks are undefined when their current ranks cannot
  *   all be read, for example in a Team larger than the hierarchy read limit.
- * @throws AutomationError `WorkItemHierarchyTooLarge` when `required` is given and the WBS read
- *   was cut at the limit before every unarchived top-level rank was found.
+ * @throws AutomationError `WorkItemHierarchyTooLarge` when `required` is given and the WBS lacks
+ *   an unarchived top-level Work Item, because the read was cut at the limit or the Work Item
+ *   was archived and restored around it.
  */
 async function createTemplateWorkItemRanks(
   directoryId: string,
@@ -436,13 +437,14 @@ async function createTemplateWorkItemRanks(
     .filter((workItem) => workItem.parentIndex === undefined && !leftOut(workItem))
     .map((workItem) => currentRanks.get(createdIds[workItem.index] ?? ''))
   const allTopLevelRanks = topLevelRanks.every((rank) => rank !== undefined)
-  // The adapter reads one entry past the limit to tell a larger Team apart, so a read cut there
-  // leaves unarchived Work Items out; a retry places them once the WBS can be read whole.
-  if (required && !allTopLevelRanks && entries.length > hierarchyReadLimit) {
+  // A whole WBS read lists every unarchived Work Item, so a rank is still missing only when the
+  // read was cut at the limit or the Work Item was archived and restored around it; a retry
+  // places it once the WBS lists it.
+  if (required && !allTopLevelRanks) {
     throw new AutomationError(
       'conflict',
       'WorkItemHierarchyTooLarge',
-      'The Team has too many Work Items to place the new ones in order. Try again later.',
+      'The new Work Items cannot all be placed in order now. Try again later.',
     )
   }
   const topLevelStart = allTopLevelRanks ? [...topLevelRanks].sort()[0] : undefined

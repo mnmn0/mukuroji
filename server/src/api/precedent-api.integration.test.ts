@@ -594,11 +594,12 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
  * stops before its top-level Work Item is ranked, then sends the copy again.
  *
  * @param archive - When a member archives the copy's top-level Work Item: never, before the
- *   retry, or while the retry reads the WBS for the ranks; or deletes it during that read. An
- *   archived or deleted one leaves the retry reading the WBS still cut at the limit.
+ *   retry, or while the retry reads the WBS for the ranks; deletes it during that read; or
+ *   archives it during that read and restores it right after. An archived or deleted one leaves
+ *   the retry reading the WBS still cut at the limit; a restored one, the whole WBS.
  * @returns The retry's status, the Work Items it placed, and the copy's charter afterwards.
  */
-async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry') {
+async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry' | 'restoredAfterRead') {
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let createdWorkItems = 0
   // Whether the copy's Work Items exist, as they do once the first attempt created them.
@@ -698,11 +699,10 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
         const [template] = entries
         if (!template) return entries
         if (!truncateRanks) {
-          // The whole WBS holds the copy's unarchived Work Items with their current ranks.
-          return [...entries, ...Array.from({ length: createdWorkItems }, (_unused, index) => ({
-            issue: { ...template.issue, id: `${copyId}_wbs_${index}`, assignedProjectId: copyId },
-            hierarchyRank: `m${String(index).padStart(5, '0')}`,
-          })).filter((entry) => !archived || entry.issue.id !== `${copyId}_wbs_0`)]
+          // The whole WBS holds the copy's unarchived Work Items, which the fake lists once created;
+          // one archived while this read ran, and restored right after it, is left out too.
+          const hidden = archived || archive === 'restoredAfterRead'
+          return entries.filter((entry) => !hidden || entry.issue.id !== `${copyId}_wbs_0`)
         }
         // The past Project is read whole; only the ranks, read after the copy's Work Items, are cut.
         if (createdWorkItems === 0 || (copiedExist && !readingCopy)) return entries
@@ -728,7 +728,7 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   copiedExist = true
   archived = archive === 'beforeRetry'
   // Without the archived Work Item to leave out, the retry reads the WBS whole.
-  truncateRanks = archive !== 'never'
+  truncateRanks = archive !== 'never' && archive !== 'restoredAfterRead'
   placements.length = 0
   const resumed = await request(path, 'POST', body, 'copy-cut')
   // Nothing was created again.
@@ -763,6 +763,12 @@ test('finishes a precedent copy whose top-level Work Item a member deleted while
   expect(retry.status).toBe(201)
   expect(retry.placements.map((placement) => placement.workItemId)).not.toContain(`${retry.copyId}_wbs_0`)
   expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
+})
+
+test('does not finish a precedent copy whose top-level Work Item was restored after the WBS read left it out', async () => {
+  const retry = await copyPrecedentAfterCutRanks('restoredAfterRead')
+  expect(retry.status).toBe(409)
+  expect(retry.charter.precedentProjectId).toBeUndefined()
 })
 
 test('fills the charter of a copy whose lifecycle moved before it finished, and returns the finished copy once the Team outgrew its WBS', async () => {
@@ -1110,13 +1116,18 @@ test('refuses an Enterprise copy without projects.write at the Team the new Proj
 test('fences the new Project of an Enterprise copy with the caller\'s Enterprise authorization', async () => {
   await withTestEnvironment({ ...enterpriseEnvironment, ENTERPRISE_IDENTITY_TABLE_NAME: 'enterprise-identity' }, async () => {
     const projectCreateItems: unknown[][] = []
+    // The fake directory reads this list on every call, so the new Project accepts its Work Items.
+    const directoryProjects = [...teamProjects]
     configureFakeProjectClients(true, {
       workspaceRole: 'admin',
       projectAccesses: [],
-      teamProjects,
+      teamProjects: directoryProjects,
       projectLifecycleStates: { 'core-team/refero': 'closed' },
-      async projectCreateHook(_input, completionTransactItems) {
+      async projectCreateHook(input, completionTransactItems) {
         projectCreateItems.push([...completionTransactItems])
+        if (typeof input.idempotencyResourceId === 'string') {
+          directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
+        }
       },
     })
     grantEnterpriseRoles(['projects.read', 'work-items.read'], ['projects.write'])
