@@ -18,7 +18,7 @@ export type AvailabilityOutlookFieldProps = {
 
 /**
  * Renders next week's working time, time off, and time left to work, filled in from the work
- * schedule and calendar time off. The member cannot edit it; the weekly report copies it.
+ * schedule and calendar time off. The member cannot edit it.
  *
  * @param props - Outlook, state, and copy.
  * @returns The read-only field.

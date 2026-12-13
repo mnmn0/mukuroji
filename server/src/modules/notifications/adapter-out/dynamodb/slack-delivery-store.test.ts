@@ -89,6 +89,13 @@ describe('Slack DynamoDB delivery queue', () => {
         .toEqual({ deliveries: [], invalidCount: 1 })
     }
   })
+  test('keeps a workload overload notification\'s member for the delivery-time recheck', async () => {
+    const overload = { ...row, workloadMemberKey: 'member@example.test' }
+    expect((await fixture(overload).store.listDue(shard, now, 2)).deliveries[0]).toMatchObject({ workloadMemberKey: 'member@example.test' })
+    for (const invalid of [{ workloadMemberKey: ' ' }, { workloadMemberKey: 1 }]) {
+      expect(await fixture({ ...overload, ...invalid }).store.listDue(shard, now, 2)).toEqual({ deliveries: [], invalidCount: 1 })
+    }
+  })
   test('distinguishes absent legacy preferences from malformed persisted preferences', async () => {
     const delivery = (await fixture().store.listDue(shard, now, 2)).deliveries[0]
     if (!delivery) throw new Error('Expected delivery')

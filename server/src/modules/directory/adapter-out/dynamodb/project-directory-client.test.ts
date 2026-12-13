@@ -3501,3 +3501,42 @@ function createInterceptedDirectoryClient(
     'WorkspaceAccessTable',
   )
 }
+
+test('lists every Team that holds a Project ID, archived Projects included', async () => {
+  /**
+   * Builds one Project directory row.
+   *
+   * @param teamId - Owner Team.
+   * @param projectId - Project ID.
+   * @param archivedAt - Archive time, when the Project is archived.
+   * @returns The stored row.
+   */
+  const project = (teamId: string, projectId: string, archivedAt?: string) => ({
+    directoryId: 'workspace-1',
+    entryKey: `000010#000010#PROJECT#${teamId}#${projectId}`,
+    entryType: 'project',
+    teamId,
+    teamSortOrder: 10,
+    projectId,
+    projectSortOrder: 10,
+    nameJa: projectId,
+    nameEn: projectId,
+    tone: 'blue',
+    ...(archivedAt ? { archivedAt } : {}),
+  })
+  const client = createInterceptedDirectoryClient((input) => 'KeyConditionExpression' in input
+    ? {
+        Items: [
+          project('core', 'platform'),
+          project('other', 'platform', '2026-08-01T00:00:00.000Z'),
+          project('core', 'docs'),
+          { directoryId: 'workspace-1', entryKey: 'PROJECT_MEMBER#platform#dev@example.com', entryType: 'project-member',
+            projectId: 'platform', memberKey: 'dev@example.com', role: 'member', createdAt: '2026-06-08T00:00:00.000Z', updatedAt: '2026-06-08T00:00:00.000Z' },
+        ],
+      }
+    : {})
+
+  expect(await client.listProjectOwnerTeamIds('workspace-1', 'platform')).toEqual(['core', 'other'])
+  expect(await client.listProjectOwnerTeamIds('workspace-1', 'docs')).toEqual(['core'])
+  expect(await client.listProjectOwnerTeamIds('workspace-1', 'missing')).toEqual([])
+})

@@ -323,6 +323,10 @@ function parseDelivery(names: ChannelAttributes, row: Record<string, unknown> | 
     (typeof row.accessExpiryMemberKey !== 'string' || !row.accessExpiryMemberKey.trim())
   ) throw invalidRow()
   if (
+    row.workloadMemberKey !== undefined &&
+    (typeof row.workloadMemberKey !== 'string' || !row.workloadMemberKey.trim())
+  ) throw invalidRow()
+  if (
     row.accessExpiresAt !== undefined &&
     (typeof row.accessExpiresAt !== 'string' || !Number.isFinite(Date.parse(row.accessExpiresAt)))
   ) throw invalidRow()
@@ -355,6 +359,7 @@ function parseDelivery(names: ChannelAttributes, row: Record<string, unknown> | 
     ...(typeof row.weeklyReportWeekStart === 'string' ? { weeklyReportWeekStart: row.weeklyReportWeekStart } : {}),
     ...(typeof row.accessExpiryMemberKey === 'string' ? { accessExpiryMemberKey: row.accessExpiryMemberKey } : {}),
     ...(typeof row.accessExpiresAt === 'string' ? { accessExpiresAt: row.accessExpiresAt } : {}),
+    ...(typeof row.workloadMemberKey === 'string' ? { workloadMemberKey: row.workloadMemberKey } : {}),
     ...(timeEntryIds ? { timeEntryIds } : {}),
     ...(typeof row.timesheetDueBefore === 'string' ? { timesheetDueBefore: row.timesheetDueBefore } : {}),
     ...(typeof row.fileId === 'string' ? { fileId: row.fileId } : {}),

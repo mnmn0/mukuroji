@@ -7,6 +7,8 @@ import {
 } from '@mukuroji/contracts'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import { useAvailabilityOutlookQuery } from '../../features/calendar-time-off/queries/useAvailabilityOutlookQuery'
+import { AvailabilityOutlookFieldContainer } from '../../features/calendar-time-off/ui/AvailabilityOutlookFieldContainer'
 import type { MyWeekAnswerDrafts } from '../../features/time-tracking/model/myWeekQuestions'
 import { createWeekPeriod, resolveBrowserTimeZone, resolveWeekStart, shiftWeek } from '../../features/time-tracking/model/timePeriod'
 import { useMyWeekReads } from '../../features/time-tracking/queries/useMyWeekReads'
@@ -74,6 +76,10 @@ export function MyTimePage() {
   )
   // The week is laid out only once the Workspace week start is known.
   const reads = useMyWeekReads(accessToken, workspace.userKey, week, enabled && calendarSettings.settings !== undefined)
+  // The report covers the week shown, so its outlook is the week after it.
+  const outlookWeekStart = shiftWeek(weekStart, 1, weekStartDay)
+  // Shares the field's request, so an expired Enterprise session there leads to signing in again.
+  const outlook = useAvailabilityOutlookQuery(enabled && calendarSettings.settings ? accessToken : undefined, outlookWeekStart)
 
   useEffect(() => {
     document.title = `${t('timeTracking.myTime.title')} | ${t('app.title')}`
@@ -92,7 +98,7 @@ export function MyTimePage() {
   }
 
   return (
-    <WorkspaceRouteContent sessionErrors={[calendarSettings.error, categories.error, ...reads.sessionErrors]}>
+    <WorkspaceRouteContent sessionErrors={[calendarSettings.error, categories.error, outlook.error, ...reads.sessionErrors]}>
       <TimeEntryCategoryContext value={categorySettings}>
         {calendarSettings.settings ? (
           <>
@@ -124,6 +130,19 @@ export function MyTimePage() {
                 void navigate(createMyTimePath(nextWeekStart, true), { replace: true })
               }}
               reads={reads}
+              {...(accessToken
+                ? {
+                  slots: {
+                    nextWeekOutlook: (
+                      <AvailabilityOutlookFieldContainer
+                        accessToken={accessToken}
+                        locale={workspace.locale}
+                        weekStart={outlookWeekStart}
+                      />
+                    ),
+                  },
+                }
+                : {})}
               teams={workspace.teams}
               week={week}
             />

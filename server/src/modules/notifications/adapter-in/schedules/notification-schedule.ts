@@ -49,6 +49,11 @@ import {
 } from '../../application/timesheet-reminders'
 import type { ScheduledWeeklyReportReader } from '../../application/ports/weekly-report-reminder-reader'
 import {
+  evaluateWorkloadOverloadAlerts,
+  type ScheduledWorkloadOverloadReader,
+  type WorkloadOverloadAlertCandidate,
+} from '../../application/workload-overload-alerts'
+import {
   BudgetThresholdPartialReadError,
   evaluateBudgetThresholdAlerts,
   type BudgetThresholdAlertCandidate,
@@ -170,6 +175,11 @@ export type NotificationScheduleRunOptions = {
    * (ADR 0105).
    */
   budgetThresholdReader?: ScheduledBudgetThresholdReader
+  /**
+   * Reads members allocated beyond their capacity in the coming weeks; without it no workload
+   * overload alert is emitted (ADR 0135).
+   */
+  workloadOverloadReader?: ScheduledWorkloadOverloadReader
   /**
    * Workspace Audit pseudonym key that names the member in an access expiry notice. Without it the
    * key is read from `MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY` when a notice is due.
@@ -324,6 +334,15 @@ export const BUDGET_THRESHOLD_REASON = 'budget-threshold'
 /** Local hour, in the Workspace time zone, of the one hourly run per day that checks budget use. */
 export const BUDGET_THRESHOLD_CHECK_HOUR = 9
 
+/** Audit event type that tells Team managers a member is allocated beyond capacity (ADR 0135). */
+export const WORKLOAD_OVERLOADED_EVENT_TYPE = 'workload.overloaded'
+
+/** Recipient reason of a workload overload alert to a Team manager. */
+export const WORKLOAD_OVERLOAD_REASON = 'workload-overload'
+
+/** Local hour, in the Workspace time zone, of the one hourly run per day that checks workload. */
+export const WORKLOAD_OVERLOAD_CHECK_HOUR = 9
+
 /** Audit summary of a budget threshold alert, which names no amount or percentage. */
 const BUDGET_THRESHOLD_AUDIT_SUMMARY = 'Project budget reached its alert threshold'
 
@@ -346,6 +365,7 @@ const maximumPlanningNotificationOffsetHours = 24 * 365
  * @param weeklyReportReader Optional roster and submission reader for weekly report reminders.
  * @param memberAccessExpiryReader Optional reader of members whose access ends soon.
  * @param budgetThresholdReader Optional reader of Project budget use for threshold alerts.
+ * @param workloadOverloadReader Optional reader of overloaded member weeks for Team managers.
  * @returns An EventBridge-compatible notification schedule handler.
  */
 export function createNotificationScheduleHandler(
@@ -358,6 +378,7 @@ export function createNotificationScheduleHandler(
   weeklyReportReader?: ScheduledWeeklyReportReader,
   memberAccessExpiryReader?: ScheduledMemberAccessExpiryReader,
   budgetThresholdReader?: ScheduledBudgetThresholdReader,
+  workloadOverloadReader?: ScheduledWorkloadOverloadReader,
 ) {
   return async (
     event: NotificationScheduleEvent = {},
@@ -395,6 +416,7 @@ export function createNotificationScheduleHandler(
       ...(weeklyReportReader ? { weeklyReportReader } : {}),
       ...(memberAccessExpiryReader ? { memberAccessExpiryReader } : {}),
       ...(budgetThresholdReader ? { budgetThresholdReader } : {}),
+      ...(workloadOverloadReader ? { workloadOverloadReader } : {}),
       reminderPolicy: readReminderPolicyDefaultsFromEnvironment(),
     })
 }
@@ -742,10 +764,12 @@ export async function runNotificationSchedule(
   // cannot hold them back. Each alert has one event per budget and threshold, so a Project past its
   // threshold is told once, and again only after its budget changes. One Workspace failing does not
   // stop the others; the run still fails afterwards, and its retry finds the alerts already written.
+  // A failed daily check is rethrown only after the later daily checks ran, so a persistent
+  // budget read failure cannot hold back workload alerts.
+  let dailyCheckFailure: unknown
   const budgetThresholdReader = options.budgetThresholdReader
   if (budgetThresholdReader && isTimesheetReminderHour(now, BUDGET_THRESHOLD_CHECK_HOUR)) {
     const workspaceIds = [...new Set((await listTeams()).map((team) => team.workspaceId))].sort()
-    let failure: unknown
     for (const workspaceId of workspaceIds) {
       try {
         let statuses: readonly ScheduledProjectBudgetStatus[]
@@ -769,11 +793,38 @@ export async function runNotificationSchedule(
         if (partialFailure) throw partialFailure
       } catch (error) {
         console.error('Budget threshold check failed for a Workspace.', error instanceof Error ? error.name : 'unknown error')
-        failure ??= error
+        dailyCheckFailure ??= error
       }
     }
-    if (failure !== undefined) throw failure
   }
+
+  // Workload is checked once a day, last, so a failed read cannot hold back other notifications.
+  // Each alert has one event per Team, member, and week, so managers hear of a week once, when it
+  // first goes over capacity. One Workspace failing does not stop the others (ADR 0135).
+  const workloadOverloadReader = options.workloadOverloadReader
+  if (workloadOverloadReader && isTimesheetReminderHour(now, WORKLOAD_OVERLOAD_CHECK_HOUR)) {
+    const workspaceIds = [...new Set((await listTeams()).map((team) => team.workspaceId))].sort()
+    // Read only when an alert is due, so a run with no overloaded member needs no key.
+    let pseudonymKey = options.workspaceAuditPseudonymKey
+    for (const workspaceId of workspaceIds) {
+      try {
+        const overloads = await workloadOverloadReader.listOverloads(workspaceId, now)
+        for (const candidate of evaluateWorkloadOverloadAlerts(workspaceId, overloads)) {
+          pseudonymKey ??= readWorkspaceAuditPseudonymKey()
+          await putScheduledAuditEvent(
+            options.documentClient,
+            auditEventsTableName,
+            createWorkloadOverloadAuditEvent(candidate, pseudonymKey, now, auditRetentionDays, options.requestId),
+            result,
+          )
+        }
+      } catch (error) {
+        console.error('Workload overload check failed for a Workspace.', error instanceof Error ? error.name : 'unknown error')
+        dailyCheckFailure ??= error
+      }
+    }
+  }
+  if (dailyCheckFailure !== undefined) throw dailyCheckFailure
 
   return result
 }
@@ -1704,6 +1755,86 @@ function createBudgetThresholdAuditEvent(
       budgetThresholdPercent: candidate.thresholdPercent,
       budgetConsumedPercent: candidate.consumedPercent,
       notificationCandidates: candidate.recipientMemberKeys.map((memberKey) => ({ memberKey, reason: BUDGET_THRESHOLD_REASON })),
+    },
+    expiresAt: calculateAuditExpiresAt(occurredAt, auditRetentionDays),
+    outboxStatus: 'pending',
+  })
+}
+
+/**
+ * Creates the audit event that tells a Team's managers a member is allocated beyond capacity in a
+ * week (ADR 0135).
+ *
+ * The event ID is derived from the Workspace, Team, member, and week, so later daily runs are
+ * duplicates and the managers hear of a week once. The event carries only the member's name, the
+ * week, and the percentage, which the Team's workload page already shows its managers.
+ *
+ * @param candidate - Team, member, week, use, and recipients.
+ * @param pseudonymKey - Workspace Audit pseudonym key.
+ * @param now - Schedule execution instant.
+ * @param auditRetentionDays - Audit event retention.
+ * @param requestId - Schedule execution ID.
+ * @returns Audit event row.
+ */
+function createWorkloadOverloadAuditEvent(
+  candidate: WorkloadOverloadAlertCandidate,
+  pseudonymKey: string,
+  now: Date,
+  auditRetentionDays: number,
+  requestId?: string,
+) {
+  // Member keys are email addresses, and the entity ID is shown in Audit views and exports, so it
+  // names the member by the keyed Workspace member pseudonym; the key stays in private metadata.
+  const memberEntityId = createWorkspaceMemberAuditEntityId(candidate.workspaceId, candidate.memberKey, pseudonymKey)
+  const entityId = `team/${candidate.teamId}/workload/${memberEntityId}/${candidate.weekStart}`
+  const occurredAt = now.toISOString()
+  const idempotencyDigest = createHash('sha256').update([
+    candidate.workspaceId,
+    entityId,
+    WORKLOAD_OVERLOADED_EVENT_TYPE,
+  ].join('\0')).digest('hex')
+  const context = createMutationAuditContext({
+    workspaceId: candidate.workspaceId,
+    actor: {
+      id: scheduleActorId,
+      kind: 'system',
+      displayName: 'Mukuroji notification schedule',
+    },
+    idempotencyKey: `notification-schedule-v1:${idempotencyDigest}`,
+    occurredAt,
+    request: {
+      method: 'SCHEDULE',
+      path: '/internal/notification-schedule',
+      body: { entityId, teamId: candidate.teamId, reason: WORKLOAD_OVERLOAD_REASON },
+    },
+    source: {
+      kind: 'system',
+      method: 'SCHEDULE',
+      route: '/internal/notification-schedule',
+      ...(requestId ? { requestId } : {}),
+    },
+  })
+  const percent = String(candidate.utilizationPercent)
+  const message = candidate.displayName
+    ? createNotificationMessage('workload.overloaded', { member: candidate.displayName, weekStart: candidate.weekStart, percent })
+    : createNotificationMessage('workload.overloaded-unnamed', { weekStart: candidate.weekStart, percent })
+  return createAuditEvent({
+    context,
+    eventType: WORKLOAD_OVERLOADED_EVENT_TYPE,
+    entity: { type: 'workload-member-week', id: entityId },
+    action: 'overloaded',
+    changes: [],
+    summary: formatNotificationMessage(message, 'en'),
+    metadata: {
+      notificationMessage: message,
+      actorMemberKey: scheduleActorMemberKey,
+      // A Team workload event is delivered to recipients who can still read the Team's workload.
+      teamId: candidate.teamId,
+      deepLink: `/teams/${encodeURIComponent(candidate.teamId)}/members`,
+      workloadMemberKey: candidate.memberKey,
+      workloadWeekStart: candidate.weekStart,
+      workloadUtilizationPercent: candidate.utilizationPercent,
+      notificationCandidates: candidate.recipientMemberKeys.map((memberKey) => ({ memberKey, reason: WORKLOAD_OVERLOAD_REASON })),
     },
     expiresAt: calculateAuditExpiresAt(occurredAt, auditRetentionDays),
     outboxStatus: 'pending',
