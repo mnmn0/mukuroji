@@ -8,7 +8,7 @@ import type {
   ProjectPrecedentReader,
 } from '../../modules/precedent-search'
 import { ProjectDataError } from '../../modules/directory'
-import { currentWorkItemWebLinks, type TeamIssueResponseItem } from '../../modules/work-items'
+import { currentWorkItemWebLinks, type TeamIssueResponseItem, WorkItemConfigurationError } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import {
@@ -252,11 +252,17 @@ async function readProjectWorkItems(
   }
   /**
    * Reads the Team's WBS for a Team of at most `maxItems` Work Items, and whether no parent
-   * changed after the revision the WBS was read at, so its parents are of one moment.
+   * changed after the revision the WBS was read at, so its parents are of one moment. A revision
+   * read that fails for now answers 503 like a WBS read does, so the procedure is incomplete.
    */
   const readNodes = async (maxItems: number) => {
-    const hierarchy = await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable, maxItems)
-    return { nodes: hierarchy.nodes, settled: (await readGraphRevision()) === hierarchy.graphRevision }
+    try {
+      const hierarchy = await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable, maxItems)
+      return { nodes: hierarchy.nodes, settled: (await readGraphRevision()) === hierarchy.graphRevision }
+    } catch (error) {
+      if (!(error instanceof WorkItemConfigurationError) || error.status !== 503) throw error
+      throw new ProjectDataError(503, error.code, error.message)
+    }
   }
   let byId = new Map<string, TeamIssueResponseItem>()
   let nodes: WorkItemOrderNode[] = []

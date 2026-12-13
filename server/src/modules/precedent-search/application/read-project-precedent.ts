@@ -96,7 +96,8 @@ export async function readProjectPrecedent(
       name: project.name,
       tags: [...tags],
       ...(purpose ? { purpose } : {}),
-      closed: project.lifecycleState === 'closed',
+      // The charter is read consistently, so a Project reopened just now is not taken as closed.
+      closed: (charter.lifecycleState ?? project.lifecycleState) === 'closed',
       retrospective: retrospective?.status === 'confirmed' ? 'confirmed' : 'unconfirmed',
       ...(retrospective?.summary ? { summary: retrospective.summary } : {}),
       lessons: (retrospective?.lessons ?? []).map((lesson) => ({ kind: lesson.kind, text: lesson.text })),

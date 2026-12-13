@@ -12,6 +12,7 @@ import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { InMemoryPlanningClient, PlanningError } from '../modules/planning/planning'
 import { ProjectDataError } from '../modules/directory'
+import { WorkItemConfigurationError } from '../modules/work-items'
 import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
@@ -132,6 +133,36 @@ test('rejects a blank question', async () => {
 })
 
 /**
+ * Tells whether a response body is a procedure whose steps each name their Work Item.
+ *
+ * @param value - Parsed response body.
+ * @returns Whether the body has a schema version and steps with string Work Item IDs.
+ */
+function isPrecedentProcedure(value: unknown): value is ProjectPrecedentResponse {
+  if (typeof value !== 'object' || value === null) return false
+  const steps: unknown = Reflect.get(value, 'steps')
+  return typeof Reflect.get(value, 'schemaVersion') === 'number' &&
+    Array.isArray(steps) &&
+    steps.every((step: unknown) =>
+      typeof step === 'object' && step !== null && typeof Reflect.get(step, 'workItemId') === 'string')
+}
+
+/**
+ * Reads a past Project's procedure through the API, failing here when the read does not answer
+ * with a procedure, rather than in a later copy request.
+ *
+ * @param projectId - The fake Team's Project read.
+ * @returns The procedure.
+ */
+async function readPrecedentProcedure(projectId: string): Promise<ProjectPrecedentResponse> {
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')
+  expect(response.status).toBe(200)
+  const body: unknown = await response.json()
+  if (!isPrecedentProcedure(body)) throw new Error('The precedent read did not answer with a procedure.')
+  return body
+}
+
+/**
  * Finds a Project of the fake Team with its Work Items.
  *
  * @returns The Project ID and its Work Items.
@@ -239,7 +270,7 @@ test('creates a proposed Project with the chosen steps of a precedent and keeps 
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const [firstStep] = procedure.steps
   if (!firstStep) throw new Error('The fake Project has no step.')
   const body = {
@@ -304,7 +335,7 @@ test('writes each copied Work Item only while the caller keeps their authorizati
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const body = { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: procedure.steps.map((step) => step.workItemId) }
 
   const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-lost')
@@ -331,7 +362,7 @@ test('refuses a precedent copy whose Work Item hierarchy cannot be read whole, b
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const [firstStep] = procedure.steps
   if (!firstStep) throw new Error('The fake Project has no step.')
   // The Team grew past the hierarchy read limit after the procedure was shown.
@@ -367,7 +398,7 @@ test('refuses a precedent copy when the Work Item list and the WBS name differen
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const [firstStep] = procedure.steps
   if (!firstStep) throw new Error('The fake Project has no step.')
   // Each WBS read misses the Project's Work Items, as if they moved out after the list was read.
@@ -412,7 +443,7 @@ test('reads the list again after the WBS, and refuses a copy while the Project\'
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const [firstStep] = procedure.steps
   if (!firstStep) throw new Error('The fake Project has no step.')
   // Every list read sees the Project's Work Items one edit later, as if a member kept renaming
@@ -463,7 +494,7 @@ test('refuses a copy while parents keep moving after each WBS read', async () =>
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const [firstStep] = procedure.steps
   if (!firstStep) throw new Error('The fake Project has no step.')
   // A parent move lands with every revision read, so no WBS read is of one moment. A move does
@@ -486,6 +517,42 @@ test('refuses a copy while parents keep moving after each WBS read', async () =>
   })
   const body = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [firstStep.workItemId] }
   const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-moving')
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
+  expect(createdProjects).toEqual([])
+})
+
+test('marks a procedure incomplete and refuses its copy while the relation graph revision cannot be read', async () => {
+  const createdProjects: unknown[] = []
+  configureFakeProjectClients(true, {
+    projectLifecycleStates: { 'core-team/refero': 'closed' },
+    role: 'manager',
+    workspaceRole: 'admin',
+    projectCreateHook: (input) => {
+      createdProjects.push(input)
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const [firstStep] = (await readPrecedentProcedure(projectId)).steps
+  if (!firstStep) throw new Error('The fake Project has no step.')
+  const workItemConfigurations = getTestAppDependencies().workItems.workItemConfigurations
+  setTestAppDependencies({
+    workItemConfigurations: {
+      ...workItemConfigurations,
+      /**
+       * Fails the revision read the way the adapter reports a throttled read.
+       *
+       * @returns Never; the read always fails.
+       */
+      async getRelationGraphRevision() {
+        throw new WorkItemConfigurationError(503, 'WorkItemRelationGraphUnavailable', 'Retry the request.')
+      },
+    },
+  })
+  // Reading the procedure still answers, marked incomplete.
+  expect((await readPrecedentProcedure(projectId)).incomplete).toBe(true)
+  const body = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [firstStep.workItemId] }
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-revision-down')
   expect(response.status).toBe(409)
   expect(await response.json()).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
   expect(createdProjects).toEqual([])
@@ -514,7 +581,7 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const body = { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: procedure.steps.map((step) => step.workItemId) }
   const path = `/api/teams/core-team/projects/${projectId}/precedent/copies`
   // The first attempt creates the Project and stops before its Work Items.
@@ -595,13 +662,14 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
  *
  * @param archive - When a member archives the copy's top-level Work Item: never, before the
  *   retry, or while the retry reads the WBS for the ranks; deletes it during that read; or
- *   archives it during that read and restores it right after. An archived or deleted one leaves
- *   the retry reading the WBS still cut at the limit; a restored one, the whole WBS.
+ *   archives it during that read and restores it right after; or archives it before the retry
+ *   and restores it before that read. An archived or deleted one leaves the retry reading the WBS
+ *   still cut at the limit; a restored one, the whole WBS.
  * @returns The retry's status, the Work Items it placed, the copy's charter afterwards, and a
  *   second retry that reads the WBS whole.
  */
-async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry' | 'restoredAfterRead') {
-  const stepCount = archive === 'never' || archive === 'restoredAfterRead' ? 2 : 1
+async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry' | 'restoredAfterRead' | 'restoredBeforeRead') {
+  const stepCount = archive === 'never' || archive === 'restoredAfterRead' || archive === 'restoredBeforeRead' ? 2 : 1
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let createdWorkItems = 0
   // Whether the copy's Work Items exist, as they do once the first attempt created them.
@@ -638,7 +706,7 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   expect(procedure.steps.length).toBe(stepCount)
   const body = { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: procedure.steps.map((step) => step.workItemId) }
   const path = `/api/teams/core-team/projects/${projectId}/precedent/copies`
@@ -650,8 +718,8 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   if (!readEntries) throw new Error('The fake has no hierarchy read.')
   const workItemConfigurations = getTestAppDependencies().workItems.workItemConfigurations
   const replaceParent = workItemConfigurations.replaceParent.bind(workItemConfigurations)
-  // Each placement the copy wrote: the Work Item and the rank it was given, if any.
-  const placements: { workItemId: string, hierarchyRank?: string }[] = []
+  // Each placement the copy wrote: the Work Item, the Project it was placed under, and its rank.
+  const placements: { workItemId: string, assignedProjectId?: string, hierarchyRank?: string }[] = []
   setTestAppDependencies({
     workItemConfigurations: {
       ...workItemConfigurations,
@@ -666,7 +734,11 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
        * @returns The fake's placement result.
        */
       async replaceParent(workspaceId, teamId, input, conditionChecks, options) {
-        placements.push({ workItemId: input.child.workItemId, ...(input.hierarchyRank ? { hierarchyRank: input.hierarchyRank } : {}) })
+        placements.push({
+          workItemId: input.child.workItemId,
+          ...(input.child.assignedProjectId ? { assignedProjectId: input.child.assignedProjectId } : {}),
+          ...(input.hierarchyRank ? { hierarchyRank: input.hierarchyRank } : {}),
+        })
         return replaceParent(workspaceId, teamId, input, conditionChecks, options)
       },
     },
@@ -705,6 +777,8 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
         const entries = await readEntries(directoryId, teamId, limit)
         const [template] = entries
         if (!template) return entries
+        // Restored after the retry read it as archived, and before this read for the ranks.
+        if (archive === 'restoredBeforeRead' && readingCopy) archived = false
         if (!truncateRanks) {
           // The whole WBS holds the copy's unarchived Work Items, which the fake lists once created;
           // one archived while this read ran, and restored right after it, is left out too.
@@ -733,9 +807,9 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   expect(unfinished.charter.precedentProjectId).toBeUndefined()
   const created = createdWorkItems
   copiedExist = true
-  archived = archive === 'beforeRetry'
+  archived = archive === 'beforeRetry' || archive === 'restoredBeforeRead'
   // Without the archived Work Item to leave out, the retry reads the WBS whole.
-  truncateRanks = archive !== 'never' && archive !== 'restoredAfterRead'
+  truncateRanks = archive !== 'never' && archive !== 'restoredAfterRead' && archive !== 'restoredBeforeRead'
   placements.length = 0
   const resumed = await request(path, 'POST', body, 'copy-cut')
   // Nothing was created again.
@@ -763,7 +837,13 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
 test('does not finish a precedent copy whose top-level Work Items could not all be ranked, and ranks them on a retry', async () => {
   const retry = await copyPrecedentAfterCutRanks('never')
   expect(retry.status).toBe(201)
-  expect(retry.placements).toContainEqual({ workItemId: `${retry.copyId}_wbs_0`, hierarchyRank: expect.any(String) })
+  expect(retry.placements).toContainEqual({
+    workItemId: `${retry.copyId}_wbs_0`,
+    assignedProjectId: retry.copyId,
+    hierarchyRank: expect.any(String),
+  })
+  // Every placement names the copy's Project, never the past one.
+  expect(retry.placements.map((placement) => placement.assignedProjectId)).toEqual(retry.placements.map(() => retry.copyId))
   expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
 })
 
@@ -800,6 +880,17 @@ test('does not finish a precedent copy whose top-level Work Item was restored af
   expect(again.precedentProjectId).toBe(retry.precedentProjectId)
 })
 
+test('ranks a precedent copy\'s top-level Work Item restored after the retry read it as archived', async () => {
+  const retry = await copyPrecedentAfterCutRanks('restoredBeforeRead')
+  expect(retry.status).toBe(201)
+  expect(retry.placements).toContainEqual({
+    workItemId: `${retry.copyId}_wbs_0`,
+    assignedProjectId: retry.copyId,
+    hierarchyRank: expect.any(String),
+  })
+  expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
+})
+
 test('fills the charter of a copy whose lifecycle moved before it finished, and returns the finished copy once the Team outgrew its WBS', async () => {
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let failCreates = true
@@ -821,7 +912,7 @@ test('fills the charter of a copy whose lifecycle moved before it finished, and 
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const body = {
     name: 'Billing again',
     startDate: '2027-01-04',
@@ -897,7 +988,7 @@ test('refuses to copy a Project that is not closed', async () => {
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   // Its procedure can still be read; only copying it is refused.
   const [firstStep] = procedure.steps
   if (!firstStep) throw new Error('The fake Project has no step.')
@@ -922,7 +1013,7 @@ test('refuses a finished copy again once the past Project was reopened, read con
     },
   })
   const { projectId } = await readFakeProject()
-  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const procedure = await readPrecedentProcedure(projectId)
   const [firstStep] = procedure.steps
   if (!firstStep) throw new Error('The fake Project has no step.')
   const body = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [firstStep.workItemId] }
@@ -951,6 +1042,51 @@ test('refuses a finished copy again once the past Project was reopened, read con
   const again = await request(path, 'POST', body, 'copy-reopened')
   expect(again.status).toBe(400)
   expect(await again.json()).toMatchObject({ code: 'InvalidPrecedentCopy', message: 'Only a closed Project can be copied.' })
+})
+
+test('refuses a new precedent copy when the past Project is reopened between its two consistent reads', async () => {
+  const createdProjects: unknown[] = []
+  configureFakeProjectClients(true, {
+    projectLifecycleStates: { 'core-team/refero': 'closed' },
+    role: 'manager',
+    workspaceRole: 'admin',
+    projectCreateHook: (input) => {
+      createdProjects.push(input)
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const [firstStep] = (await readPrecedentProcedure(projectId)).steps
+  if (!firstStep) throw new Error('The fake Project has no step.')
+  // The first consistent read sees the past Project closed; it is reopened before the procedure
+  // reads it again, while the directory listing still says closed.
+  const projectDirectory = getTestAppDependencies().workspace.projectDirectory
+  const readCharter = projectDirectory.getProjectCharter.bind(projectDirectory)
+  let pastCharterReads = 0
+  setTestAppDependencies({
+    projectDirectory: {
+      ...projectDirectory,
+      /**
+       * Reads a charter, with the past Project reopened after its first read.
+       *
+       * @param directoryId - The Workspace whose Project is read.
+       * @param teamId - The Team that owns the Project.
+       * @param readProjectId - The Project whose charter is read.
+       * @returns The stored charter state, the past Project's as active from the second read on.
+       */
+      async getProjectCharter(directoryId, teamId, readProjectId) {
+        const state = await readCharter(directoryId, teamId, readProjectId)
+        if (readProjectId !== projectId) return state
+        pastCharterReads += 1
+        return pastCharterReads === 1 ? state : { ...state, lifecycleState: 'active' }
+      },
+    },
+  })
+  const body = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [firstStep.workItemId] }
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-reopened-midway')
+  expect(response.status).toBe(400)
+  expect(await response.json()).toMatchObject({ code: 'InvalidPrecedentCopy', message: 'Only a closed Project can be copied.' })
+  expect(pastCharterReads).toBeGreaterThanOrEqual(2)
+  expect(createdProjects).toEqual([])
 })
 
 test('refuses a precedent copy from a member who cannot create Projects, or with an unknown step', async () => {

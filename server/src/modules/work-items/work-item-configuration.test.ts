@@ -1496,6 +1496,41 @@ test('preserves unexpected usage validation failures after releasing the lock', 
   expect(sentCommands).toEqual(['PutCommand', 'DeleteCommand'])
 })
 
+test('reports a throttled or failed relation graph revision read as temporarily unavailable', async () => {
+  const failures: unknown[] = [
+    Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' }),
+    Object.assign(new Error('Service failed'), { name: 'UnknownError', $metadata: { httpStatusCode: 500 } }),
+  ]
+  const accessDenied = Object.assign(new Error('Denied'), { name: 'AccessDeniedException', $metadata: { httpStatusCode: 400 } })
+  let failure: unknown
+  const documentClient = {
+    /**
+     * Fails every read with the current failure.
+     *
+     * @returns Never; the read always fails.
+     */
+    async send() {
+      throw failure
+    },
+  } as unknown as DynamoDBDocumentClient
+  const client = new DynamoDbWorkItemConfigurationClient(
+    'configuration-table',
+    'work-items-table',
+    documentClient,
+    {} as DynamoDBClient,
+  )
+
+  for (const transient of failures) {
+    failure = transient
+    const caught = await client.getRelationGraphRevision('workspace-1', 'core-team').catch((error: unknown) => error)
+    expect(caught).toBeInstanceOf(WorkItemConfigurationError)
+    expect(caught).toMatchObject({ status: 503, code: 'WorkItemRelationGraphUnavailable' })
+  }
+  // A failure a retry cannot fix is passed on as it is.
+  failure = accessDenied
+  expect(await client.getRelationGraphRevision('workspace-1', 'core-team').catch((error: unknown) => error)).toBe(accessDenied)
+})
+
 test('reads zero and the stored canonical relation graph revision consistently', async () => {
   const reads: Record<string, unknown>[] = []
   let storedRevision: number | undefined

@@ -3305,16 +3305,28 @@ export class DynamoDbWorkItemConfigurationClient implements WorkItemConfiguratio
    * @param workspaceId - Workspace that owns the relation graph.
    * @param teamId - Team whose relation graph is read.
    * @returns Current positive revision, or zero before graph metadata exists.
+   * @throws WorkItemConfigurationError `503 WorkItemRelationGraphUnavailable` when DynamoDB
+   *   throttles the read or fails on its side, so a caller can retry or report it as temporary.
    */
   async getRelationGraphRevision(workspaceId: string, teamId: string): Promise<number> {
-    const response = await this.documentClient.send(new GetCommand({
-      TableName: this.tableName,
-      Key: {
-        scopeKey: createWorkItemConfigurationScopeKey(workspaceId, 'team', teamId),
-        recordKey: RELATION_GRAPH_RECORD_KEY,
-      },
-      ConsistentRead: true,
-    }))
+    let response: GetCommandOutput
+    try {
+      response = await this.documentClient.send(new GetCommand({
+        TableName: this.tableName,
+        Key: {
+          scopeKey: createWorkItemConfigurationScopeKey(workspaceId, 'team', teamId),
+          recordKey: RELATION_GRAPH_RECORD_KEY,
+        },
+        ConsistentRead: true,
+      }))
+    } catch (error) {
+      if (!isTransientDynamoDbReadError(error)) throw error
+      throw new WorkItemConfigurationError(
+        503,
+        'WorkItemRelationGraphUnavailable',
+        'The relation graph revision could not be read now. Retry the request.',
+      )
+    }
     if (!response.Item) {
       return 0
     }
@@ -5157,4 +5169,28 @@ function toPersistenceError(error: unknown) {
     code,
     'Work Item configuration storage is unavailable.',
   )
+}
+
+/** DynamoDB error names that mean a read can succeed when it is sent again. */
+const TRANSIENT_DYNAMODB_READ_ERROR_NAMES = [
+  'ProvisionedThroughputExceededException',
+  'ThrottlingException',
+  'RequestLimitExceeded',
+  'InternalServerError',
+  'TimeoutError',
+]
+
+/**
+ * Tells whether a DynamoDB read failed for a reason a later attempt can get past: throttling, a
+ * timeout, or a failure on the service side.
+ *
+ * @param error - Error thrown by the DynamoDB document client.
+ * @returns Whether the read is worth sending again.
+ */
+function isTransientDynamoDbReadError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  if (TRANSIENT_DYNAMODB_READ_ERROR_NAMES.includes(error.name)) return true
+  const metadata: unknown = Reflect.get(error, '$metadata')
+  const status = typeof metadata === 'object' && metadata !== null ? Reflect.get(metadata, 'httpStatusCode') : undefined
+  return typeof status === 'number' && status >= 500
 }

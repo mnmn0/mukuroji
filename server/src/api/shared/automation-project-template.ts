@@ -430,9 +430,14 @@ async function createTemplateWorkItemRanks(
       if (!current || current.archivedAt !== undefined) archivedIds.add(workItemId)
     }
   }
-  /** Whether a Work Item is an archived one the required ranks leave out. */
-  const leftOut = (workItem: ExpandedProjectTemplateWorkItem) =>
-    required !== undefined && archivedIds.has(createdIds[workItem.index] ?? '')
+  /**
+   * Whether a Work Item is an archived one the required ranks leave out. One the WBS lists was
+   * restored since it was read as archived, so it is ranked.
+   */
+  const leftOut = (workItem: ExpandedProjectTemplateWorkItem) => {
+    const workItemId = createdIds[workItem.index] ?? ''
+    return required !== undefined && archivedIds.has(workItemId) && !currentRanks.has(workItemId)
+  }
   const topLevelRanks = workItems
     .filter((workItem) => workItem.parentIndex === undefined && !leftOut(workItem))
     .map((workItem) => currentRanks.get(createdIds[workItem.index] ?? ''))

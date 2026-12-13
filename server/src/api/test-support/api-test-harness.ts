@@ -3456,6 +3456,19 @@ function configureFakeProjectClients(
             message: 'Issue was not found.',
           }
         }
+        // A Work Item this fake created reads back as stored, its Project and schedule included.
+        const stored = createdTeamIssues.get(teamId)?.find((issue) => issue.id === issueId)
+        if (stored) {
+          return {
+            issue: {
+              ...stored,
+              ...(options.detailArchivedIssueIds?.includes(issueId)
+                ? { archivedAt: '2026-06-09T00:00:00.000Z', archivedBy: 'demo@example.com' }
+                : {}),
+            },
+            activity: [],
+          }
+        }
         const workflowStatusId = options.detailWorkflowStatusIds?.[detailReadIndex] ??
           options.detailWorkflowStatusId ??
           'in-progress'
