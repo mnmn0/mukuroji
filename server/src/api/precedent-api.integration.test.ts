@@ -12,7 +12,8 @@ import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { InMemoryPlanningClient, PlanningError } from '../modules/planning/planning'
 import { ProjectDataError } from '../modules/directory'
-import { WorkItemConfigurationError } from '../modules/work-items'
+import { createTeamIssueAuditEntityId, WorkItemConfigurationError } from '../modules/work-items'
+import { createAuditEvent } from '../modules/audit'
 import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
@@ -163,6 +164,31 @@ async function readPrecedentProcedure(projectId: string): Promise<ProjectPrecede
 }
 
 /**
+ * Whether a parsed response body is a created copy, so a test reads its fields as sent.
+ *
+ * @param value - Parsed response body.
+ * @returns Whether the body names the copy's Team, Project, name, link, and Work Item count.
+ */
+function isPrecedentCopy(value: unknown): value is CreateProjectFromPrecedentResponse {
+  if (typeof value !== 'object' || value === null) return false
+  return ['teamId', 'projectId', 'name', 'href'].every((key) => typeof Reflect.get(value, key) === 'string') &&
+    Number.isSafeInteger(Reflect.get(value, 'workItemCount'))
+}
+
+/**
+ * Reads a copy response, failing here when it does not answer 201 with a created copy.
+ *
+ * @param response - Response of a copy request.
+ * @returns The created copy.
+ */
+async function readPrecedentCopy(response: Response): Promise<CreateProjectFromPrecedentResponse> {
+  expect(response.status).toBe(201)
+  const body: unknown = await response.json()
+  if (!isPrecedentCopy(body)) throw new Error('The copy request did not answer with a created copy.')
+  return body
+}
+
+/**
  * Finds a Project of the fake Team with its Work Items.
  *
  * @returns The Project ID and its Work Items.
@@ -257,7 +283,11 @@ test('creates a proposed Project with the chosen steps of a precedent and keeps 
   const createdProjects: Record<string, unknown>[] = []
   // The fake directory reads this list on every call, so a created Project is listed afterwards.
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+  // The Work Items the copy creates: their titles and the Project they are created in.
+  const createdWorkItems: { title: string, assignedProjectId?: string }[] = []
   configureFakeProjectClients(true, {
+    // Two steps, of which only the first is chosen, so a copy of both would show.
+    teamIssueCount: 2,
     projectLifecycleStates: { 'core-team/refero': 'closed' },
     role: 'manager',
     workspaceRole: 'admin',
@@ -268,11 +298,16 @@ test('creates a proposed Project with the chosen steps of a precedent and keeps 
         directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
       }
     },
+    issueCreateHook: (input) => {
+      const { title, assignedProjectId } = input
+      if (typeof title !== 'string') throw new Error('A created Work Item has no title.')
+      createdWorkItems.push({ title, ...(typeof assignedProjectId === 'string' ? { assignedProjectId } : {}) })
+    },
   })
   const { projectId } = await readFakeProject()
   const procedure = await readPrecedentProcedure(projectId)
-  const [firstStep] = procedure.steps
-  if (!firstStep) throw new Error('The fake Project has no step.')
+  const [firstStep, secondStep] = procedure.steps
+  if (!firstStep || !secondStep) throw new Error('The fake Project has fewer than two steps.')
   const body = {
     name: 'Billing again',
     startDate: '2027-01-04',
@@ -281,15 +316,16 @@ test('creates a proposed Project with the chosen steps of a precedent and keeps 
   }
 
   const created = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-1')
-  expect(created.status).toBe(201)
-  const copy = await created.json() as CreateProjectFromPrecedentResponse
+  const copy = await readPrecedentCopy(created)
   expect(copy).toMatchObject({ teamId: 'core-team', name: 'Billing again' })
-  expect(copy.workItemCount).toBeGreaterThan(0)
+  // Only the chosen step is copied, into the new Project.
+  expect(copy.workItemCount).toBe(1)
+  expect(createdWorkItems).toEqual([{ title: firstStep.title, assignedProjectId: copy.projectId }])
   expect(copy.href).toBe(`/projects/${copy.projectId}/overview?teamId=core-team`)
 
   const replay = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-1')
   expect(replay.status).toBe(201)
-  expect((await replay.json() as CreateProjectFromPrecedentResponse).projectId).toBe(copy.projectId)
+  expect((await readPrecedentCopy(replay)).projectId).toBe(copy.projectId)
   const changed = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', {
     ...body,
     startDate: '2027-02-01',
@@ -340,12 +376,18 @@ test('writes each copied Work Item only while the caller keeps their authorizati
 
   const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-lost')
   expect(response.status).toBe(201)
-  expect(workItemCreates).toHaveLength((await response.json() as CreateProjectFromPrecedentResponse).workItemCount)
+  expect(workItemCreates).toHaveLength((await readPrecedentCopy(response)).workItemCount)
   expect(workItemCreates.length).toBeGreaterThan(0)
+  // The caller as the copy writes with them: an active member at the version they hold now.
+  const caller = await getTestAppDependencies().workspace.workspaceAccess.getActiveMember('user#demo@example.com', 'demo@example.com')
+  if (!caller) throw new Error('The fake has no caller member.')
   for (const checks of workItemCreates) {
     expect(checks).toContainEqual(expect.objectContaining({
       ConditionCheck: expect.objectContaining({
-        Key: expect.objectContaining({ recordKey: expect.stringMatching(/^MEMBER#/) }),
+        Key: { workspaceId: 'user#demo@example.com', recordKey: 'MEMBER#demo@example.com' },
+        ConditionExpression: expect.stringContaining('#status = :active AND #version = :expectedVersion'),
+        ExpressionAttributeNames: expect.objectContaining({ '#status': 'status', '#version': 'version' }),
+        ExpressionAttributeValues: expect.objectContaining({ ':active': 'active', ':expectedVersion': caller.version }),
       }),
     }))
   }
@@ -659,7 +701,7 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
   failCreates = false
   const resumed = await request(path, 'POST', body, 'copy-grown')
   expect(resumed.status).toBe(201)
-  expect((await resumed.json() as CreateProjectFromPrecedentResponse).workItemCount).toBeGreaterThan(0)
+  expect((await readPrecedentCopy(resumed)).workItemCount).toBeGreaterThan(0)
   // The past Project's WBS before the Work Items, and the ranks after them, were both read with
   // the room past the usual limit.
   // The past Project's WBS is read first at the usual limit, which tells it is past it.
@@ -690,13 +732,16 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
  * @param archive - When a member archives the copy's top-level Work Item: never, before the
  *   retry, or while the retry reads the WBS for the ranks; deletes it during that read; or
  *   archives it during that read and restores it right after; or archives it before the retry
- *   and restores it before that read. An archived or deleted one leaves the retry reading the WBS
- *   still cut at the limit; a restored one, the whole WBS.
+ *   and restores it before that read; or deletes it before the retry. An archived one, or one
+ *   deleted during the read, leaves the retry reading the WBS still cut at the limit; a restored
+ *   one, or one deleted before the retry, the whole WBS.
  * @returns The retry's status, the Work Items it placed, the copy's charter afterwards, and a
  *   second retry that reads the WBS whole.
  */
-async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry' | 'restoredAfterRead' | 'restoredBeforeRead') {
-  const stepCount = archive === 'never' || archive === 'restoredAfterRead' || archive === 'restoredBeforeRead' ? 2 : 1
+async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'duringRetry' | 'deletedDuringRetry' | 'deletedBeforeRetry' | 'restoredAfterRead' | 'restoredBeforeRead') {
+  // Whether the retry reads the WBS whole, so it can rank a second top-level Work Item.
+  const wholeOnRetry = archive === 'never' || archive === 'restoredAfterRead' || archive === 'restoredBeforeRead' || archive === 'deletedBeforeRetry'
+  const stepCount = wholeOnRetry ? 2 : 1
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let createdWorkItems = 0
   // Whether the copy's Work Items exist, as they do once the first attempt created them.
@@ -705,8 +750,10 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   let archived = false
   // Whether the retry has reached the copy's own Work Items, past reading the past Project.
   let readingCopy = false
-  // Whether a member deleted the copy's top-level Work Item while the retry read the WBS.
+  // Whether a member deleted the copy's top-level Work Item, before the retry or while it read the WBS.
   let deleted = false
+  // Creation audit events by ID, kept as the audit table keeps them after a Work Item is deleted.
+  const auditEvents = new Map<string, ReturnType<typeof createAuditEvent>>()
   // Whether the WBS read for the ranks leaves out the copy's first Work Item, archived and restored around it.
   let hideRestored = archive === 'restoredAfterRead'
   configureFakeProjectClients(true, {
@@ -745,9 +792,24 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   if (!readEntries) throw new Error('The fake has no hierarchy read.')
   const workItemConfigurations = getTestAppDependencies().workItems.workItemConfigurations
   const replaceParent = workItemConfigurations.replaceParent.bind(workItemConfigurations)
+  const createTeamIssue = teamIssues.createTeamIssue.bind(teamIssues)
+  const workspaceAuditEvents = getTestAppDependencies().workspace.auditEvents
   // Each placement the copy wrote: the Work Item, the Project it was placed under, and its rank.
   const placements: { workItemId: string, assignedProjectId?: string, hierarchyRank?: string }[] = []
   setTestAppDependencies({
+    auditEvents: {
+      ...workspaceAuditEvents,
+      /**
+       * Reads a creation audit event the copy's Work Items were created with.
+       *
+       * @param _workspaceId - The Workspace whose event is read.
+       * @param eventId - The event's deterministic ID.
+       * @returns The event, or undefined when none was recorded under that ID.
+       */
+      async getEvent(_workspaceId, eventId) {
+        return auditEvents.get(eventId)
+      },
+    },
     workItemConfigurations: {
       ...workItemConfigurations,
       /**
@@ -771,6 +833,32 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
     },
     teamIssues: {
       ...teamIssues,
+      /**
+       * Creates a Work Item and records its creation audit event as the DynamoDB adapter does. A
+       * deleted Work Item cannot be created again under its ID while that event remains, as the
+       * event's conditional write refuses it.
+       *
+       * @param args - The creation as the fake takes it: Workspace, Team, Work Item, member, and
+       *   the creation's audit context.
+       * @returns The fake's creation result.
+       */
+      async createTeamIssue(...args: Parameters<typeof createTeamIssue>) {
+        const [, teamId, input, , context] = args
+        const workItemId = input.idempotencyResourceId
+        if (typeof workItemId === 'string' && typeof teamId === 'string' && context) {
+          const event = createAuditEvent({
+            context,
+            eventType: 'work-item.created',
+            entity: { type: 'work-item', id: createTeamIssueAuditEntityId(teamId, workItemId) },
+            expiresAt: 4_102_444_800,
+          })
+          if (deleted && auditEvents.has(event.eventId)) {
+            throw new ProjectDataError(409, 'ConditionalCheckFailedException', 'The transaction condition failed.')
+          }
+          auditEvents.set(event.eventId, event)
+        }
+        return createTeamIssue(...args)
+      },
       /**
        * Reads a Work Item, with the copy's first one archived or deleted once a member did so.
        *
@@ -809,7 +897,7 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
         if (!truncateRanks) {
           // The whole WBS holds the copy's unarchived Work Items, which the fake lists once created;
           // one archived while this read ran, and restored right after it, is left out too.
-          const hidden = archived || hideRestored
+          const hidden = archived || hideRestored || deleted
           return entries.filter((entry) => !hidden || entry.issue.id !== `${copyId}_wbs_0`)
         }
         // The past Project is read whole; only the ranks, read after the copy's Work Items, are cut.
@@ -835,8 +923,9 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
   const created = createdWorkItems
   copiedExist = true
   archived = archive === 'beforeRetry' || archive === 'restoredBeforeRead'
+  deleted = archive === 'deletedBeforeRetry'
   // Without the archived Work Item to leave out, the retry reads the WBS whole.
-  truncateRanks = archive !== 'never' && archive !== 'restoredAfterRead' && archive !== 'restoredBeforeRead'
+  truncateRanks = !wholeOnRetry
   placements.length = 0
   const resumed = await request(path, 'POST', body, 'copy-cut')
   // Nothing was created again.
@@ -854,21 +943,32 @@ async function copyPrecedentAfterCutRanks(archive: 'never' | 'beforeRetry' | 'du
     const charter = await (await request(charterPath, 'GET')).json() as ProjectCharterState
     return {
       status: again.status,
-      ranked: placements.filter((placement) => placement.hierarchyRank !== undefined).map((placement) => placement.workItemId),
+      ranked: placements.filter((placement) => placement.hierarchyRank !== undefined),
       precedentProjectId: charter.charter.precedentProjectId,
     }
   }
   return { status: resumed.status, placements, copyId, precedentProjectId: projectId, charter: finished.charter, retryAgain }
 }
 
+/**
+ * Expects both of a copy's top-level Work Items ranked, in the order of the past Project's steps.
+ *
+ * @param copyId - The copy's Project ID, which its Work Item IDs start with.
+ * @param placements - Placements the copy wrote.
+ */
+function expectBothStepsRankedInOrder(copyId: string, placements: readonly { workItemId: string, hierarchyRank?: string }[]) {
+  const rankOf = (workItemId: string) => placements.find((placement) => placement.workItemId === workItemId)?.hierarchyRank
+  const first = rankOf(`${copyId}_wbs_0`)
+  const second = rankOf(`${copyId}_wbs_1`)
+  expect(first).toEqual(expect.any(String))
+  expect(second).toEqual(expect.any(String))
+  expect((first ?? '') < (second ?? '')).toBe(true)
+}
+
 test('does not finish a precedent copy whose top-level Work Items could not all be ranked, and ranks them on a retry', async () => {
   const retry = await copyPrecedentAfterCutRanks('never')
   expect(retry.status).toBe(201)
-  expect(retry.placements).toContainEqual({
-    workItemId: `${retry.copyId}_wbs_0`,
-    assignedProjectId: retry.copyId,
-    hierarchyRank: expect.any(String),
-  })
+  expectBothStepsRankedInOrder(retry.copyId, retry.placements)
   // Every placement names the copy's Project, never the past one.
   expect(retry.placements.map((placement) => placement.assignedProjectId)).toEqual(retry.placements.map(() => retry.copyId))
   expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
@@ -895,6 +995,19 @@ test('finishes a precedent copy whose only top-level Work Item a member deleted 
   expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
 })
 
+test('finishes a precedent copy whose top-level Work Item a member deleted before the retry, without creating it again', async () => {
+  const retry = await copyPrecedentAfterCutRanks('deletedBeforeRetry')
+  expect(retry.status).toBe(201)
+  // The deleted Work Item is neither created again nor placed; the other is ranked.
+  expect(retry.placements.map((placement) => placement.workItemId)).not.toContain(`${retry.copyId}_wbs_0`)
+  expect(retry.placements).toContainEqual({
+    workItemId: `${retry.copyId}_wbs_1`,
+    assignedProjectId: retry.copyId,
+    hierarchyRank: expect.any(String),
+  })
+  expect(retry.charter.precedentProjectId).toBe(retry.precedentProjectId)
+})
+
 test('does not finish a precedent copy whose top-level Work Item was restored after the WBS read left it out', async () => {
   const retry = await copyPrecedentAfterCutRanks('restoredAfterRead')
   // The other top-level Work Item was in the WBS, but the copy still stops before its charter.
@@ -903,7 +1016,7 @@ test('does not finish a precedent copy whose top-level Work Item was restored af
   // Once the WBS lists both, a retry ranks both and finishes.
   const again = await retry.retryAgain()
   expect(again.status).toBe(201)
-  expect(again.ranked).toEqual(expect.arrayContaining([`${retry.copyId}_wbs_0`, expect.not.stringMatching(/_wbs_0$/)]))
+  expectBothStepsRankedInOrder(retry.copyId, again.ranked)
   expect(again.precedentProjectId).toBe(retry.precedentProjectId)
 })
 
@@ -958,7 +1071,8 @@ test('fills the charter of a copy whose lifecycle moved before it finished, and 
   failCreates = false
   const resumed = await request(path, 'POST', body, 'copy-moved')
   expect(resumed.status).toBe(201)
-  const { workItemCount } = await resumed.json() as CreateProjectFromPrecedentResponse
+  const { workItemCount } = await readPrecedentCopy(resumed)
+  expect(workItemCount).toBe(1)
   const charter = await (await request(`/api/teams/core-team/projects/${copyId}/charter`, 'GET')).json() as ProjectCharterState
   // Only the lifecycle moved, so the copy's fields fill the charter nobody saved.
   expect(charter.charter).toMatchObject({ precedentProjectId: projectId, description: 'Lessons first', plannedStartDate: '2027-01-04' })
@@ -1123,10 +1237,14 @@ test('refuses a precedent copy from a member who cannot create Projects, or with
   expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-2')).status).toBe(403)
   resetTestApp()
   // The past Project is closed, so the unknown step is what refuses the copy.
+  const createdProjects: unknown[] = []
   configureFakeProjectClients(true, {
     projectLifecycleStates: { 'core-team/refero': 'closed' },
     role: 'manager',
     workspaceRole: 'admin',
+    projectCreateHook: (input) => {
+      createdProjects.push(input)
+    },
   })
   const unknown = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-3')
   expect(unknown.status).toBe(400)
@@ -1134,7 +1252,16 @@ test('refuses a precedent copy from a member who cannot create Projects, or with
     code: 'InvalidPrecedentCopy',
     message: 'Every chosen step must be a step of the past Project.',
   })
-  expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body)).status).toBe(400)
+  // A copy of a real step without the Idempotency-Key header is refused for the key alone.
+  const [firstStep] = (await readPrecedentProcedure(projectId)).steps
+  if (!firstStep) throw new Error('The fake Project has no step.')
+  const keyless = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', {
+    ...body,
+    stepWorkItemIds: [firstStep.workItemId],
+  })
+  expect(keyless.status).toBe(400)
+  expect(await keyless.json()).toMatchObject({ code: 'IdempotencyKeyRequired' })
+  expect(createdProjects).toEqual([])
 })
 
 test('answers 401 to an invalid or expired token', async () => {

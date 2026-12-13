@@ -21,6 +21,7 @@ import type { Context } from 'hono'
 import { ProjectDataError } from '../../modules/directory'
 import {
   calculateWorkItemScheduleEndDate,
+  createTeamIssueAuditEntityId,
   isTeamIssueNotFoundError,
   WorkItemScheduleError,
   type CreateTeamIssueRequestBody,
@@ -31,6 +32,7 @@ import {
   WorkItemConfigurationError,
 } from '../../modules/work-items/work-item-configuration'
 import { AutomationError } from '../../modules/automation'
+import { createAuditEventId } from '../../modules/audit'
 import {
   PlanningError,
   type PlanningEntityCreation,
@@ -223,7 +225,8 @@ export async function preflightProjectTemplateWorkItems(
  * @param requireTopLevelRanks - Whether to fail when a top-level Work Item's rank cannot be read,
  *   for example in a Team larger than the read limit, instead of leaving the top-level Work Items
  *   in creation order. Top-level Work Items a member archived or deleted are left out of the
- *   ranks then, so they never block the others.
+ *   ranks then, so they never block the others. A Work Item an earlier attempt created and a
+ *   member deleted since is not created again, and neither it nor its children are placed.
  * @returns IDs of the created Work Items in expansion order.
  * @throws AutomationError `WorkItemHierarchyTooLarge` when `requireTopLevelRanks` is set and the
  *   top-level ranks cannot all be read; a retry creates nothing again and places the rest.
@@ -251,6 +254,8 @@ export async function createProjectTemplateWorkItems(
   const createdIds: string[] = []
   // Work Items an earlier attempt created that someone archived since; the WBS no longer has them.
   const archivedIds = new Set<string>()
+  // Work Items an earlier attempt created that someone deleted since; they are not created again.
+  const deletedIds = new Set<string>()
   for (const workItem of workItems) {
     const idempotencyResourceId = `${application.id}_wbs_${workItem.index}`
     const existing = await readTemplateWorkItem(directoryId, teamId, idempotencyResourceId)
@@ -286,25 +291,36 @@ export async function createProjectTemplateWorkItems(
       configuration,
       AUTOMATION_WORKFLOW_RULE_PRINCIPAL,
     )
-    const response = await workItemDependencies.teamIssues.createTeamIssue(
-      directoryId,
-      teamId,
-      {
-        ...configuredBody,
-        ...projectFence,
-        authorizationConditionChecks: [
-          ...(configuredBody.authorizationConditionChecks ?? []),
-          ...authorizationConditionChecks,
-        ],
-      },
-      principal.userKey,
-      createApiMutationContext(
-        c,
-        principal,
-        { teamId, applicationId: application.id, ...configuredBody },
-        idempotencyResourceId,
-      ),
-    )
+    let response: Awaited<ReturnType<typeof workItemDependencies.teamIssues.createTeamIssue>>
+    try {
+      response = await workItemDependencies.teamIssues.createTeamIssue(
+        directoryId,
+        teamId,
+        {
+          ...configuredBody,
+          ...projectFence,
+          authorizationConditionChecks: [
+            ...(configuredBody.authorizationConditionChecks ?? []),
+            ...authorizationConditionChecks,
+          ],
+        },
+        principal.userKey,
+        createApiMutationContext(
+          c,
+          principal,
+          { teamId, applicationId: application.id, ...configuredBody },
+          idempotencyResourceId,
+        ),
+      )
+    } catch (error) {
+      // An earlier attempt created it and a member deleted it since: its creation's audit event
+      // refuses creating it again, so it stays deleted and the rest goes on.
+      if (!await wasTemplateWorkItemDeleted(c, principal, teamId, idempotencyResourceId, error)) throw error
+      createdIds.push(idempotencyResourceId)
+      deletedIds.add(idempotencyResourceId)
+      archivedIds.add(idempotencyResourceId)
+      continue
+    }
     createdIds.push(response.issue.id)
     // A replay is repaired from the row stored now instead of writing no relations, so it
     // restores a projection the first send missed without erasing what changed since.
@@ -335,6 +351,8 @@ export async function createProjectTemplateWorkItems(
     const parentId = workItem.parentIndex === undefined ? undefined : createdIds[workItem.parentIndex]
     const hierarchyRank = ranks[workItem.index]
     if (!childId || (workItem.parentIndex !== undefined && !parentId)) continue
+    // A deleted Work Item stays deleted, and a child whose parent was deleted stays where it is.
+    if (deletedIds.has(childId) || (parentId !== undefined && deletedIds.has(parentId))) continue
     // A top-level item without a rank keeps its creation order; there is nothing to link.
     if (!parentId && hierarchyRank === undefined) continue
     // Someone moved this item under another parent after an earlier attempt; keep their change.
@@ -354,6 +372,40 @@ export async function createProjectTemplateWorkItems(
     )
   }
   return createdIds
+}
+
+/**
+ * Whether creating a template Work Item failed because an earlier attempt of the same application
+ * created it and a member deleted it since. Only a conflict on a Work Item still missing is read
+ * further, from the creation's audit event: its ID derives from the Work Item's own idempotency
+ * key, so the event outlives the deletion and refuses the same creation again, which would fail
+ * every retry by the same administrator.
+ *
+ * @param c - Hono request context the creation's audit context is derived from.
+ * @param principal - Workspace administrator applying the template.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Deterministic template Work Item ID, also its creation's idempotency key.
+ * @param error - Failure of creating the Work Item.
+ * @returns Whether the Work Item was created before and is deleted now.
+ */
+async function wasTemplateWorkItemDeleted(
+  c: Context,
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+  error: unknown,
+) {
+  if (!(error instanceof ProjectDataError) || error.status !== 409 || error.code !== 'ConditionalCheckFailedException') {
+    return false
+  }
+  if (await readTemplateWorkItem(principal.directoryId, teamId, workItemId)) return false
+  const entity: Parameters<typeof createAuditEventId>[2] = {
+    type: 'work-item',
+    id: createTeamIssueAuditEntityId(teamId, workItemId),
+  }
+  const eventId = createAuditEventId(createApiMutationContext(c, principal, {}, workItemId), 'work-item.created', entity)
+  const event = await workspaceDependencies.auditEvents.getEvent(principal.directoryId, eventId)
+  return event?.eventType === 'work-item.created' && event.entity.type === 'work-item' && event.entity.id === entity.id
 }
 
 /**
