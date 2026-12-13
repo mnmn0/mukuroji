@@ -714,6 +714,9 @@ export async function createNotificationVisibilityFilter(
    * whom the workload API rejects, never see it.
    *
    * @param notification - Stored workload overload notification.
+   * Project member rows carry no Team, so only Projects whose owning Team is unique in the
+   * directory count as proof that the member belongs to the notification's Team.
+   *
    * @returns Whether one of the member's current Projects in the Team is readable.
    */
   const isWorkloadMemberReadable = async (notification: NotificationItem) => {
@@ -728,6 +731,8 @@ export async function createNotificationVisibilityFilter(
     const projects = (directory.teams.find((team) => team.id === teamId)?.projects ?? [])
       .filter((project) =>
         (!notification.projectId || project.id === notification.projectId) &&
+        // Member rows carry no Team, so a Project ID shared by several Teams proves nothing.
+        projectTeamIds.get(project.id)?.size === 1 &&
         (teamGranted || workItemReadableProjectScopeKeys.has(`${teamId}\0${project.id}`))
       )
     for (const project of projects) {

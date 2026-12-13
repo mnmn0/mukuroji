@@ -25,7 +25,10 @@ export type ScheduledWorkloadOverload = {
   displayName?: string
   /** Inclusive first date of the overloaded week, in `YYYY-MM-DD` form. */
   weekStart: string
-  /** Workspace-wide allocation as a percentage of capacity; more than 100. */
+  /**
+   * Workspace-wide allocation as a percentage of capacity, rounded as the workload screen shows
+   * it. A week just over capacity, or with demand but no working time, can read as 100.
+   */
   utilizationPercent: number
   /** Lower-case member keys of the managers of the Team's Projects the member belongs to. */
   managerMemberKeys: readonly string[]
@@ -52,8 +55,9 @@ export type WorkloadOverloadAlertCandidate = ScheduledWorkloadOverload & {
 }
 
 /**
- * Chooses the overloaded weeks to tell Team managers about. A week whose Team has no manager is
- * left out, because nobody could act on it.
+ * Chooses the overloaded weeks to tell Team managers about. Every entry is already over capacity,
+ * as the workload calculation decided, so the rounded percentage is not checked again. A week
+ * whose Team has no manager is left out, because nobody could act on it.
  *
  * @param workspaceId - Workspace of the overloads.
  * @param overloads - Overloaded weeks read for the Workspace.
@@ -64,7 +68,6 @@ export function evaluateWorkloadOverloadAlerts(
   overloads: readonly ScheduledWorkloadOverload[],
 ): WorkloadOverloadAlertCandidate[] {
   return overloads.flatMap((overload) => {
-    if (overload.utilizationPercent <= 100) return []
     const recipientMemberKeys = [...new Set(overload.managerMemberKeys.map((key) => key.toLowerCase()))].sort()
     if (recipientMemberKeys.length === 0) return []
     return [{ ...overload, memberKey: overload.memberKey.toLowerCase(), workspaceId, recipientMemberKeys }]
@@ -131,6 +134,13 @@ function addDays(date: string, days: number): string {
  */
 export function createWorkloadOverloadReader(ports: WorkloadOverloadReaderPorts): ScheduledWorkloadOverloadReader {
   return {
+    /**
+     * Lists, for the coming weeks of a Workspace, each Team, member, and week over capacity.
+     *
+     * @param workspaceId - Workspace to read.
+     * @param now - Schedule execution instant; the check starts at the Workspace week holding it.
+     * @returns Overloaded weeks with their managers, ordered by Team, member, and week.
+     */
     async listOverloads(workspaceId, now) {
       const profile = await ports.readProfile(workspaceId)
       if (profile && profile.status !== 'active') return []
@@ -187,8 +197,8 @@ export function createWorkloadOverloadReader(ports: WorkloadOverloadReaderPorts)
               memberKey: member.memberId.toLowerCase(),
               ...(member.displayName ? { displayName: member.displayName } : {}),
               weekStart: cell.fromDate,
-              // A week with demand but no working time reads as 100%, yet it is still over.
-              utilizationPercent: Math.max(cell.utilizationPercent, 101),
+              // The over status decides the alert; the percentage stays as the workload screen shows it.
+              utilizationPercent: cell.utilizationPercent,
               managerMemberKeys,
             })
           }

@@ -1765,6 +1765,36 @@ test('shows an overload notification only through a readable Project that has th
   })).status).toBe(200)
   expect(afterLoss.visibility).toEqual(new Map([[named.id, false]]))
 
+  // Member rows carry no Team, so another Team reusing the Project ID hides the member there
+  // while a uniquely owned Project of the same Team still admits the notification.
+  configureFakeProjectClients(true, {
+    workspaceRole: 'member',
+    teamProjects,
+    additionalTeams: [{ id: 'other-team', name: 'Other Team', projects: [{ id: 'refero', name: 'Refero', tone: 'blue' }] }],
+    projectAccesses: [{ projectId: 'refero', role: 'viewer', teamId: 'core-team' }],
+  })
+  const ambiguous = createNotificationVisibilityProbe([named])
+  setTestAppDependencies({ notifications: ambiguous.client })
+  expect((await app.request('/api/notifications', {
+    headers: { Authorization: 'Bearer test-token' },
+  })).status).toBe(200)
+  expect(ambiguous.visibility).toEqual(new Map([[named.id, false]]))
+  configureFakeProjectClients(true, {
+    workspaceRole: 'member',
+    teamProjects,
+    additionalTeams: [{ id: 'other-team', name: 'Other Team', projects: [{ id: 'refero', name: 'Refero', tone: 'blue' }] }],
+    projectAccesses: [
+      { projectId: 'refero', role: 'viewer', teamId: 'core-team' },
+      { projectId: 'other', role: 'viewer', teamId: 'core-team' },
+    ],
+  })
+  const unique = createNotificationVisibilityProbe([named])
+  setTestAppDependencies({ notifications: unique.client })
+  expect((await app.request('/api/notifications', {
+    headers: { Authorization: 'Bearer test-token' },
+  })).status).toBe(200)
+  expect(unique.visibility).toEqual(new Map([[named.id, true]]))
+
   // A Workspace guest cannot open workload planning, so a readable Project does not admit it.
   configureFakeProjectClients(true, {
     workspaceRole: 'guest',

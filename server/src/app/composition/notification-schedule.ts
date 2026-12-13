@@ -18,6 +18,7 @@ import { DynamoDbReminderSettingsStore } from '../../modules/notifications/adapt
 import { DynamoDbTimeTrackingRepository } from '../../modules/time-tracking'
 import { createTimesheetReader } from './timesheet-reminders'
 import { createBudgetThresholdReader } from './budget-threshold-alerts'
+import { addEnterpriseProjectManagers } from './workload-overload-managers'
 import { createProductionJapanesePublicHolidayDates } from './japanese-public-holidays'
 import { listTeamWorkItemEffort } from '../../api/shared/work-item-effort'
 import {
@@ -149,9 +150,20 @@ export function createProductionNotificationScheduleHandler() {
   const capacityPlanning = new CapacityPlanningService(
     new DynamoDbCapacityPlanningRepository(capacityPlanningTableName, documentClient),
     {
+      /**
+       * Refuses to read time entries: the overload check reads only the Workspace snapshot, which
+       * plans from estimates, so a call here would mean the service started reading actuals.
+       */
       async listTimeEntries() {
         throw new Error('The workload overload check does not read time entries.')
       },
+      /**
+       * Lists the effort estimates of one Team's Work Items for the workload calculation.
+       *
+       * @param workspaceId - Workspace of the Team.
+       * @param teamId - Team whose Work Items are read.
+       * @returns One estimate per Work Item, with its remaining effort, Project, window, and contributors when set.
+       */
       async listEstimates(workspaceId, teamId) {
         return (await listTeamWorkItemEffort(workspaceId, teamId, {}, teamIssues)).map((effort) => ({
           workItemId: effort.workItemId,
@@ -247,7 +259,13 @@ export function createProductionNotificationScheduleHandler() {
     createWorkloadOverloadReader({
       readProfile: async (workspaceId) => await tenantAdministration.getProfile(workspaceId),
       listNationalHolidays: async () => await nationalHolidays.listDates(),
-      readTeamRosters,
+      // Project-scoped Enterprise managers are told too; Team-wide ones and group grants are not.
+      readTeamRosters: async (workspaceId) => {
+        const rosters = await readTeamRosters(workspaceId)
+        return enterpriseIdentity
+          ? addEnterpriseProjectManagers(rosters, await enterpriseIdentity.getSnapshot(workspaceId))
+          : rosters
+      },
       // The directory lists only Teams that are not archived, as the workload API reads them.
       listActiveTeamIds: async (workspaceId) =>
         (await projectDirectory.getProjectDirectory(workspaceId, 'ja', true)).teams.map((team) => team.id),

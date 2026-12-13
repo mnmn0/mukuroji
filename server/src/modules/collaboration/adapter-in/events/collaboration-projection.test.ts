@@ -771,6 +771,12 @@ describe('collaboration projection pure helpers', () => {
         { entryType: 'project-member', teamId: 'core', projectId: 'private', memberKey: 'loaded@example.com', role: 'member' },
       ]))
       expect(await authorizeNotificationDelivery(overloaded, memberKey, identity, cache)).toBe(false)
+      /**
+       * Builds an Enterprise snapshot that grants the recipient Work Item read on one Project.
+       *
+       * @param projectId - Project the custom reader role is scoped to.
+       * @returns Snapshot with that single direct Project-scoped assignment.
+       */
       const grant = (projectId: string) => createRealtimeEnterpriseSnapshot({
         roleAssignments: [{ workspaceId: 'workspace-1', assignmentId: 'assignment-w', principalKind: 'member', principalId: memberKey,
           roleId: 'custom:reader', source: 'direct', scope: { workspaceId: 'workspace-1', kind: 'project', targetId: projectId } }],
@@ -2804,6 +2810,29 @@ describe('collaboration projection pure helpers', () => {
     expect(listWorkloadMemberProjects(event, 'loaded@example.com', leftProject)).toEqual([])
     expect(listWorkloadMemberProjects({}, 'loaded@example.com', directory)).toEqual([])
     expect(listWorkloadMemberProjects({ teamId: 'core', projectId: 'payments' }, 'loaded@example.com', directory)).toEqual([])
+  })
+
+  test('uses a membership without a Team only when the Project has a unique owner Team', () => {
+    const directory: ProjectDirectoryItem[] = [
+      { entryType: 'team', teamId: 'core' },
+      { entryType: 'team', teamId: 'other' },
+      { entryType: 'project', teamId: 'core', projectId: 'platform' },
+      { entryType: 'project-member', projectId: 'platform', memberKey: 'loaded@example.com', role: 'member' },
+    ]
+    const event = { teamId: 'core' }
+    /** Returns the listed Project IDs for comparison. */
+    const ids = (items: ProjectDirectoryItem[]) => items.map((item) => item.projectId)
+
+    expect(ids(listWorkloadMemberProjects(event, 'loaded@example.com', directory))).toEqual(['platform'])
+    // Another Team reusing the Project ID, even archived, leaves the membership ambiguous.
+    const shared: ProjectDirectoryItem[] = [
+      ...directory,
+      { entryType: 'project', teamId: 'other', projectId: 'platform', archivedAt: '2026-08-01T00:00:00.000Z' },
+    ]
+    expect(listWorkloadMemberProjects(event, 'loaded@example.com', shared)).toEqual([])
+    // A Team-qualified membership still resolves the shared Project ID.
+    const qualified = shared.map((item) => item.entryType === 'project-member' ? { ...item, teamId: 'core' } : item)
+    expect(ids(listWorkloadMemberProjects(event, 'loaded@example.com', qualified))).toEqual(['platform'])
   })
 
   test('fails closed for duplicate Project IDs unless membership is Team-qualified', () => {

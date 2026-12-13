@@ -2687,7 +2687,20 @@ export function hasEligibleEnterpriseNotificationAccess(
 }
 
 /**
+ * Reports whether a Project's owner Teams resolve to exactly the given Team.
+ *
+ * @param ownerTeamIds - Teams that have a directory row for the Project, archived ones included.
+ * @param teamId - Team the caller wants to attribute the Project to.
+ * @returns Whether the Project belongs to that Team and to no other.
+ */
+function isUniquelyOwnedBy(ownerTeamIds: Set<string> | undefined, teamId: string): boolean {
+  return ownerTeamIds?.size === 1 && ownerTeamIds.has(teamId)
+}
+
+/**
  * Lists the active Projects of a workload event's Team that have the named member as a writer.
+ * Member rows without a Team count only when the Project's owning Team is unique, so a Project
+ * ID reused by another Team never makes its members look like members of this Team.
  * A recipient may be told about the member only through one of these Projects, so both the
  * legacy and the Enterprise checks are evaluated against them rather than the whole Team.
  *
@@ -2701,12 +2714,22 @@ export function listWorkloadMemberProjects(
   workloadMemberKey: string,
   directoryItems: ProjectDirectoryItem[],
 ): ProjectDirectoryItem[] {
-  if (!event.teamId) return []
+  const teamId = event.teamId
+  if (!teamId) return []
   const member = normalizeMemberKey(workloadMemberKey)
+  const projectOwnerTeamIds = new Map<string, Set<string>>()
+  for (const item of directoryItems) {
+    if (item.entryType !== 'project' || !item.projectId || !item.teamId) continue
+    const teamIds = projectOwnerTeamIds.get(item.projectId) ?? new Set<string>()
+    teamIds.add(item.teamId)
+    projectOwnerTeamIds.set(item.projectId, teamIds)
+  }
   const writerProjectIds = new Set(directoryItems
     .filter((item) => item.entryType === 'project-member' && normalizeMemberKey(item.memberKey) === member &&
       (item.role === 'member' || item.role === 'manager') && item.projectId && !item.archivedAt &&
-      (item.teamId === undefined || item.teamId === event.teamId))
+      (item.teamId === undefined
+        ? isUniquelyOwnedBy(projectOwnerTeamIds.get(item.projectId), teamId)
+        : item.teamId === teamId))
     .map((item) => item.projectId))
   return directoryItems.filter((project) => project.entryType === 'project' && project.teamId === event.teamId &&
     project.projectId !== undefined && !project.archivedAt && writerProjectIds.has(project.projectId) &&

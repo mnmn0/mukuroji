@@ -138,7 +138,7 @@ describe('createWorkloadOverloadReader', () => {
         displayName: 'Dev',
         weekStart: '2026-12-14',
         // Demand on a week without working time reads as 100% but is still over.
-        utilizationPercent: 101,
+        utilizationPercent: 100,
         managerMemberKeys: ['lead@example.com', 'pm@example.com'],
       },
       {
@@ -153,6 +153,12 @@ describe('createWorkloadOverloadReader', () => {
   })
 
   test('tells only the managers of the Projects the member belongs to', async () => {
+    /**
+     * Builds a member who is over capacity in one week of the core Team.
+     *
+     * @param memberId - Member key of the overloaded member.
+     * @returns Workload snapshot member fixture with one over week.
+     */
     const over = (memberId: string) => ({
       memberId,
       teamIds: ['core-team'],

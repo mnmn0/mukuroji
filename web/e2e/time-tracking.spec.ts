@@ -496,19 +496,65 @@ test.describe('Time tracking', () => {
   test('fills in the availability of the week after the one shown from calendar time off', async ({ page }) => {
     await mockTimeTracking(page)
     const requested: (string | null)[] = []
+    /**
+     * Builds the outlook of one Monday-based week, with a full day off on the listed dates.
+     *
+     * @param weekStart - First date of the week.
+     * @param daysOff - Dates of the week taken off in full.
+     * @returns The outlook the API would answer for that week.
+     */
+    const outlookFor = (weekStart: string, daysOff: readonly string[]) => {
+      const days = Array.from({ length: 7 }, (_, index) => {
+        const date = new Date(`${weekStart}T00:00:00.000Z`)
+        date.setUTCDate(date.getUTCDate() + index)
+        const isoDate = date.toISOString().slice(0, 10)
+        const scheduledMinutes = index < 5 ? 480 : 0
+        const timeOffMinutes = daysOff.includes(isoDate) ? scheduledMinutes : 0
+        return { date: isoDate, scheduledMinutes, timeOffMinutes, availableMinutes: scheduledMinutes - timeOffMinutes }
+      })
+      /**
+       * Adds up one kind of minutes over the week.
+       *
+       * @param key - Minutes to add up.
+       * @returns The week's total.
+       */
+      const total = (key: 'scheduledMinutes' | 'timeOffMinutes' | 'availableMinutes') =>
+        days.reduce((sum, day) => sum + day[key], 0)
+      return {
+        ...availabilityOutlookFixture,
+        weekStart,
+        weekEnd: days[6]?.date ?? weekStart,
+        scheduledMinutes: total('scheduledMinutes'),
+        timeOffMinutes: total('timeOffMinutes'),
+        availableMinutes: total('availableMinutes'),
+        days,
+      }
+    }
     await page.route((url) => url.pathname === '/api/me/availability-outlook', (route) => {
-      requested.push(new URL(route.request().url()).searchParams.get('weekStart'))
-      return route.fulfill({ json: availabilityOutlookFixture })
+      const weekStart = new URL(route.request().url()).searchParams.get('weekStart')
+      requested.push(weekStart)
+      // Two days off in the week after the current one, none in the week after the previous one.
+      return route.fulfill({
+        json: weekStart === '2026-11-16'
+          ? outlookFor('2026-11-16', ['2026-11-17', '2026-11-18'])
+          : outlookFor(weekStart ?? '2026-11-09', []),
+      })
     })
     await page.goto('/time')
     const field = page.getByTestId('availability-outlook-field')
     await expect(field).toContainText('Availability next week')
-    await expect(field).toContainText('20 h')
+    await expect(field).toContainText('16 h')
+    await expect(field).toContainText('24 h')
+    await expect(field.getByRole('listitem')).toHaveCount(2)
     expect(requested).toContain('2026-11-16')
 
     await page.getByRole('button', { name: 'Previous week' }).click()
     await expect(page).toHaveURL(/week=2026-11-02/u)
     await expect.poll(() => requested).toContain('2026-11-09')
+    // The field shows the week after the one shown now, with its own hours and no days off.
+    await expect(field.getByRole('listitem')).toHaveCount(0)
+    await expect(field).not.toContainText('24 h')
+    await expect(field).toContainText('40 h')
   })
 
   test('waits for the week start and recovers when it fails to load', async ({ page }) => {

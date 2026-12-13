@@ -2249,17 +2249,30 @@ describe('workload overload alerts', () => {
         utilizationPercent: 125,
         managerMemberKeys: ['pm@example.com', 'PM@example.com', 'lead@example.com'],
       },
-      // Exactly full is not over capacity.
+      // Just over capacity rounds to 100%, and the message keeps the percentage the screen shows.
       { teamId: 'core-team', memberKey: 'full@example.com', weekStart: '2026-11-30', utilizationPercent: 100, managerMemberKeys: ['pm@example.com'] },
       // Nobody manages this Team, so nobody is told.
       { teamId: 'lonely-team', memberKey: 'dev@example.com', weekStart: '2026-11-30', utilizationPercent: 150, managerMemberKeys: [] },
     ]
     const workloadOverloadReader = {
+      /**
+       * Records the read and returns the current overload fixtures.
+       *
+       * @param workspaceId - Workspace the schedule reads.
+       * @param now - Schedule execution instant.
+       * @returns The overloads the test set for this run.
+       */
       async listOverloads(workspaceId: string, now: Date) {
         reads.push(`${workspaceId}@${now.toISOString()}`)
         return overloads
       },
     }
+    /**
+     * Runs the notification schedule once and collects the overload alerts it writes.
+     *
+     * @param now - Execution instant in ISO form.
+     * @returns The stored `workload.overloaded` audit events.
+     */
     const run = async (now: string) => {
       const recording = createRecordingDocumentClient((name, input) => {
         if (name !== 'ScanCommand') return {}
@@ -2293,6 +2306,11 @@ describe('workload overload alerts', () => {
           { memberKey: 'pm@example.com', reason: 'workload-overload' },
         ],
       }),
+      expect.objectContaining({
+        workloadMemberKey: 'full@example.com',
+        workloadUtilizationPercent: 100,
+        notificationMessage: { code: 'workload.overloaded-unnamed', params: expect.objectContaining({ percent: '100' }) },
+      }),
     ])
     expect(alerts[0]).toMatchObject({ outboxStatus: 'pending', summary: 'Dev is planned at 125% of their working time in the week of 2026-11-30.' })
     // Audit views and exports show the entity, so it names the member by pseudonym, not by address.
@@ -2302,7 +2320,7 @@ describe('workload overload alerts', () => {
     // The same week stays the same event on later days, even when its percentage changes.
     overloads = [{ ...overloads[0]!, utilizationPercent: 140 }]
     const nextDay = await run('2026-12-02T00:00:00.000Z')
-    expect(nextDay.map((alert) => alert.eventId)).toEqual(alerts.map((alert) => alert.eventId))
+    expect(nextDay.map((alert) => alert.eventId)).toEqual([alerts[0]?.eventId])
     overloads = [{ ...overloads[0]!, weekStart: '2026-12-07' }]
     const nextWeek = await run('2026-12-03T00:00:00.000Z')
     expect(nextWeek[0]?.eventId).not.toBe(alerts[0]?.eventId)
@@ -2310,6 +2328,12 @@ describe('workload overload alerts', () => {
 
   test('checks the other Workspaces when one fails, then fails the run', async () => {
     const workloadOverloadReader = {
+      /**
+       * Fails for one Workspace and returns one overload for the others.
+       *
+       * @param workspaceId - Workspace the schedule reads.
+       * @returns One overload for a readable Workspace.
+       */
       async listOverloads(workspaceId: string) {
         if (workspaceId === 'workspace-a') throw new Error('capacity row is corrupt')
         return [{ teamId: 'core-team', memberKey: 'dev@example.com', weekStart: '2026-11-30', utilizationPercent: 120, managerMemberKeys: ['pm@example.com'] }]
@@ -2350,11 +2374,17 @@ describe('workload overload alerts', () => {
       now: new Date('2026-12-01T00:00:00.000Z'),
       workspaceAuditPseudonymKey: '0'.repeat(64),
       budgetThresholdReader: {
+        /** Fails the budget check of the run. */
         async listProjectBudgetStatuses() {
           throw new Error('budget read failed')
         },
       },
       workloadOverloadReader: {
+        /**
+         * Returns one overload while the budget check fails.
+         *
+         * @returns One overloaded week with a manager.
+         */
         async listOverloads() {
           return [{ teamId: 'core-team', memberKey: 'dev@example.com', weekStart: '2026-11-30', utilizationPercent: 120, managerMemberKeys: ['pm@example.com'] }]
         },
