@@ -253,14 +253,17 @@ async function readProjectWorkItems(
   /**
    * Reads the Team's WBS for a Team of at most `maxItems` Work Items, and whether no parent
    * changed after the revision the WBS was read at, so its parents are of one moment. A revision
-   * read that fails for now answers 503 like a WBS read does, so the procedure is incomplete.
+   * read that fails for now answers 503 like a WBS read does, so the procedure is incomplete; a
+   * stored graph that cannot be read is rethrown as it is.
    */
   const readNodes = async (maxItems: number) => {
     try {
       const hierarchy = await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable, maxItems)
       return { nodes: hierarchy.nodes, settled: (await readGraphRevision()) === hierarchy.graphRevision }
     } catch (error) {
-      if (!(error instanceof WorkItemConfigurationError) || error.status !== 503) throw error
+      // Only a read that failed for now makes the procedure incomplete; a stored graph that cannot
+      // be read, such as an unknown schema version, fails the request closed.
+      if (!(error instanceof WorkItemConfigurationError) || error.code !== 'WorkItemRelationGraphUnavailable') throw error
       throw new ProjectDataError(503, error.code, error.message)
     }
   }

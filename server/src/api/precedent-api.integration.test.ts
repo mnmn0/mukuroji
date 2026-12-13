@@ -558,6 +558,33 @@ test('marks a procedure incomplete and refuses its copy while the relation graph
   expect(createdProjects).toEqual([])
 })
 
+test('fails a procedure read closed when the stored relation graph cannot be read', async () => {
+  configureFakeProjectClients(true, {
+    projectLifecycleStates: { 'core-team/refero': 'closed' },
+    role: 'manager',
+    workspaceRole: 'admin',
+  })
+  const { projectId } = await readFakeProject()
+  const workItemConfigurations = getTestAppDependencies().workItems.workItemConfigurations
+  setTestAppDependencies({
+    workItemConfigurations: {
+      ...workItemConfigurations,
+      /**
+       * Fails the revision read the way the adapter reports a stored graph of an unknown schema.
+       *
+       * @returns Never; the read always fails.
+       */
+      async getRelationGraphRevision() {
+        throw new WorkItemConfigurationError(503, 'InvalidWorkItemRelationGraph', 'Stored relation graph is invalid.')
+      },
+    },
+  })
+  // A broken stored graph fails the read as a server error, not as a procedure merely incomplete.
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')
+  expect(response.status).toBe(502)
+  expect(await response.json()).not.toHaveProperty('steps')
+})
+
 test('resumes a precedent copy whose own Work Items took the Team past the WBS limit, but starts no new copy there', async () => {
   const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   let failCreates = true
