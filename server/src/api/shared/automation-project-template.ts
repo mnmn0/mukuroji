@@ -391,7 +391,8 @@ async function readTemplateWorkItem(directoryId: string, teamId: string, workIte
  * @param createdIds - Work Item IDs in expansion order.
  * @param hierarchyReadLimit - Most Work Items the Team's WBS is read with.
  * @param required - When given, the top-level Work Items are ranked without the archived ones,
- *   and a WBS read cut at the limit fails instead of leaving the top-level ranks undefined.
+ *   those the WBS lacks are read again in case they were archived since, and a WBS read cut at
+ *   the limit fails instead of leaving the top-level ranks undefined.
  * @returns Rank per expansion index; top-level ranks are undefined when their current ranks cannot
  *   all be read, for example in a Team larger than the hierarchy read limit.
  * @throws AutomationError `WorkItemHierarchyTooLarge` when `required` is given and the WBS read
@@ -415,9 +416,21 @@ async function createTemplateWorkItemRanks(
       )
     : []
   const currentRanks = new Map(entries.map((entry) => [entry.issue.id, entry.hierarchyRank]))
+  const archivedIds = new Set(required?.archivedIds ?? [])
+  if (required) {
+    // A Work Item can be archived after it was read above and before this WBS read, so each
+    // top-level one the WBS lacks is read again; only one still unarchived must be ranked.
+    for (const workItem of workItems) {
+      const workItemId = createdIds[workItem.index]
+      if (workItem.parentIndex !== undefined || !workItemId) continue
+      if (archivedIds.has(workItemId) || currentRanks.has(workItemId)) continue
+      const current = await readTemplateWorkItem(directoryId, teamId, workItemId)
+      if (current?.archivedAt !== undefined) archivedIds.add(workItemId)
+    }
+  }
   /** Whether a Work Item is an archived one the required ranks leave out. */
   const leftOut = (workItem: ExpandedProjectTemplateWorkItem) =>
-    required !== undefined && required.archivedIds.has(createdIds[workItem.index] ?? '')
+    required !== undefined && archivedIds.has(createdIds[workItem.index] ?? '')
   const topLevelRanks = workItems
     .filter((workItem) => workItem.parentIndex === undefined && !leftOut(workItem))
     .map((workItem) => currentRanks.get(createdIds[workItem.index] ?? ''))
