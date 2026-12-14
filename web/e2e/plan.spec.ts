@@ -277,6 +277,8 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
   // The review takes the focus, and gives it back to the bar when it closes.
   await expect(page.getByTestId('plan-schedule-preview')).toBeFocused()
+  // Confirm turns on once the preview arrives; wait for it so the Tab order is settled.
+  await expect(page.getByTestId('plan-schedule-confirm')).toBeEnabled()
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await expect(page.getByTestId('plan-schedule-cancel')).toBeFocused()
@@ -420,4 +422,35 @@ test('Issue #866: lists only the days that hold tasks on the calendar at phone w
   await expect(visibleDays.first()).toContainText('12/1 火')
   const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
   expect(scrollWidth).toBeLessThanOrEqual(390)
+})
+
+test('Issue #866: Esc drops a drag in progress, and a refused preview says the change is not allowed', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  await page.goto('/teams/core-team/tasks')
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  const track = await build.getByTestId('plan-track').boundingBox()
+  const barBox = await bar.boundingBox()
+  if (!track || !barBox) throw new Error('The bar is not drawn.')
+  const threeDays = (track.width * 3) / 36
+  await page.mouse.move(barBox.x + barBox.width / 3, barBox.y + barBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays, barBox.y + barBox.height / 2, { steps: 5 })
+  await expect(build.getByTestId('plan-row-open')).toContainText('12/10–')
+  await page.keyboard.press('Escape')
+  await expect(build.getByTestId('plan-row-open')).toContainText('12/7–12/18')
+  await page.mouse.up()
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(changes.previews).toHaveLength(0)
+
+  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/preview$/, (route) =>
+    route.fulfill({ status: 403, json: { code: 'ProjectAccessDenied', message: 'Denied.' } }))
+  await bar.focus()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('plan-schedule-preview-forbidden')).toBeVisible()
+  await expect(page.getByTestId('plan-schedule-confirm')).toBeDisabled()
 })
