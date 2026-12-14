@@ -21,6 +21,11 @@ export type PlanCalendarDraft = {
   rowKey: string
   /** Signed number of days the card has moved. */
   days: number
+  /**
+   * Date a card with no dates was placed on before it moved, when it is being given a date from
+   * the keyboard.
+   */
+  from?: string
 }
 
 /**
@@ -71,7 +76,8 @@ export function createPlanCalendarMonth(
   const linesByDate = new Map<string, PlanRow[]>()
   const unscheduled: PlanRow[] = []
   for (const row of rows) {
-    const date = resolvePlanCalendarDate(row)
+    const placing = draft?.rowKey === createPlanRowKey(row) ? draft.from : undefined
+    const date = resolvePlanCalendarDate(row) ?? placing
     if (!date) {
       unscheduled.push(row)
       continue

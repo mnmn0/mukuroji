@@ -87,27 +87,41 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
     if (operation) onScheduleChange?.(row, operation)
   }
 
-  /** Moves a card from the keyboard, or finishes or drops the move. */
+  /**
+   * Moves a card from the keyboard, or finishes or drops the move. A card with no dates is first
+   * placed on today, or on the first day of the month shown, and then moves like any other; a
+   * card with dates loses them with Delete.
+   */
   const handleCardKey = (row: PlanRow, event: KeyboardEvent<HTMLButtonElement>) => {
-    if (!editable || !row.planned) return
+    if (!editable) return
     const rowKey = createPlanRowKey(row)
-    const days = draft?.rowKey === rowKey ? draft.days : 0
+    const current = draft?.rowKey === rowKey ? draft : undefined
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key]
-    const anchor = resolvePlanCalendarDate(row)
-    if (step !== undefined && anchor) {
+    const saved = resolvePlanCalendarDate(row)
+    const anchor = saved ?? current?.from
+    if (step !== undefined) {
       event.preventDefault()
-      setDraft({ rowKey, days: days + step })
+      if (!anchor) {
+        setDraft({ rowKey, days: 0, from: today.startsWith(month) ? today : `${month}-01` })
+        return
+      }
+      setDraft({ rowKey, days: (current?.days ?? 0) + step, ...(current?.from ? { from: current.from } : {}) })
       // The card stays on screen, and so keeps the focus, when it moves into another month.
-      const target = addDays(anchor, days + step).slice(0, 7)
+      const target = addDays(anchor, (current?.days ?? 0) + step).slice(0, 7)
       if (target !== month) onMonthChange(target)
-    } else if (event.key === 'Enter' && draft?.rowKey === rowKey) {
+    } else if (event.key === 'Enter' && current) {
       event.preventDefault()
-      review(row, createPlanCalendarShiftOperation(row, days))
+      review(row, saved
+        ? createPlanCalendarShiftOperation(row, current.days)
+        : anchor ? createPlanCalendarDropOperation(row, addDays(anchor, current.days)) : undefined)
     } else if (event.key === 'Escape' && draft) {
       event.preventDefault()
       cancelledRowKey.current = rowKey
       setDraft(undefined)
-      if (anchor && anchor.slice(0, 7) !== month) onMonthChange(anchor.slice(0, 7))
+      if (saved && saved.slice(0, 7) !== month) onMonthChange(saved.slice(0, 7))
+    } else if ((event.key === 'Delete' || event.key === 'Backspace') && saved && !current) {
+      event.preventDefault()
+      review(row, createPlanCalendarUnscheduleOperation(row))
     }
   }
 
@@ -133,7 +147,9 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
     return (
       <li key={rowKey}>
         <button
-          aria-label={editable && row.planned ? t('plan.calendar.cardLabel').replace('{title}', row.workItem.title) : undefined}
+          aria-label={editable
+            ? t(row.planned ? 'plan.calendar.cardLabel' : 'plan.calendar.unscheduledCardLabel').replace('{title}', row.workItem.title)
+            : undefined}
           className={`w-full truncate rounded-[5px] border px-2 py-1 text-left text-xs font-semibold max-[980px]:min-h-[44px] max-[980px]:text-sm ${
             moving
               ? 'border-dashed border-[var(--workbench-primary)] bg-[var(--workbench-primary-surface)]'

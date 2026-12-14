@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import {
   createDefaultDueDateWorkItemSchedule,
+  createDefaultUnscheduledWorkItemSchedule,
   type CanonicalWorkItem,
   type PreviewWorkItemScheduleInput,
   type ProjectRaidEntry,
@@ -500,4 +501,34 @@ test('Issue #866: keeps the timeline scale while a bar is dragged and a wider ba
   // Once the change is dropped the timeline takes the wider range.
   await page.getByTestId('plan-schedule-cancel').click()
   await expect.poll(async () => (await bar.boundingBox())?.x ?? 0).toBeGreaterThan(draggedX + 10)
+})
+
+test('Issue #866: gives a card with no dates a date and clears dates from the keyboard on the calendar', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  const loose = createWorkItem({ id: 'loose', key: 'CORE-4', teamId: 'core-team', assignedProjectId: 'refero', title: 'Write the release notes', schedule: createDefaultUnscheduledWorkItemSchedule() })
+  await page.route((url) => url.pathname === '/api/work-items', (route) => route.fulfill({ json: { workItems: [...workItems, loose] } }))
+  await page.route(/\/api\/workspace\/calendar-settings$/, (route) => route.fulfill({ status: 500, json: { message: 'Unavailable' } }))
+  await page.goto('/teams/core-team/tasks?view=calendar')
+
+  const calendar = page.getByTestId('plan-calendar')
+  const day = (date: string) => calendar.locator(`[data-testid="plan-calendar-day"][data-date="${date}"]`)
+  const card = calendar.getByTestId('plan-calendar-unscheduled').getByTestId('plan-calendar-card')
+  await expect(card).toHaveText('Write the release notes')
+  await expect(card).toHaveAccessibleName(/日付なし。矢印キーで日付を置いて/u)
+  await card.focus()
+  // The first arrow places the card on today; the next ones move it.
+  await page.keyboard.press('ArrowRight')
+  await expect(day('2026-12-03').getByTestId('plan-calendar-card')).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(day('2026-12-04').getByTestId('plan-calendar-card')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => changes.previews.at(-1)?.operation).toMatchObject({ type: 'replace', schedule: { mode: 'due-date', dueDate: '2026-12-04' } })
+  await page.getByTestId('plan-schedule-cancel').click()
+  await expect(calendar.getByTestId('plan-calendar-unscheduled').getByTestId('plan-calendar-card')).toBeFocused()
+
+  await day('2026-12-22').getByTestId('plan-calendar-card').focus()
+  await page.keyboard.press('Delete')
+  await expect.poll(() => changes.previews.at(-1)?.operation).toMatchObject({ type: 'replace', schedule: { mode: 'unscheduled' } })
 })
