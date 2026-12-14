@@ -1,7 +1,14 @@
-import type { WorkItemScheduleChangePreview } from '@mukuroji/contracts'
+import type { CanonicalWorkItem, WorkItemSchedule, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../../shared/i18n/i18n'
+import {
+  createDefaultDateRangeTaskSchedule,
+  createDefaultDueDateTaskSchedule,
+  resolveTaskScheduleEndDate,
+  resolveTaskScheduleStartDate,
+} from '../../../tasks/model/taskSchedule'
+import { addDays, countDaysBetween } from '../model/planRows'
 import { planRowFixtures } from '../fixtures'
 import { PlanView } from './PlanView'
 
@@ -60,8 +67,79 @@ export const Team: Story = {
   },
 }
 
+/**
+ * Works out a Work Item's schedule after an operation, as the server's preview would, without
+ * dependencies or calendar days off.
+ *
+ * @param schedule - Schedule now.
+ * @param operation - Move or resize.
+ * @returns The schedule after the operation.
+ */
+function applyStoryOperation(schedule: WorkItemSchedule, operation: WorkItemScheduleOperation): WorkItemSchedule {
+  const endDate = resolveTaskScheduleEndDate(schedule) ?? ''
+  const startDate = resolveTaskScheduleStartDate(schedule) ?? endDate
+  if (operation.type === 'move') {
+    return schedule.mode === 'date-range'
+      ? createDefaultDateRangeTaskSchedule(operation.targetDate, addDays(operation.targetDate, countDaysBetween(startDate, endDate)))
+      : createDefaultDueDateTaskSchedule(operation.targetDate)
+  }
+  if (operation.type === 'resize') return createDefaultDateRangeTaskSchedule(startDate, operation.endDate)
+  return operation.schedule
+}
+
+/**
+ * Answers a story preview with the changed Work Item alone.
+ *
+ * @param workItem - Work Item whose bar was changed.
+ * @param operation - Move or resize.
+ * @returns A preview the story can confirm.
+ */
+async function previewStoryChange(
+  workItem: CanonicalWorkItem,
+  operation: WorkItemScheduleOperation,
+): Promise<WorkItemScheduleChangePreview> {
+  return {
+    expectedRevision: workItem.revision,
+    impacts: [{
+      teamId: workItem.teamId,
+      workItemId: workItem.id,
+      kind: 'direct',
+      expectedRevision: workItem.revision,
+      before: workItem.schedule,
+      after: applyStoryOperation(workItem.schedule, operation),
+      dateDeltaDays: 0,
+    }],
+    evaluatedRevisions: [{ teamId: workItem.teamId, workItemId: workItem.id, expectedRevision: workItem.revision }],
+    relationGraphRevision: 1,
+    planningRevision: 1,
+    conflicts: [],
+    affectedProjects: [],
+    affectedMilestoneIds: [],
+    requiresConfirmation: true,
+    warnings: [],
+  }
+}
+
+const confirmChange = fn(async () => undefined)
+
 /** Bars that move and resize, with a preview the person confirms. */
 export const Editable: Story = {
+  args: {
+    scheduleChange: { preview: fn(previewStoryChange), confirm: confirmChange },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const bar = canvas.getByRole('button', { name: /一覧の実装 の日程/ })
+    bar.focus()
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}{Enter}')
+    await expect(await canvas.findByTestId('plan-schedule-preview-direct')).toHaveTextContent('一覧の実装: 7/20–7/31 → 7/23–8/3')
+    await userEvent.click(canvas.getByTestId('plan-schedule-confirm'))
+    await expect(confirmChange).toHaveBeenCalled()
+  },
+}
+
+/** A preview still being worked out by the server. */
+export const EditablePreviewLoading: Story = {
   args: {
     scheduleChange: {
       preview: fn((): Promise<WorkItemScheduleChangePreview> => new Promise(() => undefined)),

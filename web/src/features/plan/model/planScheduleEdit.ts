@@ -1,4 +1,10 @@
-import type { CanonicalWorkItem, WorkItemScheduleCalendarPolicy, WorkItemScheduleOperation } from '@mukuroji/contracts'
+import {
+  WORK_ITEM_SCHEDULE_MAX_DATE_SPAN_DAYS,
+  WORK_ITEM_SCHEDULE_MIN_YEAR,
+  type CanonicalWorkItem,
+  type WorkItemScheduleCalendarPolicy,
+  type WorkItemScheduleOperation,
+} from '@mukuroji/contracts'
 import { addDays, countDaysBetween, type PlanDateRange } from './planRows'
 
 /** How a plan bar is being changed: moved as a whole, or its end dragged. */
@@ -28,7 +34,8 @@ export function canResizePlanBar(workItem: CanonicalWorkItem): boolean {
  *
  * A moved date range keeps its working days, as the server does: the end is the date that holds
  * its last working day counted from the new start under the Work Item's calendar policy. A
- * resize never moves the end before the start, so the shortest range is one day.
+ * resized date range keeps at least one working day: its end never goes before the first working
+ * day from its start. A change the server could not place leaves the planned range as it is.
  *
  * @param workItem - Work Item whose bar is changed.
  * @param planned - Range planned now.
@@ -36,28 +43,51 @@ export function canResizePlanBar(workItem: CanonicalWorkItem): boolean {
  * @returns The range to draw in place of the planned one.
  */
 export function applyPlanBarDraft(workItem: CanonicalWorkItem, planned: PlanDateRange, draft: PlanBarDraft): PlanDateRange {
+  if (draft.days === 0) return planned
+  const { schedule } = workItem
   if (draft.kind === 'move') {
     const startDate = addDays(planned.startDate, draft.days)
-    const { schedule } = workItem
-    const endDate = schedule.mode === 'date-range'
-      ? findWorkingDayEnd(startDate, schedule.durationDays, schedule.calendarPolicy) ?? addDays(planned.endDate, draft.days)
-      : addDays(planned.endDate, draft.days)
-    return { startDate, endDate }
+    if (schedule.mode !== 'date-range') {
+      const endDate = addDays(planned.endDate, draft.days)
+      return isPlanDateInRange(startDate) && isPlanDateInRange(endDate) ? { startDate, endDate } : planned
+    }
+    const endDate = isPlanDateInRange(startDate)
+      ? findWorkingDayEnd(startDate, schedule.durationDays, schedule.calendarPolicy)
+      : undefined
+    return endDate && isPlanDateInRange(endDate) ? { startDate, endDate } : planned
   }
   const endDate = addDays(planned.endDate, draft.days)
-  return { startDate: planned.startDate, endDate: endDate < planned.startDate ? planned.startDate : endDate }
+  if (!isPlanDateInRange(endDate)) return planned
+  const earliestEnd = schedule.mode === 'date-range'
+    ? findWorkingDayEnd(planned.startDate, 1, schedule.calendarPolicy) ?? planned.startDate
+    : planned.startDate
+  return { startDate: planned.startDate, endDate: endDate < earliestEnd ? earliestEnd : endDate }
 }
 
-/** Longest span, in calendar days, searched for the last working day of a moved range. */
-const MAX_WORKING_DAY_SEARCH_DAYS = 3660
+/** First date the server accepts in a schedule. */
+const PLAN_MIN_DATE = `${String(WORK_ITEM_SCHEDULE_MIN_YEAR).padStart(4, '0')}-01-01`
+
+/** Last date the server accepts in a schedule. */
+const PLAN_MAX_DATE = '9999-12-31'
 
 /**
- * Finds the date that holds the last of a number of working days counted from a start date.
+ * Tells whether a date lies within the dates the server accepts in a schedule.
+ *
+ * @param date - Date as `YYYY-MM-DD`.
+ * @returns Whether the date can be planned.
+ */
+function isPlanDateInRange(date: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= PLAN_MIN_DATE && date <= PLAN_MAX_DATE
+}
+
+/**
+ * Finds the date that holds the last of a number of working days counted from a start date,
+ * searching as far as the server does.
  *
  * @param startDate - First date counted.
  * @param durationDays - Working days the range holds.
  * @param policy - Working weekdays and holidays.
- * @returns The end date, or undefined when the policy has no working day within reach.
+ * @returns The end date, or undefined when the policy has no such working day within reach.
  */
 function findWorkingDayEnd(
   startDate: string,
@@ -67,10 +97,15 @@ function findWorkingDayEnd(
   if (durationDays <= 0) return undefined
   const holidays = new Set(policy.holidays)
   const weekdays = new Set(policy.workingWeekdays)
+  if (weekdays.size === 0) return undefined
+  const start = new Date(`${startDate}T00:00:00.000Z`)
   let remaining = durationDays
-  for (let offset = 0; offset < MAX_WORKING_DAY_SEARCH_DAYS; offset += 1) {
-    const date = addDays(startDate, offset)
-    const weekday = weekdayNames[new Date(`${date}T00:00:00.000Z`).getUTCDay()]
+  for (let offset = 0; offset < WORK_ITEM_SCHEDULE_MAX_DATE_SPAN_DAYS; offset += 1) {
+    const day = new Date(start)
+    day.setUTCDate(start.getUTCDate() + offset)
+    const date = day.toISOString().slice(0, 10)
+    if (date > PLAN_MAX_DATE) return undefined
+    const weekday = weekdayNames[day.getUTCDay()]
     if (weekday && weekdays.has(weekday) && !holidays.has(date)) {
       remaining -= 1
       if (remaining === 0) return date
@@ -103,7 +138,7 @@ export function createPlanScheduleOperation(
   if (draft.kind === 'resize' && !canResizePlanBar(workItem)) return undefined
   const next = applyPlanBarDraft(workItem, planned, draft)
   if (draft.kind === 'move') {
-    if (draft.days === 0) return undefined
+    if (next.startDate === planned.startDate && next.endDate === planned.endDate) return undefined
     return { type: 'move', targetDate: workItem.schedule.mode === 'date-range' ? next.startDate : next.endDate }
   }
   if (next.endDate === planned.endDate) return undefined
@@ -130,15 +165,18 @@ export const PLAN_EDIT_MARGIN_DAYS = 7
 
 /**
  * Widens the timeline while bars can be edited, so a bar moved or stretched past the first or
- * last date of the plan still shows where it goes. The scale stays the same during a drag
+ * last date of the plan still shows where it goes, without going past the dates the server
+ * accepts. The scale stays the same during a drag
  * because the window depends only on the saved plan.
  *
  * @param window - Range of the saved plan.
  * @returns The same range with {@link PLAN_EDIT_MARGIN_DAYS} more days on each side.
  */
 export function widenPlanWindowForEditing(window: PlanDateRange): PlanDateRange {
+  const startDate = addDays(window.startDate, -PLAN_EDIT_MARGIN_DAYS)
+  const endDate = addDays(window.endDate, PLAN_EDIT_MARGIN_DAYS)
   return {
-    startDate: addDays(window.startDate, -PLAN_EDIT_MARGIN_DAYS),
-    endDate: addDays(window.endDate, PLAN_EDIT_MARGIN_DAYS),
+    startDate: isPlanDateInRange(startDate) ? startDate : PLAN_MIN_DATE,
+    endDate: isPlanDateInRange(endDate) ? endDate : PLAN_MAX_DATE,
   }
 }

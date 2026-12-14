@@ -314,3 +314,34 @@ test('Issue #866: asks to start over when the dates changed after the preview', 
   await preview.getByTestId('plan-schedule-cancel').click()
   await expect(preview).toHaveCount(0)
 })
+
+test('Issue #866: Esc drops a drag in progress, and a refused preview says the change is not allowed', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  await page.goto('/teams/core-team/tasks')
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  const track = await build.getByTestId('plan-track').boundingBox()
+  const barBox = await bar.boundingBox()
+  if (!track || !barBox) throw new Error('The bar is not drawn.')
+  const threeDays = (track.width * 3) / 36
+  await page.mouse.move(barBox.x + barBox.width / 3, barBox.y + barBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays, barBox.y + barBox.height / 2, { steps: 5 })
+  await expect(build.getByTestId('plan-row-open')).toContainText('12/10–')
+  await page.keyboard.press('Escape')
+  await expect(build.getByTestId('plan-row-open')).toContainText('12/7–12/18')
+  await page.mouse.up()
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(changes.previews).toHaveLength(0)
+
+  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/preview$/, (route) =>
+    route.fulfill({ status: 403, json: { code: 'ProjectAccessDenied', message: 'Denied.' } }))
+  await bar.focus()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('plan-schedule-preview-forbidden')).toBeVisible()
+  await expect(page.getByTestId('plan-schedule-confirm')).toBeDisabled()
+})

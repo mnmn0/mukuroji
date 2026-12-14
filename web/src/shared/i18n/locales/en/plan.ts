@@ -39,10 +39,12 @@ export const planMessages = {
   'plan.baselineRange': 'Baseline: {range}',
   'plan.hierarchyUnavailable': 'The WBS of some Teams could not be read. Their tasks are sorted by date.',
   'plan.edit.barLabel': 'Schedule of {title}. Left and right arrows move it, Shift with arrows changes the end, Enter reviews the change',
+  'plan.edit.barLabelMoveOnly': 'Schedule of {title}. Left and right arrows move it, Enter reviews the change',
   'plan.edit.hint': 'Drag a bar to move its dates. Drag its right end to change the end date.',
   'plan.edit.previewTitle': 'Review the schedule change',
   'plan.edit.previewLoading': 'Checking what the change affects…',
   'plan.edit.previewError': 'The dates could not be changed. Check that the task was not updated, then try again.',
+  'plan.edit.forbidden': 'You cannot change the dates of this task. Only members of its Team and Project can.',
   'plan.edit.direct': '{title}: {before} → {after}',
   'plan.edit.dependents': 'The dates of {count} following tasks move too.',
   'plan.edit.conflicts': 'Dependencies keep this change from being applied automatically. Edit it in the list.',
@@ -51,4 +53,5 @@ export const planMessages = {
   'plan.edit.saving': 'Changing…',
   'plan.edit.saveError': 'The change could not be saved. Try again.',
   'plan.edit.stale': 'Other changes moved these dates, so this change was not applied. The plan has been reloaded; move the bar again.',
+  'plan.edit.staleReloadError': 'Other changes moved these dates, so this change was not applied. The plan could not be reloaded; reload it, then move the bar again.',
 } as const satisfies Record<keyof typeof japanesePlanMessages, string>

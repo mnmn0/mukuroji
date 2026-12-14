@@ -14,8 +14,8 @@ export type PlanScheduleChangeOptions = {
   accessToken: string | undefined
   /** Applies the enterprise-session policy to one request. */
   guardEnterpriseSession: <Result>(request: Promise<Result>) => Promise<Result>
-  /** Reads the plan again after a confirmed change or a stale preview. */
-  refresh: () => void
+  /** Reads the plan again after a confirmed change or a stale preview; settles once it is read. */
+  refresh: () => Promise<void>
 }
 
 /** Preview and confirmation of one bar change on the plan. */
@@ -23,7 +23,8 @@ export type PlanScheduleChange = {
   /** Asks the server what one schedule operation would change, without changing anything. */
   preview: (workItem: CanonicalWorkItem, operation: WorkItemScheduleOperation) => Promise<WorkItemScheduleChangePreview>
   /**
-   * Applies a previewed operation, then reads the plan again. Rejects with
+   * Applies a previewed operation, then reads the plan again and settles once it is read, so the
+   * lines are never edited again from their old dates. Rejects with
    * {@link PlanSchedulePreviewStaleError} when the Work Items changed after the preview.
    */
   confirm: (
@@ -89,7 +90,7 @@ export function usePlanScheduleChange({
       ))
     } catch (error) {
       // A stale revision means the plan shows an old line, so it is read again.
-      refresh()
+      void refresh()
       throw error
     }
   }, [accessToken, guardEnterpriseSession, refresh])
@@ -138,7 +139,7 @@ export function usePlanScheduleChange({
       }
       throw error
     } finally {
-      refresh()
+      await refresh().catch(() => undefined)
     }
   }, [accessToken, guardEnterpriseSession, refresh, runner])
 

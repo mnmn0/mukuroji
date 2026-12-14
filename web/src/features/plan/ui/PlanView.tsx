@@ -23,6 +23,7 @@ import {
   type PlanBarDraft,
   type PlanBarEditKind,
 } from '../model/planScheduleEdit'
+import { TeamIssuesApiError } from '../../../issues/api/errors'
 import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
@@ -104,6 +105,16 @@ export function PlanView({
   const previewRef = useRef<HTMLElement>(null)
   const editedRowKey = useRef<string | undefined>(undefined)
   const reviewing = pending !== undefined
+  const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
+  const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
+
+  // A change belongs to the scope it was made in: switching the scope drops it, so a late preview
+  // of the old scope can never be confirmed in the new one.
+  if (editedScopeKey !== scopeKey) {
+    setEditedScopeKey(scopeKey)
+    setDraft(undefined)
+    setPending(undefined)
+  }
 
   // Focus moves into the review when it opens and back to the changed Work Item when it closes,
   // so the keyboard flow goes on from where it was.
@@ -129,7 +140,9 @@ export function PlanView({
     setPending(change)
     scheduleChange.preview(row.workItem, operation).then(
       (preview) => setPending((current) => current === change ? { ...change, status: 'ready', preview } : current),
-      () => setPending((current) => current === change ? { ...change, status: 'preview-error' } : current),
+      (error: unknown) => setPending((current) => current === change
+        ? { ...change, status: error instanceof TeamIssuesApiError && error.status === 403 ? 'forbidden' : 'preview-error' }
+        : current),
     )
   }
 
@@ -228,7 +241,7 @@ export function PlanView({
       {plan.failedProjectCount > 0 ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-project-records-unavailable" role="status">
           <span>{t('plan.projectRecordsUnavailable').replace('{count}', String(plan.failedProjectCount))}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={plan.retry} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -236,7 +249,7 @@ export function PlanView({
       {plan.hierarchyUnavailable ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-hierarchy-unavailable" role="status">
           <span>{t('plan.hierarchyUnavailable')}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={plan.retry} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -247,6 +260,7 @@ export function PlanView({
           change={pending}
           onCancel={() => setPending(undefined)}
           onConfirm={confirmPending}
+          reloadFailed={Boolean(plan.error)}
           rows={plan.rows}
           t={t}
           today={today}
@@ -267,7 +281,7 @@ export function PlanView({
           role="alert"
         >
           <span>{t('plan.loadError')}</span>
-          <button className="min-h-[44px] px-3 font-semibold" onClick={plan.retry} type="button">
+          <button className="min-h-[44px] px-3 font-semibold" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -338,10 +352,11 @@ type PendingScheduleChange = {
   /** Schedule operation sent to the server. */
   operation: WorkItemScheduleOperation
   /**
-   * Where the change is: being previewed, ready to confirm, being saved, failed, or refused because
-   * the Work Items changed after the preview, which only starting over can fix.
+   * Where the change is: being previewed, ready to confirm, being saved, failed, refused because
+   * the viewer may not change this Work Item, or refused because the Work Items changed after the
+   * preview, which only starting over can fix.
    */
-  status: 'loading' | 'ready' | 'preview-error' | 'saving' | 'save-error' | 'stale'
+  status: 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'stale'
   /** What the server says the change does, once previewed. */
   preview?: WorkItemScheduleChangePreview
 }
@@ -356,6 +371,8 @@ type PlanSchedulePreviewProps = {
   onConfirm: () => void
   /** Drops the change. */
   onCancel: () => void
+  /** Whether reading the plan again failed, so a stale change cannot say the plan was reloaded. */
+  reloadFailed: boolean
   /** Panel element, focused when the review opens. */
   ref?: Ref<HTMLElement>
   /** Today as `YYYY-MM-DD`. */
@@ -371,7 +388,7 @@ type PlanSchedulePreviewProps = {
  * @param props - Change, lines, and callbacks.
  * @returns The review panel.
  */
-function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t, ref }: PlanSchedulePreviewProps) {
+function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, today, t, ref }: PlanSchedulePreviewProps) {
   const { preview, row, status } = change
   const direct = preview?.impacts.find((impact) => impact.kind === 'direct')
   const dependents = preview?.impacts.filter((impact) => impact.kind === 'dependency') ?? []
@@ -390,9 +407,14 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t, ref 
       <div aria-live="polite" role="status">
         {status === 'loading' ? <p>{t('plan.edit.previewLoading')}</p> : null}
         {status === 'preview-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.previewError')}</p> : null}
+        {status === 'forbidden' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-forbidden">{t('plan.edit.forbidden')}</p> : null}
         {status === 'saving' ? <p>{t('plan.edit.saving')}</p> : null}
         {status === 'save-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.saveError')}</p> : null}
-        {status === 'stale' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-stale">{t('plan.edit.stale')}</p> : null}
+        {status === 'stale' ? (
+          <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-stale">
+            {t(reloadFailed ? 'plan.edit.staleReloadError' : 'plan.edit.stale')}
+          </p>
+        ) : null}
       </div>
       {before && after ? (
         <p data-testid="plan-schedule-preview-direct">
@@ -542,6 +564,20 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLinePr
   )
 }
 
+/** A pointer drag of a bar, measured against the timeline as it was when the drag began. */
+type PlanBarGesture = {
+  /** Whether the bar or its end is dragged. */
+  kind: PlanBarEditKind
+  /** Pointer position where the drag began. */
+  startX: number
+  /** Whole days moved so far. */
+  days: number
+  /** Width of the timeline when the drag began. */
+  trackWidth: number
+  /** Range the timeline covered when the drag began. */
+  timeline: PlanDateRange
+}
+
 /** Props of {@link PlanTrack}. */
 type PlanTrackProps = {
   /** Plan line whose bars to draw. */
@@ -572,7 +608,20 @@ type PlanTrackProps = {
 function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
   const todayInWindow = today >= timeline.startDate && today <= timeline.endDate
   const trackRef = useRef<HTMLSpanElement>(null)
-  const gesture = useRef<{ kind: PlanBarEditKind; startX: number; days: number }>(undefined)
+  const gesture = useRef<PlanBarGesture>(undefined)
+  const stopEscapeListener = useRef<(() => void) | undefined>(undefined)
+
+  // A drag still in progress when the line goes away stops listening for Esc.
+  useEffect(() => () => stopEscapeListener.current?.(), [])
+
+  /** Drops the drag in progress and the change it made. */
+  const cancelDrag = () => {
+    stopEscapeListener.current?.()
+    stopEscapeListener.current = undefined
+    if (!gesture.current) return
+    gesture.current = undefined
+    edit?.onDraft(undefined)
+  }
   const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.workItem, row.planned, edit.draft) : row.planned
   const resizable = canResizePlanBar(row.workItem)
 
@@ -582,15 +631,26 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
     event.preventDefault()
     event.stopPropagation()
     event.currentTarget.setPointerCapture(event.pointerId)
-    gesture.current = { kind, startX: event.clientX, days: 0 }
+    // The scale is fixed for the whole drag, so a reload that widens the timeline does not change
+    // how far the same pointer movement moves the bar.
+    gesture.current = { kind, startX: event.clientX, days: 0, trackWidth: trackRef.current?.clientWidth ?? 0, timeline }
     edit.onDraft({ kind, days: 0 })
+    stopEscapeListener.current?.()
+    /** Cancels the drag when Esc is pressed, wherever the focus is. */
+    const onKeyDown = (keyEvent: globalThis.KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      cancelDrag()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    stopEscapeListener.current = () => window.removeEventListener('keydown', onKeyDown)
   }
 
   /** Follows the pointer in whole days. */
   const moveDrag = (event: PointerEvent<HTMLElement>) => {
     const current = gesture.current
     if (!edit || !current) return
-    const days = pixelsToPlanDays(event.clientX - current.startX, trackRef.current?.clientWidth ?? 0, timeline)
+    const days = pixelsToPlanDays(event.clientX - current.startX, current.trackWidth, current.timeline)
     if (days === current.days) return
     gesture.current = { ...current, days }
     edit.onDraft({ kind: current.kind, days })
@@ -602,6 +662,8 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
     if (!edit || !current) return
     event.stopPropagation()
     gesture.current = undefined
+    stopEscapeListener.current?.()
+    stopEscapeListener.current = undefined
     if (current.days === 0) edit.onDraft(undefined)
     else edit.onCommit({ kind: current.kind, days: current.days })
   }
@@ -650,16 +712,13 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
         ) : null)}
         {shown && edit ? (
           <button
-            aria-label={t('plan.edit.barLabel').replace('{title}', row.workItem.title)}
+            aria-label={t(resizable ? 'plan.edit.barLabel' : 'plan.edit.barLabelMoveOnly').replace('{title}', row.workItem.title)}
             className={`absolute top-0 flex h-4.5 cursor-grab touch-none rounded-sm bg-[var(--workbench-text)] outline-offset-2 active:cursor-grabbing max-[980px]:h-2.5 ${edit.draft ? 'opacity-70 ring-2 ring-[var(--workbench-primary)]' : ''}`}
             data-plan-edit-target={`${row.workItem.teamId}:${row.workItem.id}`}
             data-testid="plan-bar-planned"
             onClick={(event) => event.stopPropagation()}
             onKeyDown={handleKeyDown}
-            onPointerCancel={() => {
-              gesture.current = undefined
-              edit.onDraft(undefined)
-            }}
+            onPointerCancel={cancelDrag}
             onPointerDown={(event) => startDrag(event, 'move')}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}

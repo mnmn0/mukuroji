@@ -118,8 +118,8 @@ export type PlanRowsState = {
   hierarchyUnavailable: boolean
   /** Whether the WBS, baselines, or pending changes are still loading while the lines are shown. */
   annotationsLoading: boolean
-  /** Reads the Work Items and their annotations again. */
-  retry: () => void
+  /** Reads the Work Items and their annotations again; settles once the reads are done. */
+  retry: () => Promise<void>
 }
 
 /** Inputs of {@link createPlanRows}, all of them already filtered to what the viewer may read. */
