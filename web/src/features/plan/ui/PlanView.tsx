@@ -486,7 +486,7 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLinePr
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
   // While a bar is being changed, the dates follow it, even past the edge of the timeline.
-  const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.planned, edit.draft) : row.planned
+  const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.workItem, row.planned, edit.draft) : row.planned
   const dates = shown ? formatRange(shown, today) : t('plan.unscheduled')
   const delay = describeBaselineDelay(row.baselineEndDelayDays, t)
 
@@ -573,7 +573,7 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
   const todayInWindow = today >= timeline.startDate && today <= timeline.endDate
   const trackRef = useRef<HTMLSpanElement>(null)
   const gesture = useRef<{ kind: PlanBarEditKind; startX: number; days: number }>(undefined)
-  const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.planned, edit.draft) : row.planned
+  const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.workItem, row.planned, edit.draft) : row.planned
   const resizable = canResizePlanBar(row.workItem)
 
   /** Starts dragging the bar, or its end. */

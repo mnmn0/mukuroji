@@ -34,7 +34,7 @@ describe('plan bar editing', () => {
     expect(canResizePlanBar(dueItem)).toBe(false)
     expect(createPlanScheduleOperation(rangeItem, rangePlanned, { kind: 'resize', days: 2 }))
       .toEqual({ type: 'resize', endDate: '2026-12-13' })
-    expect(applyPlanBarDraft(rangePlanned, { kind: 'resize', days: -10 }))
+    expect(applyPlanBarDraft(rangeItem, rangePlanned, { kind: 'resize', days: -10 }))
       .toEqual({ startDate: '2026-12-07', endDate: '2026-12-07' })
     expect(createPlanScheduleOperation(dueItem, { startDate: '2026-12-10', endDate: '2026-12-10' }, { kind: 'resize', days: 2 }))
       .toBeUndefined()
@@ -50,6 +50,16 @@ describe('plan bar editing', () => {
     expect(pixelsToPlanDays(-240, 1000, window)).toBe(-2)
     expect(pixelsToPlanDays(20, 1000, window)).toBe(0)
     expect(pixelsToPlanDays(100, 0, window)).toBe(0)
+  })
+})
+
+describe('plan bar draft dates', () => {
+  test('keeps the working days of a moved date range, as the server does', () => {
+    // 12/7 (Mon) to 12/11 (Fri) is five working days; a day later it ends on the next Monday.
+    expect(applyPlanBarDraft(rangeItem, rangePlanned, { kind: 'move', days: 1 }))
+      .toEqual({ startDate: '2026-12-08', endDate: '2026-12-14' })
+    expect(applyPlanBarDraft(dueItem, { startDate: '2026-12-10', endDate: '2026-12-10' }, { kind: 'move', days: 3 }))
+      .toEqual({ startDate: '2026-12-13', endDate: '2026-12-13' })
   })
 })
 
