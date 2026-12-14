@@ -275,9 +275,14 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await expect(page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-open')).toContainText('12/7–12/20')
   await page.keyboard.press('Enter')
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
-
-  await page.getByTestId('plan-schedule-cancel').click()
+  // The review takes the focus, and gives it back to the bar when it closes.
+  await expect(page.getByTestId('plan-schedule-preview')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(page.getByTestId('plan-schedule-cancel')).toBeFocused()
+  await page.keyboard.press('Enter')
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  await expect(bar).toBeFocused()
   expect(changes.confirms).toHaveLength(0)
 
   // A deadline has a single date, so Shift with the arrows moves it instead of resizing it.
@@ -353,13 +358,14 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
   await page.keyboard.press('ArrowUp')
   await expect(day('2026-12-15').getByTestId('plan-calendar-card')).toBeFocused()
   await page.keyboard.press('Escape')
-  await expect(day('2026-12-22').getByTestId('plan-calendar-card')).toHaveText('Update the roadmap')
-  await day('2026-12-22').getByTestId('plan-calendar-card').focus()
+  await expect(day('2026-12-22').getByTestId('plan-calendar-card')).toBeFocused()
   await page.keyboard.press('ArrowUp')
   await page.keyboard.press('ArrowLeft')
   await page.keyboard.press('Enter')
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-14' })
+  await expect(page.getByTestId('plan-schedule-preview')).toBeFocused()
   await page.getByTestId('plan-schedule-cancel').click()
+  await expect(day('2026-12-22').getByTestId('plan-calendar-card')).toBeFocused()
 
   // A card moved into another month takes the calendar with it, and Esc brings both back.
   const design = day('2026-12-01').getByTestId('plan-calendar-card')
@@ -370,6 +376,7 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
   await page.keyboard.press('Escape')
   await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2026年12月')
   await expect(day('2026-12-01').getByTestId('plan-calendar-card')).toHaveText('Design the plan screen')
+  await expect(day('2026-12-01').getByTestId('plan-calendar-card')).toBeFocused()
 
   await calendar.getByTestId('plan-calendar-next').click()
   await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2027年1月')

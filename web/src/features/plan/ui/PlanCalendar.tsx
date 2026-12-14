@@ -65,14 +65,18 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   const [draft, setDraft] = useState<PlanCalendarDraft>()
   const [dragged, setDragged] = useState<PlanRow>()
   const sectionRef = useRef<HTMLElement>(null)
+  const cancelledRowKey = useRef<string | undefined>(undefined)
   const layout = createPlanCalendarMonth(rows, month, weekStartDay, draft)
   const editable = onScheduleChange !== undefined
   const weekdays = Array.from({ length: 7 }, (_, index) => weekdayKeys[(weekStartDay + index) % 7] ?? 'plan.calendar.day.sun')
 
-  // The card being moved is drawn in another cell, so focus follows it to its new button.
+  // The card being moved is drawn in another cell, so focus follows it to its new button, and
+  // back to its own day when the move is dropped.
   useEffect(() => {
-    if (!draft) return
-    const card = sectionRef.current?.querySelector<HTMLElement>(`[data-plan-calendar-row="${CSS.escape(draft.rowKey)}"]`)
+    const rowKey = draft?.rowKey ?? cancelledRowKey.current
+    cancelledRowKey.current = undefined
+    if (!rowKey) return
+    const card = sectionRef.current?.querySelector<HTMLElement>(`[data-plan-calendar-row="${CSS.escape(rowKey)}"]`)
     card?.focus()
   }, [draft])
 
@@ -101,6 +105,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
       review(row, createPlanCalendarShiftOperation(row, days))
     } else if (event.key === 'Escape' && draft) {
       event.preventDefault()
+      cancelledRowKey.current = rowKey
       setDraft(undefined)
       if (anchor && anchor.slice(0, 7) !== month) onMonthChange(anchor.slice(0, 7))
     }
@@ -135,6 +140,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
               : 'border-[var(--workbench-border)] bg-[var(--workbench-surface)] hover:bg-[var(--workbench-surface-muted)]'
           }`}
           data-plan-calendar-row={rowKey}
+          data-plan-edit-target={rowKey}
           data-testid="plan-calendar-card"
           draggable={editable}
           onBlur={(event) => {

@@ -4,7 +4,7 @@ import type {
   WorkItemScheduleOperation,
   WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
-import { useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import {
@@ -117,6 +117,23 @@ export function PlanView({
   const [draft, setDraft] = useState<{ rowKey: string; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
+  const sectionRef = useRef<HTMLElement>(null)
+  const previewRef = useRef<HTMLElement>(null)
+  const editedRowKey = useRef<string | undefined>(undefined)
+  const reviewing = pending !== undefined
+
+  // Focus moves into the review when it opens and back to the changed Work Item when it closes,
+  // so the keyboard flow goes on from where it was.
+  useEffect(() => {
+    if (reviewing) {
+      previewRef.current?.focus()
+      return
+    }
+    const rowKey = editedRowKey.current
+    editedRowKey.current = undefined
+    if (!rowKey) return
+    sectionRef.current?.querySelector<HTMLElement>(`[data-plan-edit-target="${CSS.escape(rowKey)}"]`)?.focus()
+  }, [reviewing])
 
   /** Finishes a bar change and asks for its review. */
   const reviewDraft = (row: PlanRow, barDraft: PlanBarDraft) => {
@@ -129,6 +146,7 @@ export function PlanView({
   /** Asks the server what a date change would do, and shows it for confirmation. */
   const reviewOperation = (row: PlanRow, operation: WorkItemScheduleOperation) => {
     if (!scheduleChange) return
+    editedRowKey.current = `${row.workItem.teamId}:${row.workItem.id}`
     const change: PendingScheduleChange = { row, operation, status: 'loading' }
     setPending(change)
     scheduleChange.preview(row.workItem, operation).then(
@@ -162,7 +180,7 @@ export function PlanView({
   }
 
   return (
-    <section className="grid gap-3" data-testid="plan">
+    <section className="grid gap-3" data-testid="plan" ref={sectionRef}>
       <div className="flex flex-wrap items-center gap-3">
         {onScopeChange ? (
           <div
@@ -271,6 +289,7 @@ export function PlanView({
       ) : null}
       {pending ? (
         <PlanSchedulePreview
+          ref={previewRef}
           change={pending}
           onCancel={() => setPending(undefined)}
           onConfirm={confirmPending}
@@ -394,6 +413,8 @@ type PlanSchedulePreviewProps = {
   onConfirm: () => void
   /** Drops the change. */
   onCancel: () => void
+  /** Panel element, focused when the review opens. */
+  ref?: Ref<HTMLElement>
   /** Today as `YYYY-MM-DD`. */
   today: string
   /** Translation function. */
@@ -407,7 +428,7 @@ type PlanSchedulePreviewProps = {
  * @param props - Change, lines, and callbacks.
  * @returns The review panel.
  */
-function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t }: PlanSchedulePreviewProps) {
+function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t, ref }: PlanSchedulePreviewProps) {
   const { preview, row, status } = change
   const direct = preview?.impacts.find((impact) => impact.kind === 'direct')
   const dependents = preview?.impacts.filter((impact) => impact.kind === 'dependency') ?? []
@@ -418,6 +439,8 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t }: Pl
   return (
     <section
       aria-label={t('plan.edit.previewTitle')}
+      ref={ref}
+      tabIndex={-1}
       className="grid gap-2 rounded-lg border border-[var(--workbench-primary-border)] bg-[var(--workbench-primary-surface)] px-4 py-3 text-sm"
       data-testid="plan-schedule-preview"
     >
@@ -686,7 +709,8 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
         {shown && edit ? (
           <button
             aria-label={t('plan.edit.barLabel').replace('{title}', row.workItem.title)}
-            className={`absolute top-0 flex h-4.5 cursor-grab touch-none items-stretch justify-end rounded-sm bg-[var(--workbench-text)] outline-offset-2 active:cursor-grabbing max-[980px]:h-2.5 ${edit.draft ? 'opacity-70 ring-2 ring-[var(--workbench-primary)]' : ''}`}
+            className={`absolute top-0 flex h-4.5 cursor-grab touch-none rounded-sm bg-[var(--workbench-text)] outline-offset-2 active:cursor-grabbing max-[980px]:h-2.5 ${edit.draft ? 'opacity-70 ring-2 ring-[var(--workbench-primary)]' : ''}`}
+            data-plan-edit-target={`${row.workItem.teamId}:${row.workItem.id}`}
             data-testid="plan-bar-planned"
             onClick={(event) => event.stopPropagation()}
             onKeyDown={handleKeyDown}
@@ -700,10 +724,11 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
             style={barStyle(shown, timeline)}
             type="button"
           >
+            {/* The handle sits just past the end, so even a one-day bar keeps its whole body for moving. */}
             {resizable ? (
               <span
                 aria-hidden="true"
-                className="w-2 shrink-0 cursor-ew-resize rounded-r-sm bg-[var(--workbench-primary)] max-[980px]:hidden"
+                className="absolute inset-y-0 left-full w-2 cursor-ew-resize rounded-r-sm bg-[var(--workbench-primary)] max-[980px]:hidden"
                 data-testid="plan-bar-resize"
                 onPointerDown={(event) => startDrag(event, 'resize')}
               />
