@@ -1,3 +1,4 @@
+import type { WorkItemScheduleChangePreview } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../../shared/i18n/i18n'
@@ -56,6 +57,16 @@ export const Team: Story = {
     await expect(changeScope).toHaveBeenCalledWith({ kind: 'project', teamId: 'core-team', projectId: 'refero' })
     await userEvent.click(canvas.getByText('一覧の実装'))
     await expect(openWorkItem).toHaveBeenCalled()
+  },
+}
+
+/** Bars that move and resize, with a preview the person confirms. */
+export const Editable: Story = {
+  args: {
+    scheduleChange: {
+      preview: fn((): Promise<WorkItemScheduleChangePreview> => new Promise(() => undefined)),
+      confirm: fn(async () => undefined),
+    },
   },
 }
 

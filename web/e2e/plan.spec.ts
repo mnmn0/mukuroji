@@ -2,7 +2,9 @@ import { expect, test, type Page } from '@playwright/test'
 import {
   createDefaultDueDateWorkItemSchedule,
   type CanonicalWorkItem,
+  type PreviewWorkItemScheduleInput,
   type ProjectRaidEntry,
+  type WorkItemScheduleChangePreview,
 } from '@mukuroji/contracts'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
 import { taskViewStorySelectedTask } from '../src/tasks/ui/TaskView.stories.fixtures'
@@ -169,4 +171,117 @@ test('Issue #866: folds each line into a list with a small bar at phone width', 
   const pageWidth = await page.evaluate(() => document.documentElement.scrollWidth)
   expect(pageWidth).toBeLessThanOrEqual(390)
   await page.screenshot({ path: test.info().outputPath('plan-mobile.png'), fullPage: true })
+})
+
+/**
+ * Answers schedule previews and confirmations for the Work Item `build`: a move pushes `roadmap`
+ * by the same days, and a confirmation commits both.
+ *
+ * @param page - Browser page whose API requests are intercepted.
+ * @returns Bodies of every preview and confirmation request.
+ */
+async function mockScheduleChanges(page: Page) {
+  const previews: PreviewWorkItemScheduleInput[] = []
+  const confirms: unknown[] = []
+  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/preview$/, async (route) => {
+    const body: PreviewWorkItemScheduleInput = route.request().postDataJSON()
+    previews.push(body)
+    const [, , , teamId = '', , workItemId = ''] = new URL(route.request().url()).pathname.split('/')
+    const target = workItems.find((workItem) => workItem.id === workItemId)
+    if (!target) return route.fulfill({ status: 404, json: { message: 'Not found' } })
+    const after = body.operation.type === 'move'
+      ? range(body.operation.targetDate, '2026-12-21')
+      : range('2026-12-07', body.operation.type === 'resize' ? body.operation.endDate : '2026-12-18')
+    const roadmap = workItems.find((workItem) => workItem.id === 'roadmap')
+    const preview: WorkItemScheduleChangePreview = {
+      expectedRevision: target.revision,
+      impacts: [
+        { teamId, workItemId, kind: 'direct', expectedRevision: target.revision, before: target.schedule, after, dateDeltaDays: 3 },
+        ...(roadmap && workItemId === 'build' ? [{
+          teamId,
+          workItemId: 'roadmap',
+          kind: 'dependency' as const,
+          expectedRevision: roadmap.revision,
+          before: roadmap.schedule,
+          after: createDefaultDueDateWorkItemSchedule('2026-12-25'),
+          dateDeltaDays: 3,
+        }] : []),
+      ],
+      evaluatedRevisions: [{ teamId, workItemId, expectedRevision: target.revision }],
+      relationGraphRevision: 1,
+      planningRevision: 1,
+      conflicts: [],
+      affectedProjects: [],
+      affectedMilestoneIds: [],
+      requiresConfirmation: true,
+      warnings: [],
+    }
+    return route.fulfill({ json: preview })
+  })
+  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/confirm$/, async (route) => {
+    const body: PreviewWorkItemScheduleInput = route.request().postDataJSON()
+    confirms.push(body)
+    const [, , , teamId = '', , workItemId = ''] = new URL(route.request().url()).pathname.split('/')
+    const target = workItems.find((workItem) => workItem.id === workItemId)
+    const schedule = range('2026-12-10', '2026-12-21')
+    return route.fulfill({ json: { workItems: [{ id: workItemId, teamId, revision: (target?.revision ?? 1) + 1, schedule, dueDate: '2026-12-21' }] } })
+  })
+  return { previews, confirms }
+}
+
+test('Issue #866: drags a bar to move its dates, reviews what moves with it, and confirms', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  await page.goto('/teams/core-team/tasks')
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  await expect(bar).toHaveAccessibleName(/Build the plan screen/u)
+  const track = await build.getByTestId('plan-track').boundingBox()
+  const barBox = await bar.boundingBox()
+  if (!track || !barBox) throw new Error('The bar is not drawn.')
+  // The timeline covers 12/1 to 12/22, so three days are three twenty-seconds of its width.
+  const threeDays = (track.width * 3) / 22
+  await page.mouse.move(barBox.x + barBox.width / 3, barBox.y + barBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays, barBox.y + barBox.height / 2, { steps: 5 })
+  await page.mouse.up()
+
+  await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-10' })
+  const preview = page.getByTestId('plan-schedule-preview')
+  await expect(preview.getByTestId('plan-schedule-preview-direct')).toContainText('Build the plan screen: 12/7–12/18 → 12/10–12/21')
+  await expect(preview.getByTestId('plan-schedule-preview-dependents')).toContainText('Update the roadmap: 12/25')
+  await expect(page).toHaveURL('/teams/core-team/tasks')
+
+  const queriesBefore = listQueries.length
+  await preview.getByTestId('plan-schedule-confirm').click()
+  await expect(preview).toHaveCount(0)
+  expect(changes.confirms).toHaveLength(1)
+  await expect.poll(() => listQueries.length).toBeGreaterThan(queriesBefore)
+})
+
+test('Issue #866: moves a bar and its end from the keyboard, and cancels a change', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  await page.goto('/teams/core-team/tasks')
+
+  const bar = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-bar-planned')
+  await bar.focus()
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
+
+  await page.getByTestId('plan-schedule-cancel').click()
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(changes.confirms).toHaveLength(0)
+
+  // A deadline has a single date, so Shift with the arrows moves it instead of resizing it.
+  const roadmap = page.getByTestId('plan-row').filter({ hasText: 'Update the roadmap' }).getByTestId('plan-bar-planned')
+  await roadmap.focus()
+  await page.keyboard.press('Shift+ArrowLeft')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-21' })
 })

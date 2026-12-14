@@ -185,9 +185,10 @@ describe('PlanView', () => {
    * @param withScopeSwitch - Whether the scope switch is shown.
    * @returns Static markup.
    */
-  function render(plan: PlanRowsState, withScopeSwitch = true) {
+  function render(plan: PlanRowsState, withScopeSwitch = true, editable = false) {
     return renderToStaticMarkup(
       <PlanView
+        {...(editable ? { scheduleChange: { preview: () => new Promise(() => undefined), confirm: async () => undefined } } : {})}
         includeCompleted={false}
         onIncludeCompletedChange={() => undefined}
         onOpenWorkItem={() => undefined}
@@ -201,6 +202,16 @@ describe('PlanView', () => {
       />,
     )
   }
+
+  test('draws the planned bars as buttons that move the dates only when the schedule can be changed', () => {
+    const readOnly = render(planState())
+    expect(readOnly).not.toContain('plan-bar-resize')
+    expect(readOnly).not.toContain('data-testid="plan-edit-hint"')
+    const editable = render(planState(), true, true)
+    expect(editable.match(/<button aria-label="[^"]+の日程。[^"]*" [^>]*data-testid="plan-bar-planned"/g)).toHaveLength(2)
+    expect(editable.match(/data-testid="plan-bar-resize"/g)).toHaveLength(2)
+    expect(editable).toContain('data-testid="plan-edit-hint"')
+  })
 
   test('shows the WBS, the planned and baseline bars, and the change awaiting approval on one line', () => {
     const html = render(planState())

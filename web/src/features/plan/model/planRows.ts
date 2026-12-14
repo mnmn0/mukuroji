@@ -248,7 +248,7 @@ export function countDaysBetween(from: string, to: string): number {
  * @param days - Days to add; negative moves back.
  * @returns The new date as `YYYY-MM-DD`.
  */
-function addDays(date: string, days: number): string {
+export function addDays(date: string, days: number): string {
   return new Date(toUtcTime(date) + days * 86_400_000).toISOString().slice(0, 10)
 }
 
