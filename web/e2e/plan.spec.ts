@@ -347,3 +347,50 @@ test('Issue #866: Esc drops a drag in progress, and a refused preview says the c
   await expect(page.getByTestId('plan-schedule-preview-forbidden')).toBeVisible()
   await expect(page.getByTestId('plan-schedule-confirm')).toBeDisabled()
 })
+
+test('Issue #866: keeps the timeline scale while a bar is dragged and a wider baseline arrives', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  let releaseBaseline: () => void = () => undefined
+  const baselineHeld = new Promise<void>((resolve) => {
+    releaseBaseline = resolve
+  })
+  await page.route('**/api/teams/*/projects/*/schedule-baseline', async (route) => {
+    const [, , , teamId = '', , projectId = ''] = new URL(route.request().url()).pathname.split('/')
+    await baselineHeld
+    return route.fulfill({ json: {
+      teamId,
+      projectId,
+      // A baseline a month earlier widens the plan's timeline once it is read.
+      baseline: projectId === 'refero'
+        ? { revision: 1, capturedAt: '2026-10-30T00:00:00.000Z', entries: [{ workItemId: 'build', startDate: '2026-11-02', endDate: '2026-11-13' }] }
+        : null,
+    } })
+  })
+  await page.goto('/teams/core-team/tasks')
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  const track = await build.getByTestId('plan-track').boundingBox()
+  const barBox = await bar.boundingBox()
+  if (!track || !barBox) throw new Error('The bar is not drawn.')
+  const threeDays = (track.width * 3) / 36
+  const y = barBox.y + barBox.height / 2
+  await page.mouse.move(barBox.x + barBox.width / 3, y)
+  await page.mouse.down()
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays, y, { steps: 5 })
+  const draggedX = (await bar.boundingBox())?.x ?? 0
+
+  releaseBaseline()
+  await expect(build.getByTestId('plan-bar-baseline')).toHaveCount(1)
+  // The bar stays under the pointer: the timeline did not take the wider range mid-drag.
+  expect(Math.abs(((await bar.boundingBox())?.x ?? 0) - draggedX)).toBeLessThan(2)
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays + 1, y)
+  await page.mouse.up()
+  await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-10' })
+
+  // Once the change is dropped the timeline takes the wider range.
+  await page.getByTestId('plan-schedule-cancel').click()
+  await expect.poll(async () => (await bar.boundingBox())?.x ?? 0).toBeGreaterThan(draggedX + 10)
+})
