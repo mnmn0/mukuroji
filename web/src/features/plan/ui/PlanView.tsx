@@ -119,21 +119,42 @@ export function PlanView({
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
   const sectionRef = useRef<HTMLElement>(null)
   const previewRef = useRef<HTMLElement>(null)
-  const editedRowKey = useRef<string | undefined>(undefined)
+  /**
+   * Work Item to give the focus back to once the review closes. After a confirmed change it is
+   * kept while the plan is read again, because the card may then be drawn on another day or
+   * month, until the focus goes somewhere else.
+   */
+  const focusAfterReview = useRef<{ rowKey: string; keepWhileReloading: boolean } | undefined>(undefined)
   const reviewing = pending !== undefined
 
-  // Focus moves into the review when it opens and back to the changed Work Item when it closes,
-  // so the keyboard flow goes on from where it was.
+  // Focus moves into the review when it opens.
   useEffect(() => {
-    if (reviewing) {
-      previewRef.current?.focus()
-      return
-    }
-    const rowKey = editedRowKey.current
-    editedRowKey.current = undefined
-    if (!rowKey) return
-    sectionRef.current?.querySelector<HTMLElement>(`[data-plan-edit-target="${CSS.escape(rowKey)}"]`)?.focus()
+    if (reviewing) previewRef.current?.focus()
   }, [reviewing])
+
+  // When the review closes, and again each time the reloaded plan redraws the Work Item while the
+  // focus was lost with its old card, the focus goes back to the changed Work Item.
+  useEffect(() => {
+    const target = focusAfterReview.current
+    if (reviewing || !target) return
+    const selector = `[data-plan-edit-target="${CSS.escape(target.rowKey)}"]`
+    const active = document.activeElement
+    const lost = !active || active === document.body || active.matches(selector) || !active.isConnected
+    if (lost) sectionRef.current?.querySelector<HTMLElement>(selector)?.focus()
+    if (!target.keepWhileReloading) focusAfterReview.current = undefined
+  }, [reviewing, plan.rows])
+
+  // The kept target is dropped as soon as the focus moves on to anything else.
+  useEffect(() => {
+    /** Forgets the kept target when another element takes the focus. */
+    const forget = (event: FocusEvent) => {
+      const target = focusAfterReview.current
+      if (!target?.keepWhileReloading || !(event.target instanceof Element)) return
+      if (!event.target.matches(`[data-plan-edit-target="${CSS.escape(target.rowKey)}"]`)) focusAfterReview.current = undefined
+    }
+    document.addEventListener('focusin', forget)
+    return () => document.removeEventListener('focusin', forget)
+  }, [])
 
   /** Finishes a bar change and asks for its review. */
   const reviewDraft = (row: PlanRow, barDraft: PlanBarDraft) => {
@@ -146,7 +167,7 @@ export function PlanView({
   /** Asks the server what a date change would do, and shows it for confirmation. */
   const reviewOperation = (row: PlanRow, operation: WorkItemScheduleOperation) => {
     if (!scheduleChange) return
-    editedRowKey.current = `${row.workItem.teamId}:${row.workItem.id}`
+    focusAfterReview.current = { rowKey: `${row.workItem.teamId}:${row.workItem.id}`, keepWhileReloading: false }
     const change: PendingScheduleChange = { row, operation, status: 'loading' }
     setPending(change)
     scheduleChange.preview(row.workItem, operation).then(
@@ -173,7 +194,11 @@ export function PlanView({
     const change: PendingScheduleChange = { ...pending, status: 'saving' }
     setPending(change)
     scheduleChange.confirm(pending.row.workItem, pending.operation, preview).then(
-      () => setPending((current) => current === change ? undefined : current),
+      () => {
+        const target = focusAfterReview.current
+        if (target) focusAfterReview.current = { ...target, keepWhileReloading: true }
+        setPending((current) => current === change ? undefined : current)
+      },
       (error: unknown) => setPending((current) => current === change
         ? { ...change, status: error instanceof PlanSchedulePreviewStaleError ? 'stale' : 'save-error' }
         : current),

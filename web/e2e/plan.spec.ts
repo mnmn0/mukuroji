@@ -386,6 +386,17 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
   await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2026年12月')
   await expect(day('2026-12-01').getByTestId('plan-calendar-card')).toBeFocused()
 
+  // After a confirmed keyboard move the card keeps the focus once the plan is read again.
+  const confirmsBefore = changes.confirms.length
+  const queriesBeforeKeyboard = listQueries.length
+  await day('2026-12-22').getByTestId('plan-calendar-card').focus()
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('Enter')
+  await page.getByTestId('plan-schedule-confirm').click()
+  await expect.poll(() => changes.confirms.length).toBe(confirmsBefore + 1)
+  await expect.poll(() => listQueries.length).toBeGreaterThan(queriesBeforeKeyboard)
+  await expect(day('2026-12-22').getByTestId('plan-calendar-card')).toBeFocused()
+
   await calendar.getByTestId('plan-calendar-next').click()
   await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2027年1月')
   await expect(calendar.getByTestId('plan-calendar-card')).toHaveCount(0)
