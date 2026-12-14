@@ -307,3 +307,79 @@ test('Issue #866: asks to start over when the dates changed after the preview', 
   await preview.getByTestId('plan-schedule-cancel').click()
   await expect(preview).toHaveCount(0)
 })
+
+test('Issue #866: shows the plan on a month calendar and moves a card to another day', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  await page.route(/\/api\/workspace\/calendar-settings$/, (route) => route.fulfill({
+    json: {
+      fiscalYearStartMonth: 4,
+      weekStartDay: 0,
+      workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+      holidays: [],
+      publicHolidays: 'japan',
+      timeZone: 'Asia/Tokyo',
+    },
+  }))
+  await page.goto('/teams/core-team/tasks')
+
+  await page.getByTestId('plan-layout-calendar').click()
+  await expect(page).toHaveURL('/teams/core-team/tasks?view=calendar')
+  const calendar = page.getByTestId('plan-calendar')
+  await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2026年12月')
+  const day = (date: string) => calendar.locator(`[data-testid="plan-calendar-day"][data-date="${date}"]`)
+  // The Workspace week starts on Sunday, and December 2026 starts on a Tuesday.
+  await expect(calendar.getByTestId('plan-calendar-days').locator('li').nth(2)).toHaveAttribute('data-date', '2026-12-01')
+  await expect(page.getByTestId('plan-calendar-settings-error')).toHaveCount(0)
+  await expect(day('2026-12-07').getByTestId('plan-calendar-card')).toHaveText('Build the plan screen')
+  await expect(day('2026-12-22').getByTestId('plan-calendar-card')).toHaveText('Update the roadmap')
+
+  await day('2026-12-07').getByTestId('plan-calendar-card').dragTo(day('2026-12-10'))
+  await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-10' })
+  const preview = page.getByTestId('plan-schedule-preview')
+  await expect(preview.getByTestId('plan-schedule-preview-direct')).toContainText('Build the plan screen: 12/7–12/18 → 12/10–12/21')
+  const queriesBefore = listQueries.length
+  await preview.getByTestId('plan-schedule-confirm').click()
+  await expect(preview).toHaveCount(0)
+  expect(changes.confirms).toHaveLength(1)
+  await expect.poll(() => listQueries.length).toBeGreaterThan(queriesBefore)
+
+  // From the keyboard a card moves a day with left and right and a week with up and down.
+  const roadmap = day('2026-12-22').getByTestId('plan-calendar-card')
+  await roadmap.focus()
+  await page.keyboard.press('ArrowUp')
+  await expect(day('2026-12-15').getByTestId('plan-calendar-card')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(day('2026-12-22').getByTestId('plan-calendar-card')).toHaveText('Update the roadmap')
+  await day('2026-12-22').getByTestId('plan-calendar-card').focus()
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-14' })
+  await page.getByTestId('plan-schedule-cancel').click()
+
+  await calendar.getByTestId('plan-calendar-next').click()
+  await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2027年1月')
+  await expect(calendar.getByTestId('plan-calendar-card')).toHaveCount(0)
+  await calendar.getByTestId('plan-calendar-today').click()
+  await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2026年12月')
+})
+
+test('Issue #866: lists only the days that hold tasks on the calendar at phone width', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockWorkspace(page)
+  await page.route(/\/api\/workspace\/calendar-settings$/, (route) => route.fulfill({ status: 500, json: { message: 'Unavailable' } }))
+  await page.goto('/teams/core-team/tasks?view=calendar')
+  // Without the Workspace week start the calendar starts weeks on Monday and says so.
+  await expect(page.getByTestId('plan-calendar-settings-error')).toBeVisible()
+
+  const calendar = page.getByTestId('plan-calendar')
+  await expect(calendar.getByTestId('plan-calendar-card')).toHaveCount(3)
+  const visibleDays = calendar.locator('[data-testid="plan-calendar-day"]:visible')
+  await expect(visibleDays).toHaveCount(3)
+  await expect(visibleDays.first()).toContainText('12/1 火')
+  const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
+  expect(scrollWidth).toBeLessThanOrEqual(390)
+})

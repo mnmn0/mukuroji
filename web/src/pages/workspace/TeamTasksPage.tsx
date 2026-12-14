@@ -4,12 +4,14 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
+import { readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
 import { PlanView } from '../../features/plan/ui/PlanView'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
+import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
@@ -42,6 +44,8 @@ export function TeamTasksPage() {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: plan.retry,
   })
+  const layout = readPlanLayout(searchParams)
+  const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData && layout === 'calendar')
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
 
   /** Describes where a Work Item belongs, as "Team · Project". */
@@ -58,6 +62,11 @@ export function TeamTasksPage() {
     setSearchParams(writePlanScope(searchParams, next))
   }
 
+  /** Writes a new layout into the URL. */
+  const changeLayout = (next: PlanLayout) => {
+    setSearchParams(writePlanLayout(searchParams, next))
+  }
+
   /** Opens the create form of the Project in scope, or of the Team. */
   const startCreate = () => {
     const path = scope.kind === 'project'
@@ -70,14 +79,25 @@ export function TeamTasksPage() {
 
   return (
     <WorkspaceRouteContent sessionErrors={[plan.error]}>
-      <div className="px-[clamp(16px,3vw,32px)] py-4">
+      <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
+        {layout === 'calendar' && calendarSettings.error ? (
+          <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">
+            <span>{t('plan.calendar.weekStartError')}</span>
+            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={calendarSettings.retry} type="button">
+              {t('plan.retry')}
+            </button>
+          </div>
+        ) : null}
         <PlanView
           describeWorkItem={describeWorkItem}
           includeCompleted={includeCompleted}
           onIncludeCompletedChange={setIncludeCompleted}
           onOpenWorkItem={workspace.onOpenTask}
           {...(team && canMutateWorkspaceContent(currentUser) ? { onCreate: startCreate, scheduleChange } : {})}
+          layout={layout}
+          onLayoutChange={changeLayout}
           onScopeChange={changeScope}
+          {...(calendarSettings.settings ? { weekStartDay: calendarSettings.settings.weekStartDay } : {})}
           plan={plan}
           projects={projects}
           scope={scope}

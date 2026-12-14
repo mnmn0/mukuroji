@@ -1,4 +1,9 @@
-import type { CanonicalWorkItem, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
+import type {
+  CanonicalWorkItem,
+  WorkItemScheduleChangePreview,
+  WorkItemScheduleOperation,
+  WorkspaceWeekStartDay,
+} from '@mukuroji/contracts'
 import { useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
@@ -23,6 +28,8 @@ import {
   type PlanBarEditKind,
 } from '../model/planScheduleEdit'
 import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
+import { planLayouts, type PlanLayout } from '../model/planCalendar'
+import { PlanCalendar } from './PlanCalendar'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
 /** Translation function used by the plan. */
@@ -63,6 +70,12 @@ export type PlanViewProps = {
    * bars are drawn only.
    */
   scheduleChange?: PlanScheduleChange
+  /** Whether the plan is drawn on a timeline or on a month calendar; the timeline when omitted. */
+  layout?: PlanLayout
+  /** Switches the layout; without it the layout switch is hidden. */
+  onLayoutChange?: (layout: PlanLayout) => void
+  /** Day the Workspace week starts on, for the calendar; Monday when omitted. */
+  weekStartDay?: WorkspaceWeekStartDay
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
   today: string
   /** Translation function for the current locale. */
@@ -91,6 +104,9 @@ export function PlanView({
   onCreate,
   describeWorkItem,
   scheduleChange,
+  layout = 'timeline',
+  onLayoutChange,
+  weekStartDay = 1,
   today,
   t,
 }: PlanViewProps) {
@@ -98,13 +114,19 @@ export function PlanView({
   const timeline = resolvePlanWindow(plan.rows)
   const [draft, setDraft] = useState<{ rowKey: string; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
+  const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
 
-  /** Asks the server what a finished bar change would do, and shows it for confirmation. */
+  /** Finishes a bar change and asks for its review. */
   const reviewDraft = (row: PlanRow, barDraft: PlanBarDraft) => {
     setDraft(undefined)
-    if (!scheduleChange || !row.planned) return
+    if (!row.planned) return
     const operation = createPlanScheduleOperation(row.workItem, row.planned, barDraft)
-    if (!operation) return
+    if (operation) reviewOperation(row, operation)
+  }
+
+  /** Asks the server what a date change would do, and shows it for confirmation. */
+  const reviewOperation = (row: PlanRow, operation: WorkItemScheduleOperation) => {
+    if (!scheduleChange) return
     const change: PendingScheduleChange = { row, operation, status: 'loading' }
     setPending(change)
     scheduleChange.preview(row.workItem, operation).then(
@@ -181,6 +203,30 @@ export function PlanView({
             </select>
           </label>
         ) : null}
+        {onLayoutChange ? (
+          <div
+            aria-label={t('plan.layout.label')}
+            className="inline-flex overflow-hidden rounded-[7px] border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)]"
+            role="group"
+          >
+            {planLayouts.map((option) => (
+              <button
+                aria-pressed={layout === option}
+                className={`min-h-[44px] px-4 text-sm font-semibold transition ${
+                  layout === option
+                    ? 'bg-[var(--workbench-primary-surface)] text-[var(--workbench-primary-text)]'
+                    : 'text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)]'
+                }`}
+                data-testid={`plan-layout-${option}`}
+                key={option}
+                onClick={() => onLayoutChange(option)}
+                type="button"
+              >
+                {t(`plan.layout.${option}`)}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <label className="flex min-h-[44px] items-center gap-2 text-sm">
           <input
             checked={includeCompleted}
@@ -190,7 +236,7 @@ export function PlanView({
           />
           {t('plan.includeCompleted')}
         </label>
-        <PlanLegend t={t} />
+        {layout === 'timeline' ? <PlanLegend t={t} /> : <span className="ml-auto" />}
         {onCreate ? (
           <button
             className="workbench-button-primary min-h-[44px] px-4 text-sm font-semibold"
@@ -231,7 +277,7 @@ export function PlanView({
           today={today}
         />
       ) : null}
-      {scheduleChange && plan.rows.some((row) => row.planned) ? (
+      {layout === 'timeline' && scheduleChange && plan.rows.some((row) => row.planned) ? (
         <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
       ) : null}
       {plan.annotationsLoading && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
@@ -256,6 +302,17 @@ export function PlanView({
         <p className="workbench-panel px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
           {t('plan.empty')}
         </p>
+      ) : layout === 'calendar' ? (
+        <PlanCalendar
+          month={calendarMonth}
+          onMonthChange={setCalendarMonth}
+          onOpen={(row) => onOpenWorkItem(row.workItem)}
+          {...(scheduleChange && !pending ? { onScheduleChange: reviewOperation } : {})}
+          rows={plan.rows}
+          t={t}
+          today={today}
+          weekStartDay={weekStartDay}
+        />
       ) : (
         <div className="workbench-panel overflow-x-auto">
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
@@ -355,6 +412,7 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t }: Pl
   const blocked = (preview?.conflicts.length ?? 0) > 0
   const before = direct ? scheduleRange(direct.before) : row.planned
   const after = direct ? scheduleRange(direct.after) : undefined
+  const noDate = t('plan.calendar.noDate')
   return (
     <section
       aria-label={t('plan.edit.previewTitle')}
@@ -369,12 +427,12 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t }: Pl
         {status === 'save-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.saveError')}</p> : null}
         {status === 'stale' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-stale">{t('plan.edit.stale')}</p> : null}
       </div>
-      {before && after ? (
+      {direct ? (
         <p data-testid="plan-schedule-preview-direct">
           {t('plan.edit.direct')
             .replace('{title}', row.workItem.title)
-            .replace('{before}', formatRange(before, today))
-            .replace('{after}', formatRange(after, today))}
+            .replace('{before}', before ? formatRange(before, today) : noDate)
+            .replace('{after}', after ? formatRange(after, today) : noDate)}
         </p>
       ) : null}
       {dependents.length > 0 ? (

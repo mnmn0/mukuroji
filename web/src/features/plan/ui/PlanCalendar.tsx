@@ -1,0 +1,251 @@
+import type { WorkItemScheduleOperation, WorkspaceWeekStartDay } from '@mukuroji/contracts'
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
+import type { MessageKey } from '../../../shared/i18n/i18n'
+import {
+  createPlanCalendarDropOperation,
+  createPlanCalendarMonth,
+  createPlanCalendarShiftOperation,
+  createPlanCalendarUnscheduleOperation,
+  createPlanRowKey,
+  shiftPlanMonth,
+  type PlanCalendarDraft,
+} from '../model/planCalendar'
+import type { PlanRow } from '../model/planRows'
+
+/** Translation function used by the calendar. */
+type PlanCalendarTranslator = (key: MessageKey) => string
+
+/** Short weekday labels, Sunday first. */
+const weekdayKeys = [
+  'plan.calendar.day.sun',
+  'plan.calendar.day.mon',
+  'plan.calendar.day.tue',
+  'plan.calendar.day.wed',
+  'plan.calendar.day.thu',
+  'plan.calendar.day.fri',
+  'plan.calendar.day.sat',
+] as const satisfies readonly MessageKey[]
+
+/** Props of {@link PlanCalendar}. */
+export type PlanCalendarProps = {
+  /** Plan lines in display order. */
+  rows: readonly PlanRow[]
+  /** Month shown, in `YYYY-MM` form. */
+  month: string
+  /** Shows another month. */
+  onMonthChange: (month: string) => void
+  /** Day the Workspace week starts on; 0 is Sunday. */
+  weekStartDay: WorkspaceWeekStartDay
+  /** Opens one line's Work Item. */
+  onOpen: (row: PlanRow) => void
+  /**
+   * Asks for the review of a date change; without it the cards cannot be moved, as for a viewer
+   * who cannot edit or while another change is being reviewed.
+   */
+  onScheduleChange?: (row: PlanRow, operation: WorkItemScheduleOperation) => void
+  /** Today as `YYYY-MM-DD`, marked on the calendar. */
+  today: string
+  /** Translation function. */
+  t: PlanCalendarTranslator
+}
+
+/**
+ * Shows the plan on a month calendar: each Work Item on its start date, or on its deadline or
+ * milestone date when it has no range, and the Work Items with no dates in a list under it.
+ *
+ * Cards can be dropped on another date, on the list of Work Items with no dates, or moved from
+ * the keyboard; every change is reviewed before it is applied. On a phone only the dates that
+ * hold Work Items are listed.
+ *
+ * @param props - Lines, month, and callbacks.
+ * @returns The month navigation, the calendar, and the list of Work Items with no dates.
+ */
+export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen, onScheduleChange, today, t }: PlanCalendarProps) {
+  const [draft, setDraft] = useState<PlanCalendarDraft>()
+  const [dragged, setDragged] = useState<PlanRow>()
+  const sectionRef = useRef<HTMLElement>(null)
+  const layout = createPlanCalendarMonth(rows, month, weekStartDay, draft)
+  const editable = onScheduleChange !== undefined
+  const weekdays = Array.from({ length: 7 }, (_, index) => weekdayKeys[(weekStartDay + index) % 7] ?? 'plan.calendar.day.sun')
+
+  // The card being moved is drawn in another cell, so focus follows it to its new button.
+  useEffect(() => {
+    if (!draft) return
+    const card = sectionRef.current?.querySelector<HTMLElement>(`[data-plan-calendar-row="${CSS.escape(draft.rowKey)}"]`)
+    card?.focus()
+  }, [draft])
+
+  /** Hands a finished change over for review. */
+  const review = (row: PlanRow, operation: WorkItemScheduleOperation | undefined) => {
+    setDraft(undefined)
+    setDragged(undefined)
+    if (operation) onScheduleChange?.(row, operation)
+  }
+
+  /** Moves a card from the keyboard, or finishes or drops the move. */
+  const handleCardKey = (row: PlanRow, event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!editable || !row.planned) return
+    const rowKey = createPlanRowKey(row)
+    const days = draft?.rowKey === rowKey ? draft.days : 0
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key]
+    if (step !== undefined) {
+      event.preventDefault()
+      setDraft({ rowKey, days: days + step })
+    } else if (event.key === 'Enter' && draft?.rowKey === rowKey) {
+      event.preventDefault()
+      review(row, createPlanCalendarShiftOperation(row, days))
+    } else if (event.key === 'Escape' && draft) {
+      event.preventDefault()
+      setDraft(undefined)
+    }
+  }
+
+  /** Starts dragging a card. */
+  const startDrag = (row: PlanRow, event: DragEvent<HTMLButtonElement>) => {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', createPlanRowKey(row))
+    setDraft(undefined)
+    setDragged(row)
+  }
+
+  /** Lets a dragged card be dropped on the target. */
+  const allowDrop = (event: DragEvent<HTMLElement>) => {
+    if (!dragged) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+  }
+
+  /** Renders one card. */
+  const renderCard = (row: PlanRow) => {
+    const rowKey = createPlanRowKey(row)
+    const moving = draft?.rowKey === rowKey
+    return (
+      <li key={rowKey}>
+        <button
+          aria-label={editable && row.planned ? t('plan.calendar.cardLabel').replace('{title}', row.workItem.title) : undefined}
+          className={`w-full truncate rounded-[5px] border px-2 py-1 text-left text-xs font-semibold max-[980px]:min-h-[44px] max-[980px]:text-sm ${
+            moving
+              ? 'border-dashed border-[var(--workbench-primary)] bg-[var(--workbench-primary-surface)]'
+              : 'border-[var(--workbench-border)] bg-[var(--workbench-surface)] hover:bg-[var(--workbench-surface-muted)]'
+          }`}
+          data-plan-calendar-row={rowKey}
+          data-testid="plan-calendar-card"
+          draggable={editable}
+          onBlur={(event) => {
+            if (moving && !event.currentTarget.contains(event.relatedTarget)) setDraft(undefined)
+          }}
+          onClick={() => {
+            if (!moving) onOpen(row)
+          }}
+          onDragEnd={() => setDragged(undefined)}
+          onDragStart={(event) => startDrag(row, event)}
+          onKeyDown={(event) => handleCardKey(row, event)}
+          title={row.workItem.title}
+          type="button"
+        >
+          {row.workItem.title}
+        </button>
+      </li>
+    )
+  }
+
+  return (
+    <section className="grid gap-3" data-testid="plan-calendar" ref={sectionRef}>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          aria-label={t('plan.calendar.previousMonth')}
+          className="workbench-button-secondary min-h-[44px] min-w-[44px] px-3 font-semibold"
+          data-testid="plan-calendar-previous"
+          onClick={() => onMonthChange(shiftPlanMonth(month, -1))}
+          type="button"
+        >
+          ‹
+        </button>
+        <h2 className="min-w-[7rem] text-center text-sm font-semibold" data-testid="plan-calendar-month">
+          {t('plan.calendar.month').replace('{year}', String(Number(month.slice(0, 4)))).replace('{month}', String(Number(month.slice(5, 7))))}
+        </h2>
+        <button
+          aria-label={t('plan.calendar.nextMonth')}
+          className="workbench-button-secondary min-h-[44px] min-w-[44px] px-3 font-semibold"
+          data-testid="plan-calendar-next"
+          onClick={() => onMonthChange(shiftPlanMonth(month, 1))}
+          type="button"
+        >
+          ›
+        </button>
+        <button
+          className="workbench-button-secondary min-h-[44px] px-3 text-sm font-semibold"
+          data-testid="plan-calendar-today"
+          disabled={month === today.slice(0, 7)}
+          onClick={() => onMonthChange(today.slice(0, 7))}
+          type="button"
+        >
+          {t('plan.calendar.thisMonth')}
+        </button>
+        {editable ? <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-calendar-hint">{t('plan.calendar.hint')}</p> : null}
+      </div>
+      <div className="workbench-panel overflow-hidden">
+        <div aria-hidden="true" className="grid grid-cols-7 border-b border-[var(--workbench-border)] text-center text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden">
+          {weekdays.map((key) => <span className="py-1" key={key}>{t(key)}</span>)}
+        </div>
+        <ol className="grid grid-cols-7 max-[980px]:grid-cols-1" data-testid="plan-calendar-days">
+          {layout.cells.map((date, index) => {
+            if (!date) return <li aria-hidden="true" className="min-h-[6rem] border-b border-r border-[var(--workbench-border)] bg-[var(--workbench-surface-muted)] max-[980px]:hidden" key={`blank-${index}`} />
+            const lines = layout.linesByDate.get(date) ?? []
+            const weekday = weekdayKeys[new Date(`${date}T00:00:00.000Z`).getUTCDay()] ?? 'plan.calendar.day.sun'
+            return (
+              <li
+                aria-label={t('plan.calendar.dayLabel').replace('{date}', `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`).replace('{weekday}', t(weekday))}
+                className={`grid min-h-[6rem] content-start gap-1 border-b border-r border-[var(--workbench-border)] p-1 max-[980px]:min-h-0 max-[980px]:border-r-0 max-[980px]:px-3 max-[980px]:py-2 ${
+                  lines.length === 0 ? 'max-[980px]:hidden' : ''
+                } ${dragged ? 'hover:bg-[var(--workbench-primary-surface)]' : ''}`}
+                data-date={date}
+                data-testid="plan-calendar-day"
+                key={date}
+                onDragOver={allowDrop}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  if (dragged) review(dragged, createPlanCalendarDropOperation(dragged, date))
+                }}
+              >
+                <span
+                  className={`text-xs ${
+                    date === today
+                      ? 'inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--workbench-primary)] font-semibold text-[var(--workbench-on-primary)]'
+                      : 'text-[var(--workbench-muted)]'
+                  }`}
+                >
+                  <span className="max-[980px]:hidden">{Number(date.slice(8, 10))}</span>
+                  <span className="hidden max-[980px]:inline">{`${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} ${t(weekday)}`}</span>
+                </span>
+                {lines.length > 0 ? <ul className="grid gap-1">{lines.map(renderCard)}</ul> : null}
+              </li>
+            )
+          })}
+        </ol>
+        {layout.linesByDate.size === 0 ? (
+          <p className="hidden px-3 py-4 text-sm text-[var(--workbench-muted)] max-[980px]:block" data-testid="plan-calendar-month-empty">{t('plan.calendar.monthEmpty')}</p>
+        ) : null}
+      </div>
+      <section
+        aria-label={t('plan.calendar.unscheduled')}
+        className={`grid gap-2 rounded-lg border border-dashed border-[var(--workbench-border-strong)] p-3 ${dragged ? 'bg-[var(--workbench-surface-muted)]' : ''}`}
+        data-testid="plan-calendar-unscheduled"
+        onDragOver={allowDrop}
+        onDrop={(event) => {
+          event.preventDefault()
+          if (dragged) review(dragged, createPlanCalendarUnscheduleOperation(dragged))
+        }}
+      >
+        <h3 className="text-xs font-semibold text-[var(--workbench-muted)]">
+          {t('plan.calendar.unscheduled')} ({layout.unscheduled.length})
+        </h3>
+        {layout.unscheduled.length > 0 ? (
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-1">{layout.unscheduled.map(renderCard)}</ul>
+        ) : (
+          <p className="text-app-meta text-[var(--workbench-muted)]">{t('plan.calendar.unscheduledEmpty')}</p>
+        )}
+      </section>
+    </section>
+  )
+}
