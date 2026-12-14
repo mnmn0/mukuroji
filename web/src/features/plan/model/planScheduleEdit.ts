@@ -80,3 +80,21 @@ export function pixelsToPlanDays(deltaPixels: number, trackWidth: number, window
   const days = Math.round((deltaPixels / trackWidth) * totalDays)
   return Object.is(days, -0) ? 0 : days
 }
+
+/** Days of room the timeline keeps before and after the plan while bars can be edited. */
+export const PLAN_EDIT_MARGIN_DAYS = 7
+
+/**
+ * Widens the timeline while bars can be edited, so a bar moved or stretched past the first or
+ * last date of the plan still shows where it goes. The scale stays the same during a drag
+ * because the window depends only on the saved plan.
+ *
+ * @param window - Range of the saved plan.
+ * @returns The same range with {@link PLAN_EDIT_MARGIN_DAYS} more days on each side.
+ */
+export function widenPlanWindowForEditing(window: PlanDateRange): PlanDateRange {
+  return {
+    startDate: addDays(window.startDate, -PLAN_EDIT_MARGIN_DAYS),
+    endDate: addDays(window.endDate, PLAN_EDIT_MARGIN_DAYS),
+  }
+}

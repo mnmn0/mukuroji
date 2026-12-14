@@ -24,6 +24,7 @@ import {
   canResizePlanBar,
   createPlanScheduleOperation,
   pixelsToPlanDays,
+  widenPlanWindowForEditing,
   type PlanBarDraft,
   type PlanBarEditKind,
 } from '../model/planScheduleEdit'
@@ -111,7 +112,8 @@ export function PlanView({
   t,
 }: PlanViewProps) {
   const projectSelectId = useId()
-  const timeline = resolvePlanWindow(plan.rows)
+  const planWindow = resolvePlanWindow(plan.rows)
+  const timeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
   const [draft, setDraft] = useState<{ rowKey: string; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
@@ -518,7 +520,9 @@ type PlanLineProps = {
 function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
-  const dates = row.planned ? formatRange(row.planned, today) : t('plan.unscheduled')
+  // While a bar is being changed, the dates follow it, even past the edge of the timeline.
+  const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.planned, edit.draft) : row.planned
+  const dates = shown ? formatRange(shown, today) : t('plan.unscheduled')
   const delay = describeBaselineDelay(row.baselineEndDelayDays, t)
 
   return (

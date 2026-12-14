@@ -5,6 +5,7 @@ import {
   canResizePlanBar,
   createPlanScheduleOperation,
   pixelsToPlanDays,
+  widenPlanWindowForEditing,
 } from '../src/features/plan/model/planScheduleEdit'
 import { teamIssueFixtures } from '../src/issues/fixtures'
 import { createDefaultDueDateTaskSchedule } from '../src/tasks/model/taskSchedule'
@@ -49,5 +50,12 @@ describe('plan bar editing', () => {
     expect(pixelsToPlanDays(-240, 1000, window)).toBe(-2)
     expect(pixelsToPlanDays(20, 1000, window)).toBe(0)
     expect(pixelsToPlanDays(100, 0, window)).toBe(0)
+  })
+})
+
+describe('plan timeline while editing', () => {
+  test('keeps a week of room on each side of the plan', () => {
+    expect(widenPlanWindowForEditing({ startDate: '2026-12-01', endDate: '2026-12-22' }))
+      .toEqual({ startDate: '2026-11-24', endDate: '2026-12-29' })
   })
 })

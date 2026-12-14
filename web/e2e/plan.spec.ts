@@ -241,8 +241,8 @@ test('Issue #866: drags a bar to move its dates, reviews what moves with it, and
   const track = await build.getByTestId('plan-track').boundingBox()
   const barBox = await bar.boundingBox()
   if (!track || !barBox) throw new Error('The bar is not drawn.')
-  // The timeline covers 12/1 to 12/22, so three days are three twenty-seconds of its width.
-  const threeDays = (track.width * 3) / 22
+  // The timeline covers 12/1 to 12/22 plus a week on each side for editing, 36 days in all.
+  const threeDays = (track.width * 3) / 36
   await page.mouse.move(barBox.x + barBox.width / 3, barBox.y + barBox.height / 2)
   await page.mouse.down()
   await page.mouse.move(barBox.x + barBox.width / 3 + threeDays, barBox.y + barBox.height / 2, { steps: 5 })
@@ -271,6 +271,8 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await bar.focus()
   await page.keyboard.press('Shift+ArrowRight')
   await page.keyboard.press('Shift+ArrowRight')
+  // The dates of the line follow the change before it is reviewed.
+  await expect(page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-open')).toContainText('12/7–12/20')
   await page.keyboard.press('Enter')
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
 
