@@ -114,10 +114,18 @@ export function PlanView({
 }: PlanViewProps) {
   const projectSelectId = useId()
   const planWindow = resolvePlanWindow(plan.rows)
-  const timeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
+  const liveTimeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
   const [draft, setDraft] = useState<{ rowKey: string; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
+  const [frozenTimeline, setFrozenTimeline] = useState<PlanDateRange>()
+  const changing = draft !== undefined || pending !== undefined
+
+  // While a bar is being changed or reviewed the timeline keeps the scale it had when the change
+  // began, so annotations that arrive meanwhile do not move the bars away from the pointer.
+  if (changing && !frozenTimeline && liveTimeline) setFrozenTimeline(liveTimeline)
+  if (!changing && frozenTimeline) setFrozenTimeline(undefined)
+  const timeline = changing ? frozenTimeline ?? liveTimeline : liveTimeline
   const sectionRef = useRef<HTMLElement>(null)
   const previewRef = useRef<HTMLElement>(null)
   /**
