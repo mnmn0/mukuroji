@@ -1,4 +1,4 @@
-import type { CanonicalWorkItem, WorkItemScheduleOperation } from '@mukuroji/contracts'
+import type { CanonicalWorkItem, WorkItemScheduleCalendarPolicy, WorkItemScheduleOperation } from '@mukuroji/contracts'
 import { addDays, countDaysBetween, type PlanDateRange } from './planRows'
 
 /** How a plan bar is being changed: moved as a whole, or its end dragged. */
@@ -26,19 +26,63 @@ export function canResizePlanBar(workItem: CanonicalWorkItem): boolean {
 /**
  * Works out the range a bar shows while it is being changed.
  *
- * A resize never moves the end before the start, so the shortest range is one day.
+ * A moved date range keeps its working days, as the server does: the end is the date that holds
+ * its last working day counted from the new start under the Work Item's calendar policy. A
+ * resize never moves the end before the start, so the shortest range is one day.
  *
+ * @param workItem - Work Item whose bar is changed.
  * @param planned - Range planned now.
  * @param draft - Change being made.
  * @returns The range to draw in place of the planned one.
  */
-export function applyPlanBarDraft(planned: PlanDateRange, draft: PlanBarDraft): PlanDateRange {
+export function applyPlanBarDraft(workItem: CanonicalWorkItem, planned: PlanDateRange, draft: PlanBarDraft): PlanDateRange {
   if (draft.kind === 'move') {
-    return { startDate: addDays(planned.startDate, draft.days), endDate: addDays(planned.endDate, draft.days) }
+    const startDate = addDays(planned.startDate, draft.days)
+    const { schedule } = workItem
+    const endDate = schedule.mode === 'date-range'
+      ? findWorkingDayEnd(startDate, schedule.durationDays, schedule.calendarPolicy) ?? addDays(planned.endDate, draft.days)
+      : addDays(planned.endDate, draft.days)
+    return { startDate, endDate }
   }
   const endDate = addDays(planned.endDate, draft.days)
   return { startDate: planned.startDate, endDate: endDate < planned.startDate ? planned.startDate : endDate }
 }
+
+/** Longest span, in calendar days, searched for the last working day of a moved range. */
+const MAX_WORKING_DAY_SEARCH_DAYS = 3660
+
+/**
+ * Finds the date that holds the last of a number of working days counted from a start date.
+ *
+ * @param startDate - First date counted.
+ * @param durationDays - Working days the range holds.
+ * @param policy - Working weekdays and holidays.
+ * @returns The end date, or undefined when the policy has no working day within reach.
+ */
+function findWorkingDayEnd(
+  startDate: string,
+  durationDays: number,
+  policy: WorkItemScheduleCalendarPolicy,
+): string | undefined {
+  if (durationDays <= 0) return undefined
+  const holidays = new Set(policy.holidays)
+  const weekdays = new Set(policy.workingWeekdays)
+  let remaining = durationDays
+  for (let offset = 0; offset < MAX_WORKING_DAY_SEARCH_DAYS; offset += 1) {
+    const date = addDays(startDate, offset)
+    const weekday = weekdayNames[new Date(`${date}T00:00:00.000Z`).getUTCDay()]
+    if (weekday && weekdays.has(weekday) && !holidays.has(date)) {
+      remaining -= 1
+      if (remaining === 0) return date
+    }
+  }
+  return undefined
+}
+
+/** Calendar policy weekday names, Sunday first, as `Date#getUTCDay` numbers them. */
+const weekdayNames: readonly WorkItemScheduleCalendarPolicy['workingWeekdays'][number][] = [
+  'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday',
+]
 
 /**
  * Turns a bar change into the schedule operation the server previews and confirms.
@@ -57,7 +101,7 @@ export function createPlanScheduleOperation(
   draft: PlanBarDraft,
 ): WorkItemScheduleOperation | undefined {
   if (draft.kind === 'resize' && !canResizePlanBar(workItem)) return undefined
-  const next = applyPlanBarDraft(planned, draft)
+  const next = applyPlanBarDraft(workItem, planned, draft)
   if (draft.kind === 'move') {
     if (draft.days === 0) return undefined
     return { type: 'move', targetDate: workItem.schedule.mode === 'date-range' ? next.startDate : next.endDate }
