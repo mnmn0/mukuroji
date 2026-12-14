@@ -29,7 +29,7 @@ import {
   type PlanBarEditKind,
 } from '../model/planScheduleEdit'
 import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
-import { planLayouts, type PlanLayout } from '../model/planCalendar'
+import { planLayouts, resolvePlanCalendarDate, type PlanLayout } from '../model/planCalendar'
 import { PlanCalendar } from './PlanCalendar'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
@@ -153,6 +153,16 @@ export function PlanView({
       (preview) => setPending((current) => current === change ? { ...change, status: 'ready', preview } : current),
       () => setPending((current) => current === change ? { ...change, status: 'preview-error' } : current),
     )
+  }
+
+  /**
+   * Drops the change under review. On the calendar the month goes back to the Work Item's own
+   * date, since a keyboard move may have turned it to another month.
+   */
+  const cancelPending = () => {
+    const date = pending && layout === 'calendar' ? resolvePlanCalendarDate(pending.row) : undefined
+    if (date) setCalendarMonth(date.slice(0, 7))
+    setPending(undefined)
   }
 
   /** Applies the previewed change. */
@@ -291,7 +301,7 @@ export function PlanView({
         <PlanSchedulePreview
           ref={previewRef}
           change={pending}
-          onCancel={() => setPending(undefined)}
+          onCancel={cancelPending}
           onConfirm={confirmPending}
           rows={plan.rows}
           t={t}
