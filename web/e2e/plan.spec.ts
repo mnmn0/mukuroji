@@ -361,6 +361,16 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-14' })
   await page.getByTestId('plan-schedule-cancel').click()
 
+  // A card moved into another month takes the calendar with it, and Esc brings both back.
+  const design = day('2026-12-01').getByTestId('plan-calendar-card')
+  await design.focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2026年11月')
+  await expect(day('2026-11-30').getByTestId('plan-calendar-card')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2026年12月')
+  await expect(day('2026-12-01').getByTestId('plan-calendar-card')).toHaveText('Design the plan screen')
+
   await calendar.getByTestId('plan-calendar-next').click()
   await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2027年1月')
   await expect(calendar.getByTestId('plan-calendar-card')).toHaveCount(0)

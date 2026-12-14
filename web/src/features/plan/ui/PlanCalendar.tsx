@@ -7,10 +7,11 @@ import {
   createPlanCalendarShiftOperation,
   createPlanCalendarUnscheduleOperation,
   createPlanRowKey,
+  resolvePlanCalendarDate,
   shiftPlanMonth,
   type PlanCalendarDraft,
 } from '../model/planCalendar'
-import type { PlanRow } from '../model/planRows'
+import { addDays, type PlanRow } from '../model/planRows'
 
 /** Translation function used by the calendar. */
 type PlanCalendarTranslator = (key: MessageKey) => string
@@ -88,15 +89,20 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
     const rowKey = createPlanRowKey(row)
     const days = draft?.rowKey === rowKey ? draft.days : 0
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key]
-    if (step !== undefined) {
+    const anchor = resolvePlanCalendarDate(row)
+    if (step !== undefined && anchor) {
       event.preventDefault()
       setDraft({ rowKey, days: days + step })
+      // The card stays on screen, and so keeps the focus, when it moves into another month.
+      const target = addDays(anchor, days + step).slice(0, 7)
+      if (target !== month) onMonthChange(target)
     } else if (event.key === 'Enter' && draft?.rowKey === rowKey) {
       event.preventDefault()
       review(row, createPlanCalendarShiftOperation(row, days))
     } else if (event.key === 'Escape' && draft) {
       event.preventDefault()
       setDraft(undefined)
+      if (anchor && anchor.slice(0, 7) !== month) onMonthChange(anchor.slice(0, 7))
     }
   }
 
