@@ -277,6 +277,8 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
   // The review takes the focus, and gives it back to the bar when it closes.
   await expect(page.getByTestId('plan-schedule-preview')).toBeFocused()
+  // Confirm turns on once the preview arrives; wait for it so the Tab order is settled.
+  await expect(page.getByTestId('plan-schedule-confirm')).toBeEnabled()
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await expect(page.getByTestId('plan-schedule-cancel')).toBeFocused()
