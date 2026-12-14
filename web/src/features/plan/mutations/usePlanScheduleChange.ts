@@ -4,6 +4,7 @@ import type {
   WorkItemScheduleOperation,
 } from '@mukuroji/contracts'
 import { useCallback, useRef } from 'react'
+import { TeamIssuesApiError } from '../../../issues/api/errors'
 import { confirmTeamIssueSchedule, previewTeamIssueSchedule } from '../../../issues/api/workItems'
 import { createMutationRequestRunner } from '../../../shared/api/mutationHeaders'
 
@@ -21,12 +22,45 @@ export type PlanScheduleChangeOptions = {
 export type PlanScheduleChange = {
   /** Asks the server what one schedule operation would change, without changing anything. */
   preview: (workItem: CanonicalWorkItem, operation: WorkItemScheduleOperation) => Promise<WorkItemScheduleChangePreview>
-  /** Applies a previewed operation, then reads the plan again. */
+  /**
+   * Applies a previewed operation, then reads the plan again. Rejects with
+   * {@link PlanSchedulePreviewStaleError} when the Work Items changed after the preview.
+   */
   confirm: (
     workItem: CanonicalWorkItem,
     operation: WorkItemScheduleOperation,
     preview: WorkItemScheduleChangePreview,
   ) => Promise<void>
+}
+
+/** Server codes that mean the preview no longer matches the Work Items, so confirming it again cannot succeed. */
+const stalePreviewCodes: ReadonlySet<string> = new Set([
+  'WorkItemRevisionConflict',
+  'WorkItemSchedulePreviewStale',
+  'PlanningRevisionConflict',
+  'PlanningWorkItemChanged',
+  'WorkItemRelationGraphConflict',
+  'WorkItemAuthorizationChanged',
+  'WorkItemScheduleDependencyConflict',
+  'WorkItemScheduleCascadeConflict',
+])
+
+/** A confirmation the server refused because the Work Items changed after the preview. */
+export class PlanSchedulePreviewStaleError extends Error {
+  /** Server error code that made the preview stale. */
+  readonly code: string
+
+  /**
+   * Wraps the server's refusal.
+   *
+   * @param code - Server error code.
+   * @param options - The original error, as the cause.
+   */
+  constructor(code: string, options: ErrorOptions) {
+    super('The schedule preview is stale', options)
+    this.name = 'PlanSchedulePreviewStaleError'
+    this.code = code
+  }
 }
 
 /**
@@ -97,6 +131,12 @@ export function usePlanScheduleChange({
           context,
         ),
       ))
+    } catch (error) {
+      // The same preview would be refused again, so the change has to start over.
+      if (error instanceof TeamIssuesApiError && error.code && stalePreviewCodes.has(error.code)) {
+        throw new PlanSchedulePreviewStaleError(error.code, { cause: error })
+      }
+      throw error
     } finally {
       refresh()
     }

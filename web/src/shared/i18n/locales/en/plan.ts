@@ -50,4 +50,5 @@ export const planMessages = {
   'plan.edit.cancel': 'Cancel',
   'plan.edit.saving': 'Changing…',
   'plan.edit.saveError': 'The change could not be saved. Try again.',
+  'plan.edit.stale': 'Other changes moved these dates, so this change was not applied. The plan has been reloaded; move the bar again.',
 } as const satisfies Record<keyof typeof japanesePlanMessages, string>

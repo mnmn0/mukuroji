@@ -285,3 +285,25 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await page.keyboard.press('Enter')
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-21' })
 })
+
+test('Issue #866: asks to start over when the dates changed after the preview', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/confirm$/, (route) => {
+    changes.confirms.push(route.request().postDataJSON())
+    return route.fulfill({ status: 409, json: { code: 'WorkItemSchedulePreviewStale', message: 'The preview is stale.' } })
+  })
+  await page.goto('/teams/core-team/tasks')
+
+  await page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-bar-planned').focus()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  const preview = page.getByTestId('plan-schedule-preview')
+  await preview.getByTestId('plan-schedule-confirm').click()
+  await expect(preview.getByTestId('plan-schedule-preview-stale')).toBeVisible()
+  await expect(preview.getByTestId('plan-schedule-confirm')).toBeDisabled()
+  expect(changes.confirms).toHaveLength(1)
+  await preview.getByTestId('plan-schedule-cancel').click()
+  await expect(preview).toHaveCount(0)
+})

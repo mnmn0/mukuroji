@@ -22,7 +22,7 @@ import {
   type PlanBarDraft,
   type PlanBarEditKind,
 } from '../model/planScheduleEdit'
-import type { PlanScheduleChange } from '../mutations/usePlanScheduleChange'
+import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
 /** Translation function used by the plan. */
@@ -122,7 +122,9 @@ export function PlanView({
     setPending(change)
     scheduleChange.confirm(pending.row.workItem, pending.operation, preview).then(
       () => setPending((current) => current === change ? undefined : current),
-      () => setPending((current) => current === change ? { ...change, status: 'save-error' } : current),
+      (error: unknown) => setPending((current) => current === change
+        ? { ...change, status: error instanceof PlanSchedulePreviewStaleError ? 'stale' : 'save-error' }
+        : current),
     )
   }
   const selectedProjectId = scope.kind === 'project' ? scope.projectId : projects[0]?.id
@@ -314,8 +316,11 @@ type PendingScheduleChange = {
   row: PlanRow
   /** Schedule operation sent to the server. */
   operation: WorkItemScheduleOperation
-  /** Where the change is: being previewed, ready to confirm, being saved, or failed. */
-  status: 'loading' | 'ready' | 'preview-error' | 'saving' | 'save-error'
+  /**
+   * Where the change is: being previewed, ready to confirm, being saved, failed, or refused because
+   * the Work Items changed after the preview, which only starting over can fix.
+   */
+  status: 'loading' | 'ready' | 'preview-error' | 'saving' | 'save-error' | 'stale'
   /** What the server says the change does, once previewed. */
   preview?: WorkItemScheduleChangePreview
 }
@@ -362,6 +367,7 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t }: Pl
         {status === 'preview-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.previewError')}</p> : null}
         {status === 'saving' ? <p>{t('plan.edit.saving')}</p> : null}
         {status === 'save-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.saveError')}</p> : null}
+        {status === 'stale' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-stale">{t('plan.edit.stale')}</p> : null}
       </div>
       {before && after ? (
         <p data-testid="plan-schedule-preview-direct">
@@ -394,7 +400,7 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, today, t }: Pl
         <button
           className="workbench-button-primary min-h-[44px] px-4 font-semibold"
           data-testid="plan-schedule-confirm"
-          disabled={blocked || !preview || status === 'saving' || status === 'loading'}
+          disabled={blocked || !preview || status === 'saving' || status === 'loading' || status === 'stale'}
           onClick={onConfirm}
           type="button"
         >

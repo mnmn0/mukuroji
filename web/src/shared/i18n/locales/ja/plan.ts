@@ -48,4 +48,5 @@ export const planMessages = {
   'plan.edit.cancel': 'やめる',
   'plan.edit.saving': '変更しています…',
   'plan.edit.saveError': '変更を保存できませんでした。もう一度お試しください。',
+  'plan.edit.stale': 'ほかの変更で日程が変わったため、この変更は反映できませんでした。最新の計画を読み込んだので、もう一度動かしてください。',
 } as const
