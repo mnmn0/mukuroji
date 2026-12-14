@@ -76,8 +76,8 @@ export function usePlanRows(
   const { mutate: reloadWorkItems } = workItemsQuery
   const { mutate: reloadHierarchies } = hierarchies
   const { mutate: reloadProjectRecords } = projectRecords
-  // One read at a time: a retry pressed while a read runs joins it, so whoever waits on the read
-  // is told it is done only once the newest plan is in.
+  // One read at a time, and each caller waits for a read started after it called, so a reload
+  // after a saved change never settles with dates read before the change.
   const retry = useMemo(() => createPlanReload(async () => {
     await Promise.all([reloadWorkItems(), reloadHierarchies(), reloadProjectRecords()])
   }), [reloadHierarchies, reloadProjectRecords, reloadWorkItems])
