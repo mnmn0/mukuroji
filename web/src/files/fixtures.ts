@@ -190,6 +190,13 @@ export const fileArtifactsControllerFixture = {
   files: [imageFileFixture, scanningPdfFileFixture, blockedVideoFileFixture],
   approvals: [approvalRequestFixture],
   capabilities: { canGrantGuestAccess: true, canRequestApproval: true, canUpload: true },
+  reviewerCandidates: {
+    status: 'ready',
+    reviewers: [
+      { memberKey: 'demo@example.com', email: 'demo@example.com', name: 'Demo User' },
+      { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
+    ],
+  },
   isLoading: false,
   isMutating: false,
   hasLoadError: false,

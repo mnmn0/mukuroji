@@ -198,6 +198,8 @@ import {
   hasWorkItemApprovalCompletionTransitionConflict,
   listAuthorizedReviewerApprovals,
   prepareConfiguredUpdateWorkItem,
+  createWorkItemFileApprovalReviewerScope,
+  listApprovalReviewerCandidates,
   readFileProofingJson,
   requireApprovalReviewers,
   requireCanonicalFileProofingWorkItem,
@@ -6161,6 +6163,32 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       return c.json({})
     } catch (error) {
       return toCollaborationErrorResponse(c, error)
+    }
+  })
+
+  /**
+   * Work Item file の approval request で reviewer に選べる member 一覧 endpoint です。Workspace の
+   * member 一覧を読む権限を使わずに依頼先を選べるよう、作成時と同じ確認を通る member だけを返します。
+   * Approval request 作成と同じ file write を要求します。
+   */
+  routeApp.get('/api/teams/:teamId/issues/:issueId/approvals/reviewer-candidates', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) {
+      return c.json({ message: 'Bearer token is required.' }, 401)
+    }
+
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      const { scope, actor } = await loadFileProofingRequestContext(c, principal, 'work-item')
+      if (!actor.canWrite || actor.guest) {
+        throw new FileProofingError(403, 'FileWriteDenied', 'File write access is required.')
+      }
+      return c.json(await listApprovalReviewerCandidates(
+        createWorkItemFileApprovalReviewerScope(principal.directoryId, scope.teamId, scope.projectId),
+        c.req.query('cursor'),
+      ))
+    } catch (error) {
+      return toFileProofingErrorResponse(c, error)
     }
   })
 
