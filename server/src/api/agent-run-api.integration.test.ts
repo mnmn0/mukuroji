@@ -4066,6 +4066,29 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await costLimitedWorkItemIds()).toEqual(['task-2'])
   })
 
+  test('returns the Team limit in the Web settings only to those who can save them, and a manager\'s save keeps it', async () => {
+    const headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }
+    const viewer = configureUnstartedAssignedWorkItem({ role: 'viewer' })
+    limitTeamCost(viewer.store, 5_000_000)
+    const hidden: unknown = await (await app.request('http://localhost/api/teams/core-team/agent-settings', { headers })).json()
+    expect(hidden).toMatchObject({ canManage: false, leaseMinutes: 30 })
+    expect(hidden).not.toHaveProperty('workItemCostLimitMicroUsd')
+
+    const manager = configureUnstartedAssignedWorkItem({ role: 'manager' })
+    limitTeamCost(manager.store, 5_000_000)
+    expect(await (await app.request('http://localhost/api/teams/core-team/agent-settings', { headers })).json())
+      .toMatchObject({ canManage: true, workItemCostLimitMicroUsd: 5_000_000 })
+    // The panel saves every setting it read, the limit included, so a manager's save keeps it.
+    const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
+      method: 'PUT',
+      headers: { ...headers, 'Idempotency-Key': 'keep-cost-limit' },
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd: 5_000_000 }),
+    })
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toMatchObject({ revision: 2, leaseMinutes: 20, workItemCostLimitMicroUsd: 5_000_000, canManage: true })
+    expect(manager.store.state.settings.get(`${workspaceId}|core-team`)).toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+  })
+
   test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {
     const { store, usage } = await configureSpentWorkItem(5_000_000)
     limitTeamCost(store, 5_000_001)

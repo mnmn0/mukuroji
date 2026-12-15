@@ -751,7 +751,8 @@ export type UpdateWorkspaceAgentDefaultsRequest = {
 
 /**
  * Response of the Web `GET` and `PUT /api/teams/:teamId/agent-settings`: the Team's settings and
- * whether the caller may change them.
+ * whether the caller may change them. `workItemCostLimitMicroUsd` is returned only when `canManage`
+ * is true, because it is an amount (ADR 0149).
  */
 export type TeamAgentSettingsResponse = AgentSettings & {
   /** Whether the caller may save the Team's Agent settings; the panel is read-only otherwise. */

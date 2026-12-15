@@ -18,7 +18,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 
 1. Team の Agent settings に `workItemCostLimitMicroUsd`（正の整数、micro USD、省略は上限なし）を足す。通貨は USD
    のまま換算しない（ADR 0119）。Team の設定なので保存できる人は今の Agent settings と同じ Team manager。
-   Web の Agent settings panel では USD（小数 2 桁まで）で入れる。
+   Web の Agent settings panel では USD（小数 2 桁まで）で入れる。金額なので、Web の
+   `GET /api/teams/:teamId/agent-settings` は設定を保存できる人（`canManage`）にだけこの値を返し、panel も
+   読み取り専用のときは欄を出さない。
 2. Work Item の費用は、その Work Item の Run を新しい順に最大 1,000 件読み、各 Run の usage の
    `estimatedCostMicroUsd` を足した値とする（Run 一覧の `usageTotal` と同じ読み方）。1,000 件を超える分は数えず
    下限として扱う。上限は「超えたら次の Run を断る」ための目安で、動いている Run を途中で止めない。

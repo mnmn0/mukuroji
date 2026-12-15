@@ -854,7 +854,8 @@ function briefBytes(brief: string | undefined): number {
 }
 
 /**
- * Reads Team Agent settings for a Team the viewer can see.
+ * Reads Team Agent settings for a Team the viewer can see. The AI cost limit is an amount, so only
+ * those who can save the settings read it (ADR 0149); their full-replacement save then keeps it.
  *
  * @param principal - Viewer.
  * @param teamId - Team ID.
@@ -866,7 +867,10 @@ export async function getWebAgentSettings(principal: WorkspacePrincipal, teamId:
     workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
     canManageTeamAsManager(principal, permission.team),
   ])
-  return { ...withVisibleProjectBriefs(principal, permission, settings), canManage }
+  const visible = withVisibleProjectBriefs(principal, permission, settings)
+  if (canManage) return { ...visible, canManage }
+  const { workItemCostLimitMicroUsd: _workItemCostLimitMicroUsd, ...withoutCostLimit } = visible
+  return { ...withoutCostLimit, canManage }
 }
 
 /**
