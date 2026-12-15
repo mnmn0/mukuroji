@@ -1,0 +1,114 @@
+# 0147. Work Item を GitHub Actions 上の coding agent に `repository_dispatch` で渡し、agent の個人 API key は Actions の OIDC token と 1 回だけ引き換える
+
+- 状態: 提案
+- 日付: 2026-12-15
+- 関連: Issue #931、ADR 0029（Software factory の deploy 単位）、ADR 0061（agent の token 使用量）、ADR 0079（GitHub App）、ADR 0137（Project ごとの agent runtime policy）、[docs/software-factory.md](../software-factory.md)、[docs/github-integration.md](../github-integration.md)
+
+## 背景
+
+Software factory の Phase 1 は pull 型だけである。member が手元で coding agent を起動し、MCP（`server/dist/mcp.mjs`）が
+Public API の client として Work Item を取る（`docs/software-factory.md`「目的と境界」の非目標）。手元の machine を
+開けておけない member や、小さな Ready の Work Item を任せたいだけの member は、Web から「この Work Item を agent に渡す」
+操作がほしい（#931）。
+
+渡す先は GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）とする。Actions の実行時間は利用者の GitHub の
+負担で、mukuroji の AWS 費用はほぼ増やさない方針である。新しい table・index・queue・Lambda は足さない。
+
+前提は次のとおり。
+
+- GitHub App（ADR 0079）はすでに repository を Team（と任意の Project）に link し、installation token を発行できる。
+  1 つの deploy は 1 つの Workspace（`MUKUROJI_WORKSPACE_DIRECTORY_ID`）を扱い、App もその Workspace 専用である。
+- Agent Run の開始は Public API の application 層 1 か所で判定し、credential の actor が Work Item の assignee と一致すること、
+  Ready、Project の runtime policy（ADR 0137）、claim の不在を fence する。MCP はこの Public API を呼ぶ。
+- agent は member の個人 API key（`work-items:read` / `work-items:write`）で動く。個人 API key の発行は Workspace の
+  policy と member の権限で決まる。
+- repository を読める人は、その repository の workflow run の event payload を読める。
+
+## 決定
+
+1. 渡し方は 3 段にし、PR を 3 つに分ける。
+   1. **dispatch（PR 1）**: member が Web で Work Item と repository を選ぶ。server は dispatch row と claim row を記録し、
+      GitHub App の installation token で `POST /repos/{owner}/{repo}/dispatches`（`event_type` は `mukuroji-agent-run`）を送る。
+   2. **token 交換（PR 2）**: workflow は Actions の OIDC token（`iss` は `https://token.actions.githubusercontent.com`、
+      `aud` はアプリの origin）と `{ teamId, dispatchId }` を `POST /api/integrations/github/agent-token` に送る。server は
+      token の署名と `repository_id` が dispatch の repository であること、`event_name` が `repository_dispatch` であることを
+      確かめ、dispatch を `dispatched` から `exchanged` に 1 回だけ進める（記録から 30 分以内）。同じ transaction の後で
+      dispatcher の個人 API key（`issuance: 'personal'`、scope は `work-items:read` と `work-items:write`、有効期限 6 時間、
+      名前は `GitHub agent <Work Item key>`）を発行し、MCP の環境（API の URL、`teamId`、`assigneeId`、`projectId`、
+      runtime `claude-code`、`agentName`、`instanceId` = `dispatchId`）を返す。
+   3. **Web と手順（PR 3）**: Work Item 詳細のボタン、`docs/guide/coding-agent.md` の手順、`docs/examples/` の workflow 例。
+   agent はその後、既存の MCP（`start_task`・`report_progress`・`finish_run`）で Run を始めて閉じる。assignee の一致、Ready、
+   runtime policy、claim の fence はそのまま効き、dispatch のための例外は作らない。
+2. dispatch row は AgentRunsTable の Team partition（`<directoryId>#team#<teamId>`）に置く。sort key は
+   `agent-dispatch#<dispatchId>`、`entityType = agent-dispatch`。field は `schemaVersion`・`workspaceId`・`teamId`・
+   `dispatchId`・`workItemId`・`workItemKey`（あれば）・`memberId`・`repositoryId`・`installationId`・`repository`・
+   `state`（`dispatched` / `failed` / `exchanged`）・`createdAt`・`exchangeDeadline`（作成から 30 分）。
+   `dispatchId` は `dsp_` に、Workspace・Team・Work Item・member・Idempotency-Key の SHA-256 の先頭 32 桁（16 進）を続ける。
+   行は作成から 1 日で DynamoDB TTL が消す。TTL 属性は AgentRunsTable にすでにある `usageExpiresAt`（ADR 0061）を使う。
+3. claim row は sort key `agent-dispatch-claim#<sha256(workItemId)>`、`expiresAt` は `exchangeDeadline` と同じで、
+   「行がない、または `expiresAt` を過ぎた」条件で put する。Agent Run の claim（`agent-run-claim#`）とは別の行にし、dispatch は
+   Run の claim を取らない。Run を始めるのは agent の `start_task` である。dispatch row・claim row・Agent Run の claim がない
+   ことの ConditionCheck・Team の Agent settings の revision・Project agent policy の revision・Work Item の revision・audit event
+   `agent-run.dispatched` を 1 つの transaction で書く。判定から commit までに assignee、status、Project、設定が変われば dispatch は
+   記録されず、server は読み直して今の理由を返す。
+4. 可否の判定は閉じた理由の一覧（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）を順に見て、最初に当たったものを返す。
+   `github-app-not-configured`（App がない、または App がこの Workspace のものでない）→ `no-linked-repository` → `not-assignee` →
+   `personal-credentials-disabled` → `not-accepting-runs` → `runtime-not-allowed`（Project が `claude-code` を許していない）→
+   `active-run` → `not-ready`（`start_task` と同じ Ready 条件）→ `dispatch-pending`。
+   候補の repository は、Work Item の Team に Project なしで link されたものと、Work Item の Project に link されたものである。
+   dispatch は assignee 本人だけができる。agent は dispatcher の個人 API key で動き、Run の actor は assignee と一致しないと
+   始まらないからである。
+5. route は Cognito session の内部 API とする。
+   - `GET /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatch-options`: Work Item の viewer に
+     `{ available, blockedReason?, repositories[] }` を返す。Work Item を見られなければ `404`。
+   - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId }`、`Idempotency-Key` 必須。
+     Work Item の member 権限を求め、同じ判定で断る（`409 AgentDispatchBlocked` と `blockedReason`）。応答は `201`
+     `{ dispatch: { dispatchId, repository, state, createdAt }, actionsUrl }`。
+   Enterprise の権限は `work-items.read` / `work-items.write`。Software factory を外した deploy では既存の gate が `503` で断る。
+6. 同じ Idempotency-Key の再送は記録済みの dispatch を返し、GitHub に送り直さない。別の repository への再送は
+   `409 IdempotencyKeyReused`。GitHub が受け取らなかった dispatch は `failed` にして claim を外し、audit event
+   `agent-run.dispatch-failed` を書く。応答は拒否なら `502 AgentDispatchGitHubRejected`、到達できなければ
+   `503 AgentDispatchGitHubUnavailable`。同じ key の再送は `409 AgentDispatchFailed` にし、利用者は新しい key で送り直す。
+   audit event の ID は key から決まるので、同じ key で記録し直すと audit の put が衝突するためである。GitHub が実は受け取って
+   いても、交換は `dispatched` の dispatch だけを受け付けるので、`failed` の dispatch の workflow は credential を得られない。
+7. `client_payload` は `origin`（アプリの正規 origin）・`teamId`・`workItemId`・`workItemKey`・`dispatchId` だけにする
+   （GitHub の上限 10 property の内）。credential や本文は入れない。`dispatchId` だけでは何もできず、その repository の
+   workflow だけが得られる OIDC token と組にしたときだけ、1 回、30 分以内に引き換えられる。
+8. GitHub App の Repository permissions は Contents を Read and write にする。`repository_dispatch` に必要で、Software factory を
+   使う deploy だけが変える。既存の App は install 先で権限の変更を承認するまで dispatch が拒否される（`502`）。
+9. Agent Run の整合性検査は 2 種類の行を `agent-dispatch` / `agent-dispatch-claim` として見分け、件数 `dispatches` に数え、
+   内容は検査しない（Agent settings と同じ扱い）。tenant の export と削除は、行の `workspaceId` で AgentRunsTable の他の行と
+   同じように見つける。
+
+## 検討した選択肢
+
+- GitHub の issue を Copilot や Claude に assign する: GitHub 側の coding agent に任せられ、mukuroji の実装は小さい。
+  ただし GitHub に issue を作って同期する必要があり、assign には user token が要る（App の installation token では足りない）。
+  任せる先も GitHub の製品に限られ（Codex などは使えない）、mukuroji の Run と fence を通らない。採らない。
+- 長期の API key を repository secret に置く: 交換の段が要らず最も軽い。ただし key の owner と Work Item の assignee が
+  一致しない（誰の key で動くかを repository の admin が決める）、rotation と失効を mukuroji から管理できない、漏れたときに
+  使える期間が長い（交換で発行する key は 6 時間で切れる）。採らない。
+- credential を `client_payload` に入れる: 交換の段を省ける。ただし repository を読める人は workflow run の event payload を
+  読めるので、repository の read 権限で credential が漏れる。採らない。
+- `workflow_dispatch` を送る: `inputs` を型付きで渡せる。ただし App に Actions の write 権限が要り、呼ぶ側が workflow の file
+  名を知る必要がある（repository ごとの設定が増える）。`repository_dispatch` は Contents の write だけで、workflow 側が
+  `event_type` で受ける。採らない。
+- dispatch のときに Agent Run の claim を取る: Work Item をすぐ処理中に見せられる。ただし workflow が起動しなかったとき Run が
+  lease 切れまで残って停滞扱いになり、人の解放が要る。Run の開始は agent に任せ、dispatch は 30 分で切れる別の claim にする。
+- 新しい table に置く: TTL と key 設計を独立にできる。ただし table の費用と運用（backup、tenant export、整合性検査）が増える。
+  行数は Work Item 1 件の dispatch ごとに 2 行で、1 日で消える。
+
+## 結果
+
+- AWS の追加は DynamoDB の数行の書き込みと GitHub への HTTPS 1 回だけで、新しい table・index・queue・Lambda はない。API の
+  IAM も変えない（AgentRunsTable の既存の読み書き権限と外向きの HTTPS）。
+- AgentRunsTable の TTL 属性は usage の行だけでなく dispatch の行も使う。TTL は table に 1 つなので CDK の資源は変えず、
+  定義の comment だけを直す。
+- 同じ Work Item は 30 分に 1 回しか dispatch できない。workflow が起動しなかったときは claim が切れるまで待つ
+  （GitHub が拒否したときはすぐ外れる）。
+- dispatch を記録してから GitHub に送るまでの間に API が落ちると、dispatch は `dispatched` のまま送られない。同じ key の再送も
+  送り直さないので、30 分後に claim が切れてから新しい key で渡し直す。頻度は低いと見て受け入れる。
+- repository の名前を変えると、link が新しい名前に追いつくまで GitHub が dispatch を拒み、`502` になる。
+- PR 1 は Public API と MCP の tool を変えないので `CHANGELOG.md` は更新しない。PR 2 の交換 endpoint は `/api/v1` の外に置き、
+  OIDC token で認証する。PR 3 で利用者ガイドを更新する。
+- 更新した文書: `docs/software-factory.md`、`docs/github-integration.md`、`docs/architecture.md`。
