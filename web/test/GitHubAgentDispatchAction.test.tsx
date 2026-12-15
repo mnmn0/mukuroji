@@ -4,11 +4,8 @@ import type { AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import { createAgentRunDispatch, getAgentRunDispatchOptions } from '../src/work-items/api/agentRuns'
 import { agentRunDispatchRepositoryFixtures } from '../src/work-items/agentRunFixtures'
 import { dispatchWorkItemToAgent } from '../src/work-items/mutations/useDispatchWorkItemToAgent'
-import {
-  GitHubAgentDispatchAction,
-  toGitHubAgentDispatchOptionsState,
-  type GitHubAgentDispatchOptionsState,
-} from '../src/work-items/ui/GitHubAgentDispatchAction'
+import { GitHubAgentDispatchAction, type GitHubAgentDispatchOptionsState } from '../src/work-items/ui/GitHubAgentDispatchAction'
+import { toGitHubAgentDispatchOptionsState } from '../src/work-items/ui/gitHubAgentDispatchOptionsState'
 import { TaskHandoffPanel } from '../src/work-items/ui/TaskHandoffPanel'
 import { createMutationRequestRunner } from '../src/shared/api/mutationHeaders'
 import { createTranslator } from '../src/shared/i18n/i18n'

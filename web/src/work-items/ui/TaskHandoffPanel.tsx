@@ -15,7 +15,8 @@ import { useWorkItemAgentRuns } from '../queries/useWorkItemAgentRuns'
 import { useDispatchWorkItemToAgent } from '../mutations/useDispatchWorkItemToAgent'
 import type { AgentReadySettings } from '../model/agentReadyTransition'
 import { AgentReadyAction } from './AgentReadyAction'
-import { GitHubAgentDispatchAction, toGitHubAgentDispatchOptionsState } from './GitHubAgentDispatchAction'
+import { GitHubAgentDispatchAction } from './GitHubAgentDispatchAction'
+import { toGitHubAgentDispatchOptionsState } from './gitHubAgentDispatchOptionsState'
 
 /** Inputs for the saved-task handoff disclosure. */
 export type TaskHandoffPanelProps = Omit<TaskHandoffInput, 'agentRuns' | 'documents'> & {
