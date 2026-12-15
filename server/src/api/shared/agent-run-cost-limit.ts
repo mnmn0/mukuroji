@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  agentUsageRunBucketRange,
   createAgentRunCostLimitExceededError,
   createWorkItemCostLimitNotificationMetadata,
   isWorkItemCostLimitReached,
@@ -17,7 +18,6 @@ import { ProjectDataError } from '../../modules/directory'
 import { listEnterpriseProjectManagerKeys } from '../../modules/enterprise-identity'
 import { createTeamIssueDeepLink } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from './agent-run-access'
-import { readAgentRunUsage } from './agent-run-usage-access'
 import { workItemDependencies, workspaceDependencies } from './app-dependencies'
 
 /**
@@ -25,6 +25,18 @@ import { workItemDependencies, workspaceDependencies } from './app-dependencies'
  * (ADR 0149). Older runs are not read, so the cost is a lower bound past this many runs.
  */
 export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
+
+/**
+ * Usage pages past each run's first page that one check reads, across all of the Work Item's runs
+ * (ADR 0149). The run cap bounds the queries, one per run. The pages past a run's first grow with the
+ * length of its time range and with the member's other instances, whose rows share the range, so this
+ * budget bounds them. A full page is 1 MB: about 1,700 usage rows of about 600 bytes, or 4.7 hours of
+ * one instance and model at one row per 10 seconds. Twenty pages cover about 4 more days of one
+ * instance and model, or a day of four. At an estimated 50 to 100 ms a page on the 512 MB API Lambda,
+ * reading all of them one after another takes 1 to 2 seconds, well under the Lambda's 20 second
+ * timeout. Past the budget, the cost read so far is a lower bound.
+ */
+export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
 
 /** Runs read in one page of a Work Item's run history. */
 const runPageSize = 100
@@ -197,15 +209,24 @@ async function markAndAnnounceWorkItemCostLimit(
 }
 
 /**
- * Adds up the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs, read
- * the same way as the Work Item's run list.
+ * Adds up the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs until
+ * it reaches a limit. Each run's usage is attributed like the Work Item's run list (ADR 0061), but not
+ * stopped at the run list's bucket bound, which would leave out the newest usage of a long or resumed
+ * run. A run's range holds the rows of all of its member's instances, and an active or stalled run's
+ * range has no end, so the reads stop once the cost reaches the limit or once
+ * {@link WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES} pages past the runs' first pages were read. When the
+ * page budget stops a check under the limit, a warning names the Work Item but no amount.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @returns Estimated cost in millionths of US dollars of the usage that has arrived so far.
+ * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
+ * `Number.POSITIVE_INFINITY` adds up the cost the run cap and the page budget allow, for display.
+ * @returns Estimated cost in millionths of US dollars of the usage read: at least the limit once the
+ * cost reached it, and otherwise the cost of the usage that has arrived, or a lower bound of it past
+ * the run cap or the page budget.
  */
-export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId: string, workItemId: string): Promise<number> {
+export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId: string, workItemId: string, limitMicroUsd: number): Promise<number> {
   const store = workItemDependencies.agentRuns
   const runs: StoredAgentRun[] = []
   let cursor: string | undefined
@@ -216,8 +237,32 @@ export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId:
     runs.push(...page.runs)
     cursor = page.nextCursor
   } while (cursor !== undefined && runs.length < WORK_ITEM_AGENT_COST_MAX_RUNS)
-  const usages = await mapInOrderWithConcurrency(runs, usageReadConcurrency, (run) => readAgentRunUsage(directoryId, run, true))
-  return usages.reduce((total, usage) => total + (usage?.estimatedCostMicroUsd ?? 0), 0)
+  // Shared by the concurrent run reads; each looks at them before it asks for another page.
+  let costMicroUsd = 0
+  let followUpPagesLeft = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES
+  let stoppedByPageBudget = false
+  await mapInOrderWithConcurrency(runs, usageReadConcurrency, async (run) => {
+    if (costMicroUsd >= limitMicroUsd) return
+    const range = agentUsageRunBucketRange(run)
+    const pages = workItemDependencies.agentRunUsage.readMemberCostPages(
+      directoryId, run.assigneeUserId, run.instanceIdHash, range.from, range.until,
+    )
+    for await (const page of pages) {
+      costMicroUsd += page.costMicroUsd
+      if (!page.hasMore || costMicroUsd >= limitMicroUsd) return
+      if (followUpPagesLeft === 0) {
+        stoppedByPageBudget = true
+        return
+      }
+      followUpPagesLeft -= 1
+    }
+  })
+  if (stoppedByPageBudget && costMicroUsd < limitMicroUsd) {
+    console.warn('The Work Item AI cost was read only up to the usage page budget, so it was used as a lower bound.', {
+      directoryId, teamId, workItemId,
+    })
+  }
+  return costMicroUsd
 }
 
 /**
@@ -249,13 +294,13 @@ export async function markWorkItemAgentCostLimitWhenReached(
   const limit = resolveWorkItemCostLimit(settings, row)
   if (limit === undefined) return 'under'
   if (isWorkItemCostLimitReached(row, limit)) {
-    // A Work Item moved after it was marked is listed for the viewers of its current Project from now on.
+    // Keep the recorded Project current for a Work Item that moved; who sees the mark is decided from the Work Item itself.
     if (row?.reachedLimitMicroUsd !== undefined && row.projectId !== projectId) {
       await store.recordWorkItemCostLimitProject(directoryId, teamId, workItemId, row.reachedLimitMicroUsd, projectId)
     }
     return 'reached'
   }
-  if (await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId) < limit) return 'under'
+  if (await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId, limit) < limit) return 'under'
   return await markAndAnnounceWorkItemCostLimit(directoryId, teamId, workItem, limit, now) ? 'newly-reached' : 'reached'
 }
 
@@ -285,24 +330,25 @@ export async function enforceWorkItemAgentCostLimit(
 
 /**
  * Lists the Work Items of a Team whose reached mark is in effect, so agents can skip them before a
- * start is refused (ADR 0149). Like the check, a Team without a limit reads nothing.
+ * start is refused (ADR 0149). Like the check, a Team without a limit reads nothing. Each marked Work
+ * Item is authorized against its current state, not the Project recorded with its mark, so a Work
+ * Item that moved into a Project the caller cannot view is left out at once.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param settings - Team Agent settings read for the request.
- * @param canViewProject - Whether the caller may view a Work Item of the Project recorded with its
- * mark; undefined stands for a Work Item without a Project.
+ * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
  * @returns Work Item IDs, in sort key order, without any amount.
  */
 export async function listCostLimitedWorkItemIds(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
-  canViewProject: (projectId: string | undefined) => boolean,
+  canViewWorkItem: (workItemId: string) => Promise<boolean>,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
   const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
-  return rows
-    .filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)) && canViewProject(row.projectId))
-    .map((row) => row.workItemId)
+  const marked = rows.filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)))
+  const visible = await mapInOrderWithConcurrency(marked, usageReadConcurrency, (row) => canViewWorkItem(row.workItemId))
+  return marked.filter((_row, index) => visible[index]).map((row) => row.workItemId)
 }

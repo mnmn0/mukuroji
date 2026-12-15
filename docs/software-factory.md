@@ -289,7 +289,7 @@ Team ごとの設定を Work Item configuration とは別の `agent-settings` co
 | `leaseMinutes` | `30` | 新しい Run の lease。 |
 | `allowTakeoverAfterLeaseExpiry` | `false` | `true` なら停滞 Run を同じ assignee の別 instance が `take_over_task` で引き継げる。 |
 | `resumableStatusIds[]` | `[]` | `active` Run のない Work Item を resume してよい `started` category の status ID（最大 50 件）。`get_next_task` はこの status の Work Item だけを再開候補として示す。空の場合は明示的な resume がどの `started` status でもでき、`get_next_task` は再開候補を示さない。 |
-| `workItemCostLimitMicroUsd` | なし | Work Item 1 件あたりの AI 費用の上限（micro USD、1〜1,000,000 USD、ADR 0149）。なしは上限なし。Web の読み取りでは設定を保存できる人（`canManage`）にだけ返す。 |
+| `workItemCostLimitMicroUsd` | なし | Work Item 1 件あたりの AI 費用の上限（micro USD、1 セント = 10,000 の倍数、0.01〜1,000,000 USD、ADR 0149）。なしは上限なし。Web の読み取りでは設定を保存できる人（`canManage`）にだけ返す。 |
 | `brief` | なし | Team の agent brief。Markdown、最大 16 KiB。 |
 | `projectBriefs{}` | `{}` | Project ID ごとの brief。Team brief の後に連結して返す。 |
 | `acceptanceCriteriaFieldId` | なし | 受け入れ条件の代替 custom field。 |
@@ -327,8 +327,19 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 上限は Team の Agent settings の `workItemCostLimitMicroUsd` に USD のまま持つ（ADR 0119）。上限のない Team では
 以下の読み取りを何もしない。
 
-- 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run の usage の `estimatedCostMicroUsd` を足した値とする
-  （Run 一覧の `usageTotal` と同じ読み方）。それより古い Run は数えないので、費用は下限になる。
+- 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage（ADR 0061 と同じ割り当て）の
+  推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めないので、長い Run の
+  新しい usage も数える。1 Run の範囲は開始から終了まで（`active` と停滞の Run は終わりがない）で、member の
+  partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
+- 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
+  読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
+  （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとし、使い切ったらそこまでの費用を下限として判定し、
+  ID だけで金額を含まない warning を残す。新しい 1,000 件より古い Run も数えないので、Run が 1,000 件を超える
+  Work Item でも費用は下限になる。下限が上限に届かなければ Run は始まる。停滞した Run の範囲は伸び続けるので、
+  release か take over で Run を閉じる。それまでに止めるには Team の上限を下げる。
+- 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
+  （印の行の読み取りと Project の書き直し、usage の読み取りでは `503 temporarily_unavailable`）。費用が上限に
+  届いたあとの印と通知の書き込みの失敗は、「担当者への通知」のとおり判定を「届いた」として断る。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
   Team の上限は設定 row の revision の ConditionCheck で守られる。
@@ -341,12 +352,13 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   `agent-run-cost-limit` を通知する（「担当者への通知」）。断る経路（start・resume・take over）と report のあとの
   判定のどちらでも同じ。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
-  印には印を付けたときの Work Item の Project（`projectId`）を記録し、`projectBriefs` と同じく caller が見られる
-  Project の Work Item だけを返す。Project のない Work Item は Team を見られる caller に返す。
+  一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
+  Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていれば結果の `costLimitNotice` で handoff を report して Run を終えるよう案内する。
 - 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
-- 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team に上限が
+- 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team の上限と同じく
+  1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が
   あるときだけ効くので、Team に上限がないときは Work Item の上限の保存を `409`（pointer `/limitMicroUsd`）で断る
   （外す保存は受け付ける）。保存できるのは Workspace 管理者、Team manager（Enterprise の `teams.manage` を含む）、
   Work Item の Project の manager で、判定は Run の費用の閲覧範囲（ADR 0111 の `readAgentRunCostAccess`）と同じ。
@@ -358,12 +370,14 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （`work-item-cost-limit-mutation#<key hash>`）、caller の membership と Enterprise 制御の ConditionCheck、Work Item が
   認可時の Project にまだあることの ConditionCheck、audit event `work-item-cost-limit.updated`（変更前後の
   `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
+  transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。
 - `GET` は Work Item を見られる人に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` を返す。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
-  管理する人）にだけ返す。費用は上限が効いているときだけ読む。
+  管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じ
+  続きの page の予算まで読む（使い切ったらそこまでの費用で、下限になる）。
 - Web の Work Item ページは、Run 欄の **AI 費用の上限** にこの `GET` を表示する。印が効いていれば誰にでも止まっている
   ことを示し、金額は `amounts` があるときだけ出す。`canManage` の人には Work Item の上限の入力と「Team の上限に戻す」
   （`limitMicroUsd: null`）を出す。Team に上限がないときは入力を出さず、Team の Agent settings で設定するよう案内する。

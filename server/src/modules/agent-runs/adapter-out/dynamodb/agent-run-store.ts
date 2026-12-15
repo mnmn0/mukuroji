@@ -57,7 +57,9 @@ import {
   createAgentRunCommitConflictError,
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
+  createAgentRunStorageUnavailableError,
 } from '../../domain/agent-run-error'
+import { isTransientDynamoDbFailure } from './transient-failure'
 
 /** How far before a run's start the lookup of one of its reports begins, in milliseconds. */
 const reportLookupStartMarginMilliseconds = 60_000
@@ -411,6 +413,7 @@ export interface AgentRunStore {
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
    * @returns The row, or undefined when neither a limit nor a reached mark was ever saved.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostLimit | undefined>
   /**
@@ -418,6 +421,7 @@ export interface AgentRunStore {
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @returns Rows in sort key order.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   listWorkItemCostLimits(directoryId: string, teamId: string): Promise<WorkItemAgentCostLimit[]>
   /**
@@ -434,6 +438,7 @@ export interface AgentRunStore {
    * @param extraItems - Writes that commit only with a new mark, such as the event that announces it.
    * @returns True when the mark is new: the row had no mark or a lower one. False when an equal or
    * higher mark already existed and nothing was written.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   markWorkItemCostLimitReached(
     directoryId: string,
@@ -459,6 +464,7 @@ export interface AgentRunStore {
    * the same key and change replays the save, and any other reuse is a conflict.
    * @param extraItems - Authorization checks and the audit write committed with the save.
    * @returns The Work Item's row as it is after the save or its replay.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   saveWorkItemCostLimit(
     directoryId: string,
@@ -471,15 +477,16 @@ export interface AgentRunStore {
     extraItems: readonly AgentRunTransactItem[],
   ): Promise<WorkItemAgentCostLimit>
   /**
-   * Replaces the Project recorded with a mark that is still at the given limit, so a Work Item that
-   * moved to another Project after it was marked is listed for the viewers of its current Project.
-   * Nothing is written when the mark has moved since it was read.
+   * Replaces the Project recorded with a mark that is still at the given limit, so the record follows a
+   * Work Item that moved after it was marked. Visibility never reads this record. Nothing is written
+   * when the mark has moved since it was read.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
    * @param reachedLimitMicroUsd - Limit of the mark as it was read.
    * @param projectId - Project the Work Item is assigned to now, or undefined when it has none.
    * @returns Resolves once the Project is recorded or the mark is found to have moved.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   recordWorkItemCostLimitProject(
     directoryId: string,
@@ -2106,7 +2113,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
 
   /** @inheritdoc */
   async getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostLimit | undefined> {
-    const response = await this.#client.send(new GetCommand({
+    const response = await this.#sendCostLimitCommand(new GetCommand({
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
       ConsistentRead: true,
@@ -2121,7 +2128,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     let startKey: Record<string, unknown> | undefined
     // One row per Work Item that has a limit or a mark, so every page is read instead of stopping at a bound.
     do {
-      const response = await this.#client.send(new QueryCommand({
+      const response = await this.#sendCostLimitCommand(new QueryCommand({
         TableName: this.#tableName,
         KeyConditionExpression: '#partition = :partition AND begins_with(#recordKey, :prefix)',
         ExpressionAttributeNames: { '#partition': 'directoryTeamId', '#recordKey': 'recordKey' },
@@ -2147,7 +2154,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   ): Promise<boolean> {
     const identity = createWorkItemCostLimitRowIdentity(directoryId, teamId, workItemId)
     try {
-      await this.#client.send(new TransactWriteCommand({
+      await this.#sendCostLimitCommand(new TransactWriteCommand({
         TransactItems: [
           {
             Update: {
@@ -2206,7 +2213,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const revision = update.expectedRevision + 1
     const limit = update.limitMicroUsd
     try {
-      await this.#client.send(new TransactWriteCommand({
+      await this.#sendCostLimitCommand(new TransactWriteCommand({
         TransactItems: [
           {
             Update: {
@@ -2300,7 +2307,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     teamId: string,
     mutationKey: string,
   ): Promise<WorkItemAgentCostLimitSave | undefined> {
-    const response = await this.#client.send(new GetCommand({
+    const response = await this.#sendCostLimitCommand(new GetCommand({
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitMutationRecordKey(mutationKey) },
       ConsistentRead: true,
@@ -2317,7 +2324,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     projectId: string | undefined,
   ): Promise<void> {
     try {
-      await this.#client.send(new UpdateCommand({
+      await this.#sendCostLimitCommand(new UpdateCommand({
         TableName: this.#tableName,
         Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
         UpdateExpression: projectId === undefined ? 'REMOVE #projectId' : 'SET #projectId = :projectId',
@@ -2331,6 +2338,26 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       }))
     } catch (error) {
       if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return
+      throw error
+    }
+  }
+
+  /**
+   * Sends one command of the Work Item AI cost limit rows (ADR 0149). A failure that may pass on retry,
+   * such as throttling or a dropped connection, becomes a retryable `temporarily_unavailable` error;
+   * any other failure, a failed condition included, reaches the caller unchanged.
+   *
+   * @param command - Read, query, update, or transaction of cost limit rows and their save receipts.
+   * @returns The response.
+   * @throws AgentRunError `temporarily_unavailable` for a transient failure.
+   */
+  async #sendCostLimitCommand(
+    command: GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand,
+  ): ReturnType<AgentRunDocumentClient['send']> {
+    try {
+      return await this.#client.send(command)
+    } catch (error) {
+      if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
       throw error
     }
   }

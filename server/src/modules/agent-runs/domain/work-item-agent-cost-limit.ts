@@ -1,5 +1,6 @@
 import {
   AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD,
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD,
   isWorkItemCostLimitMicroUsd,
   type AgentSettings,
   type UpdateWorkItemAgentCostLimitRequest,
@@ -27,8 +28,9 @@ export type WorkItemAgentCostLimit = {
   /** UTC ISO 8601 time the mark was last placed. */
   reachedAt?: string
   /**
-   * Project the Work Item was assigned to when the mark was last placed, so the list of marked Work
-   * Items shows each caller only the Projects they can view; absent for a Work Item without a Project.
+   * Project the Work Item was assigned to when the mark was placed or last checked, kept as a record of
+   * the row; absent for a Work Item without a Project. It may lag a move, so it never decides who may
+   * see the mark: the list of marked Work Items authorizes each one against its current Project.
    */
   projectId?: string
   /** UTC ISO 8601 time of the manager's last limit change. */
@@ -72,7 +74,7 @@ export function readUpdateWorkItemAgentCostLimitRequest(value: unknown): UpdateW
   if (limitMicroUsd !== null && !isWorkItemCostLimitMicroUsd(limitMicroUsd)) {
     throw new AgentRunError(
       'validation_failed',
-      `limitMicroUsd must be null or an integer from 1 to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
+      `limitMicroUsd must be null or a multiple of ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} from ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
       { pointer: '/limitMicroUsd' },
     )
   }

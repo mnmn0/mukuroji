@@ -57,15 +57,22 @@ export const AGENT_SETTINGS_BRIEF_MAX_BYTES = 16 * 1024
 export const AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD = 1_000_000_000_000
 
 /**
+ * Step of an AI cost limit per Work Item, in millionths of US dollars (one cent). Limits are whole
+ * cents so the Web form, which edits dollars with two decimals, can show any stored limit unchanged.
+ */
+export const AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD = 10_000
+
+/**
  * Reports whether a value is a valid AI cost limit per Work Item.
  *
  * @param value - Untrusted value.
- * @returns Whether the value is a positive integer of millionths of US dollars no larger than
- * {@link AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.
+ * @returns Whether the value is a positive whole number of cents, in millionths of US dollars,
+ * no larger than {@link AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.
  */
 export function isWorkItemCostLimitMicroUsd(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 &&
-    value <= AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD
+    value <= AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD &&
+    value % AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD === 0
 }
 
 /**
@@ -774,8 +781,9 @@ export type WorkItemAgentCostLimitAmounts = {
    */
   effectiveLimitMicroUsd?: number
   /**
-   * Estimated cost of the Work Item's newest 1,000 runs, from the usage that has arrived so far.
-   * Read only while a limit applies, so absent when {@link effectiveLimitMicroUsd} is.
+   * Estimated cost of the Work Item's newest 1,000 runs, from the usage that has arrived so far. It is
+   * not cut at the limit; past the usage read budget of one check it is a lower bound. Read only while
+   * a limit applies, so absent when {@link effectiveLimitMicroUsd} is.
    */
   spentMicroUsd?: number
 }
@@ -810,7 +818,8 @@ export type UpdateWorkItemAgentCostLimitRequest = {
   expectedRevision: number
   /**
    * The Work Item's own limit in millionths of US dollars, above or below the Team limit, or `null`
-   * to follow the Team limit again. A number needs the Team to set a limit.
+   * to follow the Team limit again. A number is a whole number of cents that
+   * {@link isWorkItemCostLimitMicroUsd} accepts, and needs the Team to set a limit.
    */
   limitMicroUsd: number | null
 }
