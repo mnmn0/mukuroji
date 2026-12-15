@@ -80,6 +80,10 @@ export type TriageWorkbenchProps = {
   readonly agentSettings?: AgentSettings
   /** Whether the Team Agent settings are still loading. */
   readonly isAgentSettingsLoading?: boolean
+  /** Reads the Team Agent settings again after a failed read. */
+  readonly onRetryAgentSettings?: () => void
+  /** Workflow status the form routed the selected request to, if any. */
+  readonly preferredWorkflowStatusId?: string
   /** Whether Team configuration is loading. */
   readonly isConfigurationLoading?: boolean
   /** Safe configuration load or save error. */
@@ -196,6 +200,8 @@ export function TriageWorkbench({
   workItemConfiguration,
   agentSettings,
   isAgentSettingsLoading,
+  onRetryAgentSettings,
+  preferredWorkflowStatusId,
   workItemPersonOptions,
   initialAcceptCustomFieldValues,
   preferredWorkItemTypeId,
@@ -333,6 +339,8 @@ export function TriageWorkbench({
                   workItemConfiguration={workItemConfiguration}
                   agentSettings={agentSettings}
                   isAgentSettingsLoading={isAgentSettingsLoading}
+                  onRetryAgentSettings={onRetryAgentSettings}
+                  preferredWorkflowStatusId={preferredWorkflowStatusId}
                   workItemPersonOptions={workItemPersonOptions}
                   initialAcceptCustomFieldValues={initialAcceptCustomFieldValues}
                   preferredWorkItemTypeId={preferredWorkItemTypeId}

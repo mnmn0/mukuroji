@@ -124,6 +124,7 @@ export const triageMessages = {
   'triage.agent.title': 'Can an agent take it?',
   'triage.agent.loading': 'Loading Agent settings…',
   'triage.agent.unavailable': 'Agent settings could not be loaded, so it is not known whether an agent can take it.',
+  'triage.agent.retry': 'Retry',
   'triage.agent.ready': 'Yes. The Work Item starts in "{status}", and the agent of the assignee can get it from get_next_task.',
   'triage.agent.afterMove': 'After you create it, move it to "{status}" and an agent can take it. "{initial}", where it starts, is not a Ready status in the Agent settings.',
   'triage.agent.blocked': 'An agent cannot take it as it is.',

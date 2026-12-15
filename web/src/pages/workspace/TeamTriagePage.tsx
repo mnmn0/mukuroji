@@ -252,6 +252,8 @@ export function TeamTriagePage() {
         workItemConfiguration={workItemConfigurationQuery.data?.configuration}
         agentSettings={agentSettingsQuery.data}
         isAgentSettingsLoading={agentSettingsQuery.isLoading}
+        onRetryAgentSettings={() => void agentSettingsQuery.mutate()}
+        preferredWorkflowStatusId={currentFormSubmission?.workflowStatusId}
         configurationErrorMessage={configurationErrorMessage}
         customerOptions={customerDirectory.data?.customers.map((customer) => ({
           id: customer.id,

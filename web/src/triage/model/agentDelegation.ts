@@ -51,6 +51,8 @@ export type TriageAgentDelegationInput = {
   configuration: WorkItemConfiguration
   /** Work Item Type chosen in the 起票 form. */
   workItemTypeId: string
+  /** Status a form routed the request to; used when the type's workflow has it, as the server does. */
+  routedWorkflowStatusId?: string
   /** Non-empty criterion texts in the draft. */
   acceptanceCriteria: readonly string[]
   /** Custom field values the form starts with; the Team's criteria field may hold criteria. */
@@ -61,7 +63,7 @@ export type TriageAgentDelegationInput = {
  * Decides whether the Work Item a 起票 form would create can go to an agent, and why not.
  *
  * It applies the `get_next_task` checks that need no hidden data to the Work Item as it would be
- * created: the type's initial status, the Team's Ready statuses, required acceptance criteria, and
+ * created: the status it starts in (the form's routed status or the type's initial status), the Team's Ready statuses, required acceptance criteria, and
  * whether the Team accepts new runs. Blockers the operator cannot see are left to the server.
  *
  * @param input - Team settings, configuration, and the form's current values.
@@ -71,11 +73,13 @@ export function resolveTriageAgentDelegation({
   acceptanceCriteria,
   configuration,
   customFieldValues,
+  routedWorkflowStatusId,
   settings,
   workItemTypeId,
 }: TriageAgentDelegationInput): TriageAgentDelegation {
   const workflow = resolveWorkItemTypeWorkflow(configuration, workItemTypeId)
-  const initialStatus = workflow?.statuses.find((status) => status.id === workflow.initialStatusId)
+  const initialStatus = workflow?.statuses.find((status) => status.id === routedWorkflowStatusId) ??
+    workflow?.statuses.find((status) => status.id === workflow.initialStatusId)
   const reasons: TriageAgentBlockReason[] = settings.acceptNewRuns ? [] : ['notAcceptingRuns']
   if (!initialStatus) return { kind: 'blocked', reasons: [...reasons, 'noTransition'] }
   const transition = resolveAgentReadyTransition({

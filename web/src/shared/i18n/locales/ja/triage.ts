@@ -124,6 +124,7 @@ export const triageMessages = {
   'triage.agent.title': 'エージェントに任せられるか',
   'triage.agent.loading': 'エージェント設定を読み込み中…',
   'triage.agent.unavailable': 'エージェント設定を読み込めないため、任せられるか分かりません。',
+  'triage.agent.retry': '再読み込み',
   'triage.agent.ready': '任せられます。起票すると「{status}」で始まり、担当者のエージェントが get_next_task で受け取れます。',
   'triage.agent.afterMove': '起票後に「{status}」へ移すと任せられます。起票したときの「{initial}」はエージェント設定の Ready status に入っていません。',
   'triage.agent.blocked': 'このままでは任せられません。',

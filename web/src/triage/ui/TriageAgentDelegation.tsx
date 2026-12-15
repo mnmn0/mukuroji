@@ -24,6 +24,8 @@ export type TriageAgentDelegationNoticeProps = {
   readonly state: TriageAgentDelegationState
   /** Localized message resolver. */
   readonly t: (key: MessageKey) => string
+  /** Reads the Agent settings again after a failed read. */
+  readonly onRetry?: () => void
 }
 
 /** Message for each block reason. */
@@ -41,7 +43,7 @@ const blockReasonKeys: Record<TriageAgentBlockReason, MessageKey> = {
  * @param props - Delegation state and the message resolver.
  * @returns The delegation section of the 起票 form.
  */
-export function TriageAgentDelegationNotice({ state, t }: TriageAgentDelegationNoticeProps) {
+export function TriageAgentDelegationNotice({ onRetry, state, t }: TriageAgentDelegationNoticeProps) {
   return (
     <section
       aria-label={t('triage.agent.title')}
@@ -49,7 +51,7 @@ export function TriageAgentDelegationNotice({ state, t }: TriageAgentDelegationN
       data-testid="triage-agent-delegation"
     >
       <h4 className="text-sm font-semibold text-[var(--workbench-text)]">{t('triage.agent.title')}</h4>
-      <TriageAgentDelegationBody state={state} t={t} />
+      <TriageAgentDelegationBody onRetry={onRetry} state={state} t={t} />
     </section>
   )
 }
@@ -60,12 +62,21 @@ export function TriageAgentDelegationNotice({ state, t }: TriageAgentDelegationN
  * @param props - Delegation state and the message resolver.
  * @returns The state's sentences.
  */
-function TriageAgentDelegationBody({ state, t }: TriageAgentDelegationNoticeProps) {
+function TriageAgentDelegationBody({ onRetry, state, t }: TriageAgentDelegationNoticeProps) {
   if (state.kind === 'loading') {
     return <p className="text-sm text-[var(--workbench-muted)]" role="status">{t('triage.agent.loading')}</p>
   }
   if (state.kind === 'unavailable') {
-    return <p className="text-sm text-[var(--workbench-muted)]">{t('triage.agent.unavailable')}</p>
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm text-[var(--workbench-muted)]">{t('triage.agent.unavailable')}</p>
+        {onRetry ? (
+          <button className="workbench-button-secondary min-h-10 px-3 text-sm" onClick={onRetry} type="button">
+            {t('triage.agent.retry')}
+          </button>
+        ) : null}
+      </div>
+    )
   }
   const { delegation } = state
   const initialName = delegation.initialStatus?.name ?? ''

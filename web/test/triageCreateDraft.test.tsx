@@ -98,6 +98,22 @@ describe('triage agent delegation', () => {
     expect(resolveTriageAgentDelegation({ ...base, settings: enabled, customFieldValues: { 'customer-impact': null } }).kind).toBe('blocked')
   })
 
+  test('starts from the status a form routed the request to when the workflow has it', () => {
+    const settings = { ...base.settings, readyStatusIds: ['ready'] }
+    expect(resolveTriageAgentDelegation({ ...base, settings, routedWorkflowStatusId: 'ready' }))
+      .toMatchObject({ kind: 'ready', initialStatus: { id: 'ready' } })
+    expect(resolveTriageAgentDelegation({ ...base, settings, routedWorkflowStatusId: 'active' }))
+      .toMatchObject({ kind: 'blocked', reasons: ['initialStatusNotCandidate'] })
+    expect(resolveTriageAgentDelegation({ ...base, settings, routedWorkflowStatusId: 'missing' }))
+      .toMatchObject({ kind: 'afterMove', initialStatus: { id: 'backlog' } })
+  })
+
+  test('offers a retry when the settings could not be read', () => {
+    const withRetry = renderToStaticMarkup(<TriageAgentDelegationNotice onRetry={() => undefined} state={{ kind: 'unavailable' }} t={t} />)
+    expect(withRetry).toContain(t('triage.agent.unavailable'))
+    expect(withRetry).toContain(`>${t('triage.agent.retry')}</button>`)
+  })
+
   test('shows the reasons with the starting status', () => {
     const markup = renderToStaticMarkup(
       <TriageAgentDelegationNotice

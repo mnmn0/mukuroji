@@ -104,6 +104,10 @@ export type TriageEntryDetailProps = {
   readonly agentSettings?: AgentSettings
   /** Whether the Team Agent settings are still loading. */
   readonly isAgentSettingsLoading?: boolean
+  /** Reads the Team Agent settings again after a failed read. */
+  readonly onRetryAgentSettings?: () => void
+  /** Workflow status the form routed the request to, if any. */
+  readonly preferredWorkflowStatusId?: string
   /** Current locale used for dates. */
   readonly locale: 'ja' | 'en'
   /** Whether the selected entry detail is loading. */
@@ -201,6 +205,8 @@ export function TriageEntryDetail({
   workItemConfiguration,
   agentSettings,
   isAgentSettingsLoading = false,
+  onRetryAgentSettings,
+  preferredWorkflowStatusId,
   workItemPersonOptions = [],
   initialAcceptCustomFieldValues,
   preferredWorkItemTypeId,
@@ -411,6 +417,10 @@ export function TriageEntryDetail({
             settings: agentSettings,
             configuration: workItemConfiguration,
             workItemTypeId: selectedWorkItemType.id,
+            // The server starts a form request in its routed status only when it converts the form.
+            ...(entry.source.kind === 'form' && entry.retention.redactedAt === undefined && preferredWorkflowStatusId
+              ? { routedWorkflowStatusId: preferredWorkflowStatusId }
+              : {}),
             acceptanceCriteria: (criteria.draft.rows ?? []).map((row) => row.text.trim()).filter(Boolean),
             customFieldValues: acceptCustomFieldValues,
           }),
@@ -770,7 +780,7 @@ export function TriageEntryDetail({
                     locale={locale}
                   />
                 </div>
-                <TriageAgentDelegationNotice state={agentDelegation} t={t} />
+                <TriageAgentDelegationNotice onRetry={onRetryAgentSettings} state={agentDelegation} t={t} />
               </>
             ) : actionMode === 'link' ? (
               <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
