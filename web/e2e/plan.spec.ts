@@ -573,3 +573,34 @@ test('Issue #866: gives a card with no dates a date and clears dates from the ke
   await page.keyboard.press('Delete')
   await expect.poll(() => changes.previews.at(-1)?.operation).toMatchObject({ type: 'replace', schedule: { mode: 'unscheduled' } })
 })
+
+test('Issue #866: drops a bar change when a reload brings another version of the Work Item', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  let reads = 0
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    reads += 1
+    // From the second read on, someone else has moved the build to start a week later.
+    const served = reads === 1
+      ? workItems
+      : workItems.map((workItem) => workItem.id === 'build' ? { ...workItem, revision: workItem.revision + 1, schedule: range('2026-12-14', '2026-12-25') } : workItem)
+    return route.fulfill({ json: { workItems: served } })
+  })
+  await page.goto('/teams/core-team/tasks')
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  await bar.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(bar).toHaveClass(/ring-2/u)
+
+  await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
+  await expect(build).toContainText('12/14')
+  // The change was made against the old dates, so it is not moved onto the new ones.
+  await expect(bar).not.toHaveClass(/ring-2/u)
+  await bar.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(changes.previews).toHaveLength(0)
+})
