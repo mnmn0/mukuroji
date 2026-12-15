@@ -3,15 +3,14 @@ import { useParams, useSearchParams } from 'react-router'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { useFileArtifacts, type FileArtifactScope } from '../../files/mutations/useFileArtifacts'
 import { useProjectDeliverables } from '../../files/queries/useProjectDeliverables'
-import { useProjectFileApprovalReviewers } from '../../files/queries/useProjectFileApprovalReviewers'
 import { ProjectDeliverablesPanel } from '../../files/ui/ProjectDeliverablesPanel'
-import type { ApprovalReviewerCandidatesState } from '../../files/ui/IssueArtifactsPanel'
 import { ProjectFilesPanel } from '../../files/ui/ProjectFilesPanel'
 import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { ProjectTabTargetMissing } from '../../projects/ui/ProjectTabTargetMissing'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { triggerDeveloperExportDownload } from '../../shared/lib/files/fileDownload'
 import type { WorkspaceMember } from '../../workspace/api'
+import { resolveCurrentMemberKey } from '../../workspace/model/currentMemberKey'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -45,28 +44,12 @@ export function ProjectDeliverablesPage() {
     () => (team && project ? { kind: 'project', teamId: team.id, projectId: project.id } : undefined),
     [project, team],
   )
-  // The Workspace access snapshot needs `members.read`; a file-only Enterprise reviewer still has
-  // their own member key, which is the normalized email of the signed-in user.
-  const signedInEmail = currentUser.data?.attributes.email?.trim().toLowerCase()
-  const currentMemberKey = workspaceAccess?.currentMember.memberKey ?? (signedInEmail || undefined)
+  const currentMemberKey = resolveCurrentMemberKey(
+    workspaceAccess?.currentMember.memberKey,
+    currentUser.data?.attributes.email,
+  )
   const deliverables = useProjectDeliverables(accessToken, scope)
   const projectFiles = useFileArtifacts({ accessToken, onRefreshed: deliverables.refresh, scope })
-  // Picking a reviewer needs no `members.read`: the approval API lists the members who can read
-  // and approve this Project's files. It is read only once the panel offers the request form.
-  const reviewers = useProjectFileApprovalReviewers(
-    accessToken,
-    scope,
-    projectFiles.capabilities.canRequestApproval,
-  )
-  // A failed read is shown with a retry in the picker instead of reading as an empty list. A failed
-  // reload wins over the list SWR still holds, so stale candidates are not offered as current.
-  const reviewerCandidates: ApprovalReviewerCandidatesState | undefined = !projectFiles.capabilities.canRequestApproval
-    ? undefined
-    : reviewers.error !== undefined
-      ? { status: 'error', retry: () => void reviewers.mutate() }
-      : reviewers.data
-        ? { status: 'ready', reviewers: reviewers.data.reviewers }
-        : { status: 'loading' }
   if (!team || !project) {
     // The Teams are still loading; once they are in, a link naming no single Team gets a way out.
     if (workspace.isLoading) return null
@@ -83,7 +66,6 @@ export function ProjectDeliverablesPage() {
       sessionErrors={[
         deliverables.loadError,
         exportError,
-        reviewers.error,
         ...(projectFiles.sessionErrors ?? []),
       ]}
     >
@@ -100,7 +82,6 @@ export function ProjectDeliverablesPage() {
           currentMemberKey={currentMemberKey}
           locale={workspace.locale}
           members={workspaceAccess?.members ?? emptyWorkspaceMembers}
-          reviewerCandidates={reviewerCandidates}
         />
       </div>
     </WorkspaceRouteContent>

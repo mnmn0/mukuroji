@@ -1,32 +1,31 @@
 import type {
-  ProjectFileApprovalReviewerCandidate,
-  ProjectFileApprovalReviewerCandidates,
+  FileApprovalReviewerCandidate,
+  FileApprovalReviewerCandidates,
 } from '@mukuroji/contracts'
 import { isOptionalString, isRecord } from '../../shared/api/jsonValidation'
 import { FilesApiError } from './errors'
+import type { FileResourceScope } from '../model/fileScope'
 import { createFileOwnerPath } from './fileScopePath'
 
 /**
- * Reads the members a Project file approval request may name as reviewers. The list holds only
- * the members who can read and approve the Project's files, so the request form needs no
- * Workspace member-list permission.
+ * Reads the members a file approval request on a Work Item or Project may name as reviewers. The
+ * list holds only the members who pass the same check as the request, so the request form needs
+ * no Workspace member-list permission.
  *
- * @param teamId - Team that owns the Project.
- * @param projectId - Project whose files are approved.
+ * @param scope - Work Item or Project that owns the files.
  * @param accessToken - Files API access token.
  * @param cursor - Cursor a previous page returned, or undefined for the first page.
  * @returns The reviewer candidates of the page, and the cursor of the next page.
  * @throws FilesApiError when the request fails or the response is malformed.
  */
-export async function getProjectFileApprovalReviewers(
-  teamId: string,
-  projectId: string,
+export async function getFileApprovalReviewers(
+  scope: FileResourceScope,
   accessToken: string,
   cursor?: string,
-): Promise<ProjectFileApprovalReviewerCandidates> {
+): Promise<FileApprovalReviewerCandidates> {
   const query = cursor === undefined ? '' : `?${new URLSearchParams({ cursor }).toString()}`
   const response = await fetch(
-    `${createFileOwnerPath({ kind: 'project', teamId, projectId })}/approvals/reviewer-candidates${query}`,
+    `${createFileOwnerPath(scope)}/approvals/reviewer-candidates${query}`,
     { headers: { Authorization: `Bearer ${accessToken}` } },
   )
   const data: unknown = await response.json().catch(() => undefined)
@@ -58,7 +57,7 @@ export async function getProjectFileApprovalReviewers(
  * @param value - Untrusted response row.
  * @returns Whether the row names a member the picker can offer.
  */
-function isReviewerCandidate(value: unknown): value is ProjectFileApprovalReviewerCandidate {
+function isReviewerCandidate(value: unknown): value is FileApprovalReviewerCandidate {
   return isRecord(value) &&
     typeof value.memberKey === 'string' &&
     value.memberKey.length > 0 &&
