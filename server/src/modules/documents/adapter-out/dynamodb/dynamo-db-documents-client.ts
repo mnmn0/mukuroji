@@ -3010,9 +3010,9 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
         'The checklist item or Whiteboard note no longer exists.',
       )
     }
-    // Only the Document and ancestor rows are fenced. The Work Item create already writes the
-    // Planning revision row a member's authorization snapshot would check, and DynamoDB refuses
-    // two operations on one item in a transaction.
+    // Only the Document and ancestor rows are fenced here. The caller fences the member's
+    // authorization generations through the Work Item create, which already writes the Planning
+    // revision row, since DynamoDB refuses two operations on one item in a transaction.
     const guards = mergeAuthorizationGuards(
       input.workspaceId,
       documentAuthorizationSnapshotGuards(this.tableName, input.workspaceId, [authorization]),

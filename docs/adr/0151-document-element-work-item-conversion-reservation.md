@@ -27,16 +27,19 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
 - 予約 row は Work Item の作成と同じ `TransactWriteItems` で、`attribute_not_exists(recordKey)` を条件に書く。
   作成と予約は一緒に確定するか、一緒に失敗する。予約だけ残る、または予約のない Work Item だけ残る状態は作らない。
 - 同じ transaction に、作成者がドキュメントを編集できると判断したときのドキュメントと祖先の行の ConditionCheck を入れる。
-  作成者の認可 snapshot（Planning の revision など）の guard は入れない。Work Item の作成が同じ Planning の revision 行を
-  更新するので、DynamoDB が 1 つの transaction で同じ行への 2 つの操作を断るため。予約の前に、作成者に編集権限があり、項目がドキュメントに
-  まだあることを server で確かめる。
+  作成者の認可の世代（Workspace のメンバー行の version、Planning の revision、Enterprise と OrgUnit の revision）は、
+  Work Item の作成の authorization snapshot として渡す。Work Item の作成は同じ Planning の revision 行を更新するので、
+  Planning の世代はその更新の条件に入る（DynamoDB は 1 つの transaction で同じ行への 2 操作を断るため、Documents 側では
+  fence しない）。
 
 ### API
 
 - Web の `POST /api/teams/:teamId/issues` は、本文に任意の `documentSource`（チェック項目または付箋）を受け取る。
   Public API の作成は受け取らない。`documentSource` には `Idempotency-Key` が必須（ない場合は 400
   `DocumentWorkItemSourceRequiresIdempotencyKey`）。予約する Work Item ID は ADR 0142 の決まる ID を使う。
-- 要求の digest（ADR 0142）は `documentSource` を含めて計算する。
+- ADR 0142 の Work Item ID と要求の digest の元になる文字列に、`documentSource` を足す。同じ Idempotency-Key を別の項目に
+  使っても、別の作成として扱う。項目の変換は予約で 1 つの結果に決まるので、キーが項目をまたいで別の結果を指すことはない。
+  予約済みの Work Item を返すときは本文を比べない（予約した人の Work Item を返すため）。
 - 処理の順は次のとおり。
   1. ADR 0142 の自分の送り直しのリプレイ。
   2. 予約 row を強い整合性で読む。あれば、その Work Item を返す（Team の設定や要求の値は検査しない）。返す前に、

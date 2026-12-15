@@ -116,6 +116,33 @@ test('reserves the element in the same transaction as the Work Item it creates',
   expect(reservations[0]).toMatchObject({ source, teamId: 'core-team', workItemId: sends[0]?.idempotentIssueId })
   expect(reservations[0]).not.toHaveProperty('replacing')
   expect(sends[0]?.documentConversionTransactItems).toEqual([reservationPut])
+  // The member's generations behind the Document access are fenced by the Work Item create.
+  expect(sends[0]?.authorizationSnapshot).toMatchObject({ memberKey: expect.any(String), planningRevision: expect.any(Number) })
+})
+
+test('gives one Idempotency-Key used for two elements two creates', async () => {
+  const sends: CreateTeamIssueRequestBody[] = []
+  configureFakeProjectClients(true, {
+    issueCreateHook(input) {
+      sends.push({ ...input })
+    },
+  })
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async findWorkItemConversion() {
+        return undefined
+      },
+      async prepareWorkItemConversionTransactWrite() {
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  await create()
+  await create(undefined, { ...source, itemId: 'item-2' })
+
+  expect(sends).toHaveLength(2)
+  expect(sends[0]?.idempotentIssueId).not.toBe(sends[1]?.idempotentIssueId)
 })
 
 test('returns the Work Item another member already made from the element without creating one', async () => {

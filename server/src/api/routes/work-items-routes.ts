@@ -4946,7 +4946,8 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         actorUserId: principal.userKey,
         idempotencyKey: readWebWorkItemCreateIdempotencyKey(c.req.header('Idempotency-Key'), requestBody),
         teamId,
-        input: documentSource ? { ...requestBody, documentSource } : requestBody,
+        ...(documentSource ? { documentSourceKey: stableDigestStringify(documentSource) } : {}),
+        input: requestBody,
       })
       if (documentSource && !idempotentCreate) {
         throw new ProjectDataError(
@@ -5030,7 +5031,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
-      const documentConversionTransactItems = documentSource && idempotentCreate
+      const documentConversion = documentSource && idempotentCreate
         ? await prepareDocumentWorkItemConversion(principal, {
             source: documentSource,
             teamId,
@@ -5052,7 +5053,14 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
                 idempotentRequestDigest: idempotentCreate.requestDigest,
               }
             : {}),
-          ...(documentConversionTransactItems ? { documentConversionTransactItems } : {}),
+          // The Document access the reservation relied on is fenced by the creator's membership,
+          // Planning, and Enterprise generations, as well as the Document rows themselves.
+          ...(documentConversion
+            ? {
+                documentConversionTransactItems: documentConversion.transactItems,
+                authorizationSnapshot: documentConversion.authorizationSnapshot,
+              }
+            : {}),
           ...newWorkItemProjectFence,
         },
         principal.userKey,
@@ -6597,7 +6605,8 @@ async function requireDocumentWorkItemConversionEditor(principal: WorkspacePrinc
  *
  * @param principal - Creator.
  * @param reservation - Element, the Work Item it is reserved for, and any stale reservation.
- * @returns Reservation put first, then the creator's Document access guards.
+ * @returns Reservation put and Document row guards, and the creator's authorization generations
+ *   the Work Item create fences.
  */
 async function prepareDocumentWorkItemConversion(
   principal: WorkspacePrincipal,
@@ -6612,7 +6621,7 @@ async function prepareDocumentWorkItemConversion(
     replacing?: DocumentWorkItemConversion
   },
 ) {
-  const { documentAccess } = await createWorkspaceSearchContext(principal)
+  const { documentAccess, planningRevision } = await createWorkspaceSearchContext(principal)
   try {
     const contribution = await workItemDependencies.documents.prepareWorkItemConversionTransactWrite({
       workspaceId: principal.directoryId,
@@ -6620,7 +6629,11 @@ async function prepareDocumentWorkItemConversion(
       createdAt: new Date().toISOString(),
       ...reservation,
     })
-    return contribution.transactItems
+    return {
+      transactItems: contribution.transactItems,
+      // The Work Item adapter folds the Planning generation into its own Planning increment.
+      authorizationSnapshot: createWorkItemAuthorizationSnapshot(principal, planningRevision),
+    }
   } catch (error) {
     throw toDocumentConversionProjectDataError(error)
   }
