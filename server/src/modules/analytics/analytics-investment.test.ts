@@ -143,9 +143,16 @@ test('the CSV and PDF keep every figure of an investment table row, with the cos
     },
   })
   const pdf = await readPdfText(createAnalyticsPdf(snapshot))
-  expect(pdf).toContain('Run (opex): 80 hours · 0.5 person-months · 25 % · 300000 JPY')
+  expect(pdf).toContain('Run (Operations (Opex)): 80 hours · 0.5 person-months · 25 %')
+  expect(pdf).toContain('300000 JPY')
   const lines = createAnalyticsCsv(snapshot).split('\r\n')
   const operations = lines.find((line) => line.includes(',operations,'))
   expect(operations).toContain(',25,')
   expect(operations).toContain('group=opex; hours=80; personMonths=0.5; share=25; cost=300000 JPY')
+  // Built-in categories take the export language's names; a Workspace name stays as it is.
+  const japanese = await readPdfText(createAnalyticsPdf(snapshot, 'ja'))
+  expect(japanese).toContain('新規開発 (開発')
+  expect(japanese).toContain('区分なし (区分なし)')
+  expect(japanese).toContain('Run (運用')
+  expect(createAnalyticsCsv(snapshot, 'ja')).toContain(',new-development,新規開発,')
 })

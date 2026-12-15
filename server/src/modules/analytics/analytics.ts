@@ -253,6 +253,16 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       medium: 'Medium',
       low: 'Low',
     }),
+    investmentLabels: Object.freeze({
+      'new-development': 'New development',
+      enhancement: 'Enhancement',
+      maintenance: 'Maintenance',
+      operations: 'Operations',
+      management: 'Management and other',
+      unclassified: 'Unclassified',
+      capex: 'Development (Capex)',
+      opex: 'Operations (Opex)',
+    }),
     defaultTitle: 'mukuroji analytics',
     period: 'Period',
     filters: 'Filters',
@@ -376,6 +386,16 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       high: '高',
       medium: '中',
       low: '低',
+    }),
+    investmentLabels: Object.freeze({
+      'new-development': '新規開発',
+      enhancement: 'エンハンス開発',
+      maintenance: '保守開発',
+      operations: '運用',
+      management: '管理業務・その他',
+      unclassified: '区分なし',
+      capex: '開発（Capex）',
+      opex: '運用（Opex）',
     }),
     defaultTitle: 'mukuroji analytics',
     period: '期間',
@@ -1651,6 +1671,11 @@ function createAnalyticsExportLabelLookup(
       const labels: Readonly<Record<string, string>> = messages.priorityLabels
       return Object.hasOwn(labels, priority) ? labels[priority] : undefined
     },
+    // Built-in investment categories and accounting groups; a Workspace name is kept as the row label.
+    investment: (key) => {
+      const labels: Readonly<Record<string, string>> = messages.investmentLabels
+      return Object.hasOwn(labels, key) ? labels[key] : undefined
+    },
     unset: messages.unset,
   }
 }
@@ -1809,7 +1834,9 @@ export function createAnalyticsCsv(
         normalized.filter.period.from,
         normalized.filter.period.to,
         row.id,
-        row.label,
+        investmentRow
+          ? resolveAnalyticsGroupLabel({ dimension: 'investment-category' }, { key: row.id, label: row.label }, lookup)
+          : row.label,
         row.values.teamId,
         row.values.workItemId,
         row.values.projectId,
