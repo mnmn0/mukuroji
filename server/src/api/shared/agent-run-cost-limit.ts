@@ -11,14 +11,14 @@ import {
   type StoredAgentRun,
   type WorkItemAgentCostRunCheckpoint,
 } from '../../modules/agent-runs'
-import type { AgentSettings } from '@mukuroji/contracts'
+import type { AgentSettings, EnterpriseIdentitySnapshot } from '@mukuroji/contracts'
 import {
   createMutationAuditContext,
   createMutationAuditEventPut,
   getConfiguredAuditTableName,
 } from '../../modules/audit/audit'
 import { ProjectDataError } from '../../modules/directory'
-import { listEnterpriseProjectManagerKeys, listEnterpriseTeamManagerKeys } from '../../modules/enterprise-identity'
+import { listEffectiveProjectManagerKeys, listEnterpriseTeamManagerKeys } from '../../modules/enterprise-identity'
 import { createTeamIssueDeepLink } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from './agent-run-access'
 import { workItemDependencies, workspaceDependencies } from './app-dependencies'
@@ -112,27 +112,26 @@ function normalizeMemberKey(memberKey: string): string {
 }
 
 /**
- * Reads the managers of one Project: its manager rows and the members an Enterprise role makes its
- * managers, Team-wide roles included.
+ * Reads the managers of one Project that may be told (ADR 0105): its manager rows and the members an
+ * Enterprise role makes its managers, Team-wide roles included. A member an Enterprise role governs
+ * counts only while that role manages the Project, whatever their manager row says.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
- * @param enterpriseManagerKeys - Lists the Enterprise managers of a Project of the Team.
+ * @param snapshot - Enterprise state of the Workspace.
  * @returns Normalized member keys; none for a Project archived meanwhile.
  */
 async function readProjectManagerKeys(
   directoryId: string,
   teamId: string,
   projectId: string,
-  enterpriseManagerKeys: (projectId: string) => string[],
+  snapshot: EnterpriseIdentitySnapshot,
 ): Promise<Set<string>> {
   try {
     const { members } = await workspaceDependencies.projectDirectory.getProjectMembers(directoryId, projectId, teamId)
-    return new Set([
-      ...members.filter((member) => member.role === 'manager').map((member) => normalizeMemberKey(member.id)),
-      ...enterpriseManagerKeys(projectId).map(normalizeMemberKey),
-    ])
+    const legacyManagerKeys = members.filter((member) => member.role === 'manager').map((member) => member.id)
+    return new Set(listEffectiveProjectManagerKeys(snapshot, teamId, projectId, legacyManagerKeys))
   } catch (error) {
     if (error instanceof ProjectDataError && error.status === 404) return new Set()
     throw error
@@ -158,9 +157,8 @@ async function readWorkItemCostLimitRecipients(directoryId: string, teamId: stri
     : (await workspaceDependencies.projectDirectory.getProjectDirectory(directoryId, 'ja')).teams
       .find((team) => team.id === teamId)?.projects.map((project) => project.id) ?? []
   const snapshot = await workspaceDependencies.enterpriseIdentity.read.getSnapshot(directoryId)
-  const enterpriseManagerKeys = (projectId: string) => listEnterpriseProjectManagerKeys(snapshot, teamId, projectId)
   const managerSets = await Promise.all(projectIds.map((projectId) =>
-    readProjectManagerKeys(directoryId, teamId, projectId, enterpriseManagerKeys)))
+    readProjectManagerKeys(directoryId, teamId, projectId, snapshot)))
   const [first = new Set<string>(), ...others] = managerSets
   const managers = [...first].filter((memberKey) => others.every((managerSet) => managerSet.has(memberKey)))
   return [...new Set([workItem.assigneeUserId ?? '', ...managers, ...listEnterpriseTeamManagerKeys(snapshot, teamId)].map(normalizeMemberKey))]

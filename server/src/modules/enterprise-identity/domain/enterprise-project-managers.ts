@@ -154,3 +154,38 @@ export function evaluateEnterpriseProjectManager(
   if (allowed) return 'manager'
   return signInGroupAssignments ? 'unknown' : 'not-manager'
 }
+
+/**
+ * Lists the managers of a Project that a background job may tell, from its Project member rows and
+ * the Enterprise state (ADR 0105). A member an Enterprise role governs counts only while that role
+ * manages the Project, whatever their manager row says; a member it does not govern counts by their
+ * manager row; and the members an Enterprise role makes managers are added. A manager row whose
+ * standing depends on sign-in groups is kept, because only the sign-in could refuse it.
+ *
+ * @param snapshot - Enterprise state of the Workspace.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project ID.
+ * @param legacyManagerKeys - Member keys of the Project's manager rows.
+ * @returns Trimmed, lower-case member keys, without duplicates.
+ */
+export function listEffectiveProjectManagerKeys(
+  snapshot: EnterpriseIdentitySnapshot,
+  teamId: string,
+  projectId: string,
+  legacyManagerKeys: readonly string[],
+): string[] {
+  /**
+   * Normalizes a member key the way the candidates are compared.
+   *
+   * @param memberKey - Member key.
+   * @returns The trimmed, lower-case key.
+   */
+  const normalize = (memberKey: string) => memberKey.trim().toLowerCase()
+  const legacy = new Set(legacyManagerKeys.map(normalize))
+  const candidates = new Set([...legacy, ...listEnterpriseProjectManagerKeys(snapshot, teamId, projectId).map(normalize)])
+  return [...candidates].filter((memberKey) => {
+    if (memberKey === '') return false
+    const status = evaluateEnterpriseProjectManager(snapshot, memberKey, teamId, projectId)
+    return status === 'manager' || (status !== 'not-manager' && legacy.has(memberKey))
+  })
+}

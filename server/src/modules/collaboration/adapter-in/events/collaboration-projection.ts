@@ -3055,6 +3055,9 @@ async function isEligibleRecipient(
       event.eventType.startsWith(workloadEventTypePrefix) ||
       // A budget alert follows the Enterprise role that manages the Project, not a stale member row.
       event.eventType === BUDGET_THRESHOLD_REACHED_EVENT_TYPE ||
+      // A Work Item's AI cost limit tells its Project's or Team's managers, whose access to the Work
+      // Item may come from an Enterprise role alone (ADR 0149).
+      event.eventType === 'agent-run.cost-limit-reached' ||
       // A GitHub pull request notification goes to whoever can read the linked Team, as the Reviews page does.
       event.eventType.startsWith(GITHUB_PULL_REQUEST_NOTIFICATION_EVENT_TYPE_PREFIX) ||
       enforceContentAuthorization
