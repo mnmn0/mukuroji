@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { EnterpriseIdentitySnapshot, EnterpriseRoleAssignment } from '@mukuroji/contracts'
-import { evaluateEnterpriseProjectManager, listEnterpriseProjectManagerKeys } from './enterprise-project-managers'
+import { evaluateEnterpriseProjectManager, listEnterpriseProjectManagerKeys, listEnterpriseTeamManagerKeys } from './enterprise-project-managers'
 
 /**
  * Builds a role assignment of the test Workspace.
@@ -49,6 +49,33 @@ test('lists members whose role manages the Project or its Team, once each', () =
   expect(listEnterpriseProjectManagerKeys(snapshot, 't', 'p', { projectScopeOnly: true })).toEqual(['manager@example.com'])
   // The custom role manages but cannot read Work Items, so requiring that leaves it out.
   expect(listEnterpriseProjectManagerKeys(snapshot, 't', 'p', { alsoRequired: ['work-items.read'] })).toEqual(['manager@example.com'])
+})
+
+test('lists members whose role manages the Team itself, once each', () => {
+  const teamScope = { workspaceId: 'w', kind: 'team', targetId: 't' } satisfies EnterpriseRoleAssignment['scope']
+  const snapshot = {
+    customRoles: [{
+      workspaceId: 'w',
+      roleId: 'custom:team-admin',
+      name: 'Team admin',
+      permissions: ['teams.read', 'teams.manage'],
+      guestAssignable: false,
+      revision: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }],
+    roleAssignments: [
+      assignment('lead@example.com', { roleId: 'team:manager', scope: teamScope }),
+      assignment('lead@example.com', { assignmentId: 'again', roleId: 'team:manager', scope: teamScope }),
+      assignment('custom@example.com', { roleId: 'custom:team-admin', scope: teamScope }),
+      // A Project manager, a Team member, a group, and another Team's manager do not manage this Team.
+      assignment('project@example.com'),
+      assignment('member@example.com', { roleId: 'team:member', scope: teamScope }),
+      assignment('group', { principalKind: 'directory-group', roleId: 'team:manager', scope: teamScope }),
+      assignment('other-team@example.com', { roleId: 'team:manager', scope: { workspaceId: 'w', kind: 'team', targetId: 'other' } }),
+    ],
+  } satisfies Pick<EnterpriseIdentitySnapshot, 'customRoles' | 'roleAssignments'>
+  expect(listEnterpriseTeamManagerKeys(snapshot, 't')).toEqual(['lead@example.com', 'custom@example.com'])
 })
 
 test('evaluates a member against the Enterprise roles that govern them', () => {

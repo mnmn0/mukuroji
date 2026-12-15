@@ -68,6 +68,30 @@ export function listEnterpriseProjectManagerKeys(
     .map((assignment) => assignment.principalId))]
 }
 
+/**
+ * Lists the members an Enterprise role makes managers of a Team as a whole: a direct member
+ * assignment at the Team of a role that grants `teams.manage`, the grant a request checks for Team
+ * manager access. Such a member manages every Project of the Team and the Work Items without a
+ * Project, also while the Team has no Project. Directory group assignments are left out, as in
+ * {@link listEnterpriseProjectManagerKeys}.
+ *
+ * @param snapshot - Enterprise state of the Workspace.
+ * @param teamId - Team ID.
+ * @returns Member keys of the managers, without duplicates.
+ */
+export function listEnterpriseTeamManagerKeys(
+  snapshot: Pick<EnterpriseIdentitySnapshot, 'customRoles' | 'roleAssignments'>,
+  teamId: string,
+): string[] {
+  return [...new Set(snapshot.roleAssignments
+    .filter((assignment) =>
+      assignment.principalKind === 'member' &&
+      assignment.scope.kind === 'team' &&
+      assignment.scope.targetId === teamId &&
+      resolveEnterpriseRolePermissions(snapshot.customRoles, assignment.roleId).includes('teams.manage'))
+    .map((assignment) => assignment.principalId))]
+}
+
 /** Whether an Enterprise role decides that a member manages a Project, as far as a background job can tell. */
 export type EnterpriseProjectManagerStatus =
   /** No Enterprise role governs the member, so the Project member rows decide. */

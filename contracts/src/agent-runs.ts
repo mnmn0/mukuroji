@@ -782,10 +782,16 @@ export type WorkItemAgentCostLimitAmounts = {
   effectiveLimitMicroUsd?: number
   /**
    * Estimated cost of the Work Item's newest 1,000 runs, from the usage that has arrived so far. It is
-   * not cut at the limit; past the usage read budget of one check it is a lower bound. Read only while
-   * a limit applies, so absent when {@link effectiveLimitMicroUsd} is.
+   * not cut at the limit; past the 1,000 runs or the usage read budget of one check it is a lower
+   * bound, which {@link spentIsLowerBound} reports. Read only while a limit applies, so absent when
+   * {@link effectiveLimitMicroUsd} is.
    */
   spentMicroUsd?: number
+  /**
+   * Whether usage past the newest 1,000 runs or past the usage read budget was left unread, so the
+   * Work Item spent at least {@link spentMicroUsd}. Present exactly when {@link spentMicroUsd} is.
+   */
+  spentIsLowerBound?: boolean
 }
 
 /**
