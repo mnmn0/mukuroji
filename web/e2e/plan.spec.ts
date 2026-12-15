@@ -1096,11 +1096,11 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   await page.emulateMedia({ media: 'print' })
   await expect(page.getByTestId('plan-row').first()).toBeVisible()
   await expect(output).toBeHidden()
+  await expect(page.getByTestId('plan-print-title')).toBeVisible()
   await expect(page.getByTestId('plan-print-title')).toHaveText('計画（2026-12-03 時点）')
   await expect(page.getByTestId('plan-project-records-unavailable').getByRole('button')).toBeHidden()
   await expect(page.getByTestId('plan-scope-team')).toBeHidden()
   await expect(page.getByLabel('メインサイドバー')).toBeHidden()
-  await page.screenshot({ path: test.info().outputPath('plan-print.png'), fullPage: true })
 
   await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
   await expect(page.locator('html')).not.toHaveAttribute('data-print-target', /.*/)

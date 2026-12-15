@@ -43,7 +43,7 @@ const parent: PlanRow = {
   pendingChanges: [{ id: 'change-1', title: 'Slip', type: 'move', date: '2026-12-15' }],
 }
 const child: PlanRow = {
-  workItem: { ...base, id: 'child', key: 'MUK-2', title: 'Ship', assigneeName: '', assigneeEmail: 'ship@example.com', schedule: due },
+  workItem: { ...base, id: 'child', key: 'MUK-2', title: 'Ship', assigneeUserId: '', schedule: due },
   depth: 1,
   wbsNumber: '1.1',
   planned: { startDate: '2026-12-10', endDate: '2026-12-10' },
@@ -58,7 +58,7 @@ describe('plan export', () => {
     ])
     expect(table.rows).toEqual([
       ['1', 'MUK-1', 'Release', 'Aki', '2026-12-01', '2026-12-11', '2026-12-01', '2026-12-09', '2', 'Slip: move to 2026-12-15'],
-      ['1.1', 'MUK-2', 'Ship', 'ship@example.com', '2026-12-10', '2026-12-10', '', '', '', ''],
+      ['1.1', 'MUK-2', 'Ship', '', '2026-12-10', '2026-12-10', '', '', '', ''],
     ])
   })
 

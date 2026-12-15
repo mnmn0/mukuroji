@@ -5,6 +5,7 @@ import {
   type TaskGanttImageBar,
   type TaskGanttImageColumn,
 } from '../../../tasks/model/taskGanttImage'
+import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import { addDays, countDaysBetween, type PlanDateRange, type PlanRow } from './planRows'
 
 /** Headings and texts the plan's exports print, already translated. */
@@ -15,7 +16,7 @@ export type PlanExportLabels = {
   key: string
   /** Task column heading. */
   title: string
-  /** Assignee column heading. */
+  /** Assignee column heading; an unassigned line leaves the cell empty. */
   assignee: string
   /** Planned start column heading. */
   start: string
@@ -61,7 +62,7 @@ export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExpo
       row.wbsNumber ?? '',
       row.workItem.key ?? '',
       row.workItem.title,
-      row.workItem.assigneeName || row.workItem.assigneeEmail || '',
+      row.workItem.assigneeUserId ? resolveWorkItemAssignee(row.workItem) ?? '' : '',
       row.planned?.startDate ?? '',
       row.planned?.endDate ?? '',
       row.baseline?.startDate ?? '',

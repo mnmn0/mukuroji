@@ -38,11 +38,15 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t }: Pl
   const [imageError, setImageError] = useState<MessageKey>()
   const buttonClass = 'min-h-[36px] rounded-md border border-[var(--workbench-border)] bg-surface px-2.5 text-xs font-semibold text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-60'
 
-  /** Prints only the plan, zoomed down to the paper width when it is wider. */
+  /**
+   * Prints only the plan, zoomed down to the paper width when it is wider. The timeline scrolls
+   * inside its panel on screen and spreads out on paper, so its full width counts too.
+   */
   const print = (paper: TaskViewPrintPaper) => {
     const root = printRootRef.current
     if (!root) return
-    printTaskView({ contentWidth: root.scrollWidth, paper, root, target: 'plan' })
+    const overflowWidths = [...root.querySelectorAll<HTMLElement>('[data-print-overflow]')].map((element) => element.scrollWidth)
+    printTaskView({ contentWidth: Math.max(root.scrollWidth, ...overflowWidths), paper, root, target: 'plan' })
   }
 
   /** Draws the timeline and starts the image download. */
