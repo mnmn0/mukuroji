@@ -6,7 +6,6 @@ import type {
 } from '@mukuroji/contracts'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
 import {
-  clearSucceededBulkSelection,
   createBulkItemIdentity,
   updateBulkItemSelection,
   type BulkOperationSelection,
@@ -27,6 +26,7 @@ import {
   type PlanRowsState,
   type PlanScopeKind,
 } from '../model/planRows'
+import { releaseFinishedPlanBulkSelection, type PlanBulkSelection } from '../model/planBulkSelection'
 import {
   applyPlanBarDraft,
   canResizePlanBar,
@@ -152,7 +152,6 @@ export function PlanView({
   const [pending, setPending] = useState<PendingScheduleChange>()
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
   const [frozenTimeline, setFrozenTimeline] = useState<PlanDateRange>()
-  const [selectedItems, setSelectedItems] = useState<readonly BulkOperationSelection[]>([])
   const changing = draft !== undefined || pending !== undefined
 
   // While a bar is being changed or reviewed the timeline keeps the scale it had when the change
@@ -171,6 +170,8 @@ export function PlanView({
   const reviewing = pending !== undefined
   const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
   const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
+  const [bulkSelection, setBulkSelection] = useState<PlanBulkSelection>(() => ({ scopeKey, items: [] }))
+  const selectedItems = bulkSelection.items
 
   // A change belongs to the scope it was made in: switching the scope drops it, so a late preview
   // of the old scope can never be confirmed in the new one.
@@ -178,7 +179,7 @@ export function PlanView({
     setEditedScopeKey(scopeKey)
     setDraft(undefined)
     setPending(undefined)
-    setSelectedItems([])
+    setBulkSelection({ scopeKey, items: [] })
   }
 
   // A change is made against the dates the bar had when it began: if a reload brings another
@@ -205,7 +206,10 @@ export function PlanView({
    * @param selected - Whether they become selected.
    */
   const changeBulkSelection = (keys: string[], selected: boolean) => {
-    setSelectedItems((current) => updateBulkItemSelection([...current], visibleBulkItems, keys, selected))
+    setBulkSelection((current) => ({
+      scopeKey: current.scopeKey,
+      items: updateBulkItemSelection([...current.items], visibleBulkItems, keys, selected),
+    }))
   }
 
   // Focus moves into the review when it opens.
@@ -436,10 +440,10 @@ export function PlanView({
         <BulkOperationToolbar
           key={scopeKey}
           onApply={bulkEdit.handlers.apply}
-          onOperationComplete={(operation) => setSelectedItems((current) => {
-            const kept = new Set(clearSucceededBulkSelection(current.map((item) => item.selectionKey), selectedBulkItems, operation))
-            return current.filter((item) => kept.has(item.selectionKey))
-          })}
+          // Apply, retry, resume and undo all report here. The scope is the one this toolbar was
+          // drawn for, so a late completion from a scope the user has left does not touch the
+          // selection made in the new one.
+          onOperationComplete={(operation) => setBulkSelection((current) => releaseFinishedPlanBulkSelection(current, scopeKey, operation))}
           onPreview={bulkEdit.handlers.preview}
           onRetry={bulkEdit.handlers.retry}
           onUndo={bulkEdit.handlers.undo}

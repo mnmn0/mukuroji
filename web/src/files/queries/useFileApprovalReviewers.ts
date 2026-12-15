@@ -1,12 +1,13 @@
 import type {
-  ProjectFileApprovalReviewerCandidate,
-  ProjectFileApprovalReviewerCandidates,
+  FileApprovalReviewerCandidate,
+  FileApprovalReviewerCandidates,
 } from '@mukuroji/contracts'
 import useSWR from 'swr'
-import { getProjectFileApprovalReviewers } from '../api/approvalReviewers'
+import { getFileApprovalReviewers } from '../api/approvalReviewers'
 import { FilesApiError } from '../api/errors'
+import type { FileResourceScope } from '../model/fileScope'
 
-const projectFileApprovalReviewersQueryConfig = {
+const fileApprovalReviewersQueryConfig = {
   dedupingInterval: 10_000,
   shouldRetryOnError: false,
 } as const
@@ -19,21 +20,19 @@ const REVIEWER_CANDIDATE_RESTARTS = 3
  * offered. When the member list changes between pages, the server refuses the stale cursor and
  * the reader starts again from the first page, so no member is skipped.
  *
- * @param teamId - Team that owns the Project.
- * @param projectId - Project whose files are approved.
+ * @param scope - Work Item or Project that owns the files.
  * @param accessToken - Files API access token.
  * @returns Every reviewer candidate.
  * @throws FilesApiError when a page fails or the list keeps changing, and Error when the server
  *   repeats a cursor.
  */
-export async function loadAllProjectFileApprovalReviewers(
-  teamId: string,
-  projectId: string,
+export async function loadAllFileApprovalReviewers(
+  scope: FileResourceScope,
   accessToken: string,
-): Promise<ProjectFileApprovalReviewerCandidates> {
+): Promise<FileApprovalReviewerCandidates> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await readEveryReviewerCandidatePage(teamId, projectId, accessToken)
+      return await readEveryReviewerCandidatePage(scope, accessToken)
     } catch (error) {
       const listChanged = error instanceof FilesApiError && error.code === 'ReviewerCandidatesChanged'
       if (!listChanged || attempt >= REVIEWER_CANDIDATE_RESTARTS) throw error
@@ -44,23 +43,21 @@ export async function loadAllProjectFileApprovalReviewers(
 /**
  * Reads the reviewer candidate pages from the first one until no cursor is left.
  *
- * @param teamId - Team that owns the Project.
- * @param projectId - Project whose files are approved.
+ * @param scope - Work Item or Project that owns the files.
  * @param accessToken - Files API access token.
  * @returns Every reviewer candidate of one consistent member list.
  * @throws FilesApiError when a page fails, and Error when the server repeats a cursor.
  */
 async function readEveryReviewerCandidatePage(
-  teamId: string,
-  projectId: string,
+  scope: FileResourceScope,
   accessToken: string,
-): Promise<ProjectFileApprovalReviewerCandidates> {
-  const reviewers: ProjectFileApprovalReviewerCandidate[] = []
+): Promise<FileApprovalReviewerCandidates> {
+  const reviewers: FileApprovalReviewerCandidate[] = []
   // Only a cursor that comes back a second time is a loop; a long member list is read to its end.
   const seenCursors = new Set<string>()
   let cursor: string | undefined
   for (;;) {
-    const page = await getProjectFileApprovalReviewers(teamId, projectId, accessToken, cursor)
+    const page = await getFileApprovalReviewers(scope, accessToken, cursor)
     reviewers.push(...page.reviewers)
     if (page.nextCursor === undefined) return { reviewers }
     if (seenCursors.has(page.nextCursor)) {
@@ -72,36 +69,28 @@ async function readEveryReviewerCandidatePage(
 }
 
 /**
- * Scope of one Project whose file approval reviewers are read.
- */
-export type ProjectFileApprovalReviewersScope = {
-  /** Team that owns the Project. */
-  teamId: string
-  /** Project whose files are approved. */
-  projectId: string
-}
-
-/**
- * Reads every member a Project file approval request may name as a reviewer, page by page.
+ * Reads every member a file approval request on the Work Item or Project may name as a reviewer,
+ * page by page.
  *
  * @param accessToken - Files API access token.
- * @param scope - Team and Project to read, or undefined while the link names no single Project.
+ * @param scope - Work Item or Project that owns the files, or undefined while none is open.
  * @param enabled - Whether the signed-in member can request an approval at all, so a member who
  *   cannot never sends a request that is refused.
  * @returns The reviewer candidates SWR state.
  */
-export function useProjectFileApprovalReviewers(
+export function useFileApprovalReviewers(
   accessToken?: string,
-  scope?: ProjectFileApprovalReviewersScope,
+  scope?: FileResourceScope,
   enabled = true,
 ) {
+  // SWR hashes the scope object by value, so the same Work Item or Project shares one cache entry.
   const key = accessToken && scope && enabled
-    ? ['project-file-approval-reviewers', accessToken, scope.teamId, scope.projectId] as const
+    ? ['file-approval-reviewers', accessToken, scope] as const
     : null
 
   return useSWR(
     key,
-    ([, token, teamId, projectId]) => loadAllProjectFileApprovalReviewers(teamId, projectId, token),
-    projectFileApprovalReviewersQueryConfig,
+    ([, token, keyScope]) => loadAllFileApprovalReviewers(keyScope, token),
+    fileApprovalReviewersQueryConfig,
   )
 }
