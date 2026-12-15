@@ -130,6 +130,7 @@ import {
 } from '../../task-views/ui/taskViewToolbarAdapter'
 import { canWriteTaskViewWorkItem } from '../../task-views/model/taskViewWorkItemPermission'
 import type { WorkspaceMember } from '../../workspace/api'
+import { resolveCurrentMemberKey } from '../../workspace/model/currentMemberKey'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import {
   useWorkspaceCalendarSettings,
@@ -2037,7 +2038,10 @@ export function TaskPage() {
       }
       currentUserProjectKey={currentUserProjectKey}
       artifacts={issueArtifacts}
-      currentWorkspaceMemberKey={workspaceAccess?.currentMember.memberKey}
+      currentWorkspaceMemberKey={resolveCurrentMemberKey(
+        workspaceAccess?.currentMember.memberKey,
+        user?.attributes.email,
+      )}
       detailErrorMessage={detailErrorMessage}
       defaultCreateTaskOpen={isCreateTaskRequested}
       focusedCommentId={focusedCommentId}

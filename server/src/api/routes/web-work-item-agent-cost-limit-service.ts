@@ -106,8 +106,11 @@ async function toWorkItemAgentCostLimitResponse(
     canManage,
   }
   if (!seesAmounts) return response
-  // The runs are read only while a limit applies, like the check before a start.
-  const spentMicroUsd = effectiveLimit === undefined ? undefined : await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId)
+  // The runs are read only while a limit applies, like the check before a start. The amount shown is
+  // not cut at the limit, so a manager sees how far past it the cost went.
+  const spentMicroUsd = effectiveLimit === undefined
+    ? undefined
+    : await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId, Number.POSITIVE_INFINITY)
   return {
     ...response,
     amounts: {

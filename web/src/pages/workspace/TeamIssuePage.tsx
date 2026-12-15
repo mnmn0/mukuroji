@@ -87,6 +87,7 @@ import {
   usePlanningProjectRoles,
 } from '../../projects/queries/useProjectMembers'
 import { createTeamIssuesPath } from '../../shared/routing/paths'
+import { resolveCurrentMemberKey } from '../../workspace/model/currentMemberKey'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import {
   useWorkspaceCalendarSettings,
@@ -1122,7 +1123,10 @@ export function TeamIssuePage() {
       onCommentDraftDirtyChange={reportCommentDraftDirty}
       canManageExternalLinks={canManageStructure}
       configurationErrorMessage={configurationErrorMessage}
-      currentWorkspaceMemberKey={workspaceAccess?.currentMember.memberKey}
+      currentWorkspaceMemberKey={resolveCurrentMemberKey(
+        workspaceAccess?.currentMember.memberKey,
+        user?.attributes.email,
+      )}
       detailErrorMessage={detailErrorMessage}
       externalLinksAccessToken={accessToken}
       defaultCreateIssueOpen={isCreateIssueRequested}

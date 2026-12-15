@@ -272,6 +272,11 @@ function fixture(initial: AgentTask[] = [task()], overrides: Partial<AgentWorkIt
     async agentSettings() {
       return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [] }
     },
+    /**
+     * Reads the Team's tasks whose AI cost reached their limit, as the MCP does after a report.
+     *
+     * @returns No tasks, so no report carries a cost limit notice unless a test overrides this.
+     */
     async costLimitedWorkItemIds() { return [] },
     async acceptanceCriteria() { return [] },
     async effort() { return undefined },
@@ -344,6 +349,11 @@ describe('agent task lifecycle', () => {
     let costLimitedWorkItemIds: string[] = []
     const rows = [task('paused', { priority: 'high' }), task('limited', { priority: 'high' }), task('open', { priority: 'low' })]
     const { service } = fixture(rows, {
+      /**
+       * Reads the Team Agent settings and agent context that `get_next_task` uses to pick a task.
+       *
+       * @returns Settings that offer `coding` tasks for resume, with the cost-limited tasks the test set so far.
+       */
       async agentSettings() { return { ...(await settings()), resumableStatusIds: ['coding'], costLimitedWorkItemIds } },
     })
     const started = await service.transition('paused', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000501')
@@ -363,6 +373,12 @@ describe('agent task lifecycle', () => {
     let costLimitedWorkItemIds: string[] = []
     let contextUnavailable = false
     const { service } = fixture([task('one')], {
+      /**
+       * Reads the cost-limited tasks the MCP checks after a report, apart from the run settings.
+       *
+       * @returns The cost-limited tasks the test set so far.
+       * @throws AgentTaskError `unavailable` once the test makes the agent context unreadable.
+       */
       async costLimitedWorkItemIds() {
         if (contextUnavailable) throw new AgentTaskError('unavailable', 'Down', true)
         return costLimitedWorkItemIds

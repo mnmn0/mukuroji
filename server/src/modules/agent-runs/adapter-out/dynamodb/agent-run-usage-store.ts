@@ -14,7 +14,12 @@ import {
   type AgentSessionCursor,
   type AgentSessionCursorClaim,
 } from '../../domain/agent-run-activity'
-import { createAgentRunIntegrityError, createAgentUsageUnavailableError } from '../../domain/agent-run-error'
+import {
+  createAgentRunIntegrityError,
+  createAgentRunStorageUnavailableError,
+  createAgentUsageUnavailableError,
+} from '../../domain/agent-run-error'
+import { isTransientDynamoDbFailure } from './transient-failure'
 
 /** Days a usage bucket is kept before DynamoDB TTL removes it. */
 export const AGENT_USAGE_RETENTION_DAYS = 400
@@ -117,6 +122,14 @@ export type AgentUsageBucketPage = {
   hasMore: boolean
 }
 
+/** Estimated cost of one stored page of a member's usage range, for one agent instance. */
+export type AgentUsageCostPage = {
+  /** Estimated cost in millionths of US dollars of the page's buckets of the instance. */
+  costMicroUsd: number
+  /** Whether the range has rows past this page, so reading on sends one more query. */
+  hasMore: boolean
+}
+
 /** Persistence of agent telemetry usage, attributed to runs when it is read. */
 export interface AgentRunUsageStore {
   /**
@@ -145,6 +158,22 @@ export interface AgentRunUsageStore {
    * @returns Buckets in start order.
    */
   listMemberBuckets(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, limit: number): Promise<AgentUsageBucketPage>
+  /**
+   * Reads the estimated cost of a member's buckets of one agent instance that start in a range,
+   * one stored page at a time, oldest first. The member's other instances share the partition, so
+   * their rows fill pages too. Unlike {@link listMemberBuckets} the store sets no bound: each page
+   * is queried only when the caller asks for it, so the caller decides how far to read, as the Work
+   * Item AI cost limit does (ADR 0149). An empty range yields no page.
+   *
+   * @param directoryId - Workspace ID.
+   * @param memberKey - Member whose usage is read.
+   * @param instanceIdHash - Agent instance whose buckets count.
+   * @param from - First bucket start, inclusive.
+   * @param until - Bucket start where the range ends, exclusive; open when undefined.
+   * @returns The pages in key order.
+   * @throws AgentRunError `temporarily_unavailable` when a read failed for a reason that may pass on retry.
+   */
+  readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): AsyncIterable<AgentUsageCostPage>
   /**
    * Adds one export's activity rows to the member's totals (ADR 0117). A retried export with the same
    * batch ID adds nothing. Tool rows go first, in chunks with their own receipts. The wait rows and the
@@ -352,41 +381,6 @@ function isConditionCancellation(error: unknown): boolean {
   return Array.isArray(reasons) && reasons.some((reason) => isRecord(reason) && reason.Code === 'ConditionalCheckFailed')
 }
 
-/** Transaction cancellation codes that may pass when the same transaction is retried. */
-const transientCancellationCodes: ReadonlySet<string> = new Set(['TransactionConflict', 'ProvisionedThroughputExceeded', 'ThrottlingError'])
-
-/** Node.js network error codes of a dropped or timed-out connection. */
-const transientNetworkErrorCodes: ReadonlySet<string> = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'EPIPE', 'EAI_AGAIN'])
-
-/** SDK error names that may pass when the same request is retried. */
-const transientErrorNames: ReadonlySet<string> = new Set([
-  'ProvisionedThroughputExceededException',
-  'ThrottlingException',
-  'RequestLimitExceeded',
-  'InternalServerError',
-  'TransactionInProgressException',
-  'TimeoutError',
-])
-
-/**
- * Checks whether a failed usage write may succeed when the exporter retries it.
- *
- * A dropped connection counts as well. A cancelled transaction counts when a competing transaction or throttling cancelled at least one
- * item and the other items had no failure of their own.
- *
- * @param error - Thrown value.
- * @returns True for a transient failure.
- */
-function isTransientUsageWriteFailure(error: unknown): boolean {
-  if (!isRecord(error) || typeof error.name !== 'string') return false
-  if (transientErrorNames.has(error.name)) return true
-  if (typeof error.code === 'string' && transientNetworkErrorCodes.has(error.code)) return true
-  if (error.name !== 'TransactionCanceledException' || !Array.isArray(error.CancellationReasons)) return false
-  const codes = error.CancellationReasons.map((reason) => isRecord(reason) && typeof reason.Code === 'string' ? reason.Code : undefined)
-  return codes.some((code) => code !== undefined && transientCancellationCodes.has(code)) &&
-    codes.every((code) => code === 'None' || (code !== undefined && transientCancellationCodes.has(code)))
-}
-
 /**
  * Reads a stored non-negative integer counter.
  *
@@ -547,7 +541,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         await this.#client.send(new TransactWriteCommand({ TransactItems: items }))
         recorded = true
       } catch (error) {
-        if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+        if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
         if (!isReceiptConflict(error)) throw error
       }
     }
@@ -588,6 +582,38 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): AsyncGenerator<AgentUsageCostPage> {
+    // The same key range as listMemberBuckets. The next query is sent only when the caller asks for
+    // the next page.
+    const upper = until ?? '~'
+    if (upper <= from) return
+    let exclusiveStartKey: Record<string, unknown> | undefined
+    do {
+      let page: Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>
+      try {
+        page = await this.#client.send(new QueryCommand({
+          TableName: this.#tableName,
+          KeyConditionExpression: '#partition = :partition AND #recordKey BETWEEN :from AND :until',
+          ExpressionAttributeNames: { '#partition': 'directoryTeamId', '#recordKey': 'recordKey' },
+          ExpressionAttributeValues: { ':partition': agentUsagePartition(directoryId, memberKey), ':from': from, ':until': upper },
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }))
+      } catch (error) {
+        if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
+        throw error
+      }
+      let costMicroUsd = 0
+      for (const item of page.Items ?? []) {
+        const bucket = parseAgentUsageBucket(item)
+        if (until !== undefined && bucket.bucketStart >= until) continue
+        if (bucket.instanceIdHash === instanceIdHash) costMicroUsd += bucket.costMicroUsd
+      }
+      exclusiveStartKey = page.LastEvaluatedKey
+      yield { costMicroUsd, hasMore: exclusiveStartKey !== undefined }
+    } while (exclusiveStartKey)
+  }
+
+  /** @inheritdoc */
   async recordActivityBatch(directoryId: string, memberKey: string, batchId: string, activity: AgentActivityWrite, now: Date): Promise<'recorded' | 'duplicate' | 'cursor-moved'> {
     let recorded = false
     for (let start = 0, chunk = 0; start < activity.toolSlots.length; start += bucketsPerTransaction, chunk += 1) {
@@ -599,7 +625,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         await this.#client.send(new TransactWriteCommand({ TransactItems: items }))
         recorded = true
       } catch (error) {
-        if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+        if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
         if (!isReceiptConflict(error)) throw error
       }
     }
@@ -615,7 +641,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
       await this.#client.send(new TransactWriteCommand({ TransactItems: items }))
       return 'recorded'
     } catch (error) {
-      if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+      if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
       // The receipt is checked first: a resent export that already saved its waits is a duplicate,
       // whatever the cursors say now.
       if (isReceiptConflict(error)) return recorded ? 'recorded' : 'duplicate'
@@ -788,7 +814,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
           }
           pending = readUnprocessedRecordKeys(result.UnprocessedKeys, this.#tableName)
         } catch (error) {
-          if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+          if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
           throw error
         }
       }
@@ -821,7 +847,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
       } catch (error) {
         // A newer cursor already saved stays.
         if (isRecord(error) && error.name === 'ConditionalCheckFailedException') continue
-        if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+        if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
         throw error
       }
     }
@@ -843,7 +869,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         },
       }))
     } catch (error) {
-      if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+      if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
       throw error
     }
   }
