@@ -1103,12 +1103,13 @@ function isRateLimited(response: Response): boolean {
 }
 
 /**
- * Reads a response body up to {@link RESPONSE_MAX_BYTES}.
+ * Reads a response body up to a byte limit, cancelling the read once it is exceeded.
  *
  * @param response - Response.
+ * @param maxBytes - Largest body accepted; {@link RESPONSE_MAX_BYTES} by default.
  * @returns The text.
  */
-async function readBoundedText(response: Response): Promise<string> {
+export async function readBoundedText(response: Response, maxBytes: number = RESPONSE_MAX_BYTES): Promise<string> {
   if (!response.body) return ''
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -1123,7 +1124,7 @@ async function readBoundedText(response: Response): Promise<string> {
     const { done, value } = chunk
     if (done) break
     size += value.byteLength
-    if (size > RESPONSE_MAX_BYTES) {
+    if (size > maxBytes) {
       await reader.cancel()
       throw new GitHubIntegrationError('unavailable', 'GitHubResponseTooLarge', 'The GitHub response is too large.', { retryable: false })
     }

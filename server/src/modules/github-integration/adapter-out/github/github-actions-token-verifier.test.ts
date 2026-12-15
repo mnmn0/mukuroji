@@ -159,4 +159,23 @@ describe('GitHub Actions OIDC token verifier', () => {
     expect(await warm.verifier.verify(later, audience)).toMatchObject({ valid: true })
     expect(warm.reads.count).toBe(2)
   })
+  test('refuses an oversized JWKS response as unavailable without reading all of it', async () => {
+    const originalFetch = globalThis.fetch
+    let pulled = 0
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1
+        controller.enqueue(new Uint8Array(16 * 1_024).fill(0x20))
+      },
+    })
+    globalThis.fetch = Object.assign(async () => new Response(endless, { status: 200 }), { preconnect: originalFetch.preconnect })
+    try {
+      const verifier = new GitHubActionsOidcTokenVerifier(undefined, () => nowSeconds * 1_000)
+      const error = await verifier.verify(signToken(validClaims), audience).catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ category: 'unavailable', code: 'GitHubActionsKeysUnavailable' })
+      expect(pulled).toBeLessThan(16)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })

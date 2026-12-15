@@ -1,6 +1,7 @@
 import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto'
 import { GITHUB_REPOSITORY_ID_PATTERN } from '@mukuroji/contracts'
 import { GitHubIntegrationError } from '../../domain/github-integration-error'
+import { readBoundedText } from './github-app-gateway'
 import type {
   GitHubActionsTokenClaims,
   GitHubActionsTokenVerification,
@@ -21,6 +22,8 @@ const JWKS_CACHE_MILLISECONDS = 60 * 60 * 1_000
 const JWKS_REFETCH_INTERVAL_MILLISECONDS = 60 * 1_000
 /** Timeout of one JWKS request. */
 const JWKS_TIMEOUT_MILLISECONDS = 5_000
+/** Largest JWKS document read; GitHub's is a few kilobytes. */
+const JWKS_MAX_BYTES = 64 * 1_024
 /** Allowed clock difference, in seconds, when checking `exp`, `nbf`, and `iat`. */
 const CLOCK_TOLERANCE_SECONDS = 30
 /** Longest `repository`, `event_name`, and `actor` claim kept; longer values are refused. */
@@ -156,7 +159,7 @@ export class GitHubActionsOidcTokenVerifier implements GitHubActionsTokenVerifie
 }
 
 /**
- * Reads GitHub's JWKS document over HTTPS, without following redirects.
+ * Reads GitHub's JWKS document over HTTPS, without following redirects and up to {@link JWKS_MAX_BYTES}.
  *
  * @returns The parsed response body.
  */
@@ -167,7 +170,8 @@ async function fetchGitHubActionsJwks(): Promise<unknown> {
     signal: AbortSignal.timeout(JWKS_TIMEOUT_MILLISECONDS),
   })
   if (!response.ok) throw new Error(`JWKS request failed with HTTP ${response.status}.`)
-  return await response.json()
+  const text = await readBoundedText(response, JWKS_MAX_BYTES)
+  return JSON.parse(text)
 }
 
 /**
