@@ -840,15 +840,17 @@ function evaluateSetValue(item: Item, operand: Operand): AttributeValue {
 export function applyUpdate(item: Item, actions: UpdateAction[], keyNames: readonly string[]): Item {
   const before = structuredClone(item)
   const after = structuredClone(item)
-  // DynamoDB resolves every list index against the item before the update, so list elements
-  // are removed last and from the highest index down, which keeps lower indexes in place.
-  const removedIndex = (action: UpdateAction) => {
+  // DynamoDB resolves every list index against the item before the update: list elements are
+  // set from the lowest index up, so writes past the end append in index order, and removed
+  // last from the highest index down, which keeps lower indexes in place.
+  const listIndex = (action: UpdateAction, kind: UpdateAction['kind']) => {
     const last = action.path.at(-1)
-    return action.kind === 'remove' && last?.kind === 'index' ? last.index : -1
+    return action.kind === kind && last?.kind === 'index' ? last.index : -1
   }
   const ordered = [
-    ...actions.filter((action) => removedIndex(action) < 0),
-    ...actions.filter((action) => removedIndex(action) >= 0).sort((left, right) => removedIndex(right) - removedIndex(left)),
+    ...actions.filter((action) => listIndex(action, 'set') < 0 && listIndex(action, 'remove') < 0),
+    ...actions.filter((action) => listIndex(action, 'set') >= 0).sort((left, right) => listIndex(left, 'set') - listIndex(right, 'set')),
+    ...actions.filter((action) => listIndex(action, 'remove') >= 0).sort((left, right) => listIndex(right, 'remove') - listIndex(left, 'remove')),
   ]
   for (const action of ordered) {
     const [first] = action.path

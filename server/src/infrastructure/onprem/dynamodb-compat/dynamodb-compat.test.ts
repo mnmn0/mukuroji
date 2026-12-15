@@ -146,6 +146,20 @@ test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('removes sev
   expect(updated.Attributes?.steps).toEqual(['a', 'd'])
 })
 
+// Floci 1.5.33 pads the list with NULL elements; DynamoDB appends without padding.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('appends list elements set past the end in index order', async () => {
+  const key = { pk: 'customer#5', sk: 'order#002' }
+  await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { ...key, steps: ['a'] } }))
+  const updated = await backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'SET steps[5] = :later, steps[3] = :earlier',
+    ExpressionAttributeValues: { ':later': 'later', ':earlier': 'earlier' },
+    ReturnValues: 'ALL_NEW',
+  }))
+  expect(updated.Attributes?.steps).toEqual(['a', 'earlier', 'later'])
+})
+
 test('treats an absent attribute named like an object property as absent', async () => {
   await backend.client.send(new PutItemCommand({
     TableName: ledgerTable,

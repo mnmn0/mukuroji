@@ -148,6 +148,8 @@ export class PostgresItemStore {
         on ${ENTRIES} (table_name, index_name, hash_key, range_s, item_key)`, [])
       await transaction.query(`create index if not exists ${ENTRIES}_number_order
         on ${ENTRIES} (table_name, index_name, hash_key, range_n, item_key)`, [])
+      // Every write deletes an item's entries in all indexes by item key before rebuilding them.
+      await transaction.query(`create index if not exists ${ENTRIES}_item on ${ENTRIES} (table_name, item_key)`, [])
       await transaction.query(`create table if not exists ${TOKENS} (
         token text primary key,
         fingerprint text not null,
@@ -199,7 +201,9 @@ export class PostgresItemStore {
   async deleteTable(tableName: string): Promise<TableSchema> {
     const schema = await this.readSchema(tableName)
     await this.database.transaction(async (transaction) => {
-      for (const table of [ENTRIES, ITEMS, TABLES]) {
+      // The definition row goes first: it waits for writes that hold it, and later writes then
+      // find no table, so no item is written after the items below are deleted.
+      for (const table of [TABLES, ENTRIES, ITEMS]) {
         await transaction.query(`delete from ${table} where table_name = $1`, [tableName])
       }
     })
@@ -272,6 +276,7 @@ export class PostgresItemStore {
       for (const lockKey of lockKeys) {
         await transaction.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey])
       }
+      await this.assertTablesCurrent(transaction, keys.map((key) => key.schema))
       if (requestToken) {
         const [stored] = await transaction.query(
           `select fingerprint from ${TOKENS}
@@ -308,6 +313,29 @@ export class PostgresItemStore {
       }
       return result
     })
+  }
+
+  /**
+   * Checks inside a write that each cached schema still matches the stored table, and holds
+   * the definition rows until the write ends so a concurrent DeleteTable waits for it.
+   *
+   * @param transaction - Open transaction.
+   * @param schemas - Schemas the write was planned with.
+   */
+  private async assertTablesCurrent(transaction: PostgresQueryable, schemas: readonly TableSchema[]): Promise<void> {
+    const byName = new Map(schemas.map((schema) => [schema.name, schema]))
+    for (const schema of [...byName.values()].sort((left, right) => left.name.localeCompare(right.name))) {
+      const [row] = await transaction.query(
+        `select definition = $2::text::jsonb as current from ${TABLES} where table_name = $1 for share`,
+        [schema.name, JSON.stringify(schema.definition)],
+      )
+      if (row?.current === true) continue
+      this.schemas.delete(schema.name)
+      if (!row) {
+        throw new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${schema.name} not found`)
+      }
+      throw new DynamoDbCompatError('ValidationException', `The definition of table ${schema.name} changed during the request; retry it`)
+    }
   }
 
   /**
