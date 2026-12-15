@@ -37,7 +37,8 @@ agent の自己申告だけで Work Item を完了にできる。
   照会そのものが失敗した、照会の store を持たない実行環境（自動化の worker）で判定した、のどれか。
   `required` なら完了を拒否し、manager は ADR 0100 の override で通せる。
 - merge 済みの pull request は読み直さないとしていたが（ADR 0103）、check が `success` でないもの
-  （`pending`・`failure`・`none`）は、merge 後も読み直す。check を再実行して通ったときに `pull-request-checks` を満たせるようにする。
+  （`pending`・`failure`・`none`）と review が `approved` でないものは、merge 後も読み直す。check の再実行や
+  merge 後の承認で `pull-request-checks`・`pull-request-reviews` を満たせるようにする。
 - 判定した報告の集まりが完了の書き込みまで変わらないことを、Agent Run の table に Work Item ごとの行
   （`agent-run-pr-reports#<workItemId>`、`generation`）で確かめる。`pull-request` を含む report の書き込みは同じ
   transaction でこの行の `generation` を 1 増やす。Gate は report より先にこの行を読み、`required` の pull request

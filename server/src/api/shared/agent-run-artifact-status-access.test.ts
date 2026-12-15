@@ -97,7 +97,7 @@ test('does not read a repository outside the Team allowlist, and never reads a m
     report(1, ['https://github.com/org/allowed/pull/1', 'https://github.com/org/other/pull/2']),
   ], async (_workspaceId, reference) => {
     reads.push(reference.repository)
-    return { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', mergedAt: '2026-11-25T00:00:00.000Z' } }
+    return { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', review: 'approved', mergedAt: '2026-11-25T00:00:00.000Z' } }
   }, { artifactRepositories: ['org/allowed'] })
   const now = new Date('2026-11-26T01:00:00.000Z')
 
@@ -194,7 +194,7 @@ test('keeps a verified status through a short provider outage', async () => {
   expect(readWorkItemCompletionGatePullRequests(later, laterAt).items[0])
     .toMatchObject({ verification: 'unverified', unverifiedReason: 'unavailable' })
   expect(readWorkItemCompletionGatePullRequests(later, new Date(now.getTime() + 1_000)).items).toEqual(later.items)
-  const merged = later.items.map((item) => ({ ...item, pullRequest: { ...openPullRequest, state: 'merged' as const } }))
+  const merged = later.items.map((item) => ({ ...item, pullRequest: { ...openPullRequest, state: 'merged' as const, review: 'approved' as const } }))
   expect(readWorkItemCompletionGatePullRequests({ items: merged }, laterAt).items).toEqual(merged)
 })
 
