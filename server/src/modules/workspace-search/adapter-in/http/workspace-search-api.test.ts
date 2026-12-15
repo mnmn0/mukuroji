@@ -137,7 +137,7 @@ async function createProjectScopedTaskViewIdentity(
     updatedAt: now,
   })
   return new Proxy(identity, {
-    get(target, property) {
+    get(target, property, receiver) {
       if (property === 'getSnapshot') {
         return async (requestedWorkspaceId: string) => ({
           ...await target.getSnapshot(requestedWorkspaceId),
@@ -157,7 +157,8 @@ async function createProjectScopedTaskViewIdentity(
         })
       }
       const value = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
+      // Binding to the proxy keeps the patched reads visible to combined reads.
+      return typeof value === 'function' ? value.bind(receiver) : value
     },
   })
 }
@@ -192,7 +193,7 @@ async function createMixedProjectTaskViewIdentity() {
     updatedAt: now,
   })
   return new Proxy(identity, {
-    get(target, property) {
+    get(target, property, receiver) {
       if (property === 'getSnapshot') {
         return async (requestedWorkspaceId: string) => ({
           ...await target.getSnapshot(requestedWorkspaceId),
@@ -227,7 +228,8 @@ async function createMixedProjectTaskViewIdentity() {
         })
       }
       const value = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
+      // Binding to the proxy keeps the patched reads visible to combined reads.
+      return typeof value === 'function' ? value.bind(receiver) : value
     },
   })
 }

@@ -55,6 +55,28 @@ export interface EnterpriseIdentityReadCapability {
     memberKey: string,
     authenticationSessionId: string,
   ): Promise<EnterpriseBreakGlassActivation | undefined>
+  /**
+   * Returns the snapshot and the active elevation for the member's current
+   * authentication session from one read of the workspace state.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberKey - Canonical member key.
+   * @param authenticationSessionId - Current authentication session identifier.
+   * @returns The authoritative snapshot and the active elevation when one exists.
+   */
+  getSnapshotWithActiveBreakGlassActivation(
+    workspaceId: string,
+    memberKey: string,
+    authenticationSessionId: string,
+  ): Promise<EnterpriseSnapshotWithBreakGlassActivation>
+}
+
+/** Snapshot and break-glass activation read together for request authorization. */
+export interface EnterpriseSnapshotWithBreakGlassActivation {
+  /** Authoritative Enterprise Identity and security snapshot. */
+  readonly snapshot: EnterpriseIdentitySnapshot
+  /** Active elevation for the member's current authentication session, when one exists. */
+  readonly breakGlassActivation: EnterpriseBreakGlassActivation | undefined
 }
 
 /** Read-only application port for public SSO discovery. */
@@ -716,6 +738,8 @@ export function createEnterpriseIdentityCapabilities(
       getSnapshot: client.getSnapshot.bind(client),
       getActiveBreakGlassActivation:
         client.getActiveBreakGlassActivation.bind(client),
+      getSnapshotWithActiveBreakGlassActivation:
+        client.getSnapshotWithActiveBreakGlassActivation.bind(client),
     }),
     ssoDiscovery: Object.freeze({
       discoverSso: client.discoverSso.bind(client),

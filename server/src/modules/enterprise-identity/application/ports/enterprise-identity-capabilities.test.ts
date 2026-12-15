@@ -10,6 +10,7 @@ test('exposes disjoint runtime capability views', () => {
   expect(Object.keys(capabilities.read).sort()).toEqual([
     'getActiveBreakGlassActivation',
     'getSnapshot',
+    'getSnapshotWithActiveBreakGlassActivation',
   ])
   expect('issueScimToken' in capabilities.read).toBe(false)
   expect('rotateServiceAccountToken' in capabilities.scimDirectory).toBe(false)

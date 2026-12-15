@@ -310,7 +310,7 @@ async function createWorkItemRoleIdentity(workspaceId: string, grants: readonly 
     })
   }
   return new Proxy(identity, {
-    get(target, property) {
+    get(target, property, receiver) {
       if (property === 'getSnapshot') {
         return async (requestedWorkspaceId: string) => {
           const snapshot = await target.getSnapshot(requestedWorkspaceId)
@@ -327,7 +327,8 @@ async function createWorkItemRoleIdentity(workspaceId: string, grants: readonly 
         }
       }
       const value = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
+      // Binding to the proxy keeps the patched reads visible to combined reads.
+      return typeof value === 'function' ? value.bind(receiver) : value
     },
   })
 }

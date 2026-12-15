@@ -302,7 +302,7 @@ test('uses current Cognito groups for direct Enterprise group assignments', asyn
       updatedAt: now,
     })
     const identityWithDirectGroupAssignment = new Proxy(identity, {
-      get(target, property) {
+      get(target, property, receiver) {
         if (property === 'getSnapshot') {
           return async (requestedWorkspaceId: string) => ({
             ...await target.getSnapshot(requestedWorkspaceId),
@@ -322,7 +322,8 @@ test('uses current Cognito groups for direct Enterprise group assignments', asyn
           })
         }
         const value = Reflect.get(target, property, target)
-        return typeof value === 'function' ? value.bind(target) : value
+        // Binding to the proxy keeps the patched reads visible to combined reads.
+      return typeof value === 'function' ? value.bind(receiver) : value
       },
     })
     const platform = createInMemoryDeveloperPlatformAdapters()
