@@ -1782,6 +1782,7 @@ test('DynamoDB Work Item creation commits a deterministic Triage acceptance cont
       entryId,
       occurredAt: '2026-08-09T00:00:00.000Z',
       transactItems: [contribution],
+      origin: { kind: 'external-request', channel: 'form' },
     },
   )
   const replay = await client.createTeamIssue(
@@ -1806,12 +1807,14 @@ test('DynamoDB Work Item creation commits a deterministic Triage acceptance cont
       entryId,
       occurredAt: '2026-08-09T00:00:00.000Z',
       transactItems: [contribution],
+      origin: { kind: 'external-request', channel: 'form' },
     },
   )
 
   expect(response.issue).toMatchObject({
     id: `triage-${'a'.repeat(48)}`,
     sourceTriageEntryId: entryId,
+    origin: { kind: 'external-request', channel: 'form' },
   })
   expect(replay).toEqual({ ...response, idempotentReplay: true })
   const transaction = sentCommands.find((command) =>
@@ -1824,6 +1827,7 @@ test('DynamoDB Work Item creation commits a deterministic Triage acceptance cont
       Item: {
         importRequestDigest: 'b'.repeat(64),
         sourceTriageEntryId: entryId,
+        origin: { kind: 'external-request', channel: 'form' },
       },
     },
   })
@@ -5461,4 +5465,63 @@ test('DynamoDB started Work Item index fails instead of skipping a row of anothe
   await expect(createClient([{ directoryTeamId: ownTeam, issueId: 'task-1' }, { directoryTeamId: 'workspace-1#team#other', issueId: 'task-2' }])
     .listStartedWorkItemIds('workspace-1', 'core-team', { limit: 10 }))
     .rejects.toMatchObject({ status: 503, code: 'InvalidTeamIssue' })
+})
+
+test('DynamoDB Work Item update records a person\'s check of external text once', async () => {
+  const baseIssue = {
+    schemaVersion: WORK_ITEM_SCHEMA_VERSION,
+    revision: 1,
+    directoryId: 'workspace-1',
+    directoryTeamId: 'workspace-1#team#core-team',
+    teamId: 'core-team',
+    issueId: 'anonymous-request',
+    sortOrder: 10,
+    title: 'Fix the signup form',
+    assigneeUserId: 'sato@example.com',
+    creatorMemberKey: 'demo@example.com',
+    workflowSchemaVersion: 1,
+    workflowStatusId: 'todo',
+    statusCategory: 'unstarted',
+    customFieldValues: {},
+    relationIds: [],
+    dueDate: '2026-06-03',
+    schedule: createDueDateSchedule('2026-06-03'),
+    priority: 'high',
+    createdAt: '2026-07-12T00:00:00.000Z',
+    updatedAt: '2026-07-12T00:00:00.000Z',
+  }
+  const review = { reviewedBy: 'lead@example.com', reviewedAt: '2026-07-13T00:00:00.000Z' }
+  /**
+   * Runs an update that marks the text checked against a stored Work Item.
+   *
+   * @param stored - Work Item row the client reads.
+   * @returns The sent transaction items and the update result.
+   */
+  async function check(stored: Record<string, unknown>) {
+    const sent: Array<{ input: Record<string, unknown>; name: string }> = []
+    const documentClient = {
+      async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
+        sent.push({ input: command.input, name: command.constructor.name })
+        return command.constructor.name === 'GetCommand' ? { Item: stored } : {}
+      },
+    } as unknown as DynamoDBDocumentClient
+    const client = new DynamoDbTeamIssuesClient('IssuesTable', 'IssueEventsTable', documentClient, {} as DynamoDBClient, false)
+    const result = await client.updateTeamIssue(
+      'workspace-1', 'core-team', 'anonymous-request', { expectedRevision: 1, originReview: review }, 'lead@example.com',
+    )
+    const transaction = sent.find((command) => command.name === 'TransactWriteCommand')?.input as TransactWriteCommandInput | undefined
+    return { update: transaction?.TransactItems?.[0]?.Update, result }
+  }
+
+  const unchecked = await check({ ...baseIssue, origin: { kind: 'external-request', channel: 'form' } })
+  expect(unchecked.update?.ExpressionAttributeValues?.[':origin']).toEqual({ kind: 'external-request', channel: 'form', review })
+  expect(unchecked.result.issue).toMatchObject({ revision: 2, origin: { kind: 'external-request', channel: 'form', review } })
+
+  // The first person's check stays when someone checks again.
+  const earlier = { reviewedBy: 'first@example.com', reviewedAt: '2026-07-12T12:00:00.000Z' }
+  const checked = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat', review: earlier } })
+  expect(checked.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
+  expect(checked.result.issue.origin).toEqual({ kind: 'imported', channel: 'chat', review: earlier })
+
+  await expect(check(baseIssue)).rejects.toMatchObject({ status: 409, code: 'WorkItemOriginNotExternal' })
 })

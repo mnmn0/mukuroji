@@ -15,6 +15,7 @@ import {
   type UpdateProjectQuickAccessPreferencesInput,
   type WorkItemConfiguration,
   type WorkItemAcceptanceCriterion,
+  type WorkItemOrigin,
   type WorkItemContributorAssignment,
   type WorkItemJobRoleDefinition,
   type WorkItemRelation,
@@ -1619,6 +1620,8 @@ function configureFakeProjectClients(
     detailAssigneeUserId?: string
     /** Detail fake が返す現在の設定済み custom field values です。 */
     detailCustomFieldValues?: Record<string, CustomFieldValue>
+    /** Origin the detail fake returns; absent means a member wrote the Work Item. */
+    detailOrigin?: WorkItemOrigin
     /** Initial acceptance criteria of the detail fake and the first listed Work Item; updates replace them. */
     detailAcceptanceCriteria?: WorkItemAcceptanceCriterion[]
     /** Detail fake が返す現在の canonical schedule です。 */
@@ -3518,6 +3521,7 @@ function configureFakeProjectClients(
             ...(options.detailActualStartDate ? { actualStartDate: options.detailActualStartDate } : {}),
             ...(options.detailActualEndDate ? { actualEndDate: options.detailActualEndDate } : {}),
             customFieldValues: options.detailCustomFieldValues ?? {},
+            ...(options.detailOrigin ? { origin: options.detailOrigin } : {}),
             relationIds: [],
             dueDate: deriveWorkItemScheduleDueDate(detailSchedule),
             schedule: detailSchedule,

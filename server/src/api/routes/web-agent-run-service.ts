@@ -931,6 +931,7 @@ export async function updateWebAgentSettings(
       { field: 'resumableStatusIds', before: before.resumableStatusIds.join(','), after: update.resumableStatusIds.join(',') },
       { field: 'requireAcceptanceCriteria', before: before.requireAcceptanceCriteria, after: update.requireAcceptanceCriteria },
       { field: 'acceptanceCriteriaFieldId', before: before.acceptanceCriteriaFieldId ?? '', after: update.acceptanceCriteriaFieldId ?? '' },
+      { field: 'requireOriginReview', before: before.requireOriginReview, after: update.requireOriginReview },
       { field: 'fileFailedRunsToTriage', before: before.fileFailedRunsToTriage, after: update.fileFailedRunsToTriage },
       { field: 'fileStalledRunsToTriage', before: before.fileStalledRunsToTriage, after: update.fileStalledRunsToTriage },
       { field: 'notifyAssigneeOfRunEvents', before: before.notifyAssigneeOfRunEvents, after: update.notifyAssigneeOfRunEvents },

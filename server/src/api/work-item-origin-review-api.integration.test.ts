@@ -1,0 +1,71 @@
+import { afterEach, expect, test } from 'bun:test'
+import { createApiTestHarness } from './test-support/api-test-harness'
+
+const {
+  app,
+  configureFakeProjectClients,
+  createTeamIssuesFake,
+  getTestAppDependencies,
+  resetTestApp,
+  setTestAppDependencies,
+} = createApiTestHarness()
+
+afterEach(() => {
+  resetTestApp()
+})
+
+/**
+ * Sends a Web Work Item update.
+ *
+ * @param body - Update fields.
+ * @param expectedRevision - Revision the caller read.
+ * @returns The response.
+ */
+function patchWorkItem(body: Record<string, unknown>, expectedRevision = 1) {
+  return app.request('/api/teams/core-team/issues/onboarding-friction', {
+    method: 'PATCH',
+    headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, expectedRevision }),
+  })
+}
+
+/**
+ * Records the check each Work Item update hands to persistence.
+ *
+ * @returns The `originReview` of each update, `undefined` for an update without one.
+ */
+function captureOriginReviews() {
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const reviews: unknown[] = []
+  setTestAppDependencies({
+    teamIssues: createTeamIssuesFake({
+      async getTeamIssueDetail(...args) {
+        return teamIssues.getTeamIssueDetail(...args)
+      },
+      async updateTeamIssue(directoryId, teamId, issueId, input, ...rest) {
+        reviews.push(input.originReview)
+        return teamIssues.updateTeamIssue(directoryId, teamId, issueId, input, ...rest)
+      },
+    }),
+  })
+  return reviews
+}
+
+test('records the signed-in person who checked external text', async () => {
+  configureFakeProjectClients(true, { detailOrigin: { kind: 'external-request', channel: 'form' } })
+  const reviews = captureOriginReviews()
+
+  const response = await patchWorkItem({ originReviewed: true })
+
+  expect(response.status).toBe(200)
+  expect(reviews).toEqual([{ reviewedBy: expect.any(String), reviewedAt: expect.any(String) }])
+})
+
+test('rejects a check of text the person did not read and a malformed check', async () => {
+  configureFakeProjectClients(true, { detailOrigin: { kind: 'imported', channel: 'webhook' } })
+  const reviews = captureOriginReviews()
+
+  expect((await patchWorkItem({ originReviewed: true }, 7)).status).toBe(409)
+  expect((await patchWorkItem({ originReviewed: 'yes' })).status).toBe(400)
+  expect(reviews).toEqual([])
+})

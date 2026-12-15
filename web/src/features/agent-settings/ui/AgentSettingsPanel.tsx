@@ -430,6 +430,23 @@ export function AgentSettingsPanel({
                 </fieldset>
 
                 <fieldset className="grid gap-3" disabled={disabled}>
+                  <legend className="text-base font-semibold text-[var(--workbench-text)]">{t('agentSettings.origin.title')}</legend>
+                  <label className="flex min-h-[44px] items-center gap-3 text-sm font-semibold text-[var(--workbench-text)]">
+                    <input
+                      aria-describedby={`${idPrefix}-origin-help`}
+                      checked={draft.requireOriginReview}
+                      className="h-5 w-5 accent-[var(--workbench-primary)]"
+                      type="checkbox"
+                      onChange={(event) => onDraftChange({ ...draft, requireOriginReview: event.target.checked })}
+                    />
+                    {t('agentSettings.origin.require')}
+                  </label>
+                  <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]" id={`${idPrefix}-origin-help`}>
+                    {t('agentSettings.origin.help')}
+                  </p>
+                </fieldset>
+
+                <fieldset className="grid gap-3" disabled={disabled}>
                   <legend className="text-base font-semibold text-[var(--workbench-text)]">{t('agentSettings.triage.title')}</legend>
                   <p className="text-sm text-[var(--workbench-muted)]">{t('agentSettings.triage.description')}</p>
                   <label className="flex min-h-[44px] items-center gap-3 text-sm font-semibold text-[var(--workbench-text)]">

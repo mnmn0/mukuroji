@@ -9,7 +9,7 @@ export type AgentTask = Pick<CanonicalWorkItem,
   'id' | 'key' | 'teamId' | 'revision' | 'title' | 'description' | 'assigneeUserId' |
   'assignedProjectId' | 'workflowStatusId' | 'statusCategory' | 'workItemTypeId' |
   'priority' | 'dueDate' | 'schedule' |
-  'createdAt' | 'updatedAt' | 'relationIds' | 'customFieldValues'>
+  'createdAt' | 'updatedAt' | 'relationIds' | 'customFieldValues' | 'origin'>
 
 /** Bounded public API page; an empty page can still have a continuation. */
 export type AgentPage<T> = {

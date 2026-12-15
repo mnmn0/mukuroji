@@ -1010,6 +1010,41 @@ describe('public Agent Run service', () => {
     expect(await start('start-field')).toMatchObject({ run: { state: 'active' } })
   })
 
+  test('starts external text only after a person checked it when the Team requires it', async () => {
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem()
+    setTestAppDependencies({
+      agentRuns: store,
+      transactions: {
+        /**
+         * Returns a receipt write for the transaction.
+         *
+         * @returns The receipt write.
+         */
+        async prepareIdempotencyCompletionTransactWrite() {
+          return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+        },
+      },
+    })
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    const service = createCanonicalPublicAgentRunService()
+    const start = (key: string) => runWithTestAppDependencies(() => service.start(
+      credential, 'core-team', 'task-1',
+      readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1' }),
+      { requestId: key, idempotencyKey: key },
+      { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+    projectOptions.detailOrigin = { kind: 'external-request', channel: 'form' }
+    await expect(start('start-unchecked')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    expect(store.state.claims.size).toBe(0)
+    projectOptions.detailOrigin = {
+      kind: 'external-request', channel: 'form', review: { reviewedBy: 'manager@example.com', reviewedAt: '2026-06-08T01:00:00.000Z' },
+    }
+    expect(await start('start-checked')).toMatchObject({ run: { state: 'active' } })
+  })
+
   test('takes over a stalled run of another instance only when the Team allows it', async () => {
     const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     // The stalled run started on a server whose clock is ahead of this one.
@@ -2708,7 +2743,7 @@ describe('Web Agent Run routes', () => {
     expect(await read.json()).toMatchObject({ brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, canManage: true })
     const service = createCanonicalPublicAgentRunService()
     expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))).toEqual({
-      schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false,
+      schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false,
       brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, projectAllowedRuntimes: {},
     })
     // The closed run-settings schema keeps its original fields.

@@ -2,6 +2,7 @@ import {
   AGENT_RUN_SCHEMA_VERSION,
   DEFAULT_WORK_ITEM_TYPE_ID,
   hasWorkItemAcceptanceCriteria,
+  isWorkItemOriginUnreviewed,
   type AgentRun,
   type CustomFieldDefinition,
   type ReportAgentRunResponse,
@@ -527,6 +528,13 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                   'conflict',
                   'The Team requires acceptance criteria before agents start, and this Work Item has none.',
                   { reason: 'not_ready', pointer: '/acceptanceCriteria' },
+                )
+              }
+              if (settings.requireOriginReview && isWorkItemOriginUnreviewed(current.origin)) {
+                throw new AgentRunError(
+                  'conflict',
+                  'The Team requires a person to check text written outside the Workspace before agents start, and nobody has checked this Work Item yet.',
+                  { reason: 'not_ready', pointer: '/origin' },
                 )
               }
               // Every transport decides a start here, so the Project's runtime policy is applied once
@@ -1187,6 +1195,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         resumableStatusIds: settings.resumableStatusIds,
         requireAcceptanceCriteria: settings.requireAcceptanceCriteria,
         ...(settings.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: settings.acceptanceCriteriaFieldId }),
+        requireOriginReview: settings.requireOriginReview,
         // A Team without a brief of its own passes the Workspace default brief to its agents.
         ...(brief === undefined ? {} : { brief }),
         projectBriefs: settings.projectBriefs,

@@ -59,6 +59,7 @@ import { createMyTimePath, createWorkItemKeyPath } from '../../shared/routing/pa
 import { findWorkItemKeys } from '../../work-items/model/workItemKeys'
 import { useWorkItemKeyPrefixes } from '../queries/workItemKeyPrefixesContext'
 import { WorkItemArchiveButton } from './WorkItemArchiveButton'
+import { WorkItemOriginNotice } from '../../work-items/ui/WorkItemOriginNotice'
 import { WorkItemKeyActions } from './WorkItemKeyActions'
 import { MarkdownDescriptionField } from './MarkdownDescriptionField'
 import {
@@ -832,6 +833,17 @@ function IssueDetailContent({
     }
   }
 
+  /** Records that the viewer checked the externally written text, at the revision on screen. */
+  const markOriginReviewed = async () => {
+    if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) return
+    setIssueUpdatePending(true)
+    try {
+      await onUpdateIssue(issue.id, { originReviewed: true })
+    } finally {
+      setIssueUpdatePending(false)
+    }
+  }
+
   /**
    * Saves the estimate, remaining effort, and manual progress on their own, outside the editor form.
    *
@@ -1415,6 +1427,11 @@ function IssueDetailContent({
   /** Renders the agent handoff and the AI planning assistant that sit above the editors. */
   const renderAssistancePanels = (): ReactNode => (
     <>
+    <WorkItemOriginNotice
+      onMarkReviewed={onUpdateIssue && !isIssueUpdatePending && !isAiSummaryOperationPending ? markOriginReviewed : undefined}
+      origin={issue.origin}
+      t={t}
+    />
     {softwareFactoryEnabled ? (
       <TaskHandoffPanel
         accessToken={accessToken}

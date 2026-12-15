@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
   PUBLIC_API_OPENAPI_DOCUMENT,
+  MEMBER_WORK_ITEM_ORIGIN,
   DEFAULT_WORK_ITEM_TYPE,
   DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
   DEFAULT_WORK_ITEM_TYPE_ID,
@@ -703,6 +704,7 @@ export function projectPublicWorkItem(workItem: CanonicalWorkItem): PublicWorkIt
     createdAt: workItem.createdAt,
     updatedAt: workItem.updatedAt,
     source: workItem.source,
+    origin: structuredClone(workItem.origin ?? MEMBER_WORK_ITEM_ORIGIN),
   }
 }
 

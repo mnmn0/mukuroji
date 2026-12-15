@@ -143,6 +143,9 @@ import type {
   WorkItemTriageContextEventSnapshot,
   WorkItemBaselineSlipChange,
   WorkItemTriageContextSnapshot,
+  ExternalWorkItemOrigin,
+  WorkItemOrigin,
+  WorkItemOriginReview,
 } from '@mukuroji/contracts'
 import type { ActiveProjectScheduleBaseline } from '../../application/use-cases/project-schedule-baseline'
 import { DynamoDbProjectScheduleBaselineStore } from './schedule-baseline-store'
@@ -701,6 +704,8 @@ type TeamIssueItem = {
   sourceRequester?: WorkItemSourceRequester
   /** Team Triage から作成された場合の source Entry ID です。 */
   sourceTriageEntryId?: string
+  /** Origin of text written outside the Workspace; absent when a member wrote it. */
+  origin?: ExternalWorkItemOrigin
   /** Relation Graph から同期する search/backfill 用の派生 relation ID 一覧です。 */
   relationIds: string[]
   /**
@@ -1276,6 +1281,8 @@ export type TriageAcceptanceTransactionInput = {
   occurredAt: string
   /** Revision guard、association、event、receipt を含む transaction item です。 */
   transactItems: NonNullable<TransactWriteCommandInput['TransactItems']>
+  /** Origin of the entry's text, which the new Work Item keeps (ADR 0148). */
+  origin: WorkItemOrigin
 }
 
 /** Input used to prepare canonical Work Item provenance for a duplicate Triage merge. */
@@ -1392,6 +1399,11 @@ export type UpdateTeamIssueRequestBody = PublicUpdateTeamIssueRequestBody & {
   actualDateCorrection?: WorkItemActualDateCorrection
   /** Completion Gate override a Team manager used for this update, authorized by the API handler. */
   completionGateOverridden?: WorkItemCompletionGateOverrideRecord
+  /**
+   * A person's check of externally written text, authorized by the Web API handler. It is kept only
+   * on a Work Item whose origin is external and not yet checked (ADR 0148).
+   */
+  originReview?: WorkItemOriginReview
   /**
    * ISO instant that dates the status transition, set by an internal caller that predicted the
    * resulting actual dates at that instant. Defaults to the update time.
@@ -2909,6 +2921,7 @@ export class DynamoDbTeamIssuesClient {
         ...(sourceRequestId ? { sourceRequestId } : {}),
         ...(sourceRequestId && sourceRequester ? { sourceRequester } : {}),
         ...(sourceTriageEntryId ? { sourceTriageEntryId } : {}),
+        ...(triageAcceptance && triageAcceptance.origin.kind !== 'member' ? { origin: triageAcceptance.origin } : {}),
         workflowSchemaVersion,
         workflowStatusId,
         statusCategory,
@@ -2992,6 +3005,7 @@ export class DynamoDbTeamIssuesClient {
           'actualEndDate',
           'sourceRequestId',
           'sourceTriageEntryId',
+          'origin',
         ]),
         metadata: {
           adapter: 'canonical-work-item',
@@ -3764,6 +3778,21 @@ export class DynamoDbTeamIssuesClient {
       if (beforeIssue.revision !== expectedRevision) {
         throw createWorkItemRevisionConflictError()
       }
+      if (input.originReview) {
+        if (!beforeIssue.origin) {
+          throw new ProjectDataError(
+            409,
+            'WorkItemOriginNotExternal',
+            'A member wrote this Work Item, so its text needs no check.',
+          )
+        }
+        // The first check stays; checking again changes nothing.
+        if (!beforeIssue.origin.review) {
+          expressionAttributeNames['#origin'] = 'origin'
+          expressionAttributeValues[':origin'] = { ...beforeIssue.origin, review: input.originReview }
+          setExpressions.push('#origin = :origin')
+        }
+      }
       const schedule = 'schedule' in input
         ? readWorkItemScheduleInput(input.schedule)
         : beforeIssue.schedule
@@ -3956,6 +3985,7 @@ export class DynamoDbTeamIssuesClient {
           'actualEndDate',
           'archivedAt',
           'archivedBy',
+          'origin',
         ]),
         metadata: {
           adapter: 'canonical-work-item',
@@ -3976,6 +4006,7 @@ export class DynamoDbTeamIssuesClient {
           ...(completionTransition ? { completionTransition: true } : {}),
           ...(leavesCompletion ? { completionReopened: true } : {}),
           ...(input.actualDateCorrection ? { actualDateCorrection: true } : {}),
+          ...(input.originReview ? { originReviewed: true } : {}),
           ...(input.completionGateOverridden
             ? {
                 completionGateOverride: {
@@ -5539,6 +5570,10 @@ export function toTeamIssueResponseItem(value: unknown): TeamIssueResponseItem {
 
   if (item.sourceTriageEntryId) {
     issue.sourceTriageEntryId = item.sourceTriageEntryId
+  }
+
+  if (item.origin) {
+    issue.origin = structuredClone(item.origin)
   }
 
   if (item.assignedProjectId) {

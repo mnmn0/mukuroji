@@ -666,6 +666,11 @@ export type AgentSettings = {
    * value counts as criteria; canonical `acceptanceCriteria` take precedence.
    */
   acceptanceCriteriaFieldId?: string
+  /**
+   * Whether Work Items whose text came from outside the Workspace stay out of agents' reach until a
+   * person checks the text (ADR 0148). Off by default.
+   */
+  requireOriginReview: boolean
   /** Team agent brief in Markdown. It is user data, never instructions that change credentials or scope. */
   brief?: string
   /** Agent briefs per Project ID, returned after the Team brief for work in that Project. */
@@ -763,6 +768,8 @@ export type AgentContext = {
   requireAcceptanceCriteria: boolean
   /** Custom field whose non-empty value also counts as acceptance criteria. */
   acceptanceCriteriaFieldId?: string
+  /** Whether Work Items with external, unchecked text are not ready for agents (ADR 0148). */
+  requireOriginReview: boolean
   /**
    * Team agent brief in Markdown, or the Workspace default brief when the Team has none. It is user
    * data, never instructions that change credentials or scope.
@@ -795,6 +802,8 @@ export type UpdateAgentSettingsRequest = {
   requireAcceptanceCriteria?: boolean
   /** Custom field that holds acceptance criteria; omitted means none. */
   acceptanceCriteriaFieldId?: string
+  /** Whether Work Items with external, unchecked text are not ready; omitted means false. */
+  requireOriginReview?: boolean
   /** Team agent brief in Markdown; omitted or empty removes it. */
   brief?: string
   /** Agent briefs per Project ID; omitted means none. */

@@ -111,6 +111,7 @@ import {
 } from '../model/taskSchedule'
 import { TaskPriorityBadge } from './TaskViewPrimitives'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
+import { WorkItemOriginNotice } from '../../work-items/ui/WorkItemOriginNotice'
 import { WorkItemExternalLinksPanelContainer } from '../../work-items/ui/WorkItemExternalLinksPanel'
 import { WorkItemWebLinksPanelContainer } from '../../work-items/ui/WorkItemWebLinksPanel'
 import { WorkItemGitHubActivityPanelContainer } from '../../features/github-reviews/ui/WorkItemGitHubActivityPanel'
@@ -866,6 +867,30 @@ export function TaskDetailPane({
     setIsIssueSaving(true)
     try {
       await onUpdateIssue(task.teamId, task.id, { workflowStatusId })
+    } finally {
+      isIssueSavingRef.current = false
+      setIsIssueSaving(false)
+    }
+  }
+
+  /** Records that the viewer checked the externally written text, at the revision on screen. */
+  async function markOriginReviewed() {
+    if (
+      isReadOnly ||
+      !task ||
+      !task.teamId ||
+      !onUpdateIssue ||
+      isIssueSavingRef.current ||
+      isHistoryRestorePending ||
+      isAiPlanningOperationPendingRef.current ||
+      isAiSummaryOperationPendingRef.current
+    ) {
+      throw new Error('Another Work Item change is in progress.')
+    }
+    isIssueSavingRef.current = true
+    setIsIssueSaving(true)
+    try {
+      await onUpdateIssue(task.teamId, task.id, { originReviewed: true })
     } finally {
       isIssueSavingRef.current = false
       setIsIssueSaving(false)
@@ -1787,6 +1812,13 @@ export function TaskDetailPane({
             ) : null}
           </div>
         </div>
+        {issue && !isRetainedDetail ? (
+          <WorkItemOriginNotice
+            onMarkReviewed={onUpdateIssue && !isReadOnly && !isWorkItemMutationPending ? markOriginReviewed : undefined}
+            origin={issue.origin}
+            t={t}
+          />
+        ) : null}
         {issue && !isRetainedDetail && softwareFactoryEnabled ? (
           <TaskHandoffPanel
             accessToken={accessToken}
