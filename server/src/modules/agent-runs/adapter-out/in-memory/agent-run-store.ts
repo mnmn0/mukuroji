@@ -657,7 +657,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const claimKey = key(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
     return [
       this.#register(stateUpdate, {
-        check: (state) => state.dispatches.get(dispatchKey)?.state === 'dispatched',
+        check: (state) => state.dispatches.get(dispatchKey)?.state === 'sending',
         apply: (state) => {
           const current = state.dispatches.get(dispatchKey)
           if (current) state.dispatches.set(dispatchKey, { ...current, state: 'failed' })
@@ -684,6 +684,18 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
         if (current) state.dispatches.set(dispatchKey, { ...current, state: 'exchanged', exchangedAt })
       },
     })
+  }
+
+  /** @inheritdoc */
+  createDispatchSentItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
+    const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    return this.#builder.createDispatchSentItems(dispatch, repository).map((item) => this.#register(item, {
+      check: (state) => state.dispatches.get(dispatchKey)?.state === 'sending',
+      apply: (state) => {
+        const current = state.dispatches.get(dispatchKey)
+        if (current) state.dispatches.set(dispatchKey, { ...current, state: 'dispatched', repository })
+      },
+    }))
   }
 
   /** @inheritdoc */

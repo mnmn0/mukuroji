@@ -436,25 +436,19 @@ describe('Agent dispatch', () => {
     expect(sent).toHaveLength(1)
   })
 
-  test('repairs the recorded name on a replay when the first answer could not record a rename', async () => {
-    const { store } = configureDispatch({ currentName: 'acme/renamed-app' })
-    const commit = store.commit.bind(store)
-    let failRename = true
-    store.commit = async (items, fenceItemCount) => {
-      const renames = items.some((item) => item.Update?.UpdateExpression === 'SET #repository = :repository')
-      if (renames && failRename) {
-        failRename = false
-        throw new Error('DynamoDB is unavailable')
-      }
-      return commit(items, fenceItemCount)
-    }
+  test('repairs the recorded name on a replay when the repository was renamed after the dispatch', async () => {
+    const fixture: { currentName?: string } = {}
+    const { store, sent } = configureDispatch(fixture)
     const first = await postDispatch('key-1')
-    expect(await first.json()).toMatchObject({ actionsUrl: 'https://github.com/acme/renamed-app/actions' })
+    expect(await first.json()).toMatchObject({ actionsUrl: 'https://github.com/acme/app/actions' })
     const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
-    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/app')
 
+    fixture.currentName = 'acme/renamed-app'
     expect(await (await postDispatch('key-1')).json()).toMatchObject({ actionsUrl: 'https://github.com/acme/renamed-app/actions' })
-    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-app')
+    expect(await store.getDispatch(workspaceId, 'core-team', dispatchId)).toMatchObject({
+      repository: 'acme/renamed-app', state: 'dispatched',
+    })
+    expect(sent).toHaveLength(1)
   })
 
   test('retries recording a refused dispatch so its replay answers failed', async () => {
@@ -482,6 +476,91 @@ describe('Agent dispatch', () => {
     expect(failures).toBe(0)
     expect(await (await postDispatch('key-1')).json()).toMatchObject({ code: 'AgentDispatchFailed' })
     expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('leaves a refused dispatch unusable when its failure cannot be recorded, and its replay marks it failed', async () => {
+    const { store, sent } = configureDispatch({
+      /**
+       * Refuses the dispatch the way GitHub refuses an App without write access.
+       */
+      async send() {
+        throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', 'GitHub refused the repository dispatch (403).', {
+          retryable: false,
+        })
+      },
+    })
+    const commit = store.commit.bind(store)
+    let failWrites = true
+    store.commit = async (items, fenceItemCount) => {
+      const marksFailed = items.some((item) => item.Update?.ExpressionAttributeValues?.[':failed'] === 'failed')
+      if (marksFailed && failWrites) throw new Error('DynamoDB is unavailable')
+      return commit(items, fenceItemCount)
+    }
+    expect((await postDispatch('key-1')).status).toBe(502)
+    // Never `dispatched`, so the workflow cannot exchange it even if GitHub took the event.
+    const [unconfirmed] = [...store.state.dispatches.values()]
+    expect(unconfirmed).toMatchObject({ state: 'sending' })
+
+    failWrites = false
+    const replay = await postDispatch('key-1')
+    expect(replay.status).toBe(409)
+    expect(await replay.json()).toMatchObject({ code: 'AgentDispatchFailed' })
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'failed' })
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    expect(sent).toHaveLength(1)
+  })
+
+  test('answers failed when GitHub took the event but the dispatch cannot be confirmed', async () => {
+    const { store } = configureDispatch()
+    const commit = store.commit.bind(store)
+    let confirmations = 0
+    store.commit = async (items, fenceItemCount) => {
+      if (items.some((item) => item.Update?.ExpressionAttributeValues?.[':dispatched'] === 'dispatched')) {
+        confirmations += 1
+        throw new Error('DynamoDB is unavailable')
+      }
+      return commit(items, fenceItemCount)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchFailed' })
+    expect(confirmations).toBe(3)
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'failed' })
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('answers sent when a confirmation was written but its answer was lost', async () => {
+    const { store } = configureDispatch()
+    const commit = store.commit.bind(store)
+    let loseAnswer = true
+    store.commit = async (items, fenceItemCount) => {
+      await commit(items, fenceItemCount)
+      if (loseAnswer && items.some((item) => item.Update?.ExpressionAttributeValues?.[':dispatched'] === 'dispatched')) {
+        loseAnswer = false
+        throw new Error('The connection was reset')
+      }
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject({ dispatch: { state: 'dispatched' } })
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeDefined()
+  })
+
+  test('fails a dispatch a replay finds still sending, so the first request cannot confirm it', async () => {
+    let replay: Response | undefined
+    const { store, sent } = configureDispatch({
+      /** Resends the request while GitHub is still taking the first one. */
+      async send() {
+        replay = await postDispatch('key-1')
+      },
+    })
+    const first = await postDispatch('key-1')
+    expect(replay?.status).toBe(409)
+    expect(await replay?.json()).toMatchObject({ code: 'AgentDispatchFailed' })
+    expect(first.status).toBe(409)
+    expect(await first.json()).toMatchObject({ code: 'AgentDispatchFailed' })
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'failed' })
+    expect(sent).toHaveLength(1)
   })
 
   test('marks a dispatch GitHub refuses failed and releases its claim', async () => {

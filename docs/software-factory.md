@@ -162,7 +162,7 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `agent-settings-mutation#<key hash>` | Agent settings の保存ごとの receipt。同じ key の再送を判定する |
 | table | `directoryTeamId` | `project-agent-policy#<projectId>` | Project ごとに任せてよい agent runtime（ADR 0137）。`revision` の CAS で保存する |
 | table | `directoryTeamId` | `project-agent-policy-mutation#<key hash>` | Project agent policy の保存ごとの receipt。同じ key の再送を判定する |
-| table | `directoryTeamId` | `agent-dispatch#<dispatchId>` | GitHub Actions の agent への受け渡し（ADR 0147）。`dispatched` / `failed` / `exchanged` を持ち、TTL（`usageExpiresAt`）で 1 日後に消える |
+| table | `directoryTeamId` | `agent-dispatch#<dispatchId>` | GitHub Actions の agent への受け渡し（ADR 0147）。`sending` / `dispatched` / `failed` / `exchanged` を持ち、TTL（`usageExpiresAt`）で 1 日後に消える |
 | table | `directoryTeamId` | `agent-dispatch-claim#<sha256(workItemId)>` | 受け渡し中の Work Item に 2 件目を送らない claim。`expiresAt`（30 分後）を過ぎれば次の受け渡しが上書きする |
 | table | `<directoryId>#workspace` | `agent-defaults` | Workspace の Agent 既定値（ADR 0099）。Team 設定の読み取り時に重ねる |
 | table | `<directoryId>#workspace` | `agent-defaults-mutation#<key hash>` | Workspace の Agent 既定値の保存ごとの receipt |

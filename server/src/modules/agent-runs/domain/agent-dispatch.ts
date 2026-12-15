@@ -79,7 +79,8 @@ export type CreateAgentDispatchInput = Omit<StoredAgentDispatch, 'state' | 'crea
 }
 
 /**
- * Builds a new dispatch in the `dispatched` state, exchangeable for {@link AGENT_DISPATCH_PENDING_MINUTES}.
+ * Builds a new dispatch in the `sending` state, exchangeable for {@link AGENT_DISPATCH_PENDING_MINUTES}
+ * once GitHub has confirmed the event and the dispatch is `dispatched`.
  *
  * @param input - Scope, Work Item, dispatcher, repository, and time.
  * @returns The dispatch.
@@ -88,7 +89,7 @@ export function createAgentDispatch(input: CreateAgentDispatchInput): StoredAgen
   const { now, ...fields } = input
   return {
     ...fields,
-    state: 'dispatched',
+    state: 'sending',
     createdAt: now.toISOString(),
     exchangeDeadline: new Date(now.getTime() + AGENT_DISPATCH_PENDING_MINUTES * 60_000).toISOString(),
   }
@@ -298,7 +299,7 @@ export function createAgentDispatchBlockedError(reason: AgentRunDispatchBlockedR
  * - `unknown-dispatch`: no dispatch with the ID exists in the Team, or TTL removed it.
  * - `repository-mismatch`: the token comes from another repository than the dispatch's.
  * - `event-mismatch`: the token's workflow did not run for a `repository_dispatch` event.
- * - `not-dispatched`: the dispatch failed or was exchanged already.
+ * - `not-dispatched`: the dispatch failed, is not confirmed as sent yet, or was exchanged already.
  * - `deadline-passed`: the exchange deadline of the dispatch has passed.
  */
 export type AgentDispatchExchangeRejection =

@@ -30,7 +30,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    1. **dispatch（PR 1）**: member が Web で Work Item と repository を選ぶ。server は dispatch row と claim row を記録し、
       GitHub App の installation token で `POST /repos/{owner}/{repo}/dispatches`（`event_type` は `mukuroji-agent-run`）を送る。
       送り先の `owner/repo` は link が持つ名前ではなく、repository ID を `GET /repositories/{id}` で読んだ今の名前にする。
-      名前が link と違えば dispatch row の `repository` をその名前に書き換え、応答と再送の応答の Actions の URL もそれを指す。
+      dispatch row は `sending` で記録し、GitHub が受け取ったら `sending` を条件に `dispatched` にする。名前が link と
+      違えば同じ更新で `repository` をその名前に書き換え、応答と再送の応答の Actions の URL もそれを指す。
    2. **token 交換（PR 2）**: workflow は Actions の OIDC token（`iss` は `https://token.actions.githubusercontent.com`、
       `aud` はアプリの origin）と `{ teamId, dispatchId }` を `POST /api/integrations/github/agent-token` に送る。server は
       token の署名と `repository_id` が dispatch の repository であること、`event_name` が `repository_dispatch` であることを
@@ -44,7 +45,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 2. dispatch row は AgentRunsTable の Team partition（`<directoryId>#team#<teamId>`）に置く。sort key は
    `agent-dispatch#<dispatchId>`、`entityType = agent-dispatch`。field は `schemaVersion`・`workspaceId`・`teamId`・
    `dispatchId`・`workItemId`・`workItemKey`（あれば）・`memberId`・`repositoryId`・`installationId`・`repository`・
-   `state`（`dispatched` / `failed` / `exchanged`）・`createdAt`・`exchangeDeadline`（作成から 30 分）。
+   `state`（`sending` / `dispatched` / `failed` / `exchanged`）・`createdAt`・`exchangeDeadline`（作成から 30 分）。
    `dispatchId` は `dsp_` に、Workspace・Team・Work Item・member・Idempotency-Key の SHA-256 の先頭 32 桁（16 進）を続ける。
    行は作成から 1 日で DynamoDB TTL が消す。TTL 属性は AgentRunsTable にすでにある `usageExpiresAt`（ADR 0061）を使う。
 3. claim row は sort key `agent-dispatch-claim#<sha256(workItemId)>`、`expiresAt` は `exchangeDeadline` と同じで、
@@ -76,6 +77,12 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    `503 AgentDispatchGitHubUnavailable`。同じ key の再送は `409 AgentDispatchFailed` にし、利用者は新しい key で送り直す。
    audit event の ID は key から決まるので、同じ key で記録し直すと audit の put が衝突するためである。GitHub が実は受け取って
    いても、交換は `dispatched` の dispatch だけを受け付けるので、`failed` の dispatch の workflow は credential を得られない。
+   GitHub が受け取ったあと `dispatched` への更新を 3 回試しても書けなければ、`failed` にして claim を外し
+   `409 AgentDispatchFailed` で答える。`failed` の記録も 3 回とも書けなければ dispatch は `sending` のまま残り、交換は断られ、
+   claim は期限で切れる。同じ key の再送が `sending` の dispatch を見つけたら、`sending` を条件に `failed` にして claim を外し
+   `409 AgentDispatchFailed` で答える。最初の要求がまだ送信中でも、条件付きの更新でどちらか一方の結果だけが残り、
+   `failed` になった dispatch を最初の要求が `dispatched` にすることはない。送信の応答を失って GitHub が受け取ったか
+   分からない場合も同じで、`dispatched` にならない限り workflow は credential を得られず、再送が成功と答えることもない。
 7. `client_payload` は `origin`（アプリの正規 origin）・`teamId`・`workItemId`・`workItemKey`・`dispatchId` だけにする
    （GitHub の上限 10 property の内）。credential や本文は入れない。`dispatchId` だけでは何もできず、その repository の
    workflow だけが得られる OIDC token と組にしたときだけ、1 回、30 分以内に引き換えられる。
@@ -136,8 +143,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   定義の comment だけを直す。
 - 同じ Work Item は 30 分に 1 回しか dispatch できない。workflow が起動しなかったときは claim が切れるまで待つ
   （GitHub が拒否したときはすぐ外れる）。
-- dispatch を記録してから GitHub に送るまでの間に API が落ちると、dispatch は `dispatched` のまま送られない。同じ key の再送も
-  送り直さないので、30 分後に claim が切れてから新しい key で渡し直す。頻度は低いと見て受け入れる。
+- dispatch を記録してから結果を書くまでの間に API が落ちると、dispatch は `sending` のまま残る。同じ key の再送は送り直さずに
+  `failed` にして claim を外すので、利用者は新しい key で渡し直す。再送しなければ 30 分後に claim が切れる。
+- workflow が GitHub の応答より先に交換を試すと、まだ `sending` なので断られる。workflow の起動には通常数秒以上かかり、
+  `dispatched` への更新は応答の直後に書くため、頻度は低いと見て受け入れる。
 - repository の名前を変えても、dispatch は repository ID の今の名前に届く。古い名前を別の repository が使っていても、そちらには
   送らない。installation が repository ID を読めなければ送らずに `502 AgentDispatchGitHubRejected` で断る。
 - PR 1 は Public API と MCP の tool を変えないので `CHANGELOG.md` は更新しない。PR 2 の交換 endpoint は `/api/v1` の外に置き、

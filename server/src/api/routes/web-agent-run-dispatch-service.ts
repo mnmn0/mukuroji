@@ -58,8 +58,8 @@ import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-
 /** Longest Idempotency-Key the audit trail accepts. */
 const IDEMPOTENCY_KEY_MAX_LENGTH = 256
 
-/** Attempts to record that GitHub refused a dispatch before leaving it to the claim's expiry. */
-const DISPATCH_FAILURE_RECORD_ATTEMPTS = 3
+/** Attempts to record the outcome of a send (taken or refused) before leaving the dispatch `sending`. */
+const DISPATCH_OUTCOME_RECORD_ATTEMPTS = 3
 
 /** Audit sequence of the failure event, which shares the dispatch's Idempotency-Key. */
 const DISPATCH_FAILURE_AUDIT_SEQUENCE = 1
@@ -208,7 +208,7 @@ export async function createWebAgentRunDispatch(
     return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId, auditContext)
   }
   const repository = await sendAgentDispatch(dispatch, auditContext)
-  return toDispatchResponse(await recordDispatchRepository(dispatch, repository, auditContext))
+  return toDispatchResponse(await confirmAgentDispatchSent(dispatch, repository, auditContext))
 }
 
 /**
@@ -233,7 +233,8 @@ function readCreateDispatchRequest(body: unknown) {
  * @param repositoryId - Repository the resent request names.
  * @param auditContext - Audit context of the resent request.
  * @returns The recorded dispatch, with the repository's current name.
- * @throws AgentDispatchError when the key was used for another repository, or the dispatch failed.
+ * @throws AgentDispatchError when the key was used for another repository, or the dispatch failed
+ *   or was never confirmed.
  */
 async function replayAgentDispatch(
   dispatch: StoredAgentDispatch,
@@ -243,14 +244,51 @@ async function replayAgentDispatch(
   if (dispatch.repositoryId !== repositoryId) {
     throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for a dispatch to another repository.')
   }
-  if (dispatch.state === 'failed') {
-    throw new AgentDispatchError('AgentDispatchFailed', 'GitHub did not accept this dispatch. Send a new request to try again.')
-  }
+  if (dispatch.state === 'sending') return await settleUnconfirmedDispatch(dispatch, repositoryId, auditContext)
+  if (dispatch.state === 'failed') throw createAgentDispatchFailedError()
   // The first answer may not have recorded a rename; read the name again without sending anything.
   const repository = await readCurrentRepositoryName(dispatch, auditContext)
   return toDispatchResponse(repository === undefined
     ? dispatch
     : await recordDispatchRepository(dispatch, repository, auditContext))
+}
+
+/**
+ * Answers a replay of a dispatch GitHub never confirmed: the first request failed to record the
+ * outcome, or is still sending. The dispatch is marked failed, so the workflow cannot exchange it
+ * even if GitHub took the event; when the first request confirmed it meanwhile, the replay answers
+ * as that request did.
+ *
+ * @param dispatch - Recorded dispatch in the `sending` state.
+ * @param repositoryId - Repository the resent request names.
+ * @param auditContext - Audit context of the resent request.
+ * @returns The dispatch when the first request confirmed it meanwhile.
+ * @throws AgentDispatchError `AgentDispatchFailed` once the dispatch is failed, or a retryable conflict.
+ */
+async function settleUnconfirmedDispatch(
+  dispatch: StoredAgentDispatch,
+  repositoryId: string,
+  auditContext: MutationAuditContext,
+): Promise<CreateAgentRunDispatchResponse> {
+  const outcome = await recordAgentDispatchFailure(dispatch, auditContext)
+  if (outcome === 'recorded') throw createAgentDispatchFailedError()
+  if (outcome === 'unrecorded') {
+    throw new AgentDispatchError('AgentDispatchConflict', 'The outcome of this dispatch could not be recorded. Retry the request.')
+  }
+  const current = await workItemDependencies.agentRuns.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+  if (!current || current.state === 'sending') {
+    throw new AgentDispatchError('AgentDispatchConflict', 'The outcome of this dispatch could not be recorded. Retry the request.')
+  }
+  return await replayAgentDispatch(current, repositoryId, auditContext)
+}
+
+/**
+ * Builds the answer for a dispatch that is failed: GitHub refused it, or it was never confirmed.
+ *
+ * @returns The error.
+ */
+function createAgentDispatchFailedError(): AgentDispatchError {
+  return new AgentDispatchError('AgentDispatchFailed', 'GitHub did not accept this dispatch. Send a new request to try again.')
 }
 
 /**
@@ -403,6 +441,50 @@ async function sendAgentDispatch(dispatch: StoredAgentDispatch, auditContext: Mu
 }
 
 /**
+ * Marks a dispatch GitHub took as `dispatched`, the only state the workflow can exchange, with the
+ * name the event went to. Until then a replay or the workflow sees `sending`: the replay marks it
+ * failed and the exchange refuses it, so a dispatch is never answered as sent, nor usable, unless
+ * this write succeeds.
+ *
+ * @param dispatch - Dispatch as recorded.
+ * @param repository - `owner/repo` the event went to.
+ * @param auditContext - Audit context of the request.
+ * @returns The dispatch as confirmed.
+ * @throws AgentDispatchError `AgentDispatchFailed` when a replay marked the dispatch failed first,
+ *   or the confirmation could not be written; the workflow then cannot exchange it.
+ */
+async function confirmAgentDispatchSent(
+  dispatch: StoredAgentDispatch,
+  repository: string,
+  auditContext: MutationAuditContext,
+): Promise<StoredAgentDispatch> {
+  const store = workItemDependencies.agentRuns
+  const items = store.createDispatchSentItems(dispatch, repository)
+  for (let attempt = 1; attempt <= DISPATCH_OUTCOME_RECORD_ATTEMPTS; attempt += 1) {
+    try {
+      await store.commit(items, items.length)
+      return { ...dispatch, state: 'dispatched', repository }
+    } catch (error) {
+      console.error('Confirming a sent agent dispatch failed.', {
+        correlationId: auditContext.correlationId,
+        dispatchId: dispatch.dispatchId,
+        attempt,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+      // A replay of the same request marked it failed while this one was sending.
+      if (error instanceof AgentRunError && error.reason === 'agent_run_not_active') break
+    }
+  }
+  // Release the claim when the dispatch is still `sending`; otherwise a replay settled it, or an
+  // attempt whose answer was lost confirmed it.
+  if (await recordAgentDispatchFailure(dispatch, auditContext) === 'settled') {
+    const current = await store.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    if (current && (current.state === 'dispatched' || current.state === 'exchanged')) return current
+  }
+  throw createAgentDispatchFailedError()
+}
+
+/**
  * Records the name the event went to when the repository was renamed after it was linked, so the
  * response and its replays point at the repository whose workflow started. A failure to record it
  * is logged: the event was sent, and the response still names where it went.
@@ -433,13 +515,18 @@ async function recordDispatchRepository(
 }
 
 /**
- * Marks a dispatch failed and releases its claim. A failure to record it is logged and does not
- * replace the GitHub failure: the claim then expires on its own.
+ * Marks a `sending` dispatch failed and releases its claim. A failure to record it is logged and
+ * does not replace the GitHub failure: the dispatch stays `sending`, which the workflow cannot
+ * exchange and a replay marks failed, and the claim expires on its own.
  *
- * @param dispatch - Dispatch GitHub did not take.
+ * @param dispatch - Dispatch GitHub did not take, or that was never confirmed.
  * @param auditContext - Audit context of the request.
+ * @returns `recorded`, `settled` when the dispatch was no longer `sending`, or `unrecorded`.
  */
-async function recordAgentDispatchFailure(dispatch: StoredAgentDispatch, auditContext: MutationAuditContext): Promise<void> {
+async function recordAgentDispatchFailure(
+  dispatch: StoredAgentDispatch,
+  auditContext: MutationAuditContext,
+): Promise<'recorded' | 'settled' | 'unrecorded'> {
   const store = workItemDependencies.agentRuns
   const items = store.createDispatchFailureItems(dispatch)
   const auditPut = createAgentDispatchAuditPut(
@@ -450,11 +537,11 @@ async function recordAgentDispatchFailure(dispatch: StoredAgentDispatch, auditCo
     undefined,
     DISPATCH_FAILURE_AUDIT_SEQUENCE,
   )
-  // A replay of a dispatch left `dispatched` answers as sent, so a transient write failure is retried.
-  for (let attempt = 1; attempt <= DISPATCH_FAILURE_RECORD_ATTEMPTS; attempt += 1) {
+  // A dispatch left `sending` keeps its claim until it expires, so a transient write failure is retried.
+  for (let attempt = 1; attempt <= DISPATCH_OUTCOME_RECORD_ATTEMPTS; attempt += 1) {
     try {
       await store.commit([...items, ...(auditPut ? [auditPut] : [])], items.length)
-      return
+      return 'recorded'
     } catch (error) {
       console.error('Recording a failed agent dispatch failed.', {
         correlationId: auditContext.correlationId,
@@ -462,10 +549,11 @@ async function recordAgentDispatchFailure(dispatch: StoredAgentDispatch, auditCo
         attempt,
         error: error instanceof Error ? error.name : 'unknown',
       })
-      // The dispatch is no longer `dispatched`: an earlier attempt or another request recorded it.
-      if (error instanceof AgentRunError && error.reason === 'agent_run_not_active') return
+      // The dispatch is no longer `sending`: an earlier attempt or another request recorded its outcome.
+      if (error instanceof AgentRunError && error.reason === 'agent_run_not_active') return 'settled'
     }
   }
+  return 'unrecorded'
 }
 
 /**
