@@ -1,4 +1,5 @@
 import {
+  AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS,
   WORK_ITEM_ARTIFACT_STATUS_MAX_ITEMS,
   type AgentRunArtifactStatus,
   type AgentRunPullRequestStatus,
@@ -21,7 +22,7 @@ import {
 } from '../../modules/agent-runs'
 
 /** Age after which an open pull request's stored status is read again from the provider. */
-export const ARTIFACT_STATUS_STALE_AFTER_MS = 2 * 60_000
+export const ARTIFACT_STATUS_STALE_AFTER_MS = AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS
 
 /** Shortest interval between two provider refreshes of one Work Item's artifacts. */
 export const ARTIFACT_STATUS_REFRESH_INTERVAL_MS = 60_000
@@ -210,20 +211,6 @@ async function readNewestReferences(
     complete: false,
     unrecognizedCount: countUnrecognizedPullRequestArtifacts(reports),
   }
-}
-
-/**
- * Marks a status that could not be read again since it went stale as unavailable, for a completion
- * Gate (ADR 0146). The display keeps showing such a status through a short provider outage, but the
- * pull request may have changed since, so the Gate must not judge it.
- *
- * @param status - Status as {@link readWorkItemArtifactStatuses} returned it.
- * @param now - Time of the read that returned it.
- * @returns The status, or an unavailable one when it is stale.
- */
-export function withoutStaleArtifactStatus(status: AgentRunArtifactStatus, now: Date): AgentRunArtifactStatus {
-  if (status.verification !== 'verified' || !needsRefresh(status, now)) return status
-  return createUnverifiedArtifactStatus(status, 'unavailable', now)
 }
 
 /**

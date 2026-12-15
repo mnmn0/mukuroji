@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
+import { AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS } from '../src/agent-run-artifact-statuses'
 import {
+  readWorkItemCompletionGatePullRequests,
   describeWorkItemCompletionGate,
   evaluateWorkItemCompletionGate,
   hasWorkItemCompletionGateConditions,
@@ -169,4 +171,18 @@ test('requires every acceptance criterion to be marked met by a person for the b
     reason: 'unmet',
     message: '2 of 3 acceptance criteria are not marked met by a person.',
   }])
+})
+
+test('does not judge a pull request status that went stale without being read again', () => {
+  const checkedAt = Date.parse('2026-12-15T00:00:00.000Z')
+  const open = reportedPullRequest({ state: 'open' })
+  const merged = reportedPullRequest({}, 2)
+  const mergedFailing = reportedPullRequest({ checks: 'failure' }, 3)
+  const stale = readWorkItemCompletionGatePullRequests(
+    { items: [open, merged, mergedFailing], unrecognizedCount: 1 }, new Date(checkedAt + AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS),
+  )
+  expect(stale.items.map((item) => item.verification)).toEqual(['unverified', 'verified', 'unverified'])
+  expect(stale).toMatchObject({ incomplete: false, unrecognizedCount: 1 })
+  const fresh = readWorkItemCompletionGatePullRequests({ items: [open], incomplete: true }, new Date(checkedAt + 1_000))
+  expect(fresh).toEqual({ items: [open], incomplete: true, unrecognizedCount: 0 })
 })

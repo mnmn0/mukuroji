@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import type { AgentRunPullRequestStatus, AgentSettings, ConnectorInstallation } from '@mukuroji/contracts'
+import { readWorkItemCompletionGatePullRequests, type AgentRunPullRequestStatus, type AgentSettings, type ConnectorInstallation } from '@mukuroji/contracts'
 import { CONNECTOR_PROVIDER_HISTORY_TOO_LONG, ConnectorRuntimeError } from '../../modules/developer-platform/connector-oauth'
 import {
   InMemoryAgentRunArtifactStatusStore,
@@ -12,7 +12,6 @@ import {
   ARTIFACT_STATUS_STALE_AFTER_MS,
   createConnectorPullRequestStatusReader,
   readWorkItemArtifactStatuses,
-  withoutStaleArtifactStatus,
   type ArtifactStatusDependencies,
 } from './agent-run-artifact-status-access'
 
@@ -192,12 +191,11 @@ test('keeps a verified status through a short provider outage', async () => {
   const later = await readWorkItemArtifactStatuses(target, deps, laterAt)
   expect(later.items[0]).toMatchObject({ verification: 'verified', checkedAt: now.toISOString() })
   // A completion Gate does not judge the status kept through the outage.
-  const kept = later.items[0]
-  if (!kept) throw new Error('The status must be listed.')
-  expect(withoutStaleArtifactStatus(kept, laterAt)).toMatchObject({ verification: 'unverified', unverifiedReason: 'unavailable' })
-  expect(withoutStaleArtifactStatus(kept, new Date(now.getTime() + 1_000))).toBe(kept)
-  const merged = { ...kept, pullRequest: { ...openPullRequest, state: 'merged' as const } }
-  expect(withoutStaleArtifactStatus(merged, laterAt)).toBe(merged)
+  expect(readWorkItemCompletionGatePullRequests(later, laterAt).items[0])
+    .toMatchObject({ verification: 'unverified', unverifiedReason: 'unavailable' })
+  expect(readWorkItemCompletionGatePullRequests(later, new Date(now.getTime() + 1_000)).items).toEqual(later.items)
+  const merged = later.items.map((item) => ({ ...item, pullRequest: { ...openPullRequest, state: 'merged' as const } }))
+  expect(readWorkItemCompletionGatePullRequests({ items: merged }, laterAt).items).toEqual(merged)
 })
 
 /**

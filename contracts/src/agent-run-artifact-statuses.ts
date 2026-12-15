@@ -132,3 +132,34 @@ export function isArtifactRepositoryPath(value: unknown): value is string {
     value.length <= AGENT_SETTINGS_ARTIFACT_REPOSITORY_MAX_LENGTH &&
     AGENT_SETTINGS_ARTIFACT_REPOSITORY_PATTERN.test(value)
 }
+
+/**
+ * Age after which a stored status of a pull request that may still change is read again from the
+ * provider (ADR 0103). A completion Gate does not judge such a status once it is this old (ADR 0146).
+ */
+export const AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS = 2 * 60_000
+
+/**
+ * Checks whether a status no longer changes, so it need not be read again.
+ *
+ * @param status - Artifact status.
+ * @returns True for a merged pull request whose checks succeeded. A closed one may still be
+ * reopened, and checks that were pending, failed, or not yet reported at the merge may still pass
+ * after a rerun (ADR 0146).
+ */
+export function isFinalAgentRunArtifactStatus(status: AgentRunArtifactStatus): boolean {
+  return status.pullRequest?.state === 'merged' && status.pullRequest.checks === 'success'
+}
+
+/**
+ * Checks whether a status may have changed since it was last read: it is not final and is older
+ * than {@link AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS}.
+ *
+ * @param status - Artifact status.
+ * @param now - Time of the read.
+ * @returns True when the status should be read again.
+ */
+export function isStaleAgentRunArtifactStatus(status: AgentRunArtifactStatus, now: Date): boolean {
+  return !isFinalAgentRunArtifactStatus(status) &&
+    now.getTime() - Date.parse(status.checkedAt) >= AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS
+}

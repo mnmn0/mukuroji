@@ -7,6 +7,7 @@ import {
   isWorkItemHierarchyClosedCategory,
   needsWorkItemCompletionGateApprovals,
   needsWorkItemCompletionGatePullRequests,
+  readWorkItemCompletionGatePullRequests,
   FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT,
   WORK_ITEM_CONFIGURATION_SCHEMA_VERSION,
   type ApprovalSummary,
@@ -68,7 +69,7 @@ import {
   type AutomationActionExecutorDependencies,
   workItemDependencies,
 } from './app-dependencies'
-import { readWorkItemArtifactStatuses, withoutStaleArtifactStatus } from './agent-run-artifact-status-access'
+import { readWorkItemArtifactStatuses } from './agent-run-artifact-status-access'
 import { toCognitoDirectoryErrorResponse } from './enterprise-access'
 import { readJson } from './http'
 import {
@@ -1058,12 +1059,8 @@ async function readCompletionGatePullRequests(
       now,
     )
     return {
-      pullRequests: {
-        // A status kept through a provider outage may be out of date, so the Gate does not judge it.
-        items: response.items.map((item) => withoutStaleArtifactStatus(item, now)),
-        incomplete: response.incomplete === true,
-        unrecognizedCount: response.unrecognizedCount ?? 0,
-      },
+      // A status kept through a provider outage may be out of date, so the Gate does not judge it.
+      pullRequests: readWorkItemCompletionGatePullRequests(response, now),
       reportGenerationCheck: agentRuns.createPullRequestReportGenerationCheck(directoryId, teamId, workItemId, generation),
     }
   } catch (error) {
