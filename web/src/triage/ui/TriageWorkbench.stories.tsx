@@ -407,6 +407,44 @@ export const AiDraftCriteriaAdoption: Story = {
   },
 }
 
+/** A draft with an owner opens Assign as before; its criteria wait for 起票. */
+export const AiDraftCriteriaWithOwner: Story = {
+  args: {
+    accessToken: 'storybook-access-token',
+    onAction: onAiTriageAction,
+  },
+  render: (args) => <AiTriageWorkbenchStory {...args} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const content = aiTriageGenerationFixture.content
+    onTeamTriageAiGenerate.mockImplementationOnce(async () => ({
+      ...aiTriageGenerationFixture,
+      content: {
+        ...content,
+        draft: {
+          ...content.draft,
+          acceptanceCriteria: [{
+            value: 'Customers can finish Workspace provisioning',
+            reason: 'The source says provisioning blocks the launch.',
+            confidence: 'high',
+            citationIds: ['citation-triage-1'],
+          }],
+        },
+      },
+    }))
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Generate draft' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Use in Accept / Assign form' }))
+    await expect(canvas.getByRole('textbox', { name: 'Owner user ID' })).toHaveValue('member-ada')
+    await expect(canvas.queryByTestId('triage-action-create')).toBeNull()
+
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    await expect(form.getByRole('textbox', { name: /Criterion 1/ }))
+      .toHaveValue('Customers can finish Workspace provisioning')
+  },
+}
+
 /** Phone-width full-visibility detail with the flat AI evidence rail. */
 export const AiDraftMobileDetail: Story = {
   args: {

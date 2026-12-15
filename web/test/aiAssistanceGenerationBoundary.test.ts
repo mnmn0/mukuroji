@@ -4,6 +4,7 @@ import {
   aiPlanningGenerationFixture,
   aiSearchGenerationFixture,
   aiSummaryGenerationFixture,
+  aiTriageGenerationFixture,
 } from '../src/features/ai-assistance/fixtures'
 
 describe('AI assistance generation response boundary', () => {
@@ -23,6 +24,30 @@ describe('AI assistance generation response boundary', () => {
     }
 
     expect(() => parseAiAssistanceGenerationResponse(response, 'search')).toThrow(
+      'AI assistance API returned an invalid response.',
+    )
+  })
+
+  /** Keeps suggested acceptance criteria and rejects ones without a known citation. */
+  test('accepts triage acceptance criteria that cite a supplied source', () => {
+    const content = aiTriageGenerationFixture.content
+    const criterion = {
+      value: 'Customers can finish provisioning',
+      reason: 'The source says provisioning blocks the launch.',
+      confidence: 'high',
+      citationIds: ['citation-triage-1'],
+    }
+    const withCriteria = (citationIds: string[]) => ({
+      ...aiTriageGenerationFixture,
+      content: { ...content, draft: { ...content.draft, acceptanceCriteria: [{ ...criterion, citationIds }] } },
+    })
+
+    const parsed = parseAiAssistanceGenerationResponse(withCriteria(['citation-triage-1']), 'triage')
+    if (parsed.content.availability !== 'available' || parsed.content.draft.kind !== 'triage') {
+      throw new Error('Expected an available triage draft.')
+    }
+    expect(parsed.content.draft.acceptanceCriteria).toEqual([criterion])
+    expect(() => parseAiAssistanceGenerationResponse(withCriteria(['citation-missing']), 'triage')).toThrow(
       'AI assistance API returned an invalid response.',
     )
   })

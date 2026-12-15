@@ -235,6 +235,13 @@ export function TriageEntryDetail({
     /** Rows the operator is editing. */
     readonly draft: AcceptanceCriteriaDraft
   }>({ drafted: [], draft: { nextRowNumber: 1 } })
+  /** Acceptance criteria from an adopted AI draft, used instead of the template when 起票 opens for that entry. */
+  const aiSuggestedCriteriaRef = useRef<{
+    /** Triage entry the AI draft was made for. */
+    readonly entryId: string
+    /** Suggested criterion texts. */
+    readonly texts: readonly string[]
+  } | undefined>(undefined)
   const [actionError, setActionError] = useState(false)
   const [actionAnnouncement, setActionAnnouncement] = useState('')
   const [customerRequestError, setCustomerRequestError] = useState(false)
@@ -324,7 +331,12 @@ export function TriageEntryDetail({
       setSelectedWorkItemTypeId(selectedWorkItemType.id)
     }
     setPinnedAcceptValues({ values: initialAcceptCustomFieldValues })
-    const drafted = view ? draftTriageAcceptanceCriteria(view.entry, t) : []
+    const aiSuggested = aiSuggestedCriteriaRef.current
+    const drafted = !view
+      ? []
+      : aiSuggested?.entryId === view.entry.id
+        ? aiSuggested.texts
+        : draftTriageAcceptanceCriteria(view.entry, t)
     setCriteria({ drafted, draft: createNewWorkItemAcceptanceCriteriaDraft(drafted) })
   }
   const closeAction = () => {
@@ -466,16 +478,19 @@ export function TriageEntryDetail({
       routingDirtyRef.current = nextDirtyState
       setRoutingDirty(nextDirtyState)
     }
-    const suggestedCriteria = (draft.acceptanceCriteria ?? []).map((criterion) => criterion.value)
-    if (suggestedCriteria.length > 0 && canCreateWorkItemFromTriage) {
-      pinCreateForm()
-      // The suggested criteria replace the template draft and become what canceling an edit restores.
-      setCriteria({
-        drafted: suggestedCriteria,
-        draft: createNewWorkItemAcceptanceCriteriaDraft(suggestedCriteria),
-      })
-      setActionMode('create')
-      return
+    const suggestedCriteria = canCreateWorkItemFromTriage
+      ? (draft.acceptanceCriteria ?? []).map((criterion) => criterion.value)
+      : []
+    if (suggestedCriteria.length > 0) {
+      // The suggested criteria replace the template draft whenever 起票 opens for this entry, and become
+      // what canceling an edit restores. An open 起票 form takes them at once.
+      aiSuggestedCriteriaRef.current = { entryId: entry.id, texts: suggestedCriteria }
+      if (actionMode === 'create') {
+        setCriteria({
+          drafted: suggestedCriteria,
+          draft: createNewWorkItemAcceptanceCriteriaDraft(suggestedCriteria),
+        })
+      }
     }
     if (draft.assigneeUserId && entry.capabilities.canAssign) {
       setActionMode('assign')
