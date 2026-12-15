@@ -7,6 +7,7 @@ import {
   createPlanCalendarShiftOperation,
   createPlanCalendarUnscheduleOperation,
   createPlanRowKey,
+  planWeekdayKeys,
   resolvePlanCalendarDate,
   shiftPlanMonth,
   type PlanCalendarDraft,
@@ -15,17 +16,6 @@ import { addDays, type PlanRow } from '../model/planRows'
 
 /** Translation function used by the calendar. */
 type PlanCalendarTranslator = (key: MessageKey) => string
-
-/** Short weekday labels, Sunday first. */
-const weekdayKeys = [
-  'plan.calendar.day.sun',
-  'plan.calendar.day.mon',
-  'plan.calendar.day.tue',
-  'plan.calendar.day.wed',
-  'plan.calendar.day.thu',
-  'plan.calendar.day.fri',
-  'plan.calendar.day.sat',
-] as const satisfies readonly MessageKey[]
 
 /** Props of {@link PlanCalendar}. */
 export type PlanCalendarProps = {
@@ -43,7 +33,7 @@ export type PlanCalendarProps = {
    * Asks for the review of a date change; without it the cards cannot be moved, as for a viewer
    * who cannot edit or while another change is being reviewed.
    */
-  onScheduleChange?: (row: PlanRow, operation: WorkItemScheduleOperation) => void
+  onScheduleChange?: (row: PlanRow, operation: WorkItemScheduleOperation, startMonth: string) => void
   /** Today as `YYYY-MM-DD`, marked on the calendar. */
   today: string
   /** Translation function. */
@@ -66,9 +56,11 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   const [dragged, setDragged] = useState<PlanRow>()
   const sectionRef = useRef<HTMLElement>(null)
   const cancelledRowKey = useRef<string | undefined>(undefined)
+  // Month shown when the current keyboard move began, shown again when the move is dropped.
+  const startMonth = useRef(month)
   const layout = createPlanCalendarMonth(rows, month, weekStartDay, draft)
   const editable = onScheduleChange !== undefined
-  const weekdays = Array.from({ length: 7 }, (_, index) => weekdayKeys[(weekStartDay + index) % 7] ?? 'plan.calendar.day.sun')
+  const weekdays = Array.from({ length: 7 }, (_, index) => planWeekdayKeys[(weekStartDay + index) % 7] ?? 'plan.calendar.day.sun')
 
   // The card being moved is drawn in another cell, so focus follows it to its new button, and
   // back to its own day when the move is dropped.
@@ -84,7 +76,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   const review = (row: PlanRow, operation: WorkItemScheduleOperation | undefined) => {
     setDraft(undefined)
     setDragged(undefined)
-    if (operation) onScheduleChange?.(row, operation)
+    if (operation) onScheduleChange?.(row, operation, startMonth.current)
   }
 
   /**
@@ -101,6 +93,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
     const anchor = saved ?? current?.from
     if (step !== undefined) {
       event.preventDefault()
+      if (!current) startMonth.current = month
       if (!anchor) {
         setDraft({ rowKey, days: 0, from: today.startsWith(month) ? today : `${month}-01` })
         return
@@ -118,9 +111,10 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
       event.preventDefault()
       cancelledRowKey.current = rowKey
       setDraft(undefined)
-      if (saved && saved.slice(0, 7) !== month) onMonthChange(saved.slice(0, 7))
+      if (startMonth.current !== month) onMonthChange(startMonth.current)
     } else if ((event.key === 'Delete' || event.key === 'Backspace') && saved && !current) {
       event.preventDefault()
+      startMonth.current = month
       review(row, createPlanCalendarUnscheduleOperation(row))
     }
   }
@@ -131,6 +125,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
     event.dataTransfer.setData('text/plain', createPlanRowKey(row))
     setDraft(undefined)
     setDragged(row)
+    startMonth.current = month
   }
 
   /** Lets a dragged card be dropped on the target. */
@@ -220,7 +215,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
           {layout.cells.map((date, index) => {
             if (!date) return <li aria-hidden="true" className="min-h-[6rem] border-b border-r border-[var(--workbench-border)] bg-[var(--workbench-surface-muted)] max-[980px]:hidden" key={`blank-${index}`} />
             const lines = layout.linesByDate.get(date) ?? []
-            const weekday = weekdayKeys[new Date(`${date}T00:00:00.000Z`).getUTCDay()] ?? 'plan.calendar.day.sun'
+            const weekday = planWeekdayKeys[new Date(`${date}T00:00:00.000Z`).getUTCDay()] ?? 'plan.calendar.day.sun'
             return (
               <li
                 aria-label={t('plan.calendar.dayLabel').replace('{date}', `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`).replace('{weekday}', t(weekday))}

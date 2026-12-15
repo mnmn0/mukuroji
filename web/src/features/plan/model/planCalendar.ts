@@ -1,4 +1,5 @@
 import type { CanonicalWorkItem, WorkItemScheduleOperation, WorkspaceWeekStartDay } from '@mukuroji/contracts'
+import type { MessageKey } from '../../../shared/i18n/i18n'
 import { unscheduleTaskSchedule } from '../../../tasks/model/taskSchedule'
 import { addDays, type PlanRow } from './planRows'
 
@@ -14,6 +15,17 @@ export type PlanCalendarMonth = {
   /** Lines with no dates; they are listed apart so a date can be given to them. */
   unscheduled: PlanRow[]
 }
+
+/** Short weekday labels, Sunday first. */
+export const planWeekdayKeys = [
+  'plan.calendar.day.sun',
+  'plan.calendar.day.mon',
+  'plan.calendar.day.tue',
+  'plan.calendar.day.wed',
+  'plan.calendar.day.thu',
+  'plan.calendar.day.fri',
+  'plan.calendar.day.sat',
+] as const satisfies readonly MessageKey[]
 
 /** A card being moved from the keyboard, before the move is reviewed. */
 export type PlanCalendarDraft = {

@@ -76,5 +76,6 @@ export const planMessages = {
   'plan.calendar.day.fri': 'Fri',
   'plan.calendar.day.sat': 'Sat',
   'plan.calendar.weekStartError': 'The Workspace week start could not be read, so weeks start on Monday.',
+  'plan.calendar.weekStartReloadError': 'The Workspace week start could not be read again, so weeks still start on the day last read ({day}).',
   'plan.edit.staleReloadError': 'Other changes moved these dates, so this change was not applied. The plan could not be reloaded; reload it, then make the change again.',
 } as const satisfies Record<keyof typeof japanesePlanMessages, string>

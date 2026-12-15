@@ -55,9 +55,10 @@ const changeRequest: ProjectRaidEntry = {
  * Installs the session and the APIs the plan reads.
  *
  * @param page - Browser page whose API requests are intercepted.
+ * @param served - Work Items the list returns; a test that saves changes passes its own copy.
  * @returns Query strings of every `GET /api/work-items` request.
  */
-async function mockWorkspace(page: Page) {
+async function mockWorkspace(page: Page, served: CanonicalWorkItem[] = workItems) {
   const listQueries: URLSearchParams[] = []
   await page.addInitScript(() => {
     localStorage.setItem('mukuroji.auth', JSON.stringify({ accessToken: 'plan-test', expiresAt: Date.now() + 3600000, remember: true, tokenType: 'Bearer' }))
@@ -104,7 +105,7 @@ async function mockWorkspace(page: Page) {
     const mine = params.get('involvement') === 'mine'
     return route.fulfill({
       json: {
-        workItems: workItems.filter((workItem) =>
+        workItems: served.filter((workItem) =>
           (!teamId || workItem.teamId === teamId) &&
           (!projectId || workItem.assignedProjectId === projectId) &&
           (!mine || workItem.assigneeUserId === 'demo@example.com'),
@@ -179,9 +180,11 @@ test('Issue #866: folds each line into a list with a small bar at phone width', 
  * by the same days, and a confirmation commits both.
  *
  * @param page - Browser page whose API requests are intercepted.
+ * @param served - Work Items the list returns; when given, a confirmation saves the new dates
+ * into it so the next read shows them.
  * @returns Bodies of every preview and confirmation request.
  */
-async function mockScheduleChanges(page: Page) {
+async function mockScheduleChanges(page: Page, served?: CanonicalWorkItem[]) {
   const previews: PreviewWorkItemScheduleInput[] = []
   const confirms: unknown[] = []
   await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/preview$/, async (route) => {
@@ -224,8 +227,13 @@ async function mockScheduleChanges(page: Page) {
     confirms.push(body)
     const [, , , teamId = '', , workItemId = ''] = new URL(route.request().url()).pathname.split('/')
     const target = workItems.find((workItem) => workItem.id === workItemId)
-    const schedule = range('2026-12-10', '2026-12-21')
-    return route.fulfill({ json: { workItems: [{ id: workItemId, teamId, revision: (target?.revision ?? 1) + 1, schedule, dueDate: '2026-12-21' }] } })
+    const saved = served?.find((workItem) => workItem.id === workItemId)
+    const schedule = saved && body.operation.type === 'move' ? range(body.operation.targetDate, '2026-12-21') : range('2026-12-10', '2026-12-21')
+    if (saved) {
+      saved.schedule = schedule
+      saved.revision += 1
+    }
+    return route.fulfill({ json: { workItems: [{ id: workItemId, teamId, revision: (saved?.revision ?? (target?.revision ?? 1) + 1), schedule, dueDate: '2026-12-21' }] } })
   })
   return { previews, confirms }
 }
@@ -320,8 +328,9 @@ test('Issue #866: asks to start over when the dates changed after the preview', 
 
 test('Issue #866: shows the plan on a month calendar and moves a card to another day', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
-  const listQueries = await mockWorkspace(page)
-  const changes = await mockScheduleChanges(page)
+  const served = structuredClone(workItems)
+  const listQueries = await mockWorkspace(page, served)
+  const changes = await mockScheduleChanges(page, served)
   await page.route(/\/api\/workspace\/calendar-settings$/, (route) => route.fulfill({
     json: {
       fiscalYearStartMonth: 4,
@@ -338,6 +347,12 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
   await expect(page).toHaveURL('/teams/core-team/tasks?view=calendar')
   const calendar = page.getByTestId('plan-calendar')
   await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2026年12月')
+  /**
+   * Finds one day cell of the calendar.
+   *
+   * @param date - Day as `YYYY-MM-DD`.
+   * @returns The cell of that day.
+   */
   const day = (date: string) => calendar.locator(`[data-testid="plan-calendar-day"][data-date="${date}"]`)
   // The Workspace week starts on Sunday, and December 2026 starts on a Tuesday.
   await expect(calendar.getByTestId('plan-calendar-days').locator('li').nth(2)).toHaveAttribute('data-date', '2026-12-01')
@@ -398,7 +413,8 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
   await page.getByTestId('plan-schedule-confirm').click()
   await expect.poll(() => changes.confirms.length).toBe(confirmsBefore + 1)
   await expect.poll(() => listQueries.length).toBeGreaterThan(queriesBeforeKeyboard)
-  await expect(day('2026-12-22').getByTestId('plan-calendar-card')).toBeFocused()
+  await expect(day('2026-12-21').getByTestId('plan-calendar-card')).toHaveText('Update the roadmap')
+  await expect(day('2026-12-21').getByTestId('plan-calendar-card')).toBeFocused()
 
   await calendar.getByTestId('plan-calendar-next').click()
   await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2027年1月')
@@ -513,6 +529,12 @@ test('Issue #866: gives a card with no dates a date and clears dates from the ke
   await page.goto('/teams/core-team/tasks?view=calendar')
 
   const calendar = page.getByTestId('plan-calendar')
+  /**
+   * Finds one day cell of the calendar.
+   *
+   * @param date - Day as `YYYY-MM-DD`.
+   * @returns The cell of that day.
+   */
   const day = (date: string) => calendar.locator(`[data-testid="plan-calendar-day"][data-date="${date}"]`)
   const card = calendar.getByTestId('plan-calendar-unscheduled').getByTestId('plan-calendar-card')
   await expect(card).toHaveText('Write the release notes')
@@ -526,6 +548,25 @@ test('Issue #866: gives a card with no dates a date and clears dates from the ke
   await page.keyboard.press('Enter')
   await expect.poll(() => changes.previews.at(-1)?.operation).toMatchObject({ type: 'replace', schedule: { mode: 'due-date', dueDate: '2026-12-04' } })
   await page.getByTestId('plan-schedule-cancel').click()
+  await expect(calendar.getByTestId('plan-calendar-unscheduled').getByTestId('plan-calendar-card')).toBeFocused()
+
+  // A card with no dates moved into another month brings the month it started from back when the
+  // move is dropped, from Esc or from the review.
+  const month = calendar.getByTestId('plan-calendar-month')
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowUp')
+  await expect(month).toHaveText('2026年11月')
+  await expect(day('2026-11-26').getByTestId('plan-calendar-card')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(month).toHaveText('2026年12月')
+  await expect(calendar.getByTestId('plan-calendar-unscheduled').getByTestId('plan-calendar-card')).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowUp')
+  await expect(month).toHaveText('2026年11月')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => changes.previews.at(-1)?.operation).toMatchObject({ type: 'replace', schedule: { mode: 'due-date', dueDate: '2026-11-26' } })
+  await page.getByTestId('plan-schedule-cancel').click()
+  await expect(month).toHaveText('2026年12月')
   await expect(calendar.getByTestId('plan-calendar-unscheduled').getByTestId('plan-calendar-card')).toBeFocused()
 
   await day('2026-12-22').getByTestId('plan-calendar-card').focus()

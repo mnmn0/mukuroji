@@ -30,7 +30,7 @@ import {
 } from '../model/planScheduleEdit'
 import { TeamIssuesApiError } from '../../../issues/api/errors'
 import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
-import { planLayouts, resolvePlanCalendarDate, type PlanLayout } from '../model/planCalendar'
+import { planLayouts, type PlanLayout } from '../model/planCalendar'
 import { PlanCalendar } from './PlanCalendar'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
@@ -184,10 +184,10 @@ export function PlanView({
   }
 
   /** Asks the server what a date change would do, and shows it for confirmation. */
-  const reviewOperation = (row: PlanRow, operation: WorkItemScheduleOperation) => {
+  const reviewOperation = (row: PlanRow, operation: WorkItemScheduleOperation, startMonth?: string) => {
     if (!scheduleChange) return
     focusAfterReview.current = { rowKey: `${row.workItem.teamId}:${row.workItem.id}`, keepWhileReloading: false }
-    const change: PendingScheduleChange = { row, operation, status: 'loading' }
+    const change: PendingScheduleChange = { row, operation, status: 'loading', ...(startMonth ? { startMonth } : {}) }
     setPending(change)
     scheduleChange.preview(row.workItem, operation).then(
       (preview) => setPending((current) => current === change ? { ...change, status: 'ready', preview } : current),
@@ -198,12 +198,11 @@ export function PlanView({
   }
 
   /**
-   * Drops the change under review. On the calendar the month goes back to the Work Item's own
-   * date, since a keyboard move may have turned it to another month.
+   * Drops the change under review. On the calendar the month goes back to the one shown when the
+   * change began, since a keyboard move may have turned it to another month.
    */
   const cancelPending = () => {
-    const date = pending && layout === 'calendar' ? resolvePlanCalendarDate(pending.row) : undefined
-    if (date) setCalendarMonth(date.slice(0, 7))
+    if (pending?.startMonth && layout === 'calendar') setCalendarMonth(pending.startMonth)
     setPending(undefined)
   }
 
@@ -459,6 +458,8 @@ type PendingScheduleChange = {
   status: 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'stale'
   /** What the server says the change does, once previewed. */
   preview?: WorkItemScheduleChangePreview
+  /** Month the calendar showed when the change began, shown again if it is cancelled. */
+  startMonth?: string
 }
 
 /** Props of {@link PlanSchedulePreview}. */

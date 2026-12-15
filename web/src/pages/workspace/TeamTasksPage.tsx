@@ -4,7 +4,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
-import { readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
+import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
@@ -82,7 +82,11 @@ export function TeamTasksPage() {
       <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
         {layout === 'calendar' && calendarSettings.error ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">
-            <span>{t('plan.calendar.weekStartError')}</span>
+            <span>
+              {calendarSettings.settings
+                ? t('plan.calendar.weekStartReloadError').replace('{day}', t(planWeekdayKeys[calendarSettings.settings.weekStartDay] ?? 'plan.calendar.day.mon'))
+                : t('plan.calendar.weekStartError')}
+            </span>
             <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={calendarSettings.retry} type="button">
               {t('plan.retry')}
             </button>

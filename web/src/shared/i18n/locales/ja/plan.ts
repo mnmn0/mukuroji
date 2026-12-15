@@ -75,4 +75,5 @@ export const planMessages = {
   'plan.calendar.day.fri': '金',
   'plan.calendar.day.sat': '土',
   'plan.calendar.weekStartError': 'Workspace の週の始まりを読めなかったため、月曜始まりで表示しています。',
+  'plan.calendar.weekStartReloadError': 'Workspace の週の始まりを読み直せなかったため、前回読み込んだ設定（{day}曜始まり）で表示しています。',
 } as const
