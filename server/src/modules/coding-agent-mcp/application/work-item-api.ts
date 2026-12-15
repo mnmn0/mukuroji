@@ -65,15 +65,26 @@ export type AgentTaskFilters = {
 /** Agent Run as returned by the public API. */
 export type AgentRunRecord = AgentRun
 
-/** Team Agent settings as returned by the public API, with the Project runtime policies of the Team. */
+/**
+ * Team Agent settings as returned by the public API, with the Project runtime policies of the Team
+ * and its cost-limited Work Items. AI cost amounts never reach the agent.
+ */
 export type AgentSettingsRecord =
-  Omit<AgentSettings, 'fileFailedRunsToTriage' | 'fileStalledRunsToTriage' | 'notifyAssigneeOfRunEvents' | 'artifactRepositories'> & {
+  Omit<
+    AgentSettings,
+    'fileFailedRunsToTriage' | 'fileStalledRunsToTriage' | 'notifyAssigneeOfRunEvents' | 'artifactRepositories' | 'workItemCostLimitMicroUsd'
+  > & {
     /**
      * Runtimes each Project allows, per Project ID the credential can view. A Project that is
      * absent allows every runtime; a listed Project rejects any other runtime with
      * `runtime_not_allowed`.
      */
     projectAllowedRuntimes: Record<string, AgentRunRuntime[]>
+    /**
+     * Tasks whose AI cost reached their limit (ADR 0149); starting, resuming, or taking over a run on
+     * them fails with `cost_limit_exceeded`. Empty from a server older than the limit.
+     */
+    costLimitedWorkItemIds: string[]
   }
 
 /** Input that claims a task for this agent instance. */

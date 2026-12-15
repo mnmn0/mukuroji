@@ -188,6 +188,9 @@ const contextSchema = z.object({
   // Servers older than the Project agent policy omit it, and then every Project allows every runtime.
   // Every Project of the Team may narrow its runtimes, so only the response size bounds the map.
   projectAllowedRuntimes: z.record(identifier, z.array(z.enum(AGENT_RUN_RUNTIMES)).min(1).max(AGENT_RUN_RUNTIMES.length)).default({}),
+  // Servers older than the AI cost limit omit it, and then no task is limited. Like the map above,
+  // only the response size bounds the list.
+  costLimitedWorkItemIds: z.array(identifier).default([]),
 })
 /** Linked Document entry of `GET work-items/{id}/documents`. */
 export const linkedDocumentSchema: z.ZodType<AgentTaskDocument> = z.object({ id: identifier, title: z.string() })
@@ -376,6 +379,7 @@ export function createAgentWorkItemApi(
         ...(context?.brief === undefined ? {} : { brief: context.brief }),
         projectBriefs: context?.projectBriefs ?? {},
         projectAllowedRuntimes: context?.projectAllowedRuntimes ?? {},
+        costLimitedWorkItemIds: context?.costLimitedWorkItemIds ?? [],
       }
     },
     /** Reads a task's acceptance criteria; a server older than the endpoint has none. */

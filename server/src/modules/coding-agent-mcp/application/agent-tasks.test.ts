@@ -270,7 +270,7 @@ function fixture(initial: AgentTask[] = [task()], overrides: Partial<AgentWorkIt
       return api.getRun(runId)
     },
     async agentSettings() {
-      return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {} }
+      return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [] }
     },
     async acceptanceCriteria() { return [] },
     async effort() { return undefined },
@@ -305,7 +305,7 @@ describe('agent task lifecycle', () => {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
           readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
-          projectAllowedRuntimes: { locked: ['codex'] },
+          projectAllowedRuntimes: { locked: ['codex'] }, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -327,7 +327,7 @@ describe('agent task lifecycle', () => {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
           readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
-          projectAllowedRuntimes: { locked: ['codex'] },
+          projectAllowedRuntimes: { locked: ['codex'] }, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -338,13 +338,57 @@ describe('agent task lifecycle', () => {
     })
   })
 
+  test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {
+    const settings = fixture().api.agentSettings
+    let costLimitedWorkItemIds: string[] = []
+    const rows = [task('paused', { priority: 'high' }), task('limited', { priority: 'high' }), task('open', { priority: 'low' })]
+    const { service } = fixture(rows, {
+      async agentSettings() { return { ...(await settings()), resumableStatusIds: ['coding'], costLimitedWorkItemIds } },
+    })
+    const started = await service.transition('paused', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000501')
+    if (!('run' in started)) throw new Error('start_task must return a run.')
+    await service.finishRun(started.run.runId, 'paused', '00000000-0000-4000-8000-000000000502')
+    expect(await service.next({})).toMatchObject({ action: 'resume', task: { id: 'paused' } })
+    // The server would refuse both, so neither is offered and both are reported.
+    costLimitedWorkItemIds = ['paused', 'limited']
+    expect(await service.next({})).toMatchObject({
+      action: 'start',
+      task: { id: 'open' },
+      skipped: [{ taskId: 'paused', reason: 'cost_limit_exceeded' }, { taskId: 'limited', reason: 'cost_limit_exceeded' }],
+    })
+  })
+
+  test('tells the agent to hand off and finish once its run\'s task reached the AI cost limit (ADR 0149)', async () => {
+    const settings = fixture().api.agentSettings
+    let costLimitedWorkItemIds: string[] = []
+    let contextUnavailable = false
+    const { service } = fixture([task('one')], {
+      async agentSettings() {
+        if (contextUnavailable) throw new AgentTaskError('unavailable', 'Down', true)
+        return { ...(await settings()), costLimitedWorkItemIds }
+      },
+    })
+    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000601')
+    if (!('run' in started)) throw new Error('start_task must return a run.')
+    expect(await service.report('one', { message: 'Halfway' }, '00000000-0000-4000-8000-000000000602', started.run.runId))
+      .not.toHaveProperty('costLimitNotice')
+    costLimitedWorkItemIds = ['one']
+    expect(await service.report('one', { message: 'Tests pass', kind: 'verification' }, '00000000-0000-4000-8000-000000000603'))
+      .toMatchObject({ report: { sequence: 2 }, costLimitNotice: expect.stringContaining('handoff') })
+    // The report is saved before the limit is read, so an unreadable context only drops the notice.
+    contextUnavailable = true
+    const saved = await service.report('one', { message: 'Still going' }, '00000000-0000-4000-8000-000000000604', started.run.runId)
+    expect(saved).toMatchObject({ report: { sequence: 3 } })
+    expect(saved).not.toHaveProperty('costLimitNotice')
+  })
+
   test('offers a paused started task for resume before new work and resumes it with a linked run', async () => {
     const rows = [task('paused', { priority: 'low' }), task('fresh', { priority: 'high' })]
     const { service, records } = fixture(rows, {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -408,7 +452,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -459,7 +503,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -515,7 +559,7 @@ describe('agent task lifecycle', () => {
   test('offers only tasks in a ready status and returns the Team and Project briefs', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, brief: 'Run bun test.', projectBriefs: { web: 'Add a story.' }, projectAllowedRuntimes: {},
+      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, brief: 'Run bun test.', projectBriefs: { web: 'Add a story.' }, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     }
     const rows = [task('todo-first', { priority: 'high' }), task('ready-later', { workflowStatusId: 'ready', priority: 'low' })]
     const { api, service } = fixture(rows, { async agentSettings() { return settings } })
@@ -570,7 +614,7 @@ describe('agent task lifecycle', () => {
   test('skips tasks without acceptance criteria when the Team requires them and marks criteria by ID', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'acceptance', projectBriefs: {}, projectAllowedRuntimes: {},
+      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'acceptance', projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     }
     const criteria = [
       { id: 'a'.repeat(32), text: 'Tests pass', satisfied: false },

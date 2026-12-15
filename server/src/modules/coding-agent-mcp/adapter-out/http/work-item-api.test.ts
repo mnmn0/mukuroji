@@ -142,7 +142,7 @@ test('reads Ready statuses and briefs from agent-context alongside the run setti
       return Response.json({
         schemaVersion: 1, teamId: 'team', revision: 4, readyStatusIds: ['ready'], requireAcceptanceCriteria: true,
         acceptanceCriteriaFieldId: 'criteria', brief: 'Run tests.', projectBriefs: { web: 'Use Storybook.' },
-        projectAllowedRuntimes: { web: ['codex'] },
+        projectAllowedRuntimes: { web: ['codex'] }, costLimitedWorkItemIds: ['task-9'],
       })
     }
     return Response.json({ status: 500, code: 'internal_error', retryable: false }, { status: 500 })
@@ -151,6 +151,7 @@ test('reads Ready statuses and briefs from agent-context alongside the run setti
     schemaVersion: 1, teamId: 'team', revision: 4, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, acceptNewRuns: true,
     readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'criteria',
     brief: 'Run tests.', projectBriefs: { web: 'Use Storybook.' }, projectAllowedRuntimes: { web: ['codex'] },
+    costLimitedWorkItemIds: ['task-9'],
   })
   const mismatched = createAgentWorkItemApi(config, async (url) => Response.json(url.pathname === '/api/v1/agent-settings'
     ? { schemaVersion: 1, teamId: 'team', revision: 4, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true }
