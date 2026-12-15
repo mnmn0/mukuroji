@@ -177,7 +177,7 @@ describe('Agent Run domain', () => {
       .toMatchObject({ acceptNewRuns: false })
     expect(() => readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: 'no' }))
       .toThrow(AgentRunError)
-    // The AI cost limit per Work Item is optional; when sent, it is a positive integer of micro USD up to 1,000,000 USD.
+    // The AI cost limit per Work Item is optional; when sent, it is a whole number of cents in micro USD, from 0.01 to 1,000,000 USD.
     expect(readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd: 5_000_000 }))
       .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
     for (const workItemCostLimitMicroUsd of [0, -1, 1.5, 5_000_001, '5000000', null, 1_000_000_000_001]) {
