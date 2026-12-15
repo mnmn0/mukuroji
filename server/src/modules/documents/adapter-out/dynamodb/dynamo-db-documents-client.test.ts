@@ -2047,6 +2047,62 @@ test('binds a version approval request to the edit permission and the pinned ver
   )
 })
 
+test('reserves each checklist item for one Work Item, and only an editor while the item exists', async () => {
+  const memory = createMemoryDocumentClient()
+  const client = createClient(memory, () => new Date('2026-07-18T00:00:00.000Z'))
+  const created = await client.create({
+    workspaceId: 'workspace-1',
+    access: ownerAccess,
+    kind: 'page',
+    scope: { type: 'workspace' },
+    title: 'Minutes',
+    blocks: [{ id: 'actions', type: 'checklist', items: [{ id: 'item-1', text: 'Send', checked: false }] }],
+  })
+  const source = { kind: 'checklist-item', documentId: created.id, blockId: 'actions', itemId: 'item-1' } as const
+  const reserve = async (
+    workItemId: string,
+    access: DocumentAccessContext = ownerAccess,
+    replacing?: { teamId: string, workItemId: string },
+  ) => {
+    const { transactItems } = await client.prepareWorkItemConversionTransactWrite({
+      workspaceId: 'workspace-1',
+      source,
+      access,
+      teamId: 'core-team',
+      workItemId,
+      createdAt: '2026-07-18T00:00:00.000Z',
+      ...(replacing ? { replacing } : {}),
+    })
+    await memory.client.send(new TransactWriteCommand({ TransactItems: transactItems }))
+  }
+
+  expect(await client.findWorkItemConversion('workspace-1', source)).toBeUndefined()
+  await expect(reserve('web-viewer', { memberKey: 'viewer@example.com', workspaceRole: 'guest' }))
+    .rejects.toMatchObject({ status: 403 })
+  await expect(client.prepareWorkItemConversionTransactWrite({
+    workspaceId: 'workspace-1',
+    source: { ...source, itemId: 'gone' },
+    access: ownerAccess,
+    teamId: 'core-team',
+    workItemId: 'web-gone',
+    createdAt: '2026-07-18T00:00:00.000Z',
+  })).rejects.toMatchObject({ status: 409, code: 'DocumentWorkItemSourceNotFound' })
+
+  await reserve('web-first')
+  expect(await client.findWorkItemConversion('workspace-1', source))
+    .toEqual({ teamId: 'core-team', workItemId: 'web-first' })
+  // A second member's create for the same item fails its reservation.
+  await expect(reserve('web-second')).rejects.toThrow()
+  expect(await client.findWorkItemConversion('workspace-1', source))
+    .toEqual({ teamId: 'core-team', workItemId: 'web-first' })
+  // Once the reserved Work Item is gone, only a create replacing that reservation may take it.
+  await expect(reserve('web-third', ownerAccess, { teamId: 'core-team', workItemId: 'web-other' }))
+    .rejects.toThrow()
+  await reserve('web-third', ownerAccess, { teamId: 'core-team', workItemId: 'web-first' })
+  expect(await client.findWorkItemConversion('workspace-1', source))
+    .toEqual({ teamId: 'core-team', workItemId: 'web-third' })
+})
+
 test('reconstructs retained version deltas across paginated Query results', async () => {
   const memory =
     createMemoryDocumentClient()
@@ -9526,6 +9582,13 @@ function matchesCondition(
   }
   if (condition === 'clientId = :clientId') {
     return current?.clientId === values[':clientId']
+  }
+  if (condition === 'attribute_not_exists(recordKey)') {
+    return current === undefined
+  }
+  if (condition === 'teamId = :replacedTeamId AND workItemId = :replacedWorkItemId') {
+    return current?.teamId === values[':replacedTeamId'] &&
+      current?.workItemId === values[':replacedWorkItemId']
   }
   if (
     condition.includes(

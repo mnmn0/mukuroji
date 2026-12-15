@@ -44,6 +44,7 @@ import {
   type DocumentVersionDetail,
   type DocumentVersionReason,
   type DocumentVersionsResponse,
+  type DocumentWorkItemSource,
   type WhiteboardContent,
 } from '@mukuroji/contracts'
 import { PLANNING_STORAGE_SCHEMA_VERSION } from '../../../planning'
@@ -86,6 +87,8 @@ import type {
   PrepareDocumentVersionApprovalRequest,
   PrepareDocumentOperationsResponse,
   PrepareDocumentWorkItemDeletionFenceRequest,
+  PrepareDocumentWorkItemConversionRequest,
+  DocumentWorkItemConversion,
   RenderedDocumentExport,
   ResolvedDocumentPublicShare,
   ResolvedDocumentSearchAccess,
@@ -151,6 +154,10 @@ import {
   isWorkItemCompletionRelationId,
   planWorkItemCompletionOperations,
 } from '../../domain/work-item-completion'
+import {
+  documentWorkItemSourceElementKey,
+  hasDocumentWorkItemSource,
+} from '../../domain/work-item-conversion'
 import {
   resolveDocumentCapabilities,
   type DocumentAccessSubject,
@@ -805,6 +812,28 @@ type StoredPublicLinkItem = {
 }
 
 /**
+ * Reservation row of one Document element converted into a Work Item (ADR 0151).
+ */
+type StoredDocumentWorkItemConversionItem = {
+  /** Canonical Workspace partition key. */
+  workspaceId: string
+  /** `DOCUMENT_WORK_ITEM#<documentId>#<elementKey>` sort key. */
+  recordKey: string
+  /** Row discriminator. */
+  entryType: 'document-work-item-conversion'
+  /** Row schema version. */
+  schemaVersion: 1
+  /** Document that holds the element. */
+  documentId: string
+  /** Team of the Work Item. */
+  teamId: string
+  /** Team-local Work Item ID. */
+  workItemId: string
+  /** Instant the Work Item was created. */
+  createdAt: string
+}
+
+/**
  * Backlink query 用の denormalized row です。
  */
 type StoredDocumentBacklinkItem = {
@@ -940,6 +969,15 @@ type WorkItemBacklinkTargetDelta = {
 export type DocumentVersionApprovalTransactWrite = {
   /** Condition checks to add to the approval creation transaction. */
   conditionChecks: NonNullable<TransactWriteCommandInput['TransactItems']>
+}
+
+/** DynamoDB transaction contribution that reserves one Document element for its Work Item. */
+export type DocumentWorkItemConversionTransactWrite = {
+  /**
+   * Reservation put first, then the condition checks that keep the creator's edit access. The
+   * put fails its condition when the element was converted meanwhile.
+   */
+  transactItems: NonNullable<TransactWriteCommandInput['TransactItems']>
 }
 
 /** DynamoDB transaction contribution used to fence Work Item deletion. */
@@ -2904,6 +2942,104 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
             },
             ConditionExpression: 'attribute_exists(#version.#name)',
             ExpressionAttributeNames: { '#version': 'version', '#name': 'name' },
+          },
+        },
+        ...authorizationGuardConditionChecks(guards),
+      ],
+    }
+  }
+
+  /**
+   * Reads the Work Item a Document element was converted into (ADR 0151).
+   *
+   * @param workspaceId - Canonical Workspace ID.
+   * @param source - Checklist item or Whiteboard note.
+   * @returns The reserved Work Item, or undefined when the element was never converted.
+   */
+  async findWorkItemConversion(
+    workspaceId: string,
+    source: DocumentWorkItemSource,
+  ): Promise<DocumentWorkItemConversion | undefined> {
+    await this.ensureTable()
+    assertIdentifier(workspaceId, 'workspaceId')
+    const result = await this.client.send(new GetCommand({
+      TableName: this.tableName,
+      Key: { workspaceId, recordKey: workItemConversionKey(source) },
+      ConsistentRead: true,
+    }))
+    if (result.Item === undefined) return undefined
+    const teamId: unknown = result.Item.teamId
+    const workItemId: unknown = result.Item.workItemId
+    if (
+      result.Item.entryType !== 'document-work-item-conversion' ||
+      result.Item.documentId !== source.documentId ||
+      typeof teamId !== 'string' ||
+      typeof workItemId !== 'string'
+    ) {
+      throw new DocumentError(
+        503,
+        'DocumentWorkItemConversionUnreadable',
+        'The stored Work Item conversion of this Document element cannot be read.',
+      )
+    }
+    return { teamId, workItemId }
+  }
+
+  /**
+   * Builds the transaction items that reserve a Document element for the Work Item created in
+   * the same transaction (ADR 0151). The creator must be able to edit the Document, and the
+   * element must exist.
+   *
+   * @param input - Element, creator access, and the Work Item it is reserved for.
+   * @returns The reservation put and the creator's access guards.
+   */
+  async prepareWorkItemConversionTransactWrite(
+    input: PrepareDocumentWorkItemConversionRequest,
+  ): Promise<DocumentWorkItemConversionTransactWrite> {
+    await this.ensureTable()
+    const authorization = await this.requireMutableDocument(
+      input.workspaceId,
+      input.source.documentId,
+      input.access,
+      'edit',
+    )
+    if (!hasDocumentWorkItemSource(authorization.documentRow.document, input.source)) {
+      throw new DocumentError(
+        409,
+        'DocumentWorkItemSourceNotFound',
+        'The checklist item or Whiteboard note no longer exists.',
+      )
+    }
+    const guards = mergeAuthorizationGuards(
+      input.workspaceId,
+      input.access.authorizationSnapshots,
+      documentAuthorizationSnapshotGuards(this.tableName, input.workspaceId, [authorization]),
+    )
+    const item = {
+      workspaceId: input.workspaceId,
+      recordKey: workItemConversionKey(input.source),
+      entryType: 'document-work-item-conversion',
+      schemaVersion: 1,
+      documentId: input.source.documentId,
+      teamId: input.teamId,
+      workItemId: input.workItemId,
+      createdAt: input.createdAt,
+    } satisfies StoredDocumentWorkItemConversionItem
+    return {
+      transactItems: [
+        {
+          Put: {
+            TableName: this.tableName,
+            Item: item,
+            ...(input.replacing
+              ? {
+                  ConditionExpression: 'teamId = :replacedTeamId AND workItemId = :replacedWorkItemId',
+                  ExpressionAttributeValues: {
+                    ':replacedTeamId': input.replacing.teamId,
+                    ':replacedWorkItemId': input.replacing.workItemId,
+                  },
+                }
+              : { ConditionExpression: 'attribute_not_exists(recordKey)' }),
           },
         },
         ...authorizationGuardConditionChecks(guards),
@@ -7587,6 +7723,16 @@ function documentChildKey(
   documentId: string,
 ): string {
   return `${documentChildPrefix(parentId)}${encodeKeyPart(documentId)}`
+}
+
+/**
+ * Builds the sort key of a Document element's Work Item conversion row.
+ *
+ * @param source - Checklist item or Whiteboard note.
+ * @returns Sort key unique to the element.
+ */
+function workItemConversionKey(source: DocumentWorkItemSource): string {
+  return `DOCUMENT_WORK_ITEM#${encodeKeyPart(source.documentId)}#${documentWorkItemSourceElementKey(source)}`
 }
 
 function versionKey(documentId: string, revision: number): string {

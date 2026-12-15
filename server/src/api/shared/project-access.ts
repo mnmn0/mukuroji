@@ -803,6 +803,21 @@ const DYNAMODB_THROTTLING_ERROR_CODES: ReadonlySet<string> = new Set([
  * @param error - Error raised by the operation.
  * @returns The HTTP error response.
  */
+/**
+ * HTTP status of each error a Work Item create from a Document element can end with (ADR 0151).
+ */
+const documentWorkItemConversionErrorStatuses = new Map<string, 400 | 403 | 404 | 409 | 503>([
+  ['InvalidDocumentWorkItemSource', 400],
+  ['DocumentWorkItemSourceRequiresIdempotencyKey', 400],
+  ['DocumentEditDenied', 403],
+  ['DocumentNotFound', 404],
+  ['DocumentWorkItemSourceNotFound', 409],
+  ['DocumentWorkItemSourceConverted', 409],
+  ['DocumentAuthorizationChanged', 409],
+  ['DocumentAuthorizationConflict', 409],
+  ['DocumentWorkItemConversionUnreadable', 503],
+])
+
 export function toProjectDataErrorResponse(c: Context, error: unknown) {
   if (error instanceof WorkspaceAccessError) {
     return toWorkspaceAccessErrorResponse(c, error)
@@ -940,6 +955,11 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
 
   if (error.code === 'IdempotentWorkItemCreateConflict') {
     return c.json({ code: error.code, message: error.message }, 409)
+  }
+
+  const documentConversionStatus = documentWorkItemConversionErrorStatuses.get(error.code)
+  if (documentConversionStatus !== undefined) {
+    return c.json({ code: error.code, message: error.message }, documentConversionStatus)
   }
 
   if (error.code === 'PlanningWorkItemScopeMismatch') {

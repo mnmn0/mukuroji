@@ -1125,6 +1125,12 @@ export type CreateTeamIssueRequestBody = PublicCreateTeamIssueRequestBody & {
   idempotentIssueId?: string
   /** 既存 row と同一 request か検証する SHA-256 digest です。 */
   idempotentRequestDigest?: string
+  /**
+   * Reservation of the Document element the Work Item is made from, first, then the creator's
+   * Document access guards (ADR 0151). A failed reservation is reported as
+   * `DocumentWorkItemSourceConverted` so the caller can return the Work Item reserved first.
+   */
+  documentConversionTransactItems?: NonNullable<TransactWriteCommandInput['TransactItems']>
 }
 
 /** Creates a revision fence for an existing canonical Work Item reference.
@@ -2871,6 +2877,8 @@ export class DynamoDbTeamIssuesClient {
       entry.transactWriteItem
     )
     let requestConversionItemCount = 0
+    const documentConversionTransactItems = input.documentConversionTransactItems ?? []
+    let documentConversionStartIndex = -1
 
     try {
       const sourceRequestIssueId = sourceRequestId
@@ -3029,6 +3037,13 @@ export class DynamoDbTeamIssuesClient {
         ),
         planningFenceEntry,
       )
+      documentConversionStartIndex = resolveConfigurationConditionStartIndex(2, auditPut) +
+        configurationConditionChecks.length +
+        authorizationConditionChecks.length +
+        (newWorkItemProjectConditionCheck ? 1 : 0) +
+        requestConversionItems.length +
+        (planningRevisionMutation ? 1 : 0) +
+        (triageAcceptance?.transactItems.length ?? 0)
       await this.documentClient.send(
         new TransactWriteCommand({
           TransactItems: [
@@ -3058,6 +3073,7 @@ export class DynamoDbTeamIssuesClient {
             ...requestConversionItems,
             ...(planningRevisionMutation ? [planningRevisionMutation] : []),
             ...(triageAcceptance?.transactItems ?? []),
+            ...documentConversionTransactItems,
             // Last, so the indexes callers use to classify cancellations stay unchanged.
             ...(key
               ? [createWorkItemKeyReservationPut(
@@ -3144,6 +3160,25 @@ export class DynamoDbTeamIssuesClient {
             idempotentRequestDigest,
           )
           if (replayed) return { ...replayed, idempotentReplay: true }
+        }
+        if (
+          documentConversionTransactItems.length > 0 &&
+          isTransactionConditionalFailureAt(error, documentConversionStartIndex)
+        ) {
+          throw new ProjectDataError(
+            409,
+            'DocumentWorkItemSourceConverted',
+            'The Document element was converted into a Work Item meanwhile.',
+          )
+        }
+        if (documentConversionTransactItems.some((_, index) =>
+          index > 0 && isTransactionConditionalFailureAt(error, documentConversionStartIndex + index)
+        )) {
+          throw new ProjectDataError(
+            409,
+            'DocumentAuthorizationChanged',
+            'Document access changed while the Work Item was created. Reload and try again.',
+          )
         }
         if (sourceRequestId) {
           const existingSourceIssue = await this.findTeamIssueItem(

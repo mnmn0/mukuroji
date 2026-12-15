@@ -1,0 +1,72 @@
+# 0151. ドキュメントの項目ごとに Work Item への変換を予約し、2 人目には予約済みの Work Item を返す
+
+- 状態: 提案
+- 日付: 2026-12-15
+- 関連: Issue #920、ADR 0142（Web の Work Item 作成の冪等性）、ADR 0053（Work Item の完了をドキュメントの項目に反映する）
+
+## 背景
+
+ドキュメントのチェック項目（宿題）とホワイトボードの付箋は、「Work Item にする」で Work Item にでき、項目には
+`checklist-item:<blockId>:<itemId>` または `whiteboard-note:<objectId>` の relation で Work Item がリンクされる。
+
+Web は作成前に最新のドキュメントを読み、リンク済みなら作らない。しかし、作成とリンクは別の要求で、作成の ID は
+ADR 0142 により実行者と Idempotency-Key ごとに決まる。そのため 2 人がほぼ同時に同じ項目を変換すると、両方が未リンクの状態を
+読んでから作成まで進み、Work Item が 2 件できる。リンクは relation の検査で 1 件だけ残り、もう 1 件はどこにもリンクされない。
+
+Work Item は Team ごとの partition に保存され、2 人が別の Team を選ぶこともあるので、Work Item ID を項目から決めるだけでは
+重複を防げない。まだ一度もデプロイしていないので、既存のデータと API の互換性は考えない。
+
+## 決定
+
+### 予約 row
+
+- Documents table の Workspace partition（`workspaceId`）に、項目ごとの予約 row を置く。sort key は
+  `DOCUMENT_WORK_ITEM#<documentId>#<要素 key>`。要素 key はチェック項目が `item:<blockId>:<itemId>`、付箋が
+  `object:<objectId>` で、各 ID は URI エンコードする。
+- row は `entryType: 'document-work-item-conversion'`、`schemaVersion: 1`、`documentId`、`teamId`、`workItemId`、`createdAt` を持つ。
+- 予約 row は Work Item の作成と同じ `TransactWriteItems` で、`attribute_not_exists(recordKey)` を条件に書く。
+  作成と予約は一緒に確定するか、一緒に失敗する。予約だけ残る、または予約のない Work Item だけ残る状態は作らない。
+- 同じ transaction に、作成者がドキュメントを編集できることの認可 guard（ADR 0144 などと同じ Document の
+  authorization snapshot）を ConditionCheck で入れる。予約の前に、作成者に編集権限があり、項目がドキュメントに
+  まだあることを server で確かめる。
+
+### API
+
+- Web の `POST /api/teams/:teamId/issues` は、本文に任意の `documentSource`（チェック項目または付箋）を受け取る。
+  Public API の作成は受け取らない。`documentSource` には `Idempotency-Key` が必須（ない場合は 400
+  `DocumentWorkItemSourceRequiresIdempotencyKey`）。予約する Work Item ID は ADR 0142 の決まる ID を使う。
+- 要求の digest（ADR 0142）は `documentSource` を含めて計算する。
+- 処理の順は次のとおり。
+  1. ADR 0142 の自分の送り直しのリプレイ。
+  2. 予約 row を強い整合性で読む。あれば、その Work Item を返す（Team の設定や要求の値は検査しない）。返す前に、
+     ADR 0142 のリプレイと同じく、予約された Team で今の閲覧権限を求め、検索文書を今の行から直す。
+     応答は 201 で、作成者がほかの人でも、別の Team でも同じ。
+  3. なければ、編集権限と項目の存在を確かめて、予約 row を含めて作成する。
+  4. 作成の transaction が予約の条件で失敗した（ほかの人が先に確定した）ときは、adapter が 409
+     `DocumentWorkItemSourceConverted` を返し、route は予約 row を読み直してその Work Item を返す。
+     認可 guard の失敗は 409 `DocumentAuthorizationChanged` で区別する。
+- 予約された Work Item が削除されて読めない（`TeamIssueNotFound`）ときは、その項目を変換し直せる。予約 row は、
+  読んだ予約と同じ `teamId`・`workItemId` を条件に上書きする。アーカイブ済みの Work Item は残っているので、そのまま返す。
+- Web は返った Work Item を今までどおり relation でリンクする。relation ID は項目で決まり、Web はリンク前に最新の
+  ドキュメントを読んで、同じ Work Item にリンク済みならリンクを送らないので、2 人目も同じリンクに落ち着く。
+
+## 検討した選択肢
+
+- 選択肢 A: Work Item ID を項目から決める。利点は row が増えないこと。欠点は Work Item ID が Team ごとなので、
+  別の Team を選んだ 2 人の重複を防げないこと。
+- 選択肢 B: Work Item の作成と relation の追加（ドキュメント本体の行の更新）を 1 つの transaction にする。利点はリンクまで
+  一体で確定すること。欠点はドキュメントの行・backlink row・relation 先の fence を Work Item の作成に持ち込み、
+  ドキュメントの更新処理（revision、要素ごとの revision、操作の冪等性）を二重に持つこと。
+- 選択肢 C（採用）: 項目ごとの予約 row を Work Item の作成と同じ transaction に入れる。リンクは今までどおり別の要求だが、
+  予約があるのでリンクされない Work Item は残らない（リンクに失敗しても、次の変換は予約済みの Work Item にリンクする）。
+
+## 結果
+
+- 同じ項目から Work Item が 2 件できない。別の項目の変換は別の row なので並行してできる。
+- ページの再読み込みやサインアウトを挟んで作り直しても、項目から作った Work Item にリンクする。利用者ガイドの
+  「作り直す前に一覧で確かめる」注意は不要になった。
+- 2 人目は自分が入力したタイトルや担当ではなく、先に作られた Work Item を受け取る。
+- 予約された Work Item を閲覧できない人が変換すると 403 になり、その項目からは作れない。
+- 予約 row はドキュメントや項目が消えても残る（ドキュメントは削除せずアーカイブするため）。Workspace の削除では
+  Documents table の Workspace partition ごと消える。
+- 予約 row を消す、または Work Item 以外の変換先を足すときは、新しい ADR を作る。

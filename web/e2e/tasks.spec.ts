@@ -5228,6 +5228,10 @@ test.describe('authenticated task page', () => {
     expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
     expect(creates.keys[1]).toBe(creates.keys[0])
     expect(creates.bodies[1]).toBe(creates.bodies[0])
+    // The create names the item, so the server returns a Work Item another member made from it.
+    expect(JSON.parse(creates.bodies[0] ?? '{}')).toMatchObject({
+      documentSource: { kind: 'checklist-item', documentId: 'refero-weekly' },
+    })
     expect(creates.stored).toBe(1)
     expect(creates.projectIds).toEqual(['refero'])
     // The item is linked to the Work Item the first create stored, and opens it.

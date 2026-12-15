@@ -1,0 +1,170 @@
+import { afterEach, expect, test } from 'bun:test'
+import {
+  createDefaultDueDateWorkItemSchedule,
+  type DocumentWorkItemSource,
+} from '@mukuroji/contracts'
+import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
+import { ProjectDataError } from '../../../directory/project-data-error'
+import type { PrepareDocumentWorkItemConversionRequest } from '../../../documents'
+import type { CreateTeamIssueRequestBody } from '../../adapter-out/dynamodb/work-item-client'
+
+const {
+  app,
+  configureFakeProjectClients,
+  createDocumentFake,
+  resetTestApp,
+  setTestAppDependencies,
+} = createApiTestHarness()
+
+afterEach(() => {
+  resetTestApp()
+})
+
+const source: DocumentWorkItemSource = {
+  kind: 'checklist-item',
+  documentId: 'minutes',
+  blockId: 'actions',
+  itemId: 'item-1',
+}
+
+const reservationPut = {
+  Put: { TableName: 'DocumentsTable', Item: { recordKey: 'DOCUMENT_WORK_ITEM#minutes#item:actions:item-1' } },
+}
+
+/**
+ * Sends a Web create for the checklist item.
+ *
+ * @param headers - Extra request headers.
+ * @param documentSource - Element the Work Item is made from.
+ * @returns The response.
+ */
+function create(
+  headers: Record<string, string> = { 'Idempotency-Key': 'item-1-key' },
+  documentSource: unknown = source,
+) {
+  return app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      ...headers,
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Send the minutes',
+      workflowStatusId: 'todo',
+      documentSource,
+    }),
+  })
+}
+
+test('reserves the element in the same transaction as the Work Item it creates', async () => {
+  const sends: CreateTeamIssueRequestBody[] = []
+  const reservations: PrepareDocumentWorkItemConversionRequest[] = []
+  configureFakeProjectClients(true, {
+    issueCreateHook(input) {
+      sends.push({ ...input })
+    },
+  })
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async findWorkItemConversion() {
+        return undefined
+      },
+      async prepareWorkItemConversionTransactWrite(request) {
+        reservations.push(request)
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(201)
+  expect(reservations).toHaveLength(1)
+  expect(reservations[0]).toMatchObject({ source, teamId: 'core-team', workItemId: sends[0]?.idempotentIssueId })
+  expect(reservations[0]).not.toHaveProperty('replacing')
+  expect(sends[0]?.documentConversionTransactItems).toEqual([reservationPut])
+})
+
+test('returns the Work Item another member already made from the element without creating one', async () => {
+  const calls = configureFakeProjectClients(true)
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async findWorkItemConversion(_workspaceId, requested) {
+        expect(requested).toEqual(source)
+        return { teamId: 'core-team', workItemId: 'web-first' }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(201)
+  expect(await response.json()).toMatchObject({ issue: { id: 'web-first', teamId: 'core-team' } })
+  expect(calls.issueCreates).toEqual([])
+})
+
+test('returns the racing member\'s Work Item when the reservation is taken during the create', async () => {
+  let reserved: { teamId: string, workItemId: string } | undefined
+  configureFakeProjectClients(true, {
+    issueCreateHook() {
+      // The other member's transaction committed first.
+      reserved = { teamId: 'core-team', workItemId: 'web-other' }
+      throw new ProjectDataError(409, 'DocumentWorkItemSourceConverted', 'Converted meanwhile.')
+    },
+  })
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async findWorkItemConversion() {
+        return reserved
+      },
+      async prepareWorkItemConversionTransactWrite() {
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(201)
+  expect(await response.json()).toMatchObject({ issue: { id: 'web-other' } })
+})
+
+test('converts the element again when the Work Item it named no longer exists', async () => {
+  const reservations: PrepareDocumentWorkItemConversionRequest[] = []
+  const calls = configureFakeProjectClients(true, { detailMissingIssueIds: ['web-deleted'] })
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async findWorkItemConversion() {
+        return { teamId: 'core-team', workItemId: 'web-deleted' }
+      },
+      async prepareWorkItemConversionTransactWrite(request) {
+        reservations.push(request)
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(201)
+  expect(calls.issueCreates).toHaveLength(1)
+  expect(reservations[0]?.replacing).toEqual({ teamId: 'core-team', workItemId: 'web-deleted' })
+})
+
+test('refuses a create from an element without an Idempotency-Key or with a malformed source', async () => {
+  const calls = configureFakeProjectClients(true)
+  setTestAppDependencies({ documents: createDocumentFake() })
+
+  const withoutKey = await create({})
+  expect(withoutKey.status).toBe(400)
+  expect(await withoutKey.json()).toMatchObject({ code: 'DocumentWorkItemSourceRequiresIdempotencyKey' })
+
+  const malformed = await create(undefined, { kind: 'checklist-item', documentId: 'minutes' })
+  expect(malformed.status).toBe(400)
+  expect(await malformed.json()).toMatchObject({ code: 'InvalidDocumentWorkItemSource' })
+  expect(calls.issueCreates).toEqual([])
+})

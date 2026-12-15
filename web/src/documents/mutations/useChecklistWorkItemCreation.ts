@@ -2,7 +2,7 @@ import { useState } from 'react'
 import {
   createDefaultDueDateWorkItemSchedule,
   createDefaultUnscheduledWorkItemSchedule,
-  type CreateWorkItemInput,
+  type WebCreateWorkItemInput,
 } from '@mukuroji/contracts'
 import { TeamIssuesApiError } from '../../issues/api/errors'
 import { createTeamIssue } from '../../issues/api/workItems'
@@ -29,7 +29,7 @@ export type RetainedChecklistWorkItemCreate = {
   /** Team the request was sent to. */
   teamId: string
   /** Request body as first sent, built from the Team configuration of that time. */
-  request: CreateWorkItemInput
+  request: WebCreateWorkItemInput
 }
 
 /**
@@ -73,11 +73,19 @@ export type UseChecklistWorkItemCreationOptions = {
  * create, so a transient error cannot turn a supported backlog capture into a required-field
  * rejection; submitting again reads the configuration again.
  *
+ * The request names the element, so the server returns the Work Item already made from it,
+ * by anyone, instead of creating a second one (ADR 0151).
+ *
  * @param accessToken - Workspace API token.
+ * @param source - Checklist item or Whiteboard note the Work Item is made from.
  * @param input - Team, Project, title, owner, and optional deadline.
  * @returns The request body.
  */
-async function buildRequest(accessToken: string, input: ChecklistWorkItemInput): Promise<CreateWorkItemInput> {
+async function buildRequest(
+  accessToken: string,
+  source: DocumentWorkItemSource,
+  input: ChecklistWorkItemInput,
+): Promise<WebCreateWorkItemInput> {
   const configuration = await getWorkItemConfiguration(accessToken, {
     kind: 'team',
     teamId: input.teamId,
@@ -92,6 +100,7 @@ async function buildRequest(accessToken: string, input: ChecklistWorkItemInput):
   return {
     assignedProjectId: input.projectId,
     assigneeUserId: input.assigneeUserId,
+    documentSource: source,
     priority: 'medium',
     schedule: input.dueDate
       ? createDefaultDueDateWorkItemSchedule(input.dueDate)
@@ -143,7 +152,7 @@ export function useChecklistWorkItemCreation({
     const operationKey = checklistWorkItemCreateKey(source)
     const retained = retainedRequests?.get(operationKey)
     const sent = retained ?? {
-      request: await buildRequest(accessToken, input),
+      request: await buildRequest(accessToken, source, input),
       teamId: input.teamId,
     }
     if (shouldSend && !shouldSend()) throw new Error(errorMessage)

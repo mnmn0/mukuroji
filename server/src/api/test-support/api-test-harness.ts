@@ -856,6 +856,8 @@ function createDocumentFake(
     listBacklinks: unsupported,
     exportDocument: unsupported,
     prepareWorkItemDeletionFenceTransactWrite: unsupported,
+    findWorkItemConversion: unsupported,
+    prepareWorkItemConversionTransactWrite: unsupported,
     ...overrides,
   } satisfies Required<DocumentClient>
 }
