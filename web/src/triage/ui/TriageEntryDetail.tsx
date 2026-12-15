@@ -13,6 +13,7 @@ import type {
   WorkItemConfiguration,
 } from '@mukuroji/contracts'
 import {
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -235,6 +236,19 @@ export function TriageEntryDetail({
     /** Rows the operator is editing. */
     readonly draft: AcceptanceCriteriaDraft
   }>({ drafted: [], draft: { nextRowNumber: 1 } })
+  /**
+   * Latest criteria and action mode, for AI adoption callbacks that run after an awaited approval and
+   * would otherwise see the values from the render that started it.
+   */
+  const latestCriteriaStateRef = useRef<{
+    /** Criteria state as last rendered. */
+    readonly criteria: typeof criteria
+    /** Action mode as last rendered. */
+    readonly actionMode: TriageActionMode | undefined
+  }>({ criteria, actionMode })
+  useEffect(() => {
+    latestCriteriaStateRef.current = { criteria, actionMode }
+  }, [criteria, actionMode])
   /** Acceptance criteria from an adopted AI draft, used instead of the template when 起票 opens for that entry. */
   const aiSuggestedCriteriaRef = useRef<{
     /** Triage entry the AI draft was made for. */
@@ -306,10 +320,16 @@ export function TriageEntryDetail({
     readonly values: Readonly<Record<string, CustomFieldValue | null>>
   }>()
   const editedAcceptCustomFieldsKey = `${acceptFieldsEditorKey}:${selectedWorkItemType?.id ?? ''}`
-  const delegationCustomFieldValues: Readonly<Record<string, CustomFieldValue | null>> =
-    editedAcceptCustomFields?.key === editedAcceptCustomFieldsKey
-      ? { ...acceptCustomFieldValues, ...editedAcceptCustomFields.values }
-      : acceptCustomFieldValues
+  // Only fields of the selected Type that apply to the current Project reach the new Work Item, so
+  // only those count for the delegation check.
+  const delegationCustomFieldValues: Readonly<Record<string, CustomFieldValue | null>> = Object.fromEntries(
+    Object.entries(
+      editedAcceptCustomFields?.key === editedAcceptCustomFieldsKey
+        ? { ...acceptCustomFieldValues, ...editedAcceptCustomFields.values }
+        : acceptCustomFieldValues,
+    ).filter(([fieldId]) => acceptCustomFieldDefinitions.some((definition) =>
+      definition.id === fieldId && isCustomFieldApplicable(definition, projectId || undefined))),
+  )
 
   /**
    * Re-reads the custom field values from the 起票 form after the operator changes any control.
@@ -484,10 +504,11 @@ export function TriageEntryDetail({
 
   /** Returns whether the open 起票 form holds criteria that differ from what was drafted for it. */
   const hasEditedCriteria = () => {
-    if (actionMode !== 'create') return false
-    const texts = (criteria.draft.rows ?? []).map((row) => row.text)
-    return texts.length !== criteria.drafted.length ||
-      texts.some((text, index) => text !== criteria.drafted[index])
+    const latest = latestCriteriaStateRef.current
+    if (latest.actionMode !== 'create') return false
+    const texts = (latest.criteria.draft.rows ?? []).map((row) => row.text)
+    return texts.length !== latest.criteria.drafted.length ||
+      texts.some((text, index) => text !== latest.criteria.drafted[index])
   }
 
   /** Returns whether this AI draft would replace a locally edited routing field or criteria list. */
@@ -522,7 +543,7 @@ export function TriageEntryDetail({
       // The suggested criteria replace the template draft whenever 起票 opens for this entry, and become
       // what canceling an edit restores. An open 起票 form takes them at once.
       aiSuggestedCriteriaRef.current = { entryId: entry.id, texts: suggestedCriteria }
-      if (actionMode === 'create') {
+      if (latestCriteriaStateRef.current.actionMode === 'create') {
         setCriteria({
           drafted: suggestedCriteria,
           draft: createNewWorkItemAcceptanceCriteriaDraft(suggestedCriteria),
