@@ -285,6 +285,11 @@ export interface AgentWorkItemApi {
    */
   agentSettings(): Promise<AgentSettingsRecord>
   /**
+   * Reads only the Team's tasks whose AI cost reached their limit (ADR 0149), without the run settings.
+   * @returns Task IDs; empty from a server older than the limit or the agent context.
+   */
+  costLimitedWorkItemIds(): Promise<string[]>
+  /**
    * Reads the acceptance criteria of a task.
    * @param id - Task ID.
    * @returns Criteria in order; empty when none or when the server predates acceptance criteria.

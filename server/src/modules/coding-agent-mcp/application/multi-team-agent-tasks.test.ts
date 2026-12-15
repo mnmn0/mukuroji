@@ -101,6 +101,7 @@ function teamApi(teamId: string, tasks: AgentTask[], runs: AgentRunRecord[] = []
         brief: `${teamId} brief`, projectBriefs, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
       }
     },
+    async costLimitedWorkItemIds() { return [] },
     async acceptanceCriteria() { return [] },
     async effort() { return undefined },
     async actualDates() { return undefined },

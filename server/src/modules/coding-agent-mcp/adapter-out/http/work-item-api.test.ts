@@ -159,6 +159,26 @@ test('reads Ready statuses and briefs from agent-context alongside the run setti
   await expect(mismatched.agentSettings()).rejects.toMatchObject({ code: 'invalid_response' })
 })
 
+test('reads the cost-limited tasks from agent-context alone, and none from an older server', async () => {
+  const paths: string[] = []
+  const api = createAgentWorkItemApi(config, async (url) => {
+    paths.push(url.pathname)
+    return Response.json({
+      schemaVersion: 1, teamId: 'team', revision: 4, readyStatusIds: [], projectBriefs: {}, costLimitedWorkItemIds: ['task-9'],
+    })
+  })
+  expect(await api.costLimitedWorkItemIds()).toEqual(['task-9'])
+  expect(paths).toEqual(['/api/v1/agent-context'])
+  const mismatched = createAgentWorkItemApi(config, async () => Response.json({
+    schemaVersion: 1, teamId: 'other', revision: 4, readyStatusIds: [], projectBriefs: {}, costLimitedWorkItemIds: ['task-9'],
+  }))
+  await expect(mismatched.costLimitedWorkItemIds()).rejects.toMatchObject({ code: 'invalid_response' })
+  const older = createAgentWorkItemApi(config, async () => Response.json(
+    { status: 404, code: 'not_found', retryable: false }, { status: 404 },
+  ))
+  expect(await older.costLimitedWorkItemIds()).toEqual([])
+})
+
 test('reads acceptance criteria from their endpoint and treats an older server as having none', async () => {
   const criterion = { id: 'a'.repeat(32), text: 'Tests pass', satisfied: false }
   const paths: string[] = []

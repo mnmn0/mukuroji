@@ -272,6 +272,7 @@ function fixture(initial: AgentTask[] = [task()], overrides: Partial<AgentWorkIt
     async agentSettings() {
       return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [] }
     },
+    async costLimitedWorkItemIds() { return [] },
     async acceptanceCriteria() { return [] },
     async effort() { return undefined },
     async actualDates() { return undefined },
@@ -359,13 +360,12 @@ describe('agent task lifecycle', () => {
   })
 
   test('tells the agent to hand off and finish once its run\'s task reached the AI cost limit (ADR 0149)', async () => {
-    const settings = fixture().api.agentSettings
     let costLimitedWorkItemIds: string[] = []
     let contextUnavailable = false
     const { service } = fixture([task('one')], {
-      async agentSettings() {
+      async costLimitedWorkItemIds() {
         if (contextUnavailable) throw new AgentTaskError('unavailable', 'Down', true)
-        return { ...(await settings()), costLimitedWorkItemIds }
+        return costLimitedWorkItemIds
       },
     })
     const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000601')

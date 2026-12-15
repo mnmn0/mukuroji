@@ -382,6 +382,14 @@ export function createAgentWorkItemApi(
         costLimitedWorkItemIds: context?.costLimitedWorkItemIds ?? [],
       }
     },
+    /** Reads the cost-limited tasks from the agent context alone. */
+    async costLimitedWorkItemIds() {
+      const context = await readAgentContext()
+      if (context !== undefined && context.teamId !== config.teamId) {
+        throw new AgentTaskError('invalid_response', 'The API returned mismatched Agent settings.')
+      }
+      return context?.costLimitedWorkItemIds ?? []
+    },
     /** Reads a task's acceptance criteria; a server older than the endpoint has none. */
     async acceptanceCriteria(id) {
       let criteria: z.infer<typeof acceptanceCriteriaSchema>

@@ -156,8 +156,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
    * @returns The report, with `costLimitNotice` when the run's task is cost-limited.
    */
   async function withCostLimitNotice(saved: AgentRunReportResult): Promise<AgentRunReportResult & { costLimitNotice?: string }> {
-    const limited = await api.agentSettings().then(
-      (settings) => settings.costLimitedWorkItemIds.includes(saved.run.workItemId),
+    const limited = await api.costLimitedWorkItemIds().then(
+      (workItemIds) => workItemIds.includes(saved.run.workItemId),
       (error: unknown) => {
         if (error instanceof AgentTaskError) return false
         throw error
