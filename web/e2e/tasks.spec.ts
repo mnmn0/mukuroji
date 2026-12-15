@@ -2248,6 +2248,15 @@ async function mockAuthenticatedTaskPage(
     await route.fulfill({ status: 200, json: { items: [], hasMore: false } })
   })
 
+  // The fixtures' Teams set no AI cost limit, so the Work Item's Run panel shows no limit block.
+  await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+    const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+    await route.fulfill({
+      status: 200,
+      json: { workItemId: decodeURIComponent(workItemId), revision: 0, limited: false, hasLimit: false, canManage: false },
+    })
+  })
+
   // Factory board read by the Project overview's Agent Run widget.
   await page.route(/.*\/api\/teams\/[^/]+\/agent-runs$/, async (route) => {
     await route.fulfill({ status: 200, json: factoryBoardFixture })
@@ -11388,6 +11397,48 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('task-open-detail-wireframe').click()
     await expect(body).toHaveValue('デフォルト詳細のまま保持するコメント下書き')
     expect(dialogCount).toBe(0)
+  })
+
+  test('Issue #935: AI 費用が上限に届いた Work Item を Run 欄に示し、manager が上限を上げられる', async ({ page }) => {
+    const saves: unknown[] = []
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+      const state = { workItemId: decodeURIComponent(workItemId), hasLimit: true, canManage: true }
+      if (route.request().method() === 'PUT') {
+        expect(route.request().headers()['idempotency-key']).toBeTruthy()
+        saves.push(route.request().postDataJSON())
+        await route.fulfill({
+          json: {
+            ...state,
+            revision: 1,
+            limited: false,
+            amounts: { teamLimitMicroUsd: 20_000_000, workItemLimitMicroUsd: 40_000_000, effectiveLimitMicroUsd: 40_000_000, spentMicroUsd: 20_480_000 },
+          },
+        })
+        return
+      }
+      await route.fulfill({
+        json: {
+          ...state,
+          revision: 0,
+          limited: true,
+          amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 20_480_000 },
+        },
+      })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    await expect(costLimit).toContainText('AI 費用が上限に届いたため、agent はこの Work Item に着手・再開・引き継ぎできません。')
+    await expect(costLimit).toContainText('費用 $20.48 / 上限 $20.00')
+    await costLimit.getByLabel('この Work Item だけの上限(USD)').fill('40')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+
+    await expect(costLimit.getByRole('status')).toHaveText('AI 費用の上限を保存しました。')
+    expect(saves).toEqual([{ expectedRevision: 0, limitMicroUsd: 40_000_000 }])
+    await expect(costLimit.getByTestId('work-item-agent-cost-limit-reached')).toHaveCount(0)
+    await expect(costLimit).toContainText('費用 $20.48 / 上限 $40.00')
+    await expect(costLimit.getByRole('button', { name: 'Team の上限に戻す' })).toBeVisible()
   })
 
   test('Team Issue の未知 detail query はコメント下書きを確かめてから見つからない表示にする', async ({ page }) => {

@@ -1,0 +1,208 @@
+import { useId } from 'react'
+import { createTranslator, type Locale, type MessageKey } from '../../../shared/i18n/i18n'
+import type { WorkItemAgentCostLimitDisplay } from '../model/workItemAgentCostLimit'
+import type { WorkItemAgentCostLimitSaveFeedback } from '../mutations/useSaveWorkItemAgentCostLimit'
+
+/** Props of the Work Item AI cost limit block. */
+export type WorkItemAgentCostLimitBlockProps = {
+  /** What to show; undefined while the first read is pending or after it failed. */
+  display?: WorkItemAgentCostLimitDisplay
+  /** Whether the latest read failed. */
+  hasLoadError: boolean
+  /** Display locale. */
+  locale: Locale
+  /** The Work Item's own limit in USD as the manager typed it. */
+  draft: string
+  /** Whether the typed amount cannot be saved. */
+  invalid: boolean
+  /** Whether the typed amount is valid and differs from the saved one. */
+  canSave: boolean
+  /** Whether a save is in flight. */
+  isSaving: boolean
+  /** Outcome of the latest save. */
+  feedback?: WorkItemAgentCostLimitSaveFeedback
+  /** Replaces the typed amount. */
+  onDraftChange: (draft: string) => void
+  /** Reads the limit again after a failure. */
+  onRetry: () => void
+  /** Saves the typed amount as the Work Item's own limit. */
+  onSave: () => void
+  /** Removes the Work Item's own limit so the Team limit applies. */
+  onReset: () => void
+}
+
+/** Message of each save outcome other than a conflict, whose message depends on what the reload found. */
+const feedbackMessageKeys = {
+  saved: 'agentSettings.workItemCostLimit.saved',
+  forbidden: 'agentSettings.workItemCostLimit.forbidden',
+  'not-found': 'agentSettings.workItemCostLimit.notFound',
+  error: 'agentSettings.workItemCostLimit.saveError',
+} as const satisfies Record<Exclude<WorkItemAgentCostLimitSaveFeedback['kind'], 'conflict' | 'invalid'>, MessageKey>
+
+/**
+ * Shows whether agents are stopped on a Work Item by its AI cost limit, the spent cost against the
+ * limit for those who may see amounts, and lets a manager set the Work Item's own limit or return to
+ * the Team limit.
+ *
+ * @param props - Display state, typed amount, and actions.
+ * @returns The block, or nothing when there is nothing to show.
+ */
+export function WorkItemAgentCostLimitBlock({
+  canSave,
+  display,
+  draft,
+  feedback,
+  hasLoadError,
+  invalid,
+  isSaving,
+  locale,
+  onDraftChange,
+  onReset,
+  onRetry,
+  onSave,
+}: WorkItemAgentCostLimitBlockProps) {
+  const idPrefix = useId()
+  const t = createTranslator(locale)
+  const usd = new Intl.NumberFormat(locale === 'ja' ? 'ja-JP' : 'en-US', {
+    style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2,
+  })
+
+  /**
+   * Formats an amount in micro USD as dollars.
+   *
+   * @param microUsd - Amount in micro USD.
+   * @returns Text such as "$12.50".
+   */
+  const formatUsd = (microUsd: number) => usd.format(microUsd / 1_000_000)
+
+  if (!display) {
+    return hasLoadError ? (
+      <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">
+        <span>{t('agentSettings.workItemCostLimit.loadError')}</span>
+        <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRetry} type="button">
+          {t('agentSettings.workItemCostLimit.retry')}
+        </button>
+      </div>
+    ) : null
+  }
+  if (display.kind === 'hidden' && !feedback) return null
+
+  const titleId = `${idPrefix}-title`
+  const inputId = `${idPrefix}-limit`
+  const helpId = `${idPrefix}-help`
+  const errorId = `${idPrefix}-error`
+  const ownLimitMicroUsd = display.kind === 'hidden' ? undefined : display.ownLimitMicroUsd
+  const showInput = display.kind === 'limit' && display.canManage
+  // Without a Team limit an amount would be refused, but removing a waiting own limit still works.
+  const showReset = ownLimitMicroUsd !== undefined && (showInput || display.kind === 'no-team-limit')
+  const feedbackMessage = !feedback
+    ? undefined
+    : feedback.kind === 'conflict'
+      ? t(display.kind === 'no-team-limit' ? 'agentSettings.workItemCostLimit.teamLimitMissing' : 'agentSettings.workItemCostLimit.conflict')
+      : feedback.kind === 'invalid'
+        ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
+        : t(feedbackMessageKeys[feedback.kind])
+
+  return (
+    <section
+      aria-labelledby={titleId}
+      className="grid min-w-0 gap-2 rounded-md border border-[var(--workbench-border)] px-3 py-2"
+      data-testid="work-item-agent-cost-limit"
+    >
+      <h4 className="workbench-eyebrow text-[var(--workbench-muted)]" id={titleId}>{t('agentSettings.workItemCostLimit.title')}</h4>
+
+      {display.kind === 'limit' && display.limited ? (
+        <p
+          className="rounded-md border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-3 py-2 text-xs font-semibold leading-5 text-[var(--workbench-warning)]"
+          data-testid="work-item-agent-cost-limit-reached"
+        >
+          {t('agentSettings.workItemCostLimit.limited')}
+          {display.canManage ? ` ${t('agentSettings.workItemCostLimit.limitedManageHint')}` : null}
+        </p>
+      ) : null}
+
+      {display.kind === 'limit' && display.amounts ? (
+        <div className="grid min-w-0 gap-0.5" data-testid="work-item-agent-cost-limit-amounts">
+          <p className="text-xs font-semibold text-[var(--workbench-text)]">
+            {t('agentSettings.workItemCostLimit.spent')
+              .replace('{spent}', formatUsd(display.amounts.spentMicroUsd))
+              .replace('{limit}', formatUsd(display.amounts.limitMicroUsd))}
+          </p>
+          <p className="text-xs font-medium text-[var(--workbench-muted)]">
+            {display.amounts.source === 'team' || display.amounts.teamLimitMicroUsd === undefined
+              ? t('agentSettings.workItemCostLimit.sourceTeam')
+              : t('agentSettings.workItemCostLimit.sourceWorkItem').replace('{team}', formatUsd(display.amounts.teamLimitMicroUsd))}
+          </p>
+        </div>
+      ) : null}
+
+      {display.kind === 'no-team-limit' ? (
+        <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]">
+          {t('agentSettings.workItemCostLimit.noTeamLimit')}
+          {ownLimitMicroUsd === undefined
+            ? null
+            : ` ${t('agentSettings.workItemCostLimit.ownLimitWaiting').replace('{limit}', formatUsd(ownLimitMicroUsd))}`}
+        </p>
+      ) : null}
+
+      {showInput || showReset ? (
+        <form
+          className="grid min-w-0 gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (canSave && !isSaving) onSave()
+          }}
+        >
+          {showInput ? (
+            <label className="text-xs font-semibold text-[var(--workbench-text)]" htmlFor={inputId}>
+              {t('agentSettings.workItemCostLimit.label')}
+            </label>
+          ) : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {showInput ? (
+              <>
+                <input
+                  aria-describedby={invalid ? `${helpId} ${errorId}` : helpId}
+                  aria-invalid={invalid || undefined}
+                  className="workbench-input min-h-[44px] w-36 px-3"
+                  id={inputId}
+                  inputMode="decimal"
+                  onChange={(event) => onDraftChange(event.target.value)}
+                  placeholder={t('agentSettings.workItemCostLimit.placeholder')}
+                  value={draft}
+                />
+                <button className="workbench-button-primary min-h-[44px] px-3" disabled={!canSave || isSaving} type="submit">
+                  {isSaving ? t('agentSettings.saving') : t('agentSettings.workItemCostLimit.save')}
+                </button>
+              </>
+            ) : null}
+            {showReset ? (
+              <button className="workbench-button-secondary min-h-[44px] px-3" disabled={isSaving} onClick={onReset} type="button">
+                {t('agentSettings.workItemCostLimit.reset')}
+              </button>
+            ) : null}
+          </div>
+          {showInput ? (
+            <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]" id={helpId}>
+              {t('agentSettings.workItemCostLimit.help')}
+            </p>
+          ) : null}
+          {showInput && invalid ? (
+            <p className="text-xs font-semibold text-[var(--workbench-danger)]" id={errorId}>
+              {t('agentSettings.costLimit.invalid')}
+            </p>
+          ) : null}
+        </form>
+      ) : null}
+
+      {feedback && feedbackMessage ? (
+        <p
+          className={`text-xs font-semibold ${feedback.kind === 'saved' ? 'text-[var(--workbench-success)]' : 'text-[var(--workbench-danger)]'}`}
+          role={feedback.kind === 'saved' ? 'status' : 'alert'}
+        >
+          {feedbackMessage}
+        </p>
+      ) : null}
+    </section>
+  )
+}

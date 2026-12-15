@@ -1,0 +1,122 @@
+import type { Meta, StoryObj } from '@storybook/react-vite'
+import { expect, fn, within } from 'storybook/test'
+import {
+  workItemAgentCostLimitManagerLimitedFixture,
+  workItemAgentCostLimitNoTeamLimitFixture,
+  workItemAgentCostLimitOwnLimitFixture,
+  workItemAgentCostLimitViewerLimitedFixture,
+} from '../fixtures'
+import { readWorkItemAgentCostLimitDisplay } from '../model/workItemAgentCostLimit'
+import { WorkItemAgentCostLimitBlock } from './WorkItemAgentCostLimitBlock'
+
+/** Storybook metadata for the Work Item AI cost limit block. */
+const meta = {
+  title: 'Application/Agent Settings/Work Item AI Cost Limit',
+  component: WorkItemAgentCostLimitBlock,
+  parameters: { layout: 'padded' },
+  decorators: [
+    (Story) => (
+      <div className="max-w-md">
+        <Story />
+      </div>
+    ),
+  ],
+  args: {
+    canSave: false,
+    draft: '',
+    hasLoadError: false,
+    invalid: false,
+    isSaving: false,
+    locale: 'en',
+    onDraftChange: fn(),
+    onReset: fn(),
+    onRetry: fn(),
+    onSave: fn(),
+  },
+} satisfies Meta<typeof WorkItemAgentCostLimitBlock>
+
+export default meta
+
+/** Story type of the Work Item AI cost limit block. */
+type Story = StoryObj<typeof meta>
+
+/** A viewer learns that agents are stopped, without any amount. */
+export const ViewerLimited: Story = {
+  args: { display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitViewerLimitedFixture) },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('work-item-agent-cost-limit-reached')).toBeVisible()
+    await expect(canvas.queryByText(/\$/)).toBeNull()
+    await expect(canvas.queryByRole('textbox')).toBeNull()
+  },
+}
+
+/** A manager sees the spent Team limit and can raise the Work Item's own limit. */
+export const ManagerLimited: Story = {
+  args: {
+    canSave: true,
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitManagerLimitedFixture),
+    draft: '40',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('Cost $20.48 / limit $20.00')).toBeVisible()
+    await expect(canvas.getByRole('textbox', { name: 'Limit for this Work Item only (USD)' })).toHaveValue('40')
+    await expect(canvas.getByRole('button', { name: 'Save limit' })).toBeEnabled()
+    await expect(canvas.queryByRole('button', { name: 'Use the Team limit' })).toBeNull()
+  },
+}
+
+/** A manager gave the Work Item its own limit, which it is still under. */
+export const ManagerOwnLimit: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '50',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByTestId('work-item-agent-cost-limit-reached')).toBeNull()
+    await expect(canvas.getByText('This limit is for this Work Item only (the Team’s limit is $20.00).')).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Save limit' })).toBeDisabled()
+    await expect(canvas.getByRole('button', { name: 'Use the Team limit' })).toBeEnabled()
+  },
+}
+
+/** The Team sets no limit, so a manager is told where to set one. */
+export const NoTeamLimit: Story = {
+  args: { display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitNoTeamLimitFixture) },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/The Team sets no AI cost limit per Work Item/)).toBeVisible()
+    await expect(canvas.queryByRole('textbox')).toBeNull()
+  },
+}
+
+/** No limit applies and the viewer cannot set one, so nothing is shown. */
+export const NoLimitViewer: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay({ ...workItemAgentCostLimitNoTeamLimitFixture, canManage: false, amounts: undefined }),
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).queryByTestId('work-item-agent-cost-limit')).toBeNull()
+  },
+}
+
+/** The limit could not be read. */
+export const LoadError: Story = {
+  args: { hasLoadError: true },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('button', { name: 'Load the AI cost limit again' })).toBeVisible()
+  },
+}
+
+/** A save was refused because the Team removed its limit in the meantime. */
+export const TeamLimitRemovedWhileEditing: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitNoTeamLimitFixture),
+    feedback: { kind: 'conflict' },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('alert')).toHaveTextContent(/a limit for this Work Item cannot be saved/)
+  },
+}
