@@ -11,7 +11,7 @@ import {
   updateBulkItemSelection,
   type BulkOperationSelection,
 } from '../../../bulk-operations/model/bulkOperation'
-import type { BulkOperationHandlers } from '../../../bulk-operations/mutations/createBulkOperationHandlers'
+import type { PlanBulkHandlers } from '../mutations/usePlanBulkEdit'
 import { BulkOperationToolbar, type BulkOperationProjectOption } from '../../../bulk-operations/ui/BulkOperationToolbar'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
@@ -58,7 +58,7 @@ export type PlanBulkEdit = {
   /** Workspace the bulk requests are scoped to. */
   workspaceId: string
   /** Preview, apply, retry, and undo of a bulk operation. */
-  handlers: BulkOperationHandlers
+  handlers: PlanBulkHandlers
   /** Projects the selected lines can be moved to; none hides the move. */
   projectOptions: readonly BulkOperationProjectOption[]
 }
