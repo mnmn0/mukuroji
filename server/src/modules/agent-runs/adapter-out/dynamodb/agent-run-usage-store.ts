@@ -122,6 +122,14 @@ export type AgentUsageBucketPage = {
   hasMore: boolean
 }
 
+/** Estimated cost of one stored page of a member's usage range, for one agent instance. */
+export type AgentUsageCostPage = {
+  /** Estimated cost in millionths of US dollars of the page's buckets of the instance. */
+  costMicroUsd: number
+  /** Whether the range has rows past this page, so reading on sends one more query. */
+  hasMore: boolean
+}
+
 /** Persistence of agent telemetry usage, attributed to runs when it is read. */
 export interface AgentRunUsageStore {
   /**
@@ -151,20 +159,21 @@ export interface AgentRunUsageStore {
    */
   listMemberBuckets(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, limit: number): Promise<AgentUsageBucketPage>
   /**
-   * Adds up the estimated cost of a member's buckets of one agent instance that start in a range.
-   * Unlike {@link listMemberBuckets} no bound stops the read: every page of the range is read, so
-   * the total never leaves out the newest usage of a long run. It is for decisions a partial total
-   * would get wrong, such as the Work Item AI cost limit (ADR 0149).
+   * Reads the estimated cost of a member's buckets of one agent instance that start in a range,
+   * one stored page at a time, oldest first. The member's other instances share the partition, so
+   * their rows fill pages too. Unlike {@link listMemberBuckets} the store sets no bound: each page
+   * is queried only when the caller asks for it, so the caller decides how far to read, as the Work
+   * Item AI cost limit does (ADR 0149). An empty range yields no page.
    *
    * @param directoryId - Workspace ID.
    * @param memberKey - Member whose usage is read.
    * @param instanceIdHash - Agent instance whose buckets count.
    * @param from - First bucket start, inclusive.
    * @param until - Bucket start where the range ends, exclusive; open when undefined.
-   * @returns Estimated cost in millionths of US dollars; 0 when no usage arrived.
-   * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
+   * @returns The pages in key order.
+   * @throws AgentRunError `temporarily_unavailable` when a read failed for a reason that may pass on retry.
    */
-  sumMemberCostMicroUsd(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): Promise<number>
+  readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): AsyncIterable<AgentUsageCostPage>
   /**
    * Adds one export's activity rows to the member's totals (ADR 0117). A retried export with the same
    * batch ID adds nothing. Tool rows go first, in chunks with their own receipts. The wait rows and the
@@ -573,11 +582,11 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
-  async sumMemberCostMicroUsd(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): Promise<number> {
-    // The same key range as listMemberBuckets, read to the last page.
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): AsyncGenerator<AgentUsageCostPage> {
+    // The same key range as listMemberBuckets. The next query is sent only when the caller asks for
+    // the next page.
     const upper = until ?? '~'
-    if (upper <= from) return 0
-    let total = 0
+    if (upper <= from) return
     let exclusiveStartKey: Record<string, unknown> | undefined
     do {
       let page: Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>
@@ -593,14 +602,15 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
         throw error
       }
+      let costMicroUsd = 0
       for (const item of page.Items ?? []) {
         const bucket = parseAgentUsageBucket(item)
         if (until !== undefined && bucket.bucketStart >= until) continue
-        if (bucket.instanceIdHash === instanceIdHash) total += bucket.costMicroUsd
+        if (bucket.instanceIdHash === instanceIdHash) costMicroUsd += bucket.costMicroUsd
       }
       exclusiveStartKey = page.LastEvaluatedKey
+      yield { costMicroUsd, hasMore: exclusiveStartKey !== undefined }
     } while (exclusiveStartKey)
-    return total
   }
 
   /** @inheritdoc */

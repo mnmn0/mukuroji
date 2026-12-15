@@ -15,6 +15,18 @@ import { workItemDependencies } from './app-dependencies'
  */
 export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
 
+/**
+ * Usage pages past each run's first page that one check reads, across all of the Work Item's runs
+ * (ADR 0149). The run cap bounds the queries, one per run. The pages past a run's first grow with the
+ * length of its time range and with the member's other instances, whose rows share the range, so this
+ * budget bounds them. A full page is 1 MB: about 1,700 usage rows of about 600 bytes, or 4.7 hours of
+ * one instance and model at one row per 10 seconds. Twenty pages cover about 4 more days of one
+ * instance and model, or a day of four. At an estimated 50 to 100 ms a page on the 512 MB API Lambda,
+ * reading all of them one after another takes 1 to 2 seconds, well under the Lambda's 20 second
+ * timeout. Past the budget, the cost read so far is a lower bound.
+ */
+export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
+
 /** Runs read in one page of a Work Item's run history. */
 const runPageSize = 100
 
@@ -29,17 +41,23 @@ const usageReadConcurrency = 10
 export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached'
 
 /**
- * Adds up the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs. Each
- * run's usage is attributed like the Work Item's run list (ADR 0061), but read in full: the run list
- * stops one run's read at a bucket bound and reports a lower bound, which would leave out the newest
- * usage of a long or resumed run and keep its Work Item under the limit.
+ * Adds up the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs until
+ * it reaches a limit. Each run's usage is attributed like the Work Item's run list (ADR 0061), but not
+ * stopped at the run list's bucket bound, which would leave out the newest usage of a long or resumed
+ * run. A run's range holds the rows of all of its member's instances, and an active or stalled run's
+ * range has no end, so the reads stop once the cost reaches the limit or once
+ * {@link WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES} pages past the runs' first pages were read. When the
+ * page budget stops a check under the limit, a warning names the Work Item but no amount.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @returns Estimated cost in millionths of US dollars of the usage that has arrived so far.
+ * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
+ * @returns Estimated cost in millionths of US dollars of the usage read: at least the limit once the
+ * cost reached it, and otherwise the cost of the usage that has arrived, or a lower bound of it past
+ * the run cap or the page budget.
  */
-export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId: string, workItemId: string): Promise<number> {
+export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId: string, workItemId: string, limitMicroUsd: number): Promise<number> {
   const store = workItemDependencies.agentRuns
   const runs: StoredAgentRun[] = []
   let cursor: string | undefined
@@ -50,13 +68,32 @@ export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId:
     runs.push(...page.runs)
     cursor = page.nextCursor
   } while (cursor !== undefined && runs.length < WORK_ITEM_AGENT_COST_MAX_RUNS)
-  const costs = await mapInOrderWithConcurrency(runs, usageReadConcurrency, (run) => {
+  // Shared by the concurrent run reads; each looks at them before it asks for another page.
+  let costMicroUsd = 0
+  let followUpPagesLeft = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES
+  let stoppedByPageBudget = false
+  await mapInOrderWithConcurrency(runs, usageReadConcurrency, async (run) => {
+    if (costMicroUsd >= limitMicroUsd) return
     const range = agentUsageRunBucketRange(run)
-    return workItemDependencies.agentRunUsage.sumMemberCostMicroUsd(
+    const pages = workItemDependencies.agentRunUsage.readMemberCostPages(
       directoryId, run.assigneeUserId, run.instanceIdHash, range.from, range.until,
     )
+    for await (const page of pages) {
+      costMicroUsd += page.costMicroUsd
+      if (!page.hasMore || costMicroUsd >= limitMicroUsd) return
+      if (followUpPagesLeft === 0) {
+        stoppedByPageBudget = true
+        return
+      }
+      followUpPagesLeft -= 1
+    }
   })
-  return costs.reduce((total, cost) => total + cost, 0)
+  if (stoppedByPageBudget && costMicroUsd < limitMicroUsd) {
+    console.warn('The Work Item AI cost was read only up to the usage page budget; the limit check used it as a lower bound.', {
+      directoryId, teamId, workItemId,
+    })
+  }
+  return costMicroUsd
 }
 
 /**
@@ -94,7 +131,7 @@ export async function markWorkItemAgentCostLimitWhenReached(
     }
     return 'reached'
   }
-  if (await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId) < limit) return 'under'
+  if (await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId, limit) < limit) return 'under'
   return await store.markWorkItemCostLimitReached(directoryId, teamId, workItemId, projectId, limit, now) ? 'newly-reached' : 'reached'
 }
 

@@ -327,10 +327,17 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 以下の読み取りを何もしない。
 
 - 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage（ADR 0061 と同じ割り当て）の
-  推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めずに Run の範囲を
-  最後の page まで読むので、長い Run の新しい usage も数える。新しい 1,000 件より古い Run は数えないので、Run が
-  1,000 件を超える Work Item では費用は下限になる。読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を
-  retryable な error で失敗させる（印の行の読み書きと usage の読み取りでは `503 temporarily_unavailable`）。
+  推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めないので、長い Run の
+  新しい usage も数える。1 Run の範囲は開始から終了まで（`active` と停滞の Run は終わりがない）で、member の
+  partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
+- 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
+  読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
+  （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとし、使い切ったらそこまでの費用を下限として判定し、
+  ID だけで金額を含まない warning を残す。新しい 1,000 件より古い Run も数えないので、Run が 1,000 件を超える
+  Work Item でも費用は下限になる。下限が上限に届かなければ Run は始まる。停滞した Run の範囲は伸び続けるので、
+  release か take over で Run を閉じる。それまでに止めるには Team の上限を下げる。
+- 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
+  （印の行の読み書きと usage の読み取りでは `503 temporarily_unavailable`）。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
   Team の上限は設定 row の revision の ConditionCheck で守られる。

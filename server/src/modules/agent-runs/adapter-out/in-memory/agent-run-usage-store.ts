@@ -12,6 +12,7 @@ import {
   AGENT_USAGE_MAX_SCANNED_BUCKETS_FACTOR,
   type AgentRunUsageStore,
   type AgentUsageBucketPage,
+  type AgentUsageCostPage,
 } from '../dynamodb/agent-run-usage-store'
 
 /** In-memory usage store for tests and local composition without DynamoDB. */
@@ -73,14 +74,16 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
-  async sumMemberCostMicroUsd(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): Promise<number> {
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): AsyncGenerator<AgentUsageCostPage> {
+    if (until !== undefined && until <= from) return
+    // One page holds the whole range, like a DynamoDB page of a range under 1 MB.
     const prefix = `${agentUsagePartition(directoryId, memberKey)}|`
-    let total = 0
+    let costMicroUsd = 0
     for (const [key, bucket] of this.buckets) {
       if (!key.startsWith(prefix) || bucket.instanceIdHash !== instanceIdHash) continue
-      if (bucket.bucketStart >= from && (until === undefined || bucket.bucketStart < until)) total += bucket.costMicroUsd
+      if (bucket.bucketStart >= from && (until === undefined || bucket.bucketStart < until)) costMicroUsd += bucket.costMicroUsd
     }
-    return total
+    yield { costMicroUsd, hasMore: false }
   }
 
   /** @inheritdoc */
