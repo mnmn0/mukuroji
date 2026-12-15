@@ -142,8 +142,16 @@ export type WorkItemCompletionGateApprovalCounts = {
 export type WorkItemCompletionGatePullRequests = {
   /** One verification per reported pull request URL. */
   items: readonly AgentRunArtifactStatus[]
-  /** Whether older reports were not scanned, so a reported pull request may be missing. */
+  /**
+   * Whether a reported pull request may be missing from `items`: older reports were not scanned, or
+   * more pull requests were reported than one read verifies.
+   */
   incomplete: boolean
+  /**
+   * Reported pull request URLs that name no pull request Mukuroji can read, such as one on another
+   * host. They are not in `items` and leave every pull request condition unavailable.
+   */
+  unrecognizedCount: number
 }
 
 /** State a completion Gate is evaluated against. */
@@ -377,7 +385,8 @@ function evaluateWorkItemCompletionGatePullRequestCondition(
   if (pullRequests.incomplete) {
     return { reason: 'unavailable', message: 'Not every report was read, so a reported pull request may be missing.' }
   }
-  const unverified = pullRequests.items.filter((item) => item.verification !== 'verified' || !item.pullRequest).length
+  const unverified = pullRequests.unrecognizedCount +
+    pullRequests.items.filter((item) => item.verification !== 'verified' || !item.pullRequest).length
   if (unverified > 0) {
     return { reason: 'unavailable', message: `${unverified} reported pull request(s) could not be verified.` }
   }

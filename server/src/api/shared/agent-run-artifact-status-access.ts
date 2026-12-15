@@ -8,6 +8,7 @@ import {
 import { CONNECTOR_PROVIDER_HISTORY_TOO_LONG, ConnectorRuntimeError } from '../../modules/developer-platform/connector-oauth'
 import {
   collectPullRequestArtifacts,
+  countUnrecognizedPullRequestArtifacts,
   createUnverifiedArtifactStatus,
   isArtifactRepositoryAllowed,
   isFinalArtifactStatus,
@@ -79,7 +80,7 @@ export async function readWorkItemArtifactStatuses(
   dependencies: ArtifactStatusDependencies,
   now: Date = new Date(),
 ): Promise<WorkItemArtifactStatusesResponse> {
-  const { references, complete } = await readNewestReferences(target, dependencies.agentRuns)
+  const { references, complete, unrecognizedCount } = await readNewestReferences(target, dependencies.agentRuns)
   // The allowlist is applied to every read, so a repository removed from it stops showing as
   // verified at once, even for a merged pull request that is never read again.
   const { artifactRepositories } = await dependencies.agentRuns.getSettings(target.directoryId, target.teamId)
@@ -114,6 +115,8 @@ export async function readWorkItemArtifactStatuses(
       return stored.get(reference.url) ?? createUnverifiedArtifactStatus(reference, 'unavailable', now)
     }),
     ...(complete ? {} : { incomplete: true as const }),
+    // A completion Gate must not take these for no reported pull request (ADR 0146).
+    ...(unrecognizedCount > 0 ? { unrecognizedCount } : {}),
   }
 }
 
@@ -175,29 +178,38 @@ async function refreshWithinBudget(
 }
 
 /**
- * Reads the Work Item's newest reports until they name enough pull requests, or none are left.
+ * Reads the Work Item's newest reports until they name more pull requests than one read verifies, or
+ * none are left.
  *
  * @param target - Work Item.
  * @param agentRuns - Report store.
- * @returns The newest distinct pull request references, newest report first, and whether every
- * report that could name another one was read.
+ * @returns The newest distinct pull request references, newest report first; whether every reported
+ * pull request is among them; and how many reported pull request URLs could not be recognized.
  */
 async function readNewestReferences(
   target: ArtifactStatusTarget,
   agentRuns: Pick<AgentRunStore, 'listWorkItemReports'>,
-): Promise<{ references: PullRequestArtifactReference[], complete: boolean }> {
+): Promise<{ references: PullRequestArtifactReference[], complete: boolean, unrecognizedCount: number }> {
   const reports: StoredAgentRunReport[] = []
   let cursor: string | undefined
   for (let page = 0; page < maximumReportPages; page += 1) {
     const result = await agentRuns.listWorkItemReports(target.directoryId, target.teamId, target.workItemId, cursor, 100)
     reports.push(...result.reports)
-    const references = collectPullRequestArtifacts(reports)
-    if (result.nextCursor === undefined || references.length >= WORK_ITEM_ARTIFACT_STATUS_MAX_ITEMS) {
-      return { references, complete: true }
+    // One more than is verified, so a read that leaves a reported pull request out says so.
+    const references = collectPullRequestArtifacts(reports, WORK_ITEM_ARTIFACT_STATUS_MAX_ITEMS + 1)
+    if (references.length > WORK_ITEM_ARTIFACT_STATUS_MAX_ITEMS) {
+      return { references: references.slice(0, WORK_ITEM_ARTIFACT_STATUS_MAX_ITEMS), complete: false, unrecognizedCount: countUnrecognizedPullRequestArtifacts(reports) }
+    }
+    if (result.nextCursor === undefined) {
+      return { references, complete: true, unrecognizedCount: countUnrecognizedPullRequestArtifacts(reports) }
     }
     cursor = result.nextCursor
   }
-  return { references: collectPullRequestArtifacts(reports), complete: false }
+  return {
+    references: collectPullRequestArtifacts(reports),
+    complete: false,
+    unrecognizedCount: countUnrecognizedPullRequestArtifacts(reports),
+  }
 }
 
 /**

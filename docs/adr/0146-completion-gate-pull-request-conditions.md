@@ -31,10 +31,17 @@ agent の自己申告だけで Work Item を完了にできる。
   直前に誰かが照会していれば保存済みの状態で判定する。
 - 照会できないときは閉じる側に倒す（`reason: "unavailable"`）。対象は、未確認の pull request が 1 件でもある
   （`repository-not-allowed`、`no-connector`、`not-accessible`、`unsupported-provider`、`unavailable`）、
-  report を読み切れなかった（`incomplete`）、照会そのものが失敗した、照会の store を持たない実行環境
-  （自動化の worker）で判定した、のどれか。`required` なら完了を拒否し、manager は ADR 0100 の override で通せる。
-- merge 済みの pull request は読み直さないとしていたが（ADR 0103）、merge の時点で check が `pending` だったものは、
-  check が決まるまで読み直す。そうしないと `pull-request-checks` が満たされないまま残る。
+  report を読み切れなかった、または 1 回で確かめる 20 件より多く報告された（`incomplete`）、
+  GitHub・GitLab の pull request として読めない URL が `pull-request` として報告された（`unrecognizedCount`）、
+  照会そのものが失敗した、照会の store を持たない実行環境（自動化の worker）で判定した、のどれか。
+  `required` なら完了を拒否し、manager は ADR 0100 の override で通せる。
+- merge 済みの pull request は読み直さないとしていたが（ADR 0103）、check が `success` でないもの
+  （`pending`・`failure`・`none`）は、merge 後も読み直す。check を再実行して通ったときに `pull-request-checks` を満たせるようにする。
+- 判定した報告の集まりが完了の書き込みまで変わらないことを、Agent Run の table に Work Item ごとの行
+  （`agent-run-pr-reports#<workItemId>`、`generation`）で確かめる。`pull-request` を含む report の書き込みは同じ
+  transaction でこの行の `generation` を 1 増やす。Gate は report より先にこの行を読み、`required` の pull request
+  条件が満たされたときは、完了の書き込みに「`generation` が読んだ値のまま」の condition check を加える。
+  判定のあとに別の pull request が報告されると完了は 409 で失敗し、読み直して判定し直す。
 - 判定は Web の更新、Public API と MCP の `complete_task`、承認の決定のどの経路でも server で行う。
   Public API の `GET /api/v1/work-items/{workItemId}/completion-gate` と MCP の `get_task` の `completionGate` にも同じ条件が出る。
   Web の Work Item 詳細の「完了 Gate」は、会話と同じ照会 API の結果で条件を示す。
@@ -57,3 +64,5 @@ agent の自己申告だけで Work Item を完了にできる。
   pull request の条件が `unavailable` になり、`required` なら manager の override が要る。
 - Public API の `WorkItemCompletionGateConditionStatus.condition` の enum が広がる（説明に「条件は増える」と書いてある）。
 - 完了の更新が provider を読むことがあり、その分だけ遅くなる（1 回 8 秒まで、ADR 0103）。
+- Agent Run の table に Work Item ごとの行が 1 種類増える。Workspace ID を持つので tenant の export・削除の対象になり、
+  整合性の点検はこの行を key と照らして確かめる。

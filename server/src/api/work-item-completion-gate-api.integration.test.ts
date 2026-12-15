@@ -635,12 +635,36 @@ test('rejects completion while a reported pull request is open with failing chec
   expect(reads).toEqual(['org/repo#7'])
 })
 
-test('allows completion once every reported pull request is merged, green, and approved', async () => {
+test('allows completion once every reported pull request is merged, green, and approved, fencing the reports it judged', async () => {
   configureFakeProjectClients(true)
   configureGate(pullRequestGate)
   reportPullRequest(mergedPullRequest)
+  const fenceChecks = captureConfigurationConditionChecks()
 
   expect((await patchWorkItem({ workflowStatusId: 'done' })).status).toBe(200)
+  // A report naming another pull request after the Gate read the reports fails the update.
+  expect(fenceChecks).toContainEqual({
+    ConditionCheck: expect.objectContaining({
+      Key: expect.objectContaining({ recordKey: 'agent-run-pr-reports#onboarding-friction' }),
+      ConditionExpression: 'attribute_not_exists(#recordKey)',
+    }),
+  })
+})
+
+test('fails pull request conditions closed for a reported pull request on a host Mukuroji cannot read', async () => {
+  configureFakeProjectClients(true)
+  configureGate({ pullRequestsMerged: 'required' })
+  setTestAppDependencies({
+    agentRuns: new ReportedPullRequestsAgentRunStore(['https://bitbucket.org/org/repo/pull-requests/7']),
+    pullRequestStatusReader: async () => ({ kind: 'verified', pullRequest: mergedPullRequest }),
+  })
+
+  const response = await patchWorkItem({ workflowStatusId: 'done' })
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({
+    unmetConditions: [{ condition: 'pull-requests-merged', reason: 'unavailable', message: '1 reported pull request(s) could not be verified.' }],
+  })
 })
 
 test('fails pull request conditions closed when the connector cannot verify a reported pull request', async () => {

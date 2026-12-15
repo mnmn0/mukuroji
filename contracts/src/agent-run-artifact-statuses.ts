@@ -95,10 +95,16 @@ export type WorkItemArtifactStatusesResponse = {
   /** One entry per distinct reported pull request URL, newest report first. */
   items: AgentRunArtifactStatus[]
   /**
-   * Present when the Work Item has more reports than one read scans, so an older reported pull
-   * request may be missing from `items`.
+   * Present when a reported pull request may be missing from `items`: the Work Item has more reports
+   * than one read scans, or names more pull requests than one read verifies.
    */
   incomplete?: true
+  /**
+   * Reported pull request URLs, among the reports read, that name no GitHub pull request or GitLab
+   * merge request Mukuroji can read, such as one on another host. They are not in `items`. Present
+   * only when there is at least one (ADR 0146).
+   */
+  unrecognizedCount?: number
 }
 
 /** Most pull request artifacts of one Work Item that Mukuroji verifies. */
