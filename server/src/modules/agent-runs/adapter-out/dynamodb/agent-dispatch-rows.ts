@@ -1,0 +1,280 @@
+import { createHash } from 'node:crypto'
+import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
+import { AGENT_RUN_DISPATCH_STATES, type AgentRunDispatchState } from '@mukuroji/contracts'
+import {
+  AGENT_DISPATCH_RETENTION_SECONDS,
+  AGENT_DISPATCH_SCHEMA_VERSION,
+  type StoredAgentDispatch,
+  type StoredAgentDispatchClaim,
+} from '../../domain/agent-dispatch'
+import { createAgentRunIntegrityError } from '../../domain/agent-run-error'
+import { AGENT_USAGE_TTL_ATTRIBUTE } from './agent-run-usage-store'
+
+/** One item of a DynamoDB transaction. */
+type DispatchTransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
+
+/** Sort key prefix of dispatch rows (ADR 0147). */
+export const AGENT_DISPATCH_RECORD_KEY_PREFIX = 'agent-dispatch#'
+
+/**
+ * Sort key prefix of dispatch claim rows. It differs from {@link AGENT_DISPATCH_RECORD_KEY_PREFIX}
+ * before the `#`, so a `begins_with` on either prefix never reads the other kind.
+ */
+export const AGENT_DISPATCH_CLAIM_RECORD_KEY_PREFIX = 'agent-dispatch-claim#'
+
+/**
+ * Builds the sort key of a dispatch.
+ *
+ * @param dispatchId - Dispatch ID.
+ * @returns Sort key.
+ */
+export function agentDispatchRecordKey(dispatchId: string): string {
+  return `${AGENT_DISPATCH_RECORD_KEY_PREFIX}${dispatchId}`
+}
+
+/**
+ * Builds the sort key of a Work Item's dispatch claim. The Work Item ID is hashed like artifact
+ * keys, so the key stays short and free of the separator.
+ *
+ * @param workItemId - Work Item ID.
+ * @returns Sort key.
+ */
+export function agentDispatchClaimRecordKey(workItemId: string): string {
+  return `${AGENT_DISPATCH_CLAIM_RECORD_KEY_PREFIX}${createHash('sha256').update(workItemId).digest('base64url')}`
+}
+
+/**
+ * Computes the TTL of a dispatch's rows: a day after the dispatch was recorded.
+ *
+ * @param dispatch - Dispatch.
+ * @returns Epoch seconds.
+ */
+function retentionEpochSeconds(dispatch: Pick<StoredAgentDispatch, 'createdAt'>): number {
+  return Math.floor(Date.parse(dispatch.createdAt) / 1_000) + AGENT_DISPATCH_RETENTION_SECONDS
+}
+
+/**
+ * Builds the writes that record a dispatch and claim its Work Item while it is pending.
+ *
+ * @param tableName - Agent Runs table name.
+ * @param partition - Team partition of the dispatch.
+ * @param dispatch - New dispatch in the `dispatched` state.
+ * @returns The dispatch put, which fails when the dispatch exists, then the claim put, which fails
+ * while the claim of another dispatch has not expired.
+ */
+export function createAgentDispatchItems(
+  tableName: string,
+  partition: string,
+  dispatch: StoredAgentDispatch,
+): DispatchTransactItem[] {
+  const usageExpiresAt = retentionEpochSeconds(dispatch)
+  return [
+    {
+      Put: {
+        TableName: tableName,
+        Item: {
+          directoryTeamId: partition,
+          recordKey: agentDispatchRecordKey(dispatch.dispatchId),
+          entityType: 'agent-dispatch',
+          schemaVersion: AGENT_DISPATCH_SCHEMA_VERSION,
+          workspaceId: dispatch.directoryId,
+          teamId: dispatch.teamId,
+          dispatchId: dispatch.dispatchId,
+          workItemId: dispatch.workItemId,
+          ...(dispatch.workItemKey === undefined ? {} : { workItemKey: dispatch.workItemKey }),
+          memberId: dispatch.memberId,
+          repositoryId: dispatch.repositoryId,
+          installationId: dispatch.installationId,
+          repository: dispatch.repository,
+          state: dispatch.state,
+          createdAt: dispatch.createdAt,
+          exchangeDeadline: dispatch.exchangeDeadline,
+          [AGENT_USAGE_TTL_ATTRIBUTE]: usageExpiresAt,
+        },
+        ConditionExpression: 'attribute_not_exists(#recordKey)',
+        ExpressionAttributeNames: { '#recordKey': 'recordKey' },
+      },
+    },
+    {
+      Put: {
+        TableName: tableName,
+        Item: {
+          directoryTeamId: partition,
+          recordKey: agentDispatchClaimRecordKey(dispatch.workItemId),
+          entityType: 'agent-dispatch-claim',
+          schemaVersion: AGENT_DISPATCH_SCHEMA_VERSION,
+          workspaceId: dispatch.directoryId,
+          teamId: dispatch.teamId,
+          workItemId: dispatch.workItemId,
+          dispatchId: dispatch.dispatchId,
+          expiresAt: dispatch.exchangeDeadline,
+          [AGENT_USAGE_TTL_ATTRIBUTE]: usageExpiresAt,
+        },
+        // ISO 8601 UTC times of the same format compare in time order.
+        ConditionExpression: 'attribute_not_exists(#recordKey) OR #expiresAt <= :now',
+        ExpressionAttributeNames: { '#recordKey': 'recordKey', '#expiresAt': 'expiresAt' },
+        ExpressionAttributeValues: { ':now': dispatch.createdAt },
+      },
+    },
+  ]
+}
+
+/**
+ * Builds the writes that mark a dispatch GitHub refused as failed and release its claim.
+ *
+ * @param tableName - Agent Runs table name.
+ * @param partition - Team partition of the dispatch.
+ * @param dispatch - Dispatch as recorded.
+ * @returns The state update, conditioned on the dispatch still being `dispatched`, then the claim
+ * delete, conditioned on the claim still naming the dispatch.
+ */
+export function createAgentDispatchFailureItems(
+  tableName: string,
+  partition: string,
+  dispatch: StoredAgentDispatch,
+): DispatchTransactItem[] {
+  return [
+    {
+      Update: {
+        TableName: tableName,
+        Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
+        UpdateExpression: 'SET #state = :failed',
+        ConditionExpression: '#state = :dispatched',
+        ExpressionAttributeNames: { '#state': 'state' },
+        ExpressionAttributeValues: { ':failed': 'failed', ':dispatched': 'dispatched' },
+      },
+    },
+    {
+      Delete: {
+        TableName: tableName,
+        Key: { directoryTeamId: partition, recordKey: agentDispatchClaimRecordKey(dispatch.workItemId) },
+        ConditionExpression: '#dispatchId = :dispatchId',
+        ExpressionAttributeNames: { '#dispatchId': 'dispatchId' },
+        ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId },
+      },
+    },
+  ]
+}
+
+/**
+ * Checks that a stored value is a dispatch state.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is one of {@link AGENT_RUN_DISPATCH_STATES}.
+ */
+function isAgentDispatchState(value: unknown): value is AgentRunDispatchState {
+  return AGENT_RUN_DISPATCH_STATES.some((state) => state === value)
+}
+
+/**
+ * Reads a required non-empty string from a stored row.
+ *
+ * @param item - Stored row.
+ * @param name - Attribute name.
+ * @returns The value.
+ */
+function storedString(item: Record<string, unknown>, name: string): string {
+  const value = item[name]
+  if (typeof value !== 'string' || value.length === 0) throw createAgentRunIntegrityError()
+  return value
+}
+
+/**
+ * Reads a required UTC timestamp from a stored row.
+ *
+ * @param item - Stored row.
+ * @param name - Attribute name.
+ * @returns The timestamp.
+ */
+function storedTimestamp(item: Record<string, unknown>, name: string): string {
+  const value = storedString(item, name)
+  if (!Number.isFinite(Date.parse(value))) throw createAgentRunIntegrityError()
+  return value
+}
+
+/**
+ * Parses a stored dispatch row and fails closed on any unexpected shape.
+ *
+ * @param item - Stored row.
+ * @param expected - Scope and dispatch the row must belong to.
+ * @param expected.directoryId - Workspace ID.
+ * @param expected.teamId - Team ID.
+ * @param expected.dispatchId - Dispatch ID the row was read by.
+ * @returns The dispatch.
+ * @throws AgentRunError integrity failure for a malformed or misplaced row.
+ */
+export function parseAgentDispatch(
+  item: Record<string, unknown>,
+  expected: {
+    /** Workspace ID. */
+    directoryId: string
+    /** Team ID. */
+    teamId: string
+    /** Dispatch ID the row was read by. */
+    dispatchId: string
+  },
+): StoredAgentDispatch {
+  if (
+    item.entityType !== 'agent-dispatch' ||
+    item.schemaVersion !== AGENT_DISPATCH_SCHEMA_VERSION ||
+    item.workspaceId !== expected.directoryId ||
+    item.teamId !== expected.teamId ||
+    item.dispatchId !== expected.dispatchId ||
+    !isAgentDispatchState(item.state) ||
+    (item.workItemKey !== undefined && (typeof item.workItemKey !== 'string' || item.workItemKey === ''))
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  return {
+    directoryId: expected.directoryId,
+    teamId: expected.teamId,
+    dispatchId: expected.dispatchId,
+    workItemId: storedString(item, 'workItemId'),
+    ...(typeof item.workItemKey === 'string' ? { workItemKey: item.workItemKey } : {}),
+    memberId: storedString(item, 'memberId'),
+    repositoryId: storedString(item, 'repositoryId'),
+    installationId: storedString(item, 'installationId'),
+    repository: storedString(item, 'repository'),
+    state: item.state,
+    createdAt: storedTimestamp(item, 'createdAt'),
+    exchangeDeadline: storedTimestamp(item, 'exchangeDeadline'),
+  }
+}
+
+/**
+ * Parses a stored dispatch claim row and fails closed on any unexpected shape.
+ *
+ * @param item - Stored row.
+ * @param expected - Scope and Work Item the row must belong to.
+ * @param expected.directoryId - Workspace ID.
+ * @param expected.teamId - Team ID.
+ * @param expected.workItemId - Work Item ID the row was read by.
+ * @returns The claim.
+ * @throws AgentRunError integrity failure for a malformed or misplaced row.
+ */
+export function parseAgentDispatchClaim(
+  item: Record<string, unknown>,
+  expected: {
+    /** Workspace ID. */
+    directoryId: string
+    /** Team ID. */
+    teamId: string
+    /** Work Item ID the row was read by. */
+    workItemId: string
+  },
+): StoredAgentDispatchClaim {
+  if (
+    item.entityType !== 'agent-dispatch-claim' ||
+    item.schemaVersion !== AGENT_DISPATCH_SCHEMA_VERSION ||
+    item.workspaceId !== expected.directoryId ||
+    item.teamId !== expected.teamId ||
+    item.workItemId !== expected.workItemId
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  return {
+    workItemId: expected.workItemId,
+    dispatchId: storedString(item, 'dispatchId'),
+    expiresAt: storedTimestamp(item, 'expiresAt'),
+  }
+}

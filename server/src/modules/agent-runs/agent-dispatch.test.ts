@@ -1,0 +1,254 @@
+import { describe, expect, test } from 'bun:test'
+import { GetCommand } from '@aws-sdk/lib-dynamodb'
+import { AGENT_RUN_DISPATCH_BLOCKED_REASONS } from '@mukuroji/contracts'
+import { DynamoDbAgentRunStore, type AgentRunDocumentClient } from './adapter-out/dynamodb/agent-run-store'
+import { InMemoryAgentRunStore, InMemoryTransactionCanceledError } from './adapter-out/in-memory/agent-run-store'
+import {
+  createAgentDispatch,
+  decideAgentDispatchBlock,
+  deriveAgentDispatchId,
+  isAgentDispatchPending,
+  isWorkItemReadyForAgentRun,
+  type AgentDispatchFacts,
+  type StoredAgentDispatch,
+} from './domain/agent-dispatch'
+
+const now = new Date('2026-12-15T09:00:00.000Z')
+
+/**
+ * Builds a dispatch of Work Item `task-1` recorded at a given time.
+ *
+ * @param overrides - Fields to replace.
+ * @param at - Recording time.
+ * @returns The dispatch.
+ */
+function dispatchAt(overrides: Partial<StoredAgentDispatch> = {}, at = now): StoredAgentDispatch {
+  return {
+    ...createAgentDispatch({
+      directoryId: 'workspace-1',
+      teamId: 'core',
+      dispatchId: 'dsp_00000000000000000000000000000001',
+      workItemId: 'task-1',
+      workItemKey: 'ABC-1',
+      memberId: 'demo@example.com',
+      repositoryId: '42',
+      installationId: '7',
+      repository: 'org/repo',
+      now: at,
+    }),
+    ...overrides,
+  }
+}
+
+/** Facts under which a Work Item can be dispatched. */
+const dispatchable: AgentDispatchFacts = {
+  appConfigured: true,
+  repositoryCount: 1,
+  callerIsAssignee: true,
+  canIssuePersonalCredentials: true,
+  acceptingNewRuns: true,
+  runtimeAllowed: true,
+  activeRun: false,
+  ready: true,
+  dispatchPending: false,
+}
+
+describe('dispatch domain', () => {
+  test('derives the same ID for a resent request and another for any other dispatcher, Work Item, or key', () => {
+    const input = { directoryId: 'workspace-1', teamId: 'core', workItemId: 'task-1', memberId: 'demo@example.com', idempotencyKey: 'key-1' }
+    const id = deriveAgentDispatchId(input)
+    expect(id).toMatch(/^dsp_[0-9a-f]{32}$/u)
+    expect(deriveAgentDispatchId({ ...input })).toBe(id)
+    expect(deriveAgentDispatchId({ ...input, memberId: 'other@example.com' })).not.toBe(id)
+    expect(deriveAgentDispatchId({ ...input, workItemId: 'task-2' })).not.toBe(id)
+    expect(deriveAgentDispatchId({ ...input, idempotencyKey: 'key-2' })).not.toBe(id)
+  })
+
+  test('records a dispatched dispatch that may be exchanged for 30 minutes', () => {
+    expect(dispatchAt()).toMatchObject({
+      state: 'dispatched',
+      createdAt: '2026-12-15T09:00:00.000Z',
+      exchangeDeadline: '2026-12-15T09:30:00.000Z',
+    })
+  })
+
+  test('reports the first blocked reason in contract order', () => {
+    expect(decideAgentDispatchBlock(dispatchable)).toBeUndefined()
+    const failing: Record<(typeof AGENT_RUN_DISPATCH_BLOCKED_REASONS)[number], Partial<AgentDispatchFacts>> = {
+      'github-app-not-configured': { appConfigured: false },
+      'no-linked-repository': { repositoryCount: 0 },
+      'not-assignee': { callerIsAssignee: false },
+      'personal-credentials-disabled': { canIssuePersonalCredentials: false },
+      'not-accepting-runs': { acceptingNewRuns: false },
+      'runtime-not-allowed': { runtimeAllowed: false },
+      'active-run': { activeRun: true },
+      'not-ready': { ready: false },
+      'dispatch-pending': { dispatchPending: true },
+    }
+    for (const reason of AGENT_RUN_DISPATCH_BLOCKED_REASONS) {
+      expect(decideAgentDispatchBlock({ ...dispatchable, ...failing[reason] })).toBe(reason)
+    }
+    // A Work Item an agent already works on reads as held, not as merely not ready.
+    expect(decideAgentDispatchBlock({ ...dispatchable, activeRun: true, ready: false, dispatchPending: true })).toBe('active-run')
+    // A pending dispatch is reported only while the Work Item is still ready.
+    expect(decideAgentDispatchBlock({ ...dispatchable, ready: false, dispatchPending: true })).toBe('not-ready')
+    // Without an App, nothing about the Work Item is reported.
+    expect(decideAgentDispatchBlock({
+      ...dispatchable, appConfigured: false, repositoryCount: 0, callerIsAssignee: false, ready: false,
+    })).toBe('github-app-not-configured')
+  })
+
+  test('treats a Work Item as ready the way an Agent Run start does', () => {
+    const settings = { readyStatusIds: [], requireAcceptanceCriteria: false }
+    expect(isWorkItemReadyForAgentRun({ statusCategory: 'unstarted', workflowStatusId: 'todo', hasAcceptanceCriteria: false }, settings)).toBe(true)
+    expect(isWorkItemReadyForAgentRun({ statusCategory: 'backlog', hasAcceptanceCriteria: false }, settings)).toBe(true)
+    for (const statusCategory of ['started', 'completed', 'canceled']) {
+      expect(isWorkItemReadyForAgentRun({ statusCategory, workflowStatusId: 'x', hasAcceptanceCriteria: true }, settings)).toBe(false)
+    }
+    const ready = { readyStatusIds: ['ready'], requireAcceptanceCriteria: true }
+    expect(isWorkItemReadyForAgentRun({ statusCategory: 'unstarted', workflowStatusId: 'todo', hasAcceptanceCriteria: true }, ready)).toBe(false)
+    expect(isWorkItemReadyForAgentRun({ statusCategory: 'unstarted', workflowStatusId: 'ready', hasAcceptanceCriteria: false }, ready)).toBe(false)
+    expect(isWorkItemReadyForAgentRun({ statusCategory: 'unstarted', workflowStatusId: 'ready', hasAcceptanceCriteria: true }, ready)).toBe(true)
+  })
+
+  test('counts a claim as pending until it expires', () => {
+    const claim = { workItemId: 'task-1', dispatchId: 'dsp_1', expiresAt: '2026-12-15T09:30:00.000Z' }
+    expect(isAgentDispatchPending(undefined, now)).toBe(false)
+    expect(isAgentDispatchPending(claim, now)).toBe(true)
+    expect(isAgentDispatchPending(claim, new Date('2026-12-15T09:30:00.000Z'))).toBe(false)
+  })
+})
+
+describe('in-memory dispatch store', () => {
+  test('claims the Work Item for one pending dispatch at a time and lets a new one in after it expires', async () => {
+    const store = new InMemoryAgentRunStore()
+    const first = dispatchAt()
+    store.applyTransactItems(store.createDispatchItems(first))
+    expect(await store.getDispatch('workspace-1', 'core', first.dispatchId)).toEqual(first)
+    expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toEqual({
+      workItemId: 'task-1', dispatchId: first.dispatchId, expiresAt: first.exchangeDeadline,
+    })
+
+    // The same dispatch is never written twice, and another dispatch waits for the claim to expire.
+    expect(() => store.applyTransactItems(store.createDispatchItems(first))).toThrow(InMemoryTransactionCanceledError)
+    const early = dispatchAt({ dispatchId: 'dsp_00000000000000000000000000000002' }, new Date('2026-12-15T09:29:59.000Z'))
+    expect(() => store.applyTransactItems(store.createDispatchItems(early))).toThrow(InMemoryTransactionCanceledError)
+    expect(await store.getDispatch('workspace-1', 'core', early.dispatchId)).toBeUndefined()
+
+    const late = dispatchAt({ dispatchId: 'dsp_00000000000000000000000000000003' }, new Date('2026-12-15T09:30:00.000Z'))
+    store.applyTransactItems(store.createDispatchItems(late))
+    expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toMatchObject({ dispatchId: late.dispatchId })
+    // Another Work Item has its own claim.
+    store.applyTransactItems(store.createDispatchItems(dispatchAt({ dispatchId: 'dsp_00000000000000000000000000000004', workItemId: 'task-2' })))
+  })
+
+  test('marks a dispatch failed and releases only its own claim', async () => {
+    const store = new InMemoryAgentRunStore()
+    const dispatch = dispatchAt()
+    store.applyTransactItems(store.createDispatchItems(dispatch))
+    store.applyTransactItems(store.createDispatchFailureItems(dispatch))
+    expect(await store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).toMatchObject({ state: 'failed' })
+    expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toBeUndefined()
+    // A failure is recorded once.
+    expect(() => store.applyTransactItems(store.createDispatchFailureItems(dispatch))).toThrow(InMemoryTransactionCanceledError)
+  })
+})
+
+/**
+ * Captures commands and answers reads with queued items.
+ *
+ * @param items - Items returned by reads, in order.
+ * @returns Fake client and the captured commands.
+ */
+function createClient(items: Array<Record<string, unknown> | undefined>) {
+  const commands: Parameters<AgentRunDocumentClient['send']>[0][] = []
+  const client: AgentRunDocumentClient = {
+    /**
+     * Records the command and answers with the next queued item.
+     *
+     * @param command - Command the store sends.
+     * @returns The queued item.
+     */
+    async send(command) {
+      commands.push(command)
+      const item = items.shift()
+      return item === undefined ? {} : { Item: item }
+    },
+  }
+  return { client, commands }
+}
+
+describe('DynamoDB dispatch store', () => {
+  test('writes the dispatch and claim in the Team partition with conditions and a one-day TTL', () => {
+    const store = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
+    const dispatch = dispatchAt()
+    const [dispatchPut, claimPut] = store.createDispatchItems(dispatch)
+    const ttl = Math.floor(now.getTime() / 1_000) + 86_400
+    expect(dispatchPut?.Put).toMatchObject({
+      TableName: 'AgentRuns',
+      Item: {
+        directoryTeamId: 'workspace-1#team#core',
+        recordKey: `agent-dispatch#${dispatch.dispatchId}`,
+        entityType: 'agent-dispatch',
+        schemaVersion: 1,
+        workspaceId: 'workspace-1',
+        workItemKey: 'ABC-1',
+        memberId: 'demo@example.com',
+        state: 'dispatched',
+        exchangeDeadline: '2026-12-15T09:30:00.000Z',
+        usageExpiresAt: ttl,
+      },
+      ConditionExpression: 'attribute_not_exists(#recordKey)',
+    })
+    expect(claimPut?.Put).toMatchObject({
+      Item: {
+        directoryTeamId: 'workspace-1#team#core',
+        recordKey: expect.stringMatching(/^agent-dispatch-claim#[A-Za-z0-9_-]{43}$/u),
+        entityType: 'agent-dispatch-claim',
+        workspaceId: 'workspace-1',
+        dispatchId: dispatch.dispatchId,
+        expiresAt: dispatch.exchangeDeadline,
+        usageExpiresAt: ttl,
+      },
+      ConditionExpression: 'attribute_not_exists(#recordKey) OR #expiresAt <= :now',
+      ExpressionAttributeValues: { ':now': dispatch.createdAt },
+    })
+  })
+
+  test('reads a dispatch and its claim strongly and fails closed on a row of another scope', async () => {
+    const dispatch = dispatchAt()
+    const builder = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
+    const [dispatchPut, claimPut] = builder.createDispatchItems(dispatch)
+    const dispatchRow = dispatchPut?.Put?.Item
+    const claimRow = claimPut?.Put?.Item
+    if (dispatchRow === undefined || claimRow === undefined) throw new Error('Expected the dispatch and claim rows.')
+
+    const { client, commands } = createClient([dispatchRow, claimRow, undefined, { ...dispatchRow, workspaceId: 'workspace-2' }])
+    const store = new DynamoDbAgentRunStore(client, 'AgentRuns')
+    expect(await store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).toEqual(dispatch)
+    expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toEqual({
+      workItemId: 'task-1', dispatchId: dispatch.dispatchId, expiresAt: dispatch.exchangeDeadline,
+    })
+    expect(await store.getDispatch('workspace-1', 'core', 'dsp_absent')).toBeUndefined()
+    await expect(store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).rejects.toMatchObject({ status: 503 })
+    for (const command of commands) {
+      expect(command).toBeInstanceOf(GetCommand)
+      expect(command.input).toMatchObject({ ConsistentRead: true })
+    }
+  })
+
+  test('marks a dispatch failed only from dispatched and deletes the claim only while it names the dispatch', () => {
+    const store = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
+    const dispatch = dispatchAt()
+    const [update, remove] = store.createDispatchFailureItems(dispatch)
+    expect(update?.Update).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: `agent-dispatch#${dispatch.dispatchId}` },
+      UpdateExpression: 'SET #state = :failed',
+      ConditionExpression: '#state = :dispatched',
+    })
+    expect(remove?.Delete).toMatchObject({
+      ConditionExpression: '#dispatchId = :dispatchId',
+      ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId },
+    })
+  })
+})
