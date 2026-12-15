@@ -143,12 +143,14 @@ export const AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS = 2 * 60_000
  * Checks whether a status no longer changes, so it need not be read again.
  *
  * @param status - Artifact status.
- * @returns True for a merged pull request whose checks succeeded. A closed one may still be
- * reopened, and checks that were pending, failed, or not yet reported at the merge may still pass
- * after a rerun (ADR 0146).
+ * @returns True for a merged pull request whose checks succeeded and whose review is approved. A
+ * closed one may still be reopened, checks that were pending, failed, or not yet reported at the
+ * merge may still pass after a rerun, and a review may still be approved after the merge (ADR 0146).
  */
 export function isFinalAgentRunArtifactStatus(status: AgentRunArtifactStatus): boolean {
-  return status.pullRequest?.state === 'merged' && status.pullRequest.checks === 'success'
+  return status.pullRequest?.state === 'merged' &&
+    status.pullRequest.checks === 'success' &&
+    status.pullRequest.review === 'approved'
 }
 
 /**
