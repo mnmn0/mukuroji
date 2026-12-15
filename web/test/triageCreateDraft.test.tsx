@@ -106,6 +106,12 @@ describe('triage agent delegation', () => {
 
   test('stops at a Ready status that requires a field the new Work Item leaves empty', () => {
     const settings = { ...base.settings, readyStatusIds: ['ready'] }
+    /**
+     * Returns the fixture configuration with the given requirements on the Ready status.
+     *
+     * @param status - Required built-in fields and custom field IDs to set on the `ready` status.
+     * @returns A configuration whose `ready` status requires those fields.
+     */
     const requiring = (status: { requiredFields?: ('due-date' | 'acceptance-criteria')[], requiredCustomFieldIds?: string[] }) => ({
       ...configuration,
       workflow: {
@@ -126,6 +132,24 @@ describe('triage agent delegation', () => {
     expect(resolveTriageAgentDelegation({ ...base, settings, configuration: field }).kind).toBe('blocked')
     expect(resolveTriageAgentDelegation({ ...base, settings, configuration: field, customFieldValues: { 'customer-impact': 'High' } }).kind)
       .toBe('afterMove')
+  })
+
+  test('moves to another Ready status when the first one requires an empty field', () => {
+    const settings = { ...base.settings, readyStatusIds: ['ready', 'queued'] }
+    const workflow = configuration.workflow
+    const twoReady = {
+      ...configuration,
+      workflow: {
+        ...workflow,
+        statuses: [
+          ...workflow.statuses.map((status) => status.id === 'ready' ? { ...status, requiredFields: ['due-date' as const] } : status),
+          { id: 'queued', name: 'Queued', category: 'unstarted' as const, sortOrder: 6 },
+        ],
+        transitions: [...workflow.transitions, { fromStatusId: 'backlog', toStatusId: 'queued' }],
+      },
+    }
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: twoReady }))
+      .toMatchObject({ kind: 'afterMove', readyStatus: { id: 'queued' } })
   })
 
   test('starts from the status a form routed the request to when the workflow has it', () => {

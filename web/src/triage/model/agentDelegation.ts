@@ -7,7 +7,11 @@ import {
 } from '@mukuroji/contracts'
 import { resolveAgentReadyTransition } from '../../work-items/model/agentReadyTransition'
 import { isCustomFieldApplicable } from '../../work-items/model/customFields'
-import { resolveWorkItemTypeCustomFields, resolveWorkItemTypeWorkflow } from '../../work-items/model/workItemDisplay'
+import {
+  resolveAllowedWorkflowStatuses,
+  resolveWorkItemTypeCustomFields,
+  resolveWorkItemTypeWorkflow,
+} from '../../work-items/model/workItemDisplay'
 
 /** Why a Work Item created from a request cannot go to an agent as it would be created. */
 export type TriageAgentBlockReason =
@@ -19,7 +23,7 @@ export type TriageAgentBlockReason =
   | 'initialStatusNotCandidate'
   /** No workflow transition leads from the initial status to a Ready status. */
   | 'noTransition'
-  /** The reachable Ready status requires a field the new Work Item leaves empty, such as a due date. */
+  /** Every Ready status one move away requires a field the new Work Item leaves empty, such as a due date. */
   | 'readyStatusRequirements'
 
 /** Whether the Work Item a 起票 form would create can go to the assignee's agent. */
@@ -115,25 +119,33 @@ export function resolveTriageAgentDelegation({
       else if (!reasons.includes('initialStatusNotCandidate')) reasons.push('initialStatusNotCandidate')
     }
   }
+  let readyStatus: WorkflowStatusDefinition | undefined
   if (transition.kind === 'canMove') {
     // As the server does, a status asks only for the custom fields this Work Item can hold.
     const applicableFieldIds = new Set(resolveWorkItemTypeCustomFields(configuration, workItemTypeId)
       .filter((definition) => isCustomFieldApplicable(definition, projectId))
       .map((definition) => definition.id))
-    const unmet = evaluateWorkflowStatusRequirements({
-      ...transition.status,
-      requiredCustomFieldIds: transition.status.requiredCustomFieldIds?.filter((fieldId) => applicableFieldIds.has(fieldId)),
-    }, {
+    const state = {
       hasDueDate,
       acceptanceCriteriaCount: acceptanceCriteria.length,
       filledCustomFieldIds: new Set(Object.entries(customFieldValues)
         .filter(([, value]) => value !== null &&
           !(typeof value === 'string' && value.trim() === '') && !(Array.isArray(value) && value.length === 0))
         .map(([fieldId]) => fieldId)),
-    })
-    if (unmet.length > 0) reasons.push('readyStatusRequirements')
+    }
+    // Any Ready status one move away will do, so take the first whose required fields the new Work Item fills.
+    const readySettingIds = new Set(settings.readyStatusIds)
+    readyStatus = resolveAllowedWorkflowStatuses(initialStatus.id, configuration, workItemTypeId).find((status) =>
+      status.id !== initialStatus.id &&
+      readySettingIds.has(status.id) &&
+      (status.category === 'backlog' || status.category === 'unstarted') &&
+      evaluateWorkflowStatusRequirements({
+        ...status,
+        requiredCustomFieldIds: status.requiredCustomFieldIds?.filter((fieldId) => applicableFieldIds.has(fieldId)),
+      }, state).length === 0)
+    if (!readyStatus) reasons.push('readyStatusRequirements')
   }
   if (reasons.length > 0) return { kind: 'blocked', initialStatus, reasons }
-  if (transition.kind === 'canMove') return { kind: 'afterMove', initialStatus, readyStatus: transition.status }
+  if (readyStatus) return { kind: 'afterMove', initialStatus, readyStatus }
   return { kind: 'ready', initialStatus }
 }
