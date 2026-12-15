@@ -1,0 +1,104 @@
+import type { CanonicalWorkItem, TaskViewDefinition, WorkItemConfiguration } from '@mukuroji/contracts'
+import { useCallback, useMemo } from 'react'
+import { useTaskViewController, type TaskViewController } from '../../../task-views/mutations/useTaskViewController'
+import { filterTasksByTaskViewDefinition } from '../../../task-views/model/taskViewSurfaceState'
+import { useWorkItemConfiguration } from '../../../work-items/queries/useWorkItemConfigurations'
+import type { PlanScope } from '../model/planRows'
+import {
+  clearPlanTaskViewFilters,
+  createPlanBuiltInTaskViewDefinition,
+  createPlanTaskViewCapabilities,
+  hasPlanTaskViewFilters,
+  readPlanIncludeCompleted,
+  resolvePlanTaskViewTarget,
+  writePlanIncludeCompleted,
+} from '../model/planTaskView'
+
+/** Inputs of {@link usePlanTaskView}. */
+export type PlanTaskViewOptions = {
+  /** Bearer token of the current session. */
+  accessToken: string | undefined
+  /** Plan scope shown now; it picks the saved views. */
+  scope: PlanScope
+  /** Whether the saved views and the Team configuration may be read. */
+  enabled: boolean
+  /** Current URL query, which holds the selected view and its temporary changes. */
+  searchParams: URLSearchParams
+  /** Writes the next URL query. */
+  onSearchParamsChange: (searchParams: URLSearchParams) => void
+}
+
+/** Saved view of the plan and what it does to the plan's lines. */
+export type PlanTaskView = {
+  /** Saved-view controller of the scope, for the view toolbar. */
+  controller: TaskViewController
+  /** Effective view after temporary changes. */
+  definition: TaskViewDefinition
+  /** Applies a changed view as a temporary change of the selected one. */
+  changeDefinition: (definition: TaskViewDefinition) => void
+  /** Whether completed Work Items stay in the plan. */
+  includeCompleted: boolean
+  /** Changes whether completed Work Items stay in the plan. */
+  changeIncludeCompleted: (includeCompleted: boolean) => void
+  /** Whether some filter of the view is set. */
+  filtered: boolean
+  /** Removes every filter of the view. */
+  clearFilters: () => void
+  /** Keeps the Work Items the view's filters let through; stable while the view is unchanged. */
+  selectWorkItems: (workItems: readonly CanonicalWorkItem[]) => readonly CanonicalWorkItem[]
+  /** Team whose statuses and types the filters offer; none in the viewer's own scope. */
+  teamId?: string
+  /** That Team's Work Item configuration, once read. */
+  configuration?: WorkItemConfiguration
+  /** Whether the view is known, so the plan reads with the view's completed setting. */
+  ready: boolean
+}
+
+/**
+ * Connects the plan to saved views: the Team list's views on the Team scope, the Project list's on
+ * a Project, and the viewer's own on "mine". The view's filters narrow the plan's lines and its
+ * "show completed" option decides whether completed Work Items are read.
+ *
+ * @param options - Session, scope, and URL.
+ * @returns The view, its controller, and the plan's filter.
+ */
+export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
+  const target = useMemo(() => resolvePlanTaskViewTarget(options.scope), [options.scope])
+  const teamId = options.scope.kind === 'mine' ? undefined : options.scope.teamId
+  const configurationQuery = useWorkItemConfiguration(options.accessToken, teamId, options.enabled)
+  const configuration = configurationQuery.data?.configuration
+  // The statuses and custom fields a Team view filters by are known only from the configuration,
+  // so its views wait for it; a view read before would lose those filters with a warning.
+  const configurationSettled = !teamId || Boolean(configuration) || Boolean(configurationQuery.error)
+  const builtInDefinition = useMemo(() => createPlanBuiltInTaskViewDefinition(target), [target])
+  const capabilities = useMemo(() => createPlanTaskViewCapabilities(teamId, configuration), [configuration, teamId])
+  const controller = useTaskViewController({
+    accessToken: options.accessToken,
+    builtInDefinition,
+    capabilities,
+    enabled: options.enabled && configurationSettled,
+    onSearchParamsChange: options.onSearchParamsChange,
+    scope: target.scope,
+    searchParams: options.searchParams,
+    surface: target.surface,
+  })
+  const { effectiveDefinition: definition, setEffectiveDefinition } = controller
+  const selectWorkItems = useCallback(
+    (workItems: readonly CanonicalWorkItem[]) => filterTasksByTaskViewDefinition(workItems, definition),
+    [definition],
+  )
+
+  return {
+    controller,
+    definition,
+    changeDefinition: setEffectiveDefinition,
+    includeCompleted: readPlanIncludeCompleted(definition),
+    changeIncludeCompleted: (includeCompleted) => setEffectiveDefinition(writePlanIncludeCompleted(definition, includeCompleted)),
+    filtered: hasPlanTaskViewFilters(definition),
+    clearFilters: () => setEffectiveDefinition(clearPlanTaskViewFilters(definition)),
+    selectWorkItems,
+    ...(teamId ? { teamId } : {}),
+    ...(configuration ? { configuration } : {}),
+    ready: options.enabled && configurationSettled && !controller.isLoading,
+  }
+}

@@ -1,16 +1,20 @@
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { createPlanAssigneeOptions, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
 import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
+import { usePlanTaskView } from '../../features/plan/mutations/usePlanTaskView'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
+import { PlanTaskViewControls } from '../../features/plan/ui/PlanTaskViewControls'
 import { PlanView } from '../../features/plan/ui/PlanView'
 import { createTranslator } from '../../shared/i18n/i18n'
+import { filterTaskViewAudienceTeams } from '../../task-views/model/taskViewSurfaceState'
 import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
 import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
@@ -27,7 +31,6 @@ export function TeamTasksPage() {
   const { teamId = '' } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
-  const [includeCompleted, setIncludeCompleted] = useState(false)
   const { data: currentUser } = useCurrentUser(workspace.accessToken)
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const team = workspace.teams.find((candidate) => candidate.id === teamId)
@@ -39,7 +42,25 @@ export function TeamTasksPage() {
     () => readPlanScope(searchParams, teamId, projects.map((project) => project.id)),
     [projects, searchParams, teamId],
   )
-  const plan = usePlanRows(workspace.accessToken, scope, includeCompleted, workspace.canLoadWorkspaceData && Boolean(team))
+  const canLoad = workspace.canLoadWorkspaceData && Boolean(team)
+  const taskView = usePlanTaskView({
+    accessToken: workspace.accessToken,
+    enabled: canLoad,
+    onSearchParamsChange: (next) => setSearchParams(next, { replace: true }),
+    scope,
+    searchParams,
+  })
+  // The plan waits for the view, so it reads completed Work Items only when the view keeps them.
+  const plan = usePlanRows(workspace.accessToken, scope, taskView.includeCompleted, canLoad && taskView.ready, taskView.selectWorkItems)
+  const assigneeOptions = useMemo(() => createPlanAssigneeOptions(plan.sourceWorkItems), [plan.sourceWorkItems])
+  const { writableTeamIds } = taskView.controller
+  const viewTeams = useMemo(() => {
+    const writable = new Set(writableTeamIds)
+    return filterTaskViewAudienceTeams(
+      workspace.teams.map((candidate) => ({ id: candidate.id, name: candidate.name })),
+      resolvePlanTaskViewTarget(scope).scope,
+    ).filter((candidate) => writable.has(candidate.id))
+  }, [scope, workspace.teams, writableTeamIds])
   const scheduleChange = usePlanScheduleChange({
     accessToken: workspace.accessToken,
     guardEnterpriseSession: workspace.guardEnterpriseSession,
@@ -71,9 +92,9 @@ export function TeamTasksPage() {
     return [owner?.name, project?.name].filter(Boolean).join(' · ') || undefined
   }
 
-  /** Writes a new scope into the URL. */
+  /** Writes a new scope into the URL; a saved view belongs to one scope, so its selection is dropped. */
   const changeScope = (next: PlanScope) => {
-    setSearchParams(writePlanScope(searchParams, next))
+    setSearchParams(writePlanScope(removePlanTaskViewParams(searchParams), next))
   }
 
   /** Writes a new layout into the URL. */
@@ -108,8 +129,23 @@ export function TeamTasksPage() {
         ) : null}
         <PlanView
           describeWorkItem={describeWorkItem}
-          includeCompleted={includeCompleted}
-          onIncludeCompletedChange={setIncludeCompleted}
+          includeCompleted={taskView.includeCompleted}
+          onIncludeCompletedChange={taskView.changeIncludeCompleted}
+          {...(taskView.filtered ? { onClearFilters: taskView.clearFilters } : {})}
+          viewControls={(
+            <PlanTaskViewControls
+              assigneeOptions={assigneeOptions}
+              {...(taskView.configuration ? { configuration: taskView.configuration } : {})}
+              controller={taskView.controller}
+              definition={taskView.definition}
+              locale={workspace.locale}
+              onClearFilters={taskView.clearFilters}
+              onDefinitionChange={taskView.changeDefinition}
+              {...(taskView.teamId ? { teamId: taskView.teamId } : {})}
+              t={t}
+              teams={viewTeams}
+            />
+          )}
           onOpenWorkItem={workspace.onOpenTask}
           {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
           {...(canEdit && workspace.workspaceId

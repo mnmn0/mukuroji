@@ -1,0 +1,97 @@
+import type { TaskViewDefinition, WorkItemConfiguration } from '@mukuroji/contracts'
+import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
+import type { TaskViewController } from '../../../task-views/mutations/useTaskViewController'
+import { taskViewDefinitionToPresentationSettings } from '../../../task-views/model/taskViewSurfaceState'
+import { TaskViewToolbar, type TaskViewTeamOption } from '../../../task-views/ui/TaskViewToolbar'
+import { createTaskViewOption, formatTaskViewMigrationWarning } from '../../../task-views/ui/taskViewToolbarAdapter'
+import type { PlanAssigneeOption } from '../model/planTaskView'
+import { PlanFilters } from './PlanFilters'
+
+/** Props of {@link PlanTaskViewControls}. */
+export type PlanTaskViewControlsProps = {
+  /** Saved-view controller of the scope shown now. */
+  controller: TaskViewController
+  /** Effective view after temporary changes. */
+  definition: TaskViewDefinition
+  /** Applies a changed view. */
+  onDefinitionChange: (definition: TaskViewDefinition) => void
+  /** Removes every filter of the view. */
+  onClearFilters: () => void
+  /** Teams a view may be shared with, already narrowed to the ones the viewer may write. */
+  teams: readonly TaskViewTeamOption[]
+  /** Team whose statuses and Work Item Types the filters offer; none in the viewer's own scope. */
+  teamId?: string
+  /** That Team's Work Item configuration, once read. */
+  configuration?: WorkItemConfiguration
+  /** Assignees of the scope's Work Items. */
+  assigneeOptions: readonly PlanAssigneeOption[]
+  /** Display locale. */
+  locale: Locale
+  /** Translation function for the current locale. */
+  t: (key: MessageKey) => string
+}
+
+/**
+ * Renders the plan's saved views and filters: picking, saving, sharing, and making a view the
+ * default, then the filters the view keeps.
+ *
+ * The plan draws its own columns, so the view toolbar offers only the saved-view lifecycle.
+ *
+ * @param props - Controller, view, and filter options.
+ * @returns The view toolbar and the filter bar.
+ */
+export function PlanTaskViewControls({
+  controller,
+  definition,
+  onDefinitionChange,
+  onClearFilters,
+  teams,
+  teamId,
+  configuration,
+  assigneeOptions,
+  locale,
+  t,
+}: PlanTaskViewControlsProps) {
+  return (
+    <div className="grid gap-2" data-testid="plan-views">
+      <TaskViewToolbar
+        builtInName={t('plan.views.builtIn')}
+        canManageShared={controller.canManageShared}
+        canSetProjectDefault={controller.canSetProjectDefault}
+        canSetTeamDefault={controller.canSetTeamDefault}
+        canWrite={controller.canWrite}
+        columnOptions={[]}
+        {...(controller.errorMessage ? { errorMessage: controller.errorMessage } : {})}
+        groupOptions={[]}
+        isDirty={controller.isDirty}
+        isSaving={controller.isSaving}
+        migrationWarnings={controller.migrationWarnings.map(formatTaskViewMigrationWarning)}
+        onCopyLink={controller.copyPermalink}
+        onDelete={controller.deleteView}
+        onDuplicate={controller.duplicateView}
+        onPatchPreference={controller.patchPreference}
+        onReset={controller.resetOverrides}
+        onSaveAs={controller.saveAs}
+        onSelectView={controller.selectView}
+        onSettingsChange={() => undefined}
+        onUpdate={controller.updateActiveView}
+        {...(controller.activeSavedView ? { selectedView: createTaskViewOption(controller.activeSavedView) } : {})}
+        settings={taskViewDefinitionToPresentationSettings(definition)}
+        supportsSettings={false}
+        t={t}
+        teams={teams}
+        views={controller.views.map(createTaskViewOption)}
+      />
+      <PlanFilters
+        assigneeOptions={assigneeOptions}
+        {...(configuration ? { configuration } : {})}
+        definition={definition}
+        locale={locale}
+        onChange={onDefinitionChange}
+        onClear={onClearFilters}
+        {...(teamId ? { teamId } : {})}
+        t={t}
+      />
+    </div>
+  )
+}
