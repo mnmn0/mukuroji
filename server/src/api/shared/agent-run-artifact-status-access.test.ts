@@ -12,6 +12,7 @@ import {
   ARTIFACT_STATUS_STALE_AFTER_MS,
   createConnectorPullRequestStatusReader,
   readWorkItemArtifactStatuses,
+  withoutStaleArtifactStatus,
   type ArtifactStatusDependencies,
 } from './agent-run-artifact-status-access'
 
@@ -187,8 +188,16 @@ test('keeps a verified status through a short provider outage', async () => {
   await readWorkItemArtifactStatuses(target, deps, now)
   available = false
 
-  const later = await readWorkItemArtifactStatuses(target, deps, new Date(now.getTime() + ARTIFACT_STATUS_STALE_AFTER_MS))
+  const laterAt = new Date(now.getTime() + ARTIFACT_STATUS_STALE_AFTER_MS)
+  const later = await readWorkItemArtifactStatuses(target, deps, laterAt)
   expect(later.items[0]).toMatchObject({ verification: 'verified', checkedAt: now.toISOString() })
+  // A completion Gate does not judge the status kept through the outage.
+  const kept = later.items[0]
+  if (!kept) throw new Error('The status must be listed.')
+  expect(withoutStaleArtifactStatus(kept, laterAt)).toMatchObject({ verification: 'unverified', unverifiedReason: 'unavailable' })
+  expect(withoutStaleArtifactStatus(kept, new Date(now.getTime() + 1_000))).toBe(kept)
+  const merged = { ...kept, pullRequest: { ...openPullRequest, state: 'merged' as const } }
+  expect(withoutStaleArtifactStatus(merged, laterAt)).toBe(merged)
 })
 
 /**
