@@ -268,7 +268,7 @@ import {
 } from '../shared/search-access'
 import { isRecord, stableDigestStringify } from '../shared/value-guards'
 import {
-  canEditListedWorkItem,
+  createListedWorkItemEditCheck,
   canWriteTeamIssue,
   createWorkItemAuthorizationSnapshot,
   createWorkItemIdempotencyTransaction,
@@ -4467,11 +4467,12 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           principal.directoryId,
         )
         const contextByTeamId = new Map(contexts.map((context) => [context.team.id, context]))
+        const canEdit = createListedWorkItemEditCheck(principal)
         const workItems: WorkspaceWorkItemListItem[] = hydrated.workItems.map((workItem) => {
           const context = contextByTeamId.get(workItem.teamId)
           return {
             ...workItem,
-            viewerCanEdit: context !== undefined && canEditListedWorkItem(principal, context, workItem.assignedProjectId),
+            viewerCanEdit: context !== undefined && canEdit(context, workItem.assignedProjectId),
           }
         })
         return c.json({

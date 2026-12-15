@@ -161,6 +161,60 @@ export const BulkEdit: Story = {
   },
 }
 
+/** Plan lines where the server lists「一覧の実装」as read-only for the caller. */
+const mixedAccessRows = planRowFixtures.map((row) =>
+  row.workItem.id === 'build' ? { ...row, workItem: Object.assign({}, row.workItem, { viewerCanEdit: false }) } : row)
+
+/** Shared editing props of the mixed-access stories. */
+const mixedAccessEditing = {
+  bulkEdit: {
+    handlers: {
+      apply: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+      preview: fn((): Promise<BulkOperationPreview> => new Promise(() => undefined)),
+      retry: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+      undo: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+    },
+    projectOptions: [{ id: 'refero', label: 'Refero' }],
+    workspaceId: 'workspace-demo',
+  },
+  scheduleChange: {
+    preview: fn((): Promise<WorkItemScheduleChangePreview> => new Promise(() => undefined)),
+    confirm: fn(async () => undefined),
+  },
+}
+
+/** A read-only line among editable ones: no checkbox, no movable bar, and a "view only" mark. */
+export const MixedAccess: Story = {
+  args: {
+    ...mixedAccessEditing,
+    plan: { ...meta.args.plan, rows: mixedAccessRows },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getAllByTestId('plan-row-read-only')).toHaveLength(1)
+    await expect(canvas.queryByRole('button', { name: /一覧の実装 の日程/ })).toBeNull()
+    await expect(canvas.getByRole('button', { name: /画面の設計 の日程/ })).toBeVisible()
+    await expect(canvas.getAllByTestId('plan-row-select')).toHaveLength(mixedAccessRows.length - 1)
+  },
+}
+
+/** The same lines on the calendar: the read-only card cannot be dragged. */
+export const MixedAccessCalendar: Story = {
+  args: {
+    ...mixedAccessEditing,
+    layout: 'calendar',
+    plan: { ...meta.args.plan, rows: mixedAccessRows },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const cards = canvas.getAllByTestId('plan-calendar-card')
+    const build = cards.find((card) => card.textContent === '一覧の実装')
+    const design = cards.find((card) => card.textContent === '画面の設計')
+    await expect(build?.getAttribute('draggable')).toBe('false')
+    await expect(design?.getAttribute('draggable')).toBe('true')
+  },
+}
+
 /** A preview still being worked out by the server. */
 export const EditablePreviewLoading: Story = {
   args: {

@@ -22,7 +22,7 @@ import {
 import {
   canAccessAssignedProject,
   canWorkspaceBusinessWrite,
-  hasDirectEnterpriseTeamPermission,
+  hasEnterprisePermissionAtResource,
   type ProjectPrincipal,
   requireAssignedProjectPermission,
   requireTeamPermission,
@@ -347,26 +347,45 @@ export function createWorkItemIdempotencyTransaction(
   }
 }
 
+/** Answers whether the caller may change a listed Work Item of a Team context and Project. */
+export type ListedWorkItemEditCheck = (context: TeamPermissionContext, assignedProjectId: string | undefined) => boolean
+
 /**
- * Tells whether the caller may change a Work Item that a Workspace list returned, with the same
- * rules the Work Item's update, schedule, and bulk endpoints apply: a non-guest who can write,
- * holding the member role on the Team and on the Work Item's Project. The list shows read-only
- * lines with this; every change is still authorized again by its own endpoint.
+ * Builds the check that tells whether the caller may change a Work Item that a Workspace list
+ * returned, with the rules its update, schedule, and bulk endpoints apply: a non-guest who can
+ * write, holding the member role on the Work Item's Project, or on the Team when it has none.
+ * The list shows the other lines read-only; every change is still authorized by its endpoint.
+ *
+ * An Enterprise principal's list context carries the roles of the read grant, viewer even for a
+ * Project writer, so its right comes from `work-items.write`, the permission those endpoints
+ * need, evaluated at the Project (or the Team and its Projects for a Work Item without one).
+ * Answers are kept per Team and Project, as a page repeats them.
  *
  * @param principal - Authenticated Workspace principal.
- * @param context - Readable Team context the Work Item was listed through.
- * @param assignedProjectId - Project the Work Item is assigned to, if any.
- * @returns True when the caller may change the Work Item.
+ * @returns The check for the Work Items of one list response.
  */
-export function canEditListedWorkItem(
-  principal: WorkspacePrincipal,
-  context: TeamPermissionContext,
-  assignedProjectId: string | undefined,
-): boolean {
-  if (!canWorkspaceBusinessWrite(principal)) return false
-  // A direct Team grant gives the member role on each Project of the Team, as requireTeamPermission does.
-  if (!principal.isSystemAdmin && hasDirectEnterpriseTeamPermission(principal, context.team.id, 'teams.write')) {
-    return !assignedProjectId || context.team.projects.some((project) => project.id === assignedProjectId)
+export function createListedWorkItemEditCheck(principal: WorkspacePrincipal): ListedWorkItemEditCheck {
+  const canWrite = canWorkspaceBusinessWrite(principal)
+  const answers = new Map<string, boolean>()
+  /** Evaluates `work-items.write` at one Team or Project resource. */
+  const enterpriseWrites = (teamId: string, projectId: string | undefined) =>
+    hasEnterprisePermissionAtResource(principal, 'work-items.write', projectId
+      ? { workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId }
+      : { workspaceId: principal.directoryId, kind: 'team', targetId: teamId })
+  return (context, assignedProjectId) => {
+    if (!canWrite) return false
+    if (principal.isSystemAdmin) return true
+    const key = JSON.stringify([context.team.id, assignedProjectId ?? null])
+    const known = answers.get(key)
+    if (known !== undefined) return known
+    const answer = principal.enterpriseAuthorizationEvaluation === undefined
+      ? canWriteTeamIssue(principal, context, assignedProjectId)
+      : assignedProjectId
+        ? enterpriseWrites(context.team.id, assignedProjectId)
+        // A Work Item without a Project needs the Team member role, which a writer of any of its Projects holds.
+        : enterpriseWrites(context.team.id, undefined) ||
+          context.team.projects.some((project) => enterpriseWrites(context.team.id, project.id))
+    answers.set(key, answer)
+    return answer
   }
-  return canWriteTeamIssue(principal, context, assignedProjectId)
 }
