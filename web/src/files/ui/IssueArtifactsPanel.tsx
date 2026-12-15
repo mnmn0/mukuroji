@@ -11,6 +11,7 @@ import { FilePreviewDialog } from './FilePreviewDialog'
 import type { ApprovalDecision } from '../api'
 import { describeFileTypeRejection } from '../model/fileTypeRejection'
 import { createDocumentVersionReviewPath } from '../model/projectDeliverables'
+import type { ApprovalReviewerCandidatesState } from '../model/approvalReviewerCandidates'
 import type { FileArtifactsController } from '../mutations/useFileArtifacts'
 
 const maximumApprovalReviewerCount = 20
@@ -36,28 +37,6 @@ export type ApprovalMemberOption = {
 }
 
 /**
- * Reviewer candidates read from the approval API, with their loading state, so the picker never
- * mistakes a failed or pending read for an empty list.
- */
-export type ApprovalReviewerCandidatesState =
-  | {
-    /** The candidates are being read. */
-    status: 'loading'
-  }
-  | {
-    /** The candidates could not be read. */
-    status: 'error'
-    /** Reads the candidates again. */
-    retry: () => void
-  }
-  | {
-    /** The candidates were read. */
-    status: 'ready'
-    /** Members who can review the Project's files. */
-    reviewers: readonly ApprovalMemberOption[]
-  }
-
-/**
  * IssueArtifactsPanel の props です。
  */
 export type IssueArtifactsPanelProps = {
@@ -66,15 +45,9 @@ export type IssueArtifactsPanelProps = {
    */
   controller: FileArtifactsController
   /**
-   * reviewer/actor 表示と reviewer picker に使う Workspace member 一覧です。
+   * reviewer・actor の名前の表示に使う Workspace member 一覧です。reviewer の選択肢は controller の候補から出します。
    */
   members: WorkspaceMember[]
-  /**
-   * Project file の approval request で reviewer に選べる member です。Workspace の member 一覧を
-   * 読めない member でも依頼先を選べるよう、これを渡した場合は {@link members} ではなくこちらを
-   * picker に表示します。読み込み中と失敗も伝え、失敗時は picker に再読み込みを出します。
-   */
-  reviewerCandidates?: ApprovalReviewerCandidatesState
   /**
    * 現在の Workspace member key です。
    */
@@ -135,7 +108,6 @@ function IssueArtifactsPanelContent({
   expanded = false,
   locale,
   members,
-  reviewerCandidates,
 }: IssueArtifactsPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const uploadInputRef = useRef<HTMLInputElement>(null)
@@ -294,7 +266,6 @@ function IssueArtifactsPanelContent({
           members={members}
           onErrorChange={setApprovalError}
           onFormOpenChange={setIsApprovalFormOpen}
-          reviewerCandidates={reviewerCandidates}
           t={t}
         />
       ) : null}
@@ -449,7 +420,6 @@ function ApprovalSection({
   members,
   onErrorChange,
   onFormOpenChange,
-  reviewerCandidates,
   t,
 }: {
   approvals: ApprovalRequest[]
@@ -462,16 +432,13 @@ function ApprovalSection({
   members: WorkspaceMember[]
   onErrorChange: (error: boolean) => void
   onFormOpenChange: (open: boolean) => void
-  reviewerCandidates?: ApprovalReviewerCandidatesState
   t: ReturnType<typeof createTranslator>
 }) {
+  const reviewerCandidates = controller.reviewerCandidates
   // Reviewer candidates come from the approval API, which needs no Workspace member-list
-  // permission, so they replace the member list in the picker and add the names it misses. A
+  // permission, so the picker offers only them and they add the names the member list misses. A
   // pending or failed read offers nobody rather than falling back to the unfiltered member list.
   const candidateReviewers = reviewerCandidates?.status === 'ready' ? reviewerCandidates.reviewers : []
-  const reviewerOptions: readonly ApprovalMemberOption[] = reviewerCandidates
-    ? candidateReviewers
-    : members.filter((member) => member.status === 'active')
   const namedMembers: readonly ApprovalMemberOption[] = [
     ...members,
     ...candidateReviewers.filter((candidate) =>
@@ -505,7 +472,7 @@ function ApprovalSection({
           completionTransitions={completionTransitions}
           controller={controller}
           files={files}
-          members={reviewerOptions}
+          members={candidateReviewers}
           onCancel={() => onFormOpenChange(false)}
           onErrorChange={onErrorChange}
           onSuccess={() => onFormOpenChange(false)}
