@@ -182,6 +182,14 @@ test('queries a table and a sparse index in key order with ranges, filters, and 
     startKey = page.LastEvaluatedKey
   } while (startKey)
   expect(pages.flat()).toEqual([12, 40, 100])
+  expect(await failure(backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    IndexName: 'StatusAmountIndex',
+    KeyConditionExpression: '#s = :paid',
+    ExpressionAttributeNames: { '#s': 'status' },
+    ExpressionAttributeValues: { ':paid': 'paid' },
+    ConsistentRead: true,
+  })))).toEqual({ name: 'ValidationException' })
 
   const filtered = await backend.documentClient.send(new QueryCommand({
     TableName: ordersTable,

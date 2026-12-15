@@ -37,6 +37,8 @@ export type IndexSchema = {
   key: KeyDefinition
   /** Projected attributes. */
   projection: IndexProjection
+  /** Whether this is a global index, which DynamoDB never reads with ConsistentRead. */
+  global: boolean
 }
 
 /** Everything the compat layer needs to know about one table. */
@@ -143,16 +145,15 @@ export function parseTableSchema(definition: unknown): TableSchema {
     types.set(requiredString(attribute, 'AttributeName'), type)
   }
   const indexes = new Map<string, IndexSchema>()
-  for (const index of [
-    ...optionalArray(definition, 'GlobalSecondaryIndexes'),
-    ...optionalArray(definition, 'LocalSecondaryIndexes'),
-  ]) {
+  const globalIndexes = optionalArray(definition, 'GlobalSecondaryIndexes')
+  for (const index of [...globalIndexes, ...optionalArray(definition, 'LocalSecondaryIndexes')]) {
     const indexName = requiredString(index, 'IndexName')
     if (indexName === PRIMARY_INDEX || indexes.has(indexName)) throw validation(`Duplicate index name ${indexName}`)
     indexes.set(indexName, {
       name: indexName,
       key: parseKeySchema(field(index, 'KeySchema'), types),
       projection: parseProjection(field(index, 'Projection')),
+      global: globalIndexes.includes(index),
     })
   }
   const record = typeof definition === 'object' && definition !== null ? { ...definition } : {}

@@ -381,8 +381,7 @@ export class DynamoDbCompatEngine {
     const startKeyValue = field(input, 'ExclusiveStartKey')
     const after = startKeyValue === undefined ? undefined : readStartKey(schema, index, parseItem(startKeyValue))
     const forward = field(input, 'ScanIndexForward') !== false
-    const totalSegments = field(input, 'TotalSegments')
-    const segment = field(input, 'Segment')
+    const segment = readSegment(input)
     const rows = await this.store.readIndex({
       schema,
       indexName: index?.name ?? PRIMARY_INDEX,
@@ -392,7 +391,7 @@ export class DynamoDbCompatEngine {
       forward,
       after,
       limit,
-      segment: typeof totalSegments === 'number' && typeof segment === 'number' ? { total: totalSegments, segment } : undefined,
+      segment,
     })
     const visible = rows.map((row) => projectIndexItem(schema, index, row.item))
     const matched = filter ? visible.filter((item) => evaluateCondition(item, filter)) : visible
@@ -615,7 +614,29 @@ function readIndex(schema: TableSchema, input: unknown): IndexSchema | undefined
   if (name === undefined) return undefined
   const index = schema.indexes.get(name)
   if (!index) throw validation(`The table does not have the specified index: ${name}`)
+  if (index.global && field(input, 'ConsistentRead') === true) {
+    throw validation('Consistent reads are not supported on global secondary indexes')
+  }
   return index
+}
+
+/**
+ * Reads the parallel scan segment of a Scan.
+ *
+ * @param input - Request body.
+ * @returns The segment, or `undefined` for a whole-table read.
+ */
+function readSegment(input: unknown): { segment: number, total: number } | undefined {
+  const total = field(input, 'TotalSegments')
+  const segment = field(input, 'Segment')
+  if (total === undefined && segment === undefined) return undefined
+  if (
+    typeof total !== 'number' || !Number.isInteger(total) || total < 1 || total > 1_000_000 ||
+    typeof segment !== 'number' || !Number.isInteger(segment) || segment < 0 || segment >= total
+  ) {
+    throw validation('Segment must be an integer from 0 to TotalSegments - 1, and TotalSegments from 1 to 1000000')
+  }
+  return { segment, total }
 }
 
 /**
