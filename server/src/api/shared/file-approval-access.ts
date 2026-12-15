@@ -7,12 +7,12 @@ import {
   isWorkItemHierarchyClosedCategory,
   needsWorkItemCompletionGateApprovals,
   needsWorkItemCompletionGatePullRequests,
-  PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT,
+  FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT,
   WORK_ITEM_CONFIGURATION_SCHEMA_VERSION,
   type ApprovalSummary,
   type EnterprisePermissionId,
-  type ProjectFileApprovalReviewerCandidate,
-  type ProjectFileApprovalReviewerCandidates,
+  type FileApprovalReviewerCandidate,
+  type FileApprovalReviewerCandidates,
   type ResolvedWorkItemConfiguration,
   type WorkItemAcceptanceCriterion,
   type WorkItemCompletionGateApprovalCounts,
@@ -113,7 +113,7 @@ export async function requireApprovalReviewers(
     ambientAutomationActionExecutorDependencies,
 ) {
   return await requireReviewersWithScopeAccess(
-    { workspaceId, teamId, ...(assignedProjectId ? { assignedProjectId } : {}), permissions: ['work-items.read', 'files.read'] },
+    createWorkItemFileApprovalReviewerScope(workspaceId, teamId, assignedProjectId),
     reviewerMemberKeys,
     (memberKey) => assignedProjectId
       ? `Reviewer "${memberKey}" cannot view the assigned project.`
@@ -125,7 +125,7 @@ export async function requireApprovalReviewers(
 /**
  * Requires every reviewer of a Project file approval to be active and to hold
  * {@link PROJECT_FILE_APPROVAL_REVIEWER_PERMISSIONS} on the Project, as
- * {@link listProjectFileApprovalReviewerCandidates} offers them.
+ * {@link listApprovalReviewerCandidates} offers them.
  *
  * @param workspaceId - Owning Workspace identifier.
  * @param teamId - Team that owns the Project.
@@ -151,40 +151,37 @@ export async function requireProjectFileApprovalReviewers(
 }
 
 /**
- * Lists the active Workspace members who can be named as reviewers of a Project file approval,
- * so the request form offers reviewers without reading the Workspace member list. Every
- * candidate passes the same check as {@link requireProjectFileApprovalReviewers}, so a listed
- * member is never refused when the request is created.
+ * Lists the active Workspace members who can be named as reviewers of a file approval on the
+ * scope, so the request form offers reviewers without reading the Workspace member list. Build
+ * the scope with {@link createProjectFileApprovalReviewerScope} or
+ * {@link createWorkItemFileApprovalReviewerScope}, the same scopes the create endpoints check, so
+ * a listed member is never refused when the request is created.
  *
  * A guest candidate still needs a guest-shared file, which the create endpoint checks against
  * the chosen file.
  *
  * @remarks
  * Each member costs a membership read and an access read, so one page checks at most
- * {@link PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT} active members, in member-key
+ * {@link FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT} active members, in member-key
  * order and with bounded concurrency. When more remain, the page carries a cursor to read on.
  * The cursor is the position in the ordered member list plus a fingerprint of that list, so it
  * names no member, and a page read after the list changed is refused with `409` instead of
  * skipping a member.
- * @param workspaceId - Owning Workspace identifier.
- * @param teamId - Team that owns the Project.
- * @param projectId - Project whose files are approved.
+ * @param scope - Project or Work Item scope and the permissions a reviewer needs on it.
  * @param cursor - Cursor a previous page returned, or undefined for the first page.
  * @param dependencies - Ports used for membership and access checks.
  * @returns The reviewer candidates of the page, and the cursor of the next page.
  * @throws FileProofingError `400` for a malformed cursor, and `409` when the member list changed
  *   since the cursor was issued.
  */
-export async function listProjectFileApprovalReviewerCandidates(
-  workspaceId: string,
-  teamId: string,
-  projectId: string,
+export async function listApprovalReviewerCandidates(
+  scope: MemberWorkItemVisibilityScope,
   cursor: string | undefined,
   dependencies: AutomationActionExecutorDependencies =
     ambientAutomationActionExecutorDependencies,
-): Promise<ProjectFileApprovalReviewerCandidates> {
+): Promise<FileApprovalReviewerCandidates> {
+  const { workspaceId } = scope
   const position = readReviewerCandidateCursor(cursor)
-  const scope = createProjectFileApprovalReviewerScope(workspaceId, teamId, projectId)
   const visibilityReads = createMemberWorkItemVisibilityReads(workspaceId, dependencies)
   const activeMembers = (await dependencies.workspaceAccess.listActiveMembers(workspaceId))
     .filter((member) => member.status === 'active')
@@ -200,17 +197,17 @@ export async function listProjectFileApprovalReviewerCandidates(
     )
   }
   const offset = position?.offset ?? 0
-  const end = offset + PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT
+  const end = offset + FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT
   const checkedMembers = activeMembers.slice(offset, end)
-  const reviewers: ProjectFileApprovalReviewerCandidate[] = []
+  const reviewers: FileApprovalReviewerCandidate[] = []
   for (
     let start = 0;
     start < checkedMembers.length;
-    start += PROJECT_FILE_APPROVAL_REVIEWER_CHECK_CONCURRENCY
+    start += APPROVAL_REVIEWER_CHECK_CONCURRENCY
   ) {
     const batch = checkedMembers.slice(
       start,
-      start + PROJECT_FILE_APPROVAL_REVIEWER_CHECK_CONCURRENCY,
+      start + APPROVAL_REVIEWER_CHECK_CONCURRENCY,
     )
     const decisions = await Promise.all(batch.map((member) =>
       canMemberViewWorkItemScope(member, scope, dependencies, visibilityReads)
@@ -262,6 +259,30 @@ function readReviewerCandidateCursor(
 }
 
 /**
+ * Builds the scope one Work Item approval reviewer is checked against, so the candidate list and
+ * the create-time validation cannot drift apart. The reviewer sees the Work Item with the file,
+ * so they need `work-items.read` as well as `files.read`, and the decision endpoint requires
+ * `files.approve`, so a member who could not decide is never offered or accepted.
+ *
+ * @param workspaceId - Owning Workspace identifier.
+ * @param teamId - Owning Team identifier.
+ * @param assignedProjectId - Project the Work Item is assigned to, if any.
+ * @returns The Work Item's Team or Project scope and the permissions a reviewer needs on it.
+ */
+export function createWorkItemFileApprovalReviewerScope(
+  workspaceId: string,
+  teamId: string,
+  assignedProjectId: string | undefined,
+): MemberWorkItemVisibilityScope {
+  return {
+    workspaceId,
+    teamId,
+    ...(assignedProjectId ? { assignedProjectId } : {}),
+    permissions: ['work-items.read', 'files.read', 'files.approve'],
+  }
+}
+
+/**
  * Builds the scope one Project file approval reviewer is checked against, so the candidate list
  * and the create-time validation cannot drift apart.
  *
@@ -270,7 +291,7 @@ function readReviewerCandidateCursor(
  * @param projectId - Project that holds the file.
  * @returns The Project scope and the permissions a reviewer needs on it.
  */
-function createProjectFileApprovalReviewerScope(
+export function createProjectFileApprovalReviewerScope(
   workspaceId: string,
   teamId: string,
   projectId: string,
@@ -294,7 +315,7 @@ const PROJECT_FILE_APPROVAL_REVIEWER_PERMISSIONS: readonly EnterprisePermissionI
 ]
 
 /** Reviewer candidate checks run at once; each makes a directory and an access lookup. */
-const PROJECT_FILE_APPROVAL_REVIEWER_CHECK_CONCURRENCY = 8
+const APPROVAL_REVIEWER_CHECK_CONCURRENCY = 8
 
 /**
  * Requires every reviewer to be an active member holding the given permissions on the scope.
