@@ -47,7 +47,8 @@ Work Item 単価（ADR 0126）で、どちらも API が query のたびに読�
 - 日ごとの投資区分の集計 row を worker で作る：過去の推移が速く読めるが、worker・保存 row・割り当て変更時の作り直しが要る。
   割り当てを直すと過去の工数も数え直す ADR 0116 の考え方とも合わない。却下。
 - 金額を通貨ごとに返す：widget の値は 1 つの通貨しか持てない。通貨ごとの金額は工数の集計で見られるので、
-  Analytics は Workspace の通貨に揃え、ほかの通貨は warning にした。
+  Analytics は Workspace の通貨に揃え、ほかの通貨は warning にした。Issue #859 は「金額は通貨ごと」としていたが、
+  2026-12-15 に Shinji がこの扱い（Workspace の通貨だけ）を選んだ。
 - 工数の閲覧権限（自分の工数・管理する Project の工数）で数える：割り当ては Team 全体の manager しか読めず、
   人によって分母が変わると割合を比べられない。Team 全体の manager に限った。
 
