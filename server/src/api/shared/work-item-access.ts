@@ -21,6 +21,8 @@ import {
 } from './app-dependencies'
 import {
   canAccessAssignedProject,
+  canWorkspaceBusinessWrite,
+  hasDirectEnterpriseTeamPermission,
   type ProjectPrincipal,
   requireAssignedProjectPermission,
   requireTeamPermission,
@@ -343,4 +345,28 @@ export function createWorkItemIdempotencyTransaction(
       })
     },
   }
+}
+
+/**
+ * Tells whether the caller may change a Work Item that a Workspace list returned, with the same
+ * rules the Work Item's update, schedule, and bulk endpoints apply: a non-guest who can write,
+ * holding the member role on the Team and on the Work Item's Project. The list shows read-only
+ * lines with this; every change is still authorized again by its own endpoint.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @param context - Readable Team context the Work Item was listed through.
+ * @param assignedProjectId - Project the Work Item is assigned to, if any.
+ * @returns True when the caller may change the Work Item.
+ */
+export function canEditListedWorkItem(
+  principal: WorkspacePrincipal,
+  context: TeamPermissionContext,
+  assignedProjectId: string | undefined,
+): boolean {
+  if (!canWorkspaceBusinessWrite(principal)) return false
+  // A direct Team grant gives the member role on each Project of the Team, as requireTeamPermission does.
+  if (!principal.isSystemAdmin && hasDirectEnterpriseTeamPermission(principal, context.team.id, 'teams.write')) {
+    return !assignedProjectId || context.team.projects.some((project) => project.id === assignedProjectId)
+  }
+  return canWriteTeamIssue(principal, context, assignedProjectId)
 }

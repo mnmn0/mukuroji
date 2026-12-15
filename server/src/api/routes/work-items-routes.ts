@@ -35,6 +35,8 @@ import {
   type TeamWorkItemListPage,
   type WorkItemKeyLookupResponse,
   type WorkItemKeyPrefixesResponse,
+  type WorkspaceWorkItemListItem,
+  type WorkspaceWorkItemPage,
   type WorkItemOpenChildCountResponse,
 } from '@mukuroji/contracts'
 import type { Hono } from 'hono'
@@ -266,6 +268,7 @@ import {
 } from '../shared/search-access'
 import { isRecord, stableDigestStringify } from '../shared/value-guards'
 import {
+  canEditListedWorkItem,
   canWriteTeamIssue,
   createWorkItemAuthorizationSnapshot,
   createWorkItemIdempotencyTransaction,
@@ -4463,10 +4466,19 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           { workItems: page.workItems },
           principal.directoryId,
         )
+        const contextByTeamId = new Map(contexts.map((context) => [context.team.id, context]))
+        const workItems: WorkspaceWorkItemListItem[] = hydrated.workItems.map((workItem) => {
+          const context = contextByTeamId.get(workItem.teamId)
+          return {
+            ...workItem,
+            viewerCanEdit: context !== undefined && canEditListedWorkItem(principal, context, workItem.assignedProjectId),
+          }
+        })
         return c.json({
           ...hydrated,
+          workItems,
           ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-        })
+        } satisfies WorkspaceWorkItemPage<WorkspaceWorkItemListItem>)
       }
       // The legacy unpaged response stops reading as soon as it passes its 200-item limit.
       const workItems = await readAllAccessibleWorkItems(principal, contexts, {

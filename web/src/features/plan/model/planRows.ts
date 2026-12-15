@@ -1,5 +1,6 @@
 import {
   deriveWorkItemBaselineEndDelayDays,
+  readWorkspaceWorkItemViewerCanEdit,
   type CanonicalWorkItem,
   type ProjectRaidEntry,
   type ProjectScheduleBaselineEntry,
@@ -458,4 +459,15 @@ export function writePlanScope(searchParams: URLSearchParams, scope: PlanScope):
   else next.set('scope', scope.kind)
   if (scope.kind === 'project') next.set('projectId', scope.projectId)
   return next
+}
+
+/**
+ * Tells whether the caller may change a plan line's Work Item. The Workspace list says so for each
+ * Work Item; a line read without that answer counts as editable and its endpoint decides.
+ *
+ * @param row - Plan line.
+ * @returns False when the server listed the Work Item as read-only.
+ */
+export function isPlanRowEditable(row: PlanRow): boolean {
+  return readWorkspaceWorkItemViewerCanEdit(row.workItem) !== false
 }

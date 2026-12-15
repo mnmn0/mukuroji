@@ -247,6 +247,7 @@ Web は list/detail response の revision を mutation body に含める。`Work
 ### `GET /api/work-items` の page と filter
 
 - `limit`（1〜200、既定 100）または `cursor` を付けると `{ workItems, nextCursor? }` を返す。`nextCursor` が無くなるまで同じ filter で読み続ける。
+- page の各 Work Item は `viewerCanEdit` を持つ。guest でなく書き込める人が、その Team と Work Item の Project で member 以上のときだけ `true`（Team への直接の Enterprise `teams.write` も含む）。Web の計画画面はこれで読み取り専用の行を決める。変更は各 endpoint があらためて認可する。
 - 1 request が評価する row は 2,000 件まで（archive 済みなど filter で落ちる row も数える）なので、絞り込みが強いと `workItems` が `limit` 未満（0 件もある）でも `nextCursor` が付く。件数が少ないことを終端と見なさない。
 - 順序は Team ID、次に Work Item ID。cursor は filter と `includeArchived` に結び付いており、別の filter で使うと `400 InvalidWorkItemPageCursor` になる。
 - filter はどれも閲覧できる範囲を狭めるだけで広げない。

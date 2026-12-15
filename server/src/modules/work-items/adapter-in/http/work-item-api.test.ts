@@ -4181,3 +4181,31 @@ test('shows relation activity endpoints only when the viewer can read their Proj
     'deleted-item',
   ])
 })
+
+test('tells on each listed Work Item whether the caller may change it', async () => {
+  /** Lists one page and returns each Work Item's edit right by ID. */
+  const listEditRights = async () => {
+    const response = await app.request('/api/work-items?limit=50', {
+      headers: { Authorization: 'Bearer test-token' },
+    })
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    return body.workItems.map((workItem: { viewerCanEdit: unknown }) => workItem.viewerCanEdit)
+  }
+
+  configureFakeProjectClients(true, { teamIssueCount: 2 })
+  const memberRights = await listEditRights()
+  expect(memberRights.length).toBeGreaterThan(0)
+  expect(memberRights.every((right: unknown) => right === true)).toBe(true)
+
+  resetTestApp()
+  configureFakeProjectClients(true, { teamIssueCount: 2, role: 'viewer', workspaceRole: 'member' })
+  const viewerRights = await listEditRights()
+  expect(viewerRights.length).toBeGreaterThan(0)
+  expect(viewerRights.every((right: unknown) => right === false)).toBe(true)
+
+  resetTestApp()
+  configureFakeProjectClients(true, { teamIssueCount: 2, workspaceRole: 'guest' })
+  const guestRights = await listEditRights()
+  expect(guestRights.every((right: unknown) => right === false)).toBe(true)
+})
