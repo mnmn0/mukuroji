@@ -2,6 +2,8 @@ import type { CanonicalWorkItem, TaskViewDefinition, WorkItemConfiguration } fro
 import { useCallback, useMemo } from 'react'
 import { useTaskViewController, type TaskViewController } from '../../../task-views/mutations/useTaskViewController'
 import { filterTasksByTaskViewDefinition, taskViewDefinitionRequiresArchivedItems } from '../../../task-views/model/taskViewSurfaceState'
+import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
+import { matchesProjectTaskKeyword } from '../../../tasks/model/taskView'
 import { useWorkItemConfiguration } from '../../../work-items/queries/useWorkItemConfigurations'
 import type { PlanScope } from '../model/planRows'
 import {
@@ -26,6 +28,12 @@ export type PlanTaskViewOptions = {
   searchParams: URLSearchParams
   /** Writes the next URL query. */
   onSearchParamsChange: (searchParams: URLSearchParams) => void
+  /** Display locale, for matching a keyword against custom-field values. */
+  locale: Locale
+  /** Names of people by email, for matching a keyword against person fields. */
+  personLabels: Readonly<Record<string, string>>
+  /** Translation function, for matching a keyword against priority names. */
+  t: (key: MessageKey) => string
 }
 
 /** Saved view of the plan and what it does to the plan's lines. */
@@ -94,9 +102,15 @@ export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
     surface: target.surface,
   })
   const { effectiveDefinition: definition, setEffectiveDefinition } = controller
+  const { locale, personLabels, t } = options
+  // A keyword also matches the status, type, priority, due date, and custom-field values the lists
+  // show, as on the Project list, so a view saved there keeps the same tasks here.
   const selectWorkItems = useCallback(
-    (workItems: readonly CanonicalWorkItem[]) => filterTasksByTaskViewDefinition(workItems, definition),
-    [definition],
+    (workItems: readonly CanonicalWorkItem[]) => filterTasksByTaskViewDefinition(workItems, definition, {
+      keywordMatcher: (workItem, keyword) =>
+        matchesProjectTaskKeyword(workItem, keyword, configuration, {}, locale, personLabels, t),
+    }),
+    [configuration, definition, locale, personLabels, t],
   )
 
   return {

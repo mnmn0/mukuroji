@@ -935,6 +935,9 @@ test('Issue #866: filters the plan, saves the filters as a view, and opens the v
   await page.getByTestId('plan-filter-keyword').pressSequentially('build plan')
   await expect(page.getByTestId('plan-filter-keyword')).toHaveValue('build plan')
   await expect(rows).toHaveCount(1)
+  // A keyword also matches what the lists show, such as the priority name, as on the Project list.
+  await page.getByTestId('plan-filter-keyword').fill('高')
+  await expect(rows).toHaveCount(3)
   await page.getByTestId('plan-filter-keyword').fill('nothing matches this')
   await expect(page.getByTestId('plan-empty')).toContainText('絞り込みに合うタスクはありません。')
   await page.getByTestId('plan-empty-clear-filters').click()
@@ -986,8 +989,18 @@ test('Issue #866: opens a view saved on the old Team list with its filters and c
     createdAt: '2026-11-22T00:00:00.000Z',
     updatedAt: '2026-11-22T00:00:00.000Z',
   }])
+  // While the Team settings and the view are still on their way, the plan says it is loading.
+  let releaseConfiguration = () => {}
+  const configurationHeld = new Promise<void>((resolve) => { releaseConfiguration = resolve })
+  await page.route('**/api/teams/*/work-item-configuration', async (route) => {
+    await configurationHeld
+    await route.fulfill({ json: { configuration: structuredClone(teamWorkItemConfigurationFixture) } })
+  })
   await page.goto('/teams/core-team/tasks')
 
+  await expect(page.getByTestId('plan-loading')).toBeVisible()
+  await expect(page.getByTestId('plan-empty')).toHaveCount(0)
+  releaseConfiguration()
   const rows = page.getByTestId('plan-row')
   await expect(rows).toHaveCount(1)
   await expect(rows.first()).toContainText('Update the roadmap')

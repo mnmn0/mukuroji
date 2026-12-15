@@ -45,21 +45,31 @@ export function TeamTasksPage() {
     [projects, searchParams, teamId],
   )
   const canLoad = workspace.canLoadWorkspaceData && Boolean(team)
-  const taskView = usePlanTaskView({
-    accessToken: workspace.accessToken,
-    enabled: canLoad,
-    onSearchParamsChange: (next) => setSearchParams(next, { replace: true }),
-    scope,
-    searchParams,
-  })
-  // The plan waits for the view, so it reads completed Work Items only when the view keeps them.
-  const plan = usePlanRows(workspace.accessToken, scope, taskView.includeCompleted, canLoad && taskView.ready, {
-    includeArchived: taskView.includeArchived,
-    selectWorkItems: taskView.selectWorkItems,
-  })
   const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canLoad)
   const workspaceMembers = workspaceAccess.data?.members
   const personOptions = useMemo(() => resolveWorkItemPersonOptions(workspaceMembers ?? []), [workspaceMembers])
+  const personLabels = useMemo(
+    () => Object.fromEntries((workspaceMembers ?? []).map((member) => [member.email, member.name ?? member.email])),
+    [workspaceMembers],
+  )
+  const taskView = usePlanTaskView({
+    accessToken: workspace.accessToken,
+    enabled: canLoad,
+    locale: workspace.locale,
+    onSearchParamsChange: (next) => setSearchParams(next, { replace: true }),
+    personLabels,
+    scope,
+    searchParams,
+    t,
+  })
+  // The plan waits for the view, so it reads completed Work Items only when the view keeps them.
+  const planQuery = usePlanRows(workspace.accessToken, scope, taskView.includeCompleted, canLoad && taskView.ready, {
+    includeArchived: taskView.includeArchived,
+    selectWorkItems: taskView.selectWorkItems,
+  })
+  // The Work Items are not read until the saved view is known, so the plan shows that wait as loading
+  // instead of an empty plan.
+  const plan = canLoad && !taskView.ready ? { ...planQuery, isLoading: true } : planQuery
   const assigneeOptions = useMemo(() => createPlanAssigneeOptions(plan.sourceWorkItems), [plan.sourceWorkItems])
   const { writableTeamIds } = taskView.controller
   const viewTeams = useMemo(() => {
