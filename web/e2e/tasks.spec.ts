@@ -13902,6 +13902,13 @@ test.describe('authenticated task page', () => {
         await route.fulfill({ status: 200, json: { annotations } })
       },
     )
+    // The picker offers the members the approval API lists, not the Workspace member list.
+    await page.route('**/api/teams/core-team/issues/proofing-issue/approvals/reviewer-candidates', async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: { reviewers: [{ memberKey: 'demo@example.com', email: 'demo@example.com', name: 'Demo User' }] },
+      })
+    })
     await page.route('**/api/teams/core-team/issues/proofing-issue/approvals', async (route) => {
       const body = route.request().postDataJSON() as {
         dueAt: string
