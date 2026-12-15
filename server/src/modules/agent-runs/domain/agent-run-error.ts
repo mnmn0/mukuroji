@@ -122,6 +122,20 @@ export function createAgentRunRuntimeNotAllowedError(
 }
 
 /**
+ * Reports that the Work Item's AI cost reached its limit, so no new run may start on it (ADR 0149).
+ * The message names no amount; people with cost access read it from the Work Item's runs.
+ *
+ * @returns Conflict error with the `cost_limit_exceeded` reason.
+ */
+export function createAgentRunCostLimitExceededError(): AgentRunError {
+  return new AgentRunError(
+    'conflict',
+    'This Work Item reached its AI cost limit, so no new Agent Run can start on it. Do not retry; tell the user. A manager can raise the limit.',
+    { reason: 'cost_limit_exceeded', pointer: '/workItemId' },
+  )
+}
+
+/**
  * Reports that the credential owner is not the member responsible for the run.
  *
  * @returns Forbidden error with the `agent_run_forbidden` reason.

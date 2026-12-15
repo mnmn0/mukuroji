@@ -63,6 +63,11 @@ import {
 } from '../shared/agent-run-access'
 import { workItemDependencies } from '../shared/app-dependencies'
 import {
+  enforceWorkItemAgentCostLimit,
+  listCostLimitedWorkItemIds,
+  markWorkItemAgentCostLimitWhenReached,
+} from '../shared/agent-run-cost-limit'
+import {
   createCollaborationCommentAuthorizationConditionChecks,
   createTeamIssueAutomaticWatcherCandidates,
 } from '../shared/collaboration-access'
@@ -534,6 +539,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
               const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
                 principal.directoryId, teamId, current.assignedProjectId, input.runtime,
               )
+              // The Work Item's AI cost limit is decided here for every transport too (ADR 0149).
+              await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, workItemId, settings, now)
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
               // fails this start if another run starts meanwhile.
@@ -829,9 +836,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         comment: { id: commentId, actorUserId: principal.userKey, body, createdAt },
         run: toAgentRun(reported, now),
       }
-      const notification = selectAgentRunReportNotification(
-        await store.getSettings(principal.directoryId, teamId), report.kind, detail.issue.assignedProjectId,
-      )
+      const settings = await store.getSettings(principal.directoryId, teamId)
+      const notification = selectAgentRunReportNotification(settings, report.kind, detail.issue.assignedProjectId)
       // The comment write conditions on the Work Item's current Project.
       const auditPut = createAgentRunAuditPut(
         auditContext, reported, 'reported', `Agent Run saved a ${report.kind} report.`,
@@ -871,6 +877,13 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       await projectWorkspaceSearchDocumentBestEffort(() => createCommentSearchDocument(
         principal.directoryId, teamId, detail.issue, comment,
       ), 'Agent Run report comment creation')
+      // The run keeps going, but once its Work Item's AI cost reached the limit the Work Item is marked,
+      // so agents learn of it from the agent context (ADR 0149). The report has committed, so a failure
+      // here is only logged, without any amount.
+      await markWorkItemAgentCostLimitWhenReached(principal.directoryId, teamId, run.workItemId, settings, now)
+        .catch((error: unknown) => {
+          console.warn('The Work Item AI cost limit could not be checked after an Agent Run report.', error instanceof Error ? error.name : 'unknown')
+        })
       return response
     },
 
@@ -901,6 +914,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
+      // A take over starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
+      await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, workItemId, settings, new Date())
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
           reason: 'invalid_transition',
@@ -1033,6 +1048,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
+      // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
+      await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, workItemId, settings, new Date())
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
       if (holder) throw createAgentRunConflictError(describeHoldingRun(holder, new Date()), '/instanceId')
@@ -1162,7 +1179,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       }
     },
 
-    /** Reads the Ready statuses, briefs, and Project runtime policies for a Team the caller can see. */
+    /** Reads the Ready statuses, briefs, Project runtime policies, and cost-limited Work Items for a Team the caller can see. */
     async getContext(credential, teamId) {
       const principal = await resolveReader(credential, teamId)
       const permission = await requireTeamPermission(principal, teamId, 'viewer')
@@ -1172,6 +1189,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       ])
       const settings = withVisibleProjectBriefs(principal, permission, resolved)
       const brief = resolveTeamAgentBrief(settings)
+      const costLimitedWorkItemIds = await listCostLimitedWorkItemIds(principal.directoryId, teamId, settings)
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows
       // every runtime is left out, so the map stays the list of Projects that narrow their runtimes.
       const projectAllowedRuntimes = Object.fromEntries(policies
@@ -1191,6 +1209,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         ...(brief === undefined ? {} : { brief }),
         projectBriefs: settings.projectBriefs,
         projectAllowedRuntimes,
+        costLimitedWorkItemIds,
       }
     },
   }

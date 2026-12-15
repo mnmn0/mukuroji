@@ -923,6 +923,11 @@ export async function updateWebAgentSettings(
       { field: 'acceptNewRuns', before: before.acceptNewRuns, after: update.acceptNewRuns },
       { field: 'artifactRepositories', before: before.artifactRepositories.join(','), after: update.artifactRepositories.join(',') },
       {
+        field: 'workItemCostLimitMicroUsd',
+        before: before.workItemCostLimitMicroUsd ?? null,
+        after: update.workItemCostLimitMicroUsd ?? null,
+      },
+      {
         field: 'allowTakeoverAfterLeaseExpiry',
         before: before.allowTakeoverAfterLeaseExpiry,
         after: update.allowTakeoverAfterLeaseExpiry,

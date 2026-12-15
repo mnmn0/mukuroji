@@ -16,6 +16,7 @@ import {
   PROJECT_AGENT_POLICY_SCHEMA_VERSION,
   isAgentRunRuntime,
   isArtifactRepositoryPath,
+  isWorkItemCostLimitMicroUsd,
   type AgentRunOutcome,
   type AgentRunReportAnswer,
   type AgentSettings,
@@ -44,6 +45,10 @@ import {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from '../../domain/agent-run'
 import { isAgentRunQuestionReport, readAgentRunReportDetails, type AgentRunReportDetails, type StoredAgentRunReport } from '../../domain/agent-run-report'
+import {
+  WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+  type WorkItemAgentCostLimit,
+} from '../../domain/work-item-agent-cost-limit'
 import {
   AgentRunError,
   createAgentRunCommitConflictError,
@@ -397,6 +402,39 @@ export interface AgentRunStore {
     projectId: string,
     revision: number,
   ): AgentRunTransactItem
+  /**
+   * Strongly reads one Work Item's AI cost limit row (ADR 0149).
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @returns The row, or undefined when neither a limit nor a reached mark was ever saved.
+   */
+  getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostLimit | undefined>
+  /**
+   * Strongly reads every Work Item AI cost limit row of one Team, reading every page.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @returns Rows in sort key order.
+   */
+  listWorkItemCostLimits(directoryId: string, teamId: string): Promise<WorkItemAgentCostLimit[]>
+  /**
+   * Marks a Work Item's AI cost as having reached a limit, creating its row when absent. The mark
+   * only moves up, so concurrent and repeated calls converge on the highest limit reached.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param limitMicroUsd - Effective limit the cost reached.
+   * @param now - Time of the finding.
+   * @returns True when the mark is new: the row had no mark or a lower one. False when an equal or
+   * higher mark already existed and nothing was written.
+   */
+  markWorkItemCostLimitReached(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    limitMicroUsd: number,
+    now: Date,
+  ): Promise<boolean>
   /**
    * Lists one Work Item's runs, newest first.
    * @param directoryId - Workspace ID.
@@ -844,6 +882,70 @@ function readStoredProjectAgentPolicy(
   }
 }
 
+/** Sort key prefix of the per-Work-Item AI cost limit rows of a Team (ADR 0149). */
+const workItemCostLimitKeyPrefix = 'work-item-cost-limit#'
+
+/**
+ * Builds the sort key of one Work Item's AI cost limit row.
+ *
+ * @param workItemId - Work Item ID.
+ * @returns Sort key.
+ */
+export function workItemCostLimitRecordKey(workItemId: string): string {
+  return `${workItemCostLimitKeyPrefix}${workItemId}`
+}
+
+/**
+ * Reads a stored Work Item AI cost limit row and fails closed on any unexpected shape.
+ *
+ * @param item - Stored row.
+ * @param directoryId - Expected Workspace ID.
+ * @param teamId - Expected Team ID.
+ * @param workItemId - Expected Work Item ID, or undefined to read it from the row.
+ * @returns The row.
+ */
+function readStoredWorkItemCostLimit(
+  item: Record<string, unknown>,
+  directoryId: string,
+  teamId: string,
+  workItemId?: string,
+): WorkItemAgentCostLimit {
+  if (
+    item.entityType !== 'work-item-cost-limit' ||
+    item.schemaVersion !== WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION ||
+    item.workspaceId !== directoryId ||
+    item.teamId !== teamId
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  const storedWorkItemId = storedString(item, 'workItemId')
+  if (item.recordKey !== workItemCostLimitRecordKey(storedWorkItemId) || (workItemId !== undefined && storedWorkItemId !== workItemId)) {
+    throw createAgentRunIntegrityError()
+  }
+  const revision = storedInteger(item, 'revision')
+  const limit = item.limitMicroUsd
+  const reached = item.reachedLimitMicroUsd
+  if (
+    (limit !== undefined && !isWorkItemCostLimitMicroUsd(limit)) ||
+    (reached !== undefined && !isWorkItemCostLimitMicroUsd(reached)) ||
+    (reached === undefined) !== (item.reachedAt === undefined) ||
+    // A manager's save raises the revision and names the manager; a row that was only marked has neither.
+    (revision === 0) !== (item.updatedAt === undefined) ||
+    (item.updatedAt === undefined) !== (item.updatedBy === undefined) ||
+    (revision === 0 && limit !== undefined)
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  return {
+    teamId,
+    workItemId: storedWorkItemId,
+    revision,
+    ...(isWorkItemCostLimitMicroUsd(limit) ? { limitMicroUsd: limit } : {}),
+    ...(isWorkItemCostLimitMicroUsd(reached) ? { reachedLimitMicroUsd: reached, reachedAt: storedTimestamp(item, 'reachedAt') } : {}),
+    ...(revision === 0 ? {} : { updatedAt: storedTimestamp(item, 'updatedAt'), updatedBy: storedString(item, 'updatedBy') }),
+  }
+}
+
 /**
  * Checks that a value is a record.
  *
@@ -1287,6 +1389,7 @@ export function isSameSettingsSave(saved: AgentSettings, update: ValidatedAgentS
     saved.acceptNewRuns === update.acceptNewRuns &&
     saved.artifactRepositories.length === update.artifactRepositories.length &&
     saved.artifactRepositories.every((repository, index) => repository === update.artifactRepositories[index]) &&
+    saved.workItemCostLimitMicroUsd === update.workItemCostLimitMicroUsd &&
     saved.acceptanceCriteriaFieldId === update.acceptanceCriteriaFieldId &&
     saved.brief === update.brief &&
     savedProjects.length === updateProjects.length &&
@@ -1391,6 +1494,7 @@ function readStoredSettings(item: Record<string, unknown>, directoryId: string, 
     (item.fileStalledRunsToTriage !== undefined && typeof item.fileStalledRunsToTriage !== 'boolean') ||
     (item.notifyAssigneeOfRunEvents !== undefined && typeof item.notifyAssigneeOfRunEvents !== 'boolean') ||
     (item.acceptNewRuns !== undefined && typeof item.acceptNewRuns !== 'boolean') ||
+    (item.workItemCostLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(item.workItemCostLimitMicroUsd)) ||
     (item.acceptanceCriteriaFieldId !== undefined &&
       (typeof item.acceptanceCriteriaFieldId !== 'string' || item.acceptanceCriteriaFieldId === '')) ||
     !isRecord(projectBriefs)
@@ -1410,6 +1514,8 @@ function readStoredSettings(item: Record<string, unknown>, directoryId: string, 
     // Rows saved before the switch existed accept new runs.
     acceptNewRuns: item.acceptNewRuns !== false,
     artifactRepositories,
+    // Rows saved before the limit existed, or without one, limit nothing.
+    ...(typeof item.workItemCostLimitMicroUsd === 'number' ? { workItemCostLimitMicroUsd: item.workItemCostLimitMicroUsd } : {}),
     allowTakeoverAfterLeaseExpiry: item.allowTakeoverAfterLeaseExpiry,
     readyStatusIds,
     resumableStatusIds,
@@ -1848,6 +1954,90 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     if (item === undefined) return undefined
     if (item.entityType !== 'project-agent-policy-mutation') throw createAgentRunIntegrityError()
     return readStoredProjectAgentPolicy(item, directoryId, teamId)
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostLimit | undefined> {
+    const response = await this.#client.send(new GetCommand({
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
+      ConsistentRead: true,
+    }))
+    return response.Item === undefined ? undefined : readStoredWorkItemCostLimit(response.Item, directoryId, teamId, workItemId)
+  }
+
+  /** @inheritdoc */
+  async listWorkItemCostLimits(directoryId: string, teamId: string): Promise<WorkItemAgentCostLimit[]> {
+    const partition = createAgentRunPartition(directoryId, teamId)
+    const rows: WorkItemAgentCostLimit[] = []
+    let startKey: Record<string, unknown> | undefined
+    // One row per Work Item that has a limit or a mark, so every page is read instead of stopping at a bound.
+    do {
+      const response = await this.#client.send(new QueryCommand({
+        TableName: this.#tableName,
+        KeyConditionExpression: '#partition = :partition AND begins_with(#recordKey, :prefix)',
+        ExpressionAttributeNames: { '#partition': 'directoryTeamId', '#recordKey': 'recordKey' },
+        ExpressionAttributeValues: { ':partition': partition, ':prefix': workItemCostLimitKeyPrefix },
+        ConsistentRead: true,
+        ...(startKey === undefined ? {} : { ExclusiveStartKey: startKey }),
+      }))
+      for (const item of response.Items ?? []) rows.push(readStoredWorkItemCostLimit(item, directoryId, teamId))
+      startKey = response.LastEvaluatedKey
+    } while (startKey !== undefined)
+    return rows
+  }
+
+  /** @inheritdoc */
+  async markWorkItemCostLimitReached(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    limitMicroUsd: number,
+    now: Date,
+  ): Promise<boolean> {
+    try {
+      await this.#client.send(new UpdateCommand({
+        TableName: this.#tableName,
+        Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
+        // A row the mark creates has no manager limit, so its revision starts at 0; an existing row keeps its own.
+        UpdateExpression: [
+          'SET #entityType = if_not_exists(#entityType, :entityType)',
+          '#schemaVersion = if_not_exists(#schemaVersion, :schemaVersion)',
+          '#workspaceId = if_not_exists(#workspaceId, :workspaceId)',
+          '#teamId = if_not_exists(#teamId, :teamId)',
+          '#workItemId = if_not_exists(#workItemId, :workItemId)',
+          '#revision = if_not_exists(#revision, :zero)',
+          '#reached = :limit',
+          '#reachedAt = :reachedAt',
+        ].join(', '),
+        // The mark only moves up, so a repeated or concurrent finding writes nothing and is not new.
+        ConditionExpression: 'attribute_not_exists(#reached) OR #reached < :limit',
+        ExpressionAttributeNames: {
+          '#entityType': 'entityType',
+          '#schemaVersion': 'schemaVersion',
+          '#workspaceId': 'workspaceId',
+          '#teamId': 'teamId',
+          '#workItemId': 'workItemId',
+          '#revision': 'revision',
+          '#reached': 'reachedLimitMicroUsd',
+          '#reachedAt': 'reachedAt',
+        },
+        ExpressionAttributeValues: {
+          ':entityType': 'work-item-cost-limit',
+          ':schemaVersion': WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+          ':workspaceId': directoryId,
+          ':teamId': teamId,
+          ':workItemId': workItemId,
+          ':zero': 0,
+          ':limit': limitMicroUsd,
+          ':reachedAt': now.toISOString(),
+        },
+      }))
+      return true
+    } catch (error) {
+      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return false
+      throw error
+    }
   }
 
   /** @inheritdoc */

@@ -141,6 +141,8 @@ function healthyRows(): Record<string, unknown>[] {
     // The Project agent runtime policy and its receipt (ADR 0137) are counted, not checked.
     { directoryTeamId: partition, recordKey: 'project-agent-policy#refero' },
     { directoryTeamId: partition, recordKey: 'project-agent-policy-mutation#key' },
+    // The Work Item AI cost limit row (ADR 0149) is counted, not checked.
+    { directoryTeamId: partition, recordKey: 'work-item-cost-limit#task-1' },
   ]
 }
 
@@ -193,7 +195,7 @@ describe('checkAgentRunPartition', () => {
     const result = checkAgentRunPartition(team, healthyRows())
     expect(result.findings).toEqual([])
     expect(result.counts).toEqual({
-      rows: 13,
+      rows: 14,
       runs: 3,
       activeRuns: 1,
       finishedRuns: 2,
@@ -203,7 +205,7 @@ describe('checkAgentRunPartition', () => {
       revocations: 1,
       reports: 1,
       watermarks: 1,
-      settings: 4,
+      settings: 5,
       artifactStatuses: 0,
     })
   })

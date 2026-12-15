@@ -1,0 +1,129 @@
+import {
+  createAgentRunCostLimitExceededError,
+  isWorkItemCostLimitReached,
+  resolveWorkItemCostLimit,
+  type StoredAgentRun,
+} from '../../modules/agent-runs'
+import type { AgentSettings } from '@mukuroji/contracts'
+import { mapInOrderWithConcurrency } from './agent-run-access'
+import { readAgentRunUsage } from './agent-run-usage-access'
+import { workItemDependencies } from './app-dependencies'
+
+/**
+ * Largest number of a Work Item's runs, newest first, whose cost counts toward its AI cost limit
+ * (ADR 0149). Older runs are not read, so the cost is a lower bound past this many runs.
+ */
+export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
+
+/** Runs read in one page of a Work Item's run history. */
+const runPageSize = 100
+
+/** Concurrent usage reads while a Work Item's cost is added up. */
+const usageReadConcurrency = 10
+
+/**
+ * Comparison of a Work Item's AI cost with its limit: no limit applies or the cost is under it, the
+ * cost reached it and this check placed a new mark, or the cost reached it and the mark was already
+ * there.
+ */
+export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached'
+
+/**
+ * Adds up the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs, read
+ * the same way as the Work Item's run list.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns Estimated cost in millionths of US dollars of the usage that has arrived so far.
+ */
+export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId: string, workItemId: string): Promise<number> {
+  const store = workItemDependencies.agentRuns
+  const runs: StoredAgentRun[] = []
+  let cursor: string | undefined
+  do {
+    const page = await store.listWorkItemRuns(
+      directoryId, teamId, workItemId, cursor, Math.min(runPageSize, WORK_ITEM_AGENT_COST_MAX_RUNS - runs.length),
+    )
+    runs.push(...page.runs)
+    cursor = page.nextCursor
+  } while (cursor !== undefined && runs.length < WORK_ITEM_AGENT_COST_MAX_RUNS)
+  const usages = await mapInOrderWithConcurrency(runs, usageReadConcurrency, (run) => readAgentRunUsage(directoryId, run, true))
+  return usages.reduce((total, usage) => total + (usage?.estimatedCostMicroUsd ?? 0), 0)
+}
+
+/**
+ * Compares a Work Item's AI cost with the limit that applies to it, and marks the Work Item when the
+ * cost reached the limit, without refusing anything. After a run reports, this lets agents and people
+ * learn of the limit before the next run is refused; the active run is not stopped. A Team without a
+ * limit reads nothing: a Work Item's own limit only adjusts the Team limit (ADR 0149). A mark already
+ * in effect is trusted without reading the runs again.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param settings - Team Agent settings read for the request.
+ * @param now - Time of the check.
+ * @returns How the cost compares with the limit.
+ */
+export async function markWorkItemAgentCostLimitWhenReached(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  now: Date,
+): Promise<WorkItemAgentCostLimitCheck> {
+  if (settings.workItemCostLimitMicroUsd === undefined) return 'under'
+  const store = workItemDependencies.agentRuns
+  const row = await store.getWorkItemCostLimit(directoryId, teamId, workItemId)
+  const limit = resolveWorkItemCostLimit(settings, row)
+  if (limit === undefined) return 'under'
+  if (isWorkItemCostLimitReached(row, limit)) return 'reached'
+  if (await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId) < limit) return 'under'
+  return await store.markWorkItemCostLimitReached(directoryId, teamId, workItemId, limit, now) ? 'newly-reached' : 'reached'
+}
+
+/**
+ * Refuses a new run on a Work Item whose AI cost reached its limit (ADR 0149). The check is not
+ * fenced: the cost is an estimate that arrives late, and the Team limit is fenced by the settings
+ * revision check of the run's transaction.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item the run would claim.
+ * @param settings - Team Agent settings read for the request.
+ * @param now - Time of the check.
+ * @throws AgentRunError conflict with reason `cost_limit_exceeded` when the cost reached the limit.
+ */
+export async function enforceWorkItemAgentCostLimit(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  now: Date,
+): Promise<void> {
+  if (await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItemId, settings, now) !== 'under') {
+    throw createAgentRunCostLimitExceededError()
+  }
+}
+
+/**
+ * Lists the Work Items of a Team whose reached mark is in effect, so agents can skip them before a
+ * start is refused (ADR 0149). Like the check, a Team without a limit reads nothing.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param settings - Team Agent settings read for the request.
+ * @returns Work Item IDs, in sort key order, without any amount.
+ */
+export async function listCostLimitedWorkItemIds(
+  directoryId: string,
+  teamId: string,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+): Promise<string[]> {
+  if (settings.workItemCostLimitMicroUsd === undefined) return []
+  const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
+  return rows
+    .filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)))
+    .map((row) => row.workItemId)
+}

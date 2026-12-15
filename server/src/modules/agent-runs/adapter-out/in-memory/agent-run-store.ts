@@ -27,6 +27,7 @@ import {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from '../../domain/agent-run'
 import type { StoredAgentRunReport } from '../../domain/agent-run-report'
+import type { WorkItemAgentCostLimit } from '../../domain/work-item-agent-cost-limit'
 import {
   AgentRunError,
   createAgentRunCommitConflictError,
@@ -66,6 +67,8 @@ type InMemoryAgentRunState = {
   settings: Map<string, AgentSettings>
   /** Project agent runtime policies by `<directoryId>|<teamId>|<projectId>`. */
   projectAgentPolicies: Map<string, ProjectAgentPolicy>
+  /** Work Item AI cost limit rows by `<directoryId>|<teamId>|<workItemId>`. */
+  workItemCostLimits: Map<string, WorkItemAgentCostLimit>
   /** Workspace agent defaults by `<directoryId>`. */
   workspaceDefaults: Map<string, WorkspaceAgentDefaults>
   /** Structured reports by `<directoryId>|<teamId>|<runId>|<sequence>`. */
@@ -147,6 +150,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   readonly state: InMemoryAgentRunState = {
     runs: new Map(), claims: new Map(), latestRuns: new Map(), revocations: new Set(), settings: new Map(), workspaceDefaults: new Map(), reports: new Map(),
     triageOutbox: new Set(), triageOutboxDeferrals: new Map(), stallWatermarks: new Map(), stallResumes: new Map(), projectAgentPolicies: new Map(),
+    workItemCostLimits: new Map(),
   }
   /** Builder that produces DynamoDB-shaped items. */
   readonly #builder = new DynamoDbAgentRunStore({
@@ -312,6 +316,37 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     this.state.projectAgentPolicies.set(policyKey, policy)
     this.#projectAgentPolicyReceipts.set(receiptKey, policy)
     return structuredClone(policy)
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostLimit | undefined> {
+    const row = this.state.workItemCostLimits.get(key(directoryId, teamId, workItemId))
+    return row ? structuredClone(row) : undefined
+  }
+
+  /** @inheritdoc */
+  async listWorkItemCostLimits(directoryId: string, teamId: string): Promise<WorkItemAgentCostLimit[]> {
+    const prefix = key(directoryId, teamId, '')
+    return [...this.state.workItemCostLimits.entries()]
+      .filter(([rowKey]) => rowKey.startsWith(prefix))
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([, row]) => structuredClone(row))
+  }
+
+  /** @inheritdoc */
+  async markWorkItemCostLimitReached(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    limitMicroUsd: number,
+    now: Date,
+  ): Promise<boolean> {
+    const rowKey = key(directoryId, teamId, workItemId)
+    const row = this.state.workItemCostLimits.get(rowKey) ?? { teamId, workItemId, revision: 0 }
+    // Like the conditional update of the DynamoDB store, the mark only moves up.
+    if (row.reachedLimitMicroUsd !== undefined && row.reachedLimitMicroUsd >= limitMicroUsd) return false
+    this.state.workItemCostLimits.set(rowKey, { ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString() })
+    return true
   }
 
   /** @inheritdoc */

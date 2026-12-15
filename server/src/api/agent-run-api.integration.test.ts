@@ -2099,6 +2099,35 @@ describe('Agent Run reports', () => {
     expect(beats).toBe(3)
     expect(store.state.runs.get(runKey)).toMatchObject({ state: 'active' })
   })
+
+  test('marks the Work Item once a report finds its AI cost reached the limit, without stopping the run (ADR 0149)', async () => {
+    const { store, held, report, service } = configureReport()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage })
+    await usage.recordBatch(workspaceId, held.assigneeUserId, 'spent', [createUsageBucket(held, 5_000_000)])
+    limitTeamCost(store, 5_000_000)
+    expect(await report({ message: 'Tests pass' }, 'report-at-limit')).toMatchObject({ run: { state: 'active' } })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+    expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team'))).costLimitedWorkItemIds)
+      .toEqual(['task-1'])
+  })
+
+  test('keeps a committed report when the cost cannot be read afterwards (ADR 0149)', async () => {
+    const { store, report } = configureReport()
+    const usage = new InMemoryAgentRunUsageStore()
+    /**
+     * Fails like an unavailable usage table.
+     *
+     * @returns Never; always rejects.
+     */
+    usage.listMemberBuckets = async () => {
+      throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
+    }
+    setTestAppDependencies({ agentRunUsage: usage })
+    limitTeamCost(store, 5_000_000)
+    expect(await report({ message: 'Tests pass' }, 'report-unread-cost')).toMatchObject({ report: { sequence: 1 } })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
 })
 
 describe('Web Agent Run routes', () => {
@@ -2709,7 +2738,7 @@ describe('Web Agent Run routes', () => {
     const service = createCanonicalPublicAgentRunService()
     expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))).toEqual({
       schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false,
-      brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, projectAllowedRuntimes: {},
+      brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     })
     // The closed run-settings schema keeps its original fields.
     expect(Object.keys(await runWithTestAppDependencies(() => service.getSettings(credential, 'core-team'))).sort()).toEqual([
@@ -3896,5 +3925,201 @@ describe('Agent telemetry usage', () => {
     configureUnstartedAssignedWorkItem()
     const telemetry = createCanonicalPublicAgentTelemetryService()
     await expect(runWithTestAppDependencies(() => telemetry.ingestLogs(credential, { resourceLogs: 'x' }))).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+/**
+ * Builds a usage bucket attributed to a run: its member's instance, ten seconds after it started.
+ *
+ * @param run - Run the usage belongs to.
+ * @param costMicroUsd - Estimated cost of the bucket.
+ * @returns The bucket.
+ */
+function createUsageBucket(run: StoredAgentRun, costMicroUsd: number) {
+  return {
+    bucketStart: formatUsageBucketStart(Date.parse(run.startedAt) + 10_000),
+    instanceIdHash: run.instanceIdHash,
+    model: 'claude-sonnet-5-5',
+    inputTokens: 100,
+    outputTokens: 20,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    costMicroUsd,
+    requestCount: 1,
+    durationMs: 1_000,
+  }
+}
+
+/**
+ * Saves Team Agent settings with an AI cost limit per Work Item directly in the store.
+ *
+ * @param store - Store that holds the settings.
+ * @param workItemCostLimitMicroUsd - Limit in micro USD, or undefined for none.
+ * @param overrides - Other settings to save with it.
+ */
+function limitTeamCost(
+  store: InMemoryAgentRunStore,
+  workItemCostLimitMicroUsd: number | undefined,
+  overrides: Partial<ReturnType<typeof createDefaultAgentSettings>> = {},
+) {
+  store.state.settings.set(`${workspaceId}|core-team`, {
+    ...createDefaultAgentSettings('core-team'), revision: 1, ...overrides,
+    ...(workItemCostLimitMicroUsd === undefined ? {} : { workItemCostLimitMicroUsd }),
+    updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+  })
+}
+
+describe('Work Item AI cost limit (ADR 0149)', () => {
+  /** Transactions fake that answers every mutation with an idempotency receipt write. */
+  const transactions = {
+    /**
+     * Returns the idempotency receipt write of the mutation.
+     *
+     * @returns The receipt write.
+     */
+    async prepareIdempotencyCompletionTransactWrite() {
+      return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+    },
+  }
+
+  /**
+   * Configures the Work Item with an earlier paused run of the caller that spent the given cost.
+   *
+   * @param spentMicroUsd - Estimated cost of the earlier run.
+   * @param statusCategory - Status category of the Work Item.
+   * @returns The store, the usage store, and the earlier run.
+   */
+  async function configureSpentWorkItem(spentMicroUsd: number, statusCategory: 'unstarted' | 'started' = 'unstarted') {
+    const { store } = configureUnstartedAssignedWorkItem({ statusCategory })
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    const started = createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 2,
+      leaseMinutes: 30,
+      now: new Date(Date.now() - 3_600_000),
+    })
+    const earlier = finishAgentRun(started, 'paused', 'agent', new Date(Date.now() - 1_800_000))
+    store.seed(earlier)
+    await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'spent', [createUsageBucket(earlier, spentMicroUsd)])
+    return { store, usage, earlier }
+  }
+
+  /**
+   * Starts a run on the Work Item from another instance.
+   *
+   * @param key - Idempotency key.
+   * @returns The start response.
+   */
+  function start(key: string) {
+    const service = createCanonicalPublicAgentRunService()
+    return runWithTestAppDependencies(() => service.start(
+      credential, 'core-team', 'task-1',
+      readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-2',
+      }),
+      { requestId: key, idempotencyKey: key },
+      { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+  }
+
+  /**
+   * Reads the Work Items the agent context reports as cost-limited.
+   *
+   * @returns Their IDs.
+   */
+  async function costLimitedWorkItemIds() {
+    const service = createCanonicalPublicAgentRunService()
+    return (await runWithTestAppDependencies(() => service.getContext(credential, 'core-team'))).costLimitedWorkItemIds
+  }
+
+  test('refuses a start once the cost reached the Team limit, names no amount, and lists the Work Item in the agent context', async () => {
+    const { store } = await configureSpentWorkItem(5_000_000)
+    limitTeamCost(store, 5_000_000)
+    expect(await costLimitedWorkItemIds()).toEqual([])
+    const refusal = await start('at-limit').catch((error: unknown) => error)
+    expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409, pointer: '/workItemId' })
+    expect(refusal instanceof Error ? refusal.message : '').not.toMatch(/\d/)
+    expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)).toBeUndefined()
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
+  test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {
+    const { store, usage } = await configureSpentWorkItem(5_000_000)
+    limitTeamCost(store, 5_000_001)
+    expect((await start('under-limit')).run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+    expect(await costLimitedWorkItemIds()).toEqual([])
+
+    store.state.claims.delete(`${workspaceId}|core-team|task-1`)
+    limitTeamCost(store, undefined)
+    /**
+     * Fails the test if any usage is read.
+     *
+     * @returns Never; always rejects.
+     */
+    usage.listMemberBuckets = async () => {
+      throw new Error('A Team without a limit must not read usage.')
+    }
+    expect((await start('no-limit')).run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+  })
+
+  test('lifts the mark when a manager raises the Team limit above it, and keeps it when the limit is lowered', async () => {
+    const { store } = await configureSpentWorkItem(5_000_000)
+    limitTeamCost(store, 5_000_000)
+    await expect(start('marked')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+    limitTeamCost(store, 4_000_000)
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+    await expect(start('lowered')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+
+    limitTeamCost(store, 6_000_000)
+    expect(await costLimitedWorkItemIds()).toEqual([])
+    expect((await start('raised')).run).toMatchObject({ state: 'active' })
+  })
+
+  test('refuses a resume and a take over once the cost reached the limit', async () => {
+    const service = createCanonicalPublicAgentRunService()
+    const { store } = await configureSpentWorkItem(5_000_000, 'started')
+    limitTeamCost(store, 5_000_000)
+    await expect(runWithTestAppDependencies(() => service.resume(
+      credential, 'core-team', 'task-1',
+      { expectedRevision: 1, runtime: 'codex', agentName: 'Codex', instanceIdHash: hashAgentInstanceId('laptop-2') },
+      { requestId: 'resume', idempotencyKey: 'resume' },
+      { credentialId: 'agent-key', idempotencyKey: 'resume', requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+
+    // A stalled run that spent the limit itself cannot be taken over either.
+    const { store: takeOverStore } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    limitTeamCost(takeOverStore, 5_000_000, { allowTakeoverAfterLeaseExpiry: true })
+    const stalled = createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 2,
+      leaseMinutes: 30,
+      now: new Date(Date.now() - 7_200_000),
+    })
+    takeOverStore.seed(stalled)
+    await usage.recordBatch(workspaceId, stalled.assigneeUserId, 'stalled', [createUsageBucket(stalled, 5_000_000)])
+    await expect(runWithTestAppDependencies(() => service.takeOver(
+      credential, 'core-team', 'task-1', stalled.runId,
+      { runtime: 'codex', agentName: 'Codex', instanceIdHash: hashAgentInstanceId('laptop-3') },
+      { requestId: 'take-over', idempotencyKey: 'take-over' },
+      { credentialId: 'agent-key', idempotencyKey: 'take-over', requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(takeOverStore.state.claims.get(`${workspaceId}|core-team|task-1`)).toMatchObject({ runId: stalled.runId })
   })
 })

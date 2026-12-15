@@ -177,6 +177,13 @@ describe('Agent Run domain', () => {
       .toMatchObject({ acceptNewRuns: false })
     expect(() => readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: 'no' }))
       .toThrow(AgentRunError)
+    // The AI cost limit per Work Item is optional; when sent, it is a positive integer of micro USD up to 1,000,000 USD.
+    expect(readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd: 5_000_000 }))
+      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+    for (const workItemCostLimitMicroUsd of [0, -1, 1.5, '5000000', null, 1_000_000_000_001]) {
+      expect(() => readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd }))
+        .toThrow(expect.objectContaining({ pointer: '/workItemCostLimitMicroUsd' }))
+    }
     // Ready statuses and briefs are optional; empty briefs are dropped.
     expect(readUpdateAgentSettingsRequest({
       expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
@@ -683,11 +690,14 @@ describe('DynamoDB Agent Run store', () => {
     expect(await new DynamoDbAgentRunStore(old.client, 'AgentRuns').getSettings('workspace-1', 'core'))
       .toEqual({ schemaVersion: 1, teamId: 'core', revision: 3, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [], updatedAt: now.toISOString(), updatedBy: 'member-1', workspaceDefaultsRevision: 0 })
     // An explicit null is corrupt rather than absent: it must not lift the Ready gate.
-    for (const corrupt of [{ readyStatusIds: [7] }, { readyStatusIds: null }, { resumableStatusIds: [''] }, { resumableStatusIds: null }, { requireAcceptanceCriteria: 'yes' }, { acceptNewRuns: 'no' }, { acceptNewRuns: null }, { acceptanceCriteriaFieldId: '' }, { brief: '' }, { brief: null }, { projectBriefs: { web: 3 } }, { projectBriefs: [] }, { projectBriefs: null }, { artifactRepositories: ['https://github.com/org/repo'] }, { artifactRepositories: ['Org/Repo'] }, { artifactRepositories: ['org/repo', 'org/repo'] }]) {
+    for (const corrupt of [{ readyStatusIds: [7] }, { readyStatusIds: null }, { resumableStatusIds: [''] }, { resumableStatusIds: null }, { requireAcceptanceCriteria: 'yes' }, { acceptNewRuns: 'no' }, { acceptNewRuns: null }, { acceptanceCriteriaFieldId: '' }, { brief: '' }, { brief: null }, { projectBriefs: { web: 3 } }, { projectBriefs: [] }, { projectBriefs: null }, { artifactRepositories: ['https://github.com/org/repo'] }, { artifactRepositories: ['Org/Repo'] }, { artifactRepositories: ['org/repo', 'org/repo'] }, { workItemCostLimitMicroUsd: 0 }, { workItemCostLimitMicroUsd: null }]) {
       const client = createClient([{ Item: { ...legacy, ...corrupt } }])
       await expect(new DynamoDbAgentRunStore(client.client, 'AgentRuns').getSettings('workspace-1', 'core'))
         .rejects.toMatchObject({ category: 'temporarily_unavailable' })
     }
+    const limited = createClient([{ Item: { ...legacy, workItemCostLimitMicroUsd: 5_000_000 } }, {}])
+    expect(await new DynamoDbAgentRunStore(limited.client, 'AgentRuns').getSettings('workspace-1', 'core'))
+      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
   })
 
   test('saves settings with revision CAS and reports a lost update as a conflict', async () => {
@@ -722,6 +732,9 @@ describe('DynamoDB Agent Run store', () => {
     expect(replay.commands[1]?.input).toMatchObject({ Key: { recordKey: 'agent-settings-mutation#key-1' }, ConsistentRead: true })
     const otherValues = createClient([cancelled, { Item: receipt }])
     await expect(new DynamoDbAgentRunStore(otherValues.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, expectedRevision: 3 }, 'member-1', now, 'key-1', []))
+      .rejects.toThrow('already used for a different settings save')
+    const otherLimit = createClient([cancelled, { Item: receipt }])
+    await expect(new DynamoDbAgentRunStore(otherLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-1', []))
       .rejects.toThrow('already used for a different settings save')
     const lostUpdate = createClient([cancelled, {}])
     await expect(new DynamoDbAgentRunStore(lostUpdate.client, 'AgentRuns').saveSettings('workspace-1', 'core', update, 'member-1', now, 'key-2', []))

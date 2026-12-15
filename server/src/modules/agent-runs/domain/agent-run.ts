@@ -15,7 +15,9 @@ import {
   AGENT_SETTINGS_MAX_READY_STATUSES,
   AGENT_SETTINGS_MAX_RESUMABLE_STATUSES,
   AGENT_SETTINGS_SCHEMA_VERSION,
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD,
   isArtifactRepositoryPath,
+  isWorkItemCostLimitMicroUsd,
   type AgentRun,
   type AgentRunFinishOutcome,
   type AgentRunOutcome,
@@ -748,6 +750,7 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
       'expectedRevision', 'leaseMinutes', 'allowTakeoverAfterLeaseExpiry', 'readyStatusIds', 'resumableStatusIds',
       'requireAcceptanceCriteria', 'acceptanceCriteriaFieldId', 'brief', 'projectBriefs',
       'fileFailedRunsToTriage', 'fileStalledRunsToTriage', 'notifyAssigneeOfRunEvents', 'acceptNewRuns', 'artifactRepositories',
+      'workItemCostLimitMicroUsd',
     ],
     'Agent settings',
   )
@@ -760,6 +763,13 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
   const acceptanceCriteriaFieldId = value.acceptanceCriteriaFieldId === undefined
     ? undefined
     : readSettingsIdentifier(value.acceptanceCriteriaFieldId, '/acceptanceCriteriaFieldId')
+  if (value.workItemCostLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(value.workItemCostLimitMicroUsd)) {
+    throw new AgentRunError(
+      'validation_failed',
+      `workItemCostLimitMicroUsd must be an integer from 1 to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
+      { pointer: '/workItemCostLimitMicroUsd' },
+    )
+  }
   const brief = readBrief(value.brief, '/brief')
   const projectBriefs = readProjectBriefs(value.projectBriefs)
   assertAgentSettingsBriefLimits({ brief, projectBriefs })
@@ -778,6 +788,7 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
     notifyAssigneeOfRunEvents: value.notifyAssigneeOfRunEvents === true,
     acceptNewRuns: value.acceptNewRuns !== false,
     artifactRepositories: readArtifactRepositories(value.artifactRepositories),
+    ...(value.workItemCostLimitMicroUsd === undefined ? {} : { workItemCostLimitMicroUsd: value.workItemCostLimitMicroUsd }),
   }
 }
 
@@ -891,6 +902,7 @@ export function createSavedAgentSettings(
     leaseMinutes: update.leaseMinutes,
     acceptNewRuns: update.acceptNewRuns,
     artifactRepositories: [...update.artifactRepositories],
+    ...(update.workItemCostLimitMicroUsd === undefined ? {} : { workItemCostLimitMicroUsd: update.workItemCostLimitMicroUsd }),
     allowTakeoverAfterLeaseExpiry: update.allowTakeoverAfterLeaseExpiry,
     readyStatusIds: [...update.readyStatusIds],
     resumableStatusIds: [...update.resumableStatusIds],

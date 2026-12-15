@@ -39,6 +39,7 @@ const reasonMessages: Record<(typeof AGENT_RUN_PROBLEM_REASONS)[number], string>
   invalid_artifact_url: 'An artifact url is not an https URL without credentials. Nothing was saved; fix the link and report again with a new idempotencyKey.',
   not_resumable: 'This task is not in a status the Team allows agents to resume from (agentSettings.resumableStatusIds in get_configuration). Do not continue it; ask the user.',
   runtime_not_allowed: 'The task\'s Project does not allow your runtime to run agents (projectAllowedRuntimes in get_configuration lists the runtimes it allows). Do not retry and do not change MUKUROJI_MCP_AGENT_RUNTIME; tell the user, who can change the Project\'s agent policy.',
+  cost_limit_exceeded: 'This task reached its AI cost limit, so no new Agent Run can start on it. Do not retry; tell the user, because a manager can raise the limit. Pick another task with get_next_task.',
   not_ready: 'This task is not ready for agents: the Team has stopped accepting new Agent Runs (agentSettings.acceptNewRuns is false in get_configuration), it is not in a Ready status, or the Team requires acceptance criteria and the task has none (check get_task and the agentSettings acceptance criteria field in get_configuration). Do not start it; pick another task with get_next_task or ask the user.',
 }
 

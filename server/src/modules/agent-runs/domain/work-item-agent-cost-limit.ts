@@ -1,0 +1,56 @@
+import type { AgentSettings } from '@mukuroji/contracts'
+
+/** Schema version of the stored per-Work-Item AI cost limit row (ADR 0149). */
+export const WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION = 1
+
+/**
+ * AI cost limit state of one Work Item (ADR 0149): the limit a manager set for it alone, and the mark
+ * left when its cost was found to have reached a limit. Amounts are millionths of US dollars.
+ */
+export type WorkItemAgentCostLimit = {
+  /** Team that owns the Work Item. */
+  teamId: string
+  /** Work Item ID within the Team. */
+  workItemId: string
+  /** Optimistic concurrency revision of the manager's limit; `0` while no manager saved one. */
+  revision: number
+  /** Limit a manager set for this Work Item; it takes precedence over the Team limit. */
+  limitMicroUsd?: number
+  /** Effective limit the cost was last found to have reached; the mark holds while the effective limit is not above it. */
+  reachedLimitMicroUsd?: number
+  /** UTC ISO 8601 time the mark was last placed. */
+  reachedAt?: string
+  /** UTC ISO 8601 time of the manager's last limit change. */
+  updatedAt?: string
+  /** Member key of the manager who last changed the limit. */
+  updatedBy?: string
+}
+
+/**
+ * Resolves the limit that applies to a Work Item: its own limit, or else the Team limit.
+ *
+ * @param settings - Team Agent settings.
+ * @param row - The Work Item's limit row, if one exists.
+ * @returns The effective limit in millionths of US dollars, or undefined when none applies.
+ */
+export function resolveWorkItemCostLimit(
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  row: Pick<WorkItemAgentCostLimit, 'limitMicroUsd'> | undefined,
+): number | undefined {
+  return row?.limitMicroUsd ?? settings.workItemCostLimitMicroUsd
+}
+
+/**
+ * Tells whether a Work Item's reached mark is in effect. Raising the limit above the marked one, for
+ * the Team or for the Work Item, lifts the mark without deleting it.
+ *
+ * @param row - The Work Item's limit row, if one exists.
+ * @param effectiveLimit - Limit that applies now, from {@link resolveWorkItemCostLimit}.
+ * @returns Whether new runs on the Work Item are refused because its cost reached the limit.
+ */
+export function isWorkItemCostLimitReached(
+  row: Pick<WorkItemAgentCostLimit, 'reachedLimitMicroUsd'> | undefined,
+  effectiveLimit: number | undefined,
+): boolean {
+  return row?.reachedLimitMicroUsd !== undefined && effectiveLimit !== undefined && effectiveLimit <= row.reachedLimitMicroUsd
+}

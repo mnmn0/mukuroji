@@ -5,6 +5,7 @@ export {
   createAgentRunForbiddenError,
   createAgentRunTakeoverDisabledError,
   createAgentRunRuntimeNotAllowedError,
+  createAgentRunCostLimitExceededError,
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
   createAgentUsageUnavailableError,
@@ -47,6 +48,11 @@ export {
   type ResolvedAgentSettings,
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from './domain/agent-run'
+export {
+  isWorkItemCostLimitReached,
+  resolveWorkItemCostLimit,
+  type WorkItemAgentCostLimit,
+} from './domain/work-item-agent-cost-limit'
 export {
   calculateFactoryAnalytics,
   classifyAgentRunOutcomes,
