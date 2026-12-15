@@ -49,8 +49,8 @@ function operationWith(results: ReadonlyArray<[string, BulkOperationItemStatus]>
 
 describe('releaseFinishedPlanBulkSelection', () => {
   test('drops lines that succeeded or were undone and keeps the ones that failed or were skipped', () => {
-    const selection: PlanBulkSelection = { scopeKey: 'team:core-team', items: [line('done'), line('back'), line('failed'), line('skipped')] }
-    const next = releaseFinishedPlanBulkSelection(selection, 'team:core-team', operationWith([
+    const selection: PlanBulkSelection = { scopeVisit: 0, items: [line('done'), line('back'), line('failed'), line('skipped')] }
+    const next = releaseFinishedPlanBulkSelection(selection, 0, operationWith([
       ['done', 'succeeded'],
       ['back', 'undone'],
       ['failed', 'failed'],
@@ -61,13 +61,14 @@ describe('releaseFinishedPlanBulkSelection', () => {
 
   test('drops a finished line that a filter hides as well', () => {
     // The selection holds lines whether they are shown or not, so a hidden retried line goes too.
-    const selection: PlanBulkSelection = { scopeKey: 'mine', items: [line('hidden'), line('shown')] }
-    const next = releaseFinishedPlanBulkSelection(selection, 'mine', operationWith([['hidden', 'succeeded']]))
+    const selection: PlanBulkSelection = { scopeVisit: 0, items: [line('hidden'), line('shown')] }
+    const next = releaseFinishedPlanBulkSelection(selection, 0, operationWith([['hidden', 'succeeded']]))
     expect(next.items.map((item) => item.workItemId)).toEqual(['shown'])
   })
 
-  test('leaves a selection made in another scope as it is', () => {
-    const selection: PlanBulkSelection = { scopeKey: 'project:core-team:launch', items: [line('done')] }
-    expect(releaseFinishedPlanBulkSelection(selection, 'team:core-team', operationWith([['done', 'succeeded']]))).toBe(selection)
+  test('leaves a selection made on a later visit as it is, even after coming back to the same scope', () => {
+    // Team (visit 0) -> Project (1) -> the same Team (2): the first visit's late completion is ignored.
+    const selection: PlanBulkSelection = { scopeVisit: 2, items: [line('done')] }
+    expect(releaseFinishedPlanBulkSelection(selection, 0, operationWith([['done', 'succeeded']]))).toBe(selection)
   })
 })

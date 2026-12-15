@@ -170,7 +170,7 @@ export function PlanView({
   const reviewing = pending !== undefined
   const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
   const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
-  const [bulkSelection, setBulkSelection] = useState<PlanBulkSelection>(() => ({ scopeKey, items: [] }))
+  const [bulkSelection, setBulkSelection] = useState<PlanBulkSelection>({ scopeVisit: 0, items: [] })
   const selectedItems = bulkSelection.items
 
   // A change belongs to the scope it was made in: switching the scope drops it, so a late preview
@@ -179,7 +179,7 @@ export function PlanView({
     setEditedScopeKey(scopeKey)
     setDraft(undefined)
     setPending(undefined)
-    setBulkSelection({ scopeKey, items: [] })
+    setBulkSelection((current) => ({ scopeVisit: current.scopeVisit + 1, items: [] }))
   }
 
   // A change is made against the dates the bar had when it began: if a reload brings another
@@ -207,7 +207,7 @@ export function PlanView({
    */
   const changeBulkSelection = (keys: string[], selected: boolean) => {
     setBulkSelection((current) => ({
-      scopeKey: current.scopeKey,
+      scopeVisit: current.scopeVisit,
       items: updateBulkItemSelection([...current.items], visibleBulkItems, keys, selected),
     }))
   }
@@ -438,12 +438,12 @@ export function PlanView({
       {bulkEdit ? (
         <div className={bulkSelectable ? undefined : 'hidden'} data-testid="plan-bulk-toolbar">
         <BulkOperationToolbar
-          key={scopeKey}
+          key={`${scopeKey}:${bulkSelection.scopeVisit}`}
           onApply={bulkEdit.handlers.apply}
-          // Apply, retry, resume and undo all report here. The scope is the one this toolbar was
-          // drawn for, so a late completion from a scope the user has left does not touch the
-          // selection made in the new one.
-          onOperationComplete={(operation) => setBulkSelection((current) => releaseFinishedPlanBulkSelection(current, scopeKey, operation))}
+          // Apply, retry, resume and undo all report here. The visit is the one this toolbar was
+          // drawn in, so a late completion from a scope the user has left, even one they have
+          // since come back to, does not touch the selection made after it.
+          onOperationComplete={(operation) => setBulkSelection((current) => releaseFinishedPlanBulkSelection(current, bulkSelection.scopeVisit, operation))}
           onPreview={bulkEdit.handlers.preview}
           onRetry={bulkEdit.handlers.retry}
           onUndo={bulkEdit.handlers.undo}
