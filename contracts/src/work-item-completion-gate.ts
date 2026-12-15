@@ -1,4 +1,6 @@
 import {
+  AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS,
+  isFinalAgentRunArtifactStatus,
   isStaleAgentRunArtifactStatus,
   type AgentRunArtifactStatus,
   type WorkItemArtifactStatusesResponse,
@@ -192,6 +194,28 @@ export function readWorkItemCompletionGatePullRequests(
     incomplete: response.incomplete === true,
     unrecognizedCount: response.unrecognizedCount ?? 0,
   }
+}
+
+/**
+ * Finds when the next verified status that {@link readWorkItemCompletionGatePullRequests} still
+ * judges goes stale, so a display that keeps the same response can judge it again at that time.
+ *
+ * @param response - Artifact statuses of the Work Item.
+ * @param now - Time of the read.
+ * @returns Epoch milliseconds of the earliest expiry after `now`, or `undefined` when no status expires.
+ */
+export function nextWorkItemCompletionGatePullRequestsExpiry(
+  response: Pick<WorkItemArtifactStatusesResponse, 'items'>,
+  now: Date,
+): number | undefined {
+  let next: number | undefined
+  for (const item of response.items) {
+    if (item.verification !== 'verified' || isFinalAgentRunArtifactStatus(item)) continue
+    const expiresAt = Date.parse(item.checkedAt) + AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS
+    if (Number.isNaN(expiresAt) || expiresAt <= now.getTime()) continue
+    if (next === undefined || expiresAt < next) next = expiresAt
+  }
+  return next
 }
 
 /** State a completion Gate is evaluated against. */

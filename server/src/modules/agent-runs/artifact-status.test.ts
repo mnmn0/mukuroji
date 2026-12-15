@@ -33,6 +33,12 @@ test('recognizes GitHub pull requests and GitLab merge requests by URL only', ()
 })
 
 test('counts distinct reported pull request URLs that name no readable pull request', () => {
+  /**
+   * Builds a stored progress report that names pull request artifacts.
+   *
+   * @param urls - Pull request URLs the report names.
+   * @returns The stored report.
+   */
   const report = (urls: string[]): StoredAgentRunReport => ({
     schemaVersion: 1, runId: 'run', teamId: 'team', workItemId: 'item', sequence: 1, kind: 'progress', commentId: 'comment',
     verifications: [], createdAt: '2026-11-26T00:00:00.000Z', directoryId: 'workspace', createdBy: 'member',

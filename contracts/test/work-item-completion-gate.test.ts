@@ -7,6 +7,7 @@ import {
   hasWorkItemCompletionGateConditions,
   needsWorkItemCompletionGateApprovals,
   needsWorkItemCompletionGatePullRequests,
+  nextWorkItemCompletionGatePullRequestsExpiry,
 } from '../src/work-item-completion-gate'
 
 const noApprovals = { pendingCount: 0, approvedCount: 0, changesRequestedCount: 0 }
@@ -185,4 +186,14 @@ test('does not judge a pull request status that went stale without being read ag
   expect(stale).toMatchObject({ incomplete: false, unrecognizedCount: 1 })
   const fresh = readWorkItemCompletionGatePullRequests({ items: [open], incomplete: true }, new Date(checkedAt + 1_000))
   expect(fresh).toEqual({ items: [open], incomplete: true, unrecognizedCount: 0 })
+})
+
+test('finds when the next judged pull request status goes stale', () => {
+  const checkedAt = Date.parse('2026-12-15T00:00:00.000Z')
+  const expiry = checkedAt + AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS
+  const items = [reportedPullRequest({ state: 'open' }), reportedPullRequest({}, 2), reportedPullRequest(undefined, 3)]
+  expect(nextWorkItemCompletionGatePullRequestsExpiry({ items }, new Date(checkedAt + 1_000))).toBe(expiry)
+  // A final status never goes stale, and an expired or unverified one has nothing left to wait for.
+  expect(nextWorkItemCompletionGatePullRequestsExpiry({ items }, new Date(expiry))).toBeUndefined()
+  expect(nextWorkItemCompletionGatePullRequestsExpiry({ items: items.slice(1) }, new Date(checkedAt))).toBeUndefined()
 })

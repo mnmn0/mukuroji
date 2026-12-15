@@ -2,14 +2,16 @@ import {
   WORK_ITEM_COMPLETION_GATE_OVERRIDE_REASON_MAX_LENGTH,
   describeWorkItemCompletionGate,
   needsWorkItemCompletionGatePullRequests,
+  nextWorkItemCompletionGatePullRequestsExpiry,
   readWorkItemCompletionGatePullRequests,
   type ApprovalSummary,
   type WorkItemAcceptanceCriterion,
   type WorkItemCompletionGateConditionState,
   type WorkItemCompletionGatePolicy,
   type WorkItemCompletionGateRequirement,
+  type WorkItemArtifactStatusesResponse,
 } from '@mukuroji/contracts'
-import { useId } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { useWorkItemArtifactStatuses } from '../queries/useWorkItemArtifactStatuses'
 import { COMPLETION_GATE_CONDITION_LABEL_KEYS, COMPLETION_GATE_OVERRIDE_REASON_FORM_FIELD } from '../model/completionGateOverride'
@@ -27,8 +29,8 @@ const stateLabelKeys = {
   unavailable: 'workItems.completionGate.state.unavailable',
 } as const satisfies Record<WorkItemCompletionGateConditionState, MessageKey>
 
-/** Props accepted by the completion Gate checklist. */
-export type WorkItemCompletionGateStatusProps = {
+/** Props shared by the completion Gate checklist and its pull request reading wrapper. */
+type CompletionGateChecklistBaseProps = {
   /** Team completion Gate, if any. */
   policy: WorkItemCompletionGatePolicy | undefined
   /** Acceptance criteria to evaluate: the open draft while one is edited, else the saved list. */
@@ -41,6 +43,16 @@ export type WorkItemCompletionGateStatusProps = {
   /** Display locale. */
   locale: Locale
   /**
+   * Editor form that submits an override reason with the Work Item's other changes. Pass it only
+   * when the viewer manages the Work Item; the reason field is shown while a required condition is
+   * unmet.
+   */
+  overrideFormId?: string
+}
+
+/** Props accepted by the completion Gate checklist. */
+export type WorkItemCompletionGateStatusProps = CompletionGateChecklistBaseProps & {
+  /**
    * Work Item whose reported pull requests the pull request conditions read. Without an access
    * token those conditions show as unavailable, as the server would fail them closed.
    */
@@ -52,49 +64,91 @@ export type WorkItemCompletionGateStatusProps = {
     /** Work Item ID. */
     workItemId: string
   }
-  /**
-   * Editor form that submits an override reason with the Work Item's other changes. Pass it only
-   * when the viewer manages the Work Item; the reason field is shown while a required condition is
-   * unmet.
-   */
-  overrideFormId?: string
+}
+
+/** State of the read of the Work Item's reported pull requests. */
+export type CompletionGatePullRequestRead = {
+  /** Artifact statuses of the Work Item, once read. */
+  response?: WorkItemArtifactStatusesResponse
+  /** Whether the latest read failed. */
+  failed: boolean
+  /** Reads the statuses again. */
+  onRetry?: () => void
+}
+
+/** Props of the completion Gate checklist given the pull request read state. */
+export type WorkItemCompletionGateChecklistProps = CompletionGateChecklistBaseProps & {
+  /** Read of the reported pull requests; absent when none could be read. */
+  pullRequestRead?: CompletionGatePullRequestRead
 }
 
 /**
  * Shows the Team's completion Gate as a checklist of the conditions it evaluates and whether the
- * saved Work Item meets each one. The server evaluates the Gate again when the Work Item is completed.
+ * saved Work Item meets each one, reading the Work Item's reported pull requests when the Gate has
+ * pull request conditions. The server evaluates the Gate again when the Work Item is completed.
  *
  * @param props - Gate policy and the Work Item state it is evaluated against.
  * @returns The checklist, or nothing when the Team evaluates no condition.
  */
-export function WorkItemCompletionGateStatus({
-  acceptanceCriteria,
-  approvalSummary,
-  locale,
-  overrideFormId,
-  policy,
-  pullRequestSource,
-}: WorkItemCompletionGateStatusProps) {
-  const t = createTranslator(locale)
-  const headingId = useId()
-  const needsPullRequests = needsWorkItemCompletionGatePullRequests(policy)
+export function WorkItemCompletionGateStatus({ pullRequestSource, ...props }: WorkItemCompletionGateStatusProps) {
+  const needsPullRequests = needsWorkItemCompletionGatePullRequests(props.policy)
   const workItemId = pullRequestSource?.workItemId ?? ''
-  const { data: artifactStatuses, error: artifactStatusesError } = useWorkItemArtifactStatuses(
+  const { data, error, mutate } = useWorkItemArtifactStatuses(
     needsPullRequests ? pullRequestSource?.accessToken : undefined,
     pullRequestSource?.teamId,
     workItemId,
     needsPullRequests ? 1 : 0,
   )
+  return (
+    <WorkItemCompletionGateChecklist
+      {...props}
+      pullRequestRead={{
+        // A response kept from another Work Item while this one loads is not this Work Item's.
+        ...(data?.workItemId === workItemId ? { response: data } : {}),
+        failed: error !== undefined,
+        onRetry: () => { void mutate() },
+      }}
+    />
+  )
+}
+
+/**
+ * Renders the completion Gate checklist from already read pull request statuses. A verified status
+ * that goes stale while the same response is shown is judged again when it expires.
+ *
+ * @param props - Gate policy, the Work Item state, and the pull request read state.
+ * @returns The checklist, or nothing when the Team evaluates no condition.
+ */
+export function WorkItemCompletionGateChecklist({
+  acceptanceCriteria,
+  approvalSummary,
+  locale,
+  overrideFormId,
+  policy,
+  pullRequestRead,
+}: WorkItemCompletionGateChecklistProps) {
+  const t = createTranslator(locale)
+  const headingId = useId()
+  const [, setExpiryTick] = useState(0)
+  const needsPullRequests = needsWorkItemCompletionGatePullRequests(policy)
   // A failed or not yet finished read leaves the pull request conditions unavailable.
-  const pullRequests = artifactStatusesError || artifactStatuses?.workItemId !== workItemId
-    ? undefined
-    // The server's Gate does not judge a status kept through a provider outage, so neither does this.
-    : readWorkItemCompletionGatePullRequests(artifactStatuses, new Date())
+  const response = needsPullRequests && pullRequestRead?.failed !== true ? pullRequestRead?.response : undefined
+  const now = new Date()
+  const nextExpiry = response === undefined ? undefined : nextWorkItemCompletionGatePullRequestsExpiry(response, now)
+  useEffect(() => {
+    if (nextExpiry === undefined) return undefined
+    // Polling keeps the same response through a provider outage, so a stale status needs its own render.
+    const timer = setTimeout(() => setExpiryTick((tick) => tick + 1), Math.max(0, nextExpiry - Date.now()))
+    return () => clearTimeout(timer)
+  }, [nextExpiry])
+  // The server's Gate does not judge a status kept through a provider outage, so neither does this.
+  const pullRequests = response === undefined ? undefined : readWorkItemCompletionGatePullRequests(response, now)
   const statuses = describeWorkItemCompletionGate(policy, {
     acceptanceCriteria: acceptanceCriteria ?? [],
     approvalSummary: approvalSummary ?? { pendingCount: 0, approvedCount: 0, changesRequestedCount: 0 },
     ...(pullRequests ? { pullRequests } : {}),
   })
+  const retryPullRequests = needsPullRequests && pullRequestRead?.failed === true ? pullRequestRead.onRetry : undefined
   if (statuses.length === 0) return null
   const met = statuses.filter((status) => status.state === 'met').length
   const blocksCompletion = statuses.some((status) => status.requirement === 'required' && status.state !== 'met')
@@ -140,6 +194,14 @@ export function WorkItemCompletionGateStatus({
           </li>
         ))}
       </ul>
+      {retryPullRequests === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-2" role="status">
+          <span className="text-xs text-[var(--workbench-muted)]">{t('workItems.completionGate.pullRequestsReadFailed')}</span>
+          <button className="workbench-button-secondary h-7 px-2 text-xs" onClick={retryPullRequests} type="button">
+            {t('workItems.completionGate.retryPullRequests')}
+          </button>
+        </div>
+      )}
       {overrideFormId !== undefined && blocksCompletion ? (
         <div className="grid min-w-0 gap-1.5">
           <label className="text-sm font-semibold text-[var(--workbench-text)]" htmlFor={`${headingId}-override`}>

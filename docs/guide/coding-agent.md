@@ -112,8 +112,9 @@ Team に完了 Gate を設定していると、`get_task` の `completionGate` �
 agent が付けた印は「エージェントが記録」と表示され、Team が「受け入れ条件をすべて人が確認している」を求めていると、
 人が確かめるまで完了にできません。
 Team が PR の条件を設定していると、`report_progress` で報告した PR が merge 済みか、check が成功しているか、
-review で承認されているかを Mukuroji が GitHub に確かめます。PR を作り直して古い PR を close した場合は、
-新しい PR も報告してください。
+review で承認されているかを Mukuroji が GitHub に確かめます。読むのは `report_progress` の `artifacts` に
+`{ "type": "pull-request", "url": "<PR の URL>" }` で渡した PR だけです。`message` に書いた URL や
+`type: "url"` の artifact は読まれません。PR を作り直して古い PR を close した場合は、新しい PR も同じ形で報告してください。
 
 仕様書や設計書は、タスク詳細の **関連 Document** でタスクに link しておくと agent が読めます。
 `get_task` が link された Document の一覧の最初のページを返し、続きは `list_task_documents` で取得します。

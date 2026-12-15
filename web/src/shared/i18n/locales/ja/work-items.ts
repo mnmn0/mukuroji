@@ -804,6 +804,8 @@ export const workItemsMessages = {
   'workItems.completionGate.state.met': '満たしている',
   'workItems.completionGate.state.unmet': '満たしていない',
   'workItems.completionGate.state.unavailable': '確認できない',
+  'workItems.completionGate.pullRequestsReadFailed': 'PR の状態を読み込めませんでした。',
+  'workItems.completionGate.retryPullRequests': 'PR の状態を確かめ直す',
   'workItems.completionGate.override.label': 'Gate を override して完了にする理由（マネージャー）',
   'workItems.completionGate.override.help': '理由を書いて完了の状態で保存すると、満たしていない条件があっても完了にできます。理由と実行者は監査ログと活動履歴に残ります。',
   'workItems.configuration.jobRoles.eyebrow': 'Job roles',
