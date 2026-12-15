@@ -632,7 +632,7 @@ coding agent に任せる作業の範囲を Team ごとに決めます。**設�
   期限切れ後に同じ担当者の別インスタンスが引き継ぐことを許可するかも選べます。
 - 「着手可能なステータス」: agent に提示してよい状態（バックログ / 未着手の区分から選ぶ）。
 - 「受け入れ条件がある Work Item だけを提示する」: 完了条件のないタスクを agent に渡さないための設定。
-- 「社外由来の Work Item は、人が本文を確かめるまで agent に渡さない」: 匿名の依頼フォーム・email・chat・受信 webhook・
+- 「社外由来の Work Item は、人が本文を確かめるまで agent に着手させない」: 匿名の依頼フォーム・email・chat・受信 webhook・
   失敗した Agent Run の報告から起票した Work Item と、連携した GitHub issue などの同期でタイトルか説明が変わった Work Item は、
   本文が Workspace の外で書かれています。on にすると、誰かが Work Item の画面で **本文を確かめた** を押すまで agent はそのタスクに
   着手・再開・引き継ぎできません（理由 `not_ready` が agent に返ります）。既定は off です。止めるのは着手で、閲覧できる agent が

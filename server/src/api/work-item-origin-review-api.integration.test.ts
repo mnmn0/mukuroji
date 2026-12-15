@@ -39,9 +39,25 @@ function captureOriginReviews() {
   const reviews: unknown[] = []
   setTestAppDependencies({
     teamIssues: createTeamIssuesFake({
+      /**
+       * Reads the Work Item from the shared fake so the route sees the configured origin.
+       *
+       * @param args - The detail lookup arguments the route passes.
+       * @returns The Work Item detail from the shared fake.
+       */
       async getTeamIssueDetail(...args) {
         return teamIssues.getTeamIssueDetail(...args)
       },
+      /**
+       * Records the check in the update, then saves it through the shared fake.
+       *
+       * @param directoryId - The Workspace directory of the Work Item.
+       * @param teamId - The Team that owns the Work Item.
+       * @param issueId - The Work Item being updated.
+       * @param input - The update the route hands to persistence.
+       * @param rest - The remaining update arguments, passed through unchanged.
+       * @returns The result of the shared fake's update.
+       */
       async updateTeamIssue(directoryId, teamId, issueId, input, ...rest) {
         reviews.push(input.originReview)
         return teamIssues.updateTeamIssue(directoryId, teamId, issueId, input, ...rest)
