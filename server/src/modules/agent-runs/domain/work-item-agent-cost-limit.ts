@@ -20,6 +20,11 @@ export type WorkItemAgentCostLimit = {
   reachedLimitMicroUsd?: number
   /** UTC ISO 8601 time the mark was last placed. */
   reachedAt?: string
+  /**
+   * Project the Work Item was assigned to when the mark was last placed, so the list of marked Work
+   * Items shows each caller only the Projects they can view; absent for a Work Item without a Project.
+   */
+  projectId?: string
   /** UTC ISO 8601 time of the manager's last limit change. */
   updatedAt?: string
   /** Member key of the manager who last changed the limit. */

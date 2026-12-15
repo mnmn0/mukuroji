@@ -419,10 +419,12 @@ export interface AgentRunStore {
   listWorkItemCostLimits(directoryId: string, teamId: string): Promise<WorkItemAgentCostLimit[]>
   /**
    * Marks a Work Item's AI cost as having reached a limit, creating its row when absent. The mark
-   * only moves up, so concurrent and repeated calls converge on the highest limit reached.
+   * only moves up, so concurrent and repeated calls converge on the highest limit reached. A new
+   * mark also records the Work Item's current Project.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
+   * @param projectId - Project the Work Item is assigned to, or undefined when it has none.
    * @param limitMicroUsd - Effective limit the cost reached.
    * @param now - Time of the finding.
    * @returns True when the mark is new: the row had no mark or a lower one. False when an equal or
@@ -432,6 +434,7 @@ export interface AgentRunStore {
     directoryId: string,
     teamId: string,
     workItemId: string,
+    projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
   ): Promise<boolean>
@@ -925,10 +928,13 @@ function readStoredWorkItemCostLimit(
   const revision = storedInteger(item, 'revision')
   const limit = item.limitMicroUsd
   const reached = item.reachedLimitMicroUsd
+  const projectId = item.projectId
   if (
     (limit !== undefined && !isWorkItemCostLimitMicroUsd(limit)) ||
     (reached !== undefined && !isWorkItemCostLimitMicroUsd(reached)) ||
     (reached === undefined) !== (item.reachedAt === undefined) ||
+    // Only a mark records the Project.
+    (projectId !== undefined && (typeof projectId !== 'string' || projectId === '' || reached === undefined)) ||
     // A manager's save raises the revision and names the manager; a row that was only marked has neither.
     (revision === 0) !== (item.updatedAt === undefined) ||
     (item.updatedAt === undefined) !== (item.updatedBy === undefined) ||
@@ -942,6 +948,7 @@ function readStoredWorkItemCostLimit(
     revision,
     ...(isWorkItemCostLimitMicroUsd(limit) ? { limitMicroUsd: limit } : {}),
     ...(isWorkItemCostLimitMicroUsd(reached) ? { reachedLimitMicroUsd: reached, reachedAt: storedTimestamp(item, 'reachedAt') } : {}),
+    ...(typeof projectId === 'string' ? { projectId } : {}),
     ...(revision === 0 ? {} : { updatedAt: storedTimestamp(item, 'updatedAt'), updatedBy: storedString(item, 'updatedBy') }),
   }
 }
@@ -1992,6 +1999,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
+    projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
   ): Promise<boolean> {
@@ -2000,6 +2008,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         TableName: this.#tableName,
         Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
         // A row the mark creates has no manager limit, so its revision starts at 0; an existing row keeps its own.
+        // Each new mark records the Work Item's current Project, or removes the one a moved Work Item left.
         UpdateExpression: [
           'SET #entityType = if_not_exists(#entityType, :entityType)',
           '#schemaVersion = if_not_exists(#schemaVersion, :schemaVersion)',
@@ -2009,7 +2018,8 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#revision = if_not_exists(#revision, :zero)',
           '#reached = :limit',
           '#reachedAt = :reachedAt',
-        ].join(', '),
+          ...(projectId === undefined ? [] : ['#projectId = :projectId']),
+        ].join(', ') + (projectId === undefined ? ' REMOVE #projectId' : ''),
         // The mark only moves up, so a repeated or concurrent finding writes nothing and is not new.
         ConditionExpression: 'attribute_not_exists(#reached) OR #reached < :limit',
         ExpressionAttributeNames: {
@@ -2021,6 +2031,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#revision': 'revision',
           '#reached': 'reachedLimitMicroUsd',
           '#reachedAt': 'reachedAt',
+          '#projectId': 'projectId',
         },
         ExpressionAttributeValues: {
           ':entityType': 'work-item-cost-limit',
@@ -2031,6 +2042,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           ':zero': 0,
           ':limit': limitMicroUsd,
           ':reachedAt': now.toISOString(),
+          ...(projectId === undefined ? {} : { ':projectId': projectId }),
         },
       }))
       return true

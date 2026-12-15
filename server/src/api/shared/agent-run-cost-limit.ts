@@ -62,6 +62,7 @@ export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId:
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
+ * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
  * @returns How the cost compares with the limit.
@@ -70,6 +71,7 @@ export async function markWorkItemAgentCostLimitWhenReached(
   directoryId: string,
   teamId: string,
   workItemId: string,
+  projectId: string | undefined,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
   now: Date,
 ): Promise<WorkItemAgentCostLimitCheck> {
@@ -80,7 +82,7 @@ export async function markWorkItemAgentCostLimitWhenReached(
   if (limit === undefined) return 'under'
   if (isWorkItemCostLimitReached(row, limit)) return 'reached'
   if (await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId) < limit) return 'under'
-  return await store.markWorkItemCostLimitReached(directoryId, teamId, workItemId, limit, now) ? 'newly-reached' : 'reached'
+  return await store.markWorkItemCostLimitReached(directoryId, teamId, workItemId, projectId, limit, now) ? 'newly-reached' : 'reached'
 }
 
 /**
@@ -91,6 +93,7 @@ export async function markWorkItemAgentCostLimitWhenReached(
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item the run would claim.
+ * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
  * @throws AgentRunError conflict with reason `cost_limit_exceeded` when the cost reached the limit.
@@ -99,10 +102,11 @@ export async function enforceWorkItemAgentCostLimit(
   directoryId: string,
   teamId: string,
   workItemId: string,
+  projectId: string | undefined,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
   now: Date,
 ): Promise<void> {
-  if (await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItemId, settings, now) !== 'under') {
+  if (await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItemId, projectId, settings, now) !== 'under') {
     throw createAgentRunCostLimitExceededError()
   }
 }
@@ -114,16 +118,19 @@ export async function enforceWorkItemAgentCostLimit(
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param settings - Team Agent settings read for the request.
+ * @param canViewProject - Whether the caller may view a Work Item of the Project recorded with its
+ * mark; undefined stands for a Work Item without a Project.
  * @returns Work Item IDs, in sort key order, without any amount.
  */
 export async function listCostLimitedWorkItemIds(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  canViewProject: (projectId: string | undefined) => boolean,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
   const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
   return rows
-    .filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)))
+    .filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)) && canViewProject(row.projectId))
     .map((row) => row.workItemId)
 }

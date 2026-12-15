@@ -338,14 +338,17 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
+    projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
   ): Promise<boolean> {
     const rowKey = key(directoryId, teamId, workItemId)
-    const row = this.state.workItemCostLimits.get(rowKey) ?? { teamId, workItemId, revision: 0 }
-    // Like the conditional update of the DynamoDB store, the mark only moves up.
+    const { projectId: _previousProjectId, ...row } = this.state.workItemCostLimits.get(rowKey) ?? { teamId, workItemId, revision: 0 }
+    // Like the conditional update of the DynamoDB store, the mark only moves up and records the current Project.
     if (row.reachedLimitMicroUsd !== undefined && row.reachedLimitMicroUsd >= limitMicroUsd) return false
-    this.state.workItemCostLimits.set(rowKey, { ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString() })
+    this.state.workItemCostLimits.set(rowKey, {
+      ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), ...(projectId === undefined ? {} : { projectId }),
+    })
     return true
   }
 

@@ -3987,10 +3987,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
    *
    * @param spentMicroUsd - Estimated cost of the earlier run.
    * @param statusCategory - Status category of the Work Item.
-   * @returns The store, the usage store, and the earlier run.
+   * @returns The store, the usage store, the earlier run, and the fake directory options.
    */
   async function configureSpentWorkItem(spentMicroUsd: number, statusCategory: 'unstarted' | 'started' = 'unstarted') {
-    const { store } = configureUnstartedAssignedWorkItem({ statusCategory })
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory })
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage, transactions })
     const started = createActiveAgentRun({
@@ -4009,7 +4009,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const earlier = finishAgentRun(started, 'paused', 'agent', new Date(Date.now() - 1_800_000))
     store.seed(earlier)
     await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'spent', [createUsageBucket(earlier, spentMicroUsd)])
-    return { store, usage, earlier }
+    return { store, usage, earlier, projectOptions }
   }
 
   /**
@@ -4049,6 +4049,21 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(refusal instanceof Error ? refusal.message : '').not.toMatch(/\d/)
     expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)).toBeUndefined()
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
+  test('lists a marked Work Item only to callers who can view the Project it was marked in', async () => {
+    const { store, projectOptions } = await configureSpentWorkItem(5_000_000)
+    projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    limitTeamCost(store, 5_000_000)
+    await expect(start('marked-in-project')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'refero' })
+    // A Work Item without a Project is listed for every Team viewer.
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', undefined, 5_000_000, new Date())
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1', 'task-2'])
+
+    // A Team viewer who cannot view Refero is not told about its Work Item.
+    projectOptions.projectAccesses = [{ projectId: 'secret', role: 'viewer' }]
+    expect(await costLimitedWorkItemIds()).toEqual(['task-2'])
   })
 
   test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {

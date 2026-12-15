@@ -64,24 +64,26 @@ describe('Work Item AI cost limit domain', () => {
 })
 
 describe('in-memory Work Item AI cost limit store', () => {
-  test('marks a Work Item once per limit, raises the mark, and lists the Team rows', async () => {
+  test('marks a Work Item once per limit with its Project, raises the mark, and lists the Team rows', async () => {
     const store = new InMemoryAgentRunStore()
     expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toBeUndefined()
 
-    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 5_000_000, now)).toBe(true)
+    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).toBe(true)
     expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toEqual({
-      teamId: 'core', workItemId: 'task-1', revision: 0, reachedLimitMicroUsd: 5_000_000, reachedAt: now.toISOString(),
+      teamId: 'core', workItemId: 'task-1', revision: 0, reachedLimitMicroUsd: 5_000_000, reachedAt: now.toISOString(), projectId: 'refero',
     })
     // The same or a lower limit is not a new mark and leaves the row as it was.
-    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 5_000_000, new Date())).toBe(false)
-    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 1_000_000, new Date())).toBe(false)
+    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'other', 5_000_000, new Date())).toBe(false)
+    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'other', 1_000_000, new Date())).toBe(false)
     expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
-      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, reachedAt: now.toISOString() })
-    // A raised limit that is reached again is a new mark.
-    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 8_000_000, now)).toBe(true)
-    expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 8_000_000 })
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, reachedAt: now.toISOString(), projectId: 'refero' })
+    // A raised limit that is reached again is a new mark, with the Project the Work Item has then.
+    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', undefined, 8_000_000, now)).toBe(true)
+    const raised = await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1')
+    expect(raised).toMatchObject({ reachedLimitMicroUsd: 8_000_000 })
+    expect(raised).not.toHaveProperty('projectId')
 
-    await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-0', 5_000_000, now)
+    await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-0', 'refero', 5_000_000, now)
     expect((await store.listWorkItemCostLimits('workspace-1', 'core')).map((row) => row.workItemId)).toEqual(['task-0', 'task-1'])
     // Another Team of the same Workspace keeps its own rows.
     expect(await store.listWorkItemCostLimits('workspace-1', 'platform')).toEqual([])
@@ -102,6 +104,10 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     const marked = createClient([{ Item: markedRow }])
     expect(await new DynamoDbAgentRunStore(marked.client, 'AgentRuns').getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
       .toEqual({ teamId: 'core', workItemId: 'task-1', revision: 0, reachedLimitMicroUsd: 5_000_000, reachedAt: now.toISOString() })
+
+    const inProject = createClient([{ Item: { ...markedRow, projectId: 'refero' } }])
+    expect(await new DynamoDbAgentRunStore(inProject.client, 'AgentRuns').getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, projectId: 'refero' })
   })
 
   test('reads a manager limit and fails closed on a corrupt row', async () => {
@@ -120,6 +126,10 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       { reachedAt: undefined },
       { limitMicroUsd: 1_000 },
       { revision: 1 },
+      { projectId: '' },
+      { projectId: 7 },
+      // Only a mark records the Project.
+      { projectId: 'refero', reachedLimitMicroUsd: undefined, reachedAt: undefined },
     ]) {
       const corruptClient = createClient([{ Item: { ...markedRow, ...corrupt } }])
       await expect(new DynamoDbAgentRunStore(corruptClient.client, 'AgentRuns')
@@ -146,32 +156,44 @@ describe('DynamoDB Work Item AI cost limit store', () => {
   test('marks with a condition that only moves the mark up, and reports an existing mark as not new', async () => {
     const first = createClient([{}])
     expect(await new DynamoDbAgentRunStore(first.client, 'AgentRuns')
-      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 5_000_000, now)).toBe(true)
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).toBe(true)
     const command = first.commands[0]
     if (!(command instanceof UpdateCommand)) throw new Error('The mark must be a conditional update.')
     expect(command.input).toMatchObject({
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#task-1' },
       ConditionExpression: 'attribute_not_exists(#reached) OR #reached < :limit',
-      ExpressionAttributeNames: { '#reached': 'reachedLimitMicroUsd', '#revision': 'revision' },
+      ExpressionAttributeNames: { '#reached': 'reachedLimitMicroUsd', '#revision': 'revision', '#projectId': 'projectId' },
       ExpressionAttributeValues: {
         ':entityType': 'work-item-cost-limit', ':workspaceId': 'workspace-1', ':teamId': 'core', ':workItemId': 'task-1',
-        ':zero': 0, ':limit': 5_000_000, ':reachedAt': now.toISOString(),
+        ':zero': 0, ':limit': 5_000_000, ':reachedAt': now.toISOString(), ':projectId': 'refero',
       },
     })
     // A row the mark creates starts at revision 0; an existing row keeps its own revision and identity.
     expect(command.input.UpdateExpression).toContain('#revision = if_not_exists(#revision, :zero)')
     expect(command.input.UpdateExpression).toContain('#workItemId = if_not_exists(#workItemId, :workItemId)')
+    // Each new mark records the Work Item's current Project.
+    expect(command.input.UpdateExpression).toContain('#projectId = :projectId')
+    expect(command.input.UpdateExpression).not.toContain('REMOVE')
+
+    // A Work Item without a Project drops the Project an earlier mark recorded.
+    const withoutProject = createClient([{}])
+    await new DynamoDbAgentRunStore(withoutProject.client, 'AgentRuns')
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', undefined, 8_000_000, now)
+    const removal = withoutProject.commands[0]
+    if (!(removal instanceof UpdateCommand)) throw new Error('The mark must be a conditional update.')
+    expect(removal.input.UpdateExpression).toEndWith(' REMOVE #projectId')
+    expect(removal.input.ExpressionAttributeValues).not.toHaveProperty(':projectId')
 
     const repeated = createClient([() => {
       throw Object.assign(new Error('failed'), { name: 'ConditionalCheckFailedException' })
     }])
     expect(await new DynamoDbAgentRunStore(repeated.client, 'AgentRuns')
-      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 5_000_000, now)).toBe(false)
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).toBe(false)
 
     const throttled = createClient([() => {
       throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
     }])
     await expect(new DynamoDbAgentRunStore(throttled.client, 'AgentRuns')
-      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 5_000_000, now)).rejects.toThrow('throttled')
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).rejects.toThrow('throttled')
   })
 })

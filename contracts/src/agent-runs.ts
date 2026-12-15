@@ -801,8 +801,9 @@ export type AgentContext = {
   projectAllowedRuntimes: Record<string, AgentRunRuntime[]>
   /**
    * Work Items of the Team whose AI cost reached their limit (ADR 0149). Starting, resuming, or taking
-   * over a run on them fails with `cost_limit_exceeded` until a manager raises the limit. Amounts are
-   * never included.
+   * over a run on them fails with `cost_limit_exceeded` until a manager raises the limit. Like
+   * {@link AgentContext.projectBriefs}, only Work Items of Projects the caller can view, and those
+   * without a Project, are listed. Amounts are never included.
    */
   costLimitedWorkItemIds: string[]
 }
