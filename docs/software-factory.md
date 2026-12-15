@@ -377,7 +377,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （`canManage`）、保存に使う `revision` を返す。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
   管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じ
-  続きの page の予算まで読む（使い切ったらそこまでの費用で、下限になる）。
+  続きの page の予算まで読む（使い切ったらそこまでの費用で、下限になる）。新しい 1,000 件より古い Run があるときか
+  page の予算を使い切ったときは、`spentIsLowerBound` を `true` にして費用が下限であることを返す。
 
 ### Definition of Ready
 
@@ -580,11 +581,15 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
 - AI 費用上限の通知（ADR 0149）は `notifyAssigneeOfRunEvents` に関係なく送る。次の Run は断られるので、知らせない
   選択肢を置かない。宛先は担当者と、Work Item の Project の manager（Team manager はすべての Project の manager
   なのでここに入る。Enterprise の `projects.manage` を Team または Project に持つ member も含む）。Project のない
-  Work Item では Team のすべての Project を管理する manager に送る。Workspace 管理者には送らない。
+  Work Item では Team のすべての Project を管理する manager に送る。どちらの場合も、Enterprise の `teams.manage` を
+  Team に持つ member は上限を変えられる Team manager なので宛先に入れる。Project が 1 つもない Team でも同じ。
+  Workspace 管理者には送らない。
   event の actor は system（`system:agent-run-cost-limit`）なので、担当者本人にも actor の例外なしで届き、
   担当者だけを対象にする reason でもないため manager にも届く。
 - 費用上限の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ通知する。idempotency key は Team・
-  Work Item・届いた上限の hash から決める。通知、title、summary、metadata には金額を入れない。宛先の読み取りや
+  Work Item・印の `reachedAt` の hash から決め、金額を入れない。宛先は key から決まる event ID を読めるので、
+  金額を key に入れると hash の総当たりで上限が分かるためである。同じ Work Item の別の印が同じミリ秒に付くと key が
+  重なり、後の印は event の書き込みで止まって次の判定で付く。通知、title、summary、metadata にも金額を入れない。宛先の読み取りや
   event の書き込みが失敗したときは印も付けず、金額なしの warning を残して判定は「届いた」とする。start・resume・
   take over は `409 cost_limit_exceeded` のまま断り、report は失敗させない。次の判定で印と通知をやり直す。
   呼び出しは認証済み request の中なので、Workspace が active であることは request の認証で確かめる。

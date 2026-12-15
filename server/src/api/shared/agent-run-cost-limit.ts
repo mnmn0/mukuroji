@@ -15,7 +15,7 @@ import {
   getConfiguredAuditTableName,
 } from '../../modules/audit/audit'
 import { ProjectDataError } from '../../modules/directory'
-import { listEnterpriseProjectManagerKeys } from '../../modules/enterprise-identity'
+import { listEnterpriseProjectManagerKeys, listEnterpriseTeamManagerKeys } from '../../modules/enterprise-identity'
 import { createTeamIssueDeepLink } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from './agent-run-access'
 import { workItemDependencies, workspaceDependencies } from './app-dependencies'
@@ -59,6 +59,17 @@ export type WorkItemAgentCostSubject = {
   projectId: string | undefined
   /** Member key of the Work Item's assignee, told of a new mark; undefined or empty when unassigned. */
   assigneeUserId: string | undefined
+}
+
+/** A Work Item's estimated AI cost, as far as one read went. */
+export type WorkItemAgentCostRead = {
+  /** Estimated cost in millionths of US dollars of the usage read. */
+  costMicroUsd: number
+  /**
+   * Whether the run cap or the page budget left usage unread, so the whole cost may be higher. A read
+   * that stopped at the limit does not count: its cost already reached the limit.
+   */
+  lowerBound: boolean
 }
 
 /** Route recorded as the source of the event that announces a new mark. */
@@ -106,7 +117,9 @@ async function readProjectManagerKeys(
  * Lists whom a new mark tells (ADR 0149): the Work Item's assignee, and the managers who may raise its
  * limit. For a Work Item in a Project they are the Project's managers, the Team's managers among them;
  * for a Work Item without a Project they are the Team's managers, who manage every Project of the Team.
- * Workspace administrators are not told, so the Workspace is not flooded.
+ * A member an Enterprise `teams.manage` grant at the Team makes its manager may raise any Work Item's
+ * limit, so they are told in both cases, also while the Team has no Project. Workspace administrators
+ * are not told, so the Workspace is not flooded.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -118,39 +131,41 @@ async function readWorkItemCostLimitRecipients(directoryId: string, teamId: stri
     ? [workItem.projectId]
     : (await workspaceDependencies.projectDirectory.getProjectDirectory(directoryId, 'ja')).teams
       .find((team) => team.id === teamId)?.projects.map((project) => project.id) ?? []
-  const snapshot = projectIds.length === 0 ? undefined : await workspaceDependencies.enterpriseIdentity.read.getSnapshot(directoryId)
-  const enterpriseManagerKeys = (projectId: string) => snapshot === undefined ? [] : listEnterpriseProjectManagerKeys(snapshot, teamId, projectId)
+  const snapshot = await workspaceDependencies.enterpriseIdentity.read.getSnapshot(directoryId)
+  const enterpriseManagerKeys = (projectId: string) => listEnterpriseProjectManagerKeys(snapshot, teamId, projectId)
   const managerSets = await Promise.all(projectIds.map((projectId) =>
     readProjectManagerKeys(directoryId, teamId, projectId, enterpriseManagerKeys)))
   const [first = new Set<string>(), ...others] = managerSets
   const managers = [...first].filter((memberKey) => others.every((managerSet) => managerSet.has(memberKey)))
-  return [...new Set([workItem.assigneeUserId ?? '', ...managers].map(normalizeMemberKey))].filter((memberKey) => memberKey !== '')
+  return [...new Set([workItem.assigneeUserId ?? '', ...managers, ...listEnterpriseTeamManagerKeys(snapshot, teamId)].map(normalizeMemberKey))]
+    .filter((memberKey) => memberKey !== '')
 }
 
 /**
  * Builds the event that tells the assignee and the managers that a Work Item reached its AI cost
  * limit (ADR 0149). It commits only with the new mark, so each mark is announced once. It holds no
- * amount: the reached limit only feeds the opaque idempotency key.
+ * amount, and no amount feeds its idempotency key: recipients read the event ID derived from the key.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItem - Work Item that reached its limit.
- * @param limitMicroUsd - Effective limit the cost reached.
- * @param now - Time of the finding.
+ * @param now - Time of the finding, which the new mark records.
  * @returns The event write, or undefined when auditing is not configured or nobody is told.
  */
 async function createWorkItemCostLimitNotificationPut(
   directoryId: string,
   teamId: string,
   workItem: WorkItemAgentCostSubject,
-  limitMicroUsd: number,
   now: Date,
 ): Promise<AgentRunTransactItem | undefined> {
   const auditTableName = getConfiguredAuditTableName()
   if (auditTableName === undefined) return undefined
   const recipients = await readWorkItemCostLimitRecipients(directoryId, teamId, workItem)
   if (recipients.length === 0) return undefined
-  const markKey = createHash('sha256').update(`${teamId}\0${workItem.workItemId}\0${limitMicroUsd}`).digest('hex')
+  // The mark's own time names it, as the event's time shows; the hash only bounds the key's length. A
+  // second mark of the Work Item in the same millisecond would reuse the key, so its event write fails
+  // and cancels that mark, and the next check places it.
+  const markKey = createHash('sha256').update(`${teamId}\0${workItem.workItemId}\0${now.toISOString()}`).digest('hex')
   const context = createMutationAuditContext({
     workspaceId: directoryId,
     actor: { id: 'system:agent-run-cost-limit', kind: 'system', displayName: 'Mukuroji agent cost limit' },
@@ -198,7 +213,7 @@ async function markAndAnnounceWorkItemCostLimit(
   now: Date,
 ): Promise<boolean> {
   try {
-    const announcement = await createWorkItemCostLimitNotificationPut(directoryId, teamId, workItem, limitMicroUsd, now)
+    const announcement = await createWorkItemCostLimitNotificationPut(directoryId, teamId, workItem, now)
     return await workItemDependencies.agentRuns.markWorkItemCostLimitReached(
       directoryId, teamId, workItem.workItemId, workItem.projectId, limitMicroUsd, now, announcement === undefined ? [] : [announcement],
     )
@@ -222,11 +237,10 @@ async function markAndAnnounceWorkItemCostLimit(
  * @param workItemId - Work Item ID.
  * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
  * `Number.POSITIVE_INFINITY` adds up the cost the run cap and the page budget allow, for display.
- * @returns Estimated cost in millionths of US dollars of the usage read: at least the limit once the
- * cost reached it, and otherwise the cost of the usage that has arrived, or a lower bound of it past
- * the run cap or the page budget.
+ * @returns The cost of the usage read: at least the limit once the cost reached it, and otherwise the
+ * cost of the usage that has arrived, with whether the run cap or the page budget cut it short.
  */
-export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId: string, workItemId: string, limitMicroUsd: number): Promise<number> {
+export async function readWorkItemAgentCost(directoryId: string, teamId: string, workItemId: string, limitMicroUsd: number): Promise<WorkItemAgentCostRead> {
   const store = workItemDependencies.agentRuns
   const runs: StoredAgentRun[] = []
   let cursor: string | undefined
@@ -262,7 +276,8 @@ export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId:
       directoryId, teamId, workItemId,
     })
   }
-  return costMicroUsd
+  // A cursor left over means the run cap stopped the listing before the oldest runs.
+  return { costMicroUsd, lowerBound: cursor !== undefined || stoppedByPageBudget }
 }
 
 /**
@@ -300,7 +315,7 @@ export async function markWorkItemAgentCostLimitWhenReached(
     }
     return 'reached'
   }
-  if (await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId, limit) < limit) return 'under'
+  if ((await readWorkItemAgentCost(directoryId, teamId, workItemId, limit)).costMicroUsd < limit) return 'under'
   return await markAndAnnounceWorkItemCostLimit(directoryId, teamId, workItem, limit, now) ? 'newly-reached' : 'reached'
 }
 

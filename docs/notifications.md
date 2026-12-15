@@ -25,7 +25,7 @@ Mukuroji の Inbox は、Work Item の現在状態から都度組み立てる at
 - Milestone の完了 / 日付の変更（`planning-entity.milestone-completed` / `planning-entity.milestone-rescheduled`）: `watcher`（下の「Milestone の watch」）
 - Triage assignment / SLA / escalation: `triage-assignment` / `triage-sla` / `triage-escalation`
 - Agent Run の blocker / handoff report、`failed` の finish、停滞（Team の Agent settings で有効にした場合）: 担当者に `agent-run-blocker` / `agent-run-handoff` / `agent-run-failed` / `agent-run-stalled`。agent は担当者の credential で動くため、actor 本人を除く規則の例外として担当者本人に届く。category は `status`（[Software factory](./software-factory.md) の「担当者への通知」）
-- Work Item の AI 費用が上限に届いた（新しい超過の印、ADR 0149）: 担当者と、Work Item の Project の manager（Project のない Work Item では Team のすべての Project を管理する manager）に `agent-run-cost-limit`。Team の `notifyAssigneeOfRunEvents` に関係なく送る。event の actor は system なので担当者本人にも届く。通知には金額を入れない。category は `action`
+- Work Item の AI 費用が上限に届いた（新しい超過の印、ADR 0149）: 担当者と、Work Item の Project の manager（Project のない Work Item では Team のすべての Project を管理する manager）、Enterprise の `teams.manage` を Team に持つ member に `agent-run-cost-limit`。Team の `notifyAssigneeOfRunEvents` に関係なく送る。event の actor は system なので担当者本人にも届く。通知には金額を入れない。category は `action`
 
 Approval と automation の各 subsystem は、実装時に同じ契約で `approval` / `automation-failure` candidate と deep link を発行します。notification projector は event type を限定せず、候補を持つ audit event を同じ重複排除・認可ルールで扱います。
 

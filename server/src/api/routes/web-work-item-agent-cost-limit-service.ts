@@ -16,7 +16,7 @@ import {
 import { ProjectDataError } from '../../modules/directory'
 import { createWorkItemProjectConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
 import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
-import { markWorkItemAgentCostLimitWhenReached, readWorkItemAgentCostMicroUsd } from '../shared/agent-run-cost-limit'
+import { markWorkItemAgentCostLimitWhenReached, readWorkItemAgentCost } from '../shared/agent-run-cost-limit'
 import { workItemDependencies } from '../shared/app-dependencies'
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
 import {
@@ -108,16 +108,16 @@ async function toWorkItemAgentCostLimitResponse(
   if (!seesAmounts) return response
   // The runs are read only while a limit applies, like the check before a start. The amount shown is
   // not cut at the limit, so a manager sees how far past it the cost went.
-  const spentMicroUsd = effectiveLimit === undefined
+  const spent = effectiveLimit === undefined
     ? undefined
-    : await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId, Number.POSITIVE_INFINITY)
+    : await readWorkItemAgentCost(directoryId, teamId, workItemId, Number.POSITIVE_INFINITY)
   return {
     ...response,
     amounts: {
       ...(settings.workItemCostLimitMicroUsd === undefined ? {} : { teamLimitMicroUsd: settings.workItemCostLimitMicroUsd }),
       ...(row?.limitMicroUsd === undefined ? {} : { workItemLimitMicroUsd: row.limitMicroUsd }),
       ...(effectiveLimit === undefined ? {} : { effectiveLimitMicroUsd: effectiveLimit }),
-      ...(spentMicroUsd === undefined ? {} : { spentMicroUsd }),
+      ...(spent === undefined ? {} : { spentMicroUsd: spent.costMicroUsd, spentIsLowerBound: spent.lowerBound }),
     },
   }
 }
