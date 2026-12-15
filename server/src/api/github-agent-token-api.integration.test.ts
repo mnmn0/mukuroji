@@ -123,6 +123,15 @@ function configureExchange(overrides: {
         async dispatchRepositoryEvent(reference) {
           return reference.repository
         },
+        /**
+         * Reads the linked name.
+         *
+         * @param reference - Repository.
+         * @returns The linked name.
+         */
+        async readRepositoryName(reference) {
+          return reference.repository
+        },
       },
       actionsTokens: new GitHubActionsOidcTokenVerifier(async () => ({ keys: [{ kty: 'RSA', alg: 'RS256', kid: 'key-1', n, e }] })),
     },

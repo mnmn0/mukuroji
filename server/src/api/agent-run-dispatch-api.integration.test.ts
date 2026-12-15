@@ -104,11 +104,13 @@ function configureDispatch(overrides: {
   missing?: boolean
   /** Current name GitHub resolves for the repository; the linked name by default. */
   currentName?: string
+  /** Project role of the caller; `member` by default. */
+  role?: 'member' | 'viewer'
 } = {}) {
   const store = new InMemoryAgentRunStore()
   configureFakeProjectClients(true, {
     directoryId: workspaceId,
-    role: 'member',
+    role: overrides.role ?? 'member',
     workspaceRole: 'member',
     detailAssigneeUserId: overrides.assignee ?? 'demo@example.com',
     detailWorkflowStatusId: overrides.statusCategory === 'started' ? 'in-progress' : 'todo',
@@ -155,6 +157,15 @@ function configureDispatch(overrides: {
         async dispatchRepositoryEvent(reference, eventType, payload) {
           sent.push({ repository: reference.repository, installationId: reference.installationId, eventType, payload })
           await overrides.send?.()
+          return overrides.currentName ?? reference.repository
+        },
+        /**
+         * Reads the name GitHub resolves for the repository.
+         *
+         * @param reference - Repository.
+         * @returns The current name.
+         */
+        async readRepositoryName(reference) {
           return overrides.currentName ?? reference.repository
         },
       },
@@ -272,6 +283,7 @@ describe('Agent dispatch options', () => {
     'github-app-not-configured': () => { configureDispatch({ appConfigured: false }) },
     'no-linked-repository': () => { configureDispatch({ links: [link('46', 'acme/other', 'other-team')] }) },
     'not-assignee': () => { configureDispatch({ assignee: 'sato@example.com' }) },
+    'no-edit-access': () => { configureDispatch({ role: 'viewer' }) },
     'personal-credentials-disabled': async () => {
       configureDispatch()
       await getTestAppDependencies().developerPlatform.apiKeys.updatePersonalCredentialPolicy({
@@ -304,6 +316,11 @@ describe('Agent dispatch options', () => {
       expect(options).toMatchObject({ status: 200, body: { available: false, blockedReason: reason } })
 
       const refused = await postDispatch('blocked')
+      if (reason === 'no-edit-access') {
+        // The dispatch request itself requires edit access, so it is refused before any check.
+        expect(refused.status).toBe(403)
+        return
+      }
       expect(refused.status).toBe(409)
       expect(await refused.json()).toMatchObject({ code: 'AgentDispatchBlocked', blockedReason: reason })
     })
@@ -417,6 +434,54 @@ describe('Agent dispatch', () => {
     const again = await postDispatch('key-1')
     expect(await again.json()).toEqual(body)
     expect(sent).toHaveLength(1)
+  })
+
+  test('repairs the recorded name on a replay when the first answer could not record a rename', async () => {
+    const { store } = configureDispatch({ currentName: 'acme/renamed-app' })
+    const commit = store.commit.bind(store)
+    let failRename = true
+    store.commit = async (items, fenceItemCount) => {
+      const renames = items.some((item) => item.Update?.UpdateExpression === 'SET #repository = :repository')
+      if (renames && failRename) {
+        failRename = false
+        throw new Error('DynamoDB is unavailable')
+      }
+      return commit(items, fenceItemCount)
+    }
+    const first = await postDispatch('key-1')
+    expect(await first.json()).toMatchObject({ actionsUrl: 'https://github.com/acme/renamed-app/actions' })
+    const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
+    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/app')
+
+    expect(await (await postDispatch('key-1')).json()).toMatchObject({ actionsUrl: 'https://github.com/acme/renamed-app/actions' })
+    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-app')
+  })
+
+  test('retries recording a refused dispatch so its replay answers failed', async () => {
+    const { store } = configureDispatch({
+      /**
+       * Refuses the dispatch the way GitHub refuses an App without write access.
+       */
+      async send() {
+        throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', 'GitHub refused the repository dispatch (403).', {
+          retryable: false,
+        })
+      },
+    })
+    const commit = store.commit.bind(store)
+    let failures = 2
+    store.commit = async (items, fenceItemCount) => {
+      const marksFailed = items.some((item) => item.Update?.ExpressionAttributeValues?.[':failed'] === 'failed')
+      if (marksFailed && failures > 0) {
+        failures -= 1
+        throw new Error('DynamoDB is unavailable')
+      }
+      return commit(items, fenceItemCount)
+    }
+    expect((await postDispatch('key-1')).status).toBe(502)
+    expect(failures).toBe(0)
+    expect(await (await postDispatch('key-1')).json()).toMatchObject({ code: 'AgentDispatchFailed' })
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
   test('marks a dispatch GitHub refuses failed and releases its claim', async () => {

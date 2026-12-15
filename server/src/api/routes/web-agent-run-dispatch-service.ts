@@ -30,6 +30,7 @@ import {
   type MutationAuditContext,
 } from '../../modules/audit/audit'
 import { decidePersonalCredentialIssuance } from '../../modules/developer-platform'
+import { ProjectDataError } from '../../modules/directory'
 import {
   createGitHubRepositoryLinkRevisionConditionCheck,
   GitHubIntegrationError,
@@ -41,15 +42,24 @@ import {
   createWorkItemRevisionConditionCheck,
   type TeamIssueResponseItem,
 } from '../../modules/work-items'
+import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
 import { createCollaborationCommentAuthorizationConditionChecks } from '../shared/collaboration-access'
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
-import { requireWorkspaceBusinessWrite, type WorkspacePrincipal } from '../shared/project-access'
+import {
+  createEnterpriseAuthorizationConditionChecks,
+  hasEnterprisePermissionAtResource,
+  requireWorkspaceBusinessWrite,
+  type WorkspacePrincipal,
+} from '../shared/project-access'
 import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
 
 /** Longest Idempotency-Key the audit trail accepts. */
 const IDEMPOTENCY_KEY_MAX_LENGTH = 256
+
+/** Attempts to record that GitHub refused a dispatch before leaving it to the claim's expiry. */
+const DISPATCH_FAILURE_RECORD_ATTEMPTS = 3
 
 /** Audit sequence of the failure event, which shares the dispatch's Idempotency-Key. */
 const DISPATCH_FAILURE_AUDIT_SEQUENCE = 1
@@ -96,7 +106,9 @@ export async function getWebAgentRunDispatchOptions(
   workItemId: string,
 ): Promise<AgentRunDispatchOptionsResponse> {
   const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
-  const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date())
+  const context = await readAgentDispatchContext(
+    principal, teamId, detail.issue, new Date(), await canEditTeamIssue(principal, teamId, detail.issue),
+  )
   const repositories = context.links.map(toDispatchRepository)
   const blockedReason = decideAgentDispatchBlock(context.facts)
   return blockedReason === undefined
@@ -138,10 +150,11 @@ export async function createWebAgentRunDispatch(
     idempotencyKey,
   })
   const recorded = await store.getDispatch(principal.directoryId, teamId, dispatchId)
-  if (recorded) return replayAgentDispatch(recorded, request.repositoryId)
+  if (recorded) return await replayAgentDispatch(recorded, request.repositoryId, auditContext)
 
   const now = new Date()
-  const context = await readAgentDispatchContext(principal, teamId, detail.issue, now)
+  // The request is already authorized to edit the Work Item.
+  const context = await readAgentDispatchContext(principal, teamId, detail.issue, now, true)
   const blockedReason = decideAgentDispatchBlock(context.facts)
   if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
   const link = requireDispatchLink(context, request.repositoryId)
@@ -166,9 +179,9 @@ export async function createWebAgentRunDispatch(
     { projectId: detail.issue.assignedProjectId },
   )
   // The caller's membership, Project access, and Enterprise grants as authorized above.
-  const authorizationConditionChecks = await createCollaborationCommentAuthorizationConditionChecks(
+  const authorizationConditionChecks = withEnterpriseControlFence(principal, await createCollaborationCommentAuthorizationConditionChecks(
     principal, permissionContext, teamId, detail.issue.assignedProjectId,
-  )
+  ))
   try {
     await store.commit([
       ...dispatchItems,
@@ -192,10 +205,10 @@ export async function createWebAgentRunDispatch(
     ], dispatchItems.length)
   } catch (error) {
     if (!(error instanceof AgentRunError)) throw error
-    return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId)
+    return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId, auditContext)
   }
   const repository = await sendAgentDispatch(dispatch, auditContext)
-  return toDispatchResponse(await recordDispatchRepository(dispatch, repository))
+  return toDispatchResponse(await recordDispatchRepository(dispatch, repository, auditContext))
 }
 
 /**
@@ -218,17 +231,82 @@ function readCreateDispatchRequest(body: unknown) {
  *
  * @param dispatch - Recorded dispatch.
  * @param repositoryId - Repository the resent request names.
- * @returns The recorded dispatch.
+ * @param auditContext - Audit context of the resent request.
+ * @returns The recorded dispatch, with the repository's current name.
  * @throws AgentDispatchError when the key was used for another repository, or the dispatch failed.
  */
-function replayAgentDispatch(dispatch: StoredAgentDispatch, repositoryId: string): CreateAgentRunDispatchResponse {
+async function replayAgentDispatch(
+  dispatch: StoredAgentDispatch,
+  repositoryId: string,
+  auditContext: MutationAuditContext,
+): Promise<CreateAgentRunDispatchResponse> {
   if (dispatch.repositoryId !== repositoryId) {
     throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for a dispatch to another repository.')
   }
   if (dispatch.state === 'failed') {
     throw new AgentDispatchError('AgentDispatchFailed', 'GitHub did not accept this dispatch. Send a new request to try again.')
   }
-  return toDispatchResponse(dispatch)
+  // The first answer may not have recorded a rename; read the name again without sending anything.
+  const repository = await readCurrentRepositoryName(dispatch, auditContext)
+  return toDispatchResponse(repository === undefined
+    ? dispatch
+    : await recordDispatchRepository(dispatch, repository, auditContext))
+}
+
+/**
+ * Reads the current name of a dispatch's repository for a replay. A failure keeps the recorded name.
+ *
+ * @param dispatch - Recorded dispatch.
+ * @param auditContext - Audit context of the resent request, for its correlation ID.
+ * @returns `owner/repo` now, or undefined when it cannot be read.
+ */
+async function readCurrentRepositoryName(
+  dispatch: StoredAgentDispatch,
+  auditContext: MutationAuditContext,
+): Promise<string | undefined> {
+  try {
+    const repository = await workItemDependencies.githubIntegration.dispatcher.readRepositoryName({
+      installationId: dispatch.installationId, repositoryId: dispatch.repositoryId, repository: dispatch.repository,
+    })
+    return repository ?? undefined
+  } catch (error) {
+    console.warn('Reading the current name of a dispatched repository failed.', {
+      correlationId: auditContext.correlationId,
+      dispatchId: dispatch.dispatchId,
+      error: error instanceof Error ? error.name : 'unknown',
+    })
+    return undefined
+  }
+}
+
+/**
+ * Adds the Enterprise CONTROL and OrgUnit fences once, whatever grant authorized the request. The
+ * comment fences add them only for some grants; an Enterprise grant removed after the decision must
+ * still cancel the dispatch.
+ *
+ * @param principal - Caller.
+ * @param checks - Fences built for the caller.
+ * @returns The fences, each row checked once.
+ */
+function withEnterpriseControlFence(
+  principal: WorkspacePrincipal,
+  checks: readonly AgentRunTransactItem[],
+): AgentRunTransactItem[] {
+  if (principal.enterprisePermissions === undefined) return [...checks]
+  const keyOf = (item: AgentRunTransactItem) => JSON.stringify([item.ConditionCheck?.TableName, item.ConditionCheck?.Key])
+  const seen = new Set(checks.map(keyOf))
+  return [...checks, ...createEnterpriseAuthorizationConditionChecks(principal).filter((item) => !seen.has(keyOf(item)))]
+}
+
+/**
+ * Reports whether an authorization failure refuses access, as opposed to failing to decide.
+ *
+ * @param error - Thrown value.
+ * @returns Whether the caller lacks access.
+ */
+function isAccessRefusal(error: unknown): boolean {
+  return (error instanceof ProjectDataError || error instanceof WorkspaceAccessError) &&
+    (error.status === 403 || error.status === 404)
 }
 
 /**
@@ -268,6 +346,7 @@ function getPlanningTableName(): string {
  * @param issue - Work Item as read for the decision.
  * @param dispatch - Dispatch that was not recorded.
  * @param repositoryId - Repository the request names.
+ * @param auditContext - Audit context of the request.
  * @returns The dispatch a concurrent request with the same key recorded.
  * @throws AgentDispatchError naming the reason that now blocks the dispatch,
  *   `AgentDispatchRepositoryNotLinked` when the repository's link no longer serves the Work Item,
@@ -279,12 +358,13 @@ async function explainDispatchCommitFailure(
   issue: TeamIssueResponseItem,
   dispatch: StoredAgentDispatch,
   repositoryId: string,
+  auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   const store = workItemDependencies.agentRuns
   const recorded = await store.getDispatch(principal.directoryId, teamId, dispatch.dispatchId)
-  if (recorded) return replayAgentDispatch(recorded, repositoryId)
+  if (recorded) return await replayAgentDispatch(recorded, repositoryId, auditContext)
   const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issue.id, 'member')
-  const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date())
+  const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date(), true)
   const blockedReason = decideAgentDispatchBlock(context.facts)
   if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
   requireDispatchLink(context, repositoryId)
@@ -329,9 +409,14 @@ async function sendAgentDispatch(dispatch: StoredAgentDispatch, auditContext: Mu
  *
  * @param dispatch - Dispatch as recorded.
  * @param repository - `owner/repo` the event went to.
+ * @param auditContext - Audit context of the request, for its correlation ID.
  * @returns The dispatch with the name the event went to.
  */
-async function recordDispatchRepository(dispatch: StoredAgentDispatch, repository: string): Promise<StoredAgentDispatch> {
+async function recordDispatchRepository(
+  dispatch: StoredAgentDispatch,
+  repository: string,
+  auditContext: MutationAuditContext,
+): Promise<StoredAgentDispatch> {
   if (repository === dispatch.repository) return dispatch
   const store = workItemDependencies.agentRuns
   const items = store.createDispatchRepositoryItems(dispatch, repository)
@@ -339,6 +424,7 @@ async function recordDispatchRepository(dispatch: StoredAgentDispatch, repositor
     await store.commit(items, items.length)
   } catch (error) {
     console.error('Recording the renamed repository of an agent dispatch failed.', {
+      correlationId: auditContext.correlationId,
       dispatchId: dispatch.dispatchId,
       error: error instanceof Error ? error.name : 'unknown',
     })
@@ -364,13 +450,21 @@ async function recordAgentDispatchFailure(dispatch: StoredAgentDispatch, auditCo
     undefined,
     DISPATCH_FAILURE_AUDIT_SEQUENCE,
   )
-  try {
-    await store.commit([...items, ...(auditPut ? [auditPut] : [])], items.length)
-  } catch (error) {
-    console.error('Recording a failed agent dispatch failed.', {
-      dispatchId: dispatch.dispatchId,
-      error: error instanceof Error ? error.name : 'unknown',
-    })
+  // A replay of a dispatch left `dispatched` answers as sent, so a transient write failure is retried.
+  for (let attempt = 1; attempt <= DISPATCH_FAILURE_RECORD_ATTEMPTS; attempt += 1) {
+    try {
+      await store.commit([...items, ...(auditPut ? [auditPut] : [])], items.length)
+      return
+    } catch (error) {
+      console.error('Recording a failed agent dispatch failed.', {
+        correlationId: auditContext.correlationId,
+        dispatchId: dispatch.dispatchId,
+        attempt,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+      // The dispatch is no longer `dispatched`: an earlier attempt or another request recorded it.
+      if (error instanceof AgentRunError && error.reason === 'agent_run_not_active') return
+    }
   }
 }
 
@@ -405,6 +499,7 @@ function toDispatchSendError(error: unknown): AgentDispatchError {
  * @param teamId - Team ID.
  * @param issue - Work Item as read with the caller's access.
  * @param now - Read time.
+ * @param callerCanEdit - Whether the caller may edit the Work Item, as a dispatch requires.
  * @returns Facts, candidate links, and what the dispatch transaction fences.
  */
 async function readAgentDispatchContext(
@@ -412,6 +507,7 @@ async function readAgentDispatchContext(
   teamId: string,
   issue: TeamIssueResponseItem,
   now: Date,
+  callerCanEdit: boolean,
 ): Promise<AgentDispatchContext> {
   const store = workItemDependencies.agentRuns
   const integration = workItemDependencies.githubIntegration
@@ -434,6 +530,7 @@ async function readAgentDispatchContext(
       appConfigured,
       repositoryCount: candidates.length,
       callerIsAssignee: issue.assigneeUserId === principal.userKey,
+      callerCanEdit,
       canIssuePersonalCredentials: decidePersonalCredentialIssuance(
         resolvePersonalCredentialEligibility(principal),
         credentialPolicy,
@@ -451,6 +548,37 @@ async function readAgentDispatchContext(
     links: candidates,
     settings,
     ...(policy === undefined ? {} : { policy }),
+  }
+}
+
+/**
+ * Reports whether the caller may edit a Work Item it can read, as a dispatch request requires. The
+ * options are read on a `work-items.read` route, so an Enterprise caller's `work-items.write` is
+ * evaluated at the Work Item's Project, or its Team, instead of on the route.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param issue - Work Item as read.
+ * @returns Whether the edit authorization passes.
+ */
+async function canEditTeamIssue(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  issue: TeamIssueResponseItem,
+): Promise<boolean> {
+  if (principal.enterprisePermissions !== undefined && !principal.isSystemAdmin) {
+    const projectId = issue.assignedProjectId
+    return principal.workspaceRole !== 'guest' && hasEnterprisePermissionAtResource(principal, 'work-items.write', projectId === undefined
+      ? { workspaceId: principal.directoryId, kind: 'team', targetId: teamId }
+      : { workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId })
+  }
+  try {
+    requireWorkspaceBusinessWrite(principal)
+    await loadAuthorizedTeamIssue(principal, teamId, issue.id, 'member')
+    return true
+  } catch (error) {
+    if (isAccessRefusal(error)) return false
+    throw error
   }
 }
 
