@@ -15,7 +15,7 @@ import { useWorkItemAgentRuns } from '../queries/useWorkItemAgentRuns'
 import { useDispatchWorkItemToAgent } from '../mutations/useDispatchWorkItemToAgent'
 import type { AgentReadySettings } from '../model/agentReadyTransition'
 import { AgentReadyAction } from './AgentReadyAction'
-import { GitHubAgentDispatchAction, type GitHubAgentDispatchOptionsState } from './GitHubAgentDispatchAction'
+import { GitHubAgentDispatchAction, toGitHubAgentDispatchOptionsState } from './GitHubAgentDispatchAction'
 
 /** Inputs for the saved-task handoff disclosure. */
 export type TaskHandoffPanelProps = Omit<TaskHandoffInput, 'agentRuns' | 'documents'> & {
@@ -79,9 +79,7 @@ export function TaskHandoffPanel({ accessToken, onMoveToStatus, ...props }: Task
     teamId: task.teamId,
     workItemId: task.id,
   })
-  const dispatchOptionsState: GitHubAgentDispatchOptionsState = dispatchOptions.data
-    ? { status: 'loaded', value: dispatchOptions.data }
-    : { status: dispatchOptions.error ? 'failed' : 'loading' }
+  const dispatchOptionsState = toGitHubAgentDispatchOptionsState(dispatchOptions.data, dispatchOptions.error)
   const brief = createTaskHandoffBrief({ ...props, agentRuns, documents })
   // The disclosure stays outside the keyed snapshot so a background run or Document refresh does not close it.
   return (

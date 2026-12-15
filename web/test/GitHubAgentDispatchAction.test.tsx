@@ -4,7 +4,11 @@ import type { AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import { createAgentRunDispatch, getAgentRunDispatchOptions } from '../src/work-items/api/agentRuns'
 import { agentRunDispatchRepositoryFixtures } from '../src/work-items/agentRunFixtures'
 import { dispatchWorkItemToAgent } from '../src/work-items/mutations/useDispatchWorkItemToAgent'
-import { GitHubAgentDispatchAction, type GitHubAgentDispatchOptionsState } from '../src/work-items/ui/GitHubAgentDispatchAction'
+import {
+  GitHubAgentDispatchAction,
+  toGitHubAgentDispatchOptionsState,
+  type GitHubAgentDispatchOptionsState,
+} from '../src/work-items/ui/GitHubAgentDispatchAction'
 import { TaskHandoffPanel } from '../src/work-items/ui/TaskHandoffPanel'
 import { createMutationRequestRunner } from '../src/shared/api/mutationHeaders'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -212,5 +216,14 @@ describe('GitHubAgentDispatchAction', () => {
   test('is not shown in the handoff panel without a session', () => {
     const html = renderToStaticMarkup(<TaskHandoffPanel includeDescription task={referoTaskFixtures[0]} t={t} />)
     expect(html).not.toContain('data-testid="github-agent-dispatch"')
+  })
+})
+
+describe('GitHub agent dispatch options state', () => {
+  test('shows a failed refresh with its retry instead of options kept from an earlier read', () => {
+    const kept: AgentRunDispatchOptionsResponse = { available: false, blockedReason: 'not-ready', repositories: [] }
+    expect(toGitHubAgentDispatchOptionsState(kept, new Error('offline'))).toEqual({ status: 'failed' })
+    expect(toGitHubAgentDispatchOptionsState(kept, undefined)).toEqual({ status: 'loaded', value: kept })
+    expect(toGitHubAgentDispatchOptionsState(undefined, undefined)).toEqual({ status: 'loading' })
   })
 })
