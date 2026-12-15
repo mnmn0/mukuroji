@@ -364,6 +364,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （`canManage`）、保存に使う `revision` を返す。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
   管理する人）にだけ返す。費用は上限が効いているときだけ読む。
+- Web の Work Item ページは、Run 欄の **AI 費用の上限** にこの `GET` を表示する。印が効いていれば誰にでも止まっている
+  ことを示し、金額は `amounts` があるときだけ出す。`canManage` の人には Work Item の上限の入力と「Team の上限に戻す」
+  （`limitMicroUsd: null`）を出す。Team に上限がないときは入力を出さず、Team の Agent settings で設定するよう案内する。
 
 ### Definition of Ready
 
