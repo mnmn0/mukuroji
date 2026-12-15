@@ -162,6 +162,7 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `project-agent-policy-mutation#<key hash>` | Project agent policy の保存ごとの receipt。同じ key の再送を判定する |
 | table | `directoryTeamId` | `work-item-cost-limit#<workItemId>` | Work Item ごとの AI 費用上限と超過の印（ADR 0149）。印は条件付き更新で上にだけ動く |
 | table | `directoryTeamId` | `work-item-cost-limit-mutation#<key hash>` | Work Item ごとの AI 費用上限の保存ごとの receipt。同じ key の再送を判定する |
+| table | `directoryTeamId` | `work-item-cost-read#<workItemId>` | Work Item の AI 費用の判定と manager の表示が Run ごとにどこまで usage を読んだか（ADR 0149）。`revision` の条件付き更新で書く |
 | table | `<directoryId>#workspace` | `agent-defaults` | Workspace の Agent 既定値（ADR 0099）。Team 設定の読み取り時に重ねる |
 | table | `<directoryId>#workspace` | `agent-defaults-mutation#<key hash>` | Workspace の Agent 既定値の保存ごとの receipt |
 | `WorkItemRunIndex` | `directoryTeamId#<workItemId>` | `<startedAt>#<runId>` | Work Item 詳細の Run 履歴 |
@@ -333,10 +334,23 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
-  （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとし、使い切ったらそこまでの費用を下限として判定し、
-  ID だけで金額を含まない warning を残す。新しい 1,000 件より古い Run も数えないので、Run が 1,000 件を超える
-  Work Item でも費用は下限になる。下限が上限に届かなければ Run は始まる。停滞した Run の範囲は伸び続けるので、
-  release か take over で Run を閉じる。それまでに止めるには Team の上限を下げる。
+  （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
+- 判定は Run ごとに、page の終わりの sort key と、そこまでの Run の費用を `work-item-cost-read#<workItemId>` 行に
+  残し、次の判定はそこから読み進める。残せるのは key の先頭の bucket 開始が判定の 15 分前までに終わった key だけで
+  （`WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES`）、それを満たすいちばん新しい page の終わりを残す。それより
+  新しい行は毎回読み直す。新しい行には同じ bucket への足し込みや遅れた export がまだ届き、時計が進んだ他の instance は
+  最大 5 分先の行を書くため（最後の page が1行のことや、後ろに行がなくても `LastEvaluatedKey` が返ることがあるので、
+  page の数では幅にならない）。読み直す行は instance と model の組1つで約 120 行なので、20 page の予算を使い切る
+  ことはない。1 page に収まる Run と新しい行しかない Run は残さないので、そうした Work Item では行を書かない。
+  行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
+  二重には数えない。Run を閉じた時刻が残した key より前なら、その Run は最初から読み直す。
+- 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
+  `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
+  report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
+- 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
+  届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。event の時刻（agent の時計）から
+  15 分以内に保存された usage は必ず数える。それより遅れて保存された usage（受信側は 7 日前まで受け付ける）は、
+  その bucket より先へ位置を進めた判定のあとに届くと数えない。Run の一覧の usage には出る。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
   （印の行の読み取りと Project の書き直し、usage の読み取りでは `503 temporarily_unavailable`）。費用が上限に
   届いたあとの印と通知の書き込みの失敗は、「担当者への通知」のとおり判定を「届いた」として断る。
@@ -349,8 +363,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が Team の上限を上げるか、manager が
   Work Item の上限を上げると、行を消さなくても外れる。印が効いている Work Item は Run を読み直さずに断る。
 - 印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager に
-  `agent-run-cost-limit` を通知する（「担当者への通知」）。断る経路（start・resume・take over）と report のあとの
-  判定のどちらでも同じ。
+  `agent-run-cost-limit` を通知する（「担当者への通知」）。断る経路（start・resume・take over）、report のあとの
+  判定、manager の保存のあとの判定のどれでも同じ。数えている途中の判定は印を付けないので通知もせず、読み進めた
+  判定が上限に届いて印を付けたときに 1 回だけ通知する。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
@@ -372,13 +387,18 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
   transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
-  失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。
+  失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report
+  のあとと同じく位置を残すだけで印も通知もなく、保存は成功させて今の印のとおりに `limited` を返す。
 - `GET` は Work Item を見られる人に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` を返す。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
-  管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じ
-  続きの page の予算まで読む（使い切ったらそこまでの費用で、下限になる）。新しい 1,000 件より古い Run があるときか
-  page の予算を使い切ったときは、`spentIsLowerBound` を `true` にして費用が下限であることを返す。
+  管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じく
+  `work-item-cost-read` 行の位置から続きの page の予算まで読み、進めた位置を判定と同じ規則（15 分前までに終わった
+  bucket）で同じ行に残す。行は `revision` の条件付き更新で書くので、表示と判定が並んでも二重には数えず、次の表示と
+  判定はそこから読み進める。表示は判定ではないので、予算を使い切っても `503` にせず、そこまでの費用を返す。
+  新しい 1,000 件より古い Run があるときか、page の予算を使い切って読み終えていないときは、`spentIsLowerBound` を
+  `true` にして費用が下限であることを返す。表示は印を付けず、通知もしない。`PUT` の応答の費用も同じ読み方で、
+  保存のあとの判定が残した位置から読む。
 
 ### Definition of Ready
 

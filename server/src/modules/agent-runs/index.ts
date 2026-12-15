@@ -6,6 +6,7 @@ export {
   createAgentRunTakeoverDisabledError,
   createAgentRunRuntimeNotAllowedError,
   createAgentRunCostLimitExceededError,
+  createAgentRunCostStillCountingError,
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
   createAgentUsageUnavailableError,
@@ -53,6 +54,7 @@ export {
   readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostRunCheckpoint,
 } from './domain/work-item-agent-cost-limit'
 export {
   calculateFactoryAnalytics,

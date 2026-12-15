@@ -16,7 +16,11 @@ import {
 import { ProjectDataError } from '../../modules/directory'
 import { createWorkItemProjectConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
 import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
-import { markWorkItemAgentCostLimitWhenReached, readWorkItemAgentCost } from '../shared/agent-run-cost-limit'
+import {
+  markWorkItemAgentCostLimitWhenReached,
+  readWorkItemAgentCost,
+  type WorkItemAgentCostLimitCheck,
+} from '../shared/agent-run-cost-limit'
 import { workItemDependencies } from '../shared/app-dependencies'
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
 import {
@@ -86,6 +90,7 @@ async function loadViewableWorkItemProject(
  * @param row - The Work Item's cost limit row, if any.
  * @param seesAmounts - Whether the caller may see the Work Item's whole cost.
  * @param canManage - Whether the caller may change the Work Item's limit.
+ * @param now - Time of the read of the cost.
  * @returns The response body.
  */
 async function toWorkItemAgentCostLimitResponse(
@@ -96,6 +101,7 @@ async function toWorkItemAgentCostLimitResponse(
   row: WorkItemAgentCostLimit | undefined,
   seesAmounts: boolean,
   canManage: boolean,
+  now: Date,
 ): Promise<WorkItemAgentCostLimitResponse> {
   const effectiveLimit = settings.workItemCostLimitMicroUsd === undefined ? undefined : resolveWorkItemCostLimit(settings, row)
   const response: WorkItemAgentCostLimitResponse = {
@@ -107,17 +113,19 @@ async function toWorkItemAgentCostLimitResponse(
   }
   if (!seesAmounts) return response
   // The runs are read only while a limit applies, like the check before a start. The amount shown is
-  // not cut at the limit, so a manager sees how far past it the cost went.
+  // not cut at the limit, so a manager sees how far past it the cost went. Showing it never refuses:
+  // a read the page budget stopped reports a lower bound instead of the retryable error a start gets,
+  // and saves how far it read like a check, so each view and each check goes on from there.
   const spent = effectiveLimit === undefined
     ? undefined
-    : await readWorkItemAgentCost(directoryId, teamId, workItemId, Number.POSITIVE_INFINITY)
+    : await readWorkItemAgentCost(directoryId, teamId, workItemId, Number.POSITIVE_INFINITY, now)
   return {
     ...response,
     amounts: {
       ...(settings.workItemCostLimitMicroUsd === undefined ? {} : { teamLimitMicroUsd: settings.workItemCostLimitMicroUsd }),
       ...(row?.limitMicroUsd === undefined ? {} : { workItemLimitMicroUsd: row.limitMicroUsd }),
       ...(effectiveLimit === undefined ? {} : { effectiveLimitMicroUsd: effectiveLimit }),
-      ...(spent === undefined ? {} : { spentMicroUsd: spent.costMicroUsd, spentIsLowerBound: spent.lowerBound }),
+      ...(spent === undefined ? {} : { spentMicroUsd: spent.costMicroUsd, spentIsLowerBound: spent.unfinished || spent.runCapReached }),
     },
   }
 }
@@ -147,7 +155,7 @@ export async function getWebWorkItemAgentCostLimit(
   const managesProject = costAccess.managesProject(projectId)
   // Resolved the way a save resolves it, so the panel offers the change exactly when a save would pass.
   return await toWorkItemAgentCostLimitResponse(
-    principal.directoryId, teamId, workItemId, settings, row, managesProject, managesProject && canWorkspaceBusinessWrite(principal),
+    principal.directoryId, teamId, workItemId, settings, row, managesProject, managesProject && canWorkspaceBusinessWrite(principal), new Date(),
   )
 }
 
@@ -226,16 +234,20 @@ export async function updateWebWorkItemAgentCostLimit(
     principal.directoryId, teamId, workItemId, update, principal.userKey, now, mutationKey, extraItems,
   )
   // A limit lowered to the cost already spent marks the Work Item now, as the next start would, so
-  // agents skip it and the response reports it. The mark announces itself like any other new mark.
-  let marked = false
+  // agents skip it and the response reports it. The mark announces itself like any other new mark. A
+  // check still counting places no mark and tells nobody, and the save still succeeds: the next start,
+  // resume, take over, or report reads on and places the mark once the count reaches the limit.
+  let check: WorkItemAgentCostLimitCheck = 'under'
   try {
-    marked = await markWorkItemAgentCostLimitWhenReached(
+    check = await markWorkItemAgentCostLimitWhenReached(
       principal.directoryId, teamId, { workItemId, projectId, assigneeUserId }, settings, now,
-    ) !== 'under'
+    )
   } catch (error) {
     // The limit is saved; the next start, resume, take over, or report places the mark instead.
     console.warn('The AI cost limit mark could not be checked after a save.', error instanceof Error ? error.name : 'unknown')
   }
+  // A mark placed now, or by a concurrent check, is not in the saved row, so the row is read again.
+  const marked = check === 'newly-reached' || check === 'reached'
   const row = marked ? await store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId) ?? saved : saved
-  return await toWorkItemAgentCostLimitResponse(principal.directoryId, teamId, workItemId, settings, row, true, true)
+  return await toWorkItemAgentCostLimitResponse(principal.directoryId, teamId, workItemId, settings, row, true, true, now)
 }

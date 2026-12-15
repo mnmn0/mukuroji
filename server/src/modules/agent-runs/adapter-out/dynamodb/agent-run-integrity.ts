@@ -86,6 +86,7 @@ export type AgentRunIntegrityRecordKind =
   | 'project-agent-policy-mutation'
   | 'work-item-cost-limit'
   | 'work-item-cost-limit-mutation'
+  | 'work-item-cost-read'
   | 'artifact-status'
   | 'artifact-refresh'
   | 'unknown'
@@ -128,7 +129,7 @@ export type AgentRunIntegrityCounts = {
   watermarks: number
   /**
    * Settings, Project agent policy (ADR 0137), and Work Item AI cost limit (ADR 0149) rows and their
-   * receipt rows; counted, not checked. The
+   * receipt rows, and Work Item AI cost read progress rows (ADR 0149); counted, not checked. The
    * check reads them so that they are not reported as unrecognized, and leaves their own revision
    * invariants to the stores that write them.
    */
@@ -374,6 +375,7 @@ function classifyRecordKey(recordKey: unknown): AgentRunIntegrityRecordKind {
   if (recordKey.startsWith('project-agent-policy#')) return 'project-agent-policy'
   if (recordKey.startsWith('work-item-cost-limit-mutation#')) return 'work-item-cost-limit-mutation'
   if (recordKey.startsWith('work-item-cost-limit#')) return 'work-item-cost-limit'
+  if (recordKey.startsWith('work-item-cost-read#')) return 'work-item-cost-read'
   if (recordKey.startsWith('agent-run-artifact-refresh#')) return 'artifact-refresh'
   if (recordKey.startsWith('agent-run-artifact#')) return 'artifact-status'
   return 'unknown'
@@ -650,6 +652,7 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
       case 'project-agent-policy-mutation':
       case 'work-item-cost-limit':
       case 'work-item-cost-limit-mutation':
+      case 'work-item-cost-read':
         counts.settings += 1
         break
       case 'artifact-status':

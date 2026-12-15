@@ -100,6 +100,37 @@ export function isSameWorkItemCostLimitSave(
     saved.limitMicroUsd === (update.limitMicroUsd ?? undefined)
 }
 
+/** Schema version of the stored progress of a Work Item's AI cost reads (ADR 0149). */
+export const WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION = 1
+
+/**
+ * How far one run's usage was read for its Work Item's AI cost (ADR 0149). The member's usage rows
+ * are read in sort key order, so the cost covers every row of the run's range up to the key.
+ */
+export type WorkItemAgentCostRunCheckpoint = {
+  /** Run whose usage was read. */
+  runId: string
+  /**
+   * Sort key of the member's usage row, of any instance, that ended a page with more rows after it,
+   * in a bucket that ended long enough before the check that saved it for no more usage to arrive at
+   * or before the key. The next read of the run starts after it.
+   */
+  recordKey: string
+  /** Estimated cost in millionths of US dollars of the run's instance in the rows up to the key. */
+  costMicroUsd: number
+}
+
+/**
+ * Saved progress of the reads of one Work Item's AI cost (ADR 0149), so that a check continues where
+ * an earlier one stopped instead of reading the same pages again.
+ */
+export type WorkItemAgentCostReadProgress = {
+  /** Compare-and-set revision: each save raises it by one, starting at 1. */
+  revision: number
+  /** One checkpoint per run whose usage needed more than one page, in the order of the runs read. */
+  runs: WorkItemAgentCostRunCheckpoint[]
+}
+
 /**
  * Resolves the limit that applies to a Work Item: its own limit, or else the Team limit.
  *
