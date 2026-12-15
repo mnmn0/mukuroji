@@ -160,6 +160,7 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `agent-settings-mutation#<key hash>` | Agent settings の保存ごとの receipt。同じ key の再送を判定する |
 | table | `directoryTeamId` | `project-agent-policy#<projectId>` | Project ごとに任せてよい agent runtime（ADR 0137）。`revision` の CAS で保存する |
 | table | `directoryTeamId` | `project-agent-policy-mutation#<key hash>` | Project agent policy の保存ごとの receipt。同じ key の再送を判定する |
+| table | `directoryTeamId` | `work-item-cost-limit#<workItemId>` | Work Item ごとの AI 費用上限と超過の印（ADR 0149）。印は条件付き更新で上にだけ動く |
 | table | `<directoryId>#workspace` | `agent-defaults` | Workspace の Agent 既定値（ADR 0099）。Team 設定の読み取り時に重ねる |
 | table | `<directoryId>#workspace` | `agent-defaults-mutation#<key hash>` | Workspace の Agent 既定値の保存ごとの receipt |
 | `WorkItemRunIndex` | `directoryTeamId#<workItemId>` | `<startedAt>#<runId>` | Work Item 詳細の Run 履歴 |
@@ -287,6 +288,7 @@ Team ごとの設定を Work Item configuration とは別の `agent-settings` co
 | `leaseMinutes` | `30` | 新しい Run の lease。 |
 | `allowTakeoverAfterLeaseExpiry` | `false` | `true` なら停滞 Run を同じ assignee の別 instance が `take_over_task` で引き継げる。 |
 | `resumableStatusIds[]` | `[]` | `active` Run のない Work Item を resume してよい `started` category の status ID（最大 50 件）。`get_next_task` はこの status の Work Item だけを再開候補として示す。空の場合は明示的な resume がどの `started` status でもでき、`get_next_task` は再開候補を示さない。 |
+| `workItemCostLimitMicroUsd` | なし | Work Item 1 件あたりの AI 費用の上限（micro USD、1〜1,000,000 USD、ADR 0149）。なしは上限なし。 |
 | `brief` | なし | Team の agent brief。Markdown、最大 16 KiB。 |
 | `projectBriefs{}` | `{}` | Project ID ごとの brief。Team brief の後に連結して返す。 |
 | `acceptanceCriteriaFieldId` | なし | 受け入れ条件の代替 custom field。 |
@@ -317,6 +319,29 @@ Agent Run の開始・再開・引き継ぎは Public API の application 層 1 
 
 許可の一覧は `GET /v1/agent-context` の `projectAllowedRuntimes`（caller が見られる Project のうち、runtime を絞って
 いる Project だけ）として返し、MCP は `get_configuration` の `agentSettings.projectAllowedRuntimes` に出す。
+
+### Work Item ごとの AI 費用上限
+
+Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で新しい Run を始めない（ADR 0149、#935）。
+上限は Team の Agent settings の `workItemCostLimitMicroUsd` に USD のまま持つ（ADR 0119）。上限のない Team では
+以下の読み取りを何もしない。
+
+- 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run の usage の `estimatedCostMicroUsd` を足した値とする
+  （Run 一覧の `usageTotal` と同じ読み方）。それより古い Run は数えないので、費用は下限になる。
+- start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
+  `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
+  Team の上限は設定 row の revision の ConditionCheck で守られる。
+- Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
+  届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
+  新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
+- 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が上限を上げると、行を消さなくても外れる。
+  印が効いている Work Item は Run を読み直さずに断る。
+- `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
+  MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
+  自分のタスクが入っていれば結果の `costLimitNotice` で handoff を report して Run を終えるよう案内する。
+- 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
+- 行の `limitMicroUsd`（Work Item だけの上限、Team の上限より優先）と `revision` は、manager が Work Item ごとに
+  上限を変える route（ADR 0149 の決定 7）のための項目で、まだ書く経路はない。
 
 ### Definition of Ready
 
@@ -532,7 +557,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /v1/agent-runs/{runId}` | Run 1 件。 |
 | `GET /v1/agent-runs?teamId=&state=&instanceId=&assigneeUserId=&workItemId=` | Team の Run 一覧。`state` は `active`（既定、lease の早い順）または `finished`。`instanceId` は hash 前の値を送り、server が hash して照合する。`workItemId` を指定すると index ではなく claim row を強整合で読み、その Work Item を claim している Run だけを返す（`state=active` のみ）。閲覧できない Work Item の Run は返さない。 |
 | `GET /v1/agent-settings?teamId=` | Team の Agent settings（lease と take over）。MCP の `get_configuration` が使う。 |
-| `GET /v1/agent-context?teamId=` | Ready status、agent brief、Project ごとに許された runtime（`projectAllowedRuntimes`、ADR 0137）。閉じた `AgentSettings` schema を広げないための別 path。MCP の `get_configuration` と `get_next_task` が使う。 |
+| `GET /v1/agent-context?teamId=` | Ready status、agent brief、Project ごとに許された runtime（`projectAllowedRuntimes`、ADR 0137）、AI 費用が上限に届いた Work Item（`costLimitedWorkItemIds`、ADR 0149）。閉じた `AgentSettings` schema を広げないための別 path。MCP の `get_configuration` と `get_next_task` が使う。 |
 | `GET /v1/work-items/{workItemId}/key?teamId=` | Work Item の `ABC-123` 形式の key。閉じた `WorkItem` schema を広げないための別 path。MCP の `get_task` が使い、この path がない古い server や key のない Work Item では key なしとして動く。応答の `createdAt` が取得したタスクと違えば（間に削除と同じ ID での作成があった）、retryable な `conflict` を返す。 |
 | `POST /v1/agent-runs/{runId}/heartbeat` | lease 延長。body は Run 開始時と同じ `instanceId`。 |
 | `POST /v1/agent-runs/{runId}/reports` | 構造化 report と comment の保存。 |
@@ -566,6 +591,7 @@ Run 固有の理由は既存の `conflict` / `forbidden` に対応する problem
 | `409` | `conflict` | `invalid_transition` | start 対象が `backlog` / `unstarted` でない、遷移先が `started` でない、または resume 対象が `started` でない |
 | `409` | `conflict` | `not_ready` | start 対象が Agent settings の Ready 条件を満たさない（Slice 3） |
 | `409` | `conflict` | `not_resumable` | resume 対象の status が Agent settings の `resumableStatusIds` に含まれない |
+| `409` | `conflict` | `cost_limit_exceeded` | start・resume・take over 対象の Work Item の AI 費用が上限に届いている（ADR 0149） |
 | `400` | `validation_failed` | `invalid_artifact_url` | report の URL が許可形式でない |
 
 Run と claim の行が食い違う場合は修復せず `503 temporarily_unavailable` とする。

@@ -266,6 +266,18 @@ Project の管理者は、その Project で任せてよいランタイム（Cla
 `get_configuration` の `agentSettings.projectAllowedRuntimes` に Project ごとの許可が出るので、着手する前に確認できます。
 載っていない Project はどのランタイムでも使えます。ランタイムを自分で切り替えず、Project の管理者に相談してください。
 
+### AI の費用が上限に届いた（`cost_limit_exceeded`）とき
+
+Team のエージェント設定に Work Item 1 件あたりの AI の費用の上限（USD）があると、タスクの Run の費用の合計が
+上限に届いた時点で、そのタスクでは新しい Run を始められなくなります。着手・再開・引き継ぎは `cost_limit_exceeded` で
+拒否され、`get_next_task` はそのタスクを候補から外して `skipped` に `cost_limit_exceeded` として示します。
+
+- 動いている Run は止まりません。その Run が `report_progress` を呼ぶと結果に `costLimitNotice` が付くので、agent は
+  区切りのよいところで引き継ぎ（`handoff`）を報告し、Run を一時停止（`paused`）で閉じます。
+- 費用は telemetry が届いた分だけを数えるため、上限を少し超えてから止まることがあります。
+- agent に金額は伝わりません。金額はタスクの Run の一覧で、費用を見られる人が確認します。
+- 上限を上げると、そのタスクでまた Run を始められます。Team の管理者に相談してください。
+
 ## エージェント画面
 
 Team のメニューの **エージェント**（`/teams/:teamId/factory`）で、agent の作業状況を確認します。
