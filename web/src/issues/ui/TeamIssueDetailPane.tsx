@@ -835,7 +835,9 @@ function IssueDetailContent({
 
   /** Records that the viewer checked the externally written text, at the revision on screen. */
   const markOriginReviewed = async () => {
-    if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) return
+    if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) {
+      throw new Error('Another Work Item change is in progress.')
+    }
     setIssueUpdatePending(true)
     try {
       await onUpdateIssue(issue.id, { originReviewed: true })
