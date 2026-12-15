@@ -1,4 +1,4 @@
-# 0150. Analytics の投資区分の metric は query のたびに Team 全体を管理する Team の工数を読み、費用の scope で snapshot を固定する
+# 0150. Analytics の投資区分の metric は query のたびに Team 全体を管理する Team の工数を読み、その Team で snapshot を固定する
 
 - 状態: 提案
 - 日付: 2026-12-15
@@ -27,14 +27,17 @@ Work Item 単価（ADR 0126）で、どちらも API が query のたびに読�
   Table は区分ごとに Capex / Opex・時間・人月・割合・金額を返し、widget result の `currency` が金額の通貨を表す。
   Evidence はない（Work Item ごとの値ではないため）。
 - **読み方**：該当 widget を含む query のときだけ、API が report の範囲の Team のうち閲覧者が Team 全体を管理する Team を、
-  工数の集計と同じ `createSummary(groupBy=investment)` で Team ごとに読む（全メンバーの entry、Project のない entry も含む）。
+  工数の集計と同じ `createSummary(groupBy=investment)` で Team ごとに読む。範囲は report の Team・Project の範囲で、
+  Work Item の一覧では絞らない（工数は Team ごとに記録され、読める Work Item の有無で Team を落とさない。EVM と同じ）。
+  全メンバーの entry、Project のない entry も含む。
   期間は query の期間を `asOf` で切ったもの。Project の filter は entry の Project に効き、担当者・状態などほかの filter は効かない。
   1 query で 20 Team を超えれば `413`（`AnalyticsInvestmentLimitExceeded`）。新しい保存 row・index・事前集計は作らない。
-- **権限**：Team 全体を管理していない Team は数えず、件数を warning で返す。どの Team を数えたかは Work Item 単価と同じ
-  費用の scope key（`whole-team:<teamId>` を含む）で決まるので、snapshot の permission scope hash にはその key を加え、
-  一覧・export の再検証でも同じ規則で比べる。
+- **権限**：Team 全体を管理していない Team は数えず、件数を warning で返す。結果は範囲の Team と数えた Team で決まるので、
+  snapshot の permission scope hash には投資区分専用の key（範囲の Team は `scope:<teamId>`、数えた Team は
+  `whole-team:<teamId>`）を加え、一覧・export の再検証でも同じ規則で読み直して比べる。Work Item 単価などの費用の scope key
+  （ADR 0126）とは別に持つので、同じ report に両方の widget があっても互いに影響しない。
 - **使えないとき**：定期配信の runner は工数を読まず、widget は `Investment categories are not available for this run.` の
-  warning だけを返す（hash にも費用の scope を加えない）。
+  warning だけを返す（hash にも投資区分の key を加えない）。
 - 工数の集計の `filterProjectId`（1 つ）を `filterProjectIds`（集合）に変え、HTTP の query parameter は今のまま 1 つとする。
 
 ## 検討した選択肢
@@ -52,5 +55,5 @@ Work Item 単価（ADR 0126）で、どちらも API が query のたびに読�
 
 - Report に投資区分の人月・割合・金額を置ける。CSV/PDF にも出る。
 - 1 query で、数える Team ごとに工数 entry・割り当て行・予定工数（工数の集計が読むもの）の読み取りが増える。
-- Work Item を持たない Team（report の範囲の Work Item がない Team）は範囲に入らない。
+- report の Work Item の一覧は投資区分の数に効かない。
 - 更新した文書：`docs/analytics.md`、`docs/guide/pm.md`。

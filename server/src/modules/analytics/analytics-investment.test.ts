@@ -26,7 +26,7 @@ const investment: AnalyticsInvestment = {
     { teamId: 'beta', categoryKey: 'operations', minutes: 80 * 60, costMinorByCurrency: { JPY: 300_000 } },
     { teamId: 'alpha', categoryKey: 'unclassified', minutes: 80 * 60, costMinorByCurrency: {} },
   ],
-  costScopeKeys: ['whole-team:alpha', 'whole-team:beta'],
+  teamScopeKeys: ['scope:alpha', 'scope:beta', 'scope:gamma', 'whole-team:alpha', 'whole-team:beta'],
 }
 
 test('converts hours to person-months by category and by Team', () => {
@@ -76,7 +76,7 @@ test('has no share when no time was recorded', () => {
   expect(parts.warnings).toContain('No time was recorded in this period by the Teams you manage.')
 })
 
-test('a run without the time returns only the unavailable warning, and its snapshot reads no cost scope', () => {
+test('a run without the time returns only the unavailable warning, and its snapshot fixes no investment Teams', () => {
   const query = {
     filter: { period: { from: '2026-06-01T00:00:00.000Z', to: '2026-06-30T23:59:59.999Z' } },
     widgets: [{ id: 'share', title: 'Share', type: 'metric' as const, metric: 'investment-share' as const }],
@@ -89,8 +89,18 @@ test('a run without the time returns only the unavailable warning, and its snaps
   expect(analyticsSnapshotReadAgentCost(without)).toBe(false)
   const withTime = createAnalyticsSnapshot({ workItems: [], events: [], authorizedProjectIds: new Set(), query, investment })
   expect(withTime.widgets[0]?.value).toBe(50)
-  expect(analyticsSnapshotReadAgentCost(withTime)).toBe(true)
+  expect(analyticsSnapshotReadInvestment(withTime)).toBe(true)
+  expect(analyticsSnapshotReadAgentCost(withTime)).toBe(false)
   expect(withTime.permissionScopeHash).not.toBe(without.permissionScopeHash)
+  // Another Team in the report scope changes the scope the snapshot fixed.
+  const widerScope = createAnalyticsSnapshot({
+    workItems: [],
+    events: [],
+    authorizedProjectIds: new Set(),
+    query,
+    investment: { ...investment, teamScopeKeys: [...investment.teamScopeKeys, 'scope:delta'] },
+  })
+  expect(widerScope.permissionScopeHash).not.toBe(withTime.permissionScopeHash)
 })
 
 test('the CSV keeps every figure of an investment table row, with the cost currency', () => {

@@ -50,10 +50,10 @@ export type AnalyticsInvestment = {
   /** Time of the measured Teams by category; a category without time has no cell. */
   cells: readonly AnalyticsInvestmentCell[]
   /**
-   * Keys of whose cost the viewer may see, sorted, the same keys as the Work Item cost metrics
-   * (ADR 0126). The snapshot permission scope fixes them.
+   * Keys of the Teams of the report scope (`scope:<teamId>`) and of those the viewer manages as a
+   * whole (`whole-team:<teamId>`), sorted. The snapshot permission scope fixes them (ADR 0150).
    */
-  costScopeKeys: readonly string[]
+  teamScopeKeys: readonly string[]
 }
 
 /** Warning of an investment widget computed by a run that cannot read time, such as a scheduled delivery. */
@@ -84,7 +84,7 @@ export function analyticsQueryReadsInvestment(query: { widgets: readonly Pick<An
 
 /**
  * Returns whether a stored snapshot read time by investment category, so its permission check must
- * read the cost scope again. A scheduled delivery cannot read time, so its investment widgets carry
+ * read the investment Team scope again. A scheduled delivery cannot read time, so its investment widgets carry
  * only the unavailable warning.
  *
  * @param snapshot - Stored snapshot.

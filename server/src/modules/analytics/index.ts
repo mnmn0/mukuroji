@@ -69,6 +69,7 @@ export {
 export {
   MAX_ANALYTICS_INVESTMENT_TEAMS,
   analyticsQueryReadsInvestment,
+  analyticsSnapshotReadInvestment,
   type AnalyticsInvestment,
   type AnalyticsInvestmentCategory,
   type AnalyticsInvestmentCell,

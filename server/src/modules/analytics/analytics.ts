@@ -106,6 +106,7 @@ import {
 import {
   ANALYTICS_INVESTMENT_UNAVAILABLE_WARNING,
   createAnalyticsInvestmentWidgetParts,
+  analyticsQueryReadsInvestment,
   isAnalyticsInvestmentMetric,
   type AnalyticsInvestment,
 } from './analytics-investment'
@@ -1475,11 +1476,14 @@ export function createAnalyticsSnapshot(input: AnalyticsEngineInput): AnalyticsS
       ? input.planningGroups.entityScopeKeys
       : undefined,
     analyticsQueryReadsCostScope(normalized.query) &&
-      (input.agentUsage !== undefined || input.workItemCosts !== undefined || input.investment !== undefined)
-      ? input.agentUsage?.costScopeKeys ?? input.workItemCosts?.costScopeKeys ?? input.investment?.costScopeKeys ?? []
+      (input.agentUsage !== undefined || input.workItemCosts !== undefined)
+      ? input.agentUsage?.costScopeKeys ?? input.workItemCosts?.costScopeKeys ?? []
       : undefined,
     input.earnedValue !== undefined && analyticsQueryReadsEarnedValue(normalized.query)
       ? input.earnedValue.managedProjectKeys
+      : undefined,
+    input.investment !== undefined && analyticsQueryReadsInvestment(normalized.query)
+      ? input.investment.teamScopeKeys
       : undefined,
   )
 
@@ -7467,6 +7471,9 @@ function workItemKey(teamId: string, workItemId: string) {
  *   Cycle と Milestone の scope key です。それ以外の snapshot では省略します。
  * @param agentCostTeamIds - `agent-cost` を計算した snapshot で current viewer が推定費用を
  *   見られる（manager である）Team の ID です。それ以外の snapshot では省略します。
+ * @param earnedValueProjectKeys - 出来高を計算した snapshot で current viewer が管理する Project の key です。
+ * @param investmentTeamKeys - 投資区分を計算した snapshot の report 範囲の Team と、そのうち current viewer が
+ *   Team 全体を管理する Team の key（ADR 0150）です。それ以外の snapshot では省略します。
  * @returns Snapshot/evidence cursor の認可 scope hash です。
  */
 export function createAnalyticsPermissionScopeHash(
@@ -7477,6 +7484,7 @@ export function createAnalyticsPermissionScopeHash(
   planningEntityKeys?: readonly string[],
   agentCostTeamIds?: readonly string[],
   earnedValueProjectKeys?: readonly string[],
+  investmentTeamKeys?: readonly string[],
 ) {
   if (!Number.isFinite(asOf)) {
     throw invalid('AnalyticsPermissionScopeInvalid', 'Analytics permission scope as-of time is invalid.')
@@ -7503,6 +7511,9 @@ export function createAnalyticsPermissionScopeHash(
       ...(earnedValueProjectKeys === undefined
         ? {}
         : { earnedValueProjectKeys: [...new Set(earnedValueProjectKeys)].sort() }),
+      ...(investmentTeamKeys === undefined
+        ? {}
+        : { investmentTeamKeys: [...new Set(investmentTeamKeys)].sort() }),
     },
   )
 }

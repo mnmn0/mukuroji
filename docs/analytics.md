@@ -362,11 +362,12 @@ metric だけが受け付けます。Table は区分ごとに `investmentGroup`�
 table の `currency` が `cost` の通貨です。CSV の table 行は値に widget の metric の数値、ディメンション値に
 `group=…; hours=…; personMonths=…; share=…; cost=… <通貨>` を書きます。Evidence はありません。
 
-API は投資区分の widget を含む query のときだけ、report の範囲の Team のうち閲覧者が Team 全体を管理する Team
-（Work Item 単価と同じ）を、工数の集計と同じ読み取りで Team ごとに読みます。全メンバーの entry と Project のない entry を
-含み、期間は `asOf` までです。Project の filter は entry の Project に効き、ほかの filter は効きません。
+API は投資区分の widget を含む query のときだけ、report の Team・Project の範囲（Work Item の一覧では絞りません）の
+Team のうち閲覧者が Team 全体を管理する Team を、工数の集計と同じ読み取りで Team ごとに読みます。全メンバーの entry と
+Project のない entry を含み、期間は `asOf` までです。Project の filter は entry の Project に効き、ほかの filter は効きません。
 それ以外の Team は件数を warning で返し、1 query で 20 Team を超えれば `413`（`AnalyticsInvestmentLimitExceeded`）です。
-snapshot の permission scope hash には Work Item 単価と同じ費用の scope key を加えます。定期配信の runner は読まず、
+snapshot の permission scope hash には範囲の Team（`scope:<teamId>`）と数えた Team（`whole-team:<teamId>`）の key を
+加えます。定期配信の runner は読まず、
 widget は warning だけを返します。
 
 Software factory の Run の成功率・工程別の滞在時間は Analytics engine の metric ではなく、Factory board の期間サマリーとして

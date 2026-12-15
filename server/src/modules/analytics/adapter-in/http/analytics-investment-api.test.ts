@@ -1,13 +1,13 @@
 import { afterEach, expect, test } from 'bun:test'
-import type { AnalyticsQueryInput, AnalyticsSnapshot, AnalyticsWidget } from '@mukuroji/contracts'
-import { readAnalyticsAgentCostAccess } from '../../../../api/shared/analytics-agent-usage'
-import { readAuthorizedAnalyticsInvestment } from '../../../../api/shared/analytics-investment'
+import type { AnalyticsQueryInput, AnalyticsSnapshot, AnalyticsSnapshotRecord, AnalyticsWidget } from '@mukuroji/contracts'
+import { readAnalyticsInvestmentTeamAccess, readAuthorizedAnalyticsInvestment } from '../../../../api/shared/analytics-investment'
 import type { WorkspacePrincipal } from '../../../../api/shared/project-access'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
 import { InMemoryAnalyticsRepository } from '../../analytics'
 
 const {
   analyticsApiRequest,
+  app,
   configureFakeProjectClients,
   getTestAppDependencies,
   resetTestApp,
@@ -138,9 +138,8 @@ const administrator: WorkspacePrincipal = {
  */
 async function readInvestment(projectIds?: string[]) {
   return await runWithTestAppDependencies(async () => {
-    const { issues } = await getTestAppDependencies().workItems.teamIssues.getTeamIssues(workspaceId, 'core-team')
     const asOf = '2026-08-01T00:00:00.000Z'
-    const access = await readAnalyticsAgentCostAccess(administrator, issues, asOf)
+    const access = await readAnalyticsInvestmentTeamAccess(administrator, ['core-team'])
     return await readAuthorizedAnalyticsInvestment(
       administrator,
       { period, ...(projectIds === undefined ? {} : { projectIds }) },
@@ -155,7 +154,7 @@ test('reads the period time of a managed Team by investment category, the same f
   await configure('manager')
   const investment = await readInvestment()
   expect(investment).toMatchObject({ currency: 'JPY', currencyFractionDigits: 0, personMonthHours: 160, measuredTeamIds: ['core-team'], unmeasuredTeamCount: 0 })
-  expect(investment.costScopeKeys).toContain('whole-team:core-team')
+  expect(investment.teamScopeKeys).toEqual(['scope:core-team', 'whole-team:core-team'])
   expect(investment.categories.map((category) => [category.key, category.group])).toEqual([
     ['new-development', 'capex'],
     ['enhancement', 'capex'],
@@ -186,7 +185,7 @@ test('reads no time after the as-of time', async () => {
       // The entries start on 2026-06-10.
       '2026-06-05T00:00:00.000Z',
       'UTC',
-      { teams: new Map(), wholeTeamIds: new Set(['core-team']), scopeKeys: [] },
+      { measuredTeamIds: ['core-team'], unmeasuredTeamCount: 0, teamScopeKeys: [] },
     ))
   expect(investment.cells).toEqual([])
 })
@@ -198,6 +197,38 @@ test('leaves out a Team the viewer does not manage as a whole', async () => {
   ]))
   expect(snapshot.widgets[0]?.value).toBe(0)
   expect(snapshot.widgets[0]?.warnings).toContain('1 Team(s) you do not manage as a whole were left out.')
+})
+
+test('counts the Teams of the report scope whatever Work Items the report lists', async () => {
+  await configure('member', 'member')
+  for (const workItems of [[], [{ teamId: 'other-team', workItemId: 'missing' }]]) {
+    const query = createQuery([{ id: 'months', title: 'Months', type: 'metric', metric: 'investment-person-months' }])
+    const snapshot = await readSnapshot({ ...query, filter: { ...query.filter, workItems } })
+    expect(snapshot.widgets[0]?.warnings).toContain('1 Team(s) you do not manage as a whole were left out.')
+  }
+})
+
+test('a saved investment snapshot keeps the Team scope it fixed', async () => {
+  const repository = new InMemoryAnalyticsRepository()
+  await configure('member', 'member')
+  setTestAppDependencies({ analytics: repository })
+  const query = createQuery([{ id: 'months', title: 'Months', type: 'metric', metric: 'investment-person-months' }], { workItems: [] })
+  await repository.createReport(workspaceId, 'demo@example.com', {
+    id: 'investment-report',
+    name: 'Investment report',
+    visibility: 'personal',
+    timeZone: query.timeZone,
+    filter: query.filter,
+    widgets: query.widgets,
+  })
+  const created = await analyticsApiRequest('/api/analytics/reports/investment-report/snapshots', { asOf: query.asOf })
+  expect(created.status).toBe(201)
+  const { snapshotRecord }: { snapshotRecord: AnalyticsSnapshotRecord } = await created.json()
+  expect(snapshotRecord.snapshot.widgets[0]?.warnings).toContain('1 Team(s) you do not manage as a whole were left out.')
+  const response = await app.request('/api/analytics/reports/investment-report/snapshots', { headers: { Authorization: 'Bearer test-token' } })
+  expect(response.status).toBe(200)
+  const body: { snapshots: AnalyticsSnapshotRecord[] } = await response.json()
+  expect(body.snapshots).toHaveLength(1)
 })
 
 test('rejects groupings that investment widgets do not support', async () => {
