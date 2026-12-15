@@ -1,0 +1,103 @@
+import { DynamoDbCompatError } from './errors'
+import { DynamoDbCompatEngine } from './operations'
+import type { PostgresDatabase } from './postgres-store'
+
+const TARGET_PREFIX = 'DynamoDB_20120810.'
+
+/** The request fields the compat handler reads from an AWS SDK HTTP request. */
+type SdkHttpRequest = {
+  /** Request headers; `x-amz-target` names the operation. */
+  headers: Record<string, string>
+  /** JSON request body. */
+  body?: unknown
+}
+
+/** The response the AWS SDK deserializer reads. */
+type SdkHttpResponse = {
+  /** HTTP status code. */
+  statusCode: number
+  /** Response headers. */
+  headers: Record<string, string>
+  /** Response body bytes. */
+  body: Uint8Array
+}
+
+/**
+ * An AWS SDK request handler that answers DynamoDB calls in-process from PostgreSQL, so a
+ * `DynamoDBClient` built with it as `requestHandler` keeps working without DynamoDB.
+ */
+export class PostgresDynamoDbRequestHandler {
+  /** Engine that runs DynamoDB operations. */
+  private readonly engine: DynamoDbCompatEngine
+
+  /**
+   * Creates a handler over a database.
+   *
+   * @param database - PostgreSQL database.
+   */
+  constructor(database: PostgresDatabase) {
+    this.engine = new DynamoDbCompatEngine(database)
+  }
+
+  /**
+   * Answers one serialized DynamoDB request.
+   *
+   * @param request - Signed SDK HTTP request.
+   * @returns The SDK response wrapper.
+   */
+  async handle(request: SdkHttpRequest): Promise<{ response: SdkHttpResponse }> {
+    try {
+      const target = readHeader(request.headers, 'x-amz-target') ?? ''
+      if (!target.startsWith(TARGET_PREFIX)) {
+        throw new DynamoDbCompatError('UnknownOperationException', `Unknown X-Amz-Target ${target}`)
+      }
+      const output = await this.engine.execute(target.slice(TARGET_PREFIX.length), readBody(request.body))
+      return { response: jsonResponse(200, output) }
+    } catch (error: unknown) {
+      if (error instanceof DynamoDbCompatError) return { response: jsonResponse(400, error.toWireBody()) }
+      throw error
+    }
+  }
+
+  /** Nothing to release; the database pool is owned by the caller. */
+  destroy(): void {}
+}
+
+/**
+ * Reads a header without caring about its case.
+ *
+ * @param headers - Request headers.
+ * @param name - Lower-case header name.
+ * @returns The header value, if present.
+ */
+function readHeader(headers: Record<string, string>, name: string): string | undefined {
+  return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]
+}
+
+/**
+ * Parses the JSON body the SDK serialized.
+ *
+ * @param body - Request body as text or bytes.
+ * @returns Parsed JSON.
+ */
+function readBody(body: unknown): unknown {
+  if (body === undefined || body === null || body === '') return {}
+  if (typeof body === 'string') return JSON.parse(body)
+  if (body instanceof Uint8Array) return JSON.parse(new TextDecoder().decode(body))
+  throw new DynamoDbCompatError('ValidationException', 'The DynamoDB compat layer needs a buffered JSON request body')
+}
+
+/**
+ * Builds a DynamoDB JSON response.
+ *
+ * @param statusCode - HTTP status.
+ * @param body - JSON body.
+ * @returns The response.
+ */
+function jsonResponse(statusCode: number, body: Record<string, unknown>): SdkHttpResponse {
+  return {
+    statusCode,
+    headers: { 'content-type': 'application/x-amz-json-1.0' },
+    body: new TextEncoder().encode(JSON.stringify(body)),
+  }
+}

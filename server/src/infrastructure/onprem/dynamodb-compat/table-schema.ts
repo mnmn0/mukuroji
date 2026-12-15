@@ -1,0 +1,360 @@
+import {
+  normalizeNumber,
+  typeOf,
+  validation,
+  type AttributeValue,
+  type Item,
+  type KeyAttributeType,
+} from './attribute-value'
+
+/** One key attribute of a table or index. */
+export type KeyAttribute = {
+  /** Attribute name. */
+  name: string
+  /** Scalar type declared in AttributeDefinitions. */
+  type: KeyAttributeType
+}
+
+/** Hash and optional range key of a table or index. */
+export type KeyDefinition = {
+  /** Partition key. */
+  hash: KeyAttribute
+  /** Sort key, when the table or index has one. */
+  range: KeyAttribute | undefined
+}
+
+/** Which attributes an index returns. */
+export type IndexProjection =
+  | { /** Every attribute. */ type: 'ALL' }
+  | { /** Only table and index keys. */ type: 'KEYS_ONLY' }
+  | { /** Keys plus the listed attributes. */ type: 'INCLUDE', /** Extra projected attributes. */ attributes: string[] }
+
+/** One secondary index of a table. */
+export type IndexSchema = {
+  /** Index name. */
+  name: string
+  /** Index key. */
+  key: KeyDefinition
+  /** Projected attributes. */
+  projection: IndexProjection
+}
+
+/** Everything the compat layer needs to know about one table. */
+export type TableSchema = {
+  /** Table name. */
+  name: string
+  /** Primary key. */
+  key: KeyDefinition
+  /** Global and local secondary indexes by name. */
+  indexes: ReadonlyMap<string, IndexSchema>
+  /** CreateTable input as received, returned by DescribeTable. */
+  definition: Record<string, unknown>
+}
+
+/** Index name the store uses for a table's own primary key entries. */
+export const PRIMARY_INDEX = ''
+
+/** A key attribute value split into the store columns that order and match it. */
+export type EncodedKeyValue = {
+  /** Text that is equal exactly when the values are equal. */
+  text: string
+  /** String sort value, compared by byte order. */
+  string: string | null
+  /** Number sort value as canonical decimal text. */
+  number: string | null
+  /** Binary sort value as base64 text. */
+  binary: string | null
+}
+
+/** The store row of one item in one index. */
+export type IndexEntry = {
+  /** Index name, {@link PRIMARY_INDEX} for the table itself. */
+  indexName: string
+  /** Encoded partition key. */
+  hash: EncodedKeyValue
+  /** Encoded sort key, when the index has one. */
+  range: EncodedKeyValue | undefined
+}
+
+/**
+ * Reads a property of an untrusted JSON object.
+ *
+ * @param value - JSON value.
+ * @param name - Property name.
+ * @returns The property value, or `undefined`.
+ */
+export function field(value: unknown, name: string): unknown {
+  return typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined
+}
+
+/**
+ * Reads a required string property of an untrusted JSON object.
+ *
+ * @param value - JSON value.
+ * @param name - Property name.
+ * @returns The string.
+ */
+export function requiredString(value: unknown, name: string): string {
+  const text = field(value, name)
+  if (typeof text !== 'string' || text.length === 0) throw validation(`${name} is required`)
+  return text
+}
+
+/**
+ * Reads an optional string property of an untrusted JSON object.
+ *
+ * @param value - JSON value.
+ * @param name - Property name.
+ * @returns The string, or `undefined`.
+ */
+export function optionalString(value: unknown, name: string): string | undefined {
+  const text = field(value, name)
+  if (text === undefined) return undefined
+  if (typeof text !== 'string') throw validation(`${name} must be a string`)
+  return text
+}
+
+/**
+ * Reads an optional array property of an untrusted JSON object.
+ *
+ * @param value - JSON value.
+ * @param name - Property name.
+ * @returns The array, empty when absent.
+ */
+export function optionalArray(value: unknown, name: string): unknown[] {
+  const list = field(value, name)
+  if (list === undefined) return []
+  if (!Array.isArray(list)) throw validation(`${name} must be a list`)
+  return list
+}
+
+/**
+ * Parses a CreateTable input (or a stored definition) into a table schema.
+ *
+ * @param definition - CreateTable input.
+ * @returns The schema.
+ */
+export function parseTableSchema(definition: unknown): TableSchema {
+  const name = requiredString(definition, 'TableName')
+  const types = new Map<string, KeyAttributeType>()
+  for (const attribute of optionalArray(definition, 'AttributeDefinitions')) {
+    const type = field(attribute, 'AttributeType')
+    if (type !== 'S' && type !== 'N' && type !== 'B') throw validation('Invalid AttributeType')
+    types.set(requiredString(attribute, 'AttributeName'), type)
+  }
+  const indexes = new Map<string, IndexSchema>()
+  for (const index of [
+    ...optionalArray(definition, 'GlobalSecondaryIndexes'),
+    ...optionalArray(definition, 'LocalSecondaryIndexes'),
+  ]) {
+    const indexName = requiredString(index, 'IndexName')
+    if (indexName === PRIMARY_INDEX || indexes.has(indexName)) throw validation(`Duplicate index name ${indexName}`)
+    indexes.set(indexName, {
+      name: indexName,
+      key: parseKeySchema(field(index, 'KeySchema'), types),
+      projection: parseProjection(field(index, 'Projection')),
+    })
+  }
+  const record = typeof definition === 'object' && definition !== null ? { ...definition } : {}
+  return { name, key: parseKeySchema(field(definition, 'KeySchema'), types), indexes, definition: record }
+}
+
+/**
+ * Parses a KeySchema list.
+ *
+ * @param keySchema - KeySchema value.
+ * @param types - Declared attribute types.
+ * @returns The key definition.
+ */
+function parseKeySchema(keySchema: unknown, types: ReadonlyMap<string, KeyAttributeType>): KeyDefinition {
+  if (!Array.isArray(keySchema)) throw validation('KeySchema is required')
+  const read = (keyType: 'HASH' | 'RANGE'): KeyAttribute | undefined => {
+    const element = keySchema.find((candidate) => field(candidate, 'KeyType') === keyType)
+    if (element === undefined) return undefined
+    const name = requiredString(element, 'AttributeName')
+    const type = types.get(name)
+    if (!type) throw validation(`Key attribute ${name} is missing from AttributeDefinitions`)
+    return { name, type }
+  }
+  const hash = read('HASH')
+  if (!hash) throw validation('KeySchema needs a HASH key')
+  return { hash, range: read('RANGE') }
+}
+
+/**
+ * Parses an index Projection.
+ *
+ * @param projection - Projection value.
+ * @returns The projection.
+ */
+function parseProjection(projection: unknown): IndexProjection {
+  const type = field(projection, 'ProjectionType') ?? 'ALL'
+  if (type === 'ALL' || type === 'KEYS_ONLY') return { type }
+  if (type === 'INCLUDE') {
+    return {
+      type,
+      attributes: optionalArray(projection, 'NonKeyAttributes').filter((name) => typeof name === 'string'),
+    }
+  }
+  throw validation('Invalid ProjectionType')
+}
+
+/**
+ * Encodes one key attribute value into store columns.
+ *
+ * @param attribute - Key attribute definition.
+ * @param value - Value from an item or a key.
+ * @returns The encoded value.
+ */
+export function encodeKeyValue(attribute: KeyAttribute, value: AttributeValue): EncodedKeyValue {
+  if (typeOf(value) !== attribute.type) {
+    throw validation(`One or more parameter values were invalid: Type mismatch for key ${attribute.name} expected: ${attribute.type} actual: ${typeOf(value)}`)
+  }
+  if ('S' in value) {
+    if (value.S.length === 0) throw validation(`One or more parameter values are not valid. The AttributeValue for a key attribute cannot contain an empty string value. Key: ${attribute.name}`)
+    return { text: `S:${value.S}`, string: value.S, number: null, binary: null }
+  }
+  if ('N' in value) {
+    const number = normalizeNumber(value.N)
+    return { text: `N:${number}`, string: null, number, binary: null }
+  }
+  if ('B' in value) {
+    const binary = Buffer.from(value.B, 'base64').toString('base64')
+    return { text: `B:${binary}`, string: null, number: null, binary }
+  }
+  throw validation(`Invalid key attribute ${attribute.name}`)
+}
+
+/**
+ * Reads and encodes the primary key of an item or a Key parameter.
+ *
+ * @param schema - Table schema.
+ * @param item - Item or key attributes.
+ * @param exact - Whether `item` must hold only the key attributes, as a Key parameter must.
+ * @returns The key attributes and the stable item key text.
+ */
+export function readPrimaryKey(schema: TableSchema, item: Item, exact: boolean): {
+  /** Only the key attributes. */
+  key: Item
+  /** Text that identifies the item within its table. */
+  itemKey: string
+  /** Primary index entry of the item. */
+  entry: IndexEntry
+} {
+  const attributes = [schema.key.hash, schema.key.range].filter((attribute) => attribute !== undefined)
+  if (exact && Object.keys(item).length !== attributes.length) {
+    throw validation('The provided key element does not match the schema')
+  }
+  const key: Item = {}
+  for (const attribute of attributes) {
+    const value = item[attribute.name]
+    if (value === undefined) throw validation('The provided key element does not match the schema')
+    key[attribute.name] = value
+  }
+  const entry = readIndexEntry(PRIMARY_INDEX, schema.key, key)
+  if (!entry) throw validation('The provided key element does not match the schema')
+  return { key, itemKey: JSON.stringify([entry.hash.text, entry.range?.text ?? null]), entry }
+}
+
+/**
+ * Builds the index entry of an item, or nothing when the item lacks the index key (sparse index).
+ *
+ * @param indexName - Index name.
+ * @param keyDefinition - Index key.
+ * @param item - Item.
+ * @returns The entry, or `undefined` when the item does not appear in the index.
+ */
+export function readIndexEntry(indexName: string, keyDefinition: KeyDefinition, item: Item): IndexEntry | undefined {
+  const hashValue = item[keyDefinition.hash.name]
+  const rangeValue = keyDefinition.range ? item[keyDefinition.range.name] : undefined
+  if (hashValue === undefined || (keyDefinition.range && rangeValue === undefined)) return undefined
+  return {
+    indexName,
+    hash: encodeKeyValue(keyDefinition.hash, hashValue),
+    range: keyDefinition.range && rangeValue ? encodeKeyValue(keyDefinition.range, rangeValue) : undefined,
+  }
+}
+
+/**
+ * Builds every index entry of an item, validating key attribute types like DynamoDB.
+ *
+ * @param schema - Table schema.
+ * @param item - Item about to be stored.
+ * @returns The primary entry and the secondary entries the item appears in.
+ */
+export function readAllIndexEntries(schema: TableSchema, item: Item): IndexEntry[] {
+  const entries = [readPrimaryKey(schema, item, false).entry]
+  for (const index of schema.indexes.values()) {
+    const entry = readIndexEntry(index.name, index.key, item)
+    if (entry) entries.push(entry)
+  }
+  return entries
+}
+
+/**
+ * Keeps the attributes an index projects.
+ *
+ * @param schema - Table schema.
+ * @param index - Index the item was read through.
+ * @param item - Full item.
+ * @returns The projected item.
+ */
+export function projectIndexItem(schema: TableSchema, index: IndexSchema | undefined, item: Item): Item {
+  if (!index || index.projection.type === 'ALL') return item
+  const names = new Set([
+    schema.key.hash.name,
+    ...(schema.key.range ? [schema.key.range.name] : []),
+    index.key.hash.name,
+    ...(index.key.range ? [index.key.range.name] : []),
+    ...(index.projection.type === 'INCLUDE' ? index.projection.attributes : []),
+  ])
+  return Object.fromEntries(Object.entries(item).filter(([name]) => names.has(name)))
+}
+
+/**
+ * Builds a LastEvaluatedKey from the last item a page read.
+ *
+ * @param schema - Table schema.
+ * @param index - Index the page read, if any.
+ * @param item - Last read item.
+ * @returns The key attributes DynamoDB returns as LastEvaluatedKey.
+ */
+export function buildLastEvaluatedKey(schema: TableSchema, index: IndexSchema | undefined, item: Item): Item {
+  const names = [schema.key.hash, schema.key.range, index?.key.hash, index?.key.range]
+    .filter((attribute) => attribute !== undefined)
+    .map((attribute) => attribute.name)
+  return Object.fromEntries(names.flatMap((name) => {
+    const value = item[name]
+    return value === undefined ? [] : [[name, value]]
+  }))
+}
+
+/**
+ * Approximates the stored size of an item the way DynamoDB counts it (names plus values).
+ *
+ * @param item - Item.
+ * @returns Size in bytes.
+ */
+export function itemSize(item: Item): number {
+  let size = 0
+  for (const [name, value] of Object.entries(item)) size += Buffer.byteLength(name) + valueSize(value)
+  return size
+}
+
+/**
+ * Approximates the stored size of one value.
+ *
+ * @param value - Attribute value.
+ * @returns Size in bytes.
+ */
+function valueSize(value: AttributeValue): number {
+  if ('S' in value) return Buffer.byteLength(value.S)
+  if ('N' in value) return Math.ceil(value.N.replace(/[-.]/gu, '').length / 2) + 1
+  if ('B' in value) return Buffer.from(value.B, 'base64').length
+  if ('BOOL' in value || 'NULL' in value) return 1
+  if ('L' in value) return 3 + value.L.reduce((total, element) => total + 1 + valueSize(element), 0)
+  if ('M' in value) return 3 + itemSize(value.M) + Object.keys(value.M).length
+  if ('SS' in value) return value.SS.reduce((total, member) => total + Buffer.byteLength(member), 0)
+  if ('NS' in value) return value.NS.reduce((total, member) => total + Math.ceil(member.length / 2) + 1, 0)
+  return value.BS.reduce((total, member) => total + Buffer.from(member, 'base64').length, 0)
+}

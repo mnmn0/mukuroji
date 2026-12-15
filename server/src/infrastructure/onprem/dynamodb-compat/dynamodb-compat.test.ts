@@ -1,0 +1,261 @@
+// Runs on the compat layer by default and on Floci with MUKUROJI_DYNAMODB_TEST_BACKEND=floci,
+// so every expectation here is checked against an emulator of real DynamoDB as well.
+import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { CreateTableCommand, DeleteTableCommand } from '@aws-sdk/client-dynamodb'
+import {
+  BatchGetCommand,
+  BatchWriteCommand,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  ScanCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb'
+import { openDynamoDbTestBackend, type DynamoDbTestBackend } from './dynamodb-test-backend'
+
+let backend: DynamoDbTestBackend
+let ordersTable: string
+let ledgerTable: string
+
+beforeAll(async () => {
+  backend = await openDynamoDbTestBackend()
+  ordersTable = `${backend.tablePrefix}orders`
+  ledgerTable = `${backend.tablePrefix}ledger`
+  await backend.client.send(new CreateTableCommand({
+    TableName: ordersTable,
+    BillingMode: 'PAY_PER_REQUEST',
+    AttributeDefinitions: [
+      { AttributeName: 'pk', AttributeType: 'S' },
+      { AttributeName: 'sk', AttributeType: 'S' },
+      { AttributeName: 'status', AttributeType: 'S' },
+      { AttributeName: 'amount', AttributeType: 'N' },
+    ],
+    KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'sk', KeyType: 'RANGE' }],
+    GlobalSecondaryIndexes: [{
+      IndexName: 'StatusAmountIndex',
+      KeySchema: [{ AttributeName: 'status', KeyType: 'HASH' }, { AttributeName: 'amount', KeyType: 'RANGE' }],
+      Projection: { ProjectionType: 'ALL' },
+    }],
+  }))
+  await backend.client.send(new CreateTableCommand({
+    TableName: ledgerTable,
+    BillingMode: 'PAY_PER_REQUEST',
+    AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+    KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+  }))
+})
+
+afterAll(async () => {
+  for (const table of [ordersTable, ledgerTable]) {
+    await backend.client.send(new DeleteTableCommand({ TableName: table })).catch(() => undefined)
+  }
+  await backend.close()
+})
+
+/**
+ * Reads the error name and cancellation codes of a rejected call.
+ *
+ * @param promise - Call expected to fail.
+ * @returns The error name and, for a cancelled transaction, the reason codes.
+ */
+async function failure(promise: Promise<unknown>): Promise<{ name: string, codes?: string[] }> {
+  try {
+    await promise
+  } catch (error: unknown) {
+    const name = error instanceof Error ? error.name : String(error)
+    const reasons: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'CancellationReasons') : undefined
+    return Array.isArray(reasons)
+      ? { name, codes: reasons.map((reason: unknown) => String(Reflect.get(Object(reason), 'Code'))) }
+      : { name }
+  }
+  throw new Error('Expected the call to fail')
+}
+
+test('puts and gets nested values exactly, and a create condition rejects the second put', async () => {
+  const item = {
+    pk: 'customer#1',
+    sk: 'order#001',
+    status: 'open',
+    amount: 12.5,
+    details: { tags: new Set(['a', 'b']), lines: [{ sku: 'x', qty: 2 }], note: null, gift: false },
+  }
+  const documentClient = backend.documentClient
+  await documentClient.send(new PutCommand({ TableName: ordersTable, Item: item, ConditionExpression: 'attribute_not_exists(pk)' }))
+
+  const read = await documentClient.send(new GetCommand({ TableName: ordersTable, Key: { pk: 'customer#1', sk: 'order#001' } }))
+  expect(read.Item).toEqual(item)
+  const projected = await documentClient.send(new GetCommand({
+    TableName: ordersTable,
+    Key: { pk: 'customer#1', sk: 'order#001' },
+    ProjectionExpression: '#s, details.#lines',
+    ExpressionAttributeNames: { '#s': 'status', '#lines': 'lines' },
+  }))
+  expect(projected.Item).toEqual({ status: 'open', details: { lines: [{ sku: 'x', qty: 2 }] } })
+
+  expect(await failure(documentClient.send(new PutCommand({
+    TableName: ordersTable,
+    Item: item,
+    ConditionExpression: 'attribute_not_exists(pk)',
+  })))).toEqual({ name: 'ConditionalCheckFailedException' })
+})
+
+test('applies SET, ADD, REMOVE, and list_append in one update and returns the new item', async () => {
+  const key = { pk: 'customer#2', sk: 'order#001' }
+  await backend.documentClient.send(new PutCommand({
+    TableName: ordersTable,
+    Item: { ...key, status: 'open', amount: 3, revision: 1, history: ['created'], obsolete: 'x' },
+  }))
+
+  const updated = await backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'SET #s = :closed, history = list_append(history, :event), firstClosedAt = if_not_exists(firstClosedAt, :now), amount = amount - :refund ADD revision :one REMOVE obsolete',
+    ConditionExpression: 'revision = :expected AND #s IN (:open, :held)',
+    ExpressionAttributeNames: { '#s': 'status' },
+    ExpressionAttributeValues: {
+      ':closed': 'closed', ':event': ['closed'], ':now': '2026-12-15T00:00:00Z', ':refund': 0.25,
+      ':one': 1, ':expected': 1, ':open': 'open', ':held': 'held',
+    },
+    ReturnValues: 'ALL_NEW',
+  }))
+  expect(updated.Attributes).toEqual({
+    ...key, status: 'closed', amount: 2.75, revision: 2, history: ['created', 'closed'], firstClosedAt: '2026-12-15T00:00:00Z',
+  })
+
+  expect(await failure(backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'SET amount = :amount',
+    ConditionExpression: 'revision = :expected',
+    ExpressionAttributeValues: { ':amount': 1, ':expected': 1 },
+  })))).toEqual({ name: 'ConditionalCheckFailedException' })
+})
+
+test('queries a table and a sparse index in key order with ranges, filters, and pages', async () => {
+  const pk = 'customer#3'
+  const amounts = [5, 40, 12, 100, 7]
+  for (const [index, amount] of amounts.entries()) {
+    await backend.documentClient.send(new PutCommand({
+      TableName: ordersTable,
+      Item: { pk, sk: `order#${String(index).padStart(3, '0')}`, amount, ...(index === 4 ? {} : { status: 'paid' }) },
+    }))
+  }
+
+  const prefix = await backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
+    ExpressionAttributeValues: { ':pk': pk, ':prefix': 'order#00' },
+    ScanIndexForward: false,
+  }))
+  expect(prefix.Items?.map((item) => item.sk)).toEqual(['order#004', 'order#003', 'order#002', 'order#001', 'order#000'])
+
+  const pages: number[][] = []
+  let startKey: Record<string, unknown> | undefined
+  do {
+    const page = await backend.documentClient.send(new QueryCommand({
+      TableName: ordersTable,
+      IndexName: 'StatusAmountIndex',
+      KeyConditionExpression: '#s = :paid AND amount BETWEEN :low AND :high',
+      ExpressionAttributeNames: { '#s': 'status' },
+      ExpressionAttributeValues: { ':paid': 'paid', ':low': 6, ':high': 1000 },
+      Limit: 2,
+      ExclusiveStartKey: startKey,
+    }))
+    pages.push((page.Items ?? []).map((item) => Number(item.amount)))
+    startKey = page.LastEvaluatedKey
+  } while (startKey)
+  expect(pages.flat()).toEqual([12, 40, 100])
+
+  const filtered = await backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :pk',
+    FilterExpression: 'amount > :min',
+    ExpressionAttributeValues: { ':pk': pk, ':min': 10 },
+    Limit: 2,
+  }))
+  expect({ count: filtered.Count, scanned: filtered.ScannedCount, items: filtered.Items?.map((item) => item.amount) })
+    .toEqual({ count: 1, scanned: 2, items: [40] })
+})
+
+test('commits a transaction across two tables together, and writes nothing when one condition fails', async () => {
+  const orderKey = { pk: 'customer#4', sk: 'order#001' }
+  await backend.documentClient.send(new TransactWriteCommand({
+    TransactItems: [
+      { Put: { TableName: ordersTable, Item: { ...orderKey, amount: 10 }, ConditionExpression: 'attribute_not_exists(pk)' } },
+      { Put: { TableName: ledgerTable, Item: { id: 'entry#1', amount: 10 }, ConditionExpression: 'attribute_not_exists(id)' } },
+    ],
+  }))
+
+  const cancelled = await failure(backend.documentClient.send(new TransactWriteCommand({
+    TransactItems: [
+      { Update: { TableName: ordersTable, Key: orderKey, UpdateExpression: 'SET amount = :amount', ExpressionAttributeValues: { ':amount': 99 } } },
+      { Put: { TableName: ledgerTable, Item: { id: 'entry#2', amount: 99 } } },
+      { ConditionCheck: { TableName: ledgerTable, Key: { id: 'entry#1' }, ConditionExpression: 'amount = :expected', ExpressionAttributeValues: { ':expected': 11 } } },
+    ],
+  })))
+  expect(cancelled).toEqual({ name: 'TransactionCanceledException', codes: ['None', 'None', 'ConditionalCheckFailed'] })
+
+  const order = await backend.documentClient.send(new GetCommand({ TableName: ordersTable, Key: orderKey }))
+  const entry = await backend.documentClient.send(new GetCommand({ TableName: ledgerTable, Key: { id: 'entry#2' } }))
+  expect({ amount: order.Item?.amount, entry: entry.Item }).toEqual({ amount: 10, entry: undefined })
+})
+
+test('serializes concurrent writes to one item and lets only one create win', async () => {
+  await Promise.all(Array.from({ length: 10 }, () => backend.documentClient.send(new UpdateCommand({
+    TableName: ledgerTable,
+    Key: { id: 'counter' },
+    UpdateExpression: 'ADD lastNumber :one',
+    ExpressionAttributeValues: { ':one': 1 },
+  }))))
+  const counter = await backend.documentClient.send(new GetCommand({ TableName: ledgerTable, Key: { id: 'counter' } }))
+  expect(counter.Item?.lastNumber).toBe(10)
+
+  const results = await Promise.allSettled(Array.from({ length: 5 }, (_, index) => backend.documentClient.send(new TransactWriteCommand({
+    TransactItems: [
+      { Put: { TableName: ledgerTable, Item: { id: 'unique', writer: index }, ConditionExpression: 'attribute_not_exists(id)' } },
+      { Put: { TableName: ledgerTable, Item: { id: `unique-audit#${index}` } } },
+    ],
+  }))))
+  expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+  const audits = await backend.documentClient.send(new ScanCommand({
+    TableName: ledgerTable,
+    FilterExpression: 'begins_with(id, :prefix)',
+    ExpressionAttributeValues: { ':prefix': 'unique-audit#' },
+  }))
+  expect(audits.Items).toHaveLength(1)
+})
+
+test('writes and reads in batches', async () => {
+  await backend.documentClient.send(new BatchWriteCommand({
+    RequestItems: {
+      [ledgerTable]: [
+        { PutRequest: { Item: { id: 'batch#1', value: 1 } } },
+        { PutRequest: { Item: { id: 'batch#2', value: 2 } } },
+      ],
+    },
+  }))
+  const read = await backend.documentClient.send(new BatchGetCommand({
+    RequestItems: { [ledgerTable]: { Keys: [{ id: 'batch#1' }, { id: 'batch#2' }, { id: 'batch#missing' }] } },
+  }))
+  expect(read.Responses?.[ledgerTable]?.map((item) => item.value).sort()).toEqual([1, 2])
+})
+
+test('rejects reserved words, unused placeholders, and updates of key attributes like DynamoDB', async () => {
+  expect(await failure(backend.documentClient.send(new GetCommand({
+    TableName: ledgerTable,
+    Key: { id: 'counter' },
+    ProjectionExpression: 'lines',
+  })))).toEqual({ name: 'ValidationException' })
+  expect(await failure(backend.documentClient.send(new PutCommand({
+    TableName: ledgerTable,
+    Item: { id: 'unused' },
+    ExpressionAttributeValues: { ':unused': 1 },
+  })))).toEqual({ name: 'ValidationException' })
+  expect(await failure(backend.documentClient.send(new UpdateCommand({
+    TableName: ledgerTable,
+    Key: { id: 'counter' },
+    UpdateExpression: 'SET id = :id',
+    ExpressionAttributeValues: { ':id': 'other' },
+  })))).toEqual({ name: 'ValidationException' })
+})

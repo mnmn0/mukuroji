@@ -1,0 +1,429 @@
+import { parseItem, type Item } from './attribute-value'
+import { DynamoDbCompatError } from './errors'
+import {
+  parseTableSchema,
+  readAllIndexEntries,
+  readPrimaryKey,
+  type EncodedKeyValue,
+  type IndexEntry,
+  type KeyAttribute,
+  type TableSchema,
+} from './table-schema'
+
+/** A PostgreSQL connection or transaction that runs parameterized SQL. */
+export interface PostgresQueryable {
+  /**
+   * Runs one parameterized statement.
+   *
+   * @param text - SQL with `$1`-style placeholders.
+   * @param params - Placeholder values: strings, numbers, booleans, or null.
+   * @returns The result rows.
+   */
+  query(text: string, params: readonly (string | number | boolean | null)[]): Promise<Record<string, unknown>[]>
+}
+
+/** A PostgreSQL database that can also run a transaction. */
+export interface PostgresDatabase extends PostgresQueryable {
+  /**
+   * Runs work in one transaction, committing when it resolves and rolling back when it throws.
+   *
+   * @param work - Statements to run in the transaction.
+   * @returns What the work returned.
+   */
+  transaction<T>(work: (transaction: PostgresQueryable) => Promise<T>): Promise<T>
+}
+
+/** One item read from the store. */
+export type StoredItem = {
+  /** Stable item key text within the table. */
+  itemKey: string
+  /** Item attributes. */
+  item: Item
+}
+
+/** One row change inside a write transaction. */
+export type ItemWrite = {
+  /** Table schema. */
+  schema: TableSchema
+  /** Stable item key text. */
+  itemKey: string
+  /** New item, or `undefined` to delete it. */
+  item: Item | undefined
+}
+
+/** Which page of an index a Query or Scan reads. */
+export type IndexRead = {
+  /** Table schema. */
+  schema: TableSchema
+  /** Index name, the empty name for the table itself. */
+  indexName: string
+  /** Sort attribute of the index, for typed range conditions and order. */
+  rangeAttribute: KeyAttribute | undefined
+  /** Encoded partition key value; `undefined` for a Scan. */
+  hash: EncodedKeyValue | undefined
+  /** Sort key condition of a Query. */
+  rangeCondition: RangeCondition | undefined
+  /** Whether to read in ascending sort key order. */
+  forward: boolean
+  /** Resume point after this index position. */
+  after: { range: EncodedKeyValue | undefined, itemKey: string } | undefined
+  /** Most entries to read. */
+  limit: number
+  /** Parallel scan segment. */
+  segment: { segment: number, total: number } | undefined
+}
+
+/** A sort key condition of a Query. */
+export type RangeCondition =
+  | { /** Comparison. */ kind: 'compare', /** Operator. */ operator: '=' | '<' | '<=' | '>' | '>=', /** Bound. */ value: EncodedKeyValue }
+  | { /** Inclusive range. */ kind: 'between', /** Lower bound. */ low: EncodedKeyValue, /** Upper bound. */ high: EncodedKeyValue }
+  | { /** Prefix match. */ kind: 'begins_with', /** Prefix. */ prefix: EncodedKeyValue }
+
+const TABLES = 'mukuroji_ddb_tables'
+const ITEMS = 'mukuroji_ddb_items'
+const ENTRIES = 'mukuroji_ddb_index_entries'
+
+/**
+ * Stores DynamoDB tables in three PostgreSQL tables: table definitions, items as jsonb, and one
+ * typed key row per item per index (the table itself included) for Query order and ranges.
+ */
+export class PostgresItemStore {
+  /** Database connection pool. */
+  private readonly database: PostgresDatabase
+  /** Table schemas read so far, by table name. */
+  private readonly schemas = new Map<string, TableSchema>()
+  /** Pending or finished creation of the store tables. */
+  private ready: Promise<void> | undefined
+
+  /**
+   * Wraps a database.
+   *
+   * @param database - PostgreSQL database.
+   */
+  constructor(database: PostgresDatabase) {
+    this.database = database
+  }
+
+  /**
+   * Creates the store tables once per process; safe when several processes start together.
+   *
+   * @returns Resolves when the tables exist.
+   */
+  ensureReady(): Promise<void> {
+    this.ready ??= this.database.transaction(async (transaction) => {
+      await transaction.query(`select pg_advisory_xact_lock(hashtextextended('${TABLES}', 0))`, [])
+      await transaction.query(`create table if not exists ${TABLES} (
+        table_name text primary key,
+        definition jsonb not null
+      )`, [])
+      await transaction.query(`create table if not exists ${ITEMS} (
+        table_name text not null,
+        item_key text not null,
+        item jsonb not null,
+        primary key (table_name, item_key)
+      )`, [])
+      await transaction.query(`create table if not exists ${ENTRIES} (
+        table_name text not null,
+        index_name text not null,
+        item_key text not null,
+        hash_key text not null,
+        range_s text collate "C",
+        range_n numeric,
+        range_b bytea,
+        primary key (table_name, index_name, item_key)
+      )`, [])
+      await transaction.query(`create index if not exists ${ENTRIES}_string_order
+        on ${ENTRIES} (table_name, index_name, hash_key, range_s, item_key)`, [])
+      await transaction.query(`create index if not exists ${ENTRIES}_number_order
+        on ${ENTRIES} (table_name, index_name, hash_key, range_n, item_key)`, [])
+    }).catch((error: unknown) => {
+      this.ready = undefined
+      throw error
+    })
+    return this.ready
+  }
+
+  /**
+   * Stores a new table definition.
+   *
+   * @param schema - Parsed CreateTable input.
+   */
+  async createTable(schema: TableSchema): Promise<void> {
+    await this.ensureReady()
+    const rows = await this.database.query(
+      `insert into ${TABLES} (table_name, definition) values ($1, $2::text::jsonb)
+       on conflict (table_name) do nothing returning table_name`,
+      [schema.name, JSON.stringify(schema.definition)],
+    )
+    if (rows.length === 0) throw new DynamoDbCompatError('ResourceInUseException', `Table already exists: ${schema.name}`)
+    this.schemas.set(schema.name, schema)
+  }
+
+  /**
+   * Replaces a stored table definition, such as after UpdateTimeToLive.
+   *
+   * @param schema - New schema.
+   */
+  async replaceTableDefinition(schema: TableSchema): Promise<void> {
+    await this.database.query(`update ${TABLES} set definition = $2::text::jsonb where table_name = $1`, [
+      schema.name,
+      JSON.stringify(schema.definition),
+    ])
+    this.schemas.set(schema.name, schema)
+  }
+
+  /**
+   * Deletes a table and its items.
+   *
+   * @param tableName - Table name.
+   * @returns The deleted schema.
+   */
+  async deleteTable(tableName: string): Promise<TableSchema> {
+    const schema = await this.readSchema(tableName)
+    await this.database.transaction(async (transaction) => {
+      for (const table of [ENTRIES, ITEMS, TABLES]) {
+        await transaction.query(`delete from ${table} where table_name = $1`, [tableName])
+      }
+    })
+    this.schemas.delete(tableName)
+    return schema
+  }
+
+  /**
+   * Lists the stored table names.
+   *
+   * @returns Table names in order.
+   */
+  async listTables(): Promise<string[]> {
+    await this.ensureReady()
+    const rows = await this.database.query(`select table_name from ${TABLES} order by table_name`, [])
+    return rows.map((row) => String(row.table_name))
+  }
+
+  /**
+   * Reads a table schema, caching it for the process.
+   *
+   * @param tableName - Table name.
+   * @returns The schema.
+   */
+  async readSchema(tableName: string): Promise<TableSchema> {
+    const cached = this.schemas.get(tableName)
+    if (cached) return cached
+    await this.ensureReady()
+    const [row] = await this.database.query(`select definition from ${TABLES} where table_name = $1`, [tableName])
+    if (!row) throw new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${tableName} not found`)
+    const schema = parseTableSchema(readJson(row.definition))
+    this.schemas.set(tableName, schema)
+    return schema
+  }
+
+  /**
+   * Reads items by key outside a transaction.
+   *
+   * @param schema - Table schema.
+   * @param itemKeys - Item keys.
+   * @returns The items that exist, by item key.
+   */
+  async getItems(schema: TableSchema, itemKeys: readonly string[]): Promise<Map<string, Item>> {
+    return await loadItems(this.database, schema.name, itemKeys)
+  }
+
+  /**
+   * Runs one atomic write: locks every touched key (also keys of absent items), reads the current
+   * items, lets `decide` check conditions and return the writes, then applies them.
+   *
+   * @param keys - Every touched table and item key.
+   * @param decide - Checks conditions against the current items and returns the writes.
+   * @returns What `decide` returned besides the writes.
+   */
+  async write<T>(
+    keys: readonly { schema: TableSchema, itemKey: string }[],
+    decide: (current: (schema: TableSchema, itemKey: string) => Item | undefined) => { writes: ItemWrite[], result: T },
+  ): Promise<T> {
+    await this.ensureReady()
+    return await this.database.transaction(async (transaction) => {
+      const lockKeys = [...new Set(keys.map((key) => JSON.stringify([key.schema.name, key.itemKey])))].sort()
+      for (const lockKey of lockKeys) {
+        await transaction.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey])
+      }
+      const byTable = new Map<string, Set<string>>()
+      for (const key of keys) {
+        const tableKeys = byTable.get(key.schema.name) ?? new Set<string>()
+        tableKeys.add(key.itemKey)
+        byTable.set(key.schema.name, tableKeys)
+      }
+      const current = new Map<string, Map<string, Item>>()
+      for (const [tableName, itemKeys] of byTable) {
+        current.set(tableName, await loadItems(transaction, tableName, [...itemKeys]))
+      }
+      const { writes, result } = decide((schema, itemKey) => current.get(schema.name)?.get(itemKey))
+      for (const write of writes) await applyWrite(transaction, write)
+      return result
+    })
+  }
+
+  /**
+   * Reads one page of index entries in key order, with their items.
+   *
+   * @param read - Which entries to read.
+   * @returns The items in index order.
+   */
+  async readIndex(read: IndexRead): Promise<StoredItem[]> {
+    await this.ensureReady()
+    const params: (string | number | null)[] = [read.schema.name, read.indexName]
+    const parameter = (value: string | number | null): string => {
+      params.push(value)
+      return `$${params.length}`
+    }
+    const column = rangeColumn(read.rangeAttribute)
+    const conditions = ['e.table_name = $1', 'e.index_name = $2']
+    if (read.hash) conditions.push(`e.hash_key = ${parameter(read.hash.text)}`)
+    if (read.rangeCondition && column && read.rangeAttribute) {
+      const bound = (value: EncodedKeyValue) => rangeParameter(read.rangeAttribute, value, parameter)
+      const condition = read.rangeCondition
+      if (condition.kind === 'compare') conditions.push(`e.${column} ${condition.operator} ${bound(condition.value)}`)
+      else if (condition.kind === 'between') conditions.push(`e.${column} between ${bound(condition.low)} and ${bound(condition.high)}`)
+      else if (read.rangeAttribute.type === 'S') conditions.push(`starts_with(e.range_s, ${parameter(condition.prefix.string)})`)
+      else if (read.rangeAttribute.type === 'B') {
+        const prefix = bound(condition.prefix)
+        conditions.push(`substring(e.range_b from 1 for length(${prefix})) = ${prefix}`)
+      } else {
+        throw new DynamoDbCompatError('ValidationException', 'Query key condition not supported: begins_with on a number')
+      }
+    }
+    const direction = read.forward ? 'asc' : 'desc'
+    const comparison = read.forward ? '>' : '<'
+    const ordered = read.hash !== undefined && column !== undefined
+    if (read.after) {
+      const itemKey = parameter(read.after.itemKey)
+      if (ordered && read.after.range && read.rangeAttribute) {
+        conditions.push(`(e.${column}, e.item_key) ${comparison} (${rangeParameter(read.rangeAttribute, read.after.range, parameter)}, ${itemKey})`)
+      } else {
+        conditions.push(`e.item_key ${comparison} ${itemKey}`)
+      }
+    }
+    if (read.segment) {
+      conditions.push(`mod(abs(hashtext(e.item_key)), ${parameter(read.segment.total)}) = ${parameter(read.segment.segment)}`)
+    }
+    const order = ordered ? `e.${column} ${direction}, e.item_key ${direction}` : `e.item_key ${direction}`
+    const rows = await this.database.query(
+      `select e.item_key, i.item from ${ENTRIES} e
+       join ${ITEMS} i on i.table_name = e.table_name and i.item_key = e.item_key
+       where ${conditions.join(' and ')}
+       order by ${order}
+       limit ${parameter(read.limit)}`,
+      params,
+    )
+    return rows.map((row) => ({ itemKey: String(row.item_key), item: parseItem(readJson(row.item)) }))
+  }
+}
+
+/**
+ * Reads items by key.
+ *
+ * @param queryable - Connection or transaction.
+ * @param tableName - Table name.
+ * @param itemKeys - Item keys.
+ * @returns The items that exist, by item key.
+ */
+async function loadItems(queryable: PostgresQueryable, tableName: string, itemKeys: readonly string[]): Promise<Map<string, Item>> {
+  const items = new Map<string, Item>()
+  if (itemKeys.length === 0) return items
+  const rows = await queryable.query(
+    `select item_key, item from ${ITEMS}
+     where table_name = $1 and item_key in (select jsonb_array_elements_text($2::text::jsonb))`,
+    [tableName, JSON.stringify(itemKeys)],
+  )
+  for (const row of rows) items.set(String(row.item_key), parseItem(readJson(row.item)))
+  return items
+}
+
+/**
+ * Writes or deletes one item and rebuilds its index entries.
+ *
+ * @param transaction - Open transaction.
+ * @param write - Row change.
+ */
+async function applyWrite(transaction: PostgresQueryable, write: ItemWrite): Promise<void> {
+  const { schema, itemKey, item } = write
+  await transaction.query(`delete from ${ENTRIES} where table_name = $1 and item_key = $2`, [schema.name, itemKey])
+  if (!item) {
+    await transaction.query(`delete from ${ITEMS} where table_name = $1 and item_key = $2`, [schema.name, itemKey])
+    return
+  }
+  if (readPrimaryKey(schema, item, false).itemKey !== itemKey) {
+    throw new DynamoDbCompatError('ValidationException', 'The item key does not match the written item')
+  }
+  await transaction.query(
+    `insert into ${ITEMS} (table_name, item_key, item) values ($1, $2, $3::text::jsonb)
+     on conflict (table_name, item_key) do update set item = excluded.item`,
+    [schema.name, itemKey, JSON.stringify(item)],
+  )
+  for (const entry of readAllIndexEntries(schema, item)) await insertEntry(transaction, schema.name, itemKey, entry)
+}
+
+/**
+ * Inserts one index entry.
+ *
+ * @param transaction - Open transaction.
+ * @param tableName - Table name.
+ * @param itemKey - Item key.
+ * @param entry - Index entry.
+ */
+async function insertEntry(transaction: PostgresQueryable, tableName: string, itemKey: string, entry: IndexEntry): Promise<void> {
+  await transaction.query(
+    `insert into ${ENTRIES} (table_name, index_name, item_key, hash_key, range_s, range_n, range_b)
+     values ($1, $2, $3, $4, $5, $6::numeric, decode($7, 'base64'))`,
+    [
+      tableName,
+      entry.indexName,
+      itemKey,
+      entry.hash.text,
+      entry.range?.string ?? null,
+      entry.range?.number ?? null,
+      entry.range?.binary ?? null,
+    ],
+  )
+}
+
+/**
+ * Names the entry column that orders a sort key type.
+ *
+ * @param attribute - Sort key attribute.
+ * @returns The column name, or `undefined` without a sort key.
+ */
+function rangeColumn(attribute: KeyAttribute | undefined): 'range_s' | 'range_n' | 'range_b' | undefined {
+  if (!attribute) return undefined
+  if (attribute.type === 'S') return 'range_s'
+  if (attribute.type === 'N') return 'range_n'
+  return 'range_b'
+}
+
+/**
+ * Adds a typed sort key parameter.
+ *
+ * @param attribute - Sort key attribute.
+ * @param value - Encoded value.
+ * @param parameter - Adds a parameter and returns its placeholder.
+ * @returns SQL for the typed parameter.
+ */
+function rangeParameter(
+  attribute: KeyAttribute,
+  value: EncodedKeyValue,
+  parameter: (value: string | null) => string,
+): string {
+  if (attribute.type === 'S') return `${parameter(value.string)}::text collate "C"`
+  if (attribute.type === 'N') return `${parameter(value.number)}::numeric`
+  return `decode(${parameter(value.binary)}, 'base64')`
+}
+
+/**
+ * Reads a jsonb column, which some drivers return as text.
+ *
+ * @param value - Column value.
+ * @returns Parsed JSON.
+ */
+function readJson(value: unknown): unknown {
+  return typeof value === 'string' ? JSON.parse(value) : value
+}
+

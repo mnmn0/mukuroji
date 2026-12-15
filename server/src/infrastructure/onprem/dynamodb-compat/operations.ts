@@ -1,0 +1,710 @@
+import { parseItem, validation, type AttributeValue, type Item } from './attribute-value'
+import { DynamoDbCompatError, type CancellationReason } from './errors'
+import {
+  ExpressionPlaceholders,
+  applyUpdate,
+  evaluateCondition,
+  parseCondition,
+  parseProjection,
+  parseUpdate,
+  projectItem,
+  type Condition,
+  type DocumentPath,
+  type Operand,
+} from './expression'
+import { PostgresItemStore, type ItemWrite, type PostgresDatabase, type RangeCondition } from './postgres-store'
+import {
+  PRIMARY_INDEX,
+  buildLastEvaluatedKey,
+  encodeKeyValue,
+  field,
+  itemSize,
+  optionalArray,
+  optionalString,
+  parseTableSchema,
+  projectIndexItem,
+  readIndexEntry,
+  readPrimaryKey,
+  requiredString,
+  type IndexSchema,
+  type KeyDefinition,
+  type TableSchema,
+} from './table-schema'
+
+/** DynamoDB operations the compat layer answers, by their X-Amz-Target suffix. */
+export type DynamoDbOperation =
+  | 'GetItem' | 'PutItem' | 'UpdateItem' | 'DeleteItem'
+  | 'Query' | 'Scan' | 'BatchGetItem' | 'BatchWriteItem' | 'TransactWriteItems'
+  | 'CreateTable' | 'DescribeTable' | 'DeleteTable' | 'ListTables'
+  | 'UpdateTimeToLive' | 'DescribeTimeToLive'
+
+const MAX_ITEM_BYTES = 400 * 1024
+const MAX_PAGE_ITEMS = 1000
+const LEGACY_PARAMETERS = ['Expected', 'AttributeUpdates', 'KeyConditions', 'QueryFilter', 'ScanFilter', 'AttributesToGet', 'ConditionalOperator']
+
+/** One write of a single-item call or a transaction, prepared before the store reads the item. */
+type PreparedWrite = {
+  /** Table schema. */
+  schema: TableSchema
+  /** Item key. */
+  itemKey: string
+  /** Condition to check against the current item. */
+  condition: Condition | undefined
+  /** Whether a failed condition returns the stored item. */
+  returnOldOnFailure: boolean
+  /** Builds the new item from the current one; `undefined` deletes; `'keep'` writes nothing. */
+  apply: (current: Item | undefined) => Item | undefined | 'keep'
+}
+
+/** Answers DynamoDB API calls from items stored in PostgreSQL. */
+export class DynamoDbCompatEngine {
+  /** Item store. */
+  private readonly store: PostgresItemStore
+
+  /**
+   * Creates an engine over a database.
+   *
+   * @param database - PostgreSQL database.
+   */
+  constructor(database: PostgresDatabase) {
+    this.store = new PostgresItemStore(database)
+  }
+
+  /**
+   * Runs one DynamoDB API call.
+   *
+   * @param operation - Operation name from X-Amz-Target.
+   * @param input - Parsed JSON request body.
+   * @returns The JSON response body.
+   */
+  async execute(operation: string, input: unknown): Promise<Record<string, unknown>> {
+    for (const name of LEGACY_PARAMETERS) {
+      if (field(input, name) !== undefined) throw validation(`${name} is not supported by the DynamoDB compat layer; use expressions`)
+    }
+    switch (operation) {
+      case 'GetItem': return await this.getItem(input)
+      case 'PutItem': return await this.putItem(input)
+      case 'UpdateItem': return await this.updateItem(input)
+      case 'DeleteItem': return await this.deleteItem(input)
+      case 'Query': return await this.query(input)
+      case 'Scan': return await this.scan(input)
+      case 'BatchGetItem': return await this.batchGetItem(input)
+      case 'BatchWriteItem': return await this.batchWriteItem(input)
+      case 'TransactWriteItems': return await this.transactWriteItems(input)
+      case 'CreateTable': return await this.createTable(input)
+      case 'DescribeTable': return { Table: describe(await this.store.readSchema(requiredString(input, 'TableName'))) }
+      case 'DeleteTable': return { TableDescription: describe(await this.store.deleteTable(requiredString(input, 'TableName'))) }
+      case 'ListTables': return { TableNames: await this.store.listTables() }
+      case 'UpdateTimeToLive': return await this.updateTimeToLive(input)
+      case 'DescribeTimeToLive': return await this.describeTimeToLive(input)
+      default:
+        throw new DynamoDbCompatError('UnknownOperationException', `Operation ${operation} is not supported by the DynamoDB compat layer`)
+    }
+  }
+
+  /**
+   * Answers GetItem.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async getItem(input: unknown): Promise<Record<string, unknown>> {
+    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
+    const placeholders = readPlaceholders(input)
+    const projection = readProjection(input, placeholders)
+    placeholders.assertAllUsed()
+    const { itemKey } = readPrimaryKey(schema, parseItem(field(input, 'Key')), true)
+    const item = (await this.store.getItems(schema, [itemKey])).get(itemKey)
+    return item ? { Item: projection ? projectItem(item, projection) : item } : {}
+  }
+
+  /**
+   * Answers PutItem.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async putItem(input: unknown): Promise<Record<string, unknown>> {
+    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
+    const write = preparePut(schema, input)
+    const returnValues = optionalString(input, 'ReturnValues') ?? 'NONE'
+    if (returnValues !== 'NONE' && returnValues !== 'ALL_OLD') throw validation('ReturnValues must be NONE or ALL_OLD for PutItem')
+    const old = await this.runSingle(write)
+    return returnValues === 'ALL_OLD' && old ? { Attributes: old } : {}
+  }
+
+  /**
+   * Answers UpdateItem.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async updateItem(input: unknown): Promise<Record<string, unknown>> {
+    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
+    const { write, updatedNames } = prepareUpdate(schema, input)
+    const returnValues = optionalString(input, 'ReturnValues') ?? 'NONE'
+    if (!['NONE', 'ALL_OLD', 'ALL_NEW', 'UPDATED_OLD', 'UPDATED_NEW'].includes(returnValues)) {
+      throw validation('Invalid ReturnValues')
+    }
+    let written: Item | undefined
+    const apply = write.apply
+    const old = await this.runSingle({
+      ...write,
+      apply: (current) => {
+        const next = apply(current)
+        if (next !== 'keep') written = next
+        return next
+      },
+    })
+    const pick = (item: Item | undefined) => item
+      ? Object.fromEntries(Object.entries(item).filter(([name]) => updatedNames.has(name)))
+      : undefined
+    const attributes = {
+      NONE: undefined,
+      ALL_OLD: old,
+      ALL_NEW: written,
+      UPDATED_OLD: pick(old),
+      UPDATED_NEW: pick(written),
+    }[returnValues]
+    return attributes && Object.keys(attributes).length > 0 ? { Attributes: attributes } : {}
+  }
+
+  /**
+   * Answers DeleteItem.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async deleteItem(input: unknown): Promise<Record<string, unknown>> {
+    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
+    const write = prepareDelete(schema, input)
+    const returnValues = optionalString(input, 'ReturnValues') ?? 'NONE'
+    if (returnValues !== 'NONE' && returnValues !== 'ALL_OLD') throw validation('ReturnValues must be NONE or ALL_OLD for DeleteItem')
+    const old = await this.runSingle(write)
+    return returnValues === 'ALL_OLD' && old ? { Attributes: old } : {}
+  }
+
+  /**
+   * Runs one conditional single-item write.
+   *
+   * @param write - Prepared write.
+   * @returns The item stored before the write.
+   */
+  private async runSingle(write: PreparedWrite): Promise<Item | undefined> {
+    return await this.store.write([write], (current) => {
+      const old = current(write.schema, write.itemKey)
+      if (write.condition && !evaluateCondition(old ?? {}, write.condition)) {
+        throw new DynamoDbCompatError('ConditionalCheckFailedException', 'The conditional request failed', {
+          ...(write.returnOldOnFailure && old ? { item: old } : {}),
+        })
+      }
+      const next = write.apply(old)
+      return { writes: next === 'keep' ? [] : [toItemWrite(write, next)], result: old }
+    })
+  }
+
+  /**
+   * Answers TransactWriteItems: every condition is checked and every write applied in one
+   * PostgreSQL transaction, or nothing is written.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async transactWriteItems(input: unknown): Promise<Record<string, unknown>> {
+    const entries = optionalArray(input, 'TransactItems')
+    if (entries.length === 0 || entries.length > 100) {
+      throw validation('Member must have length less than or equal to 100 and greater than or equal to 1: TransactItems')
+    }
+    const writes: PreparedWrite[] = []
+    for (const entry of entries) {
+      const [kind, ...extra] = Object.keys(typeof entry === 'object' && entry !== null ? entry : {})
+      if (!kind || extra.length > 0) throw validation('Each TransactItem must have exactly one operation')
+      const operation = field(entry, kind)
+      const schema = await this.store.readSchema(requiredString(operation, 'TableName'))
+      if (kind === 'Put') writes.push(preparePut(schema, operation))
+      else if (kind === 'Update') writes.push(prepareUpdate(schema, operation).write)
+      else if (kind === 'Delete') writes.push(prepareDelete(schema, operation))
+      else if (kind === 'ConditionCheck') writes.push(prepareConditionCheck(schema, operation))
+      else throw validation(`Unknown TransactItem operation ${kind}`)
+    }
+    const seen = new Set<string>()
+    for (const write of writes) {
+      const id = `${write.schema.name}\u0000${write.itemKey}`
+      if (seen.has(id)) throw validation('Transaction request cannot include multiple operations on one item')
+      seen.add(id)
+    }
+    await this.store.write(writes, (current) => {
+      const reasons: CancellationReason[] = writes.map((write) => {
+        const old = current(write.schema, write.itemKey)
+        if (!write.condition || evaluateCondition(old ?? {}, write.condition)) return { Code: 'None' }
+        return {
+          Code: 'ConditionalCheckFailed',
+          Message: 'The conditional request failed',
+          ...(write.returnOldOnFailure && old ? { Item: old } : {}),
+        }
+      })
+      if (reasons.some((reason) => reason.Code !== 'None')) {
+        throw new DynamoDbCompatError(
+          'TransactionCanceledException',
+          `Transaction cancelled, please refer cancellation reasons for specific reasons [${reasons.map((reason) => reason.Code).join(', ')}]`,
+          { cancellationReasons: reasons },
+        )
+      }
+      const itemWrites = writes.flatMap((write) => {
+        const next = write.apply(current(write.schema, write.itemKey))
+        return next === 'keep' ? [] : [toItemWrite(write, next)]
+      })
+      return { writes: itemWrites, result: undefined }
+    })
+    return {}
+  }
+
+  /**
+   * Answers BatchWriteItem. Every request is applied, so UnprocessedItems is always empty.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async batchWriteItem(input: unknown): Promise<Record<string, unknown>> {
+    const requestItems = field(input, 'RequestItems')
+    const writes: PreparedWrite[] = []
+    for (const [tableName, requests] of Object.entries(typeof requestItems === 'object' && requestItems !== null ? requestItems : {})) {
+      const schema = await this.store.readSchema(tableName)
+      for (const request of Array.isArray(requests) ? requests : []) {
+        const put = field(request, 'PutRequest')
+        const remove = field(request, 'DeleteRequest')
+        if (put !== undefined) writes.push(preparePut(schema, { Item: field(put, 'Item') }))
+        else if (remove !== undefined) writes.push(prepareDelete(schema, { Key: field(remove, 'Key') }))
+        else throw validation('Each WriteRequest needs PutRequest or DeleteRequest')
+      }
+    }
+    if (writes.length === 0 || writes.length > 25) {
+      throw validation('Member must have length less than or equal to 25 and greater than or equal to 1: RequestItems')
+    }
+    const ids = new Set(writes.map((write) => `${write.schema.name}\u0000${write.itemKey}`))
+    if (ids.size !== writes.length) throw validation('Provided list of item keys contains duplicates')
+    await this.store.write(writes, (current) => ({
+      writes: writes.flatMap((write) => {
+        const next = write.apply(current(write.schema, write.itemKey))
+        return next === 'keep' ? [] : [toItemWrite(write, next)]
+      }),
+      result: undefined,
+    }))
+    return { UnprocessedItems: {} }
+  }
+
+  /**
+   * Answers BatchGetItem. Every key is read, so UnprocessedKeys is always empty.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async batchGetItem(input: unknown): Promise<Record<string, unknown>> {
+    const requestItems = field(input, 'RequestItems')
+    const responses: Record<string, Item[]> = {}
+    let total = 0
+    for (const [tableName, request] of Object.entries(typeof requestItems === 'object' && requestItems !== null ? requestItems : {})) {
+      const schema = await this.store.readSchema(tableName)
+      const placeholders = readPlaceholders(request)
+      const projection = readProjection(request, placeholders)
+      placeholders.assertAllUsed()
+      const keys = optionalArray(request, 'Keys').map((key) => readPrimaryKey(schema, parseItem(key), true).itemKey)
+      if (new Set(keys).size !== keys.length) throw validation('Provided list of item keys contains duplicates')
+      total += keys.length
+      const items = await this.store.getItems(schema, keys)
+      responses[tableName] = keys.flatMap((key) => {
+        const item = items.get(key)
+        return item ? [projection ? projectItem(item, projection) : item] : []
+      })
+    }
+    if (total === 0 || total > 100) throw validation('Too many items requested for the BatchGetItem call')
+    return { Responses: responses, UnprocessedKeys: {} }
+  }
+
+  /**
+   * Answers Query.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async query(input: unknown): Promise<Record<string, unknown>> {
+    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
+    const index = readIndex(schema, input)
+    const keyDefinition = index?.key ?? schema.key
+    const placeholders = readPlaceholders(input)
+    const keyCondition = readKeyCondition(
+      keyDefinition,
+      parseCondition(requiredString(input, 'KeyConditionExpression'), placeholders),
+    )
+    return await this.readPage(input, schema, index, placeholders, keyCondition)
+  }
+
+  /**
+   * Answers Scan.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async scan(input: unknown): Promise<Record<string, unknown>> {
+    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
+    return await this.readPage(input, schema, readIndex(schema, input), readPlaceholders(input), undefined)
+  }
+
+  /**
+   * Reads one Query or Scan page: Limit counts entries before the filter, like DynamoDB.
+   *
+   * @param input - Request body.
+   * @param schema - Table schema.
+   * @param index - Index read, if any.
+   * @param placeholders - Request placeholders.
+   * @param keyCondition - Query key condition; `undefined` for a Scan.
+   * @returns Response body.
+   */
+  private async readPage(
+    input: unknown,
+    schema: TableSchema,
+    index: IndexSchema | undefined,
+    placeholders: ExpressionPlaceholders,
+    keyCondition: { hash: AttributeValue, range: RangeCondition | undefined } | undefined,
+  ): Promise<Record<string, unknown>> {
+    const filterText = optionalString(input, 'FilterExpression')
+    const filter = filterText ? parseCondition(filterText, placeholders) : undefined
+    const projection = readProjection(input, placeholders)
+    placeholders.assertAllUsed()
+    const select = optionalString(input, 'Select') ?? 'ALL_ATTRIBUTES'
+    if (select !== 'ALL_ATTRIBUTES' && select !== 'COUNT' && select !== 'SPECIFIC_ATTRIBUTES' && select !== 'ALL_PROJECTED_ATTRIBUTES') {
+      throw validation('Invalid Select')
+    }
+    const limitValue = field(input, 'Limit')
+    if (limitValue !== undefined && (typeof limitValue !== 'number' || !Number.isInteger(limitValue) || limitValue < 1)) {
+      throw validation('Limit must be a positive integer')
+    }
+    const limit = Math.min(typeof limitValue === 'number' ? limitValue : MAX_PAGE_ITEMS, MAX_PAGE_ITEMS)
+    const keyDefinition = index?.key ?? schema.key
+    const startKeyValue = field(input, 'ExclusiveStartKey')
+    const after = startKeyValue === undefined ? undefined : readStartKey(schema, index, parseItem(startKeyValue))
+    const forward = field(input, 'ScanIndexForward') !== false
+    const totalSegments = field(input, 'TotalSegments')
+    const segment = field(input, 'Segment')
+    const rows = await this.store.readIndex({
+      schema,
+      indexName: index?.name ?? PRIMARY_INDEX,
+      rangeAttribute: keyDefinition.range,
+      hash: keyCondition ? encodeKeyValue(keyDefinition.hash, keyCondition.hash) : undefined,
+      rangeCondition: keyCondition?.range,
+      forward,
+      after,
+      limit,
+      segment: typeof totalSegments === 'number' && typeof segment === 'number' ? { total: totalSegments, segment } : undefined,
+    })
+    const visible = rows.map((row) => projectIndexItem(schema, index, row.item))
+    const matched = filter ? visible.filter((item) => evaluateCondition(item, filter)) : visible
+    const last = rows.at(-1)
+    return {
+      Count: matched.length,
+      ScannedCount: rows.length,
+      ...(select === 'COUNT' ? {} : { Items: projection ? matched.map((item) => projectItem(item, projection)) : matched }),
+      ...(rows.length === limit && last ? { LastEvaluatedKey: buildLastEvaluatedKey(schema, index, last.item) } : {}),
+    }
+  }
+
+  /**
+   * Answers CreateTable.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async createTable(input: unknown): Promise<Record<string, unknown>> {
+    const schema = parseTableSchema(input)
+    await this.store.createTable(schema)
+    return { TableDescription: describe(schema) }
+  }
+
+  /**
+   * Answers UpdateTimeToLive by recording the TTL attribute. Expired items are not deleted yet.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async updateTimeToLive(input: unknown): Promise<Record<string, unknown>> {
+    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
+    const specification = field(input, 'TimeToLiveSpecification')
+    await this.store.replaceTableDefinition({
+      ...schema,
+      definition: { ...schema.definition, TimeToLiveSpecification: specification },
+    })
+    return { TimeToLiveSpecification: specification }
+  }
+
+  /**
+   * Answers DescribeTimeToLive.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async describeTimeToLive(input: unknown): Promise<Record<string, unknown>> {
+    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
+    const specification = schema.definition.TimeToLiveSpecification
+    const enabled = field(specification, 'Enabled') === true
+    return {
+      TimeToLiveDescription: enabled
+        ? { TimeToLiveStatus: 'ENABLED', AttributeName: field(specification, 'AttributeName') }
+        : { TimeToLiveStatus: 'DISABLED' },
+    }
+  }
+}
+
+/**
+ * Builds the store write of a prepared write.
+ *
+ * @param write - Prepared write.
+ * @param item - New item, or `undefined` to delete.
+ * @returns The store write.
+ */
+function toItemWrite(write: PreparedWrite, item: Item | undefined): ItemWrite {
+  if (item && itemSize(item) > MAX_ITEM_BYTES) throw validation('Item size has exceeded the maximum allowed size')
+  return { schema: write.schema, itemKey: write.itemKey, item }
+}
+
+/**
+ * Reads ExpressionAttributeNames and ExpressionAttributeValues.
+ *
+ * @param input - Request body or transaction entry.
+ * @returns Placeholder tables.
+ */
+function readPlaceholders(input: unknown): ExpressionPlaceholders {
+  const names = field(input, 'ExpressionAttributeNames')
+  const values = field(input, 'ExpressionAttributeValues')
+  const nameTable: Record<string, string> = {}
+  for (const [placeholder, name] of Object.entries(typeof names === 'object' && names !== null ? names : {})) {
+    if (typeof name !== 'string') throw validation('ExpressionAttributeNames values must be strings')
+    nameTable[placeholder] = name
+  }
+  return new ExpressionPlaceholders(nameTable, values === undefined ? undefined : parseItem(values))
+}
+
+/**
+ * Parses the optional ConditionExpression of a write.
+ *
+ * @param input - Request body or transaction entry.
+ * @param placeholders - Placeholder tables.
+ * @returns The condition, if any.
+ */
+function readConditionExpression(input: unknown, placeholders: ExpressionPlaceholders): Condition | undefined {
+  const text = optionalString(input, 'ConditionExpression')
+  return text ? parseCondition(text, placeholders) : undefined
+}
+
+/**
+ * Parses the optional ProjectionExpression.
+ *
+ * @param input - Request body.
+ * @param placeholders - Placeholder tables.
+ * @returns The projected paths, if any.
+ */
+function readProjection(input: unknown, placeholders: ExpressionPlaceholders): DocumentPath[] | undefined {
+  const text = optionalString(input, 'ProjectionExpression')
+  return text ? parseProjection(text, placeholders) : undefined
+}
+
+/**
+ * Reads whether a failed condition returns the stored item.
+ *
+ * @param input - Request body or transaction entry.
+ * @returns Whether ALL_OLD was asked for.
+ */
+function readReturnOldOnFailure(input: unknown): boolean {
+  return optionalString(input, 'ReturnValuesOnConditionCheckFailure') === 'ALL_OLD'
+}
+
+/**
+ * Prepares a Put.
+ *
+ * @param schema - Table schema.
+ * @param input - Put input.
+ * @returns The prepared write.
+ */
+function preparePut(schema: TableSchema, input: unknown): PreparedWrite {
+  const item = parseItem(field(input, 'Item'))
+  const { itemKey } = readPrimaryKey(schema, item, false)
+  for (const index of schema.indexes.values()) readIndexEntry(index.name, index.key, item)
+  const placeholders = readPlaceholders(input)
+  const condition = readConditionExpression(input, placeholders)
+  placeholders.assertAllUsed()
+  return { schema, itemKey, condition, returnOldOnFailure: readReturnOldOnFailure(input), apply: () => item }
+}
+
+/**
+ * Prepares an Update.
+ *
+ * @param schema - Table schema.
+ * @param input - Update input.
+ * @returns The prepared write and the top-level names the update touches.
+ */
+function prepareUpdate(schema: TableSchema, input: unknown): {
+  /** Prepared write. */
+  write: PreparedWrite
+  /** Top-level attribute names the update expression touches. */
+  updatedNames: Set<string>
+} {
+  const { key, itemKey } = readPrimaryKey(schema, parseItem(field(input, 'Key')), true)
+  const placeholders = readPlaceholders(input)
+  const updateText = optionalString(input, 'UpdateExpression')
+  const actions = updateText ? parseUpdate(updateText, placeholders) : []
+  const condition = readConditionExpression(input, placeholders)
+  placeholders.assertAllUsed()
+  const keyNames = Object.keys(key)
+  const updatedNames = new Set(actions.flatMap((action) => {
+    const [first] = action.path
+    return first?.kind === 'name' ? [first.name] : []
+  }))
+  return {
+    write: {
+      schema,
+      itemKey,
+      condition,
+      returnOldOnFailure: readReturnOldOnFailure(input),
+      apply: (current) => applyUpdate(current ?? key, actions, keyNames),
+    },
+    updatedNames,
+  }
+}
+
+/**
+ * Prepares a Delete.
+ *
+ * @param schema - Table schema.
+ * @param input - Delete input.
+ * @returns The prepared write.
+ */
+function prepareDelete(schema: TableSchema, input: unknown): PreparedWrite {
+  const { itemKey } = readPrimaryKey(schema, parseItem(field(input, 'Key')), true)
+  const placeholders = readPlaceholders(input)
+  const condition = readConditionExpression(input, placeholders)
+  placeholders.assertAllUsed()
+  return {
+    schema,
+    itemKey,
+    condition,
+    returnOldOnFailure: readReturnOldOnFailure(input),
+    apply: (current) => current === undefined ? 'keep' : undefined,
+  }
+}
+
+/**
+ * Prepares a ConditionCheck.
+ *
+ * @param schema - Table schema.
+ * @param input - ConditionCheck input.
+ * @returns The prepared write, which writes nothing.
+ */
+function prepareConditionCheck(schema: TableSchema, input: unknown): PreparedWrite {
+  const { itemKey } = readPrimaryKey(schema, parseItem(field(input, 'Key')), true)
+  const placeholders = readPlaceholders(input)
+  const condition = parseCondition(requiredString(input, 'ConditionExpression'), placeholders)
+  placeholders.assertAllUsed()
+  return { schema, itemKey, condition, returnOldOnFailure: readReturnOldOnFailure(input), apply: () => 'keep' }
+}
+
+/**
+ * Reads the IndexName of a Query or Scan.
+ *
+ * @param schema - Table schema.
+ * @param input - Request body.
+ * @returns The index, or `undefined` for the table itself.
+ */
+function readIndex(schema: TableSchema, input: unknown): IndexSchema | undefined {
+  const name = optionalString(input, 'IndexName')
+  if (name === undefined) return undefined
+  const index = schema.indexes.get(name)
+  if (!index) throw validation(`The table does not have the specified index: ${name}`)
+  return index
+}
+
+/**
+ * Splits a key condition into the partition key value and the sort key condition, accepting only
+ * the shapes DynamoDB accepts.
+ *
+ * @param keyDefinition - Key of the table or index.
+ * @param condition - Parsed KeyConditionExpression.
+ * @returns The partition key value and sort key condition.
+ */
+function readKeyCondition(keyDefinition: KeyDefinition, condition: Condition): {
+  /** Partition key value. */
+  hash: AttributeValue
+  /** Sort key condition. */
+  range: RangeCondition | undefined
+} {
+  const parts = condition.kind === 'and' ? [condition.left, condition.right] : [condition]
+  if (parts.some((part) => part.kind === 'and' || part.kind === 'or' || part.kind === 'not')) {
+    throw validation('Invalid KeyConditionExpression: only one partition key and one sort key condition are allowed')
+  }
+  const isPath = (operand: Operand, name: string) => {
+    const [first, ...rest] = operand.kind === 'path' ? operand.path : []
+    return rest.length === 0 && first?.kind === 'name' && first.name === name
+  }
+  const valueOf = (operand: Operand): AttributeValue => {
+    if (operand.kind !== 'value') throw validation('Invalid KeyConditionExpression operand')
+    return operand.value
+  }
+  let hash: AttributeValue | undefined
+  let range: RangeCondition | undefined
+  for (const part of parts) {
+    if (part.kind === 'compare' && part.operator === '=' && isPath(part.left, keyDefinition.hash.name)) {
+      hash = valueOf(part.right)
+      continue
+    }
+    const rangeAttribute = keyDefinition.range
+    if (!rangeAttribute) throw validation('Query key condition not supported')
+    const encode = (operand: Operand) => encodeKeyValue(rangeAttribute, valueOf(operand))
+    if (part.kind === 'compare' && part.operator !== '<>' && isPath(part.left, rangeAttribute.name)) {
+      range = { kind: 'compare', operator: part.operator, value: encode(part.right) }
+    } else if (part.kind === 'between' && isPath(part.subject, rangeAttribute.name)) {
+      range = { kind: 'between', low: encode(part.low), high: encode(part.high) }
+    } else if (part.kind === 'begins_with' && isPath(part.subject, rangeAttribute.name)) {
+      range = { kind: 'begins_with', prefix: encode(part.prefix) }
+    } else {
+      throw validation('Query key condition not supported')
+    }
+  }
+  if (!hash) throw validation('Query condition missed key schema element')
+  return { hash, range }
+}
+
+/**
+ * Reads the index position of an ExclusiveStartKey.
+ *
+ * @param schema - Table schema.
+ * @param index - Index read, if any.
+ * @param startKey - ExclusiveStartKey.
+ * @returns The sort key and item key to resume after.
+ */
+function readStartKey(schema: TableSchema, index: IndexSchema | undefined, startKey: Item) {
+  const { itemKey } = readPrimaryKey(schema, startKey, false)
+  const entry = readIndexEntry(index?.name ?? PRIMARY_INDEX, index?.key ?? schema.key, startKey)
+  if (!entry) throw validation('The provided starting key is invalid')
+  return { range: entry.range, itemKey }
+}
+
+/**
+ * Builds a TableDescription.
+ *
+ * @param schema - Table schema.
+ * @returns The description.
+ */
+function describe(schema: TableSchema): Record<string, unknown> {
+  const { definition } = schema
+  const indexes = optionalArray(definition, 'GlobalSecondaryIndexes')
+  return {
+    ...definition,
+    TableStatus: 'ACTIVE',
+    ...(indexes.length > 0
+      ? {
+        GlobalSecondaryIndexes: indexes.map((index) => ({
+          ...(typeof index === 'object' && index !== null ? index : {}),
+          IndexStatus: 'ACTIVE',
+        })),
+      }
+      : {}),
+  }
+}
