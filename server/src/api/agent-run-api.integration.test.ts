@@ -4731,7 +4731,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
-  test('tells the members an Enterprise role makes managers of the Project or the Team, with or without a Project', async () => {
+  test('tells the members an Enterprise role makes managers of the Project or the Team, with or without a Project, and no manager row its role overrides', async () => {
     await withAuditTable(async () => {
       const at = '2026-12-01T00:00:00.000Z'
       const referoScope: EnterpriseRoleAssignment['scope'] = { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' }
@@ -4783,6 +4783,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       async function tell(projectId: string | undefined, teamProjects: Array<{ id: string; name: string; tone: 'blue' }>): Promise<string[]> {
         const { store, projectOptions } = await configureSpentWorkItem(5_000_000)
         projectOptions.teamProjects = teamProjects
+        // A manager row counts for a member no Enterprise role governs, but not for one whose role only reads.
+        projectOptions.projectMembers = {
+          refero: [{ id: 'Row-Manager@example.com', role: 'manager' }, { id: 'project-viewer@example.com', role: 'manager' }],
+        }
         setTestAppDependencies({ enterpriseIdentity: identity })
         limitTeamCost(store, 5_000_000)
         const announcements = captureCostLimitAnnouncements(store)
@@ -4797,10 +4801,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       const refero: { id: string; name: string; tone: 'blue' } = { id: 'refero', name: 'Refero', tone: 'blue' }
 
       expect(await tell('refero', [refero]))
-        .toEqual(['demo@example.com', 'project-lead@example.com', 'steward@example.com', 'team-admin@example.com'])
+        .toEqual(['demo@example.com', 'project-lead@example.com', 'row-manager@example.com', 'steward@example.com', 'team-admin@example.com'])
       // Without a Project, the managers of the Team's only Project manage every Project.
       expect(await tell(undefined, [refero]))
-        .toEqual(['demo@example.com', 'project-lead@example.com', 'steward@example.com', 'team-admin@example.com'])
+        .toEqual(['demo@example.com', 'project-lead@example.com', 'row-manager@example.com', 'steward@example.com', 'team-admin@example.com'])
       // A Team without Projects is managed only through the Team grant, which may raise the limit.
       expect(await tell(undefined, [])).toEqual(['demo@example.com', 'team-admin@example.com'])
     })

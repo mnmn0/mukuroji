@@ -603,7 +603,10 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   なのでここに入る。Enterprise の `projects.manage` を Team または Project に持つ member も含む）。Project のない
   Work Item では Team のすべての Project を管理する manager に送る。どちらの場合も、Enterprise の `teams.manage` を
   Team に持つ member は上限を変えられる Team manager なので宛先に入れる。Project が 1 つもない Team でも同じ。
-  Workspace 管理者には送らない。
+  Enterprise の role が決める member は、その role が Project を管理するあいだだけ manager として数え、manager 行が
+  残っていても role が読むだけなら送らない（予算の閾値通知と同じ、ADR 0105）。Workspace 管理者には送らない。
+  配信の前には、宛先が今も Work Item を読めることを Enterprise の role も含めて確かめるので、manager 行のない
+  Enterprise の manager にも届く。
   event の actor は system（`system:agent-run-cost-limit`）なので、担当者本人にも actor の例外なしで届き、
   担当者だけを対象にする reason でもないため manager にも届く。
 - 費用上限の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ通知する。idempotency key は Team・
