@@ -536,8 +536,11 @@ Run を始めて閉じる。
    Project agent policy の revision・Work Item の revision の ConditionCheck と 1 つの transaction で書き、GitHub App の
    installation token で `event_type` `mukuroji-agent-run` を送る。`client_payload` は `origin`・`teamId`・`workItemId`・
    `workItemKey`・`dispatchId` だけで、credential は入れない。
-3. workflow は Actions の OIDC token と `dispatchId` を、dispatcher の個人 API key（6 時間）と MCP の設定に 1 回だけ引き換える
-   （後続の変更で追加する）。
+3. workflow は Actions の OIDC token（`aud` はアプリの origin）と `teamId`・`dispatchId` を
+   `POST /api/integrations/github/agent-token` に送り、dispatcher の個人 API key（6 時間）と MCP の設定に 1 回だけ引き換える。
+   server は token の署名、`repository_id` が dispatch の repository であること、`event_name` が `repository_dispatch` で
+   あることを確かめ、dispatch を `exchanged` にしてから、dispatcher が今も有効な member で、assignee で、個人 API key を
+   発行できることを確かめて key を発行する。claim row は残し、30 分で切れるまで次の受け渡しを止める。
 4. agent は `start_task` で Run を始める。assignee の一致、Ready、runtime policy、claim の fence はそのまま効く。
 
 渡せない理由は次の順に調べ、最初に当たったものを返す（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）。
@@ -557,6 +560,18 @@ Run を始めて閉じる。
 GitHub が受け取らなかった受け渡しは `failed` にして claim を外し、`502 AgentDispatchGitHubRejected`（拒否）または
 `503 AgentDispatchGitHubUnavailable`（到達できない）を返す。同じ `Idempotency-Key` の再送は `409 AgentDispatchFailed`
 にするので、Web は新しい key で送り直す。送るには GitHub App に Contents の Read and write 権限が要る。
+
+交換の応答は次のとおりである（contract の `ExchangeAgentRunDispatchResponse`、`Cache-Control: no-store`）。
+
+| status | 応答 |
+| --- | --- |
+| `200` | `token`（`MUKUROJI_MCP_TOKEN`）、`expiresAt`、`mcp`（`url`・`teamId`・`assigneeId`・`projectId`・`runtime` `claude-code`・`agentName` `github-actions`・`instanceId` = `dispatchId`）、`workItem`（`id`・`key`） |
+| `400 InvalidAgentTokenExchange` | token は正しいが body が `{ teamId, dispatchId }` の形でない |
+| `401 AgentTokenExchangeRejected` | token が不正、dispatch がない、repository や event が違う、`dispatched` でない、期限を過ぎた。どれも同じ応答にし、理由は server の log にだけ書く |
+| `403 AgentTokenExchangeForbidden` | dispatch は消費したが、`reason`（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）のため key を発行しない。member は claim が切れてから渡し直す |
+| `404 GitHubAppNotConfigured` | deploy に GitHub App がない |
+| `413` | body が 1 KiB を超える |
+| `503` | Software factory を外した deploy（`SoftwareFactoryNotDeployed`）、origin がない deploy や GitHub の鍵を読めないとき（`AgentTokenExchangeUnavailable`） |
 
 ## Public API
 
@@ -590,6 +605,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /api/teams/{teamId}/projects/{projectId}/agent-policy` / `PUT ...` | Project ごとの agent runtime policy の取得と、Project manager による `revision` CAS 付き更新（ADR 0137）。応答には閲覧者が保存できるかどうか（`canEdit`）を付ける。保存ごとに `Idempotency-Key` 由来の receipt row（`project-agent-policy-mutation#<key hash>`）を同じ transaction で書き、同じ key と同じ値の再送は revision 不一致でも receipt の policy を返す。 |
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatch-options` | Work Item を GitHub Actions の agent に渡せるか（ADR 0147）。Work Item の viewer に `available`、渡せない最初の理由 `blockedReason`、候補の repository を返す。 |
 | `POST /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatches` | Work Item の assignee が repository を選んで渡す。body は `repositoryId`、`Idempotency-Key` 必須。応答は `201` の `dispatch` と `actionsUrl`。同じ key の再送は記録済みの dispatch を返し、GitHub に送り直さない。 |
+| `POST /api/integrations/github/agent-token` | Cognito を使わない公開 endpoint。渡された workflow が Actions の OIDC token（`Authorization: Bearer`）と `{ teamId, dispatchId }` を、dispatcher の個人 API key と MCP の設定に 1 回だけ引き換える（[GitHub Actions の agent への受け渡し](#github-actions-の-agent-への受け渡し)）。 |
 | `GET /api/workspace/agent-defaults` / `PUT ...` | Workspace 管理者（`workspace.manage`）だけが読み書きする Workspace の Agent 既定値（ADR 0099）。`revision` の CAS と receipt は Team 設定と同じ。まだ保存していない Team（revision 0）は lease、take over、受け入れ条件の必須化をここから取り、brief のない Team は既定 brief を agent に渡す。Team 設定の応答は既定 brief を `workspaceBrief` として返す。 |
 
 `ApiProblem.code` の enum は Public API の後方互換性（response enum を広げない）のため変えない。
@@ -694,7 +710,10 @@ tool は次のとおり変更・追加する。
   prompt と生成内容は引き続き保存しない。
 - GitHub Actions への受け渡しは entity type `agent-dispatch` の `agent-run.dispatched`（受け渡しの記録と同じ transaction）と
   `agent-run.dispatch-failed`（GitHub が受け取らなかったとき）を記録する。actor は渡した member で、`metadata` に
-  `dispatchId`、`repository`、`runtime` を持つ。Webhook には配信しない。
+  `dispatchId`、`repository`、`runtime` を持つ。workflow の交換は `agent-run.dispatch-exchanged`（dispatch の消費と同じ
+  transaction）を記録し、actor は service `github-actions:<repositoryId>`、`metadata` に token の `githubRunId`・
+  `githubRepository`・`githubActor` も持つ。発行した key は Developer Platform の `api-key.created` に dispatcher を actor として
+  残る。Webhook には配信しない。
 - 外部 chat sync や Update Feed への Run event の配信は行わない。comment は従来どおり既存経路で
   配信され、判断待ちの Run は「担当者への通知」で担当者に届く。
 
