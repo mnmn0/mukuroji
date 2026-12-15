@@ -22,7 +22,8 @@ Work Item のファイルと、Work Item に出す Document 版の承認依頼�
 
 - Work Item の承認（ファイル、Document 版、Automation が作るもの）のレビュアーには、Work Item の Team
   または割り当て Project で `work-items.read`・`files.read`・`files.approve` を求める。Enterprise role で
-  判定しない member の扱いは変えない。
+  判定しない member は今までどおり Work Item の閲覧権限で判定し、Workspace に外部アクセス方針の上限が
+  設定されていれば、判断の request 境界と同じくその上限も当てる。
 - `GET /api/teams/{teamId}/issues/{issueId}/approvals/reviewer-candidates` を追加する。作成時と同じ確認を
   通った active member の member key・メールアドレス・表示名だけを返し、ページングと cursor は Project 版と
   同じにする。認可は承認依頼の作成と同じ（`files.approve` と Work Item のファイルの書き込み、guest 以外）。
