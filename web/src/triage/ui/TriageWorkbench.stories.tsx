@@ -14,7 +14,7 @@ import { useState } from 'react'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import type { AiAssistanceController } from '../../features/ai-assistance/mutations/useAiAssistanceController'
 import { aiTriageGenerationFixture } from '../../features/ai-assistance/fixtures'
-import { agentSettingsConfigurationFixture } from '../../features/agent-settings/fixtures'
+import { agentSettingsConfigurationFixture, agentSettingsFixture } from '../../features/agent-settings/fixtures'
 import { createTranslator } from '../../shared/i18n/i18n'
 import {
   triageConfigurationFixture,
@@ -87,6 +87,7 @@ const meta = {
     onViewChange: fn(),
     routeView: 'queue',
     workItemConfiguration: agentSettingsConfigurationFixture,
+    agentSettings: agentSettingsFixture,
     selectedEntry: entryViews[0],
     t: createTranslator('en'),
     teamId: 'core-team',
@@ -118,6 +119,52 @@ export const Default: Story = {
     await expect(canvas.getByTestId('triage-action-create')).toBeVisible()
     await expect(canvas.getByTestId('triage-requester-outcome')).toBeVisible()
     await expect(onAction).not.toHaveBeenCalled()
+  },
+}
+
+/**
+ * 起票 starts with acceptance criteria drafted from the request and says whether an agent can take
+ * the Work Item; the edited criteria go with the decision.
+ */
+export const CreateWithCriteriaDraft: Story = {
+  args: {
+    workItemConfiguration: {
+      ...agentSettingsConfigurationFixture,
+      workflow: {
+        ...agentSettingsConfigurationFixture.workflow,
+        transitions: [{ fromStatusId: 'backlog', toStatusId: 'ready' }],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    const criterion = form.getByRole('textbox', { name: /Criterion 1/ })
+    await expect(criterion).toHaveValue(
+      'What "Workspace provisioning blocks customer launch" asked for is done, and the requester can check it',
+    )
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('move it to "Ready"')
+    await userEvent.click(form.getByRole('button', { name: /Remove: Criterion 1/ }))
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+    await userEvent.click(form.getByRole('button', { name: 'Add criterion' }))
+    await userEvent.type(form.getByRole('textbox', { name: /Criterion 1/ }), 'Customers finish provisioning')
+    onAction.mockClear()
+    await userEvent.click(canvas.getByRole('button', { name: 'Run' }))
+    await expect(onAction).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ acceptanceCriteria: [{ text: 'Customers finish provisioning', satisfied: false }] }),
+    )
+  },
+}
+
+/** An agent cannot take the Work Item because the Team stopped new runs. */
+export const CreateWhileRunsStopped: Story = {
+  args: { agentSettings: { ...agentSettingsFixture, acceptNewRuns: false }, explicitEntryId: 'triage-chat-1' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('stopped new runs')
   },
 }
 

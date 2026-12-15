@@ -107,6 +107,7 @@ import {
   type TeamPermissionContext,
 } from '../shared/workspace-access'
 import { readWorkspaceWorkItemCalendarPolicy } from '../shared/workspace-calendar'
+import { readNewWorkItemAcceptanceCriteria } from '../shared/work-item-acceptance-criteria'
 
 /**
  * Checks the access mode of a request link and returns the signed-in member for an
@@ -1227,8 +1228,10 @@ async function acceptTriageEntryAsNewWorkItem(
       assignedProjectId,
       assigneeUserId,
     )
+  const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(request.action.acceptanceCriteria)
   const guardedConfigured = {
     ...configured,
+    ...(acceptanceCriteria ? { acceptanceCriteria } : {}),
     authorizationConditionChecks: [
       ...(configured.authorizationConditionChecks ?? []),
       ...acceptanceReferenceConditionChecks,

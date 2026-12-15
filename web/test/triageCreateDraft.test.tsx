@@ -1,0 +1,111 @@
+import { describe, expect, test } from 'bun:test'
+import type { TriageEntry } from '@mukuroji/contracts'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createTranslator } from '../src/shared/i18n/i18n'
+import { triageEntryFixtures } from '../src/triage/fixtures'
+import { draftTriageAcceptanceCriteria } from '../src/triage/model/acceptanceCriteriaDraft'
+import { resolveTriageAgentDelegation, type TriageAgentDelegationInput } from '../src/triage/model/agentDelegation'
+import { TriageAgentDelegationNotice } from '../src/triage/ui/TriageAgentDelegation'
+import { teamWorkItemConfigurationFixture } from '../src/work-items/fixtures'
+import { resolveWorkItemTypes } from '../src/work-items/model/workItemDisplay'
+
+const t = createTranslator('en')
+
+/**
+ * Returns a fixture entry with the given body and source kind.
+ *
+ * @param body - Request body preview.
+ * @param overrides - Fields to replace.
+ * @returns A mutable entry.
+ */
+function entryWith(body: string, overrides: Partial<TriageEntry> = {}): TriageEntry {
+  const entry = triageEntryFixtures[0]
+  if (!entry) throw new Error('Expected a triage fixture.')
+  return { ...structuredClone(entry), ...overrides, sourcePreview: { ...entry.sourcePreview, title: 'Export fails', body } }
+}
+
+describe('triage acceptance criteria draft', () => {
+  test('turns each listed line of the request into one criterion', () => {
+    const body = [
+      'Exports stopped working yesterday.',
+      '- CSV export finishes',
+      '* [ ] The file opens in Excel',
+      '1. Totals match the screen',
+      '2）日付が JST で出る',
+      '① 既存のエクスポートは消えない',
+      '- CSV export finishes',
+      '10.5% of rows are missing',
+    ].join('\n')
+    expect(draftTriageAcceptanceCriteria(entryWith(body), t)).toEqual([
+      'CSV export finishes',
+      'The file opens in Excel',
+      'Totals match the screen',
+      '日付が JST で出る',
+      '既存のエクスポートは消えない',
+    ])
+  })
+
+  test('names the request when it has no list', () => {
+    expect(draftTriageAcceptanceCriteria(entryWith('Label: value\nAnother: answer'), t)).toEqual([
+      'What "Export fails" asked for is done, and the requester can check it',
+    ])
+  })
+
+  test('asks a failed run to finish, and drafts nothing from a hidden body', () => {
+    const run = entryWith('', { source: { kind: 'agent-run', sourceId: 'run-1' } })
+    expect(draftTriageAcceptanceCriteria(run, t)).toEqual([t('triage.criteria.draft.agentRun')])
+    const hidden = entryWith('- Secret', {
+      permission: { ...entryWith('').permission, visibility: 'metadata-only' },
+    })
+    expect(draftTriageAcceptanceCriteria(hidden, t)).toEqual([])
+  })
+
+  test('keeps at most the Work Item limit of criteria', () => {
+    const body = Array.from({ length: 25 }, (_, index) => `- Criterion ${index}`).join('\n')
+    expect(draftTriageAcceptanceCriteria(entryWith(body), t)).toHaveLength(20)
+  })
+})
+
+const configuration = teamWorkItemConfigurationFixture
+const workItemTypeId = resolveWorkItemTypes(configuration)[0]?.id ?? ''
+const base: TriageAgentDelegationInput = {
+  settings: { acceptNewRuns: true, readyStatusIds: [], requireAcceptanceCriteria: false },
+  configuration,
+  workItemTypeId,
+  acceptanceCriteria: [],
+  customFieldValues: {},
+}
+
+describe('triage agent delegation', () => {
+  test('is ready when the initial status is a candidate', () => {
+    expect(resolveTriageAgentDelegation(base)).toMatchObject({ kind: 'ready', initialStatus: { id: 'backlog' } })
+  })
+
+  test('needs one move when the Team chose another Ready status', () => {
+    const result = resolveTriageAgentDelegation({ ...base, settings: { ...base.settings, readyStatusIds: ['ready'] } })
+    expect(result).toMatchObject({ kind: 'afterMove', initialStatus: { id: 'backlog' }, readyStatus: { id: 'ready' } })
+  })
+
+  test('lists every reason, and counts drafted or field criteria', () => {
+    const settings = { acceptNewRuns: false, readyStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'customer-impact' }
+    expect(resolveTriageAgentDelegation({ ...base, settings })).toMatchObject({
+      kind: 'blocked',
+      reasons: ['notAcceptingRuns', 'noAcceptanceCriteria'],
+    })
+    const enabled = { ...settings, acceptNewRuns: true }
+    expect(resolveTriageAgentDelegation({ ...base, settings: enabled, acceptanceCriteria: ['Export finishes'] }).kind).toBe('ready')
+    expect(resolveTriageAgentDelegation({ ...base, settings: enabled, customFieldValues: { 'customer-impact': 'Done' } }).kind).toBe('ready')
+    expect(resolveTriageAgentDelegation({ ...base, settings: enabled, customFieldValues: { 'customer-impact': null } }).kind).toBe('blocked')
+  })
+
+  test('shows the reasons with the starting status', () => {
+    const markup = renderToStaticMarkup(
+      <TriageAgentDelegationNotice
+        state={{ kind: 'resolved', delegation: resolveTriageAgentDelegation({ ...base, settings: { ...base.settings, acceptNewRuns: false } }) }}
+        t={t}
+      />,
+    )
+    expect(markup).toContain(t('triage.agent.blocked'))
+    expect(markup).toContain(t('triage.agent.blocked.notAcceptingRuns'))
+  })
+})

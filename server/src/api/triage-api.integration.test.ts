@@ -1143,6 +1143,10 @@ describe('Team Triage API composition', () => {
             item.ConditionCheck?.Key?.entryKey === 'PROJECT_MEMBER#refero#demo@example.com'
           )).toBe(true)
           expect(input.customFieldValues).toEqual({ 'request-kind': 'incident' })
+          expect(input.acceptanceCriteria?.map(({ text, satisfied }) => ({ text, satisfied }))).toEqual([
+            { text: 'Customers can sign in again', satisfied: false },
+            { text: 'The failed sign-ins are explained', satisfied: false },
+          ])
           if (typeof input.idempotentIssueId !== 'string' || !triageAcceptance) {
             throw new Error('Triage acceptance did not supply a deterministic Work Item write.')
           }
@@ -1179,6 +1183,10 @@ describe('Team Triage API composition', () => {
         expectedRevision: 1,
         projectId: 'refero',
         customFieldValues: { 'request-kind': 'incident' },
+        acceptanceCriteria: [
+          { text: ' Customers can sign in again ' },
+          { text: 'The failed sign-ins are explained' },
+        ],
       }),
     }
     const first = await app.request(path, request)

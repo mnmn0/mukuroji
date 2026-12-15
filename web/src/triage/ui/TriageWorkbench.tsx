@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import type {
+  AgentSettings,
   CreateCustomerRequestFromTriageInput,
   Customer,
   CustomerRequest,
@@ -75,6 +76,10 @@ export type TriageWorkbenchProps = {
   readonly configuration?: TriageConfiguration
   /** Loaded Work Item configuration used by type-aware queue surfaces. */
   readonly workItemConfiguration?: WorkItemConfiguration
+  /** Team Agent settings that decide whether a new Work Item can go to an agent. */
+  readonly agentSettings?: AgentSettings
+  /** Whether the Team Agent settings are still loading. */
+  readonly isAgentSettingsLoading?: boolean
   /** Whether Team configuration is loading. */
   readonly isConfigurationLoading?: boolean
   /** Safe configuration load or save error. */
@@ -189,6 +194,8 @@ export function TriageWorkbench({
   eligibleAssigneeIdsByProject,
   visibleProjectIds,
   workItemConfiguration,
+  agentSettings,
+  isAgentSettingsLoading,
   workItemPersonOptions,
   initialAcceptCustomFieldValues,
   preferredWorkItemTypeId,
@@ -324,6 +331,8 @@ export function TriageWorkbench({
                   eligibleAssigneeIdsByProject={eligibleAssigneeIdsByProject}
                   visibleProjectIds={visibleProjectIds}
                   workItemConfiguration={workItemConfiguration}
+                  agentSettings={agentSettings}
+                  isAgentSettingsLoading={isAgentSettingsLoading}
                   workItemPersonOptions={workItemPersonOptions}
                   initialAcceptCustomFieldValues={initialAcceptCustomFieldValues}
                   preferredWorkItemTypeId={preferredWorkItemTypeId}
