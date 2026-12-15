@@ -42,6 +42,12 @@ export type DynamoDbOperation =
 const MAX_ITEM_BYTES = 400 * 1024
 const MAX_PAGE_ITEMS = 1000
 
+/** Most keys one BatchGetItem may request. */
+const MAX_BATCH_GET_KEYS = 100
+
+/** Item bytes one BatchGetItem response may hold, like DynamoDB's 16 MB. */
+const MAX_BATCH_GET_BYTES = 16 * 1024 * 1024
+
 /** Item bytes a Query or Scan page reads before it stops, like DynamoDB's 1 MB. */
 const MAX_PAGE_BYTES = 1024 * 1024
 const LEGACY_PARAMETERS = ['Expected', 'AttributeUpdates', 'KeyConditions', 'QueryFilter', 'ScanFilter', 'AttributesToGet', 'ConditionalOperator']
@@ -299,31 +305,55 @@ export class DynamoDbCompatEngine {
   }
 
   /**
-   * Answers BatchGetItem. Every key is read, so UnprocessedKeys is always empty.
+   * Answers BatchGetItem. Items are read in request order until the next one would pass the
+   * 16 MB response limit; the keys left over come back in UnprocessedKeys, like DynamoDB.
    *
    * @param input - Request body.
    * @returns Response body.
    */
   private async batchGetItem(input: unknown): Promise<Record<string, unknown>> {
     const requestItems = field(input, 'RequestItems')
+    const tables = await Promise.all(Object.entries(typeof requestItems === 'object' && requestItems !== null ? requestItems : {})
+      .map(async ([tableName, request]) => {
+        const schema = await this.store.readSchema(tableName)
+        const placeholders = readPlaceholders(request)
+        const projection = readProjection(request, placeholders)
+        placeholders.assertAllUsed()
+        const keys = optionalArray(request, 'Keys').map((key) => ({ key, itemKey: readPrimaryKey(schema, parseItem(key), true).itemKey }))
+        if (new Set(keys.map((key) => key.itemKey)).size !== keys.length) throw validation('Provided list of item keys contains duplicates')
+        return { tableName, request, schema, projection, keys }
+      }))
+    const total = tables.reduce((sum, table) => sum + table.keys.length, 0)
+    if (total === 0 || total > MAX_BATCH_GET_KEYS) throw validation('Too many items requested for the BatchGetItem call')
     const responses: Record<string, Item[]> = {}
-    let total = 0
-    for (const [tableName, request] of Object.entries(typeof requestItems === 'object' && requestItems !== null ? requestItems : {})) {
-      const schema = await this.store.readSchema(tableName)
-      const placeholders = readPlaceholders(request)
-      const projection = readProjection(request, placeholders)
-      placeholders.assertAllUsed()
-      const keys = optionalArray(request, 'Keys').map((key) => readPrimaryKey(schema, parseItem(key), true).itemKey)
-      if (new Set(keys).size !== keys.length) throw validation('Provided list of item keys contains duplicates')
-      total += keys.length
-      const items = await this.store.getItems(schema, keys)
-      responses[tableName] = keys.flatMap((key) => {
-        const item = items.get(key)
-        return item ? [projection ? projectItem(item, projection) : item] : []
+    const unprocessed: Record<string, unknown> = {}
+    let remaining = MAX_BATCH_GET_BYTES
+    let readAny = false
+    let full = false
+    for (const table of tables) {
+      const sizes = await this.store.getItemSizes(table.schema, table.keys.map((key) => key.itemKey))
+      const chosen: string[] = []
+      const left: unknown[] = []
+      for (const key of table.keys) {
+        const size = sizes.get(key.itemKey) ?? 0
+        full ||= readAny && size > remaining
+        if (full) {
+          left.push(key.key)
+          continue
+        }
+        chosen.push(key.itemKey)
+        remaining -= size
+        readAny ||= size > 0
+      }
+      const items = await this.store.getItems(table.schema, chosen)
+      responses[table.tableName] = chosen.flatMap((itemKey) => {
+        const item = items.get(itemKey)
+        return item ? [table.projection ? projectItem(item, table.projection) : item] : []
       })
+      const request = typeof table.request === 'object' && table.request !== null ? table.request : {}
+      if (left.length > 0) unprocessed[table.tableName] = { ...request, Keys: left }
     }
-    if (total === 0 || total > 100) throw validation('Too many items requested for the BatchGetItem call')
-    return { Responses: responses, UnprocessedKeys: {} }
+    return { Responses: responses, UnprocessedKeys: unprocessed }
   }
 
   /**

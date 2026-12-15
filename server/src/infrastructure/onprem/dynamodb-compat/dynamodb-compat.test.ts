@@ -287,11 +287,48 @@ test('stores numbers across DynamoDB magnitude range and rejects numbers outside
     Item: { id: { S: 'number-range' }, smallest: { N: smallest }, largest: { N: largest } },
   }))
   const read = await backend.client.send(new GetItemCommand({ TableName: ledgerTable, Key: { id: { S: 'number-range' } } }))
-  expect(Number(read.Item?.smallest?.N)).toBe(1e-130)
-  expect(Number(read.Item?.largest?.N)).toBe(9.9999999999999999999999999999999999999e125)
+  expect(Number(read.Item?.smallest?.N)).toBe(Number(smallest))
+  expect(Number(read.Item?.largest?.N)).toBe(Number(largest))
   for (const outside of ['1E+126', '1E-131', '1e100000000']) {
     const put = backend.client.send(new PutItemCommand({ TableName: ledgerTable, Item: { id: { S: 'number-outside' }, value: { N: outside } } }))
     expect((await failure(put)).name).toBe('ValidationException')
+  }
+})
+
+// Floci 1.5.33 does not check index key types; DynamoDB does.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('checks a present secondary index key even when the other index key is missing', async () => {
+  const put = backend.client.send(new PutItemCommand({
+    TableName: ordersTable,
+    Item: { pk: { S: 'customer#6' }, sk: { S: 'order#001' }, status: { N: '1' } },
+  }))
+  expect((await failure(put)).name).toBe('ValidationException')
+})
+
+// Floci 1.5.33 returns every item without the 16 MB limit; DynamoDB stops at it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('returns the keys past 16 MB of a batch read as UnprocessedKeys', async () => {
+  const payload = 'x'.repeat(380 * 1024)
+  const keys = Array.from({ length: 45 }, (_, index) => ({ id: `batch-large-${String(index).padStart(2, '0')}` }))
+  for (const key of keys) {
+    await backend.documentClient.send(new PutCommand({ TableName: ledgerTable, Item: { ...key, payload } }))
+  }
+  const first = await backend.documentClient.send(new BatchGetCommand({
+    RequestItems: { [ledgerTable]: { Keys: keys, ProjectionExpression: 'id' } },
+  }))
+  const read = first.Responses?.[ledgerTable] ?? []
+  const left = first.UnprocessedKeys?.[ledgerTable]?.Keys ?? []
+  expect(read.length).toBeGreaterThan(0)
+  expect(left.length).toBeGreaterThan(0)
+  expect(read.length + left.length).toBe(keys.length)
+  const rest = await backend.documentClient.send(new BatchGetCommand({
+    RequestItems: { [ledgerTable]: { Keys: left, ProjectionExpression: 'id' } },
+  }))
+  const ids = [...read, ...(rest.Responses?.[ledgerTable] ?? [])].map((item) => String(item.id)).sort()
+  expect(ids).toEqual(keys.map((key) => key.id))
+  // Later scans of this table read in 1 MB pages, so the large items are removed again.
+  for (let start = 0; start < keys.length; start += 25) {
+    await backend.documentClient.send(new BatchWriteCommand({
+      RequestItems: { [ledgerTable]: keys.slice(start, start + 25).map((key) => ({ DeleteRequest: { Key: key } })) },
+    }))
   }
 })
 

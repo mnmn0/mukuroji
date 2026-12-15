@@ -293,15 +293,17 @@ export function readPrimaryKey(schema: TableSchema, item: Item, exact: boolean):
 export function readIndexEntry(indexName: string, keyDefinition: KeyDefinition, item: Item): IndexEntry | undefined {
   const hashValue = readAttribute(item, keyDefinition.hash.name)
   const rangeValue = keyDefinition.range ? readAttribute(item, keyDefinition.range.name) : undefined
-  if (hashValue === undefined || (keyDefinition.range && rangeValue === undefined)) return undefined
-  const hash = encodeKeyValue(keyDefinition.hash, hashValue)
-  const range = keyDefinition.range && rangeValue ? encodeKeyValue(keyDefinition.range, rangeValue) : undefined
-  if (hash.size > MAX_HASH_KEY_BYTES) {
+  // Every present key value is checked, also when the other one is missing and the item stays
+  // out of a sparse index, because DynamoDB rejects a wrong type in either case.
+  const hash = hashValue === undefined ? undefined : encodeKeyValue(keyDefinition.hash, hashValue)
+  const range = keyDefinition.range && rangeValue !== undefined ? encodeKeyValue(keyDefinition.range, rangeValue) : undefined
+  if (hash && hash.size > MAX_HASH_KEY_BYTES) {
     throw validation(`One or more parameter values were invalid: Size of hashkey has exceeded the maximum size limit of ${MAX_HASH_KEY_BYTES} bytes`)
   }
   if (range && range.size > MAX_RANGE_KEY_BYTES) {
     throw validation(`One or more parameter values were invalid: Aggregated size of all range keys has exceeded the size limit of ${MAX_RANGE_KEY_BYTES} bytes`)
   }
+  if (!hash || (keyDefinition.range && !range)) return undefined
   return { indexName, hash, range }
 }
 

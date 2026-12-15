@@ -263,6 +263,25 @@ export class PostgresItemStore {
   }
 
   /**
+   * Reads the stored sizes of items, so a batch can choose what fits before it loads the items.
+   *
+   * @param schema - Table schema.
+   * @param itemKeys - Item keys.
+   * @returns The DynamoDB size of each item that exists, by item key.
+   */
+  async getItemSizes(schema: TableSchema, itemKeys: readonly string[]): Promise<Map<string, number>> {
+    const sizes = new Map<string, number>()
+    if (itemKeys.length === 0) return sizes
+    const rows = await this.database.query(
+      `select item_key, item_size from ${ITEMS}
+       where table_name = $1 and item_key in (select jsonb_array_elements_text($2::text::jsonb))`,
+      [schema.name, JSON.stringify(itemKeys)],
+    )
+    for (const row of rows) sizes.set(String(row.item_key), Number(row.item_size))
+    return sizes
+  }
+
+  /**
    * Runs one atomic write: locks every touched key (also keys of absent items), reads the current
    * items, lets `decide` check conditions and return the writes, then applies them.
    *
