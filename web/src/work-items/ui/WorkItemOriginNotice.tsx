@@ -2,12 +2,18 @@ import { useState } from 'react'
 import type { WorkItemOrigin } from '@mukuroji/contracts'
 import type { MessageKey } from '../../shared/i18n/i18n'
 
+/** Outcome of a check: saved, or refused because the text on screen is not the saved text. */
+export type WorkItemOriginReviewResult = 'saved' | 'unsaved-edits'
+
 /** Props of {@link WorkItemOriginNotice}. */
 export type WorkItemOriginNoticeProps = {
   /** Origin of the Work Item's text; absent means a member wrote it. */
   origin: WorkItemOrigin | undefined
-  /** Records the viewer's check; omitted when the viewer cannot edit the Work Item. */
-  onMarkReviewed?: () => Promise<void>
+  /**
+   * Records the viewer's check; omitted when the viewer cannot edit the Work Item. Resolves to
+   * `unsaved-edits` without saving when the title or description on screen differs from the saved text.
+   */
+  onMarkReviewed?: () => Promise<WorkItemOriginReviewResult>
   /** Translator for the notice. */
   t: (key: MessageKey) => string
 }
@@ -20,7 +26,7 @@ export type WorkItemOriginNoticeProps = {
  * @returns The notice, or nothing for text a member wrote.
  */
 export function WorkItemOriginNotice({ origin, onMarkReviewed, t }: WorkItemOriginNoticeProps) {
-  const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle')
+  const [state, setState] = useState<'idle' | 'saving' | 'failed' | 'unsaved-edits'>('idle')
   if (origin === undefined || origin.kind === 'member') return null
   const reviewed = origin.review !== undefined
 
@@ -29,8 +35,7 @@ export function WorkItemOriginNotice({ origin, onMarkReviewed, t }: WorkItemOrig
     if (!onMarkReviewed || state === 'saving') return
     setState('saving')
     try {
-      await onMarkReviewed()
-      setState('idle')
+      setState(await onMarkReviewed() === 'saved' ? 'idle' : 'unsaved-edits')
     } catch {
       setState('failed')
     }
@@ -70,8 +75,10 @@ export function WorkItemOriginNotice({ origin, onMarkReviewed, t }: WorkItemOrig
               </button>
             </div>
           ) : null}
-          {state === 'failed' ? (
-            <p className="text-xs font-semibold text-[var(--workbench-danger)]" role="alert">{t('workItems.origin.markFailed')}</p>
+          {state === 'failed' || state === 'unsaved-edits' ? (
+            <p className="text-xs font-semibold text-[var(--workbench-danger)]" role="alert">
+              {t(state === 'failed' ? 'workItems.origin.markFailed' : 'workItems.origin.markUnsaved')}
+            </p>
           ) : null}
         </>
       )}

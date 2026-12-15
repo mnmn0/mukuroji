@@ -223,7 +223,7 @@ describe('public Agent Run service', () => {
     expect([...usage.analyticsWatches.values()].flat()).toEqual([{ directoryId: workspaceId, teamId: 'core-team', runId: started.run.runId }])
     // A replay must return the 201 start response, not the bare Work Item.
     expect(receipts).toHaveLength(1)
-    expect(receipts[0]).toMatchObject({ status: 201, body: { run: started.run, workItem: { id: 'task-1', revision: 2 } } })
+    expect(receipts[0]).toMatchObject({ status: 201, body: { run: started.run, workItem: { id: 'task-1', revision: 2, origin: { kind: 'member' } } } })
 
     const other = await runWithTestAppDependencies(() => service.start(
       credential, 'core-team', 'task-1',

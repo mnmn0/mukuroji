@@ -1,12 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createTranslator } from '../../shared/i18n/i18n'
-import { WorkItemOriginNotice } from './WorkItemOriginNotice'
+import { WorkItemOriginNotice, type WorkItemOriginReviewResult } from './WorkItemOriginNotice'
 
 const meta = {
   title: 'Application/Work Items/WorkItemOriginNotice',
   component: WorkItemOriginNotice,
   args: {
-    onMarkReviewed: async () => undefined,
+    onMarkReviewed: async (): Promise<WorkItemOriginReviewResult> => 'saved',
     origin: { kind: 'external-request', channel: 'form' },
     t: createTranslator('ja'),
   },
@@ -32,6 +32,11 @@ export const Reviewed: Story = {
   args: {
     origin: { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead@example.com', reviewedAt: '2026-12-15T03:00:00.000Z' } },
   },
+}
+
+/** Pressing the button with unsaved title or description edits asks the viewer to save first. */
+export const UnsavedEdits: Story = {
+  args: { onMarkReviewed: async (): Promise<WorkItemOriginReviewResult> => 'unsaved-edits' },
 }
 
 /** A failed save of the check. */

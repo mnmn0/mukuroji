@@ -111,7 +111,7 @@ import {
 } from '../model/taskSchedule'
 import { TaskPriorityBadge } from './TaskViewPrimitives'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
-import { WorkItemOriginNotice } from '../../work-items/ui/WorkItemOriginNotice'
+import { WorkItemOriginNotice, type WorkItemOriginReviewResult } from '../../work-items/ui/WorkItemOriginNotice'
 import { WorkItemExternalLinksPanelContainer } from '../../work-items/ui/WorkItemExternalLinksPanel'
 import { WorkItemWebLinksPanelContainer } from '../../work-items/ui/WorkItemWebLinksPanel'
 import { WorkItemGitHubActivityPanelContainer } from '../../features/github-reviews/ui/WorkItemGitHubActivityPanel'
@@ -873,8 +873,12 @@ export function TaskDetailPane({
     }
   }
 
-  /** Records that the viewer checked the externally written text, at the revision on screen. */
-  async function markOriginReviewed() {
+  /**
+   * Records that the viewer checked the externally written text, at the revision on screen.
+   *
+   * @returns `saved`, or `unsaved-edits` without saving while the editor holds unsaved changes.
+   */
+  async function markOriginReviewed(): Promise<WorkItemOriginReviewResult> {
     if (
       isReadOnly ||
       !task ||
@@ -887,10 +891,15 @@ export function TaskDetailPane({
     ) {
       throw new Error('Another Work Item change is in progress.')
     }
+    // The check vouches for the saved text, so edits on screen must be saved first.
+    if (editorDirtyStateRef.current.identity === editorIdentity && editorDirtyStateRef.current.dirty) {
+      return 'unsaved-edits'
+    }
     isIssueSavingRef.current = true
     setIsIssueSaving(true)
     try {
       await onUpdateIssue(task.teamId, task.id, { originReviewed: true })
+      return 'saved'
     } finally {
       isIssueSavingRef.current = false
       setIsIssueSaving(false)

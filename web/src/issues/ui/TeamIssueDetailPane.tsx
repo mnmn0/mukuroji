@@ -59,7 +59,7 @@ import { createMyTimePath, createWorkItemKeyPath } from '../../shared/routing/pa
 import { findWorkItemKeys } from '../../work-items/model/workItemKeys'
 import { useWorkItemKeyPrefixes } from '../queries/workItemKeyPrefixesContext'
 import { WorkItemArchiveButton } from './WorkItemArchiveButton'
-import { WorkItemOriginNotice } from '../../work-items/ui/WorkItemOriginNotice'
+import { WorkItemOriginNotice, type WorkItemOriginReviewResult } from '../../work-items/ui/WorkItemOriginNotice'
 import { WorkItemKeyActions } from './WorkItemKeyActions'
 import { MarkdownDescriptionField } from './MarkdownDescriptionField'
 import {
@@ -833,14 +833,26 @@ function IssueDetailContent({
     }
   }
 
-  /** Records that the viewer checked the externally written text, at the revision on screen. */
-  const markOriginReviewed = async () => {
+  /**
+   * Records that the viewer checked the externally written text, at the revision on screen.
+   *
+   * @returns `saved`, or `unsaved-edits` without saving while the title or description has unsaved edits.
+   */
+  const markOriginReviewed = async (): Promise<WorkItemOriginReviewResult> => {
     if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) {
       throw new Error('Another Work Item change is in progress.')
+    }
+    // The check vouches for the saved text, so edits on screen must be saved first.
+    if (
+      readEditorTextChanged(editorFormId, 'title', resolveIssueTitle(issue, t)) ||
+      readEditorTextChanged(editorFormId, 'description', issue.description ?? '')
+    ) {
+      return 'unsaved-edits'
     }
     setIssueUpdatePending(true)
     try {
       await onUpdateIssue(issue.id, { originReviewed: true })
+      return 'saved'
     } finally {
       setIssueUpdatePending(false)
     }
@@ -1716,4 +1728,20 @@ function pickTeamIssueDraftFields(item: TeamIssue): unknown {
     item.contributorAssignments,
     item.acceptanceCriteria,
   ]
+}
+
+/**
+ * Tells whether a text control of the editor form holds something other than the saved value.
+ *
+ * @param formId - ID of the editor form the controls belong to.
+ * @param name - Control name.
+ * @param saved - Saved value the control started from.
+ * @returns Whether the control shows an unsaved edit; a missing control counts as unchanged.
+ */
+function readEditorTextChanged(formId: string, name: string, saved: string): boolean {
+  const form = document.getElementById(formId)
+  if (!(form instanceof HTMLFormElement)) return false
+  const control = form.elements.namedItem(name)
+  if (!(control instanceof HTMLInputElement) && !(control instanceof HTMLTextAreaElement)) return false
+  return control.value !== saved
 }

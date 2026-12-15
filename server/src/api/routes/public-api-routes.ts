@@ -667,6 +667,7 @@ const PUBLIC_WORK_ITEM_RESPONSE_FIELDS = [
   'createdAt',
   'updatedAt',
   'source',
+  'origin',
 ] satisfies readonly (keyof PublicWorkItem)[]
 
 /**
@@ -777,6 +778,8 @@ function projectPublicWorkItemReceiptBody(value: unknown): Record<string, unknow
     if (field === 'schedule') continue
     if (value[field] !== undefined) projected[field] = structuredClone(value[field])
   }
+  // A canonical row stores only external origins, so a replay supplies the member default (ADR 0148).
+  if (projected.origin === undefined) projected.origin = structuredClone(MEMBER_WORK_ITEM_ORIGIN)
   if (value.schedule !== undefined) {
     try {
       projected.schedule = projectPublicWorkItemSchedule(

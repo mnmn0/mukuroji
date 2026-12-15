@@ -13,7 +13,7 @@ describe('Work Item origin notice', () => {
 
   test('asks an editor to check external text and offers the check only to editors', () => {
     const origin = { kind: 'external-request' as const, channel: 'form' as const }
-    const editable = renderToStaticMarkup(<WorkItemOriginNotice onMarkReviewed={async () => undefined} origin={origin} t={t} />)
+    const editable = renderToStaticMarkup(<WorkItemOriginNotice onMarkReviewed={async () => 'saved' as const} origin={origin} t={t} />)
     expect(editable).toContain('This Work Item came from an external request')
     expect(editable).toContain('Request form')
     expect(editable).toContain('Text checked')
@@ -22,7 +22,7 @@ describe('Work Item origin notice', () => {
 
   test('shows when the text was checked instead of the button', () => {
     const html = renderToStaticMarkup(<WorkItemOriginNotice
-      onMarkReviewed={async () => undefined}
+      onMarkReviewed={async () => 'saved' as const}
       origin={{ kind: 'imported', channel: 'webhook', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' } }}
       t={t}
     />)
