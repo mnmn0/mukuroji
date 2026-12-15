@@ -56,7 +56,10 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t }: Pl
     setImageError(undefined)
     try {
       const image = createPlanGanttImage(rows, timeline, today, {
-        title: t('plan.export.title').replace('{date}', today),
+        title: t('plan.export.imageTitle')
+          .replace('{start}', timeline.startDate)
+          .replace('{end}', timeline.endDate)
+          .replace('{date}', today),
         labelHeader: t('plan.column.title'),
       })
       await downloadTaskGanttImage(image, format, `plan-${today}`)

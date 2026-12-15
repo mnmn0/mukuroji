@@ -503,7 +503,7 @@ export function PlanView({
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
             aria-hidden="true"
-            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14' : 'ps-3'}`}
+            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14 print:ps-3' : 'ps-3'}`}
           >
             <span>{t('plan.column.wbs')}</span>
             <span>{t('plan.column.title')}</span>

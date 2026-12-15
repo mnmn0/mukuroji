@@ -77,7 +77,7 @@ export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExpo
 
 /** Texts the plan's image prints, already translated. */
 export type PlanImageLabels = {
-  /** Title printed above the chart. */
+  /** Title printed above the chart; it should name the period with years, as columns show only months and days. */
   title: string
   /** Heading of the label column. */
   labelHeader: string
@@ -85,7 +85,7 @@ export type PlanImageLabels = {
 
 /** Days per timeline column: one day while the plan is short, a week once it is long. */
 const PLAN_IMAGE_DAY_LIMIT = 92
-const PLAN_IMAGE_DAY_COLUMN_WIDTH = 24
+const PLAN_IMAGE_DAY_COLUMN_WIDTH = 34
 const PLAN_IMAGE_WEEK_COLUMN_WIDTH = 56
 const PLAN_IMAGE_LABEL_WIDTH = 360
 const PLAN_IMAGE_ROW_HEIGHT = 32
@@ -97,7 +97,8 @@ const PLAN_IMAGE_INDENT = 14
 
 /**
  * Draws the plan's timeline as one image: each line's planned bar and its baseline, with today
- * marked. A short plan has a column per day, a long one a column per week.
+ * marked. A short plan has a column per day, a long one a column per week. Columns name the month
+ * where it starts, so the title carries the years.
  *
  * @param rows - Plan lines in display order.
  * @param window - Dates the timeline covers.
@@ -120,7 +121,8 @@ export function createPlanGanttImage(
     const startDate = addDays(window.startDate, index * daysPerColumn)
     const endDate = addDays(startDate, daysPerColumn - 1)
     return {
-      label: daysPerColumn === 1 ? String(Number(startDate.slice(8))) : formatMonthDay(startDate),
+      // A day column names its month on the first column and on each month's first day.
+      label: daysPerColumn === 1 && index > 0 && startDate.slice(8) !== '01' ? String(Number(startDate.slice(8))) : formatMonthDay(startDate),
       isToday: startDate <= today && today <= endDate,
       isNonWorking: false,
     }

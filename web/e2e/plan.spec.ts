@@ -1075,7 +1075,7 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   const svgFile = await svgDownload
   expect(svgFile.suggestedFilename()).toBe('plan-2026-12-03.svg')
   const svg = await readFile(await svgFile.path(), 'utf8')
-  expect(svg).toContain('計画（2026-12-03 時点）')
+  expect(svg).toMatch(/計画 2026-\d{2}-\d{2}〜20\d{2}-\d{2}-\d{2}（2026-12-03 時点）/u)
   expect(svg).toContain('Build the plan screen')
 
   const pngDownload = page.waitForEvent('download')
@@ -1100,6 +1100,19 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   await expect(page.getByTestId('plan-print-title')).toHaveText('計画（2026-12-03 時点）')
   await expect(page.getByTestId('plan-project-records-unavailable').getByRole('button')).toBeHidden()
   await expect(page.getByTestId('plan-scope-team')).toBeHidden()
+  // Without the selection column on paper, the heading starts where the lines start.
+  const origins = await page.getByTestId('plan-rows').evaluate((list) => {
+    const heading = list.previousElementSibling
+    const line = list.querySelector('[data-testid="plan-row"]')
+    return [
+      heading ? getComputedStyle(heading).paddingInlineStart : 'heading',
+      line ? getComputedStyle(line).paddingInlineStart : 'line',
+      heading?.getBoundingClientRect().left,
+      line?.getBoundingClientRect().left,
+    ]
+  })
+  expect(origins[0]).toBe(origins[1])
+  expect(origins[2]).toBe(origins[3])
   await expect(page.getByLabel('メインサイドバー')).toBeHidden()
 
   await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))

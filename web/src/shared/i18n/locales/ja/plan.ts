@@ -36,6 +36,7 @@ export const planMessages = {
   'plan.export.baselineEnd': 'ベースライン終了日',
   'plan.export.baselineDelay': 'ベースラインからの遅れ（日）',
   'plan.export.title': '計画（{date} 時点）',
+  'plan.export.imageTitle': '計画 {start}〜{end}（{date} 時点）',
   'plan.export.imageTooLarge': '行や期間が多すぎて PNG にできません。SVG 画像で書き出してください。',
   'plan.views.configurationError': 'チームの設定を読めなかったため、保存ビューを開けません。標準の計画を出しています。',
   'plan.noProjects': 'このチームにはプロジェクトがありません。',

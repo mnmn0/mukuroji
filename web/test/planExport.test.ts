@@ -70,8 +70,18 @@ describe('plan export', () => {
     expect(image.svg).toContain('Plan (as of 2026-12-03)')
     expect(image.svg).toContain('1 Release')
     expect(image.svg).toContain('1.1 Ship')
-    // 14 day columns of 24px after the 360px label column.
-    expect(image.width).toBeGreaterThanOrEqual(360 + 14 * 24)
+    // Day columns name the month on the first column and on each month's first day.
+    expect(image.svg).toContain('>12/1<')
+    expect(image.svg).toContain('>2<')
+    const crossing = createPlanGanttImage([parent], { startDate: '2026-12-30', endDate: '2027-01-02' }, '2026-12-03', {
+      title: 'Plan',
+      labelHeader: 'Task',
+    })
+    expect(crossing.svg).toContain('>12/30<')
+    expect(crossing.svg).toContain('>31<')
+    expect(crossing.svg).toContain('>1/1<')
+    // 14 day columns of 34px after the 360px label column.
+    expect(image.width).toBeGreaterThanOrEqual(360 + 14 * 34)
   })
 
   test('switches to week columns once the plan is longer than about three months', () => {
@@ -83,8 +93,8 @@ describe('plan export', () => {
       title: 'Plan',
       labelHeader: 'Task',
     })
-    // 90 days by day is 2,160px; 396 days by week is 57 columns of 56px.
-    expect(short.width).toBeGreaterThanOrEqual(360 + 90 * 24)
+    // 90 days by day is 3,060px; 396 days by week is 57 columns of 56px.
+    expect(short.width).toBeGreaterThanOrEqual(360 + 90 * 34)
     expect(long.width).toBeLessThan(360 + 60 * 56 + 200)
     expect(long.svg).toContain('12/1')
   })
