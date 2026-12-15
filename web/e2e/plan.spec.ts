@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import {
   AUTOMATION_SCHEMA_VERSION,
@@ -1050,4 +1051,60 @@ test('Issue #866: keeps saved views closed while the Team settings cannot be rea
   await expect(page.getByTestId('plan-views-configuration-error')).toHaveCount(0)
   await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: /進行中/ })).toBeVisible()
   await expect(rows).toHaveCount(1)
+})
+
+test('Issue #866: downloads the plan as a table and an image, and prints only the plan', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  const output = page.getByTestId('plan-output')
+  await expect(output).toBeVisible()
+
+  const csvDownload = page.waitForEvent('download')
+  await page.getByTestId('plan-export-table-csv').click()
+  const csvFile = await csvDownload
+  expect(csvFile.suggestedFilename()).toMatch(/^plan-\d{8}\.csv$/u)
+  const csv = await readFile(await csvFile.path(), 'utf8')
+  expect(csv).toContain('ベースライン開始日')
+  expect(csv).toContain('Build the plan screen')
+  expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18,2026-12-07,2026-12-15,3,Push the build back: 2026-12-10 に移動')
+
+  const svgDownload = page.waitForEvent('download')
+  await page.getByTestId('plan-export-svg').click()
+  const svgFile = await svgDownload
+  expect(svgFile.suggestedFilename()).toBe('plan-2026-12-03.svg')
+  const svg = await readFile(await svgFile.path(), 'utf8')
+  expect(svg).toContain('計画（2026-12-03 時点）')
+  expect(svg).toContain('Build the plan screen')
+
+  const pngDownload = page.waitForEvent('download')
+  await page.getByTestId('plan-export-png').click()
+  const png = await readFile(await (await pngDownload).path())
+  expect([...png.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  await expect(page.getByTestId('plan-export-image-error')).toHaveCount(0)
+
+  await page.evaluate(() => {
+    window.print = () => {
+      const root = document.querySelector<HTMLElement>('[data-print-root="plan"]')
+      document.body.dataset.e2ePrinted = [document.documentElement.dataset.printTarget, root?.dataset.printPaper].join(',')
+    }
+  })
+  await page.getByTestId('plan-print-a4').click()
+  await expect(page.locator('body')).toHaveAttribute('data-e2e-printed', 'plan,a4')
+
+  await page.emulateMedia({ media: 'print' })
+  await expect(page.getByTestId('plan-row').first()).toBeVisible()
+  await expect(output).toBeHidden()
+  await expect(page.getByTestId('plan-print-title')).toHaveText('計画（2026-12-03 時点）')
+  await expect(page.getByTestId('plan-project-records-unavailable').getByRole('button')).toBeHidden()
+  await expect(page.getByTestId('plan-scope-team')).toBeHidden()
+  await expect(page.getByLabel('メインサイドバー')).toBeHidden()
+  await page.screenshot({ path: test.info().outputPath('plan-print.png'), fullPage: true })
+
+  await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+  await expect(page.locator('html')).not.toHaveAttribute('data-print-target', /.*/)
+  await page.emulateMedia({ media: 'screen' })
+  await expect(output).toBeVisible()
+  await expect(page.getByTestId('plan-print-title')).toBeHidden()
 })

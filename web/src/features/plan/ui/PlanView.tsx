@@ -12,6 +12,7 @@ import {
   type BulkOperationSelection,
 } from '../../../bulk-operations/model/bulkOperation'
 import type { PlanBulkHandlers } from '../mutations/usePlanBulkEdit'
+import { PlanOutputButtons } from './PlanOutputButtons'
 import { BulkOperationToolbar, type BulkOperationProjectOption } from '../../../bulk-operations/ui/BulkOperationToolbar'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
@@ -299,11 +300,13 @@ export function PlanView({
   }
 
   return (
-    <section className="grid gap-3" data-testid="plan" ref={sectionRef}>
+    <section className="grid gap-3" data-print-root="plan" data-testid="plan" ref={sectionRef}>
+      <p className="hidden text-sm font-semibold print:block" data-testid="plan-print-title">{t('plan.export.title').replace('{date}', today)}</p>
       <div className="flex flex-wrap items-center gap-3">
         {onScopeChange ? (
           <div
             aria-label={t('plan.scope.label')}
+            data-print-hidden=""
             className="inline-flex overflow-hidden rounded-[7px] border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)]"
             role="group"
           >
@@ -327,7 +330,7 @@ export function PlanView({
           </div>
         ) : null}
         {onScopeChange && scope.kind === 'project' ? (
-          <label className="flex items-center gap-2 text-sm" htmlFor={projectSelectId}>
+          <label className="flex items-center gap-2 text-sm" data-print-hidden="" htmlFor={projectSelectId}>
             <span className="sr-only">{t('plan.project.label')}</span>
             <select
               className="workbench-input min-h-[44px] px-2 text-sm"
@@ -345,6 +348,7 @@ export function PlanView({
         {onLayoutChange ? (
           <div
             aria-label={t('plan.layout.label')}
+            data-print-hidden=""
             className="inline-flex overflow-hidden rounded-[7px] border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)]"
             role="group"
           >
@@ -366,7 +370,7 @@ export function PlanView({
             ))}
           </div>
         ) : null}
-        <label className="flex min-h-[44px] items-center gap-2 text-sm">
+        <label className="flex min-h-[44px] items-center gap-2 text-sm" data-print-hidden="">
           <input
             checked={includeCompleted}
             data-testid="plan-include-completed"
@@ -379,6 +383,7 @@ export function PlanView({
         {onCreate ? (
           <button
             className="workbench-button-primary min-h-[44px] px-4 text-sm font-semibold"
+            data-print-hidden=""
             data-testid="plan-create"
             onClick={onCreate}
             type="button"
@@ -387,14 +392,14 @@ export function PlanView({
           </button>
         ) : null}
       </div>
-      {viewControls}
+      {viewControls ? <div data-print-hidden="">{viewControls}</div> : null}
       {onScopeChange && projects.length === 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-no-projects">{t('plan.noProjects')}</p>
       ) : null}
       {plan.failedProjectCount > 0 ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-project-records-unavailable" role="status">
           <span>{t('plan.projectRecordsUnavailable').replace('{count}', String(plan.failedProjectCount))}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-print-hidden="" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -402,7 +407,7 @@ export function PlanView({
       {plan.hierarchyUnavailable ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-hierarchy-unavailable" role="status">
           <span>{t('plan.hierarchyUnavailable')}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-print-hidden="" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -420,19 +425,22 @@ export function PlanView({
         />
       ) : null}
       {layout === 'timeline' && scheduleChange && plan.rows.some((row) => row.planned) ? (
-        <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
+        <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-print-hidden="" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
       ) : null}
       {plan.annotationsLoading && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-annotations-loading" role="status">
           {t('plan.annotationsLoading')}
         </p>
       ) : null}
+      {layout === 'timeline' && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
+        <PlanOutputButtons printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(timeline ? { timeline } : {})} />
+      ) : null}
       {/*
         The toolbar stays mounted when a change empties the plan or the calendar is shown, so its
         result and undo remain; the calendar only hides it, as its lines have no checkboxes.
       */}
       {bulkEdit ? (
-        <div className={bulkSelectable ? undefined : 'hidden'} data-testid="plan-bulk-toolbar">
+        <div className={bulkSelectable ? undefined : 'hidden'} data-print-hidden="" data-testid="plan-bulk-toolbar">
         <BulkOperationToolbar
           key={scopeKey}
           onApply={bulkEdit.handlers.apply}
@@ -491,7 +499,7 @@ export function PlanView({
           weekStartDay={weekStartDay}
         />
       ) : (
-        <div className="workbench-panel overflow-x-auto">
+        <div className="workbench-panel overflow-x-auto" data-print-overflow="">
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
             aria-hidden="true"
@@ -511,7 +519,7 @@ export function PlanView({
                 // The scope is part of the key, so a drag begun in another scope never carries over.
                 <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
                   {bulkSelectable ? (
-                    <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center">
+                    <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center" data-print-hidden="">
                       <input
                         aria-label={`${t('bulk.selectItem')}: ${row.workItem.title}`}
                         checked={selectedKeys.has(createBulkItemIdentity(row.workItem.teamId, row.workItem.id))}

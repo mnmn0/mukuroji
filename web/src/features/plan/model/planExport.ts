@@ -1,0 +1,175 @@
+import type { TaskViewExportTable } from '../../../task-views/model/taskViewExport'
+import {
+  createTaskGanttImage,
+  type TaskGanttImage,
+  type TaskGanttImageBar,
+  type TaskGanttImageColumn,
+} from '../../../tasks/model/taskGanttImage'
+import { addDays, countDaysBetween, type PlanDateRange, type PlanRow } from './planRows'
+
+/** Headings and texts the plan's exports print, already translated. */
+export type PlanExportLabels = {
+  /** WBS column heading. */
+  wbs: string
+  /** Work Item key column heading. */
+  key: string
+  /** Task column heading. */
+  title: string
+  /** Assignee column heading. */
+  assignee: string
+  /** Planned start column heading. */
+  start: string
+  /** Planned end column heading. */
+  end: string
+  /** Baseline start column heading. */
+  baselineStart: string
+  /** Baseline end column heading. */
+  baselineEnd: string
+  /** Days behind the baseline column heading. */
+  baselineDelay: string
+  /** Changes awaiting approval column heading. */
+  pending: string
+  /** Text of a move awaiting approval, with `{date}`. */
+  pendingMove: string
+  /** Text of a new end awaiting approval, with `{date}`. */
+  pendingResize: string
+}
+
+/**
+ * Lays the plan's lines out as a table for a CSV or Excel download: one line per Work Item with
+ * its WBS number, dates, baseline, and changes awaiting approval.
+ *
+ * @param rows - Plan lines in display order.
+ * @param labels - Translated headings and texts.
+ * @returns The table to download.
+ */
+export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExportLabels): TaskViewExportTable {
+  return {
+    columns: [
+      labels.wbs,
+      labels.key,
+      labels.title,
+      labels.assignee,
+      labels.start,
+      labels.end,
+      labels.baselineStart,
+      labels.baselineEnd,
+      labels.baselineDelay,
+      labels.pending,
+    ],
+    rows: rows.map((row) => [
+      row.wbsNumber ?? '',
+      row.workItem.key ?? '',
+      row.workItem.title,
+      row.workItem.assigneeName || row.workItem.assigneeEmail || '',
+      row.planned?.startDate ?? '',
+      row.planned?.endDate ?? '',
+      row.baseline?.startDate ?? '',
+      row.baseline?.endDate ?? '',
+      row.baselineEndDelayDays === undefined ? '' : String(row.baselineEndDelayDays),
+      row.pendingChanges
+        .map((change) => `${change.title}: ${(change.type === 'move' ? labels.pendingMove : labels.pendingResize).replace('{date}', change.date)}`)
+        .join(' / '),
+    ]),
+  }
+}
+
+/** Texts the plan's image prints, already translated. */
+export type PlanImageLabels = {
+  /** Title printed above the chart. */
+  title: string
+  /** Heading of the label column. */
+  labelHeader: string
+}
+
+/** Days per timeline column: one day while the plan is short, a week once it is long. */
+const PLAN_IMAGE_DAY_LIMIT = 92
+const PLAN_IMAGE_DAY_COLUMN_WIDTH = 24
+const PLAN_IMAGE_WEEK_COLUMN_WIDTH = 56
+const PLAN_IMAGE_LABEL_WIDTH = 360
+const PLAN_IMAGE_ROW_HEIGHT = 32
+const PLAN_IMAGE_BAR_TOP = 6
+const PLAN_IMAGE_BAR_HEIGHT = 14
+const PLAN_IMAGE_BASELINE_TOP = 23
+const PLAN_IMAGE_BASELINE_HEIGHT = 5
+const PLAN_IMAGE_INDENT = 14
+
+/**
+ * Draws the plan's timeline as one image: each line's planned bar and its baseline, with today
+ * marked. A short plan has a column per day, a long one a column per week.
+ *
+ * @param rows - Plan lines in display order.
+ * @param window - Dates the timeline covers.
+ * @param today - Today as `YYYY-MM-DD`.
+ * @param labels - Translated title and heading.
+ * @returns The image as SVG with its size.
+ */
+export function createPlanGanttImage(
+  rows: readonly PlanRow[],
+  window: PlanDateRange,
+  today: string,
+  labels: PlanImageLabels,
+): TaskGanttImage {
+  const totalDays = countDaysBetween(window.startDate, window.endDate) + 1
+  const daysPerColumn = totalDays <= PLAN_IMAGE_DAY_LIMIT ? 1 : 7
+  const columnWidth = daysPerColumn === 1 ? PLAN_IMAGE_DAY_COLUMN_WIDTH : PLAN_IMAGE_WEEK_COLUMN_WIDTH
+  const dayWidth = columnWidth / daysPerColumn
+  const columnCount = Math.ceil(totalDays / daysPerColumn)
+  const columns: TaskGanttImageColumn[] = Array.from({ length: columnCount }, (_, index) => {
+    const startDate = addDays(window.startDate, index * daysPerColumn)
+    const endDate = addDays(startDate, daysPerColumn - 1)
+    return {
+      label: daysPerColumn === 1 ? String(Number(startDate.slice(8))) : formatMonthDay(startDate),
+      isToday: startDate <= today && today <= endDate,
+      isNonWorking: false,
+    }
+  })
+  /** Places a date range on the image's timeline. */
+  const place = (range: PlanDateRange) => {
+    const left = Math.max(0, countDaysBetween(window.startDate, range.startDate)) * dayWidth
+    const right = Math.min(totalDays, countDaysBetween(window.startDate, range.endDate) + 1) * dayWidth
+    return { left, width: Math.max(dayWidth, right - left) }
+  }
+  const todayOffset = countDaysBetween(window.startDate, today)
+  return createTaskGanttImage({
+    title: labels.title,
+    labelHeader: labels.labelHeader,
+    labelWidth: PLAN_IMAGE_LABEL_WIDTH,
+    columns,
+    columnWidth,
+    rows: rows.map((row) => {
+      const bars: TaskGanttImageBar[] = []
+      if (row.planned) {
+        const mode = row.workItem.schedule.mode
+        bars.push({
+          kind: mode === 'milestone' || mode === 'due-date' ? mode : 'date-range',
+          top: PLAN_IMAGE_BAR_TOP,
+          height: PLAN_IMAGE_BAR_HEIGHT,
+          ...place(row.planned),
+        })
+      }
+      if (row.baseline) {
+        bars.push({ kind: 'baseline', top: PLAN_IMAGE_BASELINE_TOP, height: PLAN_IMAGE_BASELINE_HEIGHT, ...place(row.baseline) })
+      }
+      return {
+        kind: 'task',
+        label: [row.wbsNumber, row.workItem.title].filter(Boolean).join(' '),
+        indent: row.depth * PLAN_IMAGE_INDENT,
+        bars,
+      }
+    }),
+    rowTops: Array.from({ length: rows.length + 1 }, (_, index) => index * PLAN_IMAGE_ROW_HEIGHT),
+    externalLaneHeight: 0,
+    ...(todayOffset >= 0 && todayOffset < totalDays ? { todayX: (todayOffset + 0.5) * dayWidth } : {}),
+  })
+}
+
+/**
+ * Writes a date as `M/D`.
+ *
+ * @param date - Date as `YYYY-MM-DD`.
+ * @returns The month and day without leading zeros.
+ */
+function formatMonthDay(date: string): string {
+  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`
+}

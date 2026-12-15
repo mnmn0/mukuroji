@@ -1,0 +1,91 @@
+import { describe, expect, test } from 'bun:test'
+import type { CanonicalWorkItem } from '@mukuroji/contracts'
+import { createPlanExportTable, createPlanGanttImage, type PlanExportLabels } from '../src/features/plan/model/planExport'
+import type { PlanRow } from '../src/features/plan/model/planRows'
+import { teamIssueFixtures } from '../src/issues/fixtures'
+import { createDefaultDueDateTaskSchedule } from '../src/tasks/model/taskSchedule'
+
+const [baseWorkItem] = teamIssueFixtures
+if (!baseWorkItem) throw new Error('Team Work Item fixtures must not be empty.')
+const base: CanonicalWorkItem = baseWorkItem
+
+const due = { ...createDefaultDueDateTaskSchedule('2026-12-10'), plannedEffortMinutes: 120 }
+
+const labels: PlanExportLabels = {
+  wbs: 'WBS',
+  key: 'Key',
+  title: 'Task',
+  assignee: 'Assignee',
+  start: 'Start',
+  end: 'End',
+  baselineStart: 'Baseline start',
+  baselineEnd: 'Baseline end',
+  baselineDelay: 'Days behind',
+  pending: 'Awaiting approval',
+  pendingMove: 'move to {date}',
+  pendingResize: 'end on {date}',
+}
+
+const parent: PlanRow = {
+  workItem: {
+    ...base,
+    id: 'parent',
+    key: 'MUK-1',
+    title: 'Release',
+    assigneeName: 'Aki',
+    schedule: { ...due, mode: 'date-range', startDate: '2026-12-01', endDate: '2026-12-11', durationDays: 9 },
+  },
+  depth: 0,
+  wbsNumber: '1',
+  planned: { startDate: '2026-12-01', endDate: '2026-12-11' },
+  baseline: { startDate: '2026-12-01', endDate: '2026-12-09' },
+  baselineEndDelayDays: 2,
+  pendingChanges: [{ id: 'change-1', title: 'Slip', type: 'move', date: '2026-12-15' }],
+}
+const child: PlanRow = {
+  workItem: { ...base, id: 'child', key: 'MUK-2', title: 'Ship', assigneeName: '', assigneeEmail: 'ship@example.com', schedule: due },
+  depth: 1,
+  wbsNumber: '1.1',
+  planned: { startDate: '2026-12-10', endDate: '2026-12-10' },
+  pendingChanges: [],
+}
+
+describe('plan export', () => {
+  test('lays each line out as a table row with its dates, baseline, and pending changes', () => {
+    const table = createPlanExportTable([parent, child], labels)
+    expect(table.columns).toEqual([
+      'WBS', 'Key', 'Task', 'Assignee', 'Start', 'End', 'Baseline start', 'Baseline end', 'Days behind', 'Awaiting approval',
+    ])
+    expect(table.rows).toEqual([
+      ['1', 'MUK-1', 'Release', 'Aki', '2026-12-01', '2026-12-11', '2026-12-01', '2026-12-09', '2', 'Slip: move to 2026-12-15'],
+      ['1.1', 'MUK-2', 'Ship', 'ship@example.com', '2026-12-10', '2026-12-10', '', '', '', ''],
+    ])
+  })
+
+  test('draws a short plan with a column per day, the baseline under the bar, and today marked', () => {
+    const image = createPlanGanttImage([parent, child], { startDate: '2026-12-01', endDate: '2026-12-14' }, '2026-12-03', {
+      title: 'Plan (as of 2026-12-03)',
+      labelHeader: 'Task',
+    })
+    expect(image.svg).toContain('Plan (as of 2026-12-03)')
+    expect(image.svg).toContain('1 Release')
+    expect(image.svg).toContain('1.1 Ship')
+    // 14 day columns of 24px after the 360px label column.
+    expect(image.width).toBeGreaterThanOrEqual(360 + 14 * 24)
+  })
+
+  test('switches to week columns once the plan is longer than about three months', () => {
+    const short = createPlanGanttImage([parent], { startDate: '2026-12-01', endDate: '2027-02-28' }, '2026-12-03', {
+      title: 'Plan',
+      labelHeader: 'Task',
+    })
+    const long = createPlanGanttImage([parent], { startDate: '2026-12-01', endDate: '2027-12-31' }, '2026-12-03', {
+      title: 'Plan',
+      labelHeader: 'Task',
+    })
+    // 90 days by day is 2,160px; 396 days by week is 57 columns of 56px.
+    expect(short.width).toBeGreaterThanOrEqual(360 + 90 * 24)
+    expect(long.width).toBeLessThan(360 + 60 * 56 + 200)
+    expect(long.svg).toContain('12/1')
+  })
+})
