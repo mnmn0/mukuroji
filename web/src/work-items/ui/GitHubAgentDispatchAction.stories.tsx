@@ -58,8 +58,27 @@ export const BlockedNotReady: Story = {
   },
 }
 
-/** After the hand-off, the action links to the repository's GitHub Actions page. */
+/**
+ * After the hand-off, the action links to the repository's GitHub Actions page. The options read
+ * again report the hand-off pending, as they do after the real request.
+ */
 export const Dispatched: Story = {
+  render: function DispatchedStory(args) {
+    const [options, setOptions] = useState(args.options)
+    const onDispatch: GitHubAgentDispatchActionProps['onDispatch'] = args.onDispatch
+    /**
+     * Hands off as the args do, then reads the options as the server reports them afterwards.
+     *
+     * @param repositoryId - Repository the request names.
+     * @returns The outcome the args give.
+     */
+    async function dispatch(repositoryId: string) {
+      const outcome = await onDispatch(repositoryId)
+      setOptions({ status: 'loaded', value: { available: false, blockedReason: 'dispatch-pending', repositories: agentRunDispatchRepositoryFixtures.slice(0, 1) } })
+      return outcome
+    }
+    return <GitHubAgentDispatchAction {...args} onDispatch={dispatch} options={options} />
+  },
   play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement)
     await userEvent.click(canvas.getByRole('button', { name: 'GitHub の agent に渡す' }))

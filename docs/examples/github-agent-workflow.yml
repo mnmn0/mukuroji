@@ -2,7 +2,7 @@
 # 使い方は docs/guide/coding-agent.md の「GitHub Actions の agent に渡す」を見てください。
 #
 # repository の .github/workflows/mukuroji-agent.yml にコピーし、MUKUROJI_ORIGIN、MUKUROJI_GITHUB_APP_BOT と
-# mcp.mjs の version・SHA-256 を書き換えます。secret ANTHROPIC_API_KEY と、repository への Claude GitHub App
+# mcp.mjs の version・SHA-256、MUKUROJI_CHECK_TOOLS を書き換えます。secret ANTHROPIC_API_KEY と、repository への Claude GitHub App
 # （https://github.com/apps/claude）の install が要ります。
 #
 # client_payload は repository に書き込める人や App が送れる値です。`${{ github.event.client_payload.* }}`
@@ -39,6 +39,10 @@ jobs:
       MUKUROJI_MCP_VERSION: 1.0.0
       MUKUROJI_MCP_SHA256: 0000000000000000000000000000000000000000000000000000000000000000
       MUKUROJI_MCP_RELEASE_REPOSITORY: mnmn0/mukuroji
+      # agent が変更を確かめる install・build・test の command。この repository で使うものに書き換える。
+      # ここにない command は断られ、agent は変更を確かめられない（claude-code-action は allowed_bots を
+      # 使うと、許可にない tool を断る）。例は npm の repository。
+      MUKUROJI_CHECK_TOOLS: Bash(npm ci),Bash(npm run build:*),Bash(npm run lint:*),Bash(npm test:*)
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
 
@@ -112,7 +116,7 @@ jobs:
           # Claude の subscription を使うなら、代わりに claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: |
             --mcp-config ${{ runner.temp }}/mukuroji-mcp.json
-            --allowedTools mcp__mukuroji__get_configuration,mcp__mukuroji__get_task,mcp__mukuroji__list_progress,mcp__mukuroji__list_task_questions,mcp__mukuroji__list_task_documents,mcp__mukuroji__read_document,mcp__mukuroji__start_task,mcp__mukuroji__heartbeat,mcp__mukuroji__report_progress,mcp__mukuroji__move_task,mcp__mukuroji__complete_task,mcp__mukuroji__finish_run,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*)
+            --allowedTools mcp__mukuroji__get_configuration,mcp__mukuroji__get_task,mcp__mukuroji__list_progress,mcp__mukuroji__list_task_questions,mcp__mukuroji__list_task_documents,mcp__mukuroji__read_document,mcp__mukuroji__start_task,mcp__mukuroji__heartbeat,mcp__mukuroji__report_progress,mcp__mukuroji__move_task,mcp__mukuroji__complete_task,mcp__mukuroji__finish_run,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),${{ env.MUKUROJI_CHECK_TOOLS }}
           prompt: |
             You are working on the Mukuroji Work Item ${{ env.MUKUROJI_WORK_ITEM_KEY }} with the mukuroji MCP server.
             Its ID is ${{ env.MUKUROJI_WORK_ITEM_ID }}: pass the ID, not the key, as taskId to the mukuroji tools.
