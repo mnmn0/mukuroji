@@ -10,6 +10,7 @@ import {
   createWorkItemAgentCostLimitRequest,
   readWorkItemAgentCostLimitDisplay,
 } from '../src/features/agent-settings/model/workItemAgentCostLimit'
+import { formatWorkItemCostLimitInput } from '../src/features/agent-settings/model/workItemCostLimitInput'
 import type { WorkItemAgentCostLimitSaveFeedback } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
 import { WorkItemAgentCostLimitBlock } from '../src/features/agent-settings/ui/WorkItemAgentCostLimitBlock'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -55,6 +56,12 @@ describe('Work Item AI cost limit input', () => {
     expect(createWorkItemAgentCostLimitRequest('12.5', 3)).toEqual({ expectedRevision: 3, limitMicroUsd: 12_500_000 })
     expect(createWorkItemAgentCostLimitRequest(' 0.01 ', 0)).toEqual({ expectedRevision: 0, limitMicroUsd: 10_000 })
     expect(createWorkItemAgentCostLimitRequest('1000000', 0)?.limitMicroUsd).toBe(1_000_000_000_000)
+  })
+
+  test('saves a stored limit unchanged, since every limit is a whole number of cents', () => {
+    for (const limitMicroUsd of [10_000, 12_340_000, 999_999_990_000]) {
+      expect(createWorkItemAgentCostLimitRequest(formatWorkItemCostLimitInput(limitMicroUsd), 2)).toEqual({ expectedRevision: 2, limitMicroUsd })
+    }
   })
 
   test('refuses a blank, zero, malformed, or too large amount', () => {

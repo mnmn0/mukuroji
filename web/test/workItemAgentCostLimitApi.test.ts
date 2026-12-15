@@ -70,6 +70,8 @@ describe('Work Item AI cost limit response validation', () => {
       { ...manager, amounts: 'none' },
       { ...manager, amounts: { ...manager.amounts, effectiveLimitMicroUsd: 0 } },
       { ...manager, amounts: { ...manager.amounts, teamLimitMicroUsd: 1_000_000_000_001 } },
+      // A limit is a whole number of cents, so the editor can show a stored one unchanged.
+      { ...manager, amounts: { ...manager.amounts, workItemLimitMicroUsd: 5_000_001 } },
       { ...manager, amounts: { ...manager.amounts, workItemLimitMicroUsd: '5' } },
       { ...manager, amounts: { ...manager.amounts, spentMicroUsd: -1 } },
     ]
