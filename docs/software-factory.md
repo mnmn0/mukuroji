@@ -334,18 +334,22 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
   （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
-- 判定は Run ごとに、後ろにまだ行がある page の終わりの sort key と、そこまでの Run の費用を
-  `work-item-cost-read#<workItemId>` 行に残し、次の判定はそこから読み進める。Run の最後の page は残さず毎回読み直す
-  （いちばん新しい行には遅れた telemetry がまだ届くため）。1 page に収まる Run は残さないので、そうした Work Item では
-  行を書かない。行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置
-  だけで二重には数えない。Run を閉じた時刻が残した key より前なら、その Run は最初から読み直す。
+- 判定は Run ごとに、page の終わりの sort key と、そこまでの Run の費用を `work-item-cost-read#<workItemId>` 行に
+  残し、次の判定はそこから読み進める。残せるのは key の先頭の bucket 開始が判定の 15 分前までに終わった key だけで
+  （`WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES`）、それを満たすいちばん新しい page の終わりを残す。それより
+  新しい行は毎回読み直す。新しい行には同じ bucket への足し込みや遅れた export がまだ届き、時計が進んだ他の instance は
+  最大 5 分先の行を書くため（最後の page が1行のことや、後ろに行がなくても `LastEvaluatedKey` が返ることがあるので、
+  page の数では幅にならない）。読み直す行は instance と model の組1つで約 120 行なので、20 page の予算を使い切る
+  ことはない。1 page に収まる Run と新しい行しかない Run は残さないので、そうした Work Item では行を書かない。
+  行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
+  二重には数えない。Run を閉じた時刻が残した key より前なら、その Run は最初から読み直す。
 - 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
   `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
   report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
 - 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
-  届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。残した位置より前の bucket に
-  後から足された usage（ADR 0061 の足し込みや遅れた export）も数えない。位置は最後の page より前にしか置かないので、
-  漏れるのは 1 page 分以上遅れて届いた分だけで、上限を少し超えてから止まる幅に入る。
+  届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。event の時刻（agent の時計）から
+  15 分以内に保存された usage は必ず数える。それより遅れて保存された usage（受信側は 7 日前まで受け付ける）は、
+  その bucket より先へ位置を進めた判定のあとに届くと数えない。Run の一覧の usage には出る。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
   （印の行の読み書きと usage の読み取りでは `503 temporarily_unavailable`）。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら

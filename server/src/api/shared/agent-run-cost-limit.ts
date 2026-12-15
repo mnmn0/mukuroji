@@ -2,6 +2,7 @@ import {
   agentUsageRunBucketRange,
   createAgentRunCostLimitExceededError,
   createAgentRunCostStillCountingError,
+  formatUsageBucketStart,
   isWorkItemCostLimitReached,
   resolveWorkItemCostLimit,
   type StoredAgentRun,
@@ -29,6 +30,21 @@ export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
  * reads on from there.
  */
 export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
+
+/**
+ * Minutes before a check by which a usage bucket must have ended for the check to save a checkpoint
+ * at one of its rows (ADR 0149). Later checks never read the rows up to a checkpoint again, so usage
+ * stored at or before it afterwards, as a new row or added to an existing one, is not counted. Usage
+ * is stamped by the agent's clock: the receiver accepts clocks up to 5 minutes ahead, the same skew is
+ * allowed behind, and 10 more minutes cover an export interval of up to a minute and the exporter's
+ * retries. Usage stored within 15 minutes of its time is therefore always counted; usage stored later,
+ * which the receiver accepts for 7 days, is missed if a check saved a checkpoint past its bucket first.
+ *
+ * Every check reads the newer rows again: 15 minutes, and up to 5 ahead, are about 120 rows per
+ * instance and model of the member. A page of about 1,700 rows holds them for 14 instance and model
+ * pairs, and the page budget for more than 280, so reading them again does not keep a check counting.
+ */
+export const WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES = 15
 
 /** Runs read in one page of a Work Item's run history. */
 const runPageSize = 100
@@ -74,10 +90,11 @@ async function listCostedWorkItemRuns(directoryId: string, teamId: string, workI
  * end, so the reads stop once the cost reaches the limit or once
  * {@link WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES} pages past the runs' first pages were read.
  *
- * Each run's read starts where the saved progress of earlier checks left it, and every page with more
- * rows after it moves the run's checkpoint there, so a check that the budget stopped leaves the next
- * one less to read. The last page of a range is read again by every check: its rows are the newest,
- * where late telemetry still arrives. A check that moved a checkpoint saves the progress.
+ * Each run's read starts where the saved progress of earlier checks left it, and the run's checkpoint
+ * moves to the end of each page whose last bucket ended {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES}
+ * before the check, so a check that the budget stopped leaves the next one less to read. Newer rows,
+ * where late telemetry still arrives and other instances with fast clocks write ahead, are read again
+ * by every check. A check that moved a checkpoint saves the progress.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -100,6 +117,9 @@ async function compareWorkItemAgentCost(
     store.getWorkItemCostReadProgress(directoryId, teamId, workItemId),
   ])
   const saved = new Map(progress?.runs.map((checkpoint) => [checkpoint.runId, checkpoint]))
+  // Usage sort keys begin with the bucket start (`bucketStart#instanceIdHash#model`), so a key sorts
+  // before this bucket start exactly when its bucket ended at least the margin before the check.
+  const settledBefore = formatUsageBucketStart(now.getTime() - WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES * 60_000)
   // Shared by the concurrent run reads; each looks at them before it asks for another page.
   let costMicroUsd = 0
   let followUpPagesLeft = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES
@@ -123,7 +143,8 @@ async function compareWorkItemAgentCost(
       costMicroUsd += page.costMicroUsd
       runCostMicroUsd += page.costMicroUsd
       if (page.resumeAfter === undefined) break
-      checkpoint = { runId: run.runId, recordKey: page.resumeAfter, costMicroUsd: runCostMicroUsd }
+      // Page ends come in key order, so the checkpoint stays at the newest one old enough to keep.
+      if (page.resumeAfter < settledBefore) checkpoint = { runId: run.runId, recordKey: page.resumeAfter, costMicroUsd: runCostMicroUsd }
       if (costMicroUsd >= limitMicroUsd) break
       if (followUpPagesLeft === 0) {
         stoppedByPageBudget = true

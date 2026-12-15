@@ -2137,7 +2137,10 @@ describe('Agent Run reports', () => {
   })
 
   test('saves how far a report\'s cost check read when the page budget stops it, without marking or failing the report (ADR 0149)', async () => {
-    const { store, held, report } = configureReport()
+    const { store, held: fresh, report } = configureReport()
+    // An hour of usage, so its pages are older than the margin a checkpoint keeps from new usage.
+    const held = { ...fresh, startedAt: new Date(Date.now() - 3_600_000).toISOString() }
+    store.seed(held)
     const { queries } = serveUsagePages([{ run: held, pageCosts: Array.from({ length: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 2 }, () => 1) }])
     limitTeamCost(store, 5_000_000)
     expect(await report({ message: 'Tests pass' }, 'report-counting')).toMatchObject({ report: { sequence: 1 }, run: { state: 'active' } })
@@ -3992,15 +3995,13 @@ function limitTeamCost(
  * DynamoDB: the rows of its key range in key order, after its start key, one row a page.
  *
  * @param served - Each run with the cost of each of its pages, in key order.
- * @returns The usage queries the store sent, in order, and the sort key of the row each page served.
+ * @returns The usage queries the store sent, in order, the sort key of the row each page served, and
+ * a function that stores another row, as a later export would.
  */
 function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: readonly number[] }[]) {
   const rows = served
-    .flatMap(({ run, pageCosts }) => pageCosts.map((costMicroUsd, index) => {
-      const bucket = createUsageBucket(run, costMicroUsd, 20 + index * 10)
-      return { ...bucket, recordKey: agentUsageRecordKey(bucket) }
-    }))
-    .sort((left, right) => left.recordKey < right.recordKey ? -1 : 1)
+    .flatMap(({ run, pageCosts }) => pageCosts.map((costMicroUsd, index) => createUsageBucket(run, costMicroUsd, 20 + index * 10)))
+    .map((bucket) => ({ ...bucket, recordKey: agentUsageRecordKey(bucket) }))
   const queries: Record<string, unknown>[] = []
   const servedKeys: string[] = []
   const client: AgentRunUsageDocumentClient = {
@@ -4018,8 +4019,9 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
       const { ':from': from, ':until': until } = values
       if (typeof from !== 'string' || typeof until !== 'string') throw new Error('The query names no key range.')
       const after = typeof startKey.recordKey === 'string' ? startKey.recordKey : undefined
-      const [row, ...rest] = rows.filter((candidate) =>
-        candidate.recordKey >= from && candidate.recordKey <= until && (after === undefined || candidate.recordKey > after))
+      const [row, ...rest] = rows
+        .filter((candidate) => candidate.recordKey >= from && candidate.recordKey <= until && (after === undefined || candidate.recordKey > after))
+        .sort((left, right) => left.recordKey < right.recordKey ? -1 : 1)
       if (row === undefined) return { Items: [] }
       servedKeys.push(row.recordKey)
       return {
@@ -4029,7 +4031,18 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
     },
   }
   setTestAppDependencies({ agentRunUsage: new DynamoDbAgentRunUsageStore(client, 'DeveloperPlatformTable') })
-  return { queries, servedKeys }
+  /**
+   * Stores one more usage row.
+   *
+   * @param bucket - Usage bucket of the row.
+   * @returns The row's sort key.
+   */
+  const addRow = (bucket: ReturnType<typeof createUsageBucket>) => {
+    const recordKey = agentUsageRecordKey(bucket)
+    rows.push({ ...bucket, recordKey })
+    return recordKey
+  }
+  return { queries, servedKeys, addRow }
 }
 
 describe('Work Item AI cost limit (ADR 0149)', () => {
@@ -4102,6 +4115,43 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
   async function costLimitedWorkItemIds() {
     const service = createCanonicalPublicAgentRunService()
     return (await runWithTestAppDependencies(() => service.getContext(credential, 'core-team'))).costLimitedWorkItemIds
+  }
+
+  /**
+   * Seeds an active run of the caller on the Work Item, started after the earlier run finished.
+   *
+   * @param store - Store that holds the runs.
+   * @param minutesAgo - Minutes since the run started, under the hour since the earlier run finished.
+   * @returns The run.
+   */
+  function seedActiveRun(store: InMemoryAgentRunStore, minutesAgo: number): StoredAgentRun {
+    const run = createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 3,
+      leaseMinutes: 30,
+      now: new Date(Date.now() - minutesAgo * 60_000),
+    })
+    store.seed(run)
+    return run
+  }
+
+  /**
+   * Checks the Work Item's AI cost against the Team limit now, as after a report.
+   *
+   * @param store - Store that holds the Team settings.
+   * @returns How the cost compares with the limit.
+   */
+  async function checkCost(store: InMemoryAgentRunStore) {
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    return runWithTestAppDependencies(() =>
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', 'refero', settings, new Date()))
   }
 
   test('refuses a start once the cost reached the Team limit, names no amount, and lists the Work Item in the agent context', async () => {
@@ -4321,6 +4371,53 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(saves).toEqual([true, false])
     // Thirty pages of $0.10 stay under $5 only if the pages both checks read are counted once.
     expect(await check()).toBe('under')
+  })
+
+  test('keeps no checkpoint at usage newer than the margin, so usage that arrives below rows another instance stamped ahead is counted', async () => {
+    const { store } = await configureSpentWorkItem(0)
+    const active = seedActiveRun(store, 50)
+    const { queries, addRow } = serveUsagePages([{ run: active, pageCosts: [100_000, 100_000] }])
+    // Another instance of the same member, its clock 4 minutes ahead, wrote the newest rows, so the
+    // second-to-last page ends at a row stamped in the future.
+    const ahead = { ...active, instanceIdHash: hashAgentInstanceId('desktop-1'), startedAt: new Date(Date.now() + 4 * 60_000).toISOString() }
+    addRow(createUsageBucket(ahead, 100_000, 0))
+    addRow(createUsageBucket(ahead, 100_000, 10))
+    limitTeamCost(store, 5_000_000)
+    expect(await checkCost(store)).toBe('under')
+    const settledKey = agentUsageRecordKey(createUsageBucket(active, 0, 30))
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toEqual([{ runId: active.runId, recordKey: settledKey, costMicroUsd: 200_000 }])
+
+    // The run's own usage of this moment arrives after the check, below the rows stamped ahead.
+    const before = queries.length
+    addRow(createUsageBucket({ ...active, startedAt: new Date().toISOString() }, 5_000_000, 0))
+    expect(await checkCost(store)).toBe('newly-reached')
+    expect(queries.slice(before).find((query) => query.ExclusiveStartKey !== undefined))
+      .toMatchObject({ ExclusiveStartKey: { recordKey: settledKey } })
+  })
+
+  test('reads a run again from its start once it closed before its checkpoint, and drops checkpoints of runs it no longer lists', async () => {
+    const { store } = await configureSpentWorkItem(0)
+    const active = seedActiveRun(store, 50)
+    const { queries } = serveUsagePages([{ run: active, pageCosts: [10_000, 1_000_000, 1_000_000, 1_000_000] }])
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', [{
+      runId: 'run-no-longer-listed', recordKey: agentUsageRecordKey(createUsageBucket(active, 0, 20)), costMicroUsd: 1,
+    }], 0)
+    limitTeamCost(store, 5_000_000)
+    expect(await checkCost(store)).toBe('under')
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs).toEqual([{
+      runId: active.runId, recordKey: agentUsageRecordKey(createUsageBucket(active, 0, 40)), costMicroUsd: 2_010_000,
+    }])
+
+    // The run closes in the bucket of its second row, before its checkpoint, so only its first row is
+    // left in its range. Under the lowered limit, any cost from the checkpoint would reach it.
+    store.seed(finishAgentRun(active, 'paused', 'agent', new Date(Date.parse(active.startedAt) + 30_000)))
+    limitTeamCost(store, 1_000_000)
+    const before = queries.length
+    expect(await checkCost(store)).toBe('under')
+    // One query for each run, each from the start of its range.
+    expect(queries.slice(before)).toHaveLength(2)
+    expect(queries.slice(before).every((query) => query.ExclusiveStartKey === undefined)).toBe(true)
   })
 
   test('lifts the mark when a manager raises the Team limit above it, and keeps it when the limit is lowered', async () => {

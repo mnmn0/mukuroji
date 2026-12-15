@@ -127,9 +127,9 @@ export type AgentUsageCostPage = {
   /** Estimated cost in millionths of US dollars of the page's buckets of the instance. */
   costMicroUsd: number
   /**
-   * Sort key of the page's last row, of any instance, when the range has rows past this page; absent
-   * on the last page. Reading on sends one more query, and a later read passed this key as `after`
-   * starts with the next page.
+   * Sort key of the page's last row, of any instance, when DynamoDB returned a `LastEvaluatedKey`,
+   * which it may do even when no row of the range follows; absent on the last page. Reading on sends
+   * one more query, and a later read passed this key as `after` starts with the next page.
    */
   resumeAfter?: string
 }

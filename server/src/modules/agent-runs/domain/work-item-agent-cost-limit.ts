@@ -43,8 +43,9 @@ export type WorkItemAgentCostRunCheckpoint = {
   /** Run whose usage was read. */
   runId: string
   /**
-   * Sort key of the member's usage row, of any instance, that ended a page with more rows after it.
-   * The next read of the run starts after it.
+   * Sort key of the member's usage row, of any instance, that ended a page with more rows after it,
+   * in a bucket that ended long enough before the check that saved it for no more usage to arrive at
+   * or before the key. The next read of the run starts after it.
    */
   recordKey: string
   /** Estimated cost in millionths of US dollars of the run's instance in the rows up to the key. */
