@@ -99,7 +99,7 @@ export function PlanView({
   const projectSelectId = useId()
   const planWindow = resolvePlanWindow(plan.rows)
   const liveTimeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
-  const [draft, setDraft] = useState<{ rowKey: string; draft: PlanBarDraft }>()
+  const [draft, setDraft] = useState<{ rowKey: string; revision: number; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
   const [frozenTimeline, setFrozenTimeline] = useState<PlanDateRange>()
   const changing = draft !== undefined || pending !== undefined
@@ -122,6 +122,12 @@ export function PlanView({
     setEditedScopeKey(scopeKey)
     setDraft(undefined)
     setPending(undefined)
+  }
+
+  // A change is made against the dates the bar had when it began: if a reload brings another
+  // version of the Work Item, the change is dropped rather than moved onto the new dates.
+  if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision)) {
+    setDraft(undefined)
   }
 
   // Focus moves into the review when it opens and back to the changed Work Item when it closes,
@@ -317,7 +323,8 @@ export function PlanView({
               const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
               const editable = Boolean(scheduleChange && row.planned && !pending)
               return (
-                <li className="border-b border-[var(--workbench-border)] last:border-b-0" key={rowKey}>
+                // The scope is part of the key, so a drag begun in another scope never carries over.
+                <li className="border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
@@ -327,8 +334,8 @@ export function PlanView({
                     {...(timeline ? { timeline } : {})}
                     {...(editable ? {
                       edit: {
-                        ...(draft?.rowKey === rowKey ? { draft: draft.draft } : {}),
-                        onDraft: (next: PlanBarDraft | undefined) => setDraft(next ? { rowKey, draft: next } : undefined),
+                        ...(draft?.rowKey === rowKey && draft.revision === row.workItem.revision ? { draft: draft.draft } : {}),
+                        onDraft: (next: PlanBarDraft | undefined) => setDraft(next ? { rowKey, revision: row.workItem.revision, draft: next } : undefined),
                         onCommit: (next: PlanBarDraft) => reviewDraft(row, next),
                       },
                     } : {})}
@@ -584,6 +591,8 @@ type PlanBarGesture = {
   trackWidth: number
   /** Range the timeline covered when the drag began. */
   timeline: PlanDateRange
+  /** Revision of the Work Item when the drag began; a reload with another one drops the drag. */
+  revision: number
 }
 
 /** Props of {@link PlanTrack}. */
@@ -641,7 +650,7 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
     event.currentTarget.setPointerCapture(event.pointerId)
     // The scale is fixed for the whole drag, so a reload that widens the timeline does not change
     // how far the same pointer movement moves the bar.
-    gesture.current = { kind, startX: event.clientX, days: 0, trackWidth: trackRef.current?.clientWidth ?? 0, timeline }
+    gesture.current = { kind, startX: event.clientX, days: 0, trackWidth: trackRef.current?.clientWidth ?? 0, timeline, revision: row.workItem.revision }
     edit.onDraft({ kind, days: 0 })
     stopEscapeListener.current?.()
     /** Cancels the drag when Esc is pressed, wherever the focus is. */
@@ -658,6 +667,10 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
   const moveDrag = (event: PointerEvent<HTMLElement>) => {
     const current = gesture.current
     if (!edit || !current) return
+    if (current.revision !== row.workItem.revision) {
+      cancelDrag()
+      return
+    }
     const days = pixelsToPlanDays(event.clientX - current.startX, current.trackWidth, current.timeline)
     if (days === current.days) return
     gesture.current = { ...current, days }
@@ -672,7 +685,7 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
     gesture.current = undefined
     stopEscapeListener.current?.()
     stopEscapeListener.current = undefined
-    if (current.days === 0) edit.onDraft(undefined)
+    if (current.days === 0 || current.revision !== row.workItem.revision) edit.onDraft(undefined)
     else edit.onCommit({ kind: current.kind, days: current.days })
   }
 
@@ -816,6 +829,8 @@ function listMonthStarts(timeline: PlanDateRange): string[] {
       month = 1
       year += 1
     }
+    // Dates end with the year 9999, and a five-digit year would sort before the end date.
+    if (year > 9999) break
     const date = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`
     if (date > timeline.endDate) break
     months.push(date)
