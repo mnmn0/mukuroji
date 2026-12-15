@@ -49,6 +49,8 @@ export const codingAgentMessages = {
   'agents.handoff.github.failed.githubRejected': 'GitHub が受け付けませんでした。GitHub App に Contents の Read and write 権限があり、install 先で承認されているかを管理者に確かめてください。',
   'agents.handoff.github.failed.githubUnavailable': 'GitHub に接続できませんでした。しばらくしてからもう一度お試しください。',
   'agents.handoff.github.failed.failed': '渡せませんでした。もう一度お試しください。',
+  'agents.handoff.github.unanswered': '応答が届かず、渡せたかどうか分かりません。同じ依頼を送り直すと結果が分かります。二重には渡りません。',
+  'agents.handoff.github.resend': '同じ依頼を送り直す',
   'agents.handoff.brief.title': 'mukuroji 作業引き継ぎ',
   'agents.handoff.brief.scope': 'これは表示中の保存済みタスクのスナップショットです。担当の変更や着手の記録は行っていません。',
   'agents.handoff.brief.task': 'タスク',

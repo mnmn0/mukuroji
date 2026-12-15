@@ -1,9 +1,10 @@
+import { useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { agentRunDispatchRepositoryFixtures } from '../agentRunFixtures'
 import type { AgentRunDispatchOutcome } from '../mutations/useDispatchWorkItemToAgent'
-import { GitHubAgentDispatchAction } from './GitHubAgentDispatchAction'
+import { GitHubAgentDispatchAction, type GitHubAgentDispatchActionProps } from './GitHubAgentDispatchAction'
 
 const [webRepository] = agentRunDispatchRepositoryFixtures
 const actionsUrl = 'https://github.com/acme/onboarding-web/actions'
@@ -80,6 +81,42 @@ export const GitHubRejected: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'GitHub の agent に渡す' }))
     await expect(canvas.getByRole('alert')).toHaveTextContent('GitHub が受け付けませんでした。')
     await expect(canvas.getByRole('button', { name: 'GitHub の agent に渡す' })).toBeEnabled()
+  },
+}
+
+/**
+ * No answer arrived, and the options read again report the hand-off pending. The action still
+ * offers to send the same request again, which returns the recorded dispatch.
+ */
+export const Unanswered: Story = {
+  render: function UnansweredStory(args) {
+    const [options, setOptions] = useState(args.options)
+    const onDispatch: GitHubAgentDispatchActionProps['onDispatch'] = args.onDispatch
+    /**
+     * Hands off as the args do, then reads the options as the server reports them afterwards.
+     *
+     * @param repositoryId - Repository the request names.
+     * @returns The outcome the args give.
+     */
+    async function dispatch(repositoryId: string) {
+      const outcome = await onDispatch(repositoryId)
+      setOptions({ status: 'loaded', value: { available: false, blockedReason: 'dispatch-pending', repositories: agentRunDispatchRepositoryFixtures.slice(0, 1) } })
+      return outcome
+    }
+    return <GitHubAgentDispatchAction {...args} onDispatch={dispatch} options={options} />
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    args.onDispatch.mockResolvedValueOnce({ status: 'unanswered', repositoryId: '100200300' })
+    await userEvent.click(canvas.getByRole('button', { name: 'GitHub の agent に渡す' }))
+    await expect(canvas.getByRole('alert')).toHaveTextContent('応答が届かず、渡せたかどうか分かりません。')
+    const resend = canvas.getByRole('button', { name: '同じ依頼を送り直す' })
+    await expect(resend).toBeEnabled()
+    await expect(resend).toHaveFocus()
+    await expect(canvas.queryByRole('button', { name: 'GitHub の agent に渡す' })).toBeNull()
+    await userEvent.click(resend)
+    await expect(args.onDispatch).toHaveBeenNthCalledWith(2, '100200300')
+    await expect(canvas.getByRole('link', { name: 'GitHub Actions で進み具合を見る（新しいタブ）' })).toHaveAttribute('href', actionsUrl)
   },
 }
 

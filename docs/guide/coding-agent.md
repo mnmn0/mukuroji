@@ -150,8 +150,12 @@ workflow で実装して pull request を開き、ほかの agent と同じ MCP 
    Contents を **Read and write** にし、install 先で承認しておく（[GitHub 連携](../github-integration.md)）。
 2. repository を Team に link している（Project なしの link か、タスクの Project への link）。
 3. repository に [`docs/examples/github-agent-workflow.yml`](../examples/github-agent-workflow.yml) を
-   `.github/workflows/mukuroji-agent.yml` としてコピーし、次の 3 つを書き換えて default branch に入れる。
+   `.github/workflows/mukuroji-agent.yml` としてコピーし、次の 4 つを書き換えて default branch に入れる。
    - `MUKUROJI_ORIGIN`: Mukuroji の origin（例: `https://mukuroji.example.com`）。ほかの origin から来た依頼は断ります。
+   - `MUKUROJI_GITHUB_APP_BOT`: 管理者が設定した GitHub App の bot の名前。App の公開ページ
+     `https://github.com/apps/<slug>` の `<slug>` に `[bot]` を付けたもの（例: `my-mukuroji[bot]`）。
+     Mukuroji はこの App で workflow を始めるので、Claude Code の action に `allowed_bots` として渡します。
+     ほかの actor が始めた run は断ります。
    - `MUKUROJI_MCP_VERSION`: 使う `mcp.mjs` の version（GitHub Release の `mcp-v<version>`）。
    - `MUKUROJI_MCP_SHA256`: その Release の `mcp.mjs.sha256` にある値。値が違えば workflow は `mcp.mjs` を起動しません。
 4. repository の secret に `ANTHROPIC_API_KEY`（Claude の subscription なら `CLAUDE_CODE_OAUTH_TOKEN`）を置き、
@@ -184,6 +188,10 @@ workflow で実装して pull request を開き、ほかの agent と同じ MCP 
 押した後に **GitHub が受け付けませんでした** と出たときは、GitHub App の Contents 権限か、install 先での承認が
 足りません。**GitHub に接続できませんでした** と出たときは、少し待ってからもう一度押します。どちらの場合もすぐに
 渡し直せます。
+
+通信が切れて応答が届かなかったときは、渡せたかどうか分からない旨と **同じ依頼を送り直す** だけが出ます。押すと
+同じ repository に同じ依頼を送り直し、渡せていれば **GitHub Actions で進み具合を見る** のリンクが出ます。
+届いていなかった依頼はこのとき渡されます。どちらの場合も二重には渡りません。
 
 ### タスクにかかったトークンを見る
 
@@ -382,5 +390,5 @@ Run だけです。1 つの Team で読める Run には上限があります。
 | 競合エラーになる | 他の人がタスクを更新した。agent に `get_task` で最新を取り直させる |
 | タスクが提示されない | 上の「着手できないとき」。Team のエージェント設定 |
 | 止まったタスクが再開候補に出ない | Team の「再開できるステータス」にタスクの状態が含まれるか。直前の Run が失敗・解放で終わっていないか |
-| GitHub の agent に渡したのに workflow が始まらない | repository の default branch に workflow のファイルがあるか。`MUKUROJI_ORIGIN`・`MUKUROJI_MCP_SHA256` と secret。Actions の log の `::error::` |
+| GitHub の agent に渡したのに workflow が始まらない | repository の default branch に workflow のファイルがあるか。`MUKUROJI_ORIGIN`・`MUKUROJI_GITHUB_APP_BOT`・`MUKUROJI_MCP_SHA256` と secret。Actions の log の `::error::`（Mukuroji から渡した run が `This run was started by <actor>` で止まったら、その `<actor>` を `MUKUROJI_GITHUB_APP_BOT` に書く） |
 | workflow が「Mukuroji refused the exchange」で止まる | 渡してから 30 分を過ぎた、同じ依頼をもう引き換えた、担当や個人 API key の権限が変わった。30 分たってから渡し直す |

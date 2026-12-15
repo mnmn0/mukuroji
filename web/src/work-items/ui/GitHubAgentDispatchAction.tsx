@@ -32,6 +32,22 @@ export type GitHubAgentDispatchActionProps = {
   t: (key: MessageKey) => string
 }
 
+/** Where the hand-off sent from this action stands. */
+type GitHubAgentDispatchProgress =
+  | {
+      /** Nothing was sent yet. */
+      status: 'idle'
+    }
+  | {
+      /** A request is on its way. */
+      status: 'sending'
+      /** Repository the request names. */
+      repositoryId: string
+      /** Whether it sends an unanswered request again, so the action keeps offering only that retry. */
+      resending: boolean
+    }
+  | AgentRunDispatchOutcome
+
 /** Reasons the action explains; a deployment without a GitHub App shows no action at all. */
 type ExplainedBlockedReason = Exclude<AgentRunDispatchBlockedReason, 'github-app-not-configured'>
 
@@ -58,7 +74,9 @@ const failureKeys: Record<AgentRunDispatchFailure, MessageKey> = {
  * candidate repository it is one click; with several the member chooses one first. When the server
  * reports a reason, the action stays visible but disabled with that reason, except on a deployment
  * without a GitHub App, where nothing is shown. After the hand-off it links to the repository's
- * Actions page.
+ * Actions page. When no answer arrived, the hand-off may have happened and the options may already
+ * report it pending, so the action offers only to send that request again, whatever the options say;
+ * the server answers it with the recorded dispatch.
  *
  * @param props - Options read state, the hand-off, the retry, and the translator.
  * @returns The action, or nothing while loading and when GitHub is not configured.
@@ -68,10 +86,46 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
   const reasonId = useId()
   const radioName = useId()
   const [chosenRepositoryId, setChosenRepositoryId] = useState<string>()
-  const [result, setResult] = useState<{ status: 'idle' | 'sending' } | AgentRunDispatchOutcome>({ status: 'idle' })
-  // The button that had focus is gone after the hand-off, so focus moves to the link that replaces it.
-  // A stable callback runs only when the link mounts, so later renders do not take focus again.
-  const focusOnMount = useCallback((node: HTMLAnchorElement | null) => node?.focus(), [])
+  const [result, setResult] = useState<GitHubAgentDispatchProgress>({ status: 'idle' })
+  // The button that had focus is gone after the request, so focus moves to the link or button that
+  // replaces it. A stable callback runs only when that element mounts, so later renders do not take focus again.
+  const focusOnMount = useCallback((node: HTMLElement | null) => node?.focus(), [])
+  const sending = result.status === 'sending'
+
+  /**
+   * Sends a request and shows its outcome; does nothing while another one is on its way.
+   *
+   * @param repositoryId - Repository the request names.
+   * @param resending - Whether it sends an unanswered request again.
+   */
+  async function send(repositoryId: string, resending: boolean) {
+    if (sending) return
+    setResult({ status: 'sending', repositoryId, resending })
+    setResult(await onDispatch(repositoryId))
+  }
+
+  const unansweredRepositoryId = result.status === 'unanswered' || (result.status === 'sending' && result.resending)
+    ? result.repositoryId
+    : undefined
+  if (unansweredRepositoryId !== undefined) {
+    return (
+      <GitHubAgentDispatchSection t={t} titleId={titleId}>
+        <p className="text-xs leading-5 text-fg-red-700" role="alert">{t('agents.handoff.github.unanswered')}</p>
+        <div>
+          <button
+            className="workbench-button-secondary min-h-[44px] px-3"
+            data-testid="github-agent-dispatch-resend"
+            disabled={sending}
+            onClick={() => void send(unansweredRepositoryId, true)}
+            ref={focusOnMount}
+            type="button"
+          >
+            {t(sending ? 'agents.handoff.github.sending' : 'agents.handoff.github.resend')}
+          </button>
+        </div>
+      </GitHubAgentDispatchSection>
+    )
+  }
 
   if (options.status === 'loading') return null
   if (options.status === 'failed') {
@@ -115,14 +169,6 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
     ? repositories[0]
     : repositories.find((repository) => repository.repositoryId === chosenRepositoryId)
   const blockedKey = blockedReason === undefined ? undefined : blockedReasonKeys[blockedReason]
-  const sending = result.status === 'sending'
-
-  /** Sends the hand-off once and shows its outcome. */
-  async function dispatch() {
-    if (!selected || sending) return
-    setResult({ status: 'sending' })
-    setResult(await onDispatch(selected.repositoryId))
-  }
 
   return (
     <GitHubAgentDispatchSection t={t} titleId={titleId}>
@@ -165,7 +211,9 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
           className="workbench-button-secondary min-h-[44px] px-3"
           data-testid="github-agent-dispatch-action"
           disabled={!value.available || !selected || sending}
-          onClick={() => void dispatch()}
+          onClick={() => {
+            if (selected) void send(selected.repositoryId, false)
+          }}
           type="button"
         >
           {t(sending ? 'agents.handoff.github.sending' : 'agents.handoff.github.action')}

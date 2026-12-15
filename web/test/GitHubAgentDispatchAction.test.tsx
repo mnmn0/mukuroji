@@ -121,18 +121,40 @@ describe('dispatchWorkItemToAgent', () => {
     }
   }
 
-  test('retries a lost request with the same key, so the server replays the recorded dispatch', async () => {
-    const requests = respondWith(new TypeError('Failed to fetch'), { status: 201, body: created })
+  test('reports a request without an answer as unanswered, and sends it again with the same key', async () => {
+    const requests = respondWith(
+      new TypeError('Failed to fetch'),
+      { status: 500, body: { code: 'InternalServerError', message: 'Failed.' } },
+      { status: 201, body: created },
+    )
     const runner = createMutationRequestRunner()
     const { input, refreshes } = createInput()
-    expect(await dispatchWorkItemToAgent(runner, input, '100200300')).toEqual({ status: 'failed', reason: 'failed' })
+    expect(await dispatchWorkItemToAgent(runner, input, '100200300')).toEqual({ status: 'unanswered', repositoryId: '100200300' })
+    expect(await dispatchWorkItemToAgent(runner, input, '100200300')).toEqual({ status: 'unanswered', repositoryId: '100200300' })
     expect(await dispatchWorkItemToAgent(runner, input, '100200300')).toEqual({
       status: 'dispatched', repository: 'acme/onboarding-web', actionsUrl: created.actionsUrl,
     })
     const keys = requests.map((request) => new Headers(request.init?.headers).get('Idempotency-Key'))
     expect(keys[0]).toBeTruthy()
+    expect(keys).toEqual([keys[0], keys[0], keys[0]])
+    expect(requests.map((request) => request.init?.body)).toEqual(Array(3).fill(JSON.stringify({ repositoryId: '100200300' })))
+    expect(refreshes.count).toBe(3)
+  })
+
+  test('ends the key of an unanswered request once the server answers it', async () => {
+    const requests = respondWith(
+      new TypeError('Failed to fetch'),
+      { status: 409, body: { code: 'AgentDispatchBlocked', message: 'Blocked.', blockedReason: 'not-ready' } },
+      { status: 201, body: created },
+    )
+    const runner = createMutationRequestRunner()
+    const { input } = createInput()
+    expect(await dispatchWorkItemToAgent(runner, input, '100200300')).toEqual({ status: 'unanswered', repositoryId: '100200300' })
+    expect(await dispatchWorkItemToAgent(runner, input, '100200300')).toEqual({ status: 'failed', reason: 'changed' })
+    expect((await dispatchWorkItemToAgent(runner, input, '100200300')).status).toBe('dispatched')
+    const keys = requests.map((request) => new Headers(request.init?.headers).get('Idempotency-Key'))
     expect(keys[1]).toBe(keys[0])
-    expect(refreshes.count).toBe(2)
+    expect(keys[2]).not.toBe(keys[0])
   })
 
   test('sends a new key after GitHub refused the dispatch, and names each refusal', async () => {

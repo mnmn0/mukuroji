@@ -9,7 +9,7 @@ import { WorkItemConfigurationApiError } from '../api/errors'
  * - `changed`: the Work Item, its settings, or the repository link changed, and the options were read again.
  * - `github-rejected`: GitHub refused the event, usually because the GitHub App lacks Contents write.
  * - `github-unavailable`: GitHub could not be reached.
- * - `failed`: anything else, including a lost connection.
+ * - `failed`: any other answer from the server, or no session to send with.
  */
 export type AgentRunDispatchFailure = 'changed' | 'github-rejected' | 'github-unavailable' | 'failed'
 
@@ -22,6 +22,16 @@ export type AgentRunDispatchOutcome =
       repository: string
       /** GitHub Actions page of the repository. */
       actionsUrl: string
+    }
+  | {
+      /**
+       * No answer arrived (a lost connection or a server error), so the hand-off may have happened.
+       * Sending the same repository again reuses the Idempotency-Key: the server returns the recorded
+       * dispatch, or hands the Work Item off now if the request never arrived.
+       */
+      status: 'unanswered'
+      /** Repository of the unanswered request. */
+      repositoryId: string
     }
   | {
       /** The hand-off did not happen. */
@@ -72,9 +82,10 @@ function readDispatchFailure(error: unknown): AgentRunDispatchFailure {
 }
 
 /**
- * Hands a Work Item to a coding agent on GitHub Actions. A retry after a lost connection reuses the
- * Idempotency-Key, so the server returns the recorded dispatch instead of sending a second event;
- * any answer from the server ends the key. The options are read again either way.
+ * Hands a Work Item to a coding agent on GitHub Actions. When no answer arrives, the outcome is
+ * `unanswered` and the Idempotency-Key is kept: sending the same repository again returns the
+ * recorded dispatch instead of sending a second event. Any answer from the server ends the key. The
+ * options are read again either way.
  *
  * @param runner - Keeps the request's Idempotency-Key for retries.
  * @param input - Session, Work Item, and the options refresh.
@@ -96,6 +107,7 @@ export async function dispatchWorkItemToAgent(
     )
     return { status: 'dispatched', repository: dispatch.repository, actionsUrl }
   } catch (error) {
+    if (!isDefinitiveAnswer(error)) return { status: 'unanswered', repositoryId }
     return { status: 'failed', reason: readDispatchFailure(error) }
   } finally {
     // A failed refresh must not change the outcome the server gave.

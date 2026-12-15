@@ -49,6 +49,8 @@ export const codingAgentMessages = {
   'agents.handoff.github.failed.githubRejected': 'GitHub refused the hand-off. Ask an administrator to check that the GitHub App has Contents read and write access and that the installation approved it.',
   'agents.handoff.github.failed.githubUnavailable': 'GitHub could not be reached. Try again in a moment.',
   'agents.handoff.github.failed.failed': 'The task was not handed off. Try again.',
+  'agents.handoff.github.unanswered': 'No answer arrived, so it is not known whether the task was handed off. Send the same request again to find out; it is not handed off twice.',
+  'agents.handoff.github.resend': 'Send the same request again',
   'agents.handoff.brief.title': 'mukuroji task handoff',
   'agents.handoff.brief.scope': 'This is a snapshot of the visible saved task. No assignment change or task start has been recorded.',
   'agents.handoff.brief.task': 'Task',
