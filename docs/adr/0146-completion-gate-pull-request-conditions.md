@@ -33,6 +33,7 @@ agent の自己申告だけで Work Item を完了にできる。
   （`repository-not-allowed`、`no-connector`、`not-accessible`、`unsupported-provider`、`unavailable`）、
   report を読み切れなかった、または 1 回で確かめる 20 件より多く報告された（`incomplete`）、
   GitHub・GitLab の pull request として読めない URL が `pull-request` として報告された（`unrecognizedCount`）、
+  2 分より古い状態を provider の一時的な障害で読み直せなかった（表示は前の状態を出し続けるが、Gate は判定に使わない）、
   照会そのものが失敗した、照会の store を持たない実行環境（自動化の worker）で判定した、のどれか。
   `required` なら完了を拒否し、manager は ADR 0100 の override で通せる。
 - merge 済みの pull request は読み直さないとしていたが（ADR 0103）、check が `success` でないもの

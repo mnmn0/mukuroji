@@ -213,6 +213,20 @@ async function readNewestReferences(
 }
 
 /**
+ * Marks a status that could not be read again since it went stale as unavailable, for a completion
+ * Gate (ADR 0146). The display keeps showing such a status through a short provider outage, but the
+ * pull request may have changed since, so the Gate must not judge it.
+ *
+ * @param status - Status as {@link readWorkItemArtifactStatuses} returned it.
+ * @param now - Time of the read that returned it.
+ * @returns The status, or an unavailable one when it is stale.
+ */
+export function withoutStaleArtifactStatus(status: AgentRunArtifactStatus, now: Date): AgentRunArtifactStatus {
+  if (status.verification !== 'verified' || !needsRefresh(status, now)) return status
+  return createUnverifiedArtifactStatus(status, 'unavailable', now)
+}
+
+/**
  * Checks whether a stored status must be read again.
  *
  * @param status - Stored status, if any.

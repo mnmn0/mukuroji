@@ -68,7 +68,7 @@ import {
   type AutomationActionExecutorDependencies,
   workItemDependencies,
 } from './app-dependencies'
-import { readWorkItemArtifactStatuses } from './agent-run-artifact-status-access'
+import { readWorkItemArtifactStatuses, withoutStaleArtifactStatus } from './agent-run-artifact-status-access'
 import { toCognitoDirectoryErrorResponse } from './enterprise-access'
 import { readJson } from './http'
 import {
@@ -1051,13 +1051,16 @@ async function readCompletionGatePullRequests(
     const { agentRuns, agentRunArtifactStatuses, pullRequestStatusReader } = dependencies
     if (!agentRuns || !agentRunArtifactStatuses || !pullRequestStatusReader) return undefined
     const generation = await agentRuns.getPullRequestReportGeneration(directoryId, teamId, workItemId)
+    const now = new Date()
     const response = await readWorkItemArtifactStatuses(
       { directoryId, teamId, workItemId },
       { agentRuns, statuses: agentRunArtifactStatuses, reader: pullRequestStatusReader },
+      now,
     )
     return {
       pullRequests: {
-        items: response.items,
+        // A status kept through a provider outage may be out of date, so the Gate does not judge it.
+        items: response.items.map((item) => withoutStaleArtifactStatus(item, now)),
         incomplete: response.incomplete === true,
         unrecognizedCount: response.unrecognizedCount ?? 0,
       },
