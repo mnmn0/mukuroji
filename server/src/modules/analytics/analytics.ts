@@ -2092,6 +2092,12 @@ function createAnalyticsPdfLines(
     if (widget.groups.length > groups.length) {
       lines.push(`${PDF_INDENT}${messages.moreGroups(widget.groups.length - groups.length)}`)
     }
+    // An investment table holds its category breakdown in rows, with every figure of each category.
+    if (isAnalyticsInvestmentMetric(widget.metric)) {
+      for (const row of widget.rows.slice(0, PDF_MAX_GROUPS_PER_WIDGET)) {
+        lines.push(`${PDF_INDENT}${formatInvestmentPdfRow(row, messages, lookup, widget.currency)}`)
+      }
+    }
   }
   lines.push(
     '',
@@ -2099,6 +2105,34 @@ function createAnalyticsPdfLines(
     `${messages.risk}: ${messages.riskLabels[snapshot.forecast.risk]}`,
   )
   return lines
+}
+
+/**
+ * Formats one category row of an investment table for the PDF.
+ *
+ * @param row - Investment table row.
+ * @param messages - Localized export messages.
+ * @param lookup - Group label lookup.
+ * @param currency - Workspace currency of the cost figure, when known.
+ * @returns `<category> (<group>): <hours> · <person-months> · <share> · <cost>`, with a missing figure shown as unavailable.
+ */
+function formatInvestmentPdfRow(
+  row: AnalyticsTableRow,
+  messages: AnalyticsExportMessages,
+  lookup: AnalyticsGroupLabelLookup,
+  currency: string | undefined,
+) {
+  const figure = (value: AnalyticsTableRow['values'][string] | undefined, unit: string) =>
+    typeof value === 'number' ? `${value} ${unit}`.trim() : messages.unavailable
+  const group = typeof row.values.investmentGroup === 'string' ? row.values.investmentGroup : ''
+  const category = resolveAnalyticsGroupLabel({ dimension: 'investment-category' }, { key: row.id, label: row.label }, lookup)
+  const groupLabel = resolveAnalyticsGroupLabel({ dimension: 'investment-group' }, { key: group, label: group }, lookup)
+  return `${category} (${groupLabel}): ${[
+    figure(row.values.hours, messages.unitLabels.hours),
+    figure(row.values.personMonths, messages.unitLabels['person-months']),
+    figure(row.values.share, messages.unitLabels.percent),
+    figure(row.values.cost, currency ?? ''),
+  ].join(' · ')}`
 }
 
 /**

@@ -1,12 +1,38 @@
 import { expect, test } from 'bun:test'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import {
   ANALYTICS_INVESTMENT_UNAVAILABLE_WARNING,
   analyticsSnapshotReadInvestment,
   createAnalyticsInvestmentWidgetParts,
   type AnalyticsInvestment,
 } from './analytics-investment'
-import { createAnalyticsCsv, createAnalyticsSnapshot } from './analytics'
+import { createAnalyticsCsv, createAnalyticsPdf, createAnalyticsSnapshot } from './analytics'
 import { analyticsSnapshotReadAgentCost } from './analytics-agent-usage'
+
+/** pdf.js character maps that decode the Japanese text of the PDF. */
+const pdfCMapDirectory = `${dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json')))}/cmaps/`
+
+/**
+ * Extracts the text of every page of a PDF with pdf.js.
+ *
+ * @param bytes - PDF bytes.
+ * @returns Page texts joined without separators.
+ */
+async function readPdfText(bytes: Uint8Array) {
+  const loadingTask = getDocument({ data: bytes, cMapUrl: pdfCMapDirectory, cMapPacked: true })
+  const document = await loadingTask.promise
+  const pages = await Promise.all(
+    Array.from({ length: document.numPages }, async (_, index) => {
+      const page = await document.getPage(index + 1)
+      const content = await page.getTextContent()
+      return content.items.flatMap((item) => 'str' in item ? [item.str] : []).join('')
+    }),
+  )
+  await loadingTask.destroy()
+  return pages.join('')
+}
 
 /** Two Teams' time: 160 hours of new development, 80 of operations, and 80 without a category. */
 const investment: AnalyticsInvestment = {
@@ -103,7 +129,7 @@ test('a run without the time returns only the unavailable warning, and its snaps
   expect(widerScope.permissionScopeHash).not.toBe(withTime.permissionScopeHash)
 })
 
-test('the CSV keeps every figure of an investment table row, with the cost currency', () => {
+test('the CSV and PDF keep every figure of an investment table row, with the cost currency', async () => {
   const snapshot = createAnalyticsSnapshot({
     workItems: [],
     events: [],
@@ -116,6 +142,8 @@ test('the CSV keeps every figure of an investment table row, with the cost curre
       timeZone: 'UTC',
     },
   })
+  const pdf = await readPdfText(createAnalyticsPdf(snapshot))
+  expect(pdf).toContain('Run (opex): 80 hours · 0.5 person-months · 25 % · 300000 JPY')
   const lines = createAnalyticsCsv(snapshot).split('\r\n')
   const operations = lines.find((line) => line.includes(',operations,'))
   expect(operations).toContain(',25,')
