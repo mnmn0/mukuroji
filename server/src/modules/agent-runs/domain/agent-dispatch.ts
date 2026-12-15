@@ -222,7 +222,7 @@ export function decideAgentDispatchBlock(facts: AgentDispatchFacts): AgentRunDis
   return AGENT_RUN_DISPATCH_BLOCKED_REASONS.find((reason) => applies[reason])
 }
 
-/** Stable codes of dispatch failures, which the HTTP adapter maps to statuses. */
+/** Stable codes of dispatch failures; the HTTP adapter maps them to statuses. */
 export type AgentDispatchErrorCode =
   | 'InvalidAgentDispatch'
   | 'IdempotencyKeyRequired'
@@ -234,25 +234,10 @@ export type AgentDispatchErrorCode =
   | 'AgentDispatchGitHubRejected'
   | 'AgentDispatchGitHubUnavailable'
 
-/** HTTP status of each dispatch failure. */
-const statusByCode = {
-  InvalidAgentDispatch: 400,
-  IdempotencyKeyRequired: 400,
-  IdempotencyKeyReused: 409,
-  AgentDispatchBlocked: 409,
-  AgentDispatchRepositoryNotLinked: 409,
-  AgentDispatchFailed: 409,
-  AgentDispatchConflict: 409,
-  AgentDispatchGitHubRejected: 502,
-  AgentDispatchGitHubUnavailable: 503,
-} as const satisfies Record<AgentDispatchErrorCode, number>
-
 /** Transport-independent failure of a dispatch, with a stable code. */
 export class AgentDispatchError extends Error {
   /** Stable code clients may match. */
   readonly code: AgentDispatchErrorCode
-  /** HTTP status derived from the code. */
-  readonly status: (typeof statusByCode)[AgentDispatchErrorCode]
   /** Why the dispatch is blocked; present only with `AgentDispatchBlocked`. */
   readonly blockedReason?: AgentRunDispatchBlockedReason
 
@@ -276,7 +261,6 @@ export class AgentDispatchError extends Error {
     super(message, options.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'AgentDispatchError'
     this.code = code
-    this.status = statusByCode[code]
     this.blockedReason = options.blockedReason
   }
 }

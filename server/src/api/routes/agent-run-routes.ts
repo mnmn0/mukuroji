@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono'
 import { CognitoServiceError } from '../../modules/authentication'
-import { AgentDispatchError, AgentRunError, readAgentRunId, readAnswerAgentRunReportRequest } from '../../modules/agent-runs'
+import { AgentDispatchError, AgentRunError, type AgentDispatchErrorCode, readAgentRunId, readAnswerAgentRunReportRequest } from '../../modules/agent-runs'
 import { CollaborationError } from '../../modules/collaboration'
 import { ProjectDataError } from '../../modules/directory'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
@@ -42,6 +42,19 @@ const defaultHistoryPageSize = 20
 /** Default number of reports read for a Work Item's discussion. */
 const defaultReportPageSize = 100
 
+/** HTTP status of each dispatch failure; the domain error carries only the code. */
+const AGENT_DISPATCH_STATUS_BY_CODE = {
+  InvalidAgentDispatch: 400,
+  IdempotencyKeyRequired: 400,
+  IdempotencyKeyReused: 409,
+  AgentDispatchBlocked: 409,
+  AgentDispatchRepositoryNotLinked: 409,
+  AgentDispatchFailed: 409,
+  AgentDispatchConflict: 409,
+  AgentDispatchGitHubRejected: 502,
+  AgentDispatchGitHubUnavailable: 503,
+} as const satisfies Record<AgentDispatchErrorCode, number>
+
 /**
  * Converts Agent Run route failures to safe API responses.
  *
@@ -60,12 +73,13 @@ function toAgentRunErrorResponse(c: Context, error: unknown): Response {
   // An answer saves a comment, whose authorization and condition failures keep their 403 or 409.
   if (error instanceof CollaborationError) return toCollaborationErrorResponse(c, error)
   if (error instanceof AgentDispatchError) {
-    if (error.status >= 500) console.error(error)
+    const status = AGENT_DISPATCH_STATUS_BY_CODE[error.code]
+    if (status >= 500) console.error(error)
     return c.json({
       code: error.code,
       message: error.message,
       ...(error.blockedReason === undefined ? {} : { blockedReason: error.blockedReason }),
-    }, error.status)
+    }, status)
   }
   if (!(error instanceof AgentRunError)) {
     console.error(error)
