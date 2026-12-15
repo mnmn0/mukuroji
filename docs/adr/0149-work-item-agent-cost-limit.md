@@ -18,6 +18,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 
 1. Team の Agent settings に `workItemCostLimitMicroUsd`（正の整数、micro USD、省略は上限なし）を足す。通貨は USD
    のまま換算しない（ADR 0119）。Team の設定なので保存できる人は今の Agent settings と同じ Team manager。
+   Web の Agent settings panel では USD（小数 2 桁まで）で入れる。
 2. Work Item の費用は、その Work Item の Run を新しい順に最大 1,000 件読み、各 Run の usage の
    `estimatedCostMicroUsd` を足した値とする（Run 一覧の `usageTotal` と同じ読み方）。1,000 件を超える分は数えず
    下限として扱う。上限は「超えたら次の Run を断る」ための目安で、動いている Run を途中で止めない。
@@ -37,6 +38,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    MCP の `get_next_task` はこれに入る候補を `skipped`（reason `cost_limit_exceeded`）にする。金額は返さない。
    Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていれば「区切りのよいところで handoff を
    report して Run を終える」と案内する。Public API の report 応答は閉じた schema なので field を足さない。
+   一覧は Team 単位で、caller が見られない Project の Work Item の ID も入りうる。行に Project を持たないので、
+   絞るには Work Item を1件ずつ読むことになる。出るのは ID だけで、金額も本文も出ない。
 6. 印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager（Team manager、
    その Work Item の Project の manager）に `agent-run-cost-limit` の通知を送る。通知と MCP の応答には金額を書かない。
    金額は ADR 0111 の閲覧範囲で Web の Run 一覧から見る。

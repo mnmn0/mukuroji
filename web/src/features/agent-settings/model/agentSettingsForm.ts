@@ -8,6 +8,7 @@ import {
   AGENT_SETTINGS_MAX_READY_STATUSES,
   AGENT_SETTINGS_MAX_RESUMABLE_STATUSES,
   isArtifactRepositoryPath,
+  isWorkItemCostLimitMicroUsd,
   type AgentSettings,
   type CustomFieldType,
   type UpdateAgentSettingsRequest,
@@ -53,6 +54,8 @@ export type AgentSettingsDraft = {
   acceptNewRuns: boolean
   /** Repositories whose reported pull requests are verified, one `owner/repo` per line; blank means any. */
   artifactRepositories: string
+  /** AI cost limit per Work Item in USD as typed; blank means no limit. */
+  workItemCostLimitUsd: string
 }
 
 /** Result of checking a draft against the limits the server enforces. */
@@ -81,6 +84,8 @@ export type AgentSettingsDraftValidation = {
   invalidArtifactRepositories: string[]
   /** Whether more repositories are listed than allowed. */
   tooManyArtifactRepositories: boolean
+  /** Whether the AI cost limit is blank or a positive USD amount within the limit the server accepts. */
+  workItemCostLimitValid: boolean
   /** Whether the draft may be saved. */
   valid: boolean
 }
@@ -144,7 +149,40 @@ export function createAgentSettingsDraft(settings: AgentSettings): AgentSettings
     notifyAssigneeOfRunEvents: settings.notifyAssigneeOfRunEvents,
     acceptNewRuns: settings.acceptNewRuns,
     artifactRepositories: settings.artifactRepositories.join('\n'),
+    workItemCostLimitUsd: settings.workItemCostLimitMicroUsd === undefined
+      ? ''
+      : String(settings.workItemCostLimitMicroUsd / MICRO_USD_PER_USD),
   }
+}
+
+/** Micro USD in one US dollar. */
+const MICRO_USD_PER_USD = 1_000_000
+
+/** Result of reading the typed AI cost limit. */
+type WorkItemCostLimitInput =
+  | {
+      /** The value is blank or a valid amount. */
+      valid: true
+      /** Limit in micro USD; absent when the value is blank. */
+      microUsd?: number
+    }
+  | {
+      /** The value cannot be saved. */
+      valid: false
+    }
+
+/**
+ * Reads the typed AI cost limit per Work Item: a positive USD amount with at most two decimals.
+ *
+ * @param text - Form value.
+ * @returns The limit in micro USD, no limit for a blank value, or invalid.
+ */
+function readWorkItemCostLimitInput(text: string): WorkItemCostLimitInput {
+  const trimmed = text.trim()
+  if (trimmed === '') return { valid: true }
+  if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) return { valid: false }
+  const microUsd = Math.round(Number(trimmed) * MICRO_USD_PER_USD)
+  return isWorkItemCostLimitMicroUsd(microUsd) ? { valid: true, microUsd } : { valid: false }
 }
 
 /**
@@ -196,6 +234,7 @@ export function validateAgentSettingsDraft(draft: AgentSettingsDraft): AgentSett
   const invalidArtifactRepositories = artifactRepositories.filter((repository) =>
     !isArtifactRepositoryPath(repository))
   const tooManyArtifactRepositories = artifactRepositories.length > AGENT_SETTINGS_ARTIFACT_REPOSITORIES_MAX
+  const workItemCostLimitValid = readWorkItemCostLimitInput(draft.workItemCostLimitUsd).valid
   return {
     leaseMinutesValid,
     briefBytes,
@@ -209,7 +248,8 @@ export function validateAgentSettingsDraft(draft: AgentSettingsDraft): AgentSett
     tooManyResumableStatuses,
     invalidArtifactRepositories,
     tooManyArtifactRepositories,
-    valid: leaseMinutesValid && !briefOverLimit && overLimitProjectIds.length === 0 &&
+    workItemCostLimitValid,
+    valid: workItemCostLimitValid && leaseMinutesValid && !briefOverLimit && overLimitProjectIds.length === 0 &&
       !tooManyProjectBriefs && !totalOverLimit && !tooManyReadyStatuses && !tooManyResumableStatuses &&
       invalidArtifactRepositories.length === 0 && !tooManyArtifactRepositories,
   }
@@ -219,9 +259,9 @@ export function validateAgentSettingsDraft(draft: AgentSettingsDraft): AgentSett
  * Builds the full-replacement request for a draft. Blank briefs and an empty field selection are
  * omitted, which clears them on the server.
  *
- * @param draft - Form values; the lease must be valid.
+ * @param draft - Form values; the lease and the AI cost limit must be valid.
  * @param expectedRevision - Revision the draft was edited from.
- * @returns Request body, or undefined when the lease is not valid.
+ * @returns Request body, or undefined when the lease or the AI cost limit is not valid.
  */
 export function createUpdateAgentSettingsRequest(
   draft: AgentSettingsDraft,
@@ -229,6 +269,8 @@ export function createUpdateAgentSettingsRequest(
 ): UpdateAgentSettingsRequest | undefined {
   const leaseMinutes = readLeaseMinutes(draft.leaseMinutes)
   if (leaseMinutes === undefined) return undefined
+  const costLimit = readWorkItemCostLimitInput(draft.workItemCostLimitUsd)
+  if (!costLimit.valid) return undefined
   const projectBriefs = Object.fromEntries(
     Object.entries(draft.projectBriefs).filter(([, brief]) => !isBlank(brief)),
   )
@@ -247,6 +289,7 @@ export function createUpdateAgentSettingsRequest(
     notifyAssigneeOfRunEvents: draft.notifyAssigneeOfRunEvents,
     acceptNewRuns: draft.acceptNewRuns,
     artifactRepositories: readArtifactRepositoryLines(draft.artifactRepositories),
+    ...(costLimit.microUsd === undefined ? {} : { workItemCostLimitMicroUsd: costLimit.microUsd }),
   }
 }
 
@@ -525,6 +568,18 @@ function listWorkflows(configuration: WorkItemConfiguration): WorkflowDefinition
 }
 
 /**
+ * Reads the AI cost limit of a draft for comparison, so `1.5` and `1.50` compare equal.
+ *
+ * @param text - Form value.
+ * @returns The limit in micro USD, null for no limit, or the trimmed text when it is not valid.
+ */
+function readWorkItemCostLimitComparisonValue(text: string): number | string | null {
+  const input = readWorkItemCostLimitInput(text)
+  if (!input.valid) return text.trim()
+  return input.microUsd ?? null
+}
+
+/**
  * Builds a value that is equal for drafts that would save the same settings.
  *
  * @param draft - Form values.
@@ -542,6 +597,7 @@ function createDraftComparisonKey(draft: AgentSettingsDraft): string {
     draft.notifyAssigneeOfRunEvents,
     draft.acceptNewRuns,
     readArtifactRepositoryLines(draft.artifactRepositories),
+    readWorkItemCostLimitComparisonValue(draft.workItemCostLimitUsd),
     draft.acceptanceCriteriaFieldId,
     isBlank(draft.brief) ? '' : draft.brief,
     Object.entries(draft.projectBriefs)
