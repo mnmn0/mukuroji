@@ -21,6 +21,7 @@ const meta = {
     includeCompleted: false,
     onCreate: fn(),
     onIncludeCompletedChange: fn(),
+    onLayoutChange: fn(),
     onOpenWorkItem: openWorkItem,
     onScopeChange: changeScope,
     plan: {
@@ -146,6 +147,23 @@ export const EditablePreviewLoading: Story = {
       confirm: fn(async () => undefined),
     },
   },
+}
+
+/** The plan on a month calendar; cards can be dropped on another day. */
+export const Calendar: Story = {
+  args: {
+    layout: 'calendar',
+    scheduleChange: {
+      preview: fn((): Promise<WorkItemScheduleChangePreview> => new Promise(() => undefined)),
+      confirm: fn(async () => undefined),
+    },
+  },
+}
+
+/** The calendar at phone width: only the days that hold Work Items are listed. */
+export const CalendarPhone: Story = {
+  args: { layout: 'calendar' },
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
 }
 
 /** Project plan tab: the scope is fixed, so the switch is hidden. */
