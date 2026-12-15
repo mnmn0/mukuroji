@@ -351,27 +351,17 @@ export function decideAgentDispatchExchange(
   return undefined
 }
 
-/** Stable codes of exchange failures, which the HTTP adapter maps to statuses. */
+/** Stable codes of exchange failures; the HTTP adapter maps them to statuses. */
 export type AgentDispatchExchangeErrorCode =
   | 'InvalidAgentTokenExchange'
   | 'AgentTokenExchangeRejected'
   | 'AgentTokenExchangeForbidden'
   | 'AgentTokenExchangeUnavailable'
 
-/** HTTP status of each exchange failure. */
-const exchangeStatusByCode = {
-  InvalidAgentTokenExchange: 400,
-  AgentTokenExchangeRejected: 401,
-  AgentTokenExchangeForbidden: 403,
-  AgentTokenExchangeUnavailable: 503,
-} as const satisfies Record<AgentDispatchExchangeErrorCode, number>
-
 /** Transport-independent failure of an exchange of a dispatch for the agent's credential. */
 export class AgentDispatchExchangeError extends Error {
   /** Stable code clients may match. */
   readonly code: AgentDispatchExchangeErrorCode
-  /** HTTP status derived from the code. */
-  readonly status: (typeof exchangeStatusByCode)[AgentDispatchExchangeErrorCode]
   /** Why the exchange was refused; only for the server log, never sent. */
   readonly rejection?: AgentDispatchExchangeRejection
   /** Secret-free detail for the server log, such as which token check failed; never sent. */
@@ -403,7 +393,6 @@ export class AgentDispatchExchangeError extends Error {
     super(message, options.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'AgentDispatchExchangeError'
     this.code = code
-    this.status = exchangeStatusByCode[code]
     this.rejection = options.rejection
     this.detail = options.detail
     this.forbiddenReason = options.forbiddenReason

@@ -7,7 +7,7 @@ import {
   type GitHubPullRequestInboxView,
 } from '@mukuroji/contracts'
 import type { Context, Hono } from 'hono'
-import { AgentDispatchExchangeError } from '../../modules/agent-runs'
+import { AgentDispatchExchangeError, type AgentDispatchExchangeErrorCode } from '../../modules/agent-runs'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import {
   deleteGitHubLogin,
@@ -41,6 +41,14 @@ import { enforceActiveTenantForWorkspace } from '../shared/workspace-access'
 import { exchangeGitHubAgentToken, GITHUB_AGENT_TOKEN_MAX_BODY_BYTES } from './github-agent-token-service'
 
 /** HTTP status of each GitHub integration error category. */
+/** HTTP status of each agent token exchange failure; the domain error carries only the code. */
+const AGENT_TOKEN_EXCHANGE_STATUS_BY_CODE = {
+  InvalidAgentTokenExchange: 400,
+  AgentTokenExchangeRejected: 401,
+  AgentTokenExchangeForbidden: 403,
+  AgentTokenExchangeUnavailable: 503,
+} as const satisfies Record<AgentDispatchExchangeErrorCode, number>
+
 const CATEGORY_STATUS = {
   'invalid-input': 400,
   'not-found': 404,
@@ -135,7 +143,7 @@ export function registerGitHubIntegrationRoutes(routeApp: Hono): void {
           code: error.code,
           message: error.message,
           ...(error.forbiddenReason === undefined ? {} : { reason: error.forbiddenReason }),
-        }, error.status)
+        }, AGENT_TOKEN_EXCHANGE_STATUS_BY_CODE[error.code])
       }
       // A closing or closed tenant keeps its own status.
       if (error instanceof WorkspaceAccessError) return toProjectDataErrorResponse(c, error)
