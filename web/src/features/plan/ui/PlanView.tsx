@@ -4,7 +4,15 @@ import type {
   WorkItemScheduleOperation,
   WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
+import {
+  clearSucceededBulkSelection,
+  createBulkItemIdentity,
+  updateVisibleBulkSelection,
+  type BulkOperationSelection,
+} from '../../../bulk-operations/model/bulkOperation'
+import type { BulkOperationHandlers } from '../../../bulk-operations/mutations/createBulkOperationHandlers'
+import { BulkOperationToolbar, type BulkOperationProjectOption } from '../../../bulk-operations/ui/BulkOperationToolbar'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import {
@@ -45,6 +53,16 @@ export type PlanProjectOption = {
   name: string
 }
 
+/** Bulk changes to the selected lines of the plan: status, priority, assignee, Project, or archive. */
+export type PlanBulkEdit = {
+  /** Workspace the bulk requests are scoped to. */
+  workspaceId: string
+  /** Preview, apply, retry, and undo of a bulk operation. */
+  handlers: BulkOperationHandlers
+  /** Projects the selected lines can be moved to; none hides the move. */
+  projectOptions: readonly BulkOperationProjectOption[]
+}
+
 /** Props of {@link PlanView}. */
 export type PlanViewProps = {
   /** Scope shown now. */
@@ -72,6 +90,11 @@ export type PlanViewProps = {
    * bars are drawn only.
    */
   scheduleChange?: PlanScheduleChange
+  /**
+   * Selects lines with a checkbox and changes them together, with a server preview first; without
+   * it the lines have no checkbox.
+   */
+  bulkEdit?: PlanBulkEdit
   /** Whether the plan is drawn on a timeline or on a month calendar; the timeline when omitted. */
   layout?: PlanLayout
   /** Switches the layout; without it the layout switch is hidden. */
@@ -106,6 +129,7 @@ export function PlanView({
   onCreate,
   describeWorkItem,
   scheduleChange,
+  bulkEdit,
   layout = 'timeline',
   onLayoutChange,
   weekStartDay = 1,
@@ -119,6 +143,7 @@ export function PlanView({
   const [pending, setPending] = useState<PendingScheduleChange>()
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
   const [frozenTimeline, setFrozenTimeline] = useState<PlanDateRange>()
+  const [selectedKeys, setSelectedKeys] = useState<readonly string[]>([])
   const changing = draft !== undefined || pending !== undefined
 
   // While a bar is being changed or reviewed the timeline keeps the scale it had when the change
@@ -144,12 +169,32 @@ export function PlanView({
     setEditedScopeKey(scopeKey)
     setDraft(undefined)
     setPending(undefined)
+    setSelectedKeys([])
   }
 
   // A change is made against the dates the bar had when it began: if a reload brings another
   // version of the Work Item, the change is dropped rather than moved onto the new dates.
   if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision)) {
     setDraft(undefined)
+  }
+
+  // The bulk toolbar works on the lines shown now, at the revision shown now, so a line that left
+  // the plan or changed since it was selected is sent with what the viewer last saw.
+  const visibleBulkItems = useMemo(() => plan.rows.map(createPlanBulkSelection), [plan.rows])
+  const selectedBulkItems = useMemo(() => {
+    const selected = new Set(selectedKeys)
+    return visibleBulkItems.filter((item) => selected.has(item.selectionKey))
+  }, [selectedKeys, visibleBulkItems])
+  const bulkSelectable = Boolean(bulkEdit) && layout === 'timeline'
+
+  /**
+   * Selects or clears lines for a bulk change.
+   *
+   * @param keys - Selection keys of the lines.
+   * @param selected - Whether they become selected.
+   */
+  const changeBulkSelection = (keys: string[], selected: boolean) => {
+    setSelectedKeys((current) => updateVisibleBulkSelection([...current], keys, selected))
   }
 
   // Focus moves into the review when it opens.
@@ -400,11 +445,29 @@ export function PlanView({
           weekStartDay={weekStartDay}
         />
       ) : (
+        <>
+        {bulkEdit && bulkSelectable ? (
+          <BulkOperationToolbar
+            key={scopeKey}
+            onApply={bulkEdit.handlers.apply}
+            onOperationComplete={(operation) => setSelectedKeys((current) => clearSucceededBulkSelection([...current], selectedBulkItems, operation))}
+            onPreview={bulkEdit.handlers.preview}
+            onRetry={bulkEdit.handlers.retry}
+            onUndo={bulkEdit.handlers.undo}
+            onVisibleSelectionChange={changeBulkSelection}
+            projectOptions={[...bulkEdit.projectOptions]}
+            readOnly={reviewing}
+            selectedItems={selectedBulkItems}
+            t={t}
+            visibleItems={visibleBulkItems}
+            workspaceId={bulkEdit.workspaceId}
+          />
+        ) : null}
         <div className="workbench-panel overflow-x-auto">
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
             aria-hidden="true"
-            className="grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] px-3 py-2 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden"
+            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14' : 'ps-3'}`}
           >
             <span>{t('plan.column.wbs')}</span>
             <span>{t('plan.column.title')}</span>
@@ -418,7 +481,21 @@ export function PlanView({
               const editable = Boolean(scheduleChange && row.planned && !pending)
               return (
                 // The scope is part of the key, so a drag begun in another scope never carries over.
-                <li className="border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
+                <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
+                  {bulkSelectable ? (
+                    <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center">
+                      <input
+                        aria-label={`${t('bulk.selectItem')}: ${row.workItem.title}`}
+                        checked={selectedKeys.includes(createBulkItemIdentity(row.workItem.teamId, row.workItem.id))}
+                        className="h-4 w-4"
+                        data-testid="plan-row-select"
+                        disabled={reviewing}
+                        onChange={(event) => changeBulkSelection([createBulkItemIdentity(row.workItem.teamId, row.workItem.id)], event.target.checked)}
+                        type="checkbox"
+                      />
+                    </label>
+                  ) : null}
+                  <div className="min-w-0 flex-1">
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
@@ -434,14 +511,32 @@ export function PlanView({
                       },
                     } : {})}
                   />
+                  </div>
                 </li>
               )
             })}
           </ul>
         </div>
+        </>
       )}
     </section>
   )
+}
+
+/**
+ * Describes one plan line for the bulk toolbar.
+ *
+ * @param row - Plan line.
+ * @returns The line's bulk target at the revision shown.
+ */
+function createPlanBulkSelection(row: PlanRow): BulkOperationSelection {
+  return {
+    expectedRevision: row.workItem.revision,
+    label: row.workItem.title,
+    selectionKey: createBulkItemIdentity(row.workItem.teamId, row.workItem.id),
+    teamId: row.workItem.teamId,
+    workItemId: row.workItem.id,
+  }
 }
 
 /** Bar editing of one plan line. */

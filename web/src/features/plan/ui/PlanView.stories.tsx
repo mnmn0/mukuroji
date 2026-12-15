@@ -1,4 +1,4 @@
-import type { CanonicalWorkItem, WorkItemSchedule, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
+import type { BulkOperation, BulkOperationPreview, CanonicalWorkItem, WorkItemSchedule, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../../shared/i18n/i18n'
@@ -136,6 +136,28 @@ export const Editable: Story = {
     await expect(await canvas.findByTestId('plan-schedule-preview-direct')).toHaveTextContent('一覧の実装: 7/20–7/31 → 7/23–8/3')
     await userEvent.click(canvas.getByTestId('plan-schedule-confirm'))
     await expect(confirmChange).toHaveBeenCalled()
+  },
+}
+
+/** Lines with checkboxes and the bulk toolbar; the preview never answers, so nothing changes. */
+export const BulkEdit: Story = {
+  args: {
+    bulkEdit: {
+      handlers: {
+        apply: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+        preview: fn((): Promise<BulkOperationPreview> => new Promise(() => undefined)),
+        retry: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+        undo: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+      },
+      projectOptions: [{ id: 'refero', label: 'Refero' }],
+      workspaceId: 'workspace-demo',
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const [first] = canvas.getAllByTestId('plan-row-select')
+    if (first) await userEvent.click(first)
+    await expect(canvas.getByTestId('bulk-selected-count')).toHaveTextContent('1件を選択中')
   },
 }
 

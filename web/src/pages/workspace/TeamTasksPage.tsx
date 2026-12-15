@@ -6,6 +6,7 @@ import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
 import { PlanView } from '../../features/plan/ui/PlanView'
@@ -44,6 +45,19 @@ export function TeamTasksPage() {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: plan.retry,
   })
+  const bulkHandlers = usePlanBulkEdit({
+    accessToken: workspace.accessToken,
+    guardEnterpriseSession: workspace.guardEnterpriseSession,
+    refresh: plan.retry,
+    rows: plan.rows,
+    t,
+  })
+  // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.
+  const bulkProjectOptions = useMemo(
+    () => scope.kind === 'mine' ? [] : projects.map((project) => ({ id: project.id, label: project.name })),
+    [projects, scope.kind],
+  )
+  const canEdit = Boolean(team) && canMutateWorkspaceContent(currentUser)
   const layout = readPlanLayout(searchParams)
   const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData && layout === 'calendar')
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
@@ -97,7 +111,10 @@ export function TeamTasksPage() {
           includeCompleted={includeCompleted}
           onIncludeCompletedChange={setIncludeCompleted}
           onOpenWorkItem={workspace.onOpenTask}
-          {...(team && canMutateWorkspaceContent(currentUser) ? { onCreate: startCreate, scheduleChange } : {})}
+          {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
+          {...(canEdit && workspace.workspaceId
+            ? { bulkEdit: { handlers: bulkHandlers, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId } }
+            : {})}
           layout={layout}
           onLayoutChange={changeLayout}
           onScopeChange={changeScope}
