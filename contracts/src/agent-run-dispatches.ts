@@ -35,10 +35,10 @@ export const AGENT_RUN_DISPATCH_BLOCKED_REASONS = [
 export type AgentRunDispatchBlockedReason = (typeof AGENT_RUN_DISPATCH_BLOCKED_REASONS)[number]
 
 /**
- * States of a dispatch: sent to GitHub, refused by GitHub, or exchanged once by the workflow for
- * the agent's credential.
+ * States of a dispatch: recorded before GitHub confirmed it, sent to GitHub, refused by GitHub (or
+ * never confirmed), or exchanged once by the workflow for the agent's credential.
  */
-export const AGENT_RUN_DISPATCH_STATES = ['dispatched', 'failed', 'exchanged'] as const
+export const AGENT_RUN_DISPATCH_STATES = ['sending', 'dispatched', 'failed', 'exchanged'] as const
 
 /** State of a dispatch. */
 export type AgentRunDispatchState = (typeof AGENT_RUN_DISPATCH_STATES)[number]

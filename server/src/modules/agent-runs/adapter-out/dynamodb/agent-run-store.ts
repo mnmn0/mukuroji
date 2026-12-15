@@ -56,6 +56,7 @@ import {
   agentDispatchRecordKey,
   createAgentDispatchFailureItems,
   createAgentDispatchRepositoryItems,
+  createAgentDispatchSentItems,
   createAgentDispatchItems,
   parseAgentDispatch,
   parseAgentDispatchClaim,
@@ -431,12 +432,19 @@ export interface AgentRunStore {
    */
   createDispatchItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[]
   /**
-   * Builds the writes that mark a dispatch GitHub refused as failed and release its claim.
+   * Builds the writes that mark a dispatch GitHub refused, or never confirmed, as failed and release its claim.
    * @param dispatch - Dispatch as recorded.
-   * @returns The state update conditioned on the dispatch still being `dispatched`, then the claim
+   * @returns The state update conditioned on the dispatch still being `sending`, then the claim
    * delete conditioned on the claim still naming the dispatch.
    */
   createDispatchFailureItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[]
+  /**
+   * Builds the write that marks a dispatch GitHub took as `dispatched`, with the name the event went to.
+   * @param dispatch - Dispatch as recorded.
+   * @param repository - `owner/repo` the event went to.
+   * @returns The update, conditioned on the dispatch still being `sending`.
+   */
+  createDispatchSentItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[]
   /**
    * Builds the write that records the current name of a dispatch's repository.
    * @param dispatch - Dispatch as recorded.
@@ -2544,6 +2552,13 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   /** @inheritdoc */
   createDispatchFailureItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[] {
     return createAgentDispatchFailureItems(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch)
+  }
+
+  /** @inheritdoc */
+  createDispatchSentItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
+    return createAgentDispatchSentItems(
+      this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, repository,
+    )
   }
 
   /** @inheritdoc */

@@ -70,7 +70,8 @@ export type CreateAgentDispatchInput = Omit<StoredAgentDispatch, 'state' | 'crea
 }
 
 /**
- * Builds a new dispatch in the `dispatched` state, exchangeable for {@link AGENT_DISPATCH_PENDING_MINUTES}.
+ * Builds a new dispatch in the `sending` state, exchangeable for {@link AGENT_DISPATCH_PENDING_MINUTES}
+ * once GitHub has confirmed the event and the dispatch is `dispatched`.
  *
  * @param input - Scope, Work Item, dispatcher, repository, and time.
  * @returns The dispatch.
@@ -79,7 +80,7 @@ export function createAgentDispatch(input: CreateAgentDispatchInput): StoredAgen
   const { now, ...fields } = input
   return {
     ...fields,
-    state: 'dispatched',
+    state: 'sending',
     createdAt: now.toISOString(),
     exchangeDeadline: new Date(now.getTime() + AGENT_DISPATCH_PENDING_MINUTES * 60_000).toISOString(),
   }

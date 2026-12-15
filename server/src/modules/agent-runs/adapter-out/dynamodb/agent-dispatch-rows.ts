@@ -58,7 +58,7 @@ function retentionEpochSeconds(dispatch: Pick<StoredAgentDispatch, 'createdAt'>)
  *
  * @param tableName - Agent Runs table name.
  * @param partition - Team partition of the dispatch.
- * @param dispatch - New dispatch in the `dispatched` state.
+ * @param dispatch - New dispatch in the `sending` state.
  * @returns The dispatch put, which fails when the dispatch exists, then the claim put, which fails
  * while the claim of another dispatch has not expired.
  */
@@ -120,12 +120,13 @@ export function createAgentDispatchItems(
 }
 
 /**
- * Builds the writes that mark a dispatch GitHub refused as failed and release its claim.
+ * Builds the writes that mark a dispatch GitHub refused, or never confirmed, as failed and release
+ * its claim.
  *
  * @param tableName - Agent Runs table name.
  * @param partition - Team partition of the dispatch.
  * @param dispatch - Dispatch as recorded.
- * @returns The state update, conditioned on the dispatch still being `dispatched`, then the claim
+ * @returns The state update, conditioned on the dispatch still being `sending`, then the claim
  * delete, conditioned on the claim still naming the dispatch.
  */
 export function createAgentDispatchFailureItems(
@@ -139,9 +140,9 @@ export function createAgentDispatchFailureItems(
         TableName: tableName,
         Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
         UpdateExpression: 'SET #state = :failed',
-        ConditionExpression: '#state = :dispatched',
+        ConditionExpression: '#state = :sending',
         ExpressionAttributeNames: { '#state': 'state' },
-        ExpressionAttributeValues: { ':failed': 'failed', ':dispatched': 'dispatched' },
+        ExpressionAttributeValues: { ':failed': 'failed', ':sending': 'sending' },
       },
     },
     {
@@ -151,6 +152,36 @@ export function createAgentDispatchFailureItems(
         ConditionExpression: '#dispatchId = :dispatchId',
         ExpressionAttributeNames: { '#dispatchId': 'dispatchId' },
         ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId },
+      },
+    },
+  ]
+}
+
+/**
+ * Builds the write that marks a dispatch GitHub took as `dispatched`, the only state the workflow
+ * can exchange, with the name the event went to.
+ *
+ * @param tableName - Agent Runs table name.
+ * @param partition - Team partition of the dispatch.
+ * @param dispatch - Dispatch as recorded.
+ * @param repository - `owner/repo` the event went to.
+ * @returns The update, conditioned on the dispatch still being `sending`.
+ */
+export function createAgentDispatchSentItems(
+  tableName: string,
+  partition: string,
+  dispatch: StoredAgentDispatch,
+  repository: string,
+): DispatchTransactItem[] {
+  return [
+    {
+      Update: {
+        TableName: tableName,
+        Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
+        UpdateExpression: 'SET #state = :dispatched, #repository = :repository',
+        ConditionExpression: '#state = :sending',
+        ExpressionAttributeNames: { '#state': 'state', '#repository': 'repository' },
+        ExpressionAttributeValues: { ':dispatched': 'dispatched', ':sending': 'sending', ':repository': repository },
       },
     },
   ]
