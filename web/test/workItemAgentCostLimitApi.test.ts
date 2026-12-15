@@ -37,6 +37,13 @@ type RecordedRequest = {
  */
 function installFetch(body: unknown, status = 200): RecordedRequest[] {
   const requests: RecordedRequest[] = []
+  /**
+   * Records the request it receives and answers with the fixed JSON response.
+   *
+   * @param input - Requested URL or request.
+   * @param init - Request options.
+   * @returns The fixed JSON response.
+   */
   const fakeFetch: typeof fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push({ url: String(input), init: init ?? {} })
     return Response.json(body, { status })
