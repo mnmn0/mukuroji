@@ -127,11 +127,11 @@ async function openApprovalRequestForm(canvasElement: HTMLElement) {
 }
 
 /**
- * Project file の承認者候補を読み込み中の状態です。候補が届くまで誰も選べません。
+ * 承認者候補を読み込み中の状態です。候補が届くまで誰も選べません。
  */
 export const ReviewerCandidatesLoading: Story = {
   args: {
-    reviewerCandidates: { status: 'loading' },
+    controller: { ...fileArtifactsControllerFixture, reviewerCandidates: { status: 'loading' } },
   },
   play: async ({ canvasElement }) => {
     const canvas = await openApprovalRequestForm(canvasElement)
@@ -141,29 +141,30 @@ export const ReviewerCandidatesLoading: Story = {
 }
 
 /**
- * Project file の承認者候補を読めなかった状態です。再読み込みで候補を読み直します。
+ * 承認者候補を読めなかった状態です。再読み込みで候補を読み直します。
  */
 export const ReviewerCandidatesError: Story = {
   args: {
-    reviewerCandidates: { status: 'error', retry: fn() },
+    controller: { ...fileArtifactsControllerFixture, reviewerCandidates: { status: 'error', retry: fn() } },
   },
   play: async ({ args, canvasElement }) => {
     const canvas = await openApprovalRequestForm(canvasElement)
     await expect(canvas.getByRole('alert')).toHaveTextContent('承認者の候補を読み込めませんでした。')
     await userEvent.click(canvas.getByRole('button', { name: '再読み込み' }))
-    if (args.reviewerCandidates?.status !== 'error') throw new Error('Expected the failed candidate state.')
-    await expect(args.reviewerCandidates.retry).toHaveBeenCalledTimes(1)
+    const candidates = args.controller.reviewerCandidates
+    if (candidates?.status !== 'error') throw new Error('Expected the failed candidate state.')
+    await expect(candidates.retry).toHaveBeenCalledTimes(1)
   },
 }
 
 /**
- * Project file の承認者候補を読み込んだ状態です。候補だけを選べます。
+ * 承認者候補を読み込んだ状態です。候補だけを選べます。
  */
 export const ReviewerCandidatesReady: Story = {
   args: {
-    reviewerCandidates: {
-      status: 'ready',
-      reviewers: collaborationWorkspaceMemberFixtures.slice(0, 2),
+    controller: {
+      ...fileArtifactsControllerFixture,
+      reviewerCandidates: { status: 'ready', reviewers: collaborationWorkspaceMemberFixtures.slice(0, 2) },
     },
   },
   play: async ({ canvasElement }) => {

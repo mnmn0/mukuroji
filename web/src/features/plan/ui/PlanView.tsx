@@ -1,4 +1,9 @@
-import type { CanonicalWorkItem, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
+import type {
+  CanonicalWorkItem,
+  WorkItemScheduleChangePreview,
+  WorkItemScheduleOperation,
+  WorkspaceWeekStartDay,
+} from '@mukuroji/contracts'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
@@ -25,6 +30,8 @@ import {
 } from '../model/planScheduleEdit'
 import { TeamIssuesApiError } from '../../../issues/api/errors'
 import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
+import { planLayouts, type PlanLayout } from '../model/planCalendar'
+import { PlanCalendar } from './PlanCalendar'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
 /** Translation function used by the plan. */
@@ -65,6 +72,12 @@ export type PlanViewProps = {
    * bars are drawn only.
    */
   scheduleChange?: PlanScheduleChange
+  /** Whether the plan is drawn on a timeline or on a month calendar; the timeline when omitted. */
+  layout?: PlanLayout
+  /** Switches the layout; without it the layout switch is hidden. */
+  onLayoutChange?: (layout: PlanLayout) => void
+  /** Day the Workspace week starts on, for the calendar; Monday when omitted. */
+  weekStartDay?: WorkspaceWeekStartDay
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
   today: string
   /** Translation function for the current locale. */
@@ -93,6 +106,9 @@ export function PlanView({
   onCreate,
   describeWorkItem,
   scheduleChange,
+  layout = 'timeline',
+  onLayoutChange,
+  weekStartDay = 1,
   today,
   t,
 }: PlanViewProps) {
@@ -101,6 +117,7 @@ export function PlanView({
   const liveTimeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
   const [draft, setDraft] = useState<{ rowKey: string; revision: number; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
+  const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
   const [frozenTimeline, setFrozenTimeline] = useState<PlanDateRange>()
   const changing = draft !== undefined || pending !== undefined
 
@@ -111,7 +128,12 @@ export function PlanView({
   const timeline = changing ? frozenTimeline ?? liveTimeline : liveTimeline
   const sectionRef = useRef<HTMLElement>(null)
   const previewRef = useRef<HTMLElement>(null)
-  const editedRowKey = useRef<string | undefined>(undefined)
+  /**
+   * Work Item to give the focus back to once the review closes. After a confirmed change it is
+   * kept while the plan is read again, because the card may then be drawn on another day or
+   * month, until the focus goes somewhere else.
+   */
+  const focusAfterReview = useRef<{ rowKey: string; keepWhileReloading: boolean; operation: WorkItemScheduleOperation } | undefined>(undefined)
   const reviewing = pending !== undefined
   const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
   const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
@@ -130,27 +152,48 @@ export function PlanView({
     setDraft(undefined)
   }
 
-  // Focus moves into the review when it opens and back to the changed Work Item when it closes,
-  // so the keyboard flow goes on from where it was.
+  // Focus moves into the review when it opens.
   useEffect(() => {
-    if (reviewing) {
-      previewRef.current?.focus()
-      return
-    }
-    const rowKey = editedRowKey.current
-    editedRowKey.current = undefined
-    if (!rowKey) return
-    sectionRef.current?.querySelector<HTMLElement>(`[data-plan-edit-target="${CSS.escape(rowKey)}"]`)?.focus()
+    if (reviewing) previewRef.current?.focus()
   }, [reviewing])
 
-  /** Asks the server what a finished bar change would do, and shows it for confirmation. */
+  // When the review closes, and again each time the reloaded plan redraws the Work Item while the
+  // focus was lost with its old card, the focus goes back to the changed Work Item.
+  useEffect(() => {
+    const target = focusAfterReview.current
+    if (reviewing || !target) return
+    const selector = `[data-plan-edit-target="${CSS.escape(target.rowKey)}"]`
+    const active = document.activeElement
+    const lost = !active || active === document.body || active.matches(selector) || !active.isConnected
+    if (lost) sectionRef.current?.querySelector<HTMLElement>(selector)?.focus()
+    if (!target.keepWhileReloading) focusAfterReview.current = undefined
+  }, [reviewing, plan.rows])
+
+  // The kept target is dropped as soon as the focus moves on to anything else.
+  useEffect(() => {
+    /** Forgets the kept target when another element takes the focus. */
+    const forget = (event: FocusEvent) => {
+      const target = focusAfterReview.current
+      if (!target?.keepWhileReloading || !(event.target instanceof Element)) return
+      if (!event.target.matches(`[data-plan-edit-target="${CSS.escape(target.rowKey)}"]`)) focusAfterReview.current = undefined
+    }
+    document.addEventListener('focusin', forget)
+    return () => document.removeEventListener('focusin', forget)
+  }, [])
+
+  /** Finishes a bar change and asks for its review. */
   const reviewDraft = (row: PlanRow, barDraft: PlanBarDraft) => {
     setDraft(undefined)
-    if (!scheduleChange || !row.planned) return
+    if (!row.planned) return
     const operation = createPlanScheduleOperation(row.workItem, row.planned, barDraft)
-    if (!operation) return
-    editedRowKey.current = `${row.workItem.teamId}:${row.workItem.id}`
-    const change: PendingScheduleChange = { row, operation, status: 'loading' }
+    if (operation) reviewOperation(row, operation)
+  }
+
+  /** Asks the server what a date change would do, and shows it for confirmation. */
+  const reviewOperation = (row: PlanRow, operation: WorkItemScheduleOperation, startMonth?: string) => {
+    if (!scheduleChange) return
+    focusAfterReview.current = { rowKey: `${row.workItem.teamId}:${row.workItem.id}`, keepWhileReloading: false, operation }
+    const change: PendingScheduleChange = { row, operation, status: 'loading', ...(startMonth ? { startMonth } : {}) }
     setPending(change)
     scheduleChange.preview(row.workItem, operation).then(
       (preview) => setPending((current) => current === change ? { ...change, status: 'ready', preview } : current),
@@ -158,6 +201,15 @@ export function PlanView({
         ? { ...change, status: error instanceof TeamIssuesApiError && error.status === 403 ? 'forbidden' : 'preview-error' }
         : current),
     )
+  }
+
+  /**
+   * Drops the change under review. On the calendar the month goes back to the one shown when the
+   * change began, since a keyboard move may have turned it to another month.
+   */
+  const cancelPending = () => {
+    if (pending?.startMonth && layout === 'calendar') setCalendarMonth(pending.startMonth)
+    setPending(undefined)
   }
 
   /** Applies the previewed change. */
@@ -168,7 +220,13 @@ export function PlanView({
     const change: PendingScheduleChange = { ...pending, status: 'saving' }
     setPending(change)
     scheduleChange.confirm(pending.row.workItem, pending.operation, preview).then(
-      () => setPending((current) => current === change ? undefined : current),
+      () => {
+        // A late answer for a change that is no longer under review leaves the next review's
+        // focus alone.
+        const target = focusAfterReview.current
+        if (target?.operation === change.operation) focusAfterReview.current = { ...target, keepWhileReloading: true }
+        setPending((current) => current === change ? undefined : current)
+      },
       (error: unknown) => setPending((current) => current === change
         ? { ...change, status: error instanceof PlanSchedulePreviewStaleError ? 'stale' : 'save-error' }
         : current),
@@ -228,6 +286,30 @@ export function PlanView({
             </select>
           </label>
         ) : null}
+        {onLayoutChange ? (
+          <div
+            aria-label={t('plan.layout.label')}
+            className="inline-flex overflow-hidden rounded-[7px] border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)]"
+            role="group"
+          >
+            {planLayouts.map((option) => (
+              <button
+                aria-pressed={layout === option}
+                className={`min-h-[44px] px-4 text-sm font-semibold transition ${
+                  layout === option
+                    ? 'bg-[var(--workbench-primary-surface)] text-[var(--workbench-primary-text)]'
+                    : 'text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)]'
+                }`}
+                data-testid={`plan-layout-${option}`}
+                key={option}
+                onClick={() => onLayoutChange(option)}
+                type="button"
+              >
+                {t(`plan.layout.${option}`)}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <label className="flex min-h-[44px] items-center gap-2 text-sm">
           <input
             checked={includeCompleted}
@@ -237,7 +319,7 @@ export function PlanView({
           />
           {t('plan.includeCompleted')}
         </label>
-        <PlanLegend t={t} />
+        {layout === 'timeline' ? <PlanLegend t={t} /> : <span className="ml-auto" />}
         {onCreate ? (
           <button
             className="workbench-button-primary min-h-[44px] px-4 text-sm font-semibold"
@@ -272,7 +354,7 @@ export function PlanView({
         <PlanSchedulePreview
           ref={previewRef}
           change={pending}
-          onCancel={() => setPending(undefined)}
+          onCancel={cancelPending}
           onConfirm={confirmPending}
           reloadFailed={Boolean(plan.error)}
           rows={plan.rows}
@@ -280,7 +362,7 @@ export function PlanView({
           today={today}
         />
       ) : null}
-      {scheduleChange && plan.rows.some((row) => row.planned) ? (
+      {layout === 'timeline' && scheduleChange && plan.rows.some((row) => row.planned) ? (
         <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
       ) : null}
       {plan.annotationsLoading && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
@@ -305,6 +387,18 @@ export function PlanView({
         <p className="workbench-panel px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
           {t('plan.empty')}
         </p>
+      ) : layout === 'calendar' ? (
+        <PlanCalendar
+          key={scopeKey}
+          month={calendarMonth}
+          onMonthChange={setCalendarMonth}
+          onOpen={(row) => onOpenWorkItem(row.workItem)}
+          {...(scheduleChange && !pending ? { onScheduleChange: reviewOperation } : {})}
+          rows={plan.rows}
+          t={t}
+          today={today}
+          weekStartDay={weekStartDay}
+        />
       ) : (
         <div className="workbench-panel overflow-x-auto">
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
@@ -374,6 +468,8 @@ type PendingScheduleChange = {
   status: 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'stale'
   /** What the server says the change does, once previewed. */
   preview?: WorkItemScheduleChangePreview
+  /** Month the calendar showed when the change began, shown again if it is cancelled. */
+  startMonth?: string
 }
 
 /** Props of {@link PlanSchedulePreview}. */
@@ -410,6 +506,7 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, 
   const blocked = (preview?.conflicts.length ?? 0) > 0
   const before = direct ? scheduleRange(direct.before) : row.planned
   const after = direct ? scheduleRange(direct.after) : undefined
+  const noDate = t('plan.calendar.noDate')
   return (
     <section
       aria-label={t('plan.edit.previewTitle')}
@@ -431,12 +528,12 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, 
           </p>
         ) : null}
       </div>
-      {before && after ? (
+      {direct ? (
         <p data-testid="plan-schedule-preview-direct">
           {t('plan.edit.direct')
             .replace('{title}', row.workItem.title)
-            .replace('{before}', formatRange(before, today))
-            .replace('{after}', formatRange(after, today))}
+            .replace('{before}', before ? formatRange(before, today) : noDate)
+            .replace('{after}', after ? formatRange(after, today) : noDate)}
         </p>
       ) : null}
       {dependents.length > 0 ? (
