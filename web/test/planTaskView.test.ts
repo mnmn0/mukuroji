@@ -6,6 +6,7 @@ import {
   createPlanBuiltInTaskViewDefinition,
   createPlanTaskViewCapabilities,
   hasPlanTaskViewFilters,
+  readPlanIncludeClosed,
   readPlanIncludeCompleted,
   removePlanTaskViewParams,
   resolvePlanTaskViewTarget,
@@ -60,5 +61,16 @@ describe('plan task views (#866)', () => {
       { ...base, id: 'd', assigneeUserId: undefined },
     ])
     expect(options).toEqual([{ value: 'u1', label: 'Abe' }, { value: 'u2', label: 'Sato' }])
+  })
+})
+
+describe('plan reads of closed Work Items (#866)', () => {
+  test('reads canceled Work Items for a view that asks for them while hiding completed ones', () => {
+    const hidden = createPlanBuiltInTaskViewDefinition(resolvePlanTaskViewTarget({ kind: 'team', teamId: 'core' }))
+    expect(readPlanIncludeClosed(hidden)).toBe(false)
+    expect(readPlanIncludeClosed(writePlanIncludeCompleted(hidden, true))).toBe(true)
+    expect(readPlanIncludeClosed({ ...hidden, filters: { workflowCategories: ['canceled'] } })).toBe(true)
+    expect(readPlanIncludeClosed({ ...hidden, filters: { workflowStatuses: [{ teamId: 'core', workItemTypeId: 'task', statusId: 'dropped' }] } })).toBe(true)
+    expect(readPlanIncludeClosed({ ...hidden, filters: { workflowCategories: ['started'] } })).toBe(false)
   })
 })

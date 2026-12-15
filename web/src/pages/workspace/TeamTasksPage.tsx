@@ -62,8 +62,8 @@ export function TeamTasksPage() {
     searchParams,
     t,
   })
-  // The plan waits for the view, so it reads completed Work Items only when the view keeps them.
-  const planQuery = usePlanRows(workspace.accessToken, scope, taskView.includeCompleted, canLoad && taskView.ready, {
+  // The plan waits for the view, so it reads closed Work Items only when the view keeps or asks for them.
+  const planQuery = usePlanRows(workspace.accessToken, scope, taskView.includeClosed, canLoad && taskView.ready, {
     includeArchived: taskView.includeArchived,
     selectWorkItems: taskView.selectWorkItems,
   })

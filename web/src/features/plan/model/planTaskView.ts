@@ -151,6 +151,21 @@ export function readPlanIncludeCompleted(definition: TaskViewDefinition): boolea
 }
 
 /**
+ * Decides whether the plan reads closed (completed and canceled) Work Items for a view. The plan's
+ * own switch covers both, but a view saved on a list that hides completed Work Items can still ask
+ * for canceled ones by category or by status, so those views read them too and the view's filters
+ * pick what shows.
+ *
+ * @param definition - Effective view.
+ * @returns Whether closed Work Items are read.
+ */
+export function readPlanIncludeClosed(definition: TaskViewDefinition): boolean {
+  return readPlanIncludeCompleted(definition) ||
+    Boolean(definition.filters.workflowCategories?.includes('canceled')) ||
+    (definition.filters.workflowStatuses?.length ?? 0) > 0
+}
+
+/**
  * Sets whether a view keeps completed Work Items in the plan.
  *
  * @param definition - Effective view.

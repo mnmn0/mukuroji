@@ -11,6 +11,7 @@ import {
   createPlanBuiltInTaskViewDefinition,
   createPlanTaskViewCapabilities,
   hasPlanTaskViewFilters,
+  readPlanIncludeClosed,
   readPlanIncludeCompleted,
   resolvePlanTaskViewTarget,
   writePlanIncludeCompleted,
@@ -46,6 +47,8 @@ export type PlanTaskView = {
   changeDefinition: (definition: TaskViewDefinition) => void
   /** Whether completed Work Items stay in the plan. */
   includeCompleted: boolean
+  /** Whether the plan reads closed Work Items, including canceled ones a view filters for. */
+  includeClosed: boolean
   /** Changes whether completed Work Items stay in the plan. */
   changeIncludeCompleted: (includeCompleted: boolean) => void
   /** Whether some filter of the view is set. */
@@ -118,6 +121,7 @@ export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
     definition,
     changeDefinition: setEffectiveDefinition,
     includeCompleted: readPlanIncludeCompleted(definition),
+    includeClosed: readPlanIncludeClosed(definition),
     changeIncludeCompleted: (includeCompleted) => setEffectiveDefinition(writePlanIncludeCompleted(definition, includeCompleted)),
     filtered: hasPlanTaskViewFilters(definition),
     clearFilters: () => setEffectiveDefinition(clearPlanTaskViewFilters(definition)),
