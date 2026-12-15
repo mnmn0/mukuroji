@@ -4273,6 +4273,24 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(queries).toHaveLength(2)
   })
 
+  test('shows a manager the cost past the limit, where the check stopped reading', async () => {
+    const { store, earlier, projectOptions } = await configureSpentWorkItem(0)
+    const queries = serveUsagePages([{ run: earlier, pageCosts: [5_000_000, 1_000_000] }])
+    limitTeamCost(store, 3_000_000)
+    await expect(start('past-limit')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(queries).toHaveLength(1)
+
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const response = await app.request('http://localhost/api/teams/core-team/work-items/task-1/agent-cost-limit', {
+      headers: { Authorization: 'Bearer test-token' },
+    })
+    expect(await response.json()).toMatchObject({
+      limited: true,
+      amounts: { effectiveLimitMicroUsd: 3_000_000, spentMicroUsd: 6_000_000 },
+    })
+    expect(queries).toHaveLength(3)
+  })
+
   test('shares one usage page budget across the runs, takes the cost read as a lower bound, and warns without an amount', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     const later = finishAgentRun(createActiveAgentRun({

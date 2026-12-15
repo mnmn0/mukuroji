@@ -781,8 +781,9 @@ export type WorkItemAgentCostLimitAmounts = {
    */
   effectiveLimitMicroUsd?: number
   /**
-   * Estimated cost of the Work Item's newest 1,000 runs, from the usage that has arrived so far.
-   * Read only while a limit applies, so absent when {@link effectiveLimitMicroUsd} is.
+   * Estimated cost of the Work Item's newest 1,000 runs, from the usage that has arrived so far. It is
+   * not cut at the limit; past the usage read budget of one check it is a lower bound. Read only while
+   * a limit applies, so absent when {@link effectiveLimitMicroUsd} is.
    */
   spentMicroUsd?: number
 }
@@ -817,7 +818,8 @@ export type UpdateWorkItemAgentCostLimitRequest = {
   expectedRevision: number
   /**
    * The Work Item's own limit in millionths of US dollars, above or below the Team limit, or `null`
-   * to follow the Team limit again. A number needs the Team to set a limit.
+   * to follow the Team limit again. A number is a whole number of cents that
+   * {@link isWorkItemCostLimitMicroUsd} accepts, and needs the Team to set a limit.
    */
   limitMicroUsd: number | null
 }

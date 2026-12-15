@@ -61,16 +61,17 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    一覧は、印の付いた Work Item を1件ずつ読み直し、今の Project を caller が見られる Work Item だけに絞る
    （Run の一覧と同じ）。印に記録した Project は移動のあと次の判定まで古いので、絞り込みには使わない。
    Project のない Work Item は Team を見られる caller に返す。読み直しは印が効いている Work Item の数だけ増える。
-6. **後続の PR で実装する（ADR を足した最初の実装には含まず、今は通知を送らない）。**
-   印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager（Team manager、
-   その Work Item の Project の manager）に `agent-run-cost-limit` の通知を送る。通知と MCP の応答には金額を書かない。
+6. 印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager（Team manager、
+   その Work Item の Project の manager）に `agent-run-cost-limit` の通知を送る。通知の event は印と同じ
+   transaction で書くので、印 1 つにつき 1 回だけ届く。宛先の読み取りか書き込みが失敗したときは印も付けず、
+   判定は「届いた」とし（開始・再開・引き継ぎは断る）、次の判定で印と通知をやり直す。通知と MCP の応答には金額を書かない。
    金額は ADR 0111 の閲覧範囲で Web の Run 一覧から見る。
-7. **後続の PR で実装する（最初の実装には route がなく、行の `limitMicroUsd`・`revision` を書く経路もない。
-   それまで上限を上げられるのは Team の Agent settings だけ）。**
-   manager（Workspace 管理者、Team manager、Work Item の Project の manager）は、Work Item ごとの上限を上げる・外す
+7. manager（Workspace 管理者、Team manager、Work Item の Project の manager）は、Work Item ごとの上限を上げる・外す
    （Team の上限に戻す）ことができる。route は Web の `GET` / `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`
-   で、Software factory を外した deploy では他の factory route と同じ gate で断る。応答の金額は ADR 0111 の
-   `readAgentRunCostAccess` で見られる人にだけ返す。
+   で、Software factory を外した deploy では他の factory route と同じ gate で断る。`PUT` が行の `limitMicroUsd`
+   （Team の上限と同じく 1 セント単位）と `revision` を書き、`revision` の CAS、`Idempotency-Key` の receipt、
+   audit event を同じ transaction に入れる。印には触れず、上限を費用以下に下げた保存ではその場で印を付ける。
+   応答の金額は ADR 0111 の `readAgentRunCostAccess` で見られる人にだけ返す。
 8. 判定は fence しない。費用は telemetry が遅れて届くので、判定の瞬間の値もそもそも目安でしかない。Team の上限は
    Agent settings の revision の ConditionCheck（既存）で守られる。Work Item の上限を request 中に下げた場合だけ古い
    判定で1回 Run が始まりうるが、次の Run から断る。
@@ -111,5 +112,5 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 - 費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。usage の保持期間（400 日）を過ぎた分は
   数えなくなる。
 - Public API の error reason が1つ増える。`agent-context` は追加 field なので古い MCP は無視する。
-- 更新する文書: `docs/software-factory.md`、`docs/coding-agent-mcp.md`、`docs/notifications.md`（決定 6 の実装時）、
-  `docs/guide/coding-agent.md`、`CHANGELOG.md`（`## [Unreleased]`）、`contracts/openapi/public-api-v1.json`。
+- 更新する文書: `docs/software-factory.md`、`docs/coding-agent-mcp.md`、`docs/notifications.md`、
+  `docs/guide/coding-agent.md`、`docs/guide/admin.md`、`CHANGELOG.md`（`## [Unreleased]`）、`contracts/openapi/public-api-v1.json`。

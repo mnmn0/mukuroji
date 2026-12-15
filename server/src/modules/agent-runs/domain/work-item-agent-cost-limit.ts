@@ -1,5 +1,6 @@
 import {
   AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD,
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD,
   isWorkItemCostLimitMicroUsd,
   type AgentSettings,
   type UpdateWorkItemAgentCostLimitRequest,
@@ -73,7 +74,7 @@ export function readUpdateWorkItemAgentCostLimitRequest(value: unknown): UpdateW
   if (limitMicroUsd !== null && !isWorkItemCostLimitMicroUsd(limitMicroUsd)) {
     throw new AgentRunError(
       'validation_failed',
-      `limitMicroUsd must be null or an integer from 1 to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
+      `limitMicroUsd must be null or a multiple of ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} from ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
       { pointer: '/limitMicroUsd' },
     )
   }

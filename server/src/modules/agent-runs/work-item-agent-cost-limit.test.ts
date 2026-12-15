@@ -276,7 +276,6 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     const eventFailed = createClient([cancelled(['None', 'ConditionalCheckFailed'])])
     await expect(new DynamoDbAgentRunStore(eventFailed.client, 'AgentRuns')
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now, [announce])).rejects.toThrow('cancelled')
-
   })
 
   test('reports a failure that may pass on retry as retryable, and passes other failures on', async () => {
@@ -286,7 +285,7 @@ describe('DynamoDB Work Item AI cost limit store', () => {
      * @param failure - Value the request throws.
      * @returns The store.
      */
-    const failing = (failure: unknown) => new DynamoDbAgentRunStore(createClient([() => {
+    const failing = (failure: unknown, before: Parameters<typeof createClient>[0] = []) => new DynamoDbAgentRunStore(createClient([...before, () => {
       throw failure
     }]).client, 'AgentRuns')
     const unavailable = { category: 'temporarily_unavailable', status: 503 }
@@ -301,6 +300,13 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       () => failing(failure).listWorkItemCostLimits('workspace-1', 'core'),
       () => failing(failure).markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now),
       () => failing(failure).recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret'),
+      () => failing(failure).saveWorkItemCostLimit(
+        'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
+      ),
+      // The receipt read after a save whose revision check failed.
+      () => failing(failure, [cancelled(['ConditionalCheckFailed', 'ConditionalCheckFailed', 'None'])]).saveWorkItemCostLimit(
+        'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
+      ),
     ]
     for (const transient of [
       Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }),
@@ -309,6 +315,15 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     ]) {
       for (const send of requests(transient)) await expect(send()).rejects.toMatchObject(unavailable)
     }
+    // A mark or a save that a competing transaction cancelled may pass on retry too; a failed condition may not.
+    const store = (responses: Parameters<typeof createClient>[0]) => new DynamoDbAgentRunStore(createClient(responses).client, 'AgentRuns')
+    await expect(store([cancelled(['TransactionConflict', 'None'])])
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now, [callerCheck])).rejects.toMatchObject(unavailable)
+    await expect(store([cancelled(['None', 'None', 'TransactionConflict'])]).saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
+    )).rejects.toMatchObject(unavailable)
+    await expect(store([cancelled(['ConditionalCheckFailed', 'TransactionConflict'])])
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now, [callerCheck])).resolves.toBe(false)
     const validation = Object.assign(new Error('bad request'), { name: 'ValidationException' })
     for (const send of requests(validation)) await expect(send()).rejects.toBe(validation)
   })
@@ -405,6 +420,8 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       [{ limitMicroUsd: null }, '/expectedRevision'],
       [{ expectedRevision: 0 }, '/limitMicroUsd'],
       [{ expectedRevision: 0, limitMicroUsd: 0 }, '/limitMicroUsd'],
+      // A limit is a whole number of cents, like the Team limit.
+      [{ expectedRevision: 0, limitMicroUsd: 9_000_001 }, '/limitMicroUsd'],
       [{ expectedRevision: 0, limitMicroUsd: '9000000' }, '/limitMicroUsd'],
       [{ expectedRevision: 0, limitMicroUsd: null, reachedLimitMicroUsd: 1 }, '/reachedLimitMicroUsd'],
     ] as const) {

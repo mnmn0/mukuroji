@@ -464,6 +464,7 @@ export interface AgentRunStore {
    * the same key and change replays the save, and any other reuse is a conflict.
    * @param extraItems - Authorization checks and the audit write committed with the save.
    * @returns The Work Item's row as it is after the save or its replay.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   saveWorkItemCostLimit(
     directoryId: string,
@@ -2212,7 +2213,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const revision = update.expectedRevision + 1
     const limit = update.limitMicroUsd
     try {
-      await this.#client.send(new TransactWriteCommand({
+      await this.#sendCostLimitCommand(new TransactWriteCommand({
         TransactItems: [
           {
             Update: {
@@ -2306,7 +2307,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     teamId: string,
     mutationKey: string,
   ): Promise<WorkItemAgentCostLimitSave | undefined> {
-    const response = await this.#client.send(new GetCommand({
+    const response = await this.#sendCostLimitCommand(new GetCommand({
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitMutationRecordKey(mutationKey) },
       ConsistentRead: true,
@@ -2346,7 +2347,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * such as throttling or a dropped connection, becomes a retryable `temporarily_unavailable` error;
    * any other failure, a failed condition included, reaches the caller unchanged.
    *
-   * @param command - Read, query, update, or transaction of cost limit rows.
+   * @param command - Read, query, update, or transaction of cost limit rows and their save receipts.
    * @returns The response.
    * @throws AgentRunError `temporarily_unavailable` for a transient failure.
    */

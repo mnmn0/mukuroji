@@ -338,7 +338,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   Work Item でも費用は下限になる。下限が上限に届かなければ Run は始まる。停滞した Run の範囲は伸び続けるので、
   release か take over で Run を閉じる。それまでに止めるには Team の上限を下げる。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
-  （印の行の読み書きと usage の読み取りでは `503 temporarily_unavailable`）。
+  （印の行の読み取りと Project の書き直し、usage の読み取りでは `503 temporarily_unavailable`）。費用が上限に
+  届いたあとの印と通知の書き込みの失敗は、「担当者への通知」のとおり判定を「届いた」として断る。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
   Team の上限は設定 row の revision の ConditionCheck で守られる。
@@ -356,7 +357,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていれば結果の `costLimitNotice` で handoff を report して Run を終えるよう案内する。
 - 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
-- 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team に上限が
+- 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team の上限と同じく
+  1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が
   あるときだけ効くので、Team に上限がないときは Work Item の上限の保存を `409`（pointer `/limitMicroUsd`）で断る
   （外す保存は受け付ける）。保存できるのは Workspace 管理者、Team manager（Enterprise の `teams.manage` を含む）、
   Work Item の Project の manager で、判定は Run の費用の閲覧範囲（ADR 0111 の `readAgentRunCostAccess`）と同じ。
@@ -368,12 +370,14 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （`work-item-cost-limit-mutation#<key hash>`）、caller の membership と Enterprise 制御の ConditionCheck、Work Item が
   認可時の Project にまだあることの ConditionCheck、audit event `work-item-cost-limit.updated`（変更前後の
   `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
+  transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。
 - `GET` は Work Item を見られる人に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` を返す。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
-  管理する人）にだけ返す。費用は上限が効いているときだけ読む。
+  管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じ
+  続きの page の予算まで読む（使い切ったらそこまでの費用で、下限になる）。
 
 ### Definition of Ready
 
