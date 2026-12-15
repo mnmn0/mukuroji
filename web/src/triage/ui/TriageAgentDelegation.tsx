@@ -34,6 +34,7 @@ const blockReasonKeys: Record<TriageAgentBlockReason, MessageKey> = {
   noAcceptanceCriteria: 'triage.agent.blocked.noAcceptanceCriteria',
   initialStatusNotCandidate: 'triage.agent.blocked.initialStatusNotCandidate',
   noTransition: 'triage.agent.blocked.noTransition',
+  readyStatusRequirements: 'triage.agent.blocked.readyStatusRequirements',
 }
 
 /**

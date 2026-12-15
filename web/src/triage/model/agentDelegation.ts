@@ -1,11 +1,13 @@
-import type {
-  AgentSettings,
-  CustomFieldValue,
-  WorkflowStatusDefinition,
-  WorkItemConfiguration,
+import {
+  evaluateWorkflowStatusRequirements,
+  type AgentSettings,
+  type CustomFieldValue,
+  type WorkflowStatusDefinition,
+  type WorkItemConfiguration,
 } from '@mukuroji/contracts'
 import { resolveAgentReadyTransition } from '../../work-items/model/agentReadyTransition'
-import { resolveWorkItemTypeWorkflow } from '../../work-items/model/workItemDisplay'
+import { isCustomFieldApplicable } from '../../work-items/model/customFields'
+import { resolveWorkItemTypeCustomFields, resolveWorkItemTypeWorkflow } from '../../work-items/model/workItemDisplay'
 
 /** Why a Work Item created from a request cannot go to an agent as it would be created. */
 export type TriageAgentBlockReason =
@@ -17,6 +19,8 @@ export type TriageAgentBlockReason =
   | 'initialStatusNotCandidate'
   /** No workflow transition leads from the initial status to a Ready status. */
   | 'noTransition'
+  /** The reachable Ready status requires a field the new Work Item leaves empty, such as a due date. */
+  | 'readyStatusRequirements'
 
 /** Whether the Work Item a 起票 form would create can go to the assignee's agent. */
 export type TriageAgentDelegation =
@@ -53,6 +57,8 @@ export type TriageAgentDelegationInput = {
   workItemTypeId: string
   /** Status a form routed the request to; used when the type's workflow has it, as the server does. */
   routedWorkflowStatusId?: string
+  /** Project chosen in the form; it decides which custom fields a status can require. */
+  projectId?: string
   /** Non-empty criterion texts in the draft. */
   acceptanceCriteria: readonly string[]
   /** Custom field values the form starts with; the Team's criteria field may hold criteria. */
@@ -64,7 +70,9 @@ export type TriageAgentDelegationInput = {
  *
  * It applies the `get_next_task` checks that need no hidden data to the Work Item as it would be
  * created: the status it starts in (the form's routed status or the type's initial status), the Team's Ready statuses, required acceptance criteria, and
- * whether the Team accepts new runs. Blockers the operator cannot see are left to the server.
+ * whether the Team accepts new runs. A Ready status reached by a move must also find the fields it
+ * requires filled, since the server refuses the move otherwise; a new Work Item has no due date.
+ * Blockers the operator cannot see are left to the server.
  *
  * @param input - Team settings, configuration, and the form's current values.
  * @returns The delegation outcome.
@@ -73,6 +81,7 @@ export function resolveTriageAgentDelegation({
   acceptanceCriteria,
   configuration,
   customFieldValues,
+  projectId,
   routedWorkflowStatusId,
   settings,
   workItemTypeId,
@@ -101,6 +110,24 @@ export function resolveTriageAgentDelegation({
       if (reason === 'noAcceptanceCriteria' || reason === 'noTransition') reasons.push(reason)
       else if (!reasons.includes('initialStatusNotCandidate')) reasons.push('initialStatusNotCandidate')
     }
+  }
+  if (transition.kind === 'canMove') {
+    // As the server does, a status asks only for the custom fields this Work Item can hold.
+    const applicableFieldIds = new Set(resolveWorkItemTypeCustomFields(configuration, workItemTypeId)
+      .filter((definition) => isCustomFieldApplicable(definition, projectId))
+      .map((definition) => definition.id))
+    const unmet = evaluateWorkflowStatusRequirements({
+      ...transition.status,
+      requiredCustomFieldIds: transition.status.requiredCustomFieldIds?.filter((fieldId) => applicableFieldIds.has(fieldId)),
+    }, {
+      hasDueDate: false,
+      acceptanceCriteriaCount: acceptanceCriteria.length,
+      filledCustomFieldIds: new Set(Object.entries(customFieldValues)
+        .filter(([, value]) => value !== null &&
+          !(typeof value === 'string' && value.trim() === '') && !(Array.isArray(value) && value.length === 0))
+        .map(([fieldId]) => fieldId)),
+    })
+    if (unmet.length > 0) reasons.push('readyStatusRequirements')
   }
   if (reasons.length > 0) return { kind: 'blocked', initialStatus, reasons }
   if (transition.kind === 'canMove') return { kind: 'afterMove', initialStatus, readyStatus: transition.status }

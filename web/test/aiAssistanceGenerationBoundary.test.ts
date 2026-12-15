@@ -37,6 +37,12 @@ describe('AI assistance generation response boundary', () => {
       confidence: 'high',
       citationIds: ['citation-triage-1'],
     }
+    /**
+     * Builds a generation response whose triage draft suggests the one criterion with these citations.
+     *
+     * @param citationIds - Citation IDs the criterion refers to.
+     * @returns The generation response fixture.
+     */
     const withCriteria = (citationIds: string[]) => ({
       ...aiTriageGenerationFixture,
       content: { ...content, draft: { ...content.draft, acceptanceCriteria: [{ ...criterion, citationIds }] } },

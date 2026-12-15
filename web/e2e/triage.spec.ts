@@ -184,8 +184,13 @@ function readTriageActionInput(value: unknown): TriageActionInput {
       ...(typeof value.projectId === 'string' ? { projectId: value.projectId } : {}),
       ...(Array.isArray(value.acceptanceCriteria)
         ? {
-            acceptanceCriteria: value.acceptanceCriteria.flatMap((criterion: unknown) =>
-              isRecord(criterion) && typeof criterion.text === 'string' ? [{ text: criterion.text }] : []),
+            acceptanceCriteria: value.acceptanceCriteria.map((criterion: unknown) => {
+              // A malformed criterion fails the scenario instead of vanishing from the assertion.
+              if (!isRecord(criterion) || typeof criterion.text !== 'string') {
+                throw new Error('The Triage E2E acceptance criterion is invalid.')
+              }
+              return { text: criterion.text }
+            }),
           }
         : {}),
     }

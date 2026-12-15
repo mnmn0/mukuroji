@@ -61,6 +61,11 @@ describe('triage acceptance criteria draft', () => {
     expect(draftTriageAcceptanceCriteria(hidden, t)).toEqual([])
   })
 
+  test('needs a space after an ASCII bullet, but not after a Japanese one', () => {
+    const body = ['-5 °C で保存する', '*.csv だけ出す', '+1 の件', '・合計が合う', '- 日付が出る'].join('\n')
+    expect(draftTriageAcceptanceCriteria(entryWith(body), t)).toEqual(['合計が合う', '日付が出る'])
+  })
+
   test('keeps at most the Work Item limit of criteria', () => {
     const body = Array.from({ length: 25 }, (_, index) => `- Criterion ${index}`).join('\n')
     expect(draftTriageAcceptanceCriteria(entryWith(body), t)).toHaveLength(20)
@@ -97,6 +102,28 @@ describe('triage agent delegation', () => {
     expect(resolveTriageAgentDelegation({ ...base, settings: enabled, acceptanceCriteria: ['Export finishes'] }).kind).toBe('ready')
     expect(resolveTriageAgentDelegation({ ...base, settings: enabled, customFieldValues: { 'customer-impact': 'Done' } }).kind).toBe('ready')
     expect(resolveTriageAgentDelegation({ ...base, settings: enabled, customFieldValues: { 'customer-impact': null } }).kind).toBe('blocked')
+  })
+
+  test('stops at a Ready status that requires a field the new Work Item leaves empty', () => {
+    const settings = { ...base.settings, readyStatusIds: ['ready'] }
+    const requiring = (status: { requiredFields?: ('due-date' | 'acceptance-criteria')[], requiredCustomFieldIds?: string[] }) => ({
+      ...configuration,
+      workflow: {
+        ...configuration.workflow,
+        statuses: configuration.workflow.statuses.map((candidate) =>
+          candidate.id === 'ready' ? { ...candidate, ...status } : candidate),
+      },
+    })
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: requiring({ requiredFields: ['due-date'] }) }))
+      .toMatchObject({ kind: 'blocked', reasons: ['readyStatusRequirements'] })
+    const criteria = requiring({ requiredFields: ['acceptance-criteria'] })
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: criteria }).kind).toBe('blocked')
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: criteria, acceptanceCriteria: ['Export finishes'] }).kind)
+      .toBe('afterMove')
+    const field = requiring({ requiredCustomFieldIds: ['customer-impact'] })
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: field }).kind).toBe('blocked')
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: field, customFieldValues: { 'customer-impact': 'High' } }).kind)
+      .toBe('afterMove')
   })
 
   test('starts from the status a form routed the request to when the workflow has it', () => {

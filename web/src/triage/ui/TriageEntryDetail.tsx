@@ -105,10 +105,15 @@ export type TriageEntryDetailProps = {
   readonly agentSettings?: AgentSettings
   /** Whether the Team Agent settings are still loading. */
   readonly isAgentSettingsLoading?: boolean
-  /** Reads the Team Agent settings again after a failed read. */
-  readonly onRetryAgentSettings?: () => void
+  /** Reads the Team Agent settings, and the form's routed status, again after a failed read. */
+  readonly onRetryAgentDelegation?: () => void
   /** Workflow status the form routed the request to, if any. */
   readonly preferredWorkflowStatusId?: string
+  /**
+   * Whether {@link preferredWorkflowStatusId} is settled: `loading` while the form submission that
+   * holds it is being read, `unavailable` when that read failed. Defaults to `loaded`.
+   */
+  readonly preferredWorkflowStatusState?: 'loaded' | 'loading' | 'unavailable'
   /** Current locale used for dates. */
   readonly locale: 'ja' | 'en'
   /** Whether the selected entry detail is loading. */
@@ -206,8 +211,9 @@ export function TriageEntryDetail({
   workItemConfiguration,
   agentSettings,
   isAgentSettingsLoading = false,
-  onRetryAgentSettings,
+  onRetryAgentDelegation,
   preferredWorkflowStatusId,
+  preferredWorkflowStatusState = 'loaded',
   workItemPersonOptions = [],
   initialAcceptCustomFieldValues,
   preferredWorkItemTypeId,
@@ -478,8 +484,13 @@ export function TriageEntryDetail({
 
   const entry = view.entry
   const canCreateWorkItemFromTriage = entry.capabilities.canAcceptCreate && hasCreatableWorkItemType
+  // The server starts a form request in its routed status only when it converts the form.
+  const usesRoutedStatus = entry.source.kind === 'form' && entry.retention.redactedAt === undefined
+  const routedStatusState = usesRoutedStatus ? preferredWorkflowStatusState : 'loaded'
   const agentDelegation: TriageAgentDelegationState = !workItemConfiguration || !selectedWorkItemType
     ? { kind: hasLoadedWorkItemConfiguration ? 'unavailable' : 'loading' }
+    : routedStatusState !== 'loaded'
+      ? { kind: routedStatusState }
     : agentSettings
       ? {
           kind: 'resolved',
@@ -487,10 +498,8 @@ export function TriageEntryDetail({
             settings: agentSettings,
             configuration: workItemConfiguration,
             workItemTypeId: selectedWorkItemType.id,
-            // The server starts a form request in its routed status only when it converts the form.
-            ...(entry.source.kind === 'form' && entry.retention.redactedAt === undefined && preferredWorkflowStatusId
-              ? { routedWorkflowStatusId: preferredWorkflowStatusId }
-              : {}),
+            ...(usesRoutedStatus && preferredWorkflowStatusId ? { routedWorkflowStatusId: preferredWorkflowStatusId } : {}),
+            ...(projectId ? { projectId } : {}),
             acceptanceCriteria: (criteria.draft.rows ?? []).map((row) => row.text.trim()).filter(Boolean),
             customFieldValues: delegationCustomFieldValues,
           }),
@@ -524,7 +533,16 @@ export function TriageEntryDetail({
       setRoutingDirty(nextDirtyState)
     }
     if (draft.projectId !== undefined) {
+      const nextProjectId = draft.projectId.value || undefined
       setProjectId(draft.projectId.value)
+      // No form change follows this Project change, so drop edits of fields the new Project hides;
+      // those controls unmount and come back with their initial value.
+      setEditedAcceptCustomFields((current) => current && {
+        ...current,
+        values: Object.fromEntries(Object.entries(current.values).filter(([fieldId]) =>
+          acceptCustomFieldDefinitions.some((definition) =>
+            definition.id === fieldId && isCustomFieldApplicable(definition, nextProjectId)))),
+      })
       const nextDirtyState = { ...routingDirtyRef.current, project: false }
       routingDirtyRef.current = nextDirtyState
       setRoutingDirty(nextDirtyState)
@@ -846,7 +864,8 @@ export function TriageEntryDetail({
                     />
                   </div>
                 ) : null}
-                <div className="grid gap-2">
+                {/* While the request is sent the rows stay as submitted; a failure leaves them to edit again. */}
+                <fieldset className="grid min-w-0 gap-2" disabled={actionIsPending}>
                   <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]">
                     {t('triage.criteria.description')}
                   </p>
@@ -869,8 +888,8 @@ export function TriageEntryDetail({
                     formId={createFormId}
                     locale={locale}
                   />
-                </div>
-                <TriageAgentDelegationNotice onRetry={onRetryAgentSettings} state={agentDelegation} t={t} />
+                </fieldset>
+                <TriageAgentDelegationNotice onRetry={onRetryAgentDelegation} state={agentDelegation} t={t} />
               </>
             ) : actionMode === 'link' ? (
               <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">

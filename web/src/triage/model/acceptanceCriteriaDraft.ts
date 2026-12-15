@@ -5,8 +5,11 @@ import {
 } from '@mukuroji/contracts'
 import type { MessageKey } from '../../shared/i18n/i18n'
 
-/** A request line that starts with a bullet, a number, a circled number, or a checkbox. */
-const LIST_ITEM_PATTERN = /^\s*(?:[-*+•・‣◦]\s*|\d{1,2}(?:[.)]\s+|[．、）]\s*)|[①-⑳]\s*|\[[ xX]?\]\s*)(?<text>\S.*)$/u
+/**
+ * A request line that starts with a bullet, a number, a circled number, or a checkbox. An ASCII
+ * bullet needs a space after it, so text such as `-5 °C` or `*.csv` stays a sentence.
+ */
+const LIST_ITEM_PATTERN = /^\s*(?:[-*+]\s+|[•・‣◦]\s*|\d{1,2}(?:[.)]\s+|[．、）]\s*)|[①-⑳]\s*|\[[ xX]?\]\s*)(?<text>\S.*)$/u
 
 /**
  * Builds the acceptance criteria a 起票 form starts with, from the request alone and without AI.

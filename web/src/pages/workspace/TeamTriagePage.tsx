@@ -146,6 +146,12 @@ export function TeamTriagePage() {
     teamId,
   ])
   const currentFormSubmission = formSubmission?.id === formSubmissionId ? formSubmission : undefined
+  // The form's routed status decides where the new Work Item starts, so the 起票 form waits for it.
+  const preferredWorkflowStatusState = !formEntryId || currentFormSubmission
+    ? 'loaded'
+    : formSubmissionError || selectedEntry?.entry.permission.visibility !== 'full'
+      ? 'unavailable'
+      : 'loading'
   const initialAcceptCustomFieldValues = useMemo(
     () => ({ ...currentFormSubmission?.customFieldValues }),
     [currentFormSubmission],
@@ -250,10 +256,15 @@ export function TeamTriagePage() {
         aiAssistanceEnabled={aiEnabled}
         configuration={settings.data}
         workItemConfiguration={workItemConfigurationQuery.data?.configuration}
-        agentSettings={agentSettingsQuery.data}
-        isAgentSettingsLoading={agentSettingsQuery.isLoading}
-        onRetryAgentSettings={() => void agentSettingsQuery.mutate()}
+        // Cached settings are not trusted after a failed refresh, so the form offers Retry instead.
+        agentSettings={agentSettingsQuery.error ? undefined : agentSettingsQuery.data}
+        isAgentSettingsLoading={agentSettingsQuery.isLoading || (Boolean(agentSettingsQuery.error) && agentSettingsQuery.isValidating)}
+        onRetryAgentDelegation={() => {
+          if (agentSettingsQuery.error || !agentSettingsQuery.data) void agentSettingsQuery.mutate()
+          if (formSubmissionError) void retryFormSubmission()
+        }}
         preferredWorkflowStatusId={currentFormSubmission?.workflowStatusId}
+        preferredWorkflowStatusState={preferredWorkflowStatusState}
         configurationErrorMessage={configurationErrorMessage}
         customerOptions={customerDirectory.data?.customers.map((customer) => ({
           id: customer.id,
