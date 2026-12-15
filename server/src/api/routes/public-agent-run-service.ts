@@ -878,8 +878,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         principal.directoryId, teamId, detail.issue, comment,
       ), 'Agent Run report comment creation')
       // The run keeps going, but once its Work Item's AI cost reached the limit the Work Item is marked,
-      // so agents learn of it from the agent context (ADR 0149). The report has committed, so a failure
-      // here is only logged, without any amount.
+      // so agents learn of it from the agent context (ADR 0149). A check still counting only saves how far
+      // it read. The report has committed, so a failure here is only logged, without any amount.
       await markWorkItemAgentCostLimitWhenReached(
         principal.directoryId, teamId, run.workItemId, detail.issue.assignedProjectId, settings, now,
       )

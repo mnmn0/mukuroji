@@ -29,15 +29,25 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    `bucketStart#instanceIdHash#model` の順で並ぶので、1 Run の範囲（開始から終了まで。`active` と停滞の Run は
    終わりがない）を読むと、同じ member の他の instance と model の行もすべて読んでから instance で絞る。
    1 か月の範囲は instance と model が1つでも約 150 page、複数なら数百 page になり、API Lambda の 20 秒の
-   timeout を超えうる。そこで読み取りを次の2つで抑える。
+   timeout を超えうる。そこで読み取りを次のとおり抑え、読みきれない分は次の判定へ持ち越す。
    - 判定に要るのは「上限以上か」だけなので、足した費用が上限に届いたら、残りの page も Run も読まない。
    - 各 Run の最初の page（Run ごとに1 query）より後の page は、1 回の判定の全 Run を合わせて 20 page までとする。
      1 page は 1 MB（約 1,700 行、1 instance・1 model なら約 4.7 時間分）なので、20 page は 1 instance・1 model なら
      約 4 日分、4 つなら約 1 日分にあたる。1 page 50〜100 ms（推定）として、すべてを順に読んでも 1〜2 秒で済む。
-     使い切ったら、そこまでの費用を下限として判定し、ID だけで金額を含まない warning を残す。
-   1,000 件を超える古い Run も数えず、下限として扱う。下限が上限に届かなければ Run は始まる。停滞した Run の範囲は
-   時間とともに伸びるので、release か take over で Run を閉じれば範囲も閉じる。それまでに止めるには Team の上限を
-   下げる。
+   - どこまで読んだかを Work Item 1件1行の `work-item-cost-read#<workItemId>` 行（`entityType = work-item-cost-read`）
+     に Team partition（`<directoryId>#team#<teamId>`）で残し、次の判定はそこから読み進める。行は Run ごとに、
+     後ろにまだ行がある page の終わりの sort key（`LastEvaluatedKey`）と、その key までの Run の費用を持つ。
+     Run の最後の page は残さず、判定のたびに読み直す。いちばん新しい行には同じ bucket への足し込みや遅れた export が
+     まだ届くため。1 page に収まる Run は残さないので、そうした Work Item では行を書かない。
+   - 位置を進めた判定だけが、読んだときの `revision` を条件にした更新で行を書き換える。並んだ判定の片方は書けずに
+     終わるが、各 Run の費用はその key までの合計なので、残るのは古い位置だけで、同じ page を二重には数えない。
+     Run を閉じた時刻が残した key より前で続きが読めない Run は最初から読み直し、新しい 1,000 件から外れた Run の
+     位置は次に書くときに落とす。位置は費用の合計で上限と比べていないので、上限を変えても使える。
+   - 予算を使い切っても上限に届かなければ、上限未満とは決めない。開始・再開・引き継ぎは `503 temporarily_unavailable`
+     （retryable。message は「費用を数えている途中」で、金額を含まない）で失敗する。再試行のたびに 20 page ずつ
+     読み進むので、数回で判定が出る。report のあとの判定は位置を残すだけで、印を付けず、report も失敗させない。
+   1,000 件を超える古い Run は数えず、下限として扱う。Run の一覧には読み進める位置がなく、503 にすると毎回同じところで
+   止まって判定が出ないので、下限が上限に届かなければ Run は始まる。
    読み取りが一時障害で失敗したときは判定を通さず、開始・再開・引き継ぎを retryable な error で失敗させる。
    上限は「超えたら次の Run を断る」ための目安で、動いている Run を途中で止めない。
 3. 開始（`start`）・再開（`resume`）・引き継ぎ（`takeOver`）で、Project の runtime 判定（ADR 0137）と同じ
@@ -74,8 +84,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 8. 判定は fence しない。費用は telemetry が遅れて届くので、判定の瞬間の値もそもそも目安でしかない。Team の上限は
    Agent settings の revision の ConditionCheck（既存）で守られる。Work Item の上限を request 中に下げた場合だけ古い
    判定で1回 Run が始まりうるが、次の Run から断る。
-9. Agent Run の整合性検査は、この行を `work-item-cost-limit` として見分け、Team の Agent settings と同じ
-   「数えるが検査しない」扱いにする。
+9. Agent Run の整合性検査は、この行を `work-item-cost-limit`、決定 2 の読んだ位置の行を `work-item-cost-read`
+   として見分け、Team の Agent settings と同じ「数えるが検査しない」扱いにする。
 
 ## 検討した選択肢
 
@@ -95,21 +105,32 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 - 各 Run の範囲を最後の page まで読む: 範囲の長さと member の他の instance の数だけ page が増え、停滞した Run の
   範囲は終わりがないので、開始・再開・引き継ぎと report のたびに読む量が際限なく伸びる。
 - page の予算を Run ごとに持つ: 1 回の判定の読み取りが Run の数 × 予算になり、判定全体を抑えない。
+- 予算を使い切ったら、そこまでの費用を下限として判定する: 未読の page で上限に届いていても Run が始まる。
+- 予算を使い切ったら 503 にするだけで、位置を残さない: 判定のたびに同じ先頭の page を読み直すので、読み終わらない。
+- 最後の page の終わりまで位置を残す: いちばん新しい行には同じ bucket への足し込み（ADR 0061）や遅れた export が
+  まだ届く。同じ member の他の instance の時計が進んでいると、その行で位置がこの Run のまだ届いていない行より先に
+  進む。位置より前に届いた分は数えなくなるので、最後の page は毎回読み直す。
+- 位置を印の行（決定 4）に持つ: 判定ごとの読み取りは1件減るが、`agent-context` が Team の印の行を Query するたびに
+  位置も読み、manager の上限と印の条件付き更新とも同じ行を書き合う。別の行にする。
 
 ## 結果
 
 - 上限を決めた Team では、費用が上限に届いた Work Item で新しい Run が始まらず、MCP が理由を返す。
 - 上限がある Team では、開始・再開・引き継ぎと report のたびに Work Item の印の行を1件読む。印が効いていれば
   それで判定し、Run と usage は読み直さない（Work Item の Project が変わっていれば印の行の Project を書き直すだけ）。
-  印が効いていなければ Work Item の Run（最大 1,000 件）と各 Run の usage を読む。usage は Run ごとに1 query と、
-  全 Run を合わせて最大 20 page の続きを読み、費用が上限に届いたところで止める。
+  印が効いていなければ Work Item の Run（最大 1,000 件）と読んだ位置の行を読み、各 Run の usage をその位置から読む。
+  usage は Run ごとに1 query と、全 Run を合わせて最大 20 page の続きを読み、費用が上限に届いたところで止める。
+  位置を進めた判定は位置の行を1件書く。
   `agent-context` は Team の印の行を全 page Query し、印が効いている Work Item の数だけ Work Item を読み直す。
   上限がない Team では読み取りは増えない。
-- 続きの 20 page を使い切った Work Item は、そこまでの費用を下限として判定するので、上限を超えていても Run が
-  始まることがある。長く残った停滞した Run や、同じ member が多くの instance を並べて動かす長い Run で起きる。
-  warning が残るので、停滞した Run を release か take over で閉じる。
-- 費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。usage の保持期間（400 日）を過ぎた分は
-  数えなくなる。
-- Public API の error reason が1つ増える。`agent-context` は追加 field なので古い MCP は無視する。
+- usage が 20 page を超えて残る Work Item では、数え終えるまで開始・再開・引き継ぎが 503 で失敗し、agent が
+  再試行するたびに読み進む。長く残った停滞した Run や、同じ member が多くの instance を並べて動かす長い Run で起きる。
+  一度読み終えた page は読み直さないので、次からの判定は各 Run の最後の page と新しい行だけを読む。
+- 費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。残した位置より前の bucket に後から足された分
+  （ADR 0061 の足し込みや遅れた export）は数えない。位置は最後の page より前、つまり 1 page（1 MB）分以上前の行に
+  しか置かないので、漏れるのはそれより遅れて届いた分だけで、上限を少し超えてから止まる幅に入る。
+  usage の保持期間（400 日）を過ぎた分は、位置までの費用に入っていなければ数えなくなる。
+- Public API の error reason が1つ増え、開始・再開・引き継ぎは費用を数えている途中に `503` を返すことがある。
+  `agent-context` は追加 field なので古い MCP は無視する。
 - 更新する文書: `docs/software-factory.md`、`docs/coding-agent-mcp.md`、`docs/notifications.md`（決定 6 の実装時）、
   `docs/guide/coding-agent.md`、`CHANGELOG.md`（`## [Unreleased]`）、`contracts/openapi/public-api-v1.json`。

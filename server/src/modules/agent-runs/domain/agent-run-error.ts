@@ -136,6 +136,20 @@ export function createAgentRunCostLimitExceededError(): AgentRunError {
 }
 
 /**
+ * Reports that the Work Item's AI cost is still being counted (ADR 0149): the check read as many usage
+ * pages as one request allows, stayed under the limit, and saved how far it read. A retry reads on from
+ * there, so the decision comes after a few retries. The message names no amount.
+ *
+ * @returns Retryable unavailable error; sending the same request again is safe.
+ */
+export function createAgentRunCostStillCountingError(): AgentRunError {
+  return new AgentRunError(
+    'temporarily_unavailable',
+    'This Work Item\'s AI cost is still being counted against its limit. Retry the same request shortly; each retry counts further.',
+  )
+}
+
+/**
  * Reports that the credential owner is not the member responsible for the run.
  *
  * @returns Forbidden error with the `agent_run_forbidden` reason.

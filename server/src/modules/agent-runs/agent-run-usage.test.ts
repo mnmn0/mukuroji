@@ -17,6 +17,7 @@ import {
 import {
   AGENT_USAGE_BATCH_RECEIPT_DAYS,
   DynamoDbAgentRunUsageStore,
+  agentUsageRecordKey,
   type AgentRunUsageDocumentClient,
   type AgentUsageCostPage,
 } from './adapter-out/dynamodb/agent-run-usage-store'
@@ -433,8 +434,10 @@ describe('agent usage stores', () => {
       bucketStart, instanceIdHash: instance, model: 'm',
       inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, costMicroUsd, requestCount: 1,
     })
-    const pages = [
-      { Items: [item('2026-11-22T17:05:00Z', own, 3), item('2026-11-22T17:05:00Z', other, 100)], LastEvaluatedKey: { recordKey: 'first' } },
+    const partition = 'ws#agent-usage#member#member'
+    const firstPageEnd = `2026-11-22T17:05:00Z#${other}#m`
+    let pages: Array<Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>> = [
+      { Items: [item('2026-11-22T17:05:00Z', own, 3), item('2026-11-22T17:05:00Z', other, 100)], LastEvaluatedKey: { directoryTeamId: partition, recordKey: firstPageEnd } },
       // A later page still counts; a bucket that starts at the end of the range does not.
       { Items: [item('2026-11-22T17:05:10Z', own, 4), item('2026-11-22T17:06:00Z', own, 1_000)] },
     ]
@@ -453,22 +456,34 @@ describe('agent usage stores', () => {
     }
     const store = new DynamoDbAgentRunUsageStore(client, 'runs')
     expect(await collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:06:00Z')))
-      .toEqual([{ costMicroUsd: 3, hasMore: true }, { costMicroUsd: 4, hasMore: false }])
+      .toEqual([{ costMicroUsd: 3, resumeAfter: firstPageEnd }, { costMicroUsd: 4 }])
     expect(queries).toHaveLength(2)
     expect(queries[0]).toMatchObject({
-      ExpressionAttributeValues: { ':partition': 'ws#agent-usage#member#member', ':from': '2026-11-22T17:05:00Z', ':until': '2026-11-22T17:06:00Z' },
+      ExpressionAttributeValues: { ':partition': partition, ':from': '2026-11-22T17:05:00Z', ':until': '2026-11-22T17:06:00Z' },
     })
     expect(queries[0]).not.toHaveProperty('Limit')
-    expect(queries[1]).toMatchObject({ ExclusiveStartKey: { recordKey: 'first' } })
+    expect(queries[0]).not.toHaveProperty('ExclusiveStartKey')
+    expect(queries[1]).toMatchObject({ ExclusiveStartKey: { directoryTeamId: partition, recordKey: firstPageEnd } })
     // A caller that stops after the first page sends no second query.
     for await (const page of store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:06:00Z')) {
-      expect(page).toEqual({ costMicroUsd: 3, hasMore: true })
+      expect(page).toEqual({ costMicroUsd: 3, resumeAfter: firstPageEnd })
       break
     }
     expect(queries).toHaveLength(3)
+    // A read that continues an earlier one starts after the key that read stopped at.
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:06:00Z', firstPageEnd)))
+      .toEqual([{ costMicroUsd: 4 }])
+    expect(queries).toHaveLength(4)
+    expect(queries[3]).toMatchObject({ ExclusiveStartKey: { directoryTeamId: partition, recordKey: firstPageEnd } })
     // An empty range reads nothing.
     expect(await collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:05:00Z'))).toEqual([])
-    expect(queries).toHaveLength(3)
+    expect(queries).toHaveLength(4)
+    // A page that ends on a key of another partition, or without a sort key, cannot be read on from.
+    for (const LastEvaluatedKey of [{ directoryTeamId: 'ws#agent-usage#member#other', recordKey: firstPageEnd }, { directoryTeamId: partition }]) {
+      pages = [{ Items: [], LastEvaluatedKey }]
+      await expect(collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', undefined)))
+        .rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    }
   })
 
   test('the DynamoDB store reports a cost read that may pass on retry as retryable, and passes other failures on', async () => {
@@ -506,11 +521,16 @@ describe('agent usage stores', () => {
     // A bounded read of one bucket stops early; the sum still counts all three.
     expect((await store.listMemberBuckets('ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined, 1)).hasMore).toBe(true)
     expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined)))
-      .toEqual([{ costMicroUsd: 3 * perBucket, hasMore: false }])
+      .toEqual([{ costMicroUsd: 3 * perBucket }])
     expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:00Z', '2026-11-22T17:05:20Z')))
-      .toEqual([{ costMicroUsd: 2 * perBucket, hasMore: false }])
+      .toEqual([{ costMicroUsd: 2 * perBucket }])
+    // A read that continues after a key counts only the rows past it.
+    const firstBucket = buckets[0]
+    if (!firstBucket) throw new Error('The export has no bucket.')
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined, agentUsageRecordKey(firstBucket))))
+      .toEqual([{ costMicroUsd: 2 * perBucket }])
     expect(await collectPages(store.readMemberCostPages('ws', 'other', laptop, '2026-11-22T17:05:00Z', undefined)))
-      .toEqual([{ costMicroUsd: 0, hasMore: false }])
+      .toEqual([{ costMicroUsd: 0 }])
     expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:00Z', '2026-11-22T17:05:00Z'))).toEqual([])
   })
 })

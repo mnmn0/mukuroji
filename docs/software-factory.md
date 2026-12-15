@@ -161,6 +161,7 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `project-agent-policy#<projectId>` | Project ごとに任せてよい agent runtime（ADR 0137）。`revision` の CAS で保存する |
 | table | `directoryTeamId` | `project-agent-policy-mutation#<key hash>` | Project agent policy の保存ごとの receipt。同じ key の再送を判定する |
 | table | `directoryTeamId` | `work-item-cost-limit#<workItemId>` | Work Item ごとの AI 費用上限と超過の印（ADR 0149）。印は条件付き更新で上にだけ動く |
+| table | `directoryTeamId` | `work-item-cost-read#<workItemId>` | Work Item の AI 費用の判定が Run ごとにどこまで usage を読んだか（ADR 0149）。`revision` の条件付き更新で書く |
 | table | `<directoryId>#workspace` | `agent-defaults` | Workspace の Agent 既定値（ADR 0099）。Team 設定の読み取り時に重ねる |
 | table | `<directoryId>#workspace` | `agent-defaults-mutation#<key hash>` | Workspace の Agent 既定値の保存ごとの receipt |
 | `WorkItemRunIndex` | `directoryTeamId#<workItemId>` | `<startedAt>#<runId>` | Work Item 詳細の Run 履歴 |
@@ -332,10 +333,19 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
-  （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとし、使い切ったらそこまでの費用を下限として判定し、
-  ID だけで金額を含まない warning を残す。新しい 1,000 件より古い Run も数えないので、Run が 1,000 件を超える
-  Work Item でも費用は下限になる。下限が上限に届かなければ Run は始まる。停滞した Run の範囲は伸び続けるので、
-  release か take over で Run を閉じる。それまでに止めるには Team の上限を下げる。
+  （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
+- 判定は Run ごとに、後ろにまだ行がある page の終わりの sort key と、そこまでの Run の費用を
+  `work-item-cost-read#<workItemId>` 行に残し、次の判定はそこから読み進める。Run の最後の page は残さず毎回読み直す
+  （いちばん新しい行には遅れた telemetry がまだ届くため）。1 page に収まる Run は残さないので、そうした Work Item では
+  行を書かない。行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置
+  だけで二重には数えない。Run を閉じた時刻が残した key より前なら、その Run は最初から読み直す。
+- 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
+  `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
+  report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
+- 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
+  届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。残した位置より前の bucket に
+  後から足された usage（ADR 0061 の足し込みや遅れた export）も数えない。位置は最後の page より前にしか置かないので、
+  漏れるのは 1 page 分以上遅れて届いた分だけで、上限を少し超えてから止まる幅に入る。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
   （印の行の読み書きと usage の読み取りでは `503 temporarily_unavailable`）。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら

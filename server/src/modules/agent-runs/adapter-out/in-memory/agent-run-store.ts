@@ -27,7 +27,11 @@ import {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from '../../domain/agent-run'
 import type { StoredAgentRunReport } from '../../domain/agent-run-report'
-import type { WorkItemAgentCostLimit } from '../../domain/work-item-agent-cost-limit'
+import type {
+  WorkItemAgentCostLimit,
+  WorkItemAgentCostReadProgress,
+  WorkItemAgentCostRunCheckpoint,
+} from '../../domain/work-item-agent-cost-limit'
 import {
   AgentRunError,
   createAgentRunCommitConflictError,
@@ -69,6 +73,8 @@ type InMemoryAgentRunState = {
   projectAgentPolicies: Map<string, ProjectAgentPolicy>
   /** Work Item AI cost limit rows by `<directoryId>|<teamId>|<workItemId>`. */
   workItemCostLimits: Map<string, WorkItemAgentCostLimit>
+  /** Progress of the Work Item AI cost reads by `<directoryId>|<teamId>|<workItemId>`. */
+  workItemCostReads: Map<string, WorkItemAgentCostReadProgress>
   /** Workspace agent defaults by `<directoryId>`. */
   workspaceDefaults: Map<string, WorkspaceAgentDefaults>
   /** Structured reports by `<directoryId>|<teamId>|<runId>|<sequence>`. */
@@ -150,7 +156,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   readonly state: InMemoryAgentRunState = {
     runs: new Map(), claims: new Map(), latestRuns: new Map(), revocations: new Set(), settings: new Map(), workspaceDefaults: new Map(), reports: new Map(),
     triageOutbox: new Set(), triageOutboxDeferrals: new Map(), stallWatermarks: new Map(), stallResumes: new Map(), projectAgentPolicies: new Map(),
-    workItemCostLimits: new Map(),
+    workItemCostLimits: new Map(), workItemCostReads: new Map(),
   }
   /** Builder that produces DynamoDB-shaped items. */
   readonly #builder = new DynamoDbAgentRunStore({
@@ -365,6 +371,27 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     if (current?.reachedLimitMicroUsd !== reachedLimitMicroUsd) return
     const { projectId: _previousProjectId, ...row } = current
     this.state.workItemCostLimits.set(rowKey, { ...row, ...(projectId === undefined ? {} : { projectId }) })
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostReadProgress | undefined> {
+    const progress = this.state.workItemCostReads.get(key(directoryId, teamId, workItemId))
+    return progress ? structuredClone(progress) : undefined
+  }
+
+  /** @inheritdoc */
+  async saveWorkItemCostReadProgress(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    runs: readonly WorkItemAgentCostRunCheckpoint[],
+    expectedRevision: number,
+  ): Promise<boolean> {
+    const rowKey = key(directoryId, teamId, workItemId)
+    // Like the conditional update of the DynamoDB store, only a save from the stored revision lands.
+    if ((this.state.workItemCostReads.get(rowKey)?.revision ?? 0) !== expectedRevision) return false
+    this.state.workItemCostReads.set(rowKey, { revision: expectedRevision + 1, runs: structuredClone([...runs]) })
+    return true
   }
 
   /** @inheritdoc */

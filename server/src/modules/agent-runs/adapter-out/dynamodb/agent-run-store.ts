@@ -47,7 +47,10 @@ import {
 import { isAgentRunQuestionReport, readAgentRunReportDetails, type AgentRunReportDetails, type StoredAgentRunReport } from '../../domain/agent-run-report'
 import {
   WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+  WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostReadProgress,
+  type WorkItemAgentCostRunCheckpoint,
 } from '../../domain/work-item-agent-cost-limit'
 import {
   AgentRunError,
@@ -462,6 +465,36 @@ export interface AgentRunStore {
     reachedLimitMicroUsd: number,
     projectId: string | undefined,
   ): Promise<void>
+  /**
+   * Strongly reads how far the checks of one Work Item's AI cost read its runs' usage (ADR 0149).
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @returns The saved progress, or undefined when no check saved any.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on
+   * retry, or the stored row is malformed.
+   */
+  getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostReadProgress | undefined>
+  /**
+   * Replaces the saved progress of one Work Item's AI cost reads while it is still at the revision the
+   * check read, so a concurrent check that saved first keeps its progress and this one writes nothing.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param runs - Checkpoints to save, one per run.
+   * @param expectedRevision - Revision the check read; `0` when no progress was saved.
+   * @param now - Time of the check.
+   * @returns True when the progress was saved at the next revision; false when another check saved first.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
+   */
+  saveWorkItemCostReadProgress(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    runs: readonly WorkItemAgentCostRunCheckpoint[],
+    expectedRevision: number,
+    now: Date,
+  ): Promise<boolean>
   /**
    * Lists one Work Item's runs, newest first.
    * @param directoryId - Workspace ID.
@@ -975,6 +1008,53 @@ function readStoredWorkItemCostLimit(
     ...(typeof projectId === 'string' ? { projectId } : {}),
     ...(revision === 0 ? {} : { updatedAt: storedTimestamp(item, 'updatedAt'), updatedBy: storedString(item, 'updatedBy') }),
   }
+}
+
+/**
+ * Builds the sort key of the row that saves how far one Work Item's AI cost reads got (ADR 0149). Its
+ * prefix differs from {@link workItemCostLimitRecordKey}'s, so the Team's limit rows are listed without it.
+ *
+ * @param workItemId - Work Item ID.
+ * @returns Sort key.
+ */
+export function workItemCostReadRecordKey(workItemId: string): string {
+  return `work-item-cost-read#${workItemId}`
+}
+
+/**
+ * Reads a stored AI cost read progress row and fails closed on any unexpected shape.
+ *
+ * @param item - Stored row.
+ * @param directoryId - Expected Workspace ID.
+ * @param teamId - Expected Team ID.
+ * @param workItemId - Expected Work Item ID.
+ * @returns The progress.
+ */
+function readStoredWorkItemCostReadProgress(
+  item: Record<string, unknown>,
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+): WorkItemAgentCostReadProgress {
+  if (
+    item.entityType !== 'work-item-cost-read' ||
+    item.schemaVersion !== WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION ||
+    item.workspaceId !== directoryId ||
+    item.teamId !== teamId ||
+    item.workItemId !== workItemId ||
+    item.recordKey !== workItemCostReadRecordKey(workItemId) ||
+    !Array.isArray(item.runs)
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  const revision = storedInteger(item, 'revision')
+  storedTimestamp(item, 'updatedAt')
+  const runs = item.runs.map((entry: unknown): WorkItemAgentCostRunCheckpoint => {
+    if (!isRecord(entry) || typeof entry.runId !== 'string' || !isAgentRunId(entry.runId)) throw createAgentRunIntegrityError()
+    return { runId: entry.runId, recordKey: storedString(entry, 'recordKey'), costMicroUsd: storedInteger(entry, 'costMicroUsd') }
+  })
+  if (revision < 1 || new Set(runs.map((run) => run.runId)).size !== runs.length) throw createAgentRunIntegrityError()
+  return { revision, runs }
 }
 
 /**
@@ -2099,6 +2179,71 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       }))
     } catch (error) {
       if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return
+      throw error
+    }
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostReadProgress | undefined> {
+    const response = await this.#sendCostLimitCommand(new GetCommand({
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostReadRecordKey(workItemId) },
+      ConsistentRead: true,
+    }))
+    return response.Item === undefined ? undefined : readStoredWorkItemCostReadProgress(response.Item, directoryId, teamId, workItemId)
+  }
+
+  /** @inheritdoc */
+  async saveWorkItemCostReadProgress(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    runs: readonly WorkItemAgentCostRunCheckpoint[],
+    expectedRevision: number,
+    now: Date,
+  ): Promise<boolean> {
+    try {
+      await this.#sendCostLimitCommand(new UpdateCommand({
+        TableName: this.#tableName,
+        Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostReadRecordKey(workItemId) },
+        UpdateExpression: [
+          'SET #entityType = :entityType',
+          '#schemaVersion = :schemaVersion',
+          '#workspaceId = :workspaceId',
+          '#teamId = :teamId',
+          '#workItemId = :workItemId',
+          '#revision = :revision',
+          '#runs = :runs',
+          '#updatedAt = :updatedAt',
+        ].join(', '),
+        // Each checkpoint pairs a key with the cost up to it, so a save that loses this race only leaves
+        // older progress for the next check to read on from; nothing is counted twice.
+        ConditionExpression: expectedRevision === 0 ? 'attribute_not_exists(#revision)' : '#revision = :expectedRevision',
+        ExpressionAttributeNames: {
+          '#entityType': 'entityType',
+          '#schemaVersion': 'schemaVersion',
+          '#workspaceId': 'workspaceId',
+          '#teamId': 'teamId',
+          '#workItemId': 'workItemId',
+          '#revision': 'revision',
+          '#runs': 'runs',
+          '#updatedAt': 'updatedAt',
+        },
+        ExpressionAttributeValues: {
+          ':entityType': 'work-item-cost-read',
+          ':schemaVersion': WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION,
+          ':workspaceId': directoryId,
+          ':teamId': teamId,
+          ':workItemId': workItemId,
+          ':revision': expectedRevision + 1,
+          ':runs': runs.map(({ runId, recordKey, costMicroUsd }) => ({ runId, recordKey, costMicroUsd })),
+          ':updatedAt': now.toISOString(),
+          ...(expectedRevision === 0 ? {} : { ':expectedRevision': expectedRevision }),
+        },
+      }))
+      return true
+    } catch (error) {
+      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return false
       throw error
     }
   }
