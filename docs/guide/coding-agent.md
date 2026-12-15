@@ -109,6 +109,8 @@ Team のワークフローで実行できる役割を限った遷移（例: 「�
 Team に完了 Gate を設定していると、`get_task` の `completionGate` に条件ごとの達成状況が出ます。
 `blocksCompletion` が `true` の間は `complete_task` が拒否されるので、agent は足りない条件
 （例: 承認がまだない）を人に伝えます。受け入れ条件は agent が満たしたと記録できますが、承認は人が行います。
+agent が付けた印は「エージェントが記録」と表示され、Team が「受け入れ条件をすべて人が確認している」を求めていると、
+人が確かめるまで完了にできません。
 Team が PR の条件を設定していると、`report_progress` で報告した PR が merge 済みか、check が成功しているか、
 review で承認されているかを Mukuroji が GitHub に確かめます。PR を作り直して古い PR を close した場合は、
 新しい PR も報告してください。

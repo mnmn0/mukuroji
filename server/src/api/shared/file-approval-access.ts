@@ -89,6 +89,7 @@ import {
   resolveWorkflowRuleActor,
   withWorkflowRoleConditionChecks,
   type WorkflowRulePrincipal,
+  acceptanceCriterionMarkerOf,
 } from './work-item-configuration'
 import { toWorkspaceAccessErrorResponse } from './workspace-access'
 
@@ -876,7 +877,7 @@ export async function prepareConfiguredUpdateWorkItem(
     actor: resolveWorkflowRuleActor(rulePrincipal, current, projectId),
     state: () => createWorkflowRuleWorkItemState(
       'schedule' in input && input.schedule !== undefined ? input.schedule : current.schedule,
-      readCompletionGateAcceptanceCriteria(current, input, options.acceptanceCriteriaMarks).length,
+      readCompletionGateAcceptanceCriteria(current, input, options.acceptanceCriteriaMarks, rulePrincipal).length,
       customFieldValues,
     ),
   })
@@ -906,7 +907,7 @@ export async function prepareConfiguredUpdateWorkItem(
     current,
     nextWorkflowStatus.statusCategory,
     resolved.configuration,
-    () => readCompletionGateAcceptanceCriteria(current, input, options.acceptanceCriteriaMarks),
+    () => readCompletionGateAcceptanceCriteria(current, input, options.acceptanceCriteriaMarks, rulePrincipal),
     options.relationDependencies?.fileProofing === undefined
       ? workItemDependencies
       : withCompletionGatePullRequestStores(options.relationDependencies, options.relationDependencies.fileProofing),
@@ -1194,18 +1195,20 @@ export async function readWorkItemCompletionGateStatus(
  * @param current - Work Item before the update.
  * @param input - Update body, which may replace the criteria or mark some of them.
  * @param acceptanceCriteriaMarks - Marks a caller sends outside `input`, if any.
+ * @param rulePrincipal - Who makes the update; the criteria it marks met record it, as the write does.
  * @returns The criteria after the update.
  */
 function readCompletionGateAcceptanceCriteria(
   current: Pick<TeamIssueResponseItem, 'acceptanceCriteria'>,
   input: UpdateTeamIssueRequestBody & { acceptanceCriteriaMarks?: unknown },
   acceptanceCriteriaMarks: unknown,
+  rulePrincipal: WorkflowRulePrincipal,
 ): readonly WorkItemAcceptanceCriterion[] {
   const existing = current.acceptanceCriteria ?? []
   const change = acceptanceCriteriaMarks === undefined
     ? input
     : { acceptanceCriteriaMarks }
-  return readAcceptanceCriteriaChange(change, existing, false) ?? existing
+  return readAcceptanceCriteriaChange(change, existing, false, acceptanceCriterionMarkerOf(rulePrincipal)) ?? existing
 }
 
 /**

@@ -1,4 +1,4 @@
-# 0146. 完了 Gate に、報告された pull request の merge・check・review の条件を足し、確かめられなければ閉じる
+# 0146. 完了 Gate に、報告された pull request の条件と、受け入れ条件を人が確かめた条件を足す
 
 - 状態: 提案
 - 日付: 2026-12-15
@@ -35,6 +35,15 @@ agent の自己申告だけで Work Item を完了にできる。
   （自動化の worker）で判定した、のどれか。`required` なら完了を拒否し、manager は ADR 0100 の override で通せる。
 - merge 済みの pull request は読み直さないとしていたが（ADR 0103）、merge の時点で check が `pending` だったものは、
   check が決まるまで読み直す。そうしないと `pull-request-checks` が満たされないまま残る。
+- 受け入れ条件の印に、最後に「満たした」を付けた主体 `satisfiedBy` を保存する。値は呼び出し元から server が決め、
+  Web に sign in した人は `person`、developer credential（Public API・MCP）と enterprise の service account は `agent`、
+  自動化と import は `automation`。満たしていない条件には持たせない。
+  - 「満たしていない」から「満たした」に変えた印、`acceptanceCriteriaMarks` の `satisfied: true`（すでに満たしていても）、
+    置き換えの一覧で `reconfirm: true` を付けた条件は、呼び出し元を記録する。
+  - 置き換えの一覧で満たしたままの条件は、元の `satisfiedBy` を保つ。人が一覧を保存し直しただけで agent の印を
+    人の確認に変えないため。Web では、agent や自動化の印に「人として確認する」を出し、選ぶと `reconfirm` を送る。
+- 完了 Gate に `acceptanceCriteriaByPerson`（`acceptance-criteria-by-person`）を足す。受け入れ条件がすべて満たされ、
+  どれも `satisfiedBy: "person"` のときに満たす。agent の自己申告だけで完了させない Team はこれを `required` にする。
 - 判定は Web の更新、Public API と MCP の `complete_task`、承認の決定のどの経路でも server で行う。
   Public API の `GET /api/v1/work-items/{workItemId}/completion-gate` と MCP の `get_task` の `completionGate` にも同じ条件が出る。
   Web の Work Item 詳細の「完了 Gate」は、会話と同じ照会 API の結果で条件を示す。
@@ -47,6 +56,8 @@ agent の自己申告だけで Work Item を完了にできる。
   Work Item が完了できなくなり、override が日常の操作になる。対象から外し、すべて close のときだけ止める。
 - **pull request の報告がない Work Item を満たさない扱いにする。** agent が報告しないことで Gate を避けることは防げるが、
   コードを伴わない Work Item も止まる。報告を避ける抜け道は、受け入れ条件の確認を人に求める条件で塞ぐ（#929 の続き）。
+- **受け入れ条件の印を人と agent で別の欄に持つ。** 両方の状態を見せられるが、一覧の形と Gate の判定が複雑になる。
+  最後に印を付けた主体だけを持ち、人が確かめ直す操作で付け替える。
 - **GitHub の branch protection が求める review 数や必須 check の一覧を読む。** repository の設定を読む権限が要り、
   connector の範囲が広がる。今は review の承認と check の合成結果だけを見る。
 
@@ -56,4 +67,6 @@ agent の自己申告だけで Work Item を完了にできる。
 - Workspace に GitHub の接続がない、または Team の `artifactRepositories` の外の repository を報告した Work Item は、
   pull request の条件が `unavailable` になり、`required` なら manager の override が要る。
 - Public API の `WorkItemCompletionGateConditionStatus.condition` の enum が広がる（説明に「条件は増える」と書いてある）。
+  受け入れ条件の応答（`WorkItemAcceptanceCriterion`）に `satisfiedBy` が増える。
+- 既存の受け入れ条件には `satisfiedBy` がなく、`acceptance-criteria-by-person` を満たさない。未 deploy なので移行はしない。
 - 完了の更新が provider を読むことがあり、その分だけ遅くなる（1 回 8 秒まで、ADR 0103）。

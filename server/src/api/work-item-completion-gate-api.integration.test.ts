@@ -682,3 +682,51 @@ test('applies pull request conditions to Public API updates and reports them in 
     { requestId: 'complete', idempotencyKey: 'complete' }, undefined,
   ))).rejects.toBeInstanceOf(WorkItemCompletionGateError)
 })
+
+test('counts an acceptance criterion an agent marks met as not confirmed by a person', async () => {
+  configureFakeProjectClients(true, {
+    directoryId: credential.workspaceId,
+    role: 'member',
+    workspaceRole: 'member',
+    detailAssigneeUserId: 'demo@example.com',
+    detailWorkflowStatusId: 'in-progress',
+    detailStatusCategory: 'started',
+    detailAcceptanceCriteria: [openCriterion],
+  })
+  configureGate({ acceptanceCriteria: 'required', acceptanceCriteriaByPerson: 'required' })
+  const workItems = createCanonicalPublicWorkItemService()
+
+  await expect(runWithTestAppDependencies(() => workItems.update(
+    credential, 'core-team', 'task-1',
+    { expectedRevision: 1, workflowStatusId: 'done', acceptanceCriteriaMarks: [{ id: openCriterion.id, satisfied: true }] },
+    { requestId: 'agent-complete', idempotencyKey: 'agent-complete' }, undefined,
+  ))).rejects.toMatchObject({
+    unmetConditions: [{ condition: 'acceptance-criteria-by-person', reason: 'unmet' }],
+  })
+  const marked = await runWithTestAppDependencies(() => workItems.update(
+    credential, 'core-team', 'task-1',
+    { expectedRevision: 1, acceptanceCriteriaMarks: [{ id: openCriterion.id, satisfied: true }] },
+    { requestId: 'agent-mark', idempotencyKey: 'agent-mark' }, undefined,
+  ))
+  expect(marked.revision).toBe(2)
+  expect(await runWithTestAppDependencies(() => workItems.getAcceptanceCriteria(credential, 'core-team', 'task-1'))).toMatchObject({
+    items: [{ id: openCriterion.id, satisfied: true, satisfiedBy: 'agent' }],
+  })
+})
+
+test('lets a person confirm the acceptance criteria and complete in the same Web update', async () => {
+  configureFakeProjectClients(true, {
+    detailAcceptanceCriteria: [{ ...openCriterion, satisfied: true, satisfiedBy: 'agent' }],
+  })
+  configureGate({ acceptanceCriteriaByPerson: 'required' })
+
+  // Saving the list again keeps the agent's mark, so the Gate still blocks.
+  expect((await patchWorkItem({
+    workflowStatusId: 'done',
+    acceptanceCriteria: [{ id: openCriterion.id, text: openCriterion.text, satisfied: true }],
+  })).status).toBe(409)
+  expect((await patchWorkItem({
+    workflowStatusId: 'done',
+    acceptanceCriteria: [{ id: openCriterion.id, text: openCriterion.text, satisfied: true, reconfirm: true }],
+  })).status).toBe(200)
+})

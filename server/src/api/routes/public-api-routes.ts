@@ -982,7 +982,7 @@ async function createCanonicalPublicWorkItem(
       ...configuredBody,
       assigneeUserId,
       ...withContributorAssignmentChange(configuredBody, contributorChange),
-      acceptanceCriteria: readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria),
+      acceptanceCriteria: readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria, 'agent'),
       ...(idempotentCreate
         ? {
             idempotentIssueId: idempotentCreate.issueId,
@@ -1423,7 +1423,7 @@ export async function updateCanonicalPublicWorkItem(
     throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'Work Item revision does not match the expected revision.')
   }
   const acceptanceCriteria = readAcceptanceCriteriaChange(
-    criteriaChange, detail.issue.acceptanceCriteria ?? [], options.agentFenced === true,
+    criteriaChange, detail.issue.acceptanceCriteria ?? [], options.agentFenced === true, 'agent',
   )
   const effortChange = readWorkItemEffortChange(writableBody)
   const auditContext = createPublicMutationAuditContext(

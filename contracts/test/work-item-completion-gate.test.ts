@@ -151,3 +151,20 @@ test('fails pull request conditions closed when a pull request cannot be verifie
   expect(unavailable({ items: [reportedPullRequest({})], incomplete: true })).toEqual(['unavailable'])
   expect(unavailable({ items: [reportedPullRequest({}), reportedPullRequest(undefined, 2)], incomplete: false })).toEqual(['unavailable'])
 })
+
+test('requires every acceptance criterion to be marked met by a person for the by-person condition', () => {
+  const evaluate = (acceptanceCriteria: Parameters<typeof evaluateWorkItemCompletionGate>[1]['acceptanceCriteria']) =>
+    evaluateWorkItemCompletionGate({ acceptanceCriteriaByPerson: 'required' }, { acceptanceCriteria, approvalSummary: undefined })
+  expect(evaluate([])).toEqual([])
+  expect(evaluate([{ id: 'a', text: 'Done', satisfied: true, satisfiedBy: 'person' }])).toEqual([])
+  expect(evaluate([
+    { id: 'a', text: 'Done', satisfied: true, satisfiedBy: 'person' },
+    { id: 'b', text: 'Agent says done', satisfied: true, satisfiedBy: 'agent' },
+    { id: 'c', text: 'Open', satisfied: false },
+  ])).toEqual([{
+    condition: 'acceptance-criteria-by-person',
+    requirement: 'required',
+    reason: 'unmet',
+    message: '2 of 3 acceptance criteria are not marked met by a person.',
+  }])
+})

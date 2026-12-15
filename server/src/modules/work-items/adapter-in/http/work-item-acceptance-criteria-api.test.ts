@@ -117,7 +117,7 @@ test('creates a Work Item with acceptance criteria and assigns their IDs', async
   const { issue } = await response.json()
   expect(issue.acceptanceCriteria).toEqual([
     { id: expect.stringMatching(/^[0-9a-f]{32}$/u), text: 'Tests pass', satisfied: false },
-    { id: expect.stringMatching(/^[0-9a-f]{32}$/u), text: 'Docs updated', satisfied: true },
+    { id: expect.stringMatching(/^[0-9a-f]{32}$/u), text: 'Docs updated', satisfied: true, satisfiedBy: 'person' },
   ])
   expect(creates).toEqual([issue.acceptanceCriteria])
 })

@@ -1,6 +1,10 @@
-import { WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT, type WorkItemAcceptanceCriterion } from '@mukuroji/contracts'
+import {
+  WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT,
+  type WorkItemAcceptanceCriterion,
+  type WorkItemAcceptanceCriterionMarker,
+} from '@mukuroji/contracts'
 import { useId } from 'react'
-import { createTranslator, type Locale } from '../../shared/i18n/i18n'
+import { createTranslator, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import {
   ACCEPTANCE_CRITERIA_DRAFT_FORM_FIELD,
   countSatisfiedAcceptanceCriteria,
@@ -10,6 +14,13 @@ import {
   type AcceptanceCriterionDraftRow,
 } from '../model/acceptanceCriteria'
 import type { AcceptanceCriteriaDraftState } from './useAcceptanceCriteriaDraft'
+
+/** Label of who marked a criterion met. */
+const markerLabelKeys = {
+  person: 'workItems.acceptanceCriteria.satisfiedBy.person',
+  agent: 'workItems.acceptanceCriteria.satisfiedBy.agent',
+  automation: 'workItems.acceptanceCriteria.satisfiedBy.automation',
+} as const satisfies Record<WorkItemAcceptanceCriterionMarker, MessageKey>
 
 /**
  * Props accepted by the Work Item acceptance criteria editor.
@@ -144,6 +155,14 @@ export function WorkItemAcceptanceCriteriaEditor({
                     </span>
                     {criterion.text}
                   </span>
+                  {criterion.satisfied && criterion.satisfiedBy ? (
+                    <span
+                      className="shrink-0 text-xs text-[var(--workbench-muted)]"
+                      data-marker={criterion.satisfiedBy}
+                    >
+                      {t(markerLabelKeys[criterion.satisfiedBy])}
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>
@@ -186,11 +205,26 @@ export function WorkItemAcceptanceCriteriaEditor({
                   <label className="flex items-center gap-1.5 text-xs text-[var(--workbench-text)]">
                     <input
                       checked={row.satisfied}
-                      onChange={(event) => updateRow(row.key, { satisfied: event.target.checked })}
+                      onChange={(event) => updateRow(row.key, { satisfied: event.target.checked, reconfirm: false })}
                       type="checkbox"
                     />
                     {t('workItems.acceptanceCriteria.satisfied')}
                   </label>
+                  {row.satisfied && row.satisfiedBy !== undefined && row.satisfiedBy !== 'person' ? (
+                    <>
+                      <span className="text-xs text-[var(--workbench-muted)]" data-marker={row.satisfiedBy}>
+                        {t(markerLabelKeys[row.satisfiedBy])}
+                      </span>
+                      <label className="flex items-center gap-1.5 text-xs text-[var(--workbench-text)]">
+                        <input
+                          checked={row.reconfirm === true}
+                          onChange={(event) => updateRow(row.key, { reconfirm: event.target.checked })}
+                          type="checkbox"
+                        />
+                        {t('workItems.acceptanceCriteria.reconfirm')}
+                      </label>
+                    </>
+                  ) : null}
                   <button
                     aria-label={`${t('workItems.acceptanceCriteria.moveUp')}: ${rowLabel}`}
                     className="workbench-button-secondary h-7 px-2 text-xs"

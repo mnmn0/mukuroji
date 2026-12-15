@@ -158,14 +158,18 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   Team の Agent settings が `readyStatusIds` を持つ場合、Work Item がそのいずれかの status にないと
   `409 conflict` と `errors[].code` の `not_ready` を返します。
 - Work Item の受け入れ条件は `GET /api/v1/work-items/{workItemId}/acceptance-criteria?teamId={teamId}` で読みます。
-  応答は `{ schemaVersion, teamId, workItemId, revision, items }` で、`items` は `{ id, text, satisfied }` の一覧
-  （最大 20 件、`text` は最大 1,024 文字）です。`WorkItem` の response schema は閉じた object のため、条件は含めません。
+  応答は `{ schemaVersion, teamId, workItemId, revision, items }` で、`items` は `{ id, text, satisfied, satisfiedBy? }` の一覧
+  （最大 20 件、`text` は最大 1,024 文字）です。`satisfiedBy` は満たした印を最後に付けた主体で、満たしている間だけ
+  `person`（Mukuroji に sign in した人）、`agent`（developer credential・service account）、`automation`（自動化・import）の
+  どれかが入ります。Public API と MCP で付けた印は `agent` です。`WorkItem` の response schema は閉じた object のため、条件は含めません。
   PATCH では `acceptanceCriteria` に置き換え後の一覧全体を送り、既存の条件は `id` を、新しい条件は `id` を省いて送ります。
   `id` は読んだ一覧を指すため、`expectedRevision` が古い場合は `409` です。`agentInstanceId` で Agent Run に fence された
   PATCH は、既存の条件の `satisfied` だけを変えられ、追加・削除・並べ替え・文言変更は `403 forbidden` です。
   一覧を送り直さずに条件を満たした・満たしていないにするには、`acceptanceCriteriaMarks: [{ id, satisfied }]` を送ります。
   server は保存済みの一覧に印を重ねるため、応答を失った後に同じ body と `Idempotency-Key` で再送すると、その間に
-  一覧が変わっていても replay になります。`acceptanceCriteria` と同時には送れません。
+  一覧が変わっていても replay になります。`acceptanceCriteria` と同時には送れません。`satisfied: true` の印は、
+  すでに満たしている条件にも呼び出し元を `satisfiedBy` として記録します。置き換えの一覧では、満たしたままの条件は
+  元の `satisfiedBy` を保ち、`reconfirm: true` を付けた条件だけ呼び出し元に付け替えます（[ADR 0146](adr/0146-completion-gate-pull-request-conditions.md)）。
   Agent context の `requireAcceptanceCriteria` が `true` の場合、受け入れ条件（または `acceptanceCriteriaFieldId` の
   custom field の値）がない Work Item の Run start は `not_ready` です。
 - 見積の正本は `WorkItem` の `schedule.plannedEffortMinutes` です。残工数と手入力の進捗率は

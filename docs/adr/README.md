@@ -167,4 +167,4 @@
 | [0143](0143-outlook-user-lookup-permission.md) | Outlook の休暇読み取りの app には、利用者を探すために application 権限 `User.Read.All` を求める | 提案 |
 | [0144](0144-document-version-reviewer-read-check.md) | Document version の承認依頼で、各レビュアーが Document を読めるかを server で確かめる | 提案 |
 | [0145](0145-team-configuration-manage-permissions.md) | Enterprise の Work Item 設定の保存に管理権限を求め、Team 設定の読み取りで編集できるかを返す | 提案 |
-| [0146](0146-completion-gate-pull-request-conditions.md) | 完了 Gate に、報告された pull request の merge・check・review の条件を足し、確かめられなければ閉じる | 提案 |
+| [0146](0146-completion-gate-pull-request-conditions.md) | 完了 Gate に、報告された pull request の条件と、受け入れ条件を人が確かめた条件を足す | 提案 |
