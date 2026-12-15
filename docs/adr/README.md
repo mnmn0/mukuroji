@@ -168,3 +168,4 @@
 | [0144](0144-document-version-reviewer-read-check.md) | Document version の承認依頼で、各レビュアーが Document を読めるかを server で確かめる | 提案 |
 | [0145](0145-team-configuration-manage-permissions.md) | Enterprise の Work Item 設定の保存に管理権限を求め、Team 設定の読み取りで編集できるかを返す | 提案 |
 | [0147](0147-dispatch-work-items-to-github-actions-agents.md) | Work Item を GitHub Actions 上の coding agent に `repository_dispatch` で渡し、agent の個人 API key は Actions の OIDC token と 1 回だけ引き換える | 提案 |
+| [0152](0152-work-item-approval-reviewer-approve-permission.md) | Work Item の承認でも、レビュアーの選出時に `files.approve` を確かめ、選べる人の一覧を返す | 提案 |

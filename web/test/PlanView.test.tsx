@@ -183,11 +183,15 @@ describe('PlanView', () => {
    *
    * @param plan - Plan state.
    * @param withScopeSwitch - Whether the scope switch is shown.
+   * @param editable - Whether the schedule can be changed.
+   * @param layout - Layout to draw.
    * @returns Static markup.
    */
-  function render(plan: PlanRowsState, withScopeSwitch = true, editable = false) {
+  function render(plan: PlanRowsState, withScopeSwitch = true, editable = false, layout: 'timeline' | 'calendar' = 'timeline') {
     return renderToStaticMarkup(
       <PlanView
+        layout={layout}
+        onLayoutChange={() => undefined}
         {...(editable ? { scheduleChange: { preview: () => new Promise(() => undefined), confirm: async () => undefined } } : {})}
         includeCompleted={false}
         onIncludeCompletedChange={() => undefined}
@@ -218,6 +222,20 @@ describe('PlanView', () => {
     expect(html).toContain('aria-label="Review の日程。左右キーで移動、Enter で確認"')
     expect(html).not.toContain('Shift')
     expect(html).not.toContain('data-testid="plan-bar-resize"')
+  })
+
+  test('draws the plan on a month calendar with a list of the Work Items with no dates', () => {
+    const readOnly = render(planState(), true, false, 'calendar')
+    expect(readOnly).toContain('data-testid="plan-layout-calendar"')
+    expect(readOnly).toContain('data-testid="plan-calendar"')
+    expect(readOnly).not.toContain('data-testid="plan-rows"')
+    expect(readOnly).toContain('2026年12月')
+    expect(readOnly).not.toContain('draggable="true"')
+    expect(readOnly).not.toContain('data-testid="plan-calendar-hint"')
+    expect(readOnly).toContain('data-testid="plan-calendar-unscheduled"')
+    const editable = render(planState(), true, true, 'calendar')
+    expect(editable).toContain('draggable="true"')
+    expect(editable).toContain('data-testid="plan-calendar-hint"')
   })
 
   test('shows the WBS, the planned and baseline bars, and the change awaiting approval on one line', () => {
