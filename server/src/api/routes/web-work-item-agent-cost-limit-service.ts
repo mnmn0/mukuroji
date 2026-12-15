@@ -16,7 +16,7 @@ import {
 import { ProjectDataError } from '../../modules/directory'
 import { createWorkItemProjectConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
 import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
-import { readWorkItemAgentCostMicroUsd } from '../shared/agent-run-cost-limit'
+import { markWorkItemAgentCostLimitWhenReached, readWorkItemAgentCostMicroUsd } from '../shared/agent-run-cost-limit'
 import { workItemDependencies } from '../shared/app-dependencies'
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
 import {
@@ -50,7 +50,7 @@ function createWorkItemAgentCostLimitForbiddenError(): ProjectDataError {
  * @param principal - Caller.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @returns The Project the Work Item is assigned to, if any.
+ * @returns The Project the Work Item is assigned to and its assignee, if any.
  * @throws AgentRunError `not_found` when the caller may not see the Work Item.
  */
 async function loadViewableWorkItemProject(
@@ -60,10 +60,12 @@ async function loadViewableWorkItemProject(
 ): Promise<{
   /** Project the Work Item is assigned to, or undefined when it has none. */
   projectId: string | undefined
+  /** Member key of the Work Item's assignee, or undefined when it has none. */
+  assigneeUserId: string | undefined
 }> {
   try {
     const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
-    return { projectId: detail.issue.assignedProjectId }
+    return { projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId }
   } catch (error) {
     if (error instanceof ProjectDataError && error.status === 403) {
       throw new AgentRunError('not_found', 'Work Item was not found.', { pointer: '/workItemId' })
@@ -167,7 +169,7 @@ export async function updateWebWorkItemAgentCostLimit(
   auditContext: MutationAuditContext,
 ): Promise<WorkItemAgentCostLimitResponse> {
   requireWorkspaceBusinessWrite(principal)
-  const { projectId } = await loadViewableWorkItemProject(principal, teamId, workItemId)
+  const { projectId, assigneeUserId } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const costAccess = await readAgentRunCostAccess(principal, teamId)
   if (!costAccess.managesProject(projectId)) throw createWorkItemAgentCostLimitForbiddenError()
   const update = readUpdateWorkItemAgentCostLimitRequest(body)
@@ -220,5 +222,17 @@ export async function updateWebWorkItemAgentCostLimit(
   const saved = await store.saveWorkItemCostLimit(
     principal.directoryId, teamId, workItemId, update, principal.userKey, now, mutationKey, extraItems,
   )
-  return await toWorkItemAgentCostLimitResponse(principal.directoryId, teamId, workItemId, settings, saved, true, true)
+  // A limit lowered to the cost already spent marks the Work Item now, as the next start would, so
+  // agents skip it and the response reports it. The mark announces itself like any other new mark.
+  let marked = false
+  try {
+    marked = await markWorkItemAgentCostLimitWhenReached(
+      principal.directoryId, teamId, { workItemId, projectId, assigneeUserId }, settings, now,
+    ) !== 'under'
+  } catch (error) {
+    // The limit is saved; the next start, resume, take over, or report places the mark instead.
+    console.warn('The AI cost limit mark could not be checked after a save.', error instanceof Error ? error.name : 'unknown')
+  }
+  const row = marked ? await store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId) ?? saved : saved
+  return await toWorkItemAgentCostLimitResponse(principal.directoryId, teamId, workItemId, settings, row, true, true)
 }

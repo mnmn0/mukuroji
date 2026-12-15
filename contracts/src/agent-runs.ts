@@ -789,7 +789,12 @@ export type WorkItemAgentCostLimitResponse = {
   workItemId: string
   /** Revision of the Work Item's own limit, sent back as `expectedRevision`; `0` while no manager saved one. */
   revision: number
-  /** Whether the cost reached the limit, so starting, resuming, or taking over a run fails with `cost_limit_exceeded`. */
+  /**
+   * Whether the Work Item carries a reached mark that is in effect, so agents skip it and starting,
+   * resuming, or taking over a run fails with `cost_limit_exceeded`. The mark is placed when a start,
+   * resume, take over, report, or limit save finds the cost at or above the limit; usage that arrived
+   * since then is counted at the next of those checks.
+   */
   limited: boolean
   /** Whether a limit applies to the Work Item; a Work Item's own limit applies only while the Team sets one. */
   hasLimit: boolean

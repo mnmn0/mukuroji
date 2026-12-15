@@ -4442,6 +4442,36 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect((await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'hidden')).status).toBe(404)
   })
 
+  test('marks the Work Item at once when a manager lowers its limit to the cost already spent', async () => {
+    await withAuditTable(async () => {
+      const { store, projectOptions } = await configureLimitedWorkItem(4_000_000, 5_000_000)
+      setTestAppDependencies({
+        transactions: {
+          /**
+           * Returns a receipt write for the transaction.
+           *
+           * @returns The receipt write.
+           */
+          async prepareIdempotencyCompletionTransactWrite() {
+            return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+          },
+        },
+      })
+      projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+      expect(await (await app.request(url, { headers })).json()).toMatchObject({ limited: false })
+      expect(await costLimitedWorkItemIds()).toEqual([])
+
+      const lowered = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lower')
+      expect(lowered.status).toBe(200)
+      expect(await lowered.json()).toMatchObject({
+        limited: true,
+        amounts: { workItemLimitMicroUsd: 3_000_000, effectiveLimitMicroUsd: 3_000_000, spentMicroUsd: 4_000_000 },
+      })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 3_000_000 })
+      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+    })
+  })
+
   test('lets a manager raise the limit so the Work Item starts again, replays a retry, and returns it to the Team limit', async () => {
     await withAuditTable(async () => {
       const { store, projectOptions } = await configureLimitedWorkItem(5_000_000, 5_000_000)

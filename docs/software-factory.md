@@ -358,6 +358,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （`work-item-cost-limit-mutation#<key hash>`）、caller の membership と Enterprise 制御の ConditionCheck、Work Item が
   認可時の Project にまだあることの ConditionCheck、audit event `work-item-cost-limit.updated`（変更前後の
   `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
+  保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
+  失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。
 - `GET` は Work Item を見られる人に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` を返す。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
