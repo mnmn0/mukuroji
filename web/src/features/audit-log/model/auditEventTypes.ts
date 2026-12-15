@@ -79,6 +79,7 @@ const resourceLabelKeys: Readonly<Record<string, MessageKey>> = {
   'webhook': 'auditLog.resource.webhook',
   'webhook-subscription': 'auditLog.resource.webhook-subscription',
   'work-item': 'auditLog.resource.work-item',
+  'work-item-cost-limit': 'auditLog.resource.work-item-cost-limit',
   'work-item-key-prefix': 'auditLog.resource.work-item-key-prefix',
   'workflow': 'auditLog.resource.workflow',
   'workload.assignment': 'auditLog.resource.workload.assignment',
