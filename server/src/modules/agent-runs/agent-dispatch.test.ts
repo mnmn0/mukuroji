@@ -46,6 +46,7 @@ const dispatchable: AgentDispatchFacts = {
   appConfigured: true,
   repositoryCount: 1,
   callerIsAssignee: true,
+  callerCanEdit: true,
   canIssuePersonalCredentials: true,
   acceptingNewRuns: true,
   runtimeAllowed: true,
@@ -79,6 +80,7 @@ describe('dispatch domain', () => {
       'github-app-not-configured': { appConfigured: false },
       'no-linked-repository': { repositoryCount: 0 },
       'not-assignee': { callerIsAssignee: false },
+      'no-edit-access': { callerCanEdit: false },
       'personal-credentials-disabled': { canIssuePersonalCredentials: false },
       'not-accepting-runs': { acceptingNewRuns: false },
       'runtime-not-allowed': { runtimeAllowed: false },
@@ -290,6 +292,21 @@ describe('DynamoDB dispatch store', () => {
     // exchangedAt is present exactly when the dispatch is exchanged.
     await expect(store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).rejects.toMatchObject({ status: 503 })
     await expect(store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).rejects.toMatchObject({ status: 503 })
+  })
+
+  test('fails closed on a time that is not in the form the writer stores', async () => {
+    const dispatch = dispatchAt()
+    const builder = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
+    const [dispatchPut, claimPut] = builder.createDispatchItems(dispatch)
+    const dispatchRow = dispatchPut?.Put?.Item
+    const claimRow = claimPut?.Put?.Item
+    if (dispatchRow === undefined || claimRow === undefined) throw new Error('Expected the dispatch and claim rows.')
+    // The same instant with an offset compares wrongly as a string in a condition.
+    const offset = '2026-12-15T10:30:00+01:00'
+    const { client } = createClient([{ ...dispatchRow, exchangeDeadline: offset }, { ...claimRow, expiresAt: offset }])
+    const store = new DynamoDbAgentRunStore(client, 'AgentRuns')
+    await expect(store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).rejects.toMatchObject({ status: 503 })
+    await expect(store.getDispatchClaim('workspace-1', 'core', 'task-1')).rejects.toMatchObject({ status: 503 })
   })
 
   test('marks a dispatch failed only from dispatched and deletes the claim only while it names the dispatch', () => {

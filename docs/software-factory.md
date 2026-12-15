@@ -551,6 +551,7 @@ Run を始めて閉じる。
 | `github-app-not-configured` | deploy に GitHub App がない、または App がこの Workspace のものでない |
 | `no-linked-repository` | 候補の repository がない |
 | `not-assignee` | 呼び出し元が Work Item の assignee でない。agent は dispatcher の個人 API key で動くため |
+| `no-edit-access` | 呼び出し元が Work Item を編集できない（Project の viewer など）。渡す request と同じ権限で判定する |
 | `personal-credentials-disabled` | 呼び出し元が個人 API key を発行できない（Workspace の policy、Guest、Enterprise の権限） |
 | `not-accepting-runs` | Team が新しい Run を受け付けていない |
 | `runtime-not-allowed` | Work Item の Project が `claude-code` を許していない（ADR 0137） |
