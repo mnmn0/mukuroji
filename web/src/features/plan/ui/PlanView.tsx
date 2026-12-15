@@ -133,7 +133,7 @@ export function PlanView({
    * kept while the plan is read again, because the card may then be drawn on another day or
    * month, until the focus goes somewhere else.
    */
-  const focusAfterReview = useRef<{ rowKey: string; keepWhileReloading: boolean } | undefined>(undefined)
+  const focusAfterReview = useRef<{ rowKey: string; keepWhileReloading: boolean; operation: WorkItemScheduleOperation } | undefined>(undefined)
   const reviewing = pending !== undefined
   const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
   const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
@@ -192,7 +192,7 @@ export function PlanView({
   /** Asks the server what a date change would do, and shows it for confirmation. */
   const reviewOperation = (row: PlanRow, operation: WorkItemScheduleOperation, startMonth?: string) => {
     if (!scheduleChange) return
-    focusAfterReview.current = { rowKey: `${row.workItem.teamId}:${row.workItem.id}`, keepWhileReloading: false }
+    focusAfterReview.current = { rowKey: `${row.workItem.teamId}:${row.workItem.id}`, keepWhileReloading: false, operation }
     const change: PendingScheduleChange = { row, operation, status: 'loading', ...(startMonth ? { startMonth } : {}) }
     setPending(change)
     scheduleChange.preview(row.workItem, operation).then(
@@ -221,8 +221,10 @@ export function PlanView({
     setPending(change)
     scheduleChange.confirm(pending.row.workItem, pending.operation, preview).then(
       () => {
+        // A late answer for a change that is no longer under review leaves the next review's
+        // focus alone.
         const target = focusAfterReview.current
-        if (target) focusAfterReview.current = { ...target, keepWhileReloading: true }
+        if (target?.operation === change.operation) focusAfterReview.current = { ...target, keepWhileReloading: true }
         setPending((current) => current === change ? undefined : current)
       },
       (error: unknown) => setPending((current) => current === change

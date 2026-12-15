@@ -74,24 +74,34 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   const editable = onScheduleChange !== undefined
   const weekdays = Array.from({ length: 7 }, (_, index) => planWeekdayKeys[(weekStartDay + index) % 7] ?? 'plan.calendar.day.sun')
 
-  // A dropped move gives back the month it began in, as Esc does, once: later month changes are
-  // the viewer's own.
+  // A dropped move gives back the month it began in, as Esc does, and then the card's focus once
+  // that month is drawn. It is handled once: later month changes are the viewer's own.
   const handledDrop = useRef<PlanCalendarMove | undefined>(undefined)
   useEffect(() => {
     if (!droppedRowKey || handledDrop.current === storedDraft) return
+    if (startMonth.current !== month) {
+      onMonthChange(startMonth.current)
+      return
+    }
     handledDrop.current = storedDraft
-    if (startMonth.current !== month) onMonthChange(startMonth.current)
+    sectionRef.current?.querySelector<HTMLElement>(`[data-plan-calendar-row="${CSS.escape(droppedRowKey)}"]`)?.focus()
   }, [droppedRowKey, storedDraft, month, onMonthChange])
 
   // The card being moved is drawn in another cell, so focus follows it to its new button, and
   // back to its own day when the move is dropped.
   useEffect(() => {
-    const rowKey = draft?.rowKey ?? droppedRowKey ?? cancelledRowKey.current
+    const rowKey = draft?.rowKey ?? cancelledRowKey.current
     cancelledRowKey.current = undefined
     if (!rowKey) return
     const card = sectionRef.current?.querySelector<HTMLElement>(`[data-plan-calendar-row="${CSS.escape(rowKey)}"]`)
     card?.focus()
-  }, [draft, droppedRowKey])
+  }, [draft])
+
+  /**
+   * Gives the card being dragged as it is now, or nothing when a reload brought another version of
+   * its Work Item, so a drag made against old dates is dropped before it is reviewed.
+   */
+  const currentDragged = () => dragged && rows.find((row) => createPlanRowKey(row) === createPlanRowKey(dragged) && row.workItem.revision === dragged.workItem.revision)
 
   /** Hands a finished change over for review. */
   const review = (row: PlanRow, operation: WorkItemScheduleOperation | undefined) => {
@@ -249,7 +259,9 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
                 onDragOver={allowDrop}
                 onDrop={(event) => {
                   event.preventDefault()
-                  if (dragged) review(dragged, createPlanCalendarDropOperation(dragged, date))
+                  const row = currentDragged()
+                  if (row) review(row, createPlanCalendarDropOperation(row, date))
+                  else setDragged(undefined)
                 }}
               >
                 <span
@@ -278,7 +290,9 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
         onDragOver={allowDrop}
         onDrop={(event) => {
           event.preventDefault()
-          if (dragged) review(dragged, createPlanCalendarUnscheduleOperation(dragged))
+          const row = currentDragged()
+          if (row) review(row, createPlanCalendarUnscheduleOperation(row))
+          else setDragged(undefined)
         }}
       >
         <h3 className="text-xs font-semibold text-[var(--workbench-muted)]">

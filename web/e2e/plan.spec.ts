@@ -187,13 +187,30 @@ test('Issue #866: folds each line into a list with a small bar at phone width', 
 async function mockScheduleChanges(page: Page, served?: CanonicalWorkItem[]) {
   const previews: PreviewWorkItemScheduleInput[] = []
   const confirms: unknown[] = []
+  /**
+   * Works out the dates a change gives one Work Item: a move keeps a deadline a deadline, and a
+   * replacement takes the schedule it brings.
+   *
+   * @param target - Work Item being changed.
+   * @param operation - Change asked for.
+   * @returns The schedule after the change.
+   */
+  const scheduleAfter = (target: CanonicalWorkItem, operation: PreviewWorkItemScheduleInput['operation']): CanonicalWorkItem['schedule'] => {
+    if (operation.type === 'replace') return operation.schedule
+    if (operation.type === 'move') {
+      return target.schedule.mode === 'due-date' ? createDefaultDueDateWorkItemSchedule(operation.targetDate) : range(operation.targetDate, '2026-12-21')
+    }
+    return range('2026-12-07', operation.type === 'resize' ? operation.endDate : '2026-12-18')
+  }
   await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/preview$/, async (route) => {
     const body: PreviewWorkItemScheduleInput = route.request().postDataJSON()
     previews.push(body)
     const [, , , teamId = '', , workItemId = ''] = new URL(route.request().url()).pathname.split('/')
-    const target = workItems.find((workItem) => workItem.id === workItemId)
+    const target = (served ?? workItems).find((workItem) => workItem.id === workItemId)
     if (!target) return route.fulfill({ status: 404, json: { message: 'Not found' } })
-    const after = body.operation.type === 'move'
+    // A test that serves its own Work Items gets dates that follow each change; the others keep
+    // the fixed answer they were written against.
+    const after = served ? scheduleAfter(target, body.operation) : body.operation.type === 'move'
       ? range(body.operation.targetDate, '2026-12-21')
       : range('2026-12-07', body.operation.type === 'resize' ? body.operation.endDate : '2026-12-18')
     const roadmap = workItems.find((workItem) => workItem.id === 'roadmap')
@@ -228,7 +245,7 @@ async function mockScheduleChanges(page: Page, served?: CanonicalWorkItem[]) {
     const [, , , teamId = '', , workItemId = ''] = new URL(route.request().url()).pathname.split('/')
     const target = workItems.find((workItem) => workItem.id === workItemId)
     const saved = served?.find((workItem) => workItem.id === workItemId)
-    const schedule = saved && body.operation.type === 'move' ? range(body.operation.targetDate, '2026-12-21') : range('2026-12-10', '2026-12-21')
+    const schedule = saved ? scheduleAfter(saved, body.operation) : range('2026-12-10', '2026-12-21')
     if (saved) {
       saved.schedule = schedule
       saved.revision += 1
@@ -414,6 +431,8 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
   await expect.poll(() => changes.confirms.length).toBe(confirmsBefore + 1)
   await expect.poll(() => listQueries.length).toBeGreaterThan(queriesBeforeKeyboard)
   await expect(day('2026-12-21').getByTestId('plan-calendar-card')).toHaveText('Update the roadmap')
+  // A deadline moved stays a deadline.
+  expect(served.find((workItem) => workItem.id === 'roadmap')?.schedule).toMatchObject({ mode: 'due-date', dueDate: '2026-12-21' })
   await expect(day('2026-12-21').getByTestId('plan-calendar-card')).toBeFocused()
 
   await calendar.getByTestId('plan-calendar-next').click()
@@ -521,10 +540,10 @@ test('Issue #866: keeps the timeline scale while a bar is dragged and a wider ba
 
 test('Issue #866: gives a card with no dates a date and clears dates from the keyboard on the calendar', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
-  await mockWorkspace(page)
-  const changes = await mockScheduleChanges(page)
   const loose = createWorkItem({ id: 'loose', key: 'CORE-4', teamId: 'core-team', assignedProjectId: 'refero', title: 'Write the release notes', schedule: createDefaultUnscheduledWorkItemSchedule() })
-  await page.route((url) => url.pathname === '/api/work-items', (route) => route.fulfill({ json: { workItems: [...workItems, loose] } }))
+  const served = [...structuredClone(workItems), loose]
+  await mockWorkspace(page, served)
+  const changes = await mockScheduleChanges(page, served)
   await page.route(/\/api\/workspace\/calendar-settings$/, (route) => route.fulfill({ status: 500, json: { message: 'Unavailable' } }))
   await page.goto('/teams/core-team/tasks?view=calendar')
 
@@ -547,6 +566,7 @@ test('Issue #866: gives a card with no dates a date and clears dates from the ke
   await expect(day('2026-12-04').getByTestId('plan-calendar-card')).toBeFocused()
   await page.keyboard.press('Enter')
   await expect.poll(() => changes.previews.at(-1)?.operation).toMatchObject({ type: 'replace', schedule: { mode: 'due-date', dueDate: '2026-12-04' } })
+  await expect(page.getByTestId('plan-schedule-confirm')).toBeEnabled()
   await page.getByTestId('plan-schedule-cancel').click()
   await expect(calendar.getByTestId('plan-calendar-unscheduled').getByTestId('plan-calendar-card')).toBeFocused()
 
@@ -612,10 +632,10 @@ test('Issue #866: drops a calendar move when a reload brings another version of 
   let reads = 0
   await page.route((url) => url.pathname === '/api/work-items', (route) => {
     reads += 1
-    // From the second read on, someone else has moved the roadmap into January.
+    // From the second read on, someone else has moved the roadmap a week later.
     const served = reads === 1
       ? workItems
-      : workItems.map((workItem) => workItem.id === 'roadmap' ? { ...workItem, revision: workItem.revision + 1, schedule: createDefaultDueDateWorkItemSchedule('2027-01-08') } : workItem)
+      : workItems.map((workItem) => workItem.id === 'roadmap' ? { ...workItem, revision: workItem.revision + 1, schedule: createDefaultDueDateWorkItemSchedule('2026-12-29') } : workItem)
     return route.fulfill({ json: { workItems: served } })
   })
   await page.goto('/teams/core-team/tasks?view=calendar')
@@ -638,6 +658,8 @@ test('Issue #866: drops a calendar move when a reload brings another version of 
   await expect.poll(() => reads).toBeGreaterThan(readsBefore)
   // The move was made against the old date, so it is dropped and the month it began in comes back.
   await expect(month).toHaveText('2026年12月')
+  // The card keeps the focus on its new day, once its month is drawn again.
+  await expect(calendar.locator('[data-date="2026-12-29"]').getByTestId('plan-calendar-card')).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
   expect(changes.previews).toHaveLength(0)
