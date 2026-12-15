@@ -359,7 +359,8 @@ EV は Work Item の今の進捗を使うので、`asOf` が 1 日より前の q
 `groupBy` は `investment-category`（区分。区分のない工数は `unclassified`）、`investment-group`（`capex` / `opex` /
 `unclassified`）、`team`（割合を除く）だけで、chart はどれかで分けることが必須です。この 2 つの dimension は投資区分の
 metric だけが受け付けます。Table は区分ごとに `investmentGroup`・`hours`・`personMonths`・`share`・`cost` を返し、
-table の `currency` が `cost` の通貨です。Evidence はありません。
+table の `currency` が `cost` の通貨です。CSV の table 行は値に widget の metric の数値、ディメンション値に
+`group=…; hours=…; personMonths=…; share=…; cost=… <通貨>` を書きます。Evidence はありません。
 
 API は投資区分の widget を含む query のときだけ、report の範囲の Team のうち閲覧者が Team 全体を管理する Team
 （Work Item 単価と同じ）を、工数の集計と同じ読み取りで Team ごとに読みます。全メンバーの entry と Project のない entry を

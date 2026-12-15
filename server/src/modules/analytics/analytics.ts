@@ -1787,15 +1787,21 @@ export function createAnalyticsCsv(
     }
     for (const row of widget.rows) {
       // Milestone rows carry dates, not Work Item fields; keep them in the dimension column.
+      // Investment rows hold every figure of a category; the value column takes the widget's own metric.
       const milestoneRow = widget.metric === 'milestone-trend'
+      const investmentRow = isAnalyticsInvestmentMetric(widget.metric)
       rows.push([
         widget.widgetId,
         widget.metric,
         metricLabel,
-        milestoneRow ? row.values.shiftDays : row.values.value,
+        milestoneRow
+          ? row.values.shiftDays
+          : investmentRow ? readInvestmentCsvValue(widget.metric, row) : row.values.value,
         milestoneRow ? row.values.changeCount : '',
         messages.recordTypes.tableRow,
-        milestoneRow ? formatMilestoneCsvDates(row) : '',
+        milestoneRow
+          ? formatMilestoneCsvDates(row)
+          : investmentRow ? formatInvestmentCsvFigures(row, widget.currency) : '',
         normalized.filter.period.from,
         normalized.filter.period.to,
         row.id,
@@ -1830,6 +1836,39 @@ function readExportName(
   value: AnalyticsTableRow['values'][string] | undefined,
 ) {
   return typeof value === 'string' ? names?.get(value) ?? '' : ''
+}
+
+/**
+ * Reads the figure of an investment table row that the widget's metric names.
+ *
+ * @param metric - Investment metric of the widget.
+ * @param row - Investment table row.
+ * @returns Person-months, share, or cost of the row's category.
+ */
+function readInvestmentCsvValue(metric: AnalyticsMetricKey, row: AnalyticsTableRow) {
+  if (metric === 'investment-share') return row.values.share
+  if (metric === 'investment-cost') return row.values.cost
+  return row.values.personMonths
+}
+
+/**
+ * Formats every figure of an investment table row for the CSV dimension column.
+ *
+ * @param row - Investment table row.
+ * @param currency - Workspace currency of the cost figure, when known.
+ * @returns `group=…; hours=…; personMonths=…; share=…; cost=… <currency>`, with an empty value for a missing figure.
+ */
+function formatInvestmentCsvFigures(row: AnalyticsTableRow, currency: string | undefined) {
+  const text = (value: AnalyticsTableRow['values'][string] | undefined) =>
+    value === null || value === undefined ? '' : String(value)
+  const cost = text(row.values.cost)
+  return [
+    `group=${text(row.values.investmentGroup)}`,
+    `hours=${text(row.values.hours)}`,
+    `personMonths=${text(row.values.personMonths)}`,
+    `share=${text(row.values.share)}`,
+    `cost=${cost !== '' && currency !== undefined ? `${cost} ${currency}` : cost}`,
+  ].join('; ')
 }
 
 /**

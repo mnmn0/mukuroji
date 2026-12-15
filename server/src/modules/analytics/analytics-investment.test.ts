@@ -5,7 +5,7 @@ import {
   createAnalyticsInvestmentWidgetParts,
   type AnalyticsInvestment,
 } from './analytics-investment'
-import { createAnalyticsSnapshot } from './analytics'
+import { createAnalyticsCsv, createAnalyticsSnapshot } from './analytics'
 import { analyticsSnapshotReadAgentCost } from './analytics-agent-usage'
 
 /** Two Teams' time: 160 hours of new development, 80 of operations, and 80 without a category. */
@@ -91,4 +91,23 @@ test('a run without the time returns only the unavailable warning, and its snaps
   expect(withTime.widgets[0]?.value).toBe(50)
   expect(analyticsSnapshotReadAgentCost(withTime)).toBe(true)
   expect(withTime.permissionScopeHash).not.toBe(without.permissionScopeHash)
+})
+
+test('the CSV keeps every figure of an investment table row, with the cost currency', () => {
+  const snapshot = createAnalyticsSnapshot({
+    workItems: [],
+    events: [],
+    authorizedProjectIds: new Set(),
+    investment,
+    query: {
+      filter: { period: { from: '2026-06-01T00:00:00.000Z', to: '2026-06-30T23:59:59.999Z' } },
+      widgets: [{ id: 'by-category', title: 'By category', type: 'table', metric: 'investment-share' }],
+      asOf: '2026-07-01T00:00:00.000Z',
+      timeZone: 'UTC',
+    },
+  })
+  const lines = createAnalyticsCsv(snapshot).split('\r\n')
+  const operations = lines.find((line) => line.includes(',operations,'))
+  expect(operations).toContain(',25,')
+  expect(operations).toContain('group=opex; hours=80; personMonths=0.5; share=25; cost=300000 JPY')
 })
