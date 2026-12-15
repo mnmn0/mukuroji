@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { AGENT_RUN_USAGE_MAX_BUCKETS_PER_RUN, classifyFactoryBoardItem, type AgentRunReportKind, type EnterpriseRoleAssignment, type TeamAgentRunBoardResponse, type TeamAgentRunHistoryResponse, type TeamFactoryAnalyticsResponse } from '@mukuroji/contracts'
 import { createApiTestHarness } from './test-support/api-test-harness'
 import { createCanonicalPublicAgentTelemetryService } from './routes/public-agent-telemetry-service'
@@ -2159,6 +2159,19 @@ describe('Agent Run reports', () => {
     expect(await report({ message: 'Tests pass' }, 'report-unread-cost')).toMatchObject({ report: { sequence: 1 } })
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
+
+  test('saves how far a report\'s cost check read when the page budget stops it, without marking or failing the report (ADR 0149)', async () => {
+    const { store, held: fresh, report } = configureReport()
+    // An hour of usage, so its pages are older than the margin a checkpoint keeps from new usage.
+    const held = { ...fresh, startedAt: new Date(Date.now() - 3_600_000).toISOString() }
+    store.seed(held)
+    const { queries } = serveUsagePages([{ run: held, pageCosts: Array.from({ length: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 2 }, () => 1) }])
+    limitTeamCost(store, 5_000_000)
+    expect(await report({ message: 'Tests pass' }, 'report-counting')).toMatchObject({ report: { sequence: 1 }, run: { state: 'active' } })
+    expect(queries).toHaveLength(1 + WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, runs: [{ runId: held.runId }] })
+  })
 })
 
 describe('Web Agent Run routes', () => {
@@ -4041,6 +4054,61 @@ function captureCostLimitAnnouncements(store: InMemoryAgentRunStore): Record<str
   return announcements
 }
 
+/**
+ * Serves runs' usage from the DynamoDB usage store over a fake client that answers a query like
+ * DynamoDB: the rows of its key range in key order, after its start key, one row a page.
+ *
+ * @param served - Each run with the cost of each of its pages, in key order.
+ * @returns The usage queries the store sent, in order, the sort key of the row each page served, and
+ * a function that stores another row, as a later export would.
+ */
+function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: readonly number[] }[]) {
+  const rows = served
+    .flatMap(({ run, pageCosts }) => pageCosts.map((costMicroUsd, index) => createUsageBucket(run, costMicroUsd, 20 + index * 10)))
+    .map((bucket) => ({ ...bucket, recordKey: agentUsageRecordKey(bucket) }))
+  const queries: Record<string, unknown>[] = []
+  const servedKeys: string[] = []
+  const client: AgentRunUsageDocumentClient = {
+    /**
+     * Answers a query with the first row of its key range after its start key.
+     *
+     * @param command - Command the store sends.
+     * @returns The page, or an empty answer to any other command.
+     */
+    async send(command) {
+      if (!('KeyConditionExpression' in command.input)) return {}
+      queries.push({ ...command.input })
+      const values: Record<string, unknown> = command.input.ExpressionAttributeValues ?? {}
+      const startKey: Record<string, unknown> = command.input.ExclusiveStartKey ?? {}
+      const { ':from': from, ':until': until } = values
+      if (typeof from !== 'string' || typeof until !== 'string') throw new Error('The query names no key range.')
+      const after = typeof startKey.recordKey === 'string' ? startKey.recordKey : undefined
+      const [row, ...rest] = rows
+        .filter((candidate) => candidate.recordKey >= from && candidate.recordKey <= until && (after === undefined || candidate.recordKey > after))
+        .sort((left, right) => left.recordKey < right.recordKey ? -1 : 1)
+      if (row === undefined) return { Items: [] }
+      servedKeys.push(row.recordKey)
+      return {
+        Items: [row],
+        ...(rest.length > 0 ? { LastEvaluatedKey: { directoryTeamId: values[':partition'], recordKey: row.recordKey } } : {}),
+      }
+    },
+  }
+  setTestAppDependencies({ agentRunUsage: new DynamoDbAgentRunUsageStore(client, 'DeveloperPlatformTable') })
+  /**
+   * Stores one more usage row.
+   *
+   * @param bucket - Usage bucket of the row.
+   * @returns The row's sort key.
+   */
+  const addRow = (bucket: ReturnType<typeof createUsageBucket>) => {
+    const recordKey = agentUsageRecordKey(bucket)
+    rows.push({ ...bucket, recordKey })
+    return recordKey
+  }
+  return { queries, servedKeys, addRow }
+}
+
 describe('Work Item AI cost limit (ADR 0149)', () => {
   /** Transactions fake that answers every mutation with an idempotency receipt write. */
   const transactions = {
@@ -4114,38 +4182,42 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
   }
 
   /**
-   * Serves runs' usage from the DynamoDB usage store over a fake client, one bucket a page.
+   * Seeds an active run of the caller on the Work Item, started after the earlier run finished.
    *
-   * @param served - Each run with the cost of each of its pages, in key order.
-   * @returns The usage queries the store sent, in order.
+   * @param store - Store that holds the runs.
+   * @param minutesAgo - Minutes since the run started, under the hour since the earlier run finished.
+   * @returns The run.
    */
-  function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: readonly number[] }[]): unknown[] {
-    const queries: unknown[] = []
-    const client: AgentRunUsageDocumentClient = {
-      /**
-       * Answers a query with the page of the run whose range it reads, after the page its start key names.
-       *
-       * @param command - Command the store sends.
-       * @returns The page, or an empty answer to any other command.
-       */
-      async send(command) {
-        if (!('KeyConditionExpression' in command.input)) return {}
-        queries.push(command.input)
-        const values: Record<string, unknown> = command.input.ExpressionAttributeValues ?? {}
-        const startKey: Record<string, unknown> = command.input.ExclusiveStartKey ?? {}
-        const usage = served.find(({ run }) => agentUsageRunBucketRange(run).from === values[':from'])
-        const index = typeof startKey.page === 'number' ? startKey.page : 0
-        const costMicroUsd = usage?.pageCosts[index]
-        if (usage === undefined || costMicroUsd === undefined) throw new Error('The query names no served page.')
-        const bucket = createUsageBucket(usage.run, costMicroUsd, 20 + index * 10)
-        return {
-          Items: [{ ...bucket, recordKey: agentUsageRecordKey(bucket) }],
-          ...(index + 1 < usage.pageCosts.length ? { LastEvaluatedKey: { page: index + 1 } } : {}),
-        }
-      },
-    }
-    setTestAppDependencies({ agentRunUsage: new DynamoDbAgentRunUsageStore(client, 'DeveloperPlatformTable') })
-    return queries
+  function seedActiveRun(store: InMemoryAgentRunStore, minutesAgo: number): StoredAgentRun {
+    const run = createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 3,
+      leaseMinutes: 30,
+      now: new Date(Date.now() - minutesAgo * 60_000),
+    })
+    store.seed(run)
+    return run
+  }
+
+  /**
+   * Checks the Work Item's AI cost against the Team limit now, as after a report.
+   *
+   * @param store - Store that holds the Team settings.
+   * @returns How the cost compares with the limit.
+   */
+  async function checkCost(store: InMemoryAgentRunStore) {
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    return runWithTestAppDependencies(() =>
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
+        workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com',
+      }, settings, new Date()))
   }
 
   test('refuses a start once the cost reached the Team limit, names no amount, and lists the Work Item in the agent context', async () => {
@@ -4271,69 +4343,80 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
   test('reads no more usage pages once the cost reached the limit', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
-    const queries = serveUsagePages([{ run: earlier, pageCosts: [2_500_000, 2_500_000, 1, 1] }])
+    const { queries } = serveUsagePages([{ run: earlier, pageCosts: [2_500_000, 2_500_000, 1, 1] }])
     limitTeamCost(store, 5_000_000)
     await expect(start('reached-early')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
     expect(queries).toHaveLength(2)
   })
 
-  test('shows a manager the cost past the limit, where the check stopped reading', async () => {
-    const { store, earlier, projectOptions } = await configureSpentWorkItem(0)
-    const queries = serveUsagePages([{ run: earlier, pageCosts: [5_000_000, 1_000_000] }])
-    limitTeamCost(store, 3_000_000)
-    await expect(start('past-limit')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
-    expect(queries).toHaveLength(1)
-
+  /**
+   * Reads the Work Item's AI cost limit as a manager of its Project, which never fails for a cost that
+   * is still being counted.
+   *
+   * @param projectOptions - Fake directory options, given the manager role on the Work Item's Project.
+   * @returns The response body.
+   */
+  async function viewAsManager(projectOptions: ReturnType<typeof configureUnstartedAssignedWorkItem>['projectOptions']): Promise<unknown> {
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
     const response = await app.request('http://localhost/api/teams/core-team/work-items/task-1/agent-cost-limit', {
       headers: { Authorization: 'Bearer test-token' },
     })
-    expect(await response.json()).toMatchObject({
+    expect(response.status).toBe(200)
+    return await response.json()
+  }
+
+  test('shows a manager the cost past the limit, reading on from where the check stopped', async () => {
+    const { store, earlier, projectOptions } = await configureSpentWorkItem(0)
+    const { queries, servedKeys } = serveUsagePages([{ run: earlier, pageCosts: [5_000_000, 1_000_000] }])
+    limitTeamCost(store, 3_000_000)
+    await expect(start('past-limit')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(queries).toHaveLength(1)
+
+    expect(await viewAsManager(projectOptions)).toMatchObject({
       limited: true,
       amounts: { effectiveLimitMicroUsd: 3_000_000, spentMicroUsd: 6_000_000, spentIsLowerBound: false },
     })
-    expect(queries).toHaveLength(3)
+    // The check saved how far it read, so the view reads only the page after it.
+    expect(queries).toHaveLength(2)
+    expect(new Set(servedKeys).size).toBe(servedKeys.length)
   })
 
-  test('tells a manager the cost shown is a lower bound once the page budget or the run cap cut the read short', async () => {
+  test('shows a manager a lower bound while a start is told the cost is still being counted, and each view reads on until the cost is whole', async () => {
     const { store, earlier, projectOptions } = await configureSpentWorkItem(0)
     limitTeamCost(store, 50_000_000)
-    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
-    /**
-     * Reads the amounts a manager of the Work Item's Project sees.
-     *
-     * @returns The amounts of the response.
-     */
-    async function amounts(): Promise<unknown> {
-      const body: unknown = await (await app.request('http://localhost/api/teams/core-team/work-items/task-1/agent-cost-limit', {
-        headers: { Authorization: 'Bearer test-token' },
-      })).json()
-      return isRecord(body) ? body.amounts : undefined
-    }
+    // A start and the first view each read one page budget, each on from where the last stopped; the
+    // second view reads the last page.
+    const budget = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 1
+    const { servedKeys } = serveUsagePages([{ run: earlier, pageCosts: Array.from({ length: 2 * budget + 1 }, () => 1_000_000) }])
+    await expect(start('still-counting')).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
 
-    serveUsagePages([{ run: earlier, pageCosts: [1_000_000, 1_000_000] }])
-    expect(await amounts()).toMatchObject({ spentMicroUsd: 2_000_000, spentIsLowerBound: false })
+    expect(await viewAsManager(projectOptions)).toMatchObject({
+      limited: false,
+      amounts: { effectiveLimitMicroUsd: 50_000_000, spentMicroUsd: 2 * budget * 1_000_000, spentIsLowerBound: true },
+    })
+    expect(await viewAsManager(projectOptions)).toMatchObject({
+      limited: false,
+      amounts: { spentMicroUsd: (2 * budget + 1) * 1_000_000, spentIsLowerBound: false },
+    })
+    expect(new Set(servedKeys).size).toBe(servedKeys.length)
+    // Viewing places no mark, so nobody is told.
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
 
-    // One page more than the budget holds stays unread.
-    serveUsagePages([{ run: earlier, pageCosts: Array.from({ length: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 2 }, () => 1_000_000) }])
-    const warn = spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      expect(await amounts()).toMatchObject({
-        spentMicroUsd: (WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 1) * 1_000_000, spentIsLowerBound: true,
-      })
-    } finally {
-      warn.mockRestore()
-    }
-
-    // Each page of the run history names more runs, so the run cap stops the listing.
+  test('tells a manager the cost shown is a lower bound past the run cap', async () => {
+    const { store, earlier, projectOptions } = await configureSpentWorkItem(0)
+    limitTeamCost(store, 50_000_000)
     serveUsagePages([{ run: earlier, pageCosts: [1] }])
+    // Each page of the run history names more runs, so the run cap stops the listing.
     store.listWorkItemRuns = async (_directoryId, _teamId, _workItemId, _cursor, limit) => ({
       runs: Array.from({ length: limit }, () => earlier), nextCursor: 'more',
     })
-    expect(await amounts()).toMatchObject({ spentMicroUsd: WORK_ITEM_AGENT_COST_MAX_RUNS, spentIsLowerBound: true })
+    expect(await viewAsManager(projectOptions)).toMatchObject({
+      amounts: { spentMicroUsd: WORK_ITEM_AGENT_COST_MAX_RUNS, spentIsLowerBound: true },
+    })
   })
 
-  test('shares one usage page budget across the runs, takes the cost read as a lower bound, and warns without an amount', async () => {
+  test('answers a start whose usage read ran out of pages under the limit as retryable, and reads on from there on retry', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     const later = finishAgentRun(createActiveAgentRun({
       directoryId: workspaceId,
@@ -4349,23 +4432,123 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       now: new Date(Date.now() - 30 * 60_000),
     }), 'paused', 'agent', new Date(Date.now() - 10 * 60_000))
     store.seed(later)
-    // Either run alone needs more pages past its first than the budget holds, so neither reaches the
-    // page that would put the Work Item over the limit, whichever order the pages are read in.
+    // The budget is shared, and either run alone needs more pages past its first than the budget holds,
+    // so the first check reaches neither page that puts the Work Item over the limit.
     const pageCosts = [...Array.from({ length: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 1 }, () => 1), 5_000_000]
-    const queries = serveUsagePages([{ run: earlier, pageCosts }, { run: later, pageCosts }])
+    const { queries, servedKeys } = serveUsagePages([{ run: earlier, pageCosts }, { run: later, pageCosts }])
     limitTeamCost(store, 5_000_000)
-    const warn = spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      expect((await start('page-budget')).run).toMatchObject({ workItemId: 'task-1', state: 'active' })
-      expect(queries).toHaveLength(2 + WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES)
-      expect(warn.mock.calls).toEqual([[
-        'The Work Item AI cost was read only up to the usage page budget, so it was used as a lower bound.',
-        { directoryId: workspaceId, teamId: 'core-team', workItemId: 'task-1' },
-      ]])
-    } finally {
-      warn.mockRestore()
-    }
+    const counting = await start('page-budget').catch((error: unknown) => error)
+    expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    expect(counting instanceof Error ? counting.message : '').not.toMatch(/\d/)
+    expect(queries).toHaveLength(2 + WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES)
+    expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)).toBeUndefined()
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // The retry reads each run on from where the first check stopped, so no page is read twice.
+    await expect(start('page-budget-retry')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(queries.slice(2 + WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES).every((query) => query.ExclusiveStartKey !== undefined)).toBe(true)
+    expect(new Set(servedKeys).size).toBe(servedKeys.length)
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
+  test('starts once a read the page budget stopped is read on to its end under the limit, and later reads only its last page again', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    const pages = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 10
+    const { queries, servedKeys } = serveUsagePages([{ run: earlier, pageCosts: Array.from({ length: pages }, () => 100_000) }])
+    limitTeamCost(store, 5_000_000)
+    await expect(start('counting')).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    expect(queries).toHaveLength(1 + WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES)
+
+    expect((await start('counted')).run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+    expect(queries).toHaveLength(pages)
+    expect(new Set(servedKeys).size).toBe(pages)
+
+    // A later check reads the earlier run's last page again, where late telemetry may still arrive,
+    // and the new run's first page, and nothing before them.
+    expect(await checkCost(store)).toBe('under')
+    expect(queries).toHaveLength(pages + 2)
+    expect(servedKeys.slice(pages)).toEqual([servedKeys[pages - 1]])
+  })
+
+  test('keeps the progress of a concurrent check that saved first, and counts no page twice', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    serveUsagePages([{ run: earlier, pageCosts: Array.from({ length: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 10 }, () => 100_000) }])
+    limitTeamCost(store, 5_000_000)
+    /**
+     * Checks the Work Item's AI cost after a report.
+     *
+     * @returns How the cost compares with the limit.
+     */
+    const check = () => checkCost(store)
+    const save = store.saveWorkItemCostReadProgress.bind(store)
+    const saves: boolean[] = []
+    let concurrent: Promise<unknown> | undefined
+    /**
+     * Lets a second check that read the same progress run and save before the first check saves.
+     *
+     * @param args - The save's arguments.
+     * @returns Whether the save landed.
+     */
+    store.saveWorkItemCostReadProgress = async (...args: Parameters<typeof save>) => {
+      if (concurrent === undefined) {
+        concurrent = check()
+        expect(await concurrent).toBe('counting')
+      }
+      const saved = await save(...args)
+      saves.push(saved)
+      return saved
+    }
+    expect(await check()).toBe('counting')
+    expect(saves).toEqual([true, false])
+    // Thirty pages of $0.10 stay under $5 only if the pages both checks read are counted once.
+    expect(await check()).toBe('under')
+  })
+
+  test('keeps no checkpoint at usage newer than the margin, so usage that arrives below rows another instance stamped ahead is counted', async () => {
+    const { store } = await configureSpentWorkItem(0)
+    const active = seedActiveRun(store, 50)
+    const { queries, addRow } = serveUsagePages([{ run: active, pageCosts: [100_000, 100_000] }])
+    // Another instance of the same member, its clock 4 minutes ahead, wrote the newest rows, so the
+    // second-to-last page ends at a row stamped in the future.
+    const ahead = { ...active, instanceIdHash: hashAgentInstanceId('desktop-1'), startedAt: new Date(Date.now() + 4 * 60_000).toISOString() }
+    addRow(createUsageBucket(ahead, 100_000, 0))
+    addRow(createUsageBucket(ahead, 100_000, 10))
+    limitTeamCost(store, 5_000_000)
+    expect(await checkCost(store)).toBe('under')
+    const settledKey = agentUsageRecordKey(createUsageBucket(active, 0, 30))
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toEqual([{ runId: active.runId, recordKey: settledKey, costMicroUsd: 200_000 }])
+
+    // The run's own usage of this moment arrives after the check, below the rows stamped ahead.
+    const before = queries.length
+    addRow(createUsageBucket({ ...active, startedAt: new Date().toISOString() }, 5_000_000, 0))
+    expect(await checkCost(store)).toBe('newly-reached')
+    expect(queries.slice(before).find((query) => query.ExclusiveStartKey !== undefined))
+      .toMatchObject({ ExclusiveStartKey: { recordKey: settledKey } })
+  })
+
+  test('reads a run again from its start once it closed before its checkpoint, and drops checkpoints of runs it no longer lists', async () => {
+    const { store } = await configureSpentWorkItem(0)
+    const active = seedActiveRun(store, 50)
+    const { queries } = serveUsagePages([{ run: active, pageCosts: [10_000, 1_000_000, 1_000_000, 1_000_000] }])
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', [{
+      runId: 'run-no-longer-listed', recordKey: agentUsageRecordKey(createUsageBucket(active, 0, 20)), costMicroUsd: 1,
+    }], 0)
+    limitTeamCost(store, 5_000_000)
+    expect(await checkCost(store)).toBe('under')
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs).toEqual([{
+      runId: active.runId, recordKey: agentUsageRecordKey(createUsageBucket(active, 0, 40)), costMicroUsd: 2_010_000,
+    }])
+
+    // The run closes in the bucket of its second row, before its checkpoint, so only its first row is
+    // left in its range. Under the lowered limit, any cost from the checkpoint would reach it.
+    store.seed(finishAgentRun(active, 'paused', 'agent', new Date(Date.parse(active.startedAt) + 30_000)))
+    limitTeamCost(store, 1_000_000)
+    const before = queries.length
+    expect(await checkCost(store)).toBe('under')
+    // One query for each run, each from the start of its range.
+    expect(queries.slice(before)).toHaveLength(2)
+    expect(queries.slice(before).every((query) => query.ExclusiveStartKey === undefined)).toBe(true)
   })
 
   test('lifts the mark when a manager raises the Team limit above it, and keeps it when the limit is lowered', async () => {
@@ -4471,6 +4654,24 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       expect(announcements).toHaveLength(2)
       expect(announcements[1]?.eventId).not.toBe(first?.eventId)
       expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 6_000_000 })
+    })
+  })
+
+  test('tells nobody while the cost is still being counted, and once when the count reaches the limit', async () => {
+    await withAuditTable(async () => {
+      const { store, earlier } = await configureSpentWorkItem(0)
+      // One page budget of usage under the limit, then the page that reaches it.
+      serveUsagePages([{ run: earlier, pageCosts: [...Array.from({ length: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 1 }, () => 1), 5_000_000] }])
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      await expect(start('still-counting')).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+      expect(announcements).toEqual([])
+
+      await expect(start('counted')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      expect(announcements).toHaveLength(1)
+      await expect(start('counted-again')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+      expect(await checkCost(store)).toBe('reached')
+      expect(announcements).toHaveLength(1)
     })
   })
 
@@ -4649,7 +4850,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
    *
    * @param spentMicroUsd - Estimated cost of the earlier run.
    * @param teamLimitMicroUsd - Team limit, or undefined for none.
-   * @returns The store and the fake directory options.
+   * @returns The store, the earlier run, and the fake directory options.
    */
   async function configureLimitedWorkItem(spentMicroUsd: number, teamLimitMicroUsd: number | undefined) {
     const { store, projectOptions } = configureUnstartedAssignedWorkItem()
@@ -4672,7 +4873,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     store.seed(earlier)
     await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'spent', [createUsageBucket(earlier, spentMicroUsd)])
     limitTeamCost(store, teamLimitMicroUsd)
-    return { store, projectOptions }
+    return { store, earlier, projectOptions }
   }
 
   /**
@@ -4747,6 +4948,40 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
       })
       expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 3_000_000 })
       expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+    })
+  })
+
+  test('saves a lowered limit while the cost is still being counted, without a mark or an announcement', async () => {
+    await withAuditTable(async () => {
+      const { store, earlier, projectOptions } = await configureLimitedWorkItem(0, 50_000_000)
+      setTestAppDependencies({
+        transactions: {
+          /**
+           * Returns a receipt write for the transaction.
+           *
+           * @returns The receipt write.
+           */
+          async prepareIdempotencyCompletionTransactWrite() {
+            return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+          },
+        },
+      })
+      // The check after the save and the amount shown each read one page budget, both under the new limit.
+      const budget = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 1
+      serveUsagePages([{ run: earlier, pageCosts: Array.from({ length: 2 * budget + 5 }, () => 1_000_000) }])
+      const announcements = captureCostLimitAnnouncements(store)
+      projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+
+      const lowered = await save({ expectedRevision: 0, limitMicroUsd: 45_000_000 }, 'lower-while-counting')
+      expect(lowered.status).toBe(200)
+      expect(await lowered.json()).toMatchObject({
+        revision: 1,
+        limited: false,
+        amounts: { effectiveLimitMicroUsd: 45_000_000, spentMicroUsd: 2 * budget * 1_000_000, spentIsLowerBound: true },
+      })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).not.toHaveProperty('reachedLimitMicroUsd')
+      expect(announcements).toEqual([])
+      expect(await costLimitedWorkItemIds()).toEqual([])
     })
   })
 

@@ -3,6 +3,7 @@ import { TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   DynamoDbAgentRunStore,
   workItemCostLimitRecordKey,
+  workItemCostReadRecordKey,
   type AgentRunDocumentClient,
   type AgentRunTransactItem,
 } from './adapter-out/dynamodb/agent-run-store'
@@ -79,6 +80,14 @@ const markedRow = {
   entityType: 'work-item-cost-limit', schemaVersion: 1, workspaceId: 'workspace-1',
   teamId: 'core', workItemId: 'task-1', revision: 0,
   reachedLimitMicroUsd: 5_000_000, reachedAt: now.toISOString(),
+}
+
+/** Stored progress of a Work Item's AI cost reads. */
+const progressRow = {
+  directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-read#task-1',
+  entityType: 'work-item-cost-read', schemaVersion: 1, workspaceId: 'workspace-1',
+  teamId: 'core', workItemId: 'task-1', revision: 3, updatedAt: now.toISOString(),
+  runs: [{ runId: 'run_00000000-0000-4000-8000-000000000001', recordKey: '2026-12-14T00:00:00Z#hash#model', costMicroUsd: 1_500 }],
 }
 
 describe('Work Item AI cost limit domain', () => {
@@ -161,6 +170,23 @@ describe('in-memory Work Item AI cost limit store', () => {
     )).toEqual({
       teamId: 'core', workItemId: 'task-2', revision: 1, limitMicroUsd: 9_000_000, updatedAt: now.toISOString(), updatedBy: 'pm@example.com',
     })
+  })
+})
+
+describe('in-memory Work Item AI cost read progress store', () => {
+  test('saves progress only from the revision it was read at, so a check that saved first keeps its progress', async () => {
+    const store = new InMemoryAgentRunStore()
+    expect(await store.getWorkItemCostReadProgress('workspace-1', 'core', 'task-1')).toBeUndefined()
+    const first = [{ runId: 'run-a', recordKey: '2026-12-14T00:00:00Z#hash#model', costMicroUsd: 10 }]
+    const second = [{ runId: 'run-a', recordKey: '2026-12-14T00:10:00Z#hash#model', costMicroUsd: 25 }]
+    expect(await store.saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', first, 0)).toBe(true)
+    // A concurrent check that also read no progress loses, and the progress saved first stays.
+    expect(await store.saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', second, 0)).toBe(false)
+    expect(await store.getWorkItemCostReadProgress('workspace-1', 'core', 'task-1')).toEqual({ revision: 1, runs: first })
+    expect(await store.saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', second, 1)).toBe(true)
+    expect(await store.getWorkItemCostReadProgress('workspace-1', 'core', 'task-1')).toEqual({ revision: 2, runs: second })
+    // Other Work Items keep their own progress.
+    expect(await store.getWorkItemCostReadProgress('workspace-1', 'core', 'task-2')).toBeUndefined()
   })
 })
 
@@ -307,6 +333,8 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       () => failing(failure, [cancelled(['ConditionalCheckFailed', 'ConditionalCheckFailed', 'None'])]).saveWorkItemCostLimit(
         'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
       ),
+      () => failing(failure).getWorkItemCostReadProgress('workspace-1', 'core', 'task-1'),
+      () => failing(failure).saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', [], 0, now),
     ]
     for (const transient of [
       Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }),
@@ -464,5 +492,76 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'refero' })
     await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret')
     expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'secret' })
+  })
+
+  test('reads the AI cost read progress strongly and fails closed on a corrupt row', async () => {
+    const empty = createClient([{}])
+    expect(await new DynamoDbAgentRunStore(empty.client, 'AgentRuns').getWorkItemCostReadProgress('workspace-1', 'core', 'task-1'))
+      .toBeUndefined()
+    expect(empty.commands[0]?.input).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-read#task-1' },
+      ConsistentRead: true,
+    })
+    // The progress row does not share the limit rows' prefix, so listing those leaves it out.
+    expect(workItemCostReadRecordKey('task-1').startsWith(workItemCostLimitRecordKey(''))).toBe(false)
+
+    const saved = createClient([{ Item: progressRow }])
+    expect(await new DynamoDbAgentRunStore(saved.client, 'AgentRuns').getWorkItemCostReadProgress('workspace-1', 'core', 'task-1'))
+      .toEqual({ revision: 3, runs: progressRow.runs })
+    const checkpoint = progressRow.runs[0]
+    for (const corrupt of [
+      { entityType: 'work-item-cost-limit' },
+      { schemaVersion: 2 },
+      { workspaceId: 'workspace-2' },
+      { teamId: 'other' },
+      { workItemId: 'task-2' },
+      { recordKey: 'work-item-cost-read#task-2' },
+      { revision: 0 },
+      { updatedAt: undefined },
+      { runs: undefined },
+      { runs: [{ ...checkpoint, runId: 'not-a-run' }] },
+      { runs: [{ ...checkpoint, recordKey: '' }] },
+      { runs: [{ ...checkpoint, costMicroUsd: -1 }] },
+      { runs: [{ ...checkpoint, costMicroUsd: 1.5 }] },
+      { runs: [checkpoint, checkpoint] },
+    ]) {
+      const corruptClient = createClient([{ Item: { ...progressRow, ...corrupt } }])
+      await expect(new DynamoDbAgentRunStore(corruptClient.client, 'AgentRuns')
+        .getWorkItemCostReadProgress('workspace-1', 'core', 'task-1'))
+        .rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    }
+  })
+
+  test('saves the AI cost read progress only from the revision it was read at', async () => {
+    const created = createClient([{}])
+    expect(await new DynamoDbAgentRunStore(created.client, 'AgentRuns')
+      .saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', progressRow.runs, 0, now)).toBe(true)
+    const create = created.commands[0]
+    if (!(create instanceof UpdateCommand)) throw new Error('The progress must be a conditional update.')
+    expect(create.input).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-read#task-1' },
+      ConditionExpression: 'attribute_not_exists(#revision)',
+      ExpressionAttributeValues: {
+        ':entityType': 'work-item-cost-read', ':schemaVersion': 1, ':workspaceId': 'workspace-1', ':teamId': 'core',
+        ':workItemId': 'task-1', ':revision': 1, ':runs': progressRow.runs, ':updatedAt': now.toISOString(),
+      },
+    })
+
+    const advanced = createClient([{}])
+    await new DynamoDbAgentRunStore(advanced.client, 'AgentRuns')
+      .saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', progressRow.runs, 3, now)
+    const advance = advanced.commands[0]
+    if (!(advance instanceof UpdateCommand)) throw new Error('The progress must be a conditional update.')
+    expect(advance.input).toMatchObject({
+      ConditionExpression: '#revision = :expectedRevision',
+      ExpressionAttributeValues: { ':revision': 4, ':expectedRevision': 3 },
+    })
+
+    // A concurrent check saved first, so this save writes nothing and reports so without an error.
+    const raced = createClient([() => {
+      throw Object.assign(new Error('failed'), { name: 'ConditionalCheckFailedException' })
+    }])
+    expect(await new DynamoDbAgentRunStore(raced.client, 'AgentRuns')
+      .saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', progressRow.runs, 3, now)).toBe(false)
   })
 })

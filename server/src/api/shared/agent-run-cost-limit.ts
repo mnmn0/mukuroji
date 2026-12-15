@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto'
 import {
   agentUsageRunBucketRange,
   createAgentRunCostLimitExceededError,
+  createAgentRunCostStillCountingError,
   createWorkItemCostLimitNotificationMetadata,
+  formatUsageBucketStart,
   isWorkItemCostLimitReached,
   resolveWorkItemCostLimit,
   type AgentRunTransactItem,
   type StoredAgentRun,
+  type WorkItemAgentCostRunCheckpoint,
 } from '../../modules/agent-runs'
 import type { AgentSettings } from '@mukuroji/contracts'
 import {
@@ -34,9 +37,25 @@ export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
  * one instance and model at one row per 10 seconds. Twenty pages cover about 4 more days of one
  * instance and model, or a day of four. At an estimated 50 to 100 ms a page on the 512 MB API Lambda,
  * reading all of them one after another takes 1 to 2 seconds, well under the Lambda's 20 second
- * timeout. Past the budget, the cost read so far is a lower bound.
+ * timeout. A check that spends the budget under the limit saves how far it read, and the next check
+ * reads on from there.
  */
 export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
+
+/**
+ * Minutes before a check by which a usage bucket must have ended for the check to save a checkpoint
+ * at one of its rows (ADR 0149). Later checks never read the rows up to a checkpoint again, so usage
+ * stored at or before it afterwards, as a new row or added to an existing one, is not counted. Usage
+ * is stamped by the agent's clock: the receiver accepts clocks up to 5 minutes ahead, the same skew is
+ * allowed behind, and 10 more minutes cover an export interval of up to a minute and the exporter's
+ * retries. Usage stored within 15 minutes of its time is therefore always counted; usage stored later,
+ * which the receiver accepts for 7 days, is missed if a check saved a checkpoint past its bucket first.
+ *
+ * Every check reads the newer rows again: 15 minutes, and up to 5 ahead, are about 120 rows per
+ * instance and model of the member. A page of about 1,700 rows holds them for 14 instance and model
+ * pairs, and the page budget for more than 280, so reading them again does not keep a check counting.
+ */
+export const WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES = 15
 
 /** Runs read in one page of a Work Item's run history. */
 const runPageSize = 100
@@ -46,10 +65,12 @@ const usageReadConcurrency = 10
 
 /**
  * Comparison of a Work Item's AI cost with its limit: no limit applies or the cost is under it, the
- * cost reached it and this check placed a new mark, or the cost reached it and the mark was already
- * there.
+ * cost reached it and this check placed a new mark, the cost reached it and the mark was already
+ * there, or the cost read so far is under the limit but the page budget stopped the read before every
+ * run was read to its end (`counting`). A check that is still counting saved how far it read, so the
+ * next check reads on from there.
  */
-export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached'
+export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached' | 'counting'
 
 /** The Work Item a cost check is about: what a new mark records, and whom it tells. */
 export type WorkItemAgentCostSubject = {
@@ -61,15 +82,20 @@ export type WorkItemAgentCostSubject = {
   assigneeUserId: string | undefined
 }
 
-/** A Work Item's estimated AI cost, as far as one read went. */
+/** A Work Item's estimated AI cost, as far as one read went (ADR 0149). */
 export type WorkItemAgentCostRead = {
-  /** Estimated cost in millionths of US dollars of the usage read. */
+  /**
+   * Estimated cost in millionths of US dollars of the usage read, the saved progress of earlier reads
+   * included: at least the limit once the read stopped there.
+   */
   costMicroUsd: number
   /**
-   * Whether the run cap or the page budget left usage unread, so the whole cost may be higher. A read
-   * that stopped at the limit does not count: its cost already reached the limit.
+   * Whether the page budget stopped the read under the limit before every run was read to its end. The
+   * read saved how far it got, so the next read goes on from there.
    */
-  lowerBound: boolean
+  unfinished: boolean
+  /** Whether the Work Item has more than {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs, so its oldest runs were not read. */
+  runCapReached: boolean
 }
 
 /** Route recorded as the source of the event that announces a new mark. */
@@ -224,60 +250,114 @@ async function markAndAnnounceWorkItemCostLimit(
 }
 
 /**
- * Adds up the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs until
- * it reaches a limit. Each run's usage is attributed like the Work Item's run list (ADR 0061), but not
- * stopped at the run list's bucket bound, which would leave out the newest usage of a long or resumed
- * run. A run's range holds the rows of all of its member's instances, and an active or stalled run's
- * range has no end, so the reads stop once the cost reaches the limit or once
- * {@link WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES} pages past the runs' first pages were read. When the
- * page budget stops a check under the limit, a warning names the Work Item but no amount.
+ * Lists a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
- * `Number.POSITIVE_INFINITY` adds up the cost the run cap and the page budget allow, for display.
- * @returns The cost of the usage read: at least the limit once the cost reached it, and otherwise the
- * cost of the usage that has arrived, with whether the run cap or the page budget cut it short.
+ * @returns The runs, newest first, and whether older runs were left out.
  */
-export async function readWorkItemAgentCost(directoryId: string, teamId: string, workItemId: string, limitMicroUsd: number): Promise<WorkItemAgentCostRead> {
-  const store = workItemDependencies.agentRuns
+async function listCostedWorkItemRuns(directoryId: string, teamId: string, workItemId: string): Promise<{
+  /** The newest runs, newest first. */
+  runs: StoredAgentRun[]
+  /** Whether the Work Item has older runs past the run cap. */
+  runCapReached: boolean
+}> {
   const runs: StoredAgentRun[] = []
   let cursor: string | undefined
   do {
-    const page = await store.listWorkItemRuns(
+    const page = await workItemDependencies.agentRuns.listWorkItemRuns(
       directoryId, teamId, workItemId, cursor, Math.min(runPageSize, WORK_ITEM_AGENT_COST_MAX_RUNS - runs.length),
     )
     runs.push(...page.runs)
     cursor = page.nextCursor
   } while (cursor !== undefined && runs.length < WORK_ITEM_AGENT_COST_MAX_RUNS)
+  // A cursor left over means the run cap stopped the listing before the oldest runs.
+  return { runs, runCapReached: cursor !== undefined }
+}
+
+/**
+ * Reads the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs, up to
+ * a limit. Each run's usage is attributed like the Work Item's run list (ADR 0061), but not stopped at
+ * the run list's bucket bound, which would leave out the newest usage of a long or resumed run. A run's
+ * range holds the rows of all of its member's instances, and an active or stalled run's range has no
+ * end, so the reads stop once the cost reaches the limit or once
+ * {@link WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES} pages past the runs' first pages were read.
+ *
+ * Each run's read starts where the saved progress of earlier reads left it, and the run's checkpoint
+ * moves to the end of each page whose last bucket ended {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES}
+ * before the read, so a read that the budget stopped leaves the next one less to read. Newer rows,
+ * where late telemetry still arrives and other instances with fast clocks write ahead, are read again
+ * by every read. A read that moved a checkpoint saves the progress, whether it checks a limit or shows
+ * the cost: each checkpoint holds the cost up to its own key, so reads with different limits share it.
+ * The amount is for a caller who may see the Work Item's whole cost (ADR 0111).
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
+ * `Number.POSITIVE_INFINITY` reads as far as the run cap and the page budget allow, for display.
+ * @param now - Time of the read, which places the checkpoints and is recorded with the saved progress.
+ * @returns The cost read, and whether the page budget or the run cap left usage unread.
+ */
+export async function readWorkItemAgentCost(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  limitMicroUsd: number,
+  now: Date,
+): Promise<WorkItemAgentCostRead> {
+  const store = workItemDependencies.agentRuns
+  const [{ runs, runCapReached }, progress] = await Promise.all([
+    listCostedWorkItemRuns(directoryId, teamId, workItemId),
+    store.getWorkItemCostReadProgress(directoryId, teamId, workItemId),
+  ])
+  const saved = new Map(progress?.runs.map((checkpoint) => [checkpoint.runId, checkpoint]))
+  // Usage sort keys begin with the bucket start (`bucketStart#instanceIdHash#model`), so a key sorts
+  // before this bucket start exactly when its bucket ended at least the margin before the check.
+  const settledBefore = formatUsageBucketStart(now.getTime() - WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES * 60_000)
   // Shared by the concurrent run reads; each looks at them before it asks for another page.
   let costMicroUsd = 0
   let followUpPagesLeft = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES
   let stoppedByPageBudget = false
-  await mapInOrderWithConcurrency(runs, usageReadConcurrency, async (run) => {
-    if (costMicroUsd >= limitMicroUsd) return
+  const checkpoints = await mapInOrderWithConcurrency(runs, usageReadConcurrency, async (run) => {
     const range = agentUsageRunBucketRange(run)
+    const previous = saved.get(run.runId)
+    // A run closed after it was read may end before its checkpoint; then it is read from the start.
+    let checkpoint = previous !== undefined && previous.recordKey >= range.from &&
+      (range.until === undefined || previous.recordKey < range.until)
+      ? previous
+      : undefined
+    if (costMicroUsd >= limitMicroUsd) return checkpoint
+    let runCostMicroUsd = checkpoint?.costMicroUsd ?? 0
+    costMicroUsd += runCostMicroUsd
+    if (costMicroUsd >= limitMicroUsd) return checkpoint
     const pages = workItemDependencies.agentRunUsage.readMemberCostPages(
-      directoryId, run.assigneeUserId, run.instanceIdHash, range.from, range.until,
+      directoryId, run.assigneeUserId, run.instanceIdHash, range.from, range.until, checkpoint?.recordKey,
     )
     for await (const page of pages) {
       costMicroUsd += page.costMicroUsd
-      if (!page.hasMore || costMicroUsd >= limitMicroUsd) return
+      runCostMicroUsd += page.costMicroUsd
+      if (page.resumeAfter === undefined) break
+      // Page ends come in key order, so the checkpoint stays at the newest one old enough to keep.
+      if (page.resumeAfter < settledBefore) checkpoint = { runId: run.runId, recordKey: page.resumeAfter, costMicroUsd: runCostMicroUsd }
+      if (costMicroUsd >= limitMicroUsd) break
       if (followUpPagesLeft === 0) {
         stoppedByPageBudget = true
-        return
+        break
       }
       followUpPagesLeft -= 1
     }
+    return checkpoint
   })
-  if (stoppedByPageBudget && costMicroUsd < limitMicroUsd) {
-    console.warn('The Work Item AI cost was read only up to the usage page budget, so it was used as a lower bound.', {
-      directoryId, teamId, workItemId,
-    })
+  const kept = checkpoints.filter((checkpoint): checkpoint is WorkItemAgentCostRunCheckpoint => checkpoint !== undefined)
+  // A Work Item whose runs each fit in one page never has a checkpoint, so its reads write nothing.
+  if (kept.some((checkpoint) => saved.get(checkpoint.runId)?.recordKey !== checkpoint.recordKey)) {
+    // A save that loses to a concurrent read leaves that read's progress, which only means more to
+    // read next time: each checkpoint holds the cost up to its own key, so nothing is counted twice.
+    await store.saveWorkItemCostReadProgress(directoryId, teamId, workItemId, kept, progress?.revision ?? 0, now)
   }
-  // A cursor left over means the run cap stopped the listing before the oldest runs.
-  return { costMicroUsd, lowerBound: cursor !== undefined || stoppedByPageBudget }
+  return { costMicroUsd, unfinished: stoppedByPageBudget && costMicroUsd < limitMicroUsd, runCapReached }
 }
 
 /**
@@ -286,7 +366,8 @@ export async function readWorkItemAgentCost(directoryId: string, teamId: string,
  * learn of the limit before the next run is refused; the active run is not stopped. A Team without a
  * limit reads nothing: a Work Item's own limit only adjusts the Team limit (ADR 0149). A mark already
  * in effect is trusted without reading the runs again; only the Project it recorded is brought up to date.
- * A new mark tells the assignee and the managers, whether or not the Team notifies of run events.
+ * A new mark tells the assignee and the managers, whether or not the Team notifies of run events. A
+ * check that is still counting places no mark and tells nobody; it only saved how far it read.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -315,21 +396,25 @@ export async function markWorkItemAgentCostLimitWhenReached(
     }
     return 'reached'
   }
-  if ((await readWorkItemAgentCost(directoryId, teamId, workItemId, limit)).costMicroUsd < limit) return 'under'
+  const read = await readWorkItemAgentCost(directoryId, teamId, workItemId, limit, now)
+  // Past the run cap the cost is a lower bound and is compared as it is; only an unfinished read waits.
+  if (read.costMicroUsd < limit) return read.unfinished ? 'counting' : 'under'
   return await markAndAnnounceWorkItemCostLimit(directoryId, teamId, workItem, limit, now) ? 'newly-reached' : 'reached'
 }
 
 /**
  * Refuses a new run on a Work Item whose AI cost reached its limit (ADR 0149). The check is not
  * fenced: the cost is an estimate that arrives late, and the Team limit is fenced by the settings
- * revision check of the run's transaction.
+ * revision check of the run's transaction. A check that is still counting does not let the run start
+ * on a partial cost; it fails as retryable, and each retry reads on from where it stopped.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItem - Work Item the run would claim, with the Project a new mark records and the assignee it tells.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
- * @throws AgentRunError conflict with reason `cost_limit_exceeded` when the cost reached the limit.
+ * @throws AgentRunError conflict with reason `cost_limit_exceeded` when the cost reached the limit, and
+ * retryable `temporarily_unavailable` while the cost is still being counted.
  */
 export async function enforceWorkItemAgentCostLimit(
   directoryId: string,
@@ -338,9 +423,9 @@ export async function enforceWorkItemAgentCostLimit(
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
   now: Date,
 ): Promise<void> {
-  if (await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItem, settings, now) !== 'under') {
-    throw createAgentRunCostLimitExceededError()
-  }
+  const check = await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItem, settings, now)
+  if (check === 'counting') throw createAgentRunCostStillCountingError()
+  if (check !== 'under') throw createAgentRunCostLimitExceededError()
 }
 
 /**

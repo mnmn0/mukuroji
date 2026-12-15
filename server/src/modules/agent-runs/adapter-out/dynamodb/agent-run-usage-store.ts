@@ -126,8 +126,12 @@ export type AgentUsageBucketPage = {
 export type AgentUsageCostPage = {
   /** Estimated cost in millionths of US dollars of the page's buckets of the instance. */
   costMicroUsd: number
-  /** Whether the range has rows past this page, so reading on sends one more query. */
-  hasMore: boolean
+  /**
+   * Sort key of the page's last row, of any instance, when DynamoDB returned a `LastEvaluatedKey`,
+   * which it may do even when no row of the range follows; absent on the last page. Reading on sends
+   * one more query, and a later read passed this key as `after` starts with the next page.
+   */
+  resumeAfter?: string
 }
 
 /** Persistence of agent telemetry usage, attributed to runs when it is read. */
@@ -162,18 +166,20 @@ export interface AgentRunUsageStore {
    * Reads the estimated cost of a member's buckets of one agent instance that start in a range,
    * one stored page at a time, oldest first. The member's other instances share the partition, so
    * their rows fill pages too. Unlike {@link listMemberBuckets} the store sets no bound: each page
-   * is queried only when the caller asks for it, so the caller decides how far to read, as the Work
-   * Item AI cost limit does (ADR 0149). An empty range yields no page.
+   * is queried only when the caller asks for it, so the caller decides how far to read, and where an
+   * earlier read stopped, as the Work Item AI cost limit does (ADR 0149). An empty range yields no page.
    *
    * @param directoryId - Workspace ID.
    * @param memberKey - Member whose usage is read.
    * @param instanceIdHash - Agent instance whose buckets count.
    * @param from - First bucket start, inclusive.
    * @param until - Bucket start where the range ends, exclusive; open when undefined.
+   * @param after - `resumeAfter` of a page an earlier read of the same range returned; the read starts
+   * with the row after it. Undefined to read from the start of the range.
    * @returns The pages in key order.
    * @throws AgentRunError `temporarily_unavailable` when a read failed for a reason that may pass on retry.
    */
-  readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): AsyncIterable<AgentUsageCostPage>
+  readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, after?: string): AsyncIterable<AgentUsageCostPage>
   /**
    * Adds one export's activity rows to the member's totals (ADR 0117). A retried export with the same
    * batch ID adds nothing. Tool rows go first, in chunks with their own receipts. The wait rows and the
@@ -582,12 +588,13 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
-  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): AsyncGenerator<AgentUsageCostPage> {
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, after?: string): AsyncGenerator<AgentUsageCostPage> {
     // The same key range as listMemberBuckets. The next query is sent only when the caller asks for
     // the next page.
     const upper = until ?? '~'
     if (upper <= from) return
-    let exclusiveStartKey: Record<string, unknown> | undefined
+    const partition = agentUsagePartition(directoryId, memberKey)
+    let exclusiveStartKey: Record<string, unknown> | undefined = after === undefined ? undefined : { directoryTeamId: partition, recordKey: after }
     do {
       let page: Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>
       try {
@@ -595,7 +602,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
           TableName: this.#tableName,
           KeyConditionExpression: '#partition = :partition AND #recordKey BETWEEN :from AND :until',
           ExpressionAttributeNames: { '#partition': 'directoryTeamId', '#recordKey': 'recordKey' },
-          ExpressionAttributeValues: { ':partition': agentUsagePartition(directoryId, memberKey), ':from': from, ':until': upper },
+          ExpressionAttributeValues: { ':partition': partition, ':from': from, ':until': upper },
           ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
         }))
       } catch (error) {
@@ -609,7 +616,13 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         if (bucket.instanceIdHash === instanceIdHash) costMicroUsd += bucket.costMicroUsd
       }
       exclusiveStartKey = page.LastEvaluatedKey
-      yield { costMicroUsd, hasMore: exclusiveStartKey !== undefined }
+      if (exclusiveStartKey === undefined) {
+        yield { costMicroUsd }
+        return
+      }
+      const resumeAfter = exclusiveStartKey.recordKey
+      if (typeof resumeAfter !== 'string' || exclusiveStartKey.directoryTeamId !== partition) throw createAgentRunIntegrityError()
+      yield { costMicroUsd, resumeAfter }
     } while (exclusiveStartKey)
   }
 
