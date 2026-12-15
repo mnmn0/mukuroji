@@ -145,7 +145,7 @@ export class DynamoDbCompatEngine {
    */
   private async updateItem(input: unknown): Promise<Record<string, unknown>> {
     const schema = await this.store.readSchema(requiredString(input, 'TableName'))
-    const { write, updatedPaths } = prepareUpdate(schema, input)
+    const { write, updatedPaths, writtenPaths } = prepareUpdate(schema, input)
     const returnValues = optionalString(input, 'ReturnValues') ?? 'NONE'
     if (!['NONE', 'ALL_OLD', 'ALL_NEW', 'UPDATED_OLD', 'UPDATED_NEW'].includes(returnValues)) {
       throw validation('Invalid ReturnValues')
@@ -160,11 +160,11 @@ export class DynamoDbCompatEngine {
         return next
       },
     })
-    const pick = (item: Item | undefined) => item ? projectItem(item, updatedPaths) : undefined
+    const pick = (item: Item | undefined, paths: DocumentPath[]) => item ? projectItem(item, paths) : undefined
     const attributes = returnValues === 'ALL_OLD' ? old
       : returnValues === 'ALL_NEW' ? written
-        : returnValues === 'UPDATED_OLD' ? pick(old)
-          : returnValues === 'UPDATED_NEW' ? pick(written)
+        : returnValues === 'UPDATED_OLD' ? pick(old, updatedPaths)
+          : returnValues === 'UPDATED_NEW' ? pick(written, writtenPaths())
             : undefined
     return attributes && Object.keys(attributes).length > 0 ? { Attributes: attributes } : {}
   }
@@ -545,13 +545,15 @@ function preparePut(schema: TableSchema, input: unknown): PreparedWrite {
  *
  * @param schema - Table schema.
  * @param input - Update input.
- * @returns The prepared write and the document paths the update touches.
+ * @returns The prepared write and the document paths for UPDATED_OLD and UPDATED_NEW.
  */
 function prepareUpdate(schema: TableSchema, input: unknown): {
   /** Prepared write. */
   write: PreparedWrite
-  /** Document paths the update expression touches, for UPDATED_OLD and UPDATED_NEW. */
+  /** Document paths the update expression touches in the old item, for UPDATED_OLD. */
   updatedPaths: DocumentPath[]
+  /** Paths that hold written values in the item of the last applied update, for UPDATED_NEW. */
+  writtenPaths: () => DocumentPath[]
 } {
   const { key, itemKey } = readPrimaryKey(schema, parseItem(field(input, 'Key')), true)
   const placeholders = readPlaceholders(input)
@@ -560,15 +562,21 @@ function prepareUpdate(schema: TableSchema, input: unknown): {
   const condition = readConditionExpression(input, placeholders)
   placeholders.assertAllUsed()
   const keyNames = Object.keys(key)
+  let writtenPaths: DocumentPath[] = []
   return {
     write: {
       schema,
       itemKey,
       condition,
       returnOldOnFailure: readReturnOldOnFailure(input),
-      apply: (current) => applyUpdate(current ?? key, actions, keyNames),
+      apply: (current) => {
+        const result = applyUpdate(current ?? key, actions, keyNames)
+        writtenPaths = result.writtenPaths
+        return result.item
+      },
     },
     updatedPaths: actions.map((action) => action.path),
+    writtenPaths: () => writtenPaths,
   }
 }
 

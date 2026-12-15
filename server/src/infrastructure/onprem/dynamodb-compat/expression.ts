@@ -71,6 +71,14 @@ export type UpdateAction =
   | { /** `ADD path value`. */ kind: 'add', /** Target. */ path: DocumentPath, /** Added number or set. */ value: Operand }
   | { /** `DELETE path value`. */ kind: 'delete', /** Target. */ path: DocumentPath, /** Removed set members. */ value: Operand }
 
+/** The outcome of an update expression. */
+export type UpdateResult = {
+  /** Updated item. */
+  item: Item
+  /** Paths in the updated item that hold values the update wrote, for UPDATED_NEW. */
+  writtenPaths: DocumentPath[]
+}
+
 /**
  * Placeholder tables of one request, with the names and values that its expressions used, so
  * unused placeholders can be rejected like DynamoDB does.
@@ -835,41 +843,84 @@ function evaluateSetValue(item: Item, operand: Operand): AttributeValue {
  * @param item - Item before the update; an object holding only the key when the item is new.
  * @param actions - Parsed update actions.
  * @param keyNames - Key attribute names, which an update must not change.
- * @returns The updated item.
+ * @returns The updated item and the paths that hold written values in it.
  */
-export function applyUpdate(item: Item, actions: UpdateAction[], keyNames: readonly string[]): Item {
+export function applyUpdate(item: Item, actions: UpdateAction[], keyNames: readonly string[]): UpdateResult {
   const before = structuredClone(item)
   const after = structuredClone(item)
-  // DynamoDB resolves every list index against the item before the update: list elements are
-  // set from the lowest index up, so writes past the end append in index order, and removed
-  // last from the highest index down, which keeps lower indexes in place.
-  const listIndex = (action: UpdateAction, kind: UpdateAction['kind']) => {
-    const last = action.path.at(-1)
-    return action.kind === kind && last?.kind === 'index' ? last.index : -1
-  }
+  // DynamoDB resolves every list index against the item before the update. List-element SETs run
+  // in ascending path order, so writes past the end append in index order. List-element REMOVEs
+  // run last in descending path order, so no removal shifts a position that is removed later,
+  // also when one removal is inside an element of a list that another removal shortens.
+  const throughList = (action: UpdateAction) => action.path.some((element) => element.kind === 'index')
   const ordered = [
-    ...actions.filter((action) => listIndex(action, 'set') < 0 && listIndex(action, 'remove') < 0),
-    ...actions.filter((action) => listIndex(action, 'set') >= 0).sort((left, right) => listIndex(left, 'set') - listIndex(right, 'set')),
-    ...actions.filter((action) => listIndex(action, 'remove') >= 0).sort((left, right) => listIndex(right, 'remove') - listIndex(left, 'remove')),
+    ...actions.filter((action) => !throughList(action) || (action.kind !== 'set' && action.kind !== 'remove')),
+    ...actions.filter((action) => throughList(action) && action.kind === 'set').sort((left, right) => comparePaths(left.path, right.path)),
+    ...actions.filter((action) => throughList(action) && action.kind === 'remove').sort((left, right) => comparePaths(right.path, left.path)),
   ]
+  const writtenPaths: DocumentPath[] = []
   for (const action of ordered) {
     const [first] = action.path
     if (first?.kind === 'name' && keyNames.includes(first.name)) {
       throw validation(`One or more parameter values were invalid: Cannot update attribute ${first.name}. This attribute is part of the key`)
     }
     if (action.kind === 'set') {
-      writePath(after, action.path, evaluateSetValue(before, action.value))
+      writtenPaths.push(writePath(after, action.path, evaluateSetValue(before, action.value)))
     } else if (action.kind === 'remove') {
       removePath(after, action.path)
+      shiftAfterRemoval(writtenPaths, action.path)
     } else {
       const operand = evaluateSetValue(before, action.value)
       const current = readPath(before, action.path)
       const next = action.kind === 'add' ? addValue(current, operand) : deleteMembers(current, operand)
       if (next === undefined) removePath(after, action.path)
-      else writePath(after, action.path, next)
+      else writtenPaths.push(writePath(after, action.path, next))
     }
   }
-  return after
+  return { item: after, writtenPaths }
+}
+
+/**
+ * Orders document paths element by element: list indexes by number, names by text, and a path
+ * before the paths below it.
+ *
+ * @param left - Left path.
+ * @param right - Right path.
+ * @returns A negative, zero, or positive number like `Array.prototype.sort` expects.
+ */
+function comparePaths(left: DocumentPath, right: DocumentPath): number {
+  for (let position = 0; position < Math.min(left.length, right.length); position += 1) {
+    const a = left[position]
+    const b = right[position]
+    if (!a || !b) break
+    if (a.kind === 'index' && b.kind === 'index') {
+      if (a.index !== b.index) return a.index - b.index
+    } else if (a.kind === 'name' && b.kind === 'name') {
+      if (a.name !== b.name) return a.name < b.name ? -1 : 1
+    } else {
+      return a.kind === 'name' ? -1 : 1
+    }
+  }
+  return left.length - right.length
+}
+
+/**
+ * Moves recorded written paths up after a list element before them is removed, so they still
+ * point at the values that were written.
+ *
+ * @param writtenPaths - Paths written so far, changed in place.
+ * @param removed - Removed path.
+ */
+function shiftAfterRemoval(writtenPaths: DocumentPath[], removed: DocumentPath): void {
+  const last = removed.at(-1)
+  if (last?.kind !== 'index') return
+  const depth = removed.length - 1
+  for (const [position, path] of writtenPaths.entries()) {
+    const element = path[depth]
+    if (path.length <= depth || element?.kind !== 'index' || element.index <= last.index) continue
+    if (comparePaths(path.slice(0, depth), removed.slice(0, depth)) !== 0) continue
+    writtenPaths[position] = [...path.slice(0, depth), { kind: 'index', index: element.index - 1 }, ...path.slice(depth + 1)]
+  }
 }
 
 /**
@@ -922,24 +973,28 @@ function deleteMembers(current: AttributeValue | undefined, operand: AttributeVa
  * @param item - Item to change in place.
  * @param path - Target path.
  * @param value - New value.
+ * @returns The path the value ended up at: a list index past the end becomes the appended position.
  */
-function writePath(item: Item, path: DocumentPath, value: AttributeValue): void {
+function writePath(item: Item, path: DocumentPath, value: AttributeValue): DocumentPath {
   const parentPath = path.slice(0, -1)
   const last = path.at(-1)
-  if (!last) return
+  if (!last) return path
   if (parentPath.length === 0) {
     if (last.kind === 'name') writeAttribute(item, last.name, value)
-    return
+    return path
   }
   const parent = readPath(item, parentPath)
   if (last.kind === 'name' && parent && 'M' in parent) {
     writeAttribute(parent.M, last.name, value)
-    return
+    return path
   }
   if (last.kind === 'index' && parent && 'L' in parent) {
-    if (last.index >= parent.L.length) parent.L.push(value)
-    else parent.L[last.index] = value
-    return
+    if (last.index < parent.L.length) {
+      parent.L[last.index] = value
+      return path
+    }
+    parent.L.push(value)
+    return [...parentPath, { kind: 'index', index: parent.L.length - 1 }]
   }
   throw validation('The document path provided in the update expression is invalid for update')
 }

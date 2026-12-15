@@ -231,6 +231,30 @@ test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('returns onl
     ReturnValues: 'UPDATED_OLD',
   }))
   expect(updatedOld.Attributes).toBeUndefined()
+  const appended = await backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'SET steps[9] = :step REMOVE steps[0]',
+    ExpressionAttributeValues: { ':step': 'appended' },
+    ReturnValues: 'UPDATED_NEW',
+  }))
+  expect(appended.Attributes).toEqual({ steps: ['appended'] })
+  const stored = await backend.documentClient.send(new GetCommand({ TableName: ordersTable, Key: key }))
+  expect(stored.Item?.steps).toEqual(['y', 'last', 'appended'])
+})
+
+// Floci 1.5.33 removes list elements one after another, like the flat case above.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('removes nested list elements by their positions before the update', async () => {
+  const key = { pk: 'customer#5', sk: 'order#005' }
+  await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { ...key, groups: [['a'], ['b'], ['c']] } }))
+  const updated = await backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'REMOVE #groups[0], #groups[1][0]',
+    ExpressionAttributeNames: { '#groups': 'groups' },
+    ReturnValues: 'ALL_NEW',
+  }))
+  expect(updated.Attributes?.groups).toEqual([[], ['c']])
 })
 
 test('projects nested members and list elements by index', async () => {
