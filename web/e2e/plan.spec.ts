@@ -749,6 +749,14 @@ test('Issue #866: selects lines and changes their priority together after a prev
   await rows.filter({ hasText: 'Design the plan screen' }).getByTestId('plan-row-select').check()
   await rows.filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-select').check()
   await expect(page.getByTestId('bulk-selected-count')).toHaveText('2件を選択中')
+  // Someone else changes a selected line and the plan is read again: the selection keeps the
+  // revision it was made at, so the server can report the conflict.
+  const design = served.find((workItem) => workItem.id === 'design')
+  const selectedRevision = design?.revision
+  if (design) design.revision += 5
+  const beforeReload = listQueries.length
+  await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
+  await expect.poll(() => listQueries.length).toBeGreaterThan(beforeReload)
 
   await toolbar.getByRole('combobox', { name: '変更する項目' }).selectOption('priority')
   await toolbar.getByRole('combobox', { name: '変更後の値' }).selectOption('high')
@@ -757,6 +765,7 @@ test('Issue #866: selects lines and changes their priority together after a prev
   await expect(preview).toBeVisible()
   expect(requests.at(-1)).toMatchObject({ path: 'preview', body: { action: { type: 'edit', patch: { priority: 'high' } } } })
   expect(readItems(requests.at(-1)?.body).map((item) => item.workItemId).sort()).toEqual(['build', 'design'])
+  expect(readItems(requests.at(-1)?.body).find((item) => item.workItemId === 'design')?.expectedRevision).toBe(selectedRevision)
 
   const reads = listQueries.length
   await preview.getByRole('button', { name: '適用', exact: true }).click()
@@ -766,6 +775,11 @@ test('Issue #866: selects lines and changes their priority together after a prev
   await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
   await expect(page.getByTestId('plan-row-select').first()).not.toBeChecked()
   await expect(page.getByTestId('plan-row-select').nth(1)).not.toBeChecked()
+  // The result and its undo survive a trip to the calendar.
+  await page.getByTestId('plan-layout-calendar').click()
+  await expect(page.getByTestId('bulk-operation-toolbar')).toBeHidden()
+  await page.getByTestId('plan-layout-timeline').click()
+  await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
 
   // The calendar has no checkboxes, and switching the scope clears the selection.
   await rows.filter({ hasText: 'Update the roadmap' }).getByTestId('plan-row-select').check()
@@ -774,7 +788,7 @@ test('Issue #866: selects lines and changes their priority together after a prev
   await expect(page.getByTestId('bulk-selected-count')).toHaveText('0件を選択中')
   await page.getByTestId('plan-layout-calendar').click()
   await expect(page.getByTestId('plan-row-select')).toHaveCount(0)
-  await expect(page.getByTestId('bulk-operation-toolbar')).toHaveCount(0)
+  await expect(page.getByTestId('bulk-operation-toolbar')).toBeHidden()
 })
 
 test('Issue #866: keeps the bulk result and its undo when the change empties the plan', async ({ page }) => {

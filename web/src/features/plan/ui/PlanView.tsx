@@ -8,7 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type P
 import {
   clearSucceededBulkSelection,
   createBulkItemIdentity,
-  updateVisibleBulkSelection,
+  updateBulkItemSelection,
   type BulkOperationSelection,
 } from '../../../bulk-operations/model/bulkOperation'
 import type { BulkOperationHandlers } from '../../../bulk-operations/mutations/createBulkOperationHandlers'
@@ -143,7 +143,7 @@ export function PlanView({
   const [pending, setPending] = useState<PendingScheduleChange>()
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
   const [frozenTimeline, setFrozenTimeline] = useState<PlanDateRange>()
-  const [selectedKeys, setSelectedKeys] = useState<readonly string[]>([])
+  const [selectedItems, setSelectedItems] = useState<readonly BulkOperationSelection[]>([])
   const changing = draft !== undefined || pending !== undefined
 
   // While a bar is being changed or reviewed the timeline keeps the scale it had when the change
@@ -169,7 +169,7 @@ export function PlanView({
     setEditedScopeKey(scopeKey)
     setDraft(undefined)
     setPending(undefined)
-    setSelectedKeys([])
+    setSelectedItems([])
   }
 
   // A change is made against the dates the bar had when it began: if a reload brings another
@@ -178,13 +178,15 @@ export function PlanView({
     setDraft(undefined)
   }
 
-  // The bulk toolbar works on the lines shown now, at the revision shown now, so a line that left
-  // the plan or changed since it was selected is sent with what the viewer last saw.
+  // A selected line keeps the revision it had when it was selected, so a change someone else made
+  // since then is reported as a conflict instead of being overwritten. Lines that left the plan are
+  // not sent.
   const visibleBulkItems = useMemo(() => plan.rows.map(createPlanBulkSelection), [plan.rows])
   const selectedBulkItems = useMemo(() => {
-    const selected = new Set(selectedKeys)
-    return visibleBulkItems.filter((item) => selected.has(item.selectionKey))
-  }, [selectedKeys, visibleBulkItems])
+    const shown = new Set(visibleBulkItems.map((item) => item.selectionKey))
+    return selectedItems.filter((item) => shown.has(item.selectionKey))
+  }, [selectedItems, visibleBulkItems])
+  const selectedKeys = useMemo(() => new Set(selectedItems.map((item) => item.selectionKey)), [selectedItems])
   const bulkSelectable = Boolean(bulkEdit) && layout === 'timeline'
 
   /**
@@ -194,7 +196,7 @@ export function PlanView({
    * @param selected - Whether they become selected.
    */
   const changeBulkSelection = (keys: string[], selected: boolean) => {
-    setSelectedKeys((current) => updateVisibleBulkSelection([...current], keys, selected))
+    setSelectedItems((current) => updateBulkItemSelection([...current], visibleBulkItems, keys, selected))
   }
 
   // Focus moves into the review when it opens.
@@ -415,12 +417,19 @@ export function PlanView({
           {t('plan.annotationsLoading')}
         </p>
       ) : null}
-      {/* The toolbar stays mounted when a change empties the plan, so its result and undo remain. */}
-      {bulkEdit && bulkSelectable ? (
+      {/*
+        The toolbar stays mounted when a change empties the plan or the calendar is shown, so its
+        result and undo remain; the calendar only hides it, as its lines have no checkboxes.
+      */}
+      {bulkEdit ? (
+        <div className={bulkSelectable ? undefined : 'hidden'} data-testid="plan-bulk-toolbar">
         <BulkOperationToolbar
           key={scopeKey}
           onApply={bulkEdit.handlers.apply}
-          onOperationComplete={(operation) => setSelectedKeys((current) => clearSucceededBulkSelection([...current], selectedBulkItems, operation))}
+          onOperationComplete={(operation) => setSelectedItems((current) => {
+            const kept = new Set(clearSucceededBulkSelection(current.map((item) => item.selectionKey), selectedBulkItems, operation))
+            return current.filter((item) => kept.has(item.selectionKey))
+          })}
           onPreview={bulkEdit.handlers.preview}
           onRetry={bulkEdit.handlers.retry}
           onUndo={bulkEdit.handlers.undo}
@@ -435,6 +444,7 @@ export function PlanView({
           visibleItems={visibleBulkItems}
           workspaceId={bulkEdit.workspaceId}
         />
+        </div>
       ) : null}
       {plan.error ? (
         <div
@@ -489,7 +499,7 @@ export function PlanView({
                     <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center">
                       <input
                         aria-label={`${t('bulk.selectItem')}: ${row.workItem.title}`}
-                        checked={selectedKeys.includes(createBulkItemIdentity(row.workItem.teamId, row.workItem.id))}
+                        checked={selectedKeys.has(createBulkItemIdentity(row.workItem.teamId, row.workItem.id))}
                         className="h-4 w-4"
                         data-testid="plan-row-select"
                         disabled={reviewing}
