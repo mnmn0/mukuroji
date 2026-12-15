@@ -671,6 +671,22 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
+  createDispatchExchangeItem(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem {
+    const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    const exchangedAt = now.toISOString()
+    return this.#register(this.#builder.createDispatchExchangeItem(dispatch, now), {
+      check: (state) => {
+        const current = state.dispatches.get(dispatchKey)
+        return current?.state === 'dispatched' && current.exchangeDeadline > exchangedAt
+      },
+      apply: (state) => {
+        const current = state.dispatches.get(dispatchKey)
+        if (current) state.dispatches.set(dispatchKey, { ...current, state: 'exchanged', exchangedAt })
+      },
+    })
+  }
+
+  /** @inheritdoc */
   createClaimAbsentCheck(directoryId: string, teamId: string, workItemId: string): AgentRunTransactItem {
     const claimKey = key(directoryId, teamId, workItemId)
     return this.#register(this.#builder.createClaimAbsentCheck(directoryId, teamId, workItemId), {

@@ -1,0 +1,316 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import type { ExchangeAgentRunDispatchResponse } from '@mukuroji/contracts'
+import { InMemoryAgentRunStore, createAgentDispatch, type StoredAgentDispatch } from '../modules/agent-runs'
+import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
+import {
+  GITHUB_ACTIONS_OIDC_ISSUER,
+  GitHubActionsOidcTokenVerifier,
+  InMemoryGitHubIntegrationStore,
+} from '../modules/github-integration'
+import { createApiTestHarness } from './test-support/api-test-harness'
+
+const {
+  app,
+  configureFakeProjectClients,
+  getTestAppDependencies,
+  resetTestApp,
+  setTestAppDependencies,
+} = createApiTestHarness()
+
+const workspaceId = 'user#demo@example.com'
+const origin = 'https://app.example.com'
+const exchangeUrl = 'http://localhost/api/integrations/github/agent-token'
+const signingKey = generateKeyPairSync('rsa', { modulusLength: 2048 })
+
+/** Environment values a test changes, restored after it. */
+const savedEnvironment = { WEB_APP_ORIGINS: Bun.env.WEB_APP_ORIGINS, SOFTWARE_FACTORY: Bun.env.SOFTWARE_FACTORY }
+
+beforeEach(() => {
+  Bun.env.WEB_APP_ORIGINS = origin
+})
+
+afterEach(() => {
+  for (const [name, value] of Object.entries(savedEnvironment)) {
+    if (value === undefined) delete Bun.env[name]
+    else Bun.env[name] = value
+  }
+  resetTestApp()
+})
+
+/**
+ * Signs a GitHub Actions OIDC token with the test key.
+ *
+ * @param overrides - Claims to replace.
+ * @returns The compact JWT.
+ */
+function actionsToken(overrides: Record<string, unknown> = {}): string {
+  const nowSeconds = Math.floor(Date.now() / 1_000)
+  const claims = {
+    iss: GITHUB_ACTIONS_OIDC_ISSUER,
+    aud: origin,
+    repository: 'acme/app',
+    repository_id: '42',
+    event_name: 'repository_dispatch',
+    run_id: '987654321',
+    actor: 'octocat',
+    iat: nowSeconds - 5,
+    nbf: nowSeconds - 5,
+    exp: nowSeconds + 300,
+    ...overrides,
+  }
+  const header = Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'RS256', kid: 'key-1' })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url')
+  return `${header}.${payload}.${sign('RSA-SHA256', Buffer.from(`${header}.${payload}`), signingKey.privateKey).toString('base64url')}`
+}
+
+/**
+ * Configures Work Item `task-1` (`CORE-1`) in Project `refero` assigned to the dispatcher, the
+ * GitHub App with keys that verify {@link actionsToken}, and in-memory stores.
+ *
+ * @param overrides - Fixture options.
+ * @returns The Agent Run store and the Developer Platform adapters.
+ */
+function configureExchange(overrides: {
+  /** Assignee of the Work Item now; the dispatcher by default. */
+  assignee?: string
+  /** Whether the deployment has a GitHub App. */
+  appConfigured?: boolean
+} = {}) {
+  const store = new InMemoryAgentRunStore()
+  const platform = createInMemoryDeveloperPlatformAdapters()
+  configureFakeProjectClients(true, {
+    directoryId: workspaceId,
+    role: 'member',
+    workspaceRole: 'member',
+    detailAssigneeUserId: overrides.assignee ?? 'demo@example.com',
+    detailWorkflowStatusId: 'todo',
+    detailStatusCategory: 'unstarted',
+    detailAssignedProjectId: 'refero',
+    detailKeys: { 'task-1': 'CORE-1' },
+  })
+  const links = new InMemoryGitHubIntegrationStore()
+  links.links.set([workspaceId, '42'].join('\u0000'), {
+    installationId: '7', repositoryId: '42', repository: 'acme/app', private: true, teamId: 'core-team', revision: 1,
+    linkedAt: '2026-12-01T00:00:00.000Z',
+  })
+  const { n, e } = signingKey.publicKey.export({ format: 'jwk' })
+  const integration = getTestAppDependencies().workItems.githubIntegration
+  setTestAppDependencies({
+    agentRuns: store,
+    ...platform,
+    githubIntegration: {
+      ...integration,
+      workspaceId,
+      store: links,
+      credentials: {
+        /**
+         * Returns credentials unless the App is not configured.
+         *
+         * @returns The credentials, or null.
+         */
+        async read() {
+          return overrides.appConfigured === false ? null : { appId: '1', privateKey: 'unused', webhookSecrets: ['unused'] }
+        },
+      },
+      dispatcher: {
+        /** Accepts every dispatch. */
+        async dispatchRepositoryEvent() {},
+      },
+      actionsTokens: new GitHubActionsOidcTokenVerifier(async () => ({ keys: [{ kty: 'RSA', alg: 'RS256', kid: 'key-1', n, e }] })),
+    },
+  })
+  return { store, platform }
+}
+
+/**
+ * Records a dispatch of `task-1` to `acme/app` by `demo@example.com`.
+ *
+ * @param store - Agent Run store.
+ * @param at - Recording time; now by default.
+ * @returns The dispatch.
+ */
+function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): StoredAgentDispatch {
+  const dispatch = createAgentDispatch({
+    directoryId: workspaceId,
+    teamId: 'core-team',
+    dispatchId: 'dsp_0123456789abcdef0123456789abcdef',
+    workItemId: 'task-1',
+    workItemKey: 'CORE-1',
+    memberId: 'demo@example.com',
+    repositoryId: '42',
+    installationId: '7',
+    repository: 'acme/app',
+    now: at,
+  })
+  store.applyTransactItems(store.createDispatchItems(dispatch))
+  return dispatch
+}
+
+/**
+ * Sends an exchange request.
+ *
+ * @param token - Bearer token; omitted when undefined.
+ * @param body - Request body.
+ * @returns The response.
+ */
+function exchange(token: string | undefined, body: unknown = { teamId: 'core-team', dispatchId: 'dsp_0123456789abcdef0123456789abcdef' }) {
+  return app.request(exchangeUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+    },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+/**
+ * Expects the uniform refusal that does not tell which check failed.
+ *
+ * @param response - Exchange response.
+ */
+async function expectRejected(response: Response): Promise<void> {
+  expect(response.status).toBe(401)
+  expect(response.headers.get('Cache-Control')).toBe('no-store')
+  expect(await response.json()).toEqual({ code: 'AgentTokenExchangeRejected', message: 'The token cannot be exchanged.' })
+}
+
+describe('GitHub agent token exchange', () => {
+  test('exchanges a dispatch the Web recorded for a working personal key and the MCP settings, once', async () => {
+    const { store } = configureExchange()
+    const dispatched = await app.request('http://localhost/api/teams/core-team/work-items/task-1/agent-runs/dispatches', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json', 'Idempotency-Key': 'key-1' },
+      body: JSON.stringify({ repositoryId: '42' }),
+    })
+    expect(dispatched.status).toBe(201)
+    const { dispatch } = await dispatched.json() as { dispatch: { dispatchId: string } }
+
+    const response = await exchange(actionsToken(), { teamId: 'core-team', dispatchId: dispatch.dispatchId })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    const body = await response.json() as ExchangeAgentRunDispatchResponse
+    expect(body).toEqual({
+      token: expect.stringMatching(/^mk_key/u),
+      expiresAt: expect.any(String),
+      mcp: {
+        url: origin,
+        teamId: 'core-team',
+        assigneeId: 'demo@example.com',
+        projectId: 'refero',
+        runtime: 'claude-code',
+        agentName: 'github-actions',
+        instanceId: dispatch.dispatchId,
+      },
+      workItem: { id: 'task-1', key: 'CORE-1' },
+    })
+    const lifetimeHours = (Date.parse(body.expiresAt) - Date.now()) / 3_600_000
+    expect(lifetimeHours).toBeGreaterThan(5.9)
+    expect(lifetimeHours).toBeLessThanOrEqual(6)
+    expect(await store.getDispatch(workspaceId, 'core-team', dispatch.dispatchId)).toMatchObject({
+      state: 'exchanged', exchangedAt: expect.any(String),
+    })
+    // The claim stays until it expires, so the Work Item is not dispatched again while the agent starts.
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toMatchObject({ dispatchId: dispatch.dispatchId })
+
+    // The key reads the Work Item through the Public API as the dispatcher.
+    const read = await app.request('http://localhost/api/v1/work-items/task-1?teamId=core-team', {
+      headers: { Authorization: `Bearer ${body.token}` },
+    })
+    expect(read.status).toBe(200)
+    const keys = await getTestAppDependencies().developerPlatform.apiKeys.listPersonalApiKeys(workspaceId, 'demo@example.com')
+    expect(keys).toEqual([expect.objectContaining({
+      name: 'GitHub agent CORE-1', scopes: ['work-items:read', 'work-items:write'], status: 'active',
+    })])
+
+    await expectRejected(await exchange(actionsToken(), { teamId: 'core-team', dispatchId: dispatch.dispatchId }))
+  })
+
+  test('refuses a dispatch past its exchange deadline', async () => {
+    const { store } = configureExchange()
+    seedDispatch(store, new Date(Date.now() - 31 * 60_000))
+    await expectRejected(await exchange(actionsToken()))
+    expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'dispatched' })])
+  })
+
+  const rejections: [name: string, token: () => string | undefined][] = [
+    ['a token from another repository', () => actionsToken({ repository_id: '43', repository: 'acme/other' })],
+    ['a token of a run another event started', () => actionsToken({ event_name: 'workflow_dispatch' })],
+    ['a token for another audience', () => actionsToken({ aud: 'https://github.com/acme' })],
+    ['an expired token', () => {
+      const issuedAt = Math.floor(Date.now() / 1_000) - 400
+      return actionsToken({ iat: issuedAt, nbf: issuedAt, exp: issuedAt + 300 })
+    }],
+    ['a token with a broken signature', () => `${actionsToken().slice(0, -4)}AAAA`],
+    ['no token', () => undefined],
+  ]
+  for (const [name, token] of rejections) {
+    test(`refuses ${name} the same way and leaves the dispatch pending`, async () => {
+      const { store } = configureExchange()
+      seedDispatch(store)
+      await expectRejected(await exchange(token()))
+      expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'dispatched' })])
+    })
+  }
+
+  test('refuses an unknown dispatch the same way, and a malformed body only after a valid token', async () => {
+    configureExchange()
+    await expectRejected(await exchange(actionsToken()))
+    await expectRejected(await exchange(undefined, 'not json'))
+    const malformed = await exchange(actionsToken(), { teamId: 'core-team', dispatchId: 'dsp_1' })
+    expect(malformed.status).toBe(400)
+    expect(await malformed.json()).toMatchObject({ code: 'InvalidAgentTokenExchange' })
+    expect((await exchange(actionsToken(), 'x'.repeat(2_000))).status).toBe(413)
+  })
+
+  test('consumes the dispatch but issues no key when the dispatcher is no longer the assignee', async () => {
+    const { store, platform } = configureExchange({ assignee: 'sato@example.com' })
+    seedDispatch(store)
+    const response = await exchange(actionsToken())
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
+    expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
+  })
+
+  test('consumes the dispatch but issues no key when the Workspace turned personal keys off', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    await platform.apiKeys.updatePersonalCredentialPolicy({
+      workspaceId, updatedByUserId: 'admin@example.com', input: { selfIssuanceEnabled: false },
+    })
+    const response = await exchange(actionsToken())
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'personal-credentials-disabled' })
+    expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
+  })
+
+  test('answers 404 while the GitHub App is not configured', async () => {
+    const { store } = configureExchange({ appConfigured: false })
+    seedDispatch(store)
+    const response = await exchange(actionsToken())
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ code: 'GitHubAppNotConfigured' })
+  })
+
+  test('answers 503 when the deployment omits Software factory', async () => {
+    const { store } = configureExchange()
+    seedDispatch(store)
+    Bun.env.SOFTWARE_FACTORY = 'disabled'
+    const response = await exchange(actionsToken())
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ code: 'SoftwareFactoryNotDeployed' })
+    expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'dispatched' })])
+  })
+
+  test('refuses every token while the deployment has no Web app origin to check the audience against', async () => {
+    const { store } = configureExchange()
+    seedDispatch(store)
+    Bun.env.WEB_APP_ORIGINS = ''
+    const response = await exchange(actionsToken())
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeUnavailable' })
+  })
+})

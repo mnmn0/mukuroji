@@ -54,6 +54,7 @@ import type { StoredAgentDispatch, StoredAgentDispatchClaim } from '../../domain
 import {
   agentDispatchClaimRecordKey,
   agentDispatchRecordKey,
+  createAgentDispatchExchangeItem,
   createAgentDispatchFailureItems,
   createAgentDispatchItems,
   parseAgentDispatch,
@@ -436,6 +437,13 @@ export interface AgentRunStore {
    * delete conditioned on the claim still naming the dispatch.
    */
   createDispatchFailureItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[]
+  /**
+   * Builds the write that consumes a dispatch once for the agent's credential.
+   * @param dispatch - Dispatch as read.
+   * @param now - Exchange time.
+   * @returns The state update conditioned on the dispatch still being `dispatched` before its deadline.
+   */
+  createDispatchExchangeItem(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem
   /**
    * Lists one Work Item's runs, newest first.
    * @param directoryId - Workspace ID.
@@ -2536,6 +2544,11 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   /** @inheritdoc */
   createDispatchFailureItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[] {
     return createAgentDispatchFailureItems(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch)
+  }
+
+  /** @inheritdoc */
+  createDispatchExchangeItem(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem {
+    return createAgentDispatchExchangeItem(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, now)
   }
 
   /** @inheritdoc */

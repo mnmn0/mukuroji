@@ -6,6 +6,7 @@ import { InMemoryAgentRunStore, InMemoryTransactionCanceledError } from './adapt
 import {
   createAgentDispatch,
   decideAgentDispatchBlock,
+  decideAgentDispatchExchange,
   deriveAgentDispatchId,
   isAgentDispatchPending,
   isWorkItemReadyForAgentRun,
@@ -111,6 +112,18 @@ describe('dispatch domain', () => {
     expect(isWorkItemReadyForAgentRun({ statusCategory: 'unstarted', workflowStatusId: 'ready', hasAcceptanceCriteria: true }, ready)).toBe(true)
   })
 
+  test('lets only a repository_dispatch run of the dispatch repository exchange a pending dispatch before its deadline', () => {
+    const token = { repositoryId: '42', eventName: 'repository_dispatch' }
+    const dispatch = dispatchAt()
+    expect(decideAgentDispatchExchange(dispatch, token, new Date('2026-12-15T09:29:59.999Z'))).toBeUndefined()
+    expect(decideAgentDispatchExchange(undefined, token, now)).toBe('unknown-dispatch')
+    expect(decideAgentDispatchExchange(dispatch, { ...token, repositoryId: '43' }, now)).toBe('repository-mismatch')
+    expect(decideAgentDispatchExchange(dispatch, { ...token, eventName: 'workflow_dispatch' }, now)).toBe('event-mismatch')
+    expect(decideAgentDispatchExchange(dispatchAt({ state: 'failed' }), token, now)).toBe('not-dispatched')
+    expect(decideAgentDispatchExchange(dispatchAt({ state: 'exchanged', exchangedAt: now.toISOString() }), token, now)).toBe('not-dispatched')
+    expect(decideAgentDispatchExchange(dispatch, token, new Date('2026-12-15T09:30:00.000Z'))).toBe('deadline-passed')
+  })
+
   test('counts a claim as pending until it expires', () => {
     const claim = { workItemId: 'task-1', dispatchId: 'dsp_1', expiresAt: '2026-12-15T09:30:00.000Z' }
     expect(isAgentDispatchPending(undefined, now)).toBe(false)
@@ -151,6 +164,22 @@ describe('in-memory dispatch store', () => {
     expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toBeUndefined()
     // A failure is recorded once.
     expect(() => store.applyTransactItems(store.createDispatchFailureItems(dispatch))).toThrow(InMemoryTransactionCanceledError)
+  })
+
+  test('exchanges a dispatch once before its deadline and keeps its claim', async () => {
+    const store = new InMemoryAgentRunStore()
+    const dispatch = dispatchAt()
+    store.applyTransactItems(store.createDispatchItems(dispatch))
+    const late = new Date('2026-12-15T09:30:00.000Z')
+    expect(() => store.applyTransactItems([store.createDispatchExchangeItem(dispatch, late)])).toThrow(InMemoryTransactionCanceledError)
+
+    const exchangedAt = new Date('2026-12-15T09:05:00.000Z')
+    store.applyTransactItems([store.createDispatchExchangeItem(dispatch, exchangedAt)])
+    expect(await store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).toEqual({
+      ...dispatch, state: 'exchanged', exchangedAt: exchangedAt.toISOString(),
+    })
+    expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toMatchObject({ dispatchId: dispatch.dispatchId })
+    expect(() => store.applyTransactItems([store.createDispatchExchangeItem(dispatch, exchangedAt)])).toThrow(InMemoryTransactionCanceledError)
   })
 })
 
@@ -235,6 +264,32 @@ describe('DynamoDB dispatch store', () => {
       expect(command).toBeInstanceOf(GetCommand)
       expect(command.input).toMatchObject({ ConsistentRead: true })
     }
+  })
+
+  test('exchanges a dispatch only from dispatched before its deadline, and reads exchangedAt back', async () => {
+    const dispatch = dispatchAt()
+    const builder = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
+    const exchangedAt = new Date('2026-12-15T09:05:00.000Z')
+    expect(builder.createDispatchExchangeItem(dispatch, exchangedAt).Update).toMatchObject({
+      TableName: 'AgentRuns',
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: `agent-dispatch#${dispatch.dispatchId}` },
+      UpdateExpression: 'SET #state = :exchanged, #exchangedAt = :now',
+      ConditionExpression: '#state = :dispatched AND #exchangeDeadline > :now',
+      ExpressionAttributeValues: { ':exchanged': 'exchanged', ':dispatched': 'dispatched', ':now': exchangedAt.toISOString() },
+    })
+
+    const [dispatchPut] = builder.createDispatchItems(dispatch)
+    const row = dispatchPut?.Put?.Item
+    if (row === undefined) throw new Error('Expected the dispatch row.')
+    const exchanged = { ...row, state: 'exchanged', exchangedAt: exchangedAt.toISOString() }
+    const { client } = createClient([exchanged, { ...row, state: 'exchanged' }, { ...row, exchangedAt: exchangedAt.toISOString() }])
+    const store = new DynamoDbAgentRunStore(client, 'AgentRuns')
+    expect(await store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).toEqual({
+      ...dispatch, state: 'exchanged', exchangedAt: exchangedAt.toISOString(),
+    })
+    // exchangedAt is present exactly when the dispatch is exchanged.
+    await expect(store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).rejects.toMatchObject({ status: 503 })
+    await expect(store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).rejects.toMatchObject({ status: 503 })
   })
 
   test('marks a dispatch failed only from dispatched and deletes the claim only while it names the dispatch', () => {

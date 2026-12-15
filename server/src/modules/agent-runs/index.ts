@@ -48,12 +48,18 @@ export {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from './domain/agent-run'
 export {
+  AGENT_DISPATCH_AGENT_NAME,
+  AGENT_DISPATCH_CREDENTIAL_HOURS,
   AGENT_DISPATCH_EVENT_TYPE,
   AGENT_DISPATCH_RUNTIME,
   AgentDispatchError,
+  AgentDispatchExchangeError,
   createAgentDispatch,
   createAgentDispatchBlockedError,
+  createAgentDispatchExchangeForbiddenError,
+  createAgentDispatchExchangeRejectedError,
   decideAgentDispatchBlock,
+  decideAgentDispatchExchange,
   deriveAgentDispatchId,
   isAgentDispatchPending,
   isWorkItemReadyForAgentRun,
