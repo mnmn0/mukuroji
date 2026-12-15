@@ -64,6 +64,8 @@ export {
   isAgentDispatchPending,
   isWorkItemReadyForAgentRun,
   toAgentRunDispatch,
+  type AgentDispatchErrorCode,
+  type AgentDispatchExchangeErrorCode,
   type AgentDispatchFacts,
   type StoredAgentDispatch,
 } from './domain/agent-dispatch'
