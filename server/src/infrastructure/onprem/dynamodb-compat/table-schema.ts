@@ -1,7 +1,9 @@
 import {
   normalizeNumber,
+  readAttribute,
   typeOf,
   validation,
+  writeAttribute,
   type AttributeValue,
   type Item,
   type KeyAttributeType,
@@ -248,9 +250,9 @@ export function readPrimaryKey(schema: TableSchema, item: Item, exact: boolean):
   }
   const key: Item = {}
   for (const attribute of attributes) {
-    const value = item[attribute.name]
+    const value = readAttribute(item, attribute.name)
     if (value === undefined) throw validation('The provided key element does not match the schema')
-    key[attribute.name] = value
+    writeAttribute(key, attribute.name, value)
   }
   const entry = readIndexEntry(PRIMARY_INDEX, schema.key, key)
   if (!entry) throw validation('The provided key element does not match the schema')
@@ -266,8 +268,8 @@ export function readPrimaryKey(schema: TableSchema, item: Item, exact: boolean):
  * @returns The entry, or `undefined` when the item does not appear in the index.
  */
 export function readIndexEntry(indexName: string, keyDefinition: KeyDefinition, item: Item): IndexEntry | undefined {
-  const hashValue = item[keyDefinition.hash.name]
-  const rangeValue = keyDefinition.range ? item[keyDefinition.range.name] : undefined
+  const hashValue = readAttribute(item, keyDefinition.hash.name)
+  const rangeValue = keyDefinition.range ? readAttribute(item, keyDefinition.range.name) : undefined
   if (hashValue === undefined || (keyDefinition.range && rangeValue === undefined)) return undefined
   return {
     indexName,
@@ -325,7 +327,7 @@ export function buildLastEvaluatedKey(schema: TableSchema, index: IndexSchema | 
     .filter((attribute) => attribute !== undefined)
     .map((attribute) => attribute.name)
   return Object.fromEntries(names.flatMap((name) => {
-    const value = item[name]
+    const value = readAttribute(item, name)
     return value === undefined ? [] : [[name, value]]
   }))
 }

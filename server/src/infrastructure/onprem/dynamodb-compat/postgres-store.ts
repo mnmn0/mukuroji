@@ -51,6 +51,17 @@ export type ItemWrite = {
   item: Item | undefined
 }
 
+/** A ClientRequestToken that makes a retried transaction return its first result. */
+export type RequestToken = {
+  /** Token the caller sent. */
+  token: string
+  /** Digest of the request the token was first used with. */
+  fingerprint: string
+}
+
+/** How long a ClientRequestToken is remembered, like DynamoDB's 10 minutes. */
+const REQUEST_TOKEN_MINUTES = 10
+
 /** Which page of an index a Query or Scan reads. */
 export type IndexRead = {
   /** Table schema. */
@@ -82,6 +93,7 @@ export type RangeCondition =
 const TABLES = 'mukuroji_ddb_tables'
 const ITEMS = 'mukuroji_ddb_items'
 const ENTRIES = 'mukuroji_ddb_index_entries'
+const TOKENS = 'mukuroji_ddb_request_tokens'
 
 /**
  * Stores DynamoDB tables in three PostgreSQL tables: table definitions, items as jsonb, and one
@@ -136,6 +148,12 @@ export class PostgresItemStore {
         on ${ENTRIES} (table_name, index_name, hash_key, range_s, item_key)`, [])
       await transaction.query(`create index if not exists ${ENTRIES}_number_order
         on ${ENTRIES} (table_name, index_name, hash_key, range_n, item_key)`, [])
+      await transaction.query(`create table if not exists ${TOKENS} (
+        token text primary key,
+        fingerprint text not null,
+        created_at timestamptz not null
+      )`, [])
+      await transaction.query(`create index if not exists ${TOKENS}_created_at on ${TOKENS} (created_at)`, [])
     }).catch((error: unknown) => {
       this.ready = undefined
       throw error
@@ -232,19 +250,38 @@ export class PostgresItemStore {
    * Runs one atomic write: locks every touched key (also keys of absent items), reads the current
    * items, lets `decide` check conditions and return the writes, then applies them.
    *
+   * With a request token, a retry of a committed request returns `replay()` without checking or
+   * writing again, and a reuse of the token for another request is rejected.
+   *
    * @param keys - Every touched table and item key.
    * @param decide - Checks conditions against the current items and returns the writes.
-   * @returns What `decide` returned besides the writes.
+   * @param requestToken - ClientRequestToken of the request, with what a replay returns.
+   * @returns What `decide` returned besides the writes, or `replay()` for a repeated request.
    */
   async write<T>(
     keys: readonly { schema: TableSchema, itemKey: string }[],
     decide: (current: (schema: TableSchema, itemKey: string) => Item | undefined) => { writes: ItemWrite[], result: T },
+    requestToken?: RequestToken & { replay: () => T },
   ): Promise<T> {
     await this.ensureReady()
     return await this.database.transaction(async (transaction) => {
-      const lockKeys = [...new Set(keys.map((key) => JSON.stringify([key.schema.name, key.itemKey])))].sort()
+      const lockKeys = [...new Set([
+        ...keys.map((key) => JSON.stringify([key.schema.name, key.itemKey])),
+        ...(requestToken ? [JSON.stringify(['request-token', requestToken.token])] : []),
+      ])].sort()
       for (const lockKey of lockKeys) {
         await transaction.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey])
+      }
+      if (requestToken) {
+        const [stored] = await transaction.query(
+          `select fingerprint from ${TOKENS}
+           where token = $1 and created_at > now() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
+          [requestToken.token],
+        )
+        if (stored && stored.fingerprint === requestToken.fingerprint) return requestToken.replay()
+        if (stored) {
+          throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
+        }
       }
       const byTable = new Map<string, Set<string>>()
       for (const key of keys) {
@@ -258,6 +295,17 @@ export class PostgresItemStore {
       }
       const { writes, result } = decide((schema, itemKey) => current.get(schema.name)?.get(itemKey))
       for (const write of writes) await applyWrite(transaction, write)
+      if (requestToken) {
+        await transaction.query(
+          `delete from ${TOKENS} where created_at <= now() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
+          [],
+        )
+        await transaction.query(
+          `insert into ${TOKENS} (token, fingerprint, created_at) values ($1, $2, now())
+           on conflict (token) do update set fingerprint = excluded.fingerprint, created_at = excluded.created_at`,
+          [requestToken.token, requestToken.fingerprint],
+        )
+      }
       return result
     })
   }

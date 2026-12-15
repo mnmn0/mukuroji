@@ -9,6 +9,7 @@ export type DynamoDbCompatErrorName =
   | 'ResourceNotFoundException'
   | 'ResourceInUseException'
   | 'UnknownOperationException'
+  | 'IdempotentParameterMismatchException'
 
 /** Why one item of a TransactWriteItems call cancelled the transaction, or `None`. */
 export type CancellationReason = {

@@ -1,7 +1,7 @@
 // Runs on the compat layer by default and on Floci with MUKUROJI_DYNAMODB_TEST_BACKEND=floci,
 // so every expectation here is checked against an emulator of real DynamoDB as well.
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { CreateTableCommand, DeleteTableCommand } from '@aws-sdk/client-dynamodb'
+import { CreateTableCommand, DeleteTableCommand, GetItemCommand, PutItemCommand } from '@aws-sdk/client-dynamodb'
 import {
   BatchGetCommand,
   BatchWriteCommand,
@@ -130,6 +130,50 @@ test('applies SET, ADD, REMOVE, and list_append in one update and returns the ne
     ConditionExpression: 'revision = :expected',
     ExpressionAttributeValues: { ':amount': 1, ':expected': 1 },
   })))).toEqual({ name: 'ConditionalCheckFailedException' })
+})
+
+// DynamoDB resolves every list index against the item before the update (moto models the same).
+// Floci 1.5.33 removes them one after another instead, so this expectation does not hold there.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('removes several list elements by their positions before the update', async () => {
+  const key = { pk: 'customer#5', sk: 'order#001' }
+  await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { ...key, steps: ['a', 'b', 'c', 'd'] } }))
+  const updated = await backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'REMOVE steps[1], steps[2]',
+    ReturnValues: 'ALL_NEW',
+  }))
+  expect(updated.Attributes?.steps).toEqual(['a', 'd'])
+})
+
+test('treats an absent attribute named like an object property as absent', async () => {
+  await backend.client.send(new PutItemCommand({
+    TableName: ledgerTable,
+    Item: { id: { S: 'constructor-check' }, toString: { S: 'stored' } },
+    ConditionExpression: 'attribute_not_exists(#constructor)',
+    ExpressionAttributeNames: { '#constructor': 'constructor' },
+  }))
+  const read = await backend.client.send(new GetItemCommand({ TableName: ledgerTable, Key: { id: { S: 'constructor-check' } } }))
+  expect(Object.entries(read.Item ?? {}).sort()).toEqual([['id', { S: 'constructor-check' }], ['toString', { S: 'stored' }]])
+})
+
+test('replays a transaction retried with the same ClientRequestToken without writing again', async () => {
+  const send = (amount: number) => backend.documentClient.send(new TransactWriteCommand({
+    ClientRequestToken: `token-${backend.tablePrefix}`,
+    TransactItems: [{
+      Update: {
+        TableName: ledgerTable,
+        Key: { id: 'retried' },
+        UpdateExpression: 'ADD amount :amount',
+        ExpressionAttributeValues: { ':amount': amount },
+      },
+    }],
+  }))
+  await send(5)
+  await send(5)
+  const read = await backend.documentClient.send(new GetCommand({ TableName: ledgerTable, Key: { id: 'retried' } }))
+  expect(read.Item?.amount).toBe(5)
+  expect(await failure(send(6))).toEqual({ name: 'IdempotentParameterMismatchException' })
 })
 
 test('queries a table and a sparse index in key order with ranges, filters, and pages', async () => {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { parseItem, validation, type AttributeValue, type Item } from './attribute-value'
 import { DynamoDbCompatError, type CancellationReason } from './errors'
 import {
@@ -230,6 +231,12 @@ export class DynamoDbCompatEngine {
       if (seen.has(id)) throw validation('Transaction request cannot include multiple operations on one item')
       seen.add(id)
     }
+    const token = optionalString(input, 'ClientRequestToken')
+    const requestToken = token === undefined ? undefined : {
+      token,
+      fingerprint: createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
+      replay: () => undefined,
+    }
     await this.store.write(writes, (current) => {
       const reasons: CancellationReason[] = writes.map((write) => {
         const old = current(write.schema, write.itemKey)
@@ -252,7 +259,7 @@ export class DynamoDbCompatEngine {
         return next === 'keep' ? [] : [toItemWrite(write, next)]
       })
       return { writes: itemWrites, result: undefined }
-    })
+    }, requestToken)
     return {}
   }
 

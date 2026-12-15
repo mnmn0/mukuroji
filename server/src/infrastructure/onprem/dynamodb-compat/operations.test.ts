@@ -1,0 +1,30 @@
+import { expect, test } from 'bun:test'
+import { PGlite } from '@electric-sql/pglite'
+import { DynamoDbCompatEngine } from './operations'
+
+// The AWS SDK drops a `__proto__` attribute while it parses a response, so this checks the
+// engine's own output instead of a round trip through a client.
+test('stores and returns an attribute named __proto__ as data', async () => {
+  const pglite = new PGlite()
+  const engine = new DynamoDbCompatEngine({
+    query: async (text, params) => (await pglite.query<Record<string, unknown>>(text, [...params])).rows,
+    transaction: (work) => pglite.transaction((transaction) => work({
+      query: async (text, params) => (await transaction.query<Record<string, unknown>>(text, [...params])).rows,
+    })),
+  })
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await engine.execute('PutItem', JSON.parse('{"TableName":"items","Item":{"id":{"S":"a"},"__proto__":{"S":"kept"},"nested":{"M":{"__proto__":{"N":"1"}}}}}'))
+
+    const output = await engine.execute('GetItem', { TableName: 'items', Key: { id: { S: 'a' } } })
+    const item: unknown = output.Item
+    expect(typeof item === 'object' && item !== null && Object.hasOwn(item, '__proto__')).toBe(true)
+    expect(JSON.parse(JSON.stringify(item))).toEqual(JSON.parse('{"id":{"S":"a"},"__proto__":{"S":"kept"},"nested":{"M":{"__proto__":{"N":"1"}}}}'))
+  } finally {
+    await pglite.close()
+  }
+})

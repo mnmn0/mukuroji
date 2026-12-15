@@ -6,10 +6,12 @@ import {
   compareStrings,
   createSet,
   isAttributeType,
+  readAttribute,
   setMemberEquals,
   setMembers,
   typeOf,
   validation,
+  writeAttribute,
   type AttributeValue,
   type Item,
 } from './attribute-value'
@@ -639,10 +641,10 @@ function formatPath(path: DocumentPath): string {
 export function readPath(item: Item, path: DocumentPath): AttributeValue | undefined {
   const [first, ...rest] = path
   if (!first || first.kind !== 'name') return undefined
-  let current: AttributeValue | undefined = item[first.name]
+  let current: AttributeValue | undefined = readAttribute(item, first.name)
   for (const element of rest) {
     if (current === undefined) return undefined
-    if (element.kind === 'name') current = 'M' in current ? current.M[element.name] : undefined
+    if (element.kind === 'name') current = 'M' in current ? readAttribute(current.M, element.name) : undefined
     else current = 'L' in current ? current.L[element.index] : undefined
   }
   return current
@@ -838,7 +840,17 @@ function evaluateSetValue(item: Item, operand: Operand): AttributeValue {
 export function applyUpdate(item: Item, actions: UpdateAction[], keyNames: readonly string[]): Item {
   const before = structuredClone(item)
   const after = structuredClone(item)
-  for (const action of actions) {
+  // DynamoDB resolves every list index against the item before the update, so list elements
+  // are removed last and from the highest index down, which keeps lower indexes in place.
+  const removedIndex = (action: UpdateAction) => {
+    const last = action.path.at(-1)
+    return action.kind === 'remove' && last?.kind === 'index' ? last.index : -1
+  }
+  const ordered = [
+    ...actions.filter((action) => removedIndex(action) < 0),
+    ...actions.filter((action) => removedIndex(action) >= 0).sort((left, right) => removedIndex(right) - removedIndex(left)),
+  ]
+  for (const action of ordered) {
     const [first] = action.path
     if (first?.kind === 'name' && keyNames.includes(first.name)) {
       throw validation(`One or more parameter values were invalid: Cannot update attribute ${first.name}. This attribute is part of the key`)
@@ -914,12 +926,12 @@ function writePath(item: Item, path: DocumentPath, value: AttributeValue): void 
   const last = path.at(-1)
   if (!last) return
   if (parentPath.length === 0) {
-    if (last.kind === 'name') item[last.name] = value
+    if (last.kind === 'name') writeAttribute(item, last.name, value)
     return
   }
   const parent = readPath(item, parentPath)
   if (last.kind === 'name' && parent && 'M' in parent) {
-    parent.M[last.name] = value
+    writeAttribute(parent.M, last.name, value)
     return
   }
   if (last.kind === 'index' && parent && 'L' in parent) {
@@ -967,15 +979,15 @@ export function projectItem(item: Item, paths: DocumentPath[]): Item {
         throw validation('List indexes in projection expressions are not supported by the compat layer')
       }
       if (index === path.length - 1) {
-        target[element.name] = structuredClone(value)
+        writeAttribute(target, element.name, structuredClone(value))
         break
       }
-      const existing = target[element.name]
+      const existing = readAttribute(target, element.name)
       if (existing && 'M' in existing) {
         target = existing.M
       } else {
         const child: Item = {}
-        target[element.name] = { M: child }
+        writeAttribute(target, element.name, { M: child })
         target = child
       }
     }

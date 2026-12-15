@@ -123,6 +123,30 @@ function parseSet(type: 'SS' | 'NS' | 'BS', inner: unknown): AttributeValue {
 }
 
 /**
+ * Reads an attribute or map entry by name, ignoring inherited object properties so names such
+ * as `constructor` stay data.
+ *
+ * @param item - Item or map value.
+ * @param name - Attribute name.
+ * @returns The value, if the item holds that name.
+ */
+export function readAttribute(item: Item, name: string): AttributeValue | undefined {
+  return Object.hasOwn(item, name) ? item[name] : undefined
+}
+
+/**
+ * Writes an attribute or map entry as an own property, so a name such as `__proto__` is stored
+ * as data instead of changing the object's prototype.
+ *
+ * @param item - Item or map value to change.
+ * @param name - Attribute name.
+ * @param value - New value.
+ */
+export function writeAttribute(item: Item, name: string, value: AttributeValue): void {
+  Object.defineProperty(item, name, { value, enumerable: true, writable: true, configurable: true })
+}
+
+/**
  * Rejects text PostgreSQL cannot store: `text` and `jsonb` refuse the NUL character.
  *
  * @param text - String value or set member.
@@ -144,7 +168,7 @@ export function parseItem(value: unknown): Item {
   const item: Item = {}
   for (const [name, attribute] of Object.entries(value)) {
     assertStorableText(name)
-    item[name] = parseAttributeValue(attribute)
+    writeAttribute(item, name, parseAttributeValue(attribute))
   }
   return item
 }
@@ -302,8 +326,8 @@ export function attributeValuesEqual(left: AttributeValue, right: AttributeValue
     if (!('M' in right)) return false
     const names = Object.keys(left.M)
     return names.length === Object.keys(right.M).length && names.every((name) => {
-      const a = left.M[name]
-      const b = right.M[name]
+      const a = readAttribute(left.M, name)
+      const b = readAttribute(right.M, name)
       return a !== undefined && b !== undefined && attributeValuesEqual(a, b)
     })
   }
