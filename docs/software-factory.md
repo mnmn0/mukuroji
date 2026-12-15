@@ -533,9 +533,10 @@ Run を始めて閉じる。
 1. Web が `dispatch-options` で渡せるかと候補の repository を読む。候補は Work Item の Team に Project なしで link された
    repository と、Work Item の Project に link された repository である（[GitHub 連携](github-integration.md)）。
 2. assignee が repository を選ぶと、server は dispatch row と claim row を、Agent Run の claim がないこと・Agent settings と
-   Project agent policy の revision・Work Item の revision の ConditionCheck と 1 つの transaction で書き、GitHub App の
-   installation token で `event_type` `mukuroji-agent-run` を送る。`client_payload` は `origin`・`teamId`・`workItemId`・
-   `workItemKey`・`dispatchId` だけで、credential は入れない。
+   Project agent policy の revision・Work Item の revision・選んだ repository の link の revision の ConditionCheck と 1 つの
+   transaction で書き、GitHub App の installation token で `event_type` `mukuroji-agent-run` を送る。送り先は repository ID が
+   今指す名前で、link が持つ古い名前ではない。`client_payload` は `origin`・`teamId`・`workItemId`・`workItemKey`・
+   `dispatchId` だけで、credential は入れない。
 3. workflow は Actions の OIDC token（`aud` はアプリの origin）と `teamId`・`dispatchId` を
    `POST /api/integrations/github/agent-token` に送り、dispatcher の個人 API key（6 時間）と MCP の設定に 1 回だけ引き換える。
    server は token の署名、`repository_id` が dispatch の repository であること、`event_name` が `repository_dispatch` で

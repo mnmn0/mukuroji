@@ -173,6 +173,7 @@ test('sends a repository dispatch with the installation token and classifies Git
   const requests: { method: string | undefined, url: string, authorization: string | null, body: unknown }[] = []
   const fetchImplementation: GitHubFetch = async (url, init) => {
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    if (new URL(url).pathname === '/repositories/42') return json(200, { id: 42, full_name: 'acme/app', private: true })
     requests.push({
       method: init.method,
       url,
@@ -211,6 +212,39 @@ test('sends a repository dispatch with the installation token and classifies Git
   await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', large))
     .rejects.toMatchObject({ code: 'GitHubDispatchPayloadInvalid' })
   expect(requests).toHaveLength(sent)
+})
+
+test('sends a repository dispatch to the name its repository ID has now', async () => {
+  let identity: Response = json(200, { id: 42, full_name: 'acme/app', private: true })
+  const posted: string[] = []
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    const { pathname } = new URL(url)
+    if (pathname === '/repositories/42') return identity
+    if (init.method === 'POST') posted.push(pathname)
+    return new Response(null, { status: 204 })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const payload = { teamId: 'core', workItemId: 'task-1', dispatchId: 'dsp_1' }
+
+  // The link still has the old name of a renamed repository.
+  await gateway.dispatchRepositoryEvent({ installationId: '7', repositoryId: '42', repository: 'acme/old-app' }, 'mukuroji-agent-run', payload)
+  expect(posted).toEqual(['/repos/acme/app/dispatches'])
+
+  // The repository was renamed and another repository took its old name, which the link still has.
+  identity = json(200, { id: 42, full_name: 'acme/app-v2', private: true })
+  posted.length = 0
+  await gateway.dispatchRepositoryEvent({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'mukuroji-agent-run', payload)
+  expect(posted).toEqual(['/repos/acme/app-v2/dispatches'])
+
+  // A repository ID the installation cannot read any more is refused for good, and nothing is sent.
+  posted.length = 0
+  for (const status of [403, 404]) {
+    identity = json(status, { message: 'Not Found' })
+    await expect(gateway.dispatchRepositoryEvent({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'mukuroji-agent-run', payload))
+      .rejects.toMatchObject({ code: 'GitHubDispatchRejected', retryable: false })
+  }
+  expect(posted).toEqual([])
 })
 
 test('classifies a response body that fails while it is read', async () => {

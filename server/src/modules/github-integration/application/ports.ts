@@ -111,13 +111,14 @@ export interface GitHubRepositoryDispatcher {
    * Sends one `repository_dispatch` event, which starts the default branch workflows that listen
    * for its event type. The App needs the Contents write permission on the repository.
    *
-   * @param reference - Repository, and the installation whose token sends the event.
+   * @param reference - Repository, and the installation whose token sends the event. The event
+   *   goes to the repository with this ID under its current name, never to the stored name.
    * @param eventType - `event_type` the workflow filters on.
    * @param clientPayload - At most 10 string properties. Anyone who can read the repository's
    *   Actions runs sees them, so they never carry a secret.
    * @throws GitHubIntegrationError `not-configured` without an App; `unavailable` with code
    *   `GitHubDispatchRejected` and no retry when GitHub refuses the event (a missing permission or
-   *   a repository the installation no longer reads), or retryable for a transient failure.
+   *   a repository ID the installation no longer reads), or retryable for a transient failure.
    */
   dispatchRepositoryEvent(
     reference: GitHubRepositoryReference,

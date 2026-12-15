@@ -30,9 +30,17 @@ import {
   type MutationAuditContext,
 } from '../../modules/audit/audit'
 import { decidePersonalCredentialIssuance } from '../../modules/developer-platform'
-import { GitHubIntegrationError, type GitHubRepositoryLinkRecord } from '../../modules/github-integration'
-import { createTeamIssueAuditEntityId, createTeamIssueDeepLink, type TeamIssueResponseItem } from '../../modules/work-items'
-import { createWorkItemRevisionConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
+import {
+  createGitHubRepositoryLinkRevisionConditionCheck,
+  GitHubIntegrationError,
+  type GitHubRepositoryLinkRecord,
+} from '../../modules/github-integration'
+import {
+  createTeamIssueAuditEntityId,
+  createTeamIssueDeepLink,
+  createWorkItemRevisionConditionCheck,
+  type TeamIssueResponseItem,
+} from '../../modules/work-items'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
@@ -135,13 +143,7 @@ export async function createWebAgentRunDispatch(
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, now)
   const blockedReason = decideAgentDispatchBlock(context.facts)
   if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
-  const link = context.links.find((candidate) => candidate.repositoryId === request.repositoryId)
-  if (!link) {
-    throw new AgentDispatchError(
-      'AgentDispatchRepositoryNotLinked',
-      "The repository is not linked to the Work Item's Team and Project.",
-    )
-  }
+  const link = requireDispatchLink(context, request.repositoryId)
   const dispatch = createAgentDispatch({
     directoryId: principal.directoryId,
     teamId,
@@ -166,8 +168,8 @@ export async function createWebAgentRunDispatch(
     await store.commit([
       ...dispatchItems,
       store.createClaimAbsentCheck(principal.directoryId, teamId, workItemId),
-      // The decision above holds only while the Team settings, the Project's runtime policy, and the
-      // Work Item (its assignee, status, and Project) are as read.
+      // The decision above holds only while the Team settings, the Project's runtime policy, the
+      // Work Item (its assignee, status, and Project), and the link that names the repository are as read.
       ...store.createSettingsRevisionChecks(principal.directoryId, teamId, context.settings),
       ...(context.policy === undefined
         ? []
@@ -176,6 +178,9 @@ export async function createWebAgentRunDispatch(
           )]),
       createWorkItemRevisionConditionCheck(
         getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision,
+      ),
+      createGitHubRepositoryLinkRevisionConditionCheck(
+        getPlanningTableName(), principal.directoryId, link.repositoryId, link.revision,
       ),
       ...(auditPut ? [auditPut] : []),
     ], dispatchItems.length)
@@ -221,6 +226,34 @@ function replayAgentDispatch(dispatch: StoredAgentDispatch, repositoryId: string
 }
 
 /**
+ * Finds the link that lets the Work Item be dispatched to a repository.
+ *
+ * @param context - What the decision read.
+ * @param repositoryId - Repository the request names.
+ * @returns The link of that repository among the candidates.
+ * @throws AgentDispatchError `AgentDispatchRepositoryNotLinked` when no candidate link names it.
+ */
+function requireDispatchLink(context: AgentDispatchContext, repositoryId: string): GitHubRepositoryLinkRecord {
+  const link = context.links.find((candidate) => candidate.repositoryId === repositoryId)
+  if (!link) {
+    throw new AgentDispatchError(
+      'AgentDispatchRepositoryNotLinked',
+      "The repository is not linked to the Work Item's Team and Project.",
+    )
+  }
+  return link
+}
+
+/**
+ * Reads the name of the Planning table, which holds the repository links (ADR 0079).
+ *
+ * @returns The table name.
+ */
+function getPlanningTableName(): string {
+  return loadServerConfig().environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local'
+}
+
+/**
  * Explains a dispatch transaction that did not commit: a concurrent request with the same key
  * recorded it, something the decision read changed, or the write raced another one.
  *
@@ -230,7 +263,9 @@ function replayAgentDispatch(dispatch: StoredAgentDispatch, repositoryId: string
  * @param dispatch - Dispatch that was not recorded.
  * @param repositoryId - Repository the request names.
  * @returns The dispatch a concurrent request with the same key recorded.
- * @throws AgentDispatchError naming the reason that now blocks the dispatch, or a retryable conflict.
+ * @throws AgentDispatchError naming the reason that now blocks the dispatch,
+ *   `AgentDispatchRepositoryNotLinked` when the repository's link no longer serves the Work Item,
+ *   or a retryable conflict.
  */
 async function explainDispatchCommitFailure(
   principal: WorkspacePrincipal,
@@ -246,6 +281,7 @@ async function explainDispatchCommitFailure(
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date())
   const blockedReason = decideAgentDispatchBlock(context.facts)
   if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
+  requireDispatchLink(context, repositoryId)
   throw new AgentDispatchError('AgentDispatchConflict', 'The Work Item changed during the request. Retry the dispatch.')
 }
 
@@ -319,7 +355,7 @@ function toDispatchSendError(error: unknown): AgentDispatchError {
     if (!error.retryable) {
       return new AgentDispatchError(
         'AgentDispatchGitHubRejected',
-        'GitHub refused the dispatch. Check that the GitHub App can write the repository contents.',
+        'GitHub refused the dispatch. Check that the GitHub App can read the repository and write its contents.',
         { cause: error },
       )
     }

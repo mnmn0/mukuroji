@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { AGENT_RUN_DISPATCH_BLOCKED_REASONS, type AgentRunDispatchBlockedReason } from '@mukuroji/contracts'
+import {
+  AGENT_RUN_DISPATCH_BLOCKED_REASONS,
+  type AgentRunDispatchBlockedReason,
+  type EnterpriseRoleAssignment,
+} from '@mukuroji/contracts'
 import {
   InMemoryAgentRunStore,
   createActiveAgentRun,
+  createAgentRunCommitConflictError,
   createDefaultAgentSettings,
   readStartAgentRunRequest,
 } from '../modules/agent-runs'
 import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
+import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import {
   GitHubIntegrationError,
   InMemoryGitHubIntegrationStore,
@@ -51,6 +57,16 @@ function link(repositoryId: string, repository: string, teamId = 'core-team', pr
     revision: 1,
     linkedAt: '2026-12-01T00:00:00.000Z',
   }
+}
+
+/**
+ * Builds the key of a link in the in-memory GitHub integration store.
+ *
+ * @param repositoryId - GitHub repository ID.
+ * @returns The key.
+ */
+function linkKey(repositoryId: string): string {
+  return `${workspaceId}\0${repositoryId}`
 }
 
 /** One `repository_dispatch` the fake dispatcher received. */
@@ -102,7 +118,7 @@ function configureDispatch(overrides: {
   })
   const links = new InMemoryGitHubIntegrationStore()
   for (const record of overrides.links ?? [link('42', 'acme/app')]) {
-    links.links.set(`${workspaceId}\0${record.repositoryId}`, record)
+    links.links.set(linkKey(record.repositoryId), record)
   }
   const sent: SentDispatch[] = []
   const integration = getTestAppDependencies().workItems.githubIntegration
@@ -140,7 +156,37 @@ function configureDispatch(overrides: {
       },
     },
   })
-  return { store, sent }
+  return { store, links, sent }
+}
+
+/**
+ * Runs a change to the repository links just before the dispatch commits, and makes the commit
+ * honor its repository link check the way DynamoDB does: the in-memory Agent Run store accepts
+ * checks on other tables unchanged.
+ *
+ * @param store - Agent Run store of the dispatch.
+ * @param links - Repository links of the Workspace.
+ * @param change - Change that races the dispatch.
+ */
+function raceRepositoryLinkChange(
+  store: InMemoryAgentRunStore,
+  links: InMemoryGitHubIntegrationStore,
+  change: () => void,
+): void {
+  const commit = store.commit.bind(store)
+  store.commit = async (items, fenceItemCount) => {
+    store.commit = commit
+    change()
+    for (const item of items) {
+      const recordKey = item.ConditionCheck?.Key?.['recordKey']
+      if (typeof recordKey !== 'string' || !recordKey.startsWith('GITHUB_REPOSITORY#')) continue
+      const current = links.links.get(linkKey(recordKey.slice('GITHUB_REPOSITORY#'.length)))
+      if (current?.revision !== item.ConditionCheck?.ExpressionAttributeValues?.[':revision']) {
+        throw createAgentRunCommitConflictError()
+      }
+    }
+    return commit(items, fenceItemCount)
+  }
 }
 
 /**
@@ -263,6 +309,44 @@ describe('Agent dispatch options', () => {
     configureDispatch({ appWorkspaceId: 'user#other@example.com' })
     expect(await readOptions()).toMatchObject({ body: { available: false, blockedReason: 'github-app-not-configured' } })
   })
+
+  test('judges personal credentials by the Enterprise grant at the Workspace, as key issuance does', async () => {
+    configureDispatch()
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readSnapshot = identity.getSnapshot.bind(identity)
+    let scope: EnterpriseRoleAssignment['scope'] = { workspaceId, kind: 'workspace' }
+    identity.getSnapshot = async (requestedWorkspaceId) => ({
+      ...await readSnapshot(requestedWorkspaceId),
+      customRoles: [{
+        workspaceId, roleId: 'custom:writer', name: 'Writer', permissions: ['work-items.read', 'work-items.write'],
+        guestAssignable: false, revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      }],
+      roleAssignments: [{
+        workspaceId, assignmentId: 'writer', principalKind: 'member', principalId: 'demo@example.com',
+        roleId: 'custom:writer', scope, source: 'direct',
+      }],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+    /**
+     * Reads whether the member may issue a personal API key on the Workspace route.
+     *
+     * @returns The `canIssue` of the member's agent connection.
+     */
+    const canIssueKey = async (): Promise<unknown> => {
+      const response = await app.request('http://localhost/api/developer/me/agent-connection', { headers })
+      const body: unknown = await response.json()
+      return typeof body === 'object' && body !== null && 'canIssue' in body ? body.canIssue : body
+    }
+    expect(await canIssueKey()).toBe(true)
+    expect(await readOptions()).toMatchObject({ status: 200, body: { available: true } })
+
+    // A write role on the Team alone does not let the member issue a personal API key.
+    scope = { workspaceId, kind: 'team', targetId: 'core-team' }
+    expect(await canIssueKey()).toBe(false)
+    expect(await readOptions()).toMatchObject({
+      status: 200, body: { available: false, blockedReason: 'personal-credentials-disabled' },
+    })
+  })
 })
 
 describe('Agent dispatch', () => {
@@ -373,5 +457,42 @@ describe('Agent dispatch', () => {
     const { sent } = configureDispatch({ missing: true })
     expect((await postDispatch('key-1')).status).toBe(404)
     expect(sent).toHaveLength(0)
+  })
+
+  test('sends nothing when the chosen link moves to another Team before the dispatch commits', async () => {
+    const { store, links, sent } = configureDispatch({ links: [link('42', 'acme/app'), link('44', 'acme/web')] })
+    raceRepositoryLinkChange(store, links, () => {
+      links.links.set(linkKey('42'), { ...link('42', 'acme/app', 'other-team'), revision: 2 })
+    })
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchRepositoryNotLinked' })
+    expect(sent).toHaveLength(0)
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('sends nothing when the only link is removed before the dispatch commits', async () => {
+    const { store, links, sent } = configureDispatch()
+    raceRepositoryLinkChange(store, links, () => {
+      links.links.delete(linkKey('42'))
+    })
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchBlocked', blockedReason: 'no-linked-repository' })
+    expect(sent).toHaveLength(0)
+  })
+
+  test('asks for a retry when the chosen link changes but still serves the Work Item', async () => {
+    const { store, links, sent } = configureDispatch()
+    raceRepositoryLinkChange(store, links, () => {
+      links.links.set(linkKey('42'), { ...link('42', 'acme/app'), documentPaths: ['docs/**'], revision: 2 })
+    })
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect(sent).toHaveLength(0)
+
+    expect((await postDispatch('key-2')).status).toBe(201)
+    expect(sent).toHaveLength(1)
   })
 })

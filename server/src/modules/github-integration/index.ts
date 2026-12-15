@@ -53,6 +53,7 @@ export {
   type GitHubSyncSqsEvent,
 } from './adapter-in/events/github-sync-worker'
 export {
+  createGitHubRepositoryLinkRevisionConditionCheck,
   DynamoDbGitHubIntegrationStore,
   InMemoryGitHubIntegrationStore,
 } from './adapter-out/dynamodb/github-integration-store'
