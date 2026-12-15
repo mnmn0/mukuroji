@@ -1,5 +1,6 @@
 // Runs on the compat layer by default and on Floci with MUKUROJI_DYNAMODB_TEST_BACKEND=floci,
 // so every expectation here is checked against an emulator of real DynamoDB as well.
+import { randomBytes } from 'node:crypto'
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { CreateTableCommand, DeleteTableCommand, GetItemCommand, PutItemCommand } from '@aws-sdk/client-dynamodb'
 import {
@@ -158,6 +159,53 @@ test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('appends lis
     ReturnValues: 'ALL_NEW',
   }))
   expect(updated.Attributes?.steps).toEqual(['a', 'earlier', 'later'])
+})
+
+test('stores and reads keys at DynamoDB key size limits', async () => {
+  // Hex text of random bytes does not compress, so the store must not repeat it in index tuples.
+  const key = { pk: randomBytes(1024).toString('hex'), sk: randomBytes(512).toString('hex') }
+  await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { ...key, note: 'large key' } }))
+  const read = await backend.documentClient.send(new GetCommand({ TableName: ordersTable, Key: key }))
+  expect(read.Item?.note).toBe('large key')
+  const page = await backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :pk and sk = :sk',
+    ExpressionAttributeValues: { ':pk': key.pk, ':sk': key.sk },
+  }))
+  expect(page.Items?.map((item) => item.note)).toEqual(['large key'])
+})
+
+// Floci 1.5.33 accepts oversized keys; DynamoDB rejects them.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects keys larger than DynamoDB key size limits', async () => {
+  const key = { pk: randomBytes(1024).toString('hex'), sk: randomBytes(512).toString('hex') }
+  const tooLongHash = backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { pk: `${key.pk}a`, sk: 'small' } }))
+  expect((await failure(tooLongHash)).name).toBe('ValidationException')
+  const tooLongRange = backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { pk: 'small', sk: `${key.sk}a` } }))
+  expect((await failure(tooLongRange)).name).toBe('ValidationException')
+})
+
+test('stops a page at about 1 MB of items and continues from LastEvaluatedKey', async () => {
+  const pk = 'customer#large-items'
+  const payload = 'x'.repeat(350 * 1024)
+  for (const sk of ['a', 'b', 'c', 'd']) {
+    await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { pk, sk, payload } }))
+  }
+  const first = await backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :pk',
+    ExpressionAttributeValues: { ':pk': pk },
+    ProjectionExpression: 'sk',
+  }))
+  expect(first.Items?.length).toBeLessThan(4)
+  expect(first.LastEvaluatedKey).toBeDefined()
+  const rest = await backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :pk',
+    ExpressionAttributeValues: { ':pk': pk },
+    ProjectionExpression: 'sk',
+    ExclusiveStartKey: first.LastEvaluatedKey,
+  }))
+  expect([...(first.Items ?? []), ...(rest.Items ?? [])].map((item) => item.sk)).toEqual(['a', 'b', 'c', 'd'])
 })
 
 test('treats an absent attribute named like an object property as absent', async () => {

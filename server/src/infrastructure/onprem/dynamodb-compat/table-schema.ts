@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   normalizeNumber,
   readAttribute,
@@ -55,13 +56,34 @@ export type TableSchema = {
   definition: Record<string, unknown>
 }
 
+/** DynamoDB's size limit of a partition key value in bytes. */
+const MAX_HASH_KEY_BYTES = 2048
+
+/** DynamoDB's size limit of a sort key value in bytes. */
+const MAX_RANGE_KEY_BYTES = 1024
+
+/**
+ * Digests a typed key value into fixed-length text.
+ *
+ * @param typed - Type tag and value text.
+ * @returns Hex SHA-256 of the text.
+ */
+function digestKey(typed: string): string {
+  return createHash('sha256').update(typed).digest('hex')
+}
+
 /** Index name the store uses for a table's own primary key entries. */
 export const PRIMARY_INDEX = ''
 
 /** A key attribute value split into the store columns that order and match it. */
 export type EncodedKeyValue = {
-  /** Text that is equal exactly when the values are equal. */
+  /**
+   * Fixed-length digest of the typed value, equal exactly when the values are equal, so store
+   * rows and their B-tree entries stay small for keys up to DynamoDB's size limits.
+   */
   text: string
+  /** Size of the value in bytes as DynamoDB counts it for key size limits. */
+  size: number
   /** String sort value, compared by byte order. */
   string: string | null
   /** Number sort value as canonical decimal text. */
@@ -215,15 +237,16 @@ export function encodeKeyValue(attribute: KeyAttribute, value: AttributeValue): 
   }
   if ('S' in value) {
     if (value.S.length === 0) throw validation(`One or more parameter values are not valid. The AttributeValue for a key attribute cannot contain an empty string value. Key: ${attribute.name}`)
-    return { text: `S:${value.S}`, string: value.S, number: null, binary: null }
+    return { text: digestKey(`S:${value.S}`), size: Buffer.byteLength(value.S, 'utf8'), string: value.S, number: null, binary: null }
   }
   if ('N' in value) {
     const number = normalizeNumber(value.N)
-    return { text: `N:${number}`, string: null, number, binary: null }
+    return { text: digestKey(`N:${number}`), size: number.length, string: null, number, binary: null }
   }
   if ('B' in value) {
-    const binary = Buffer.from(value.B, 'base64').toString('base64')
-    return { text: `B:${binary}`, string: null, number: null, binary }
+    const bytes = Buffer.from(value.B, 'base64')
+    const binary = bytes.toString('base64')
+    return { text: digestKey(`B:${binary}`), size: bytes.length, string: null, number: null, binary }
   }
   throw validation(`Invalid key attribute ${attribute.name}`)
 }
@@ -256,7 +279,7 @@ export function readPrimaryKey(schema: TableSchema, item: Item, exact: boolean):
   }
   const entry = readIndexEntry(PRIMARY_INDEX, schema.key, key)
   if (!entry) throw validation('The provided key element does not match the schema')
-  return { key, itemKey: JSON.stringify([entry.hash.text, entry.range?.text ?? null]), entry }
+  return { key, itemKey: entry.range ? `${entry.hash.text}.${entry.range.text}` : entry.hash.text, entry }
 }
 
 /**
@@ -271,11 +294,15 @@ export function readIndexEntry(indexName: string, keyDefinition: KeyDefinition, 
   const hashValue = readAttribute(item, keyDefinition.hash.name)
   const rangeValue = keyDefinition.range ? readAttribute(item, keyDefinition.range.name) : undefined
   if (hashValue === undefined || (keyDefinition.range && rangeValue === undefined)) return undefined
-  return {
-    indexName,
-    hash: encodeKeyValue(keyDefinition.hash, hashValue),
-    range: keyDefinition.range && rangeValue ? encodeKeyValue(keyDefinition.range, rangeValue) : undefined,
+  const hash = encodeKeyValue(keyDefinition.hash, hashValue)
+  const range = keyDefinition.range && rangeValue ? encodeKeyValue(keyDefinition.range, rangeValue) : undefined
+  if (hash.size > MAX_HASH_KEY_BYTES) {
+    throw validation(`One or more parameter values were invalid: Size of hashkey has exceeded the maximum size limit of ${MAX_HASH_KEY_BYTES} bytes`)
   }
+  if (range && range.size > MAX_RANGE_KEY_BYTES) {
+    throw validation(`One or more parameter values were invalid: Aggregated size of all range keys has exceeded the size limit of ${MAX_RANGE_KEY_BYTES} bytes`)
+  }
+  return { indexName, hash, range }
 }
 
 /**

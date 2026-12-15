@@ -41,6 +41,9 @@ export type DynamoDbOperation =
 
 const MAX_ITEM_BYTES = 400 * 1024
 const MAX_PAGE_ITEMS = 1000
+
+/** Item bytes a Query or Scan page reads before it stops, like DynamoDB's 1 MB. */
+const MAX_PAGE_BYTES = 1024 * 1024
 const LEGACY_PARAMETERS = ['Expected', 'AttributeUpdates', 'KeyConditions', 'QueryFilter', 'ScanFilter', 'AttributesToGet', 'ConditionalOperator']
 
 /** One write of a single-item call or a transaction, prepared before the store reads the item. */
@@ -355,7 +358,7 @@ export class DynamoDbCompatEngine {
   }
 
   /**
-   * Reads one Query or Scan page: Limit counts entries before the filter, like DynamoDB.
+   * Reads one Query or Scan page: Limit and the 1 MB budget count entries before the filter, like DynamoDB.
    *
    * @param input - Request body.
    * @param schema - Table schema.
@@ -389,7 +392,7 @@ export class DynamoDbCompatEngine {
     const after = startKeyValue === undefined ? undefined : readStartKey(schema, index, parseItem(startKeyValue))
     const forward = field(input, 'ScanIndexForward') !== false
     const segment = readSegment(input)
-    const rows = await this.store.readIndex({
+    const page = await this.store.readIndex({
       schema,
       indexName: index?.name ?? PRIMARY_INDEX,
       rangeAttribute: keyDefinition.range,
@@ -398,8 +401,10 @@ export class DynamoDbCompatEngine {
       forward,
       after,
       limit,
+      maxBytes: MAX_PAGE_BYTES,
       segment,
     })
+    const rows = page.items
     const visible = rows.map((row) => projectIndexItem(schema, index, row.item))
     const matched = filter ? visible.filter((item) => evaluateCondition(item, filter)) : visible
     const last = rows.at(-1)
@@ -407,7 +412,7 @@ export class DynamoDbCompatEngine {
       Count: matched.length,
       ScannedCount: rows.length,
       ...(select === 'COUNT' ? {} : { Items: projection ? matched.map((item) => projectItem(item, projection)) : matched }),
-      ...(rows.length === limit && last ? { LastEvaluatedKey: buildLastEvaluatedKey(schema, index, last.item) } : {}),
+      ...(page.more && last ? { LastEvaluatedKey: buildLastEvaluatedKey(schema, index, last.item) } : {}),
     }
   }
 

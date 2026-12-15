@@ -1,6 +1,7 @@
 import { parseItem, type Item } from './attribute-value'
 import { DynamoDbCompatError } from './errors'
 import {
+  itemSize,
   parseTableSchema,
   readAllIndexEntries,
   readPrimaryKey,
@@ -80,8 +81,18 @@ export type IndexRead = {
   after: { range: EncodedKeyValue | undefined, itemKey: string } | undefined
   /** Most entries to read. */
   limit: number
+  /** Item bytes after which the page stops, counting the item that crosses it, like DynamoDB's 1 MB. */
+  maxBytes: number
   /** Parallel scan segment. */
   segment: { segment: number, total: number } | undefined
+}
+
+/** One page of index entries. */
+export type IndexPage = {
+  /** Items in index order. */
+  items: StoredItem[]
+  /** Whether entries remain after the page, by the entry limit or the byte budget. */
+  more: boolean
 }
 
 /** A sort key condition of a Query. */
@@ -132,6 +143,7 @@ export class PostgresItemStore {
         table_name text not null,
         item_key text not null,
         item jsonb not null,
+        item_size integer not null,
         primary key (table_name, item_key)
       )`, [])
       await transaction.query(`create table if not exists ${ENTRIES} (
@@ -339,12 +351,13 @@ export class PostgresItemStore {
   }
 
   /**
-   * Reads one page of index entries in key order, with their items.
+   * Reads one page of index entries in key order, with their items. Sizes are summed in
+   * PostgreSQL so items past the byte budget are never sent to this process.
    *
    * @param read - Which entries to read.
-   * @returns The items in index order.
+   * @returns The items in index order and whether more entries remain.
    */
-  async readIndex(read: IndexRead): Promise<StoredItem[]> {
+  async readIndex(read: IndexRead): Promise<IndexPage> {
     await this.ensureReady()
     const params: (string | number | null)[] = [read.schema.name, read.indexName]
     const parameter = (value: string | number | null): string => {
@@ -382,16 +395,33 @@ export class PostgresItemStore {
     if (read.segment) {
       conditions.push(`mod(abs(hashtext(e.item_key)), ${parameter(read.segment.total)}) = ${parameter(read.segment.segment)}`)
     }
-    const order = ordered ? `e.${column} ${direction}, e.item_key ${direction}` : `e.item_key ${direction}`
+    const order = (alias: string) => ordered
+      ? `${alias}.${column} ${direction}, ${alias}.item_key ${direction}`
+      : `${alias}.item_key ${direction}`
+    const rangeSelect = ordered ? `, e.${column}` : ''
     const rows = await this.database.query(
-      `select e.item_key, i.item from ${ENTRIES} e
-       join ${ITEMS} i on i.table_name = e.table_name and i.item_key = e.item_key
-       where ${conditions.join(' and ')}
-       order by ${order}
-       limit ${parameter(read.limit)}`,
+      `with page as (
+         select e.item_key${rangeSelect}, i.item_size from ${ENTRIES} e
+         join ${ITEMS} i on i.table_name = e.table_name and i.item_key = e.item_key
+         where ${conditions.join(' and ')}
+         order by ${order('e')}
+         limit ${parameter(read.limit)}
+       ), sized as (
+         select p.item_key, row_number() over w as position, coalesce(sum(p.item_size) over w, 0) - p.item_size as bytes_before
+         from page p
+         window w as (order by ${order('p')} rows between unbounded preceding and current row)
+       )
+       select s.item_key, i.item from sized s
+       left join ${ITEMS} i on i.table_name = $1 and i.item_key = s.item_key and s.bytes_before < ${parameter(read.maxBytes)}
+       order by s.position`,
       params,
     )
-    return rows.map((row) => ({ itemKey: String(row.item_key), item: parseItem(readJson(row.item)) }))
+    const items: StoredItem[] = []
+    for (const row of rows) {
+      if (row.item === null || row.item === undefined) break
+      items.push({ itemKey: String(row.item_key), item: parseItem(readJson(row.item)) })
+    }
+    return { items, more: rows.length === read.limit || items.length < rows.length }
   }
 }
 
@@ -432,9 +462,9 @@ async function applyWrite(transaction: PostgresQueryable, write: ItemWrite): Pro
     throw new DynamoDbCompatError('ValidationException', 'The item key does not match the written item')
   }
   await transaction.query(
-    `insert into ${ITEMS} (table_name, item_key, item) values ($1, $2, $3::text::jsonb)
-     on conflict (table_name, item_key) do update set item = excluded.item`,
-    [schema.name, itemKey, JSON.stringify(item)],
+    `insert into ${ITEMS} (table_name, item_key, item, item_size) values ($1, $2, $3::text::jsonb, $4)
+     on conflict (table_name, item_key) do update set item = excluded.item, item_size = excluded.item_size`,
+    [schema.name, itemKey, JSON.stringify(item), itemSize(item)],
   )
   for (const entry of readAllIndexEntries(schema, item)) await insertEntry(transaction, schema.name, itemKey, entry)
 }

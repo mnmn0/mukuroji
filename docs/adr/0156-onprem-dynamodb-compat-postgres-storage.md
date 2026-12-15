@@ -16,9 +16,10 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
 
 - PostgreSQL には DynamoDB の table ごとに表を作らず、互換層の3つの表に全 table を入れる。
   - `mukuroji_ddb_tables`: CreateTable の入力をそのまま jsonb で持つ。key・GSI・projection はここから読む。
-  - `mukuroji_ddb_items`: 1 item 1行。item は DynamoDB の wire JSON（`{"S": ...}` の形）のまま jsonb で持つ。
+  - `mukuroji_ddb_items`: 1 item 1行。item は DynamoDB の wire JSON（`{"S": ...}` の形）のまま jsonb で持ち、DynamoDB の数え方の item の大きさも持つ。
   - `mukuroji_ddb_index_entries`: 1 item が載る index ごとに1行（table 自身の key も1つの index として扱う）。
-    partition key は型つきの文字列、sort key は型ごとの列（`text collate "C"`、`numeric`、`bytea`）に入れ、
+    item と partition key は型つきの値の SHA-256 で表す（DynamoDB の上限 2,048 バイトの key でも PostgreSQL の B-tree の1行の上限を超えないため）。
+    sort key は型ごとの列（`text collate "C"`、`numeric`、`bytea`）に入れ、
     DynamoDB と同じ順（文字列は UTF-8 のバイト順、数値は10進の値順）で並べて範囲を読む。GSI の key がない item は行を作らない（sparse index）。
 - table は CreateTable で作る。local の bootstrap（`ensureLocal*`）も CDK から作った `floci/init/dynamodb/tables.json` も同じ呼び方で使える。
 - 書き込みは、触る key をすべて並べ替えて `pg_advisory_xact_lock` を取り、今の item を読み、条件式を評価してから書く。
@@ -27,7 +28,8 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
 - TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で10分残す。
   応答が失われた後の再送は書き込みも条件の評価もせずに成功を返し、同じ token の別の request は `IdempotentParameterMismatchException` にする。
 - 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新は DynamoDB と同じく拒否する。
-  `Expected` などの古い引数は受け付けない。Query の `Limit` は filter の前に数え、最大 1,000 件でページを切って `LastEvaluatedKey` を返す。
+  `Expected` などの古い引数は受け付けない。Query の `Limit` は filter の前に数え、最大 1,000 件、または item の大きさの合計が 1 MB を超えた所でページを切って `LastEvaluatedKey` を返す。
+  大きさは PostgreSQL の中で足すので、1 MB を超えた先の item は API のプロセスに読み込まない。key の大きさの上限（partition 2,048、sort 1,024 バイト）も DynamoDB と同じく拒否する。
 - onprem の API は `server/src/handlers/onprem-api.ts` から起動し、`MUKUROJI_POSTGRES_URL` の PostgreSQL に Bun の組み込み client でつなぐ。
 - 互換層のテストは同じテストを3つの相手に流す。既定は PGlite（PostgreSQL を同じプロセスで動かす devDependency。CI に PostgreSQL がなくても動く）、
   `MUKUROJI_TEST_POSTGRES_URL` で実 PostgreSQL、`MUKUROJI_DYNAMODB_TEST_BACKEND=floci` で Floci。Floci で通ることで、互換層だけが通るテストを防ぐ。
