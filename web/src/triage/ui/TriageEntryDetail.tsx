@@ -434,7 +434,8 @@ export function TriageEntryDetail({
     if (!view || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Escape' && actionMode) {
       event.preventDefault()
-      closeAction()
+      // As with Cancel, the form stays open while the action is sent, so a failure keeps what was typed.
+      if (!actionIsPending) closeAction()
       return
     }
     if (event.altKey || event.ctrlKey || event.metaKey || actionIsPending) return
