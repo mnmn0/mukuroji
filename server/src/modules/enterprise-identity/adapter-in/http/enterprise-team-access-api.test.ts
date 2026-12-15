@@ -6,6 +6,7 @@ import {
 } from '../../enterprise-identity'
 import { InMemoryPlanningClient } from '../../../planning/planning'
 import {
+  GitHubActionsOidcTokenVerifier,
   GitHubAppHttpGateway,
   InMemoryGitHubActivityStore,
   InMemoryGitHubIntegrationStore,
@@ -334,6 +335,7 @@ test('lists the review inbox of a Team the member reads through a Team-scoped gr
         credentials: { async read() { return { appId: '1', privateKey: 'unused', webhookSecrets: ['webhook-secret-of-at-least-20-characters'] } } },
         gateway,
         dispatcher: new GitHubAppHttpGateway({ async read() { return null } }),
+        actionsTokens: new GitHubActionsOidcTokenVerifier(async () => ({ keys: [] })),
         queue: new InMemoryGitHubSyncQueue(),
         activity: { store: InMemoryGitHubActivityStore.forLinks(store), gateway: new GitHubAppHttpGateway({ async read() { return null } }) },
       },
