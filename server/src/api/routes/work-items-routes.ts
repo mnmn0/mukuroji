@@ -5087,26 +5087,11 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           ),
         )
       }
-      // Every Work Item create advances the Planning revision a conversion fences, so a create
-      // elsewhere in the Workspace can fail this one. Document access is read again at the new
-      // revision and the create retried; a real change in access still fails then.
-      const createWithRetry = async () => {
-        for (let attempt = 1; ; attempt += 1) {
-          try {
-            return await createOnce()
-          } catch (error) {
-            if (
-              !documentSource ||
-              attempt >= documentConversionCreateAttempts ||
-              !(error instanceof ProjectDataError) ||
-              error.code !== 'PlanningRevisionConflict'
-            ) {
-              throw error
-            }
-          }
-        }
-      }
-      const created = await createWithRetry().catch(async (error: unknown) => {
+      // Every Work Item create advances the Planning revision this create fences, so a create
+      // elsewhere in the Workspace can make it fail with PlanningRevisionConflict, as a Public API
+      // create does. A revision conflict is not retried here (server/AGENTS.md); the member sends
+      // again, and the same Idempotency-Key never makes a second Work Item.
+      const created = await createOnce().catch(async (error: unknown) => {
         // Another member converted the element between the read above and this write; their
         // Work Item is returned instead of a second one.
         if (
@@ -6600,9 +6585,6 @@ function toDocumentConversionProjectDataError(error: unknown): unknown {
     ? new ProjectDataError(error.status, error.code, error.message)
     : error
 }
-
-/** Attempts of a create from a Document element when only the Planning revision moved meanwhile. */
-const documentConversionCreateAttempts = 3
 
 /**
  * Finds the Work Item a Document element was already converted into, by any member (ADR 0151).

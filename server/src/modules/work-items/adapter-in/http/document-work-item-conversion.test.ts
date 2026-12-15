@@ -235,41 +235,7 @@ test('refuses a member who cannot read the Document as access denied', async () 
   expect(calls.issueCreates).toEqual([])
 })
 
-test('retries a conversion that lost only to another create advancing the Planning revision', async () => {
-  let attempts = 0
-  let prepared = 0
-  configureFakeProjectClients(true, {
-    issueCreateHook() {
-      attempts += 1
-      if (attempts === 1) {
-        throw new ProjectDataError(409, 'PlanningRevisionConflict', 'Planning changed. Reload and try again.')
-      }
-    },
-  })
-  setTestAppDependencies({
-    documents: createDocumentFake({
-      async get() {
-        return minutes
-      },
-      async findWorkItemConversion() {
-        return undefined
-      },
-      async prepareWorkItemConversionTransactWrite() {
-        prepared += 1
-        return { transactItems: [reservationPut] }
-      },
-    }),
-  })
-
-  const response = await create()
-
-  expect(response.status).toBe(201)
-  expect(attempts).toBe(2)
-  // Document access is read again for the second attempt.
-  expect(prepared).toBe(2)
-})
-
-test('gives up on a conversion after three Planning conflicts', async () => {
+test('reports a Planning conflict of a conversion without retrying it', async () => {
   let attempts = 0
   configureFakeProjectClients(true, {
     issueCreateHook() {
@@ -294,7 +260,8 @@ test('gives up on a conversion after three Planning conflicts', async () => {
   const response = await create()
 
   expect(response.status).toBe(409)
-  expect(attempts).toBe(3)
+  expect(await response.json()).toMatchObject({ code: 'PlanningRevisionConflict' })
+  expect(attempts).toBe(1)
 })
 
 test('returns the racing member\'s Work Item when the reservation is taken during the create', async () => {

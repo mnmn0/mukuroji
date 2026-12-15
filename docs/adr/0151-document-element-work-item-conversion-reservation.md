@@ -33,8 +33,9 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
   Planning の世代はその更新の条件に入る（DynamoDB は 1 つの transaction で同じ行への 2 操作を断るため、Documents 側では
   fence しない）。
 - どの Work Item の作成も Planning の revision を進めるので、同じ Workspace でほかの作成が先に確定すると、権限が
-  変わっていなくても Planning の条件で失敗する。そのときだけ server は今の Planning の revision でドキュメントの権限を
-  読み直し、予約と作成を最大 3 回まで試す。権限が本当に変わっていれば読み直しの時点で断る。
+  変わっていなくても 409 `PlanningRevisionConflict` で失敗する（fence 付きの Public API の作成と同じ）。server は
+  revision conflict を自動で再試行しない（server/AGENTS.md）。利用者が押し直しても、同じ Idempotency-Key と予約で
+  Work Item が二重になることはない。Project のロールの変更だけを数える細かい revision は、この ADR では作らない。
 
 ### API
 
