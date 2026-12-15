@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
+  workItemAgentCostLimitLowerBoundFixture,
   workItemAgentCostLimitManagerLimitedFixture,
   workItemAgentCostLimitNoTeamLimitFixture,
   workItemAgentCostLimitOwnLimitFixture,
@@ -13,7 +14,7 @@ import {
 import { formatWorkItemCostLimitInput } from '../src/features/agent-settings/model/workItemCostLimitInput'
 import type { WorkItemAgentCostLimitSaveFeedback } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
 import { WorkItemAgentCostLimitBlock } from '../src/features/agent-settings/ui/WorkItemAgentCostLimitBlock'
-import { createTranslator } from '../src/shared/i18n/i18n'
+import { createTranslator, type Locale } from '../src/shared/i18n/i18n'
 
 const t = createTranslator('en')
 
@@ -26,12 +27,14 @@ function ignore() {}
  * @param state - The Work Item's AI cost limit.
  * @param draft - Amount typed into the editor.
  * @param feedback - Outcome of the latest save.
+ * @param locale - Display locale.
  * @returns The rendered HTML.
  */
 function renderBlock(
   state: Parameters<typeof readWorkItemAgentCostLimitDisplay>[0],
   draft = '',
   feedback?: WorkItemAgentCostLimitSaveFeedback,
+  locale: Locale = 'en',
 ): string {
   return renderToStaticMarkup(
     <WorkItemAgentCostLimitBlock
@@ -42,7 +45,7 @@ function renderBlock(
       hasLoadError={false}
       invalid={false}
       isSaving={false}
-      locale="en"
+      locale={locale}
       onDraftChange={ignore}
       onReset={ignore}
       onRetry={ignore}
@@ -82,7 +85,7 @@ describe('Work Item AI cost limit display', () => {
       kind: 'limit',
       limited: true,
       canManage: true,
-      amounts: { spentMicroUsd: 20_480_000, limitMicroUsd: 20_000_000, source: 'team', teamLimitMicroUsd: 20_000_000 },
+      amounts: { spentMicroUsd: 20_480_000, spentIsLowerBound: false, limitMicroUsd: 20_000_000, source: 'team', teamLimitMicroUsd: 20_000_000 },
     })
   })
 
@@ -92,7 +95,16 @@ describe('Work Item AI cost limit display', () => {
       limited: false,
       canManage: true,
       ownLimitMicroUsd: 50_000_000,
-      amounts: { spentMicroUsd: 21_300_000, limitMicroUsd: 50_000_000, source: 'work-item', teamLimitMicroUsd: 20_000_000 },
+      amounts: { spentMicroUsd: 21_300_000, spentIsLowerBound: false, limitMicroUsd: 50_000_000, source: 'work-item', teamLimitMicroUsd: 20_000_000 },
+    })
+  })
+
+  test('keeps whether the spent cost is only a lower bound', () => {
+    expect(readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitLowerBoundFixture)).toEqual({
+      kind: 'limit',
+      limited: false,
+      canManage: true,
+      amounts: { spentMicroUsd: 18_750_000, spentIsLowerBound: true, limitMicroUsd: 20_000_000, source: 'team', teamLimitMicroUsd: 20_000_000 },
     })
   })
 
@@ -138,14 +150,25 @@ describe('Work Item AI cost limit block', () => {
     expect(html).toContain(t('agentSettings.workItemCostLimit.reset'))
   })
 
+  test('shows a spent cost the server read only in part as at least that amount', () => {
+    expect(renderBlock(workItemAgentCostLimitLowerBoundFixture)).toContain('Cost at least $18.75 / limit $20.00')
+    expect(renderBlock(workItemAgentCostLimitLowerBoundFixture, '', undefined, 'ja')).toContain('費用 $18.75 以上 / 上限 $20.00')
+  })
+
   test('renders nothing for a viewer when no limit applies', () => {
     expect(renderBlock({ ...workItemAgentCostLimitNoTeamLimitFixture, canManage: false })).toBe('')
   })
 
-  test('explains a refused save by what the reload found', () => {
-    expect(renderBlock(workItemAgentCostLimitNoTeamLimitFixture, '', { kind: 'conflict' }))
+  test('explains a refused save by what the reload found and what the save asked', () => {
+    expect(renderBlock(workItemAgentCostLimitNoTeamLimitFixture, '', { kind: 'conflict', setsLimit: true }))
       .toContain(t('agentSettings.workItemCostLimit.teamLimitMissing'))
-    expect(renderBlock(workItemAgentCostLimitOwnLimitFixture, '50', { kind: 'conflict' }))
+    expect(renderBlock(workItemAgentCostLimitOwnLimitFixture, '50', { kind: 'conflict', setsLimit: true }))
       .toContain(t('agentSettings.workItemCostLimit.conflict'))
+    // A return to the Team limit is never refused for a missing Team limit, only because someone saved first.
+    const removal = renderBlock(
+      { ...workItemAgentCostLimitNoTeamLimitFixture, amounts: { workItemLimitMicroUsd: 30_000_000 } }, '', { kind: 'conflict', setsLimit: false },
+    )
+    expect(removal).toContain(t('agentSettings.workItemCostLimit.conflict'))
+    expect(removal).not.toContain(t('agentSettings.workItemCostLimit.teamLimitMissing'))
   })
 })

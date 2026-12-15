@@ -16,7 +16,16 @@ import {
 
 /** Outcome of the latest save of a Work Item's AI cost limit. */
 export type WorkItemAgentCostLimitSaveFeedback =
-  | AgentSettingsSaveFeedback
+  | Exclude<AgentSettingsSaveFeedback, { kind: 'conflict' }>
+  | {
+    /** The server refused the save for its current state, which the block reloads. */
+    kind: 'conflict'
+    /**
+     * Whether the refused save set a limit. Only such a save is refused because the Team sets no
+     * limit; a removal conflicts only when someone else saved first.
+     */
+    setsLimit: boolean
+  }
   | {
     /** The Work Item is gone, or the caller can no longer see it. */
     kind: 'not-found'
@@ -50,11 +59,16 @@ export type WorkItemAgentCostLimitSave = {
  * Converts a failed save to the feedback the manager sees.
  *
  * @param error - Failure of the save request.
+ * @param request - The refused save.
  * @returns Feedback for the failure.
  */
-export function readWorkItemAgentCostLimitSaveFailure(error: unknown): WorkItemAgentCostLimitSaveFeedback {
+export function readWorkItemAgentCostLimitSaveFailure(
+  error: unknown,
+  request: UpdateWorkItemAgentCostLimitRequest,
+): WorkItemAgentCostLimitSaveFeedback {
   if (error instanceof AgentSettingsApiError && error.status === 404) return { kind: 'not-found' }
-  return readAgentSettingsSaveFailure(error)
+  const failure = readAgentSettingsSaveFailure(error)
+  return failure.kind === 'conflict' ? { kind: 'conflict', setsLimit: request.limitMicroUsd !== null } : failure
 }
 
 /**
@@ -98,7 +112,7 @@ export function useSaveWorkItemAgentCostLimit({
       setFeedback(outcome)
       return outcome
     } catch (error) {
-      const outcome = readWorkItemAgentCostLimitSaveFailure(error)
+      const outcome = readWorkItemAgentCostLimitSaveFailure(error, request)
       // A conflict, a lost grant, or a vanished Work Item means the loaded state is stale.
       if (outcome.kind === 'conflict' || outcome.kind === 'forbidden' || outcome.kind === 'not-found') {
         await mutateLimit().catch(() => undefined)

@@ -30,6 +30,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.limited': 'The AI cost reached its limit, so agents cannot start, resume, or take over this Work Item.',
   'agentSettings.workItemCostLimit.limitedManageHint': 'Raise the limit above the current cost to let agents start again.',
   'agentSettings.workItemCostLimit.spent': 'Cost {spent} / limit {limit}',
+  'agentSettings.workItemCostLimit.spentAtLeast': 'Cost at least {spent} / limit {limit}',
   'agentSettings.workItemCostLimit.sourceTeam': 'This is the Team’s limit.',
   'agentSettings.workItemCostLimit.sourceWorkItem': 'This limit is for this Work Item only (the Team’s limit is {team}).',
   'agentSettings.workItemCostLimit.noTeamLimit': 'The Team sets no AI cost limit per Work Item. Set one in the Team’s Agent settings.',

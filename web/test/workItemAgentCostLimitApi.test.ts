@@ -6,6 +6,7 @@ import {
   updateWorkItemAgentCostLimit,
 } from '../src/features/agent-settings/api/workItemAgentCostLimit'
 import {
+  workItemAgentCostLimitLowerBoundFixture,
   workItemAgentCostLimitManagerLimitedFixture,
   workItemAgentCostLimitOwnLimitFixture,
   workItemAgentCostLimitViewerLimitedFixture,
@@ -54,6 +55,7 @@ describe('Work Item AI cost limit response validation', () => {
       ...workItemAgentCostLimitManagerLimitedFixture,
       amounts: { ...workItemAgentCostLimitManagerLimitedFixture.amounts, spentMicroUsd: 0 },
     })?.amounts?.spentMicroUsd).toBe(0)
+    expect(readWorkItemAgentCostLimit(workItemAgentCostLimitLowerBoundFixture)).toEqual(workItemAgentCostLimitLowerBoundFixture)
   })
 
   test('rejects responses with an unsupported shape', () => {
@@ -74,6 +76,10 @@ describe('Work Item AI cost limit response validation', () => {
       { ...manager, amounts: { ...manager.amounts, workItemLimitMicroUsd: 5_000_001 } },
       { ...manager, amounts: { ...manager.amounts, workItemLimitMicroUsd: '5' } },
       { ...manager, amounts: { ...manager.amounts, spentMicroUsd: -1 } },
+      // Whether the spent cost is a lower bound comes exactly with the cost.
+      { ...manager, amounts: { ...manager.amounts, spentIsLowerBound: 'yes' } },
+      { ...manager, amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 20_480_000 } },
+      { ...manager, amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentIsLowerBound: true } },
     ]
     for (const value of invalid) expect(readWorkItemAgentCostLimit(value)).toBeUndefined()
   })
@@ -111,8 +117,9 @@ describe('Work Item AI cost limit API', () => {
   })
 
   test('maps refused saves to what the manager is told', async () => {
+    const request = { expectedRevision: 0, limitMicroUsd: 1_000_000 }
     const cases = [
-      { status: 409, code: 'conflict', expected: { kind: 'conflict' } },
+      { status: 409, code: 'conflict', expected: { kind: 'conflict', setsLimit: true } },
       { status: 403, code: 'WorkItemAgentCostLimitForbidden', expected: { kind: 'forbidden' } },
       { status: 404, code: 'not_found', expected: { kind: 'not-found' } },
       { status: 400, code: 'validation_failed', expected: { kind: 'invalid', message: 'limitMicroUsd is not valid.' } },
@@ -120,12 +127,17 @@ describe('Work Item AI cost limit API', () => {
     ]
     for (const { status, code, expected } of cases) {
       installFetch({ code, message: 'limitMicroUsd is not valid.' }, status)
-      const error = await updateWorkItemAgentCostLimit(
-        'token', 'team-platform', 'work-item-42', { expectedRevision: 0, limitMicroUsd: 1_000_000 }, mutationContext,
-      ).catch((caught: unknown) => caught)
+      const error = await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', request, mutationContext)
+        .catch((caught: unknown) => caught)
       expect(error).toBeInstanceOf(AgentSettingsApiError)
-      expect(readWorkItemAgentCostLimitSaveFailure(error)).toEqual(expected)
+      expect(readWorkItemAgentCostLimitSaveFailure(error, request)).toEqual(expected)
     }
-    expect(readWorkItemAgentCostLimitSaveFailure(new TypeError('Failed to fetch'))).toEqual({ kind: 'error' })
+    // A refused return to the Team limit is a conflict that set no limit.
+    installFetch({ code: 'conflict', message: 'The revision changed.' }, 409)
+    const removal = { expectedRevision: 1, limitMicroUsd: null }
+    const removalError = await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', removal, mutationContext)
+      .catch((caught: unknown) => caught)
+    expect(readWorkItemAgentCostLimitSaveFailure(removalError, removal)).toEqual({ kind: 'conflict', setsLimit: false })
+    expect(readWorkItemAgentCostLimitSaveFailure(new TypeError('Failed to fetch'), request)).toEqual({ kind: 'error' })
   })
 })

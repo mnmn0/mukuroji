@@ -5,6 +5,8 @@ import { readWorkItemCostLimitInput } from './workItemCostLimitInput'
 export type WorkItemAgentCostLimitAmountsView = {
   /** Estimated cost of the Work Item's runs so far, in micro USD. */
   spentMicroUsd: number
+  /** Whether the server read only part of the usage, so the Work Item spent at least {@link spentMicroUsd}. */
+  spentIsLowerBound: boolean
   /** Limit that applies now, in micro USD. */
   limitMicroUsd: number
   /** Whose limit applies: the Team's, or the one a manager set for this Work Item alone. */
@@ -56,6 +58,7 @@ export function readWorkItemAgentCostLimitDisplay(state: WorkItemAgentCostLimitR
     ? undefined
     : {
         spentMicroUsd,
+        spentIsLowerBound: state.amounts?.spentIsLowerBound === true,
         limitMicroUsd,
         source: ownLimitMicroUsd === undefined ? 'team' : 'work-item',
         ...(teamLimitMicroUsd === undefined ? {} : { teamLimitMicroUsd }),

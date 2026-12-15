@@ -11412,7 +11412,13 @@ test.describe('authenticated task page', () => {
             ...state,
             revision: 1,
             limited: false,
-            amounts: { teamLimitMicroUsd: 20_000_000, workItemLimitMicroUsd: 40_000_000, effectiveLimitMicroUsd: 40_000_000, spentMicroUsd: 20_480_000 },
+            amounts: {
+              teamLimitMicroUsd: 20_000_000,
+              workItemLimitMicroUsd: 40_000_000,
+              effectiveLimitMicroUsd: 40_000_000,
+              spentMicroUsd: 20_480_000,
+              spentIsLowerBound: false,
+            },
           },
         })
         return
@@ -11422,7 +11428,8 @@ test.describe('authenticated task page', () => {
           ...state,
           revision: 0,
           limited: true,
-          amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 20_480_000 },
+          // The server read only part of the usage, so the cost shown is a lower bound.
+          amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 20_480_000, spentIsLowerBound: true },
         },
       })
     })
@@ -11430,7 +11437,7 @@ test.describe('authenticated task page', () => {
 
     const costLimit = page.getByTestId('work-item-agent-cost-limit')
     await expect(costLimit).toContainText('AI 費用が上限に届いたため、agent はこの Work Item に着手・再開・引き継ぎできません。')
-    await expect(costLimit).toContainText('費用 $20.48 / 上限 $20.00')
+    await expect(costLimit).toContainText('費用 $20.48 以上 / 上限 $20.00')
     await costLimit.getByLabel('この Work Item だけの上限(USD)').fill('40')
     await costLimit.getByRole('button', { name: '上限を保存' }).click()
 

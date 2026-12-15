@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, within } from 'storybook/test'
 import {
+  workItemAgentCostLimitLowerBoundFixture,
   workItemAgentCostLimitManagerLimitedFixture,
   workItemAgentCostLimitNoTeamLimitFixture,
   workItemAgentCostLimitOwnLimitFixture,
@@ -67,6 +68,16 @@ export const ManagerLimited: Story = {
   },
 }
 
+/** The server read only part of the usage, so a manager sees the cost as a lower bound. */
+export const ManagerSpentLowerBound: Story = {
+  args: { display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitLowerBoundFixture) },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('Cost at least $18.75 / limit $20.00')).toBeVisible()
+    await expect(canvas.queryByTestId('work-item-agent-cost-limit-reached')).toBeNull()
+  },
+}
+
 /** A manager gave the Work Item its own limit, which it is still under. */
 export const ManagerOwnLimit: Story = {
   args: {
@@ -114,9 +125,23 @@ export const LoadError: Story = {
 export const TeamLimitRemovedWhileEditing: Story = {
   args: {
     display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitNoTeamLimitFixture),
-    feedback: { kind: 'conflict' },
+    feedback: { kind: 'conflict', setsLimit: true },
   },
   play: async ({ canvasElement }) => {
     await expect(within(canvasElement).getByRole('alert')).toHaveTextContent(/a limit for this Work Item cannot be saved/)
+  },
+}
+
+/**
+ * A return to the Team limit was refused because someone else saved first. A removal is never
+ * refused for a missing Team limit, so the generic conflict is shown even without one.
+ */
+export const RemovalConflictWithoutTeamLimit: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay({ ...workItemAgentCostLimitNoTeamLimitFixture, amounts: { workItemLimitMicroUsd: 30_000_000 } }),
+    feedback: { kind: 'conflict', setsLimit: false },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('alert')).toHaveTextContent(/Someone else changed the limit/)
   },
 }

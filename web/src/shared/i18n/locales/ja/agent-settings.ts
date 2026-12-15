@@ -30,6 +30,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.limited': 'AI 費用が上限に届いたため、agent はこの Work Item に着手・再開・引き継ぎできません。',
   'agentSettings.workItemCostLimit.limitedManageHint': '上限を今の費用より上げると、agent はまた着手できます。',
   'agentSettings.workItemCostLimit.spent': '費用 {spent} / 上限 {limit}',
+  'agentSettings.workItemCostLimit.spentAtLeast': '費用 {spent} 以上 / 上限 {limit}',
   'agentSettings.workItemCostLimit.sourceTeam': 'Team の上限です。',
   'agentSettings.workItemCostLimit.sourceWorkItem': 'この Work Item だけの上限です（Team の上限は {team}）。',
   'agentSettings.workItemCostLimit.noTeamLimit': 'Team は Work Item ごとの AI 費用の上限を設定していません。上限は Team のエージェント設定で設定します。',

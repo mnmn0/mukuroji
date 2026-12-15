@@ -90,12 +90,14 @@ export function readWorkItemAgentCostLimit(value: unknown): WorkItemAgentCostLim
  */
 function readAmounts(value: unknown): WorkItemAgentCostLimitAmounts | undefined {
   if (!isRecord(value)) return undefined
-  const { teamLimitMicroUsd, workItemLimitMicroUsd, effectiveLimitMicroUsd, spentMicroUsd } = value
+  const { teamLimitMicroUsd, workItemLimitMicroUsd, effectiveLimitMicroUsd, spentMicroUsd, spentIsLowerBound } = value
   if (
     (teamLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(teamLimitMicroUsd)) ||
     (workItemLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(workItemLimitMicroUsd)) ||
     (effectiveLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(effectiveLimitMicroUsd)) ||
-    (spentMicroUsd !== undefined && !isNonnegativeSafeInteger(spentMicroUsd))
+    (spentMicroUsd !== undefined && !isNonnegativeSafeInteger(spentMicroUsd)) ||
+    // Whether the spent cost is a lower bound comes with the cost, never alone.
+    (spentMicroUsd === undefined ? spentIsLowerBound !== undefined : typeof spentIsLowerBound !== 'boolean')
   ) {
     return undefined
   }
@@ -103,7 +105,7 @@ function readAmounts(value: unknown): WorkItemAgentCostLimitAmounts | undefined 
     ...(isWorkItemCostLimitMicroUsd(teamLimitMicroUsd) ? { teamLimitMicroUsd } : {}),
     ...(isWorkItemCostLimitMicroUsd(workItemLimitMicroUsd) ? { workItemLimitMicroUsd } : {}),
     ...(isWorkItemCostLimitMicroUsd(effectiveLimitMicroUsd) ? { effectiveLimitMicroUsd } : {}),
-    ...(isNonnegativeSafeInteger(spentMicroUsd) ? { spentMicroUsd } : {}),
+    ...(isNonnegativeSafeInteger(spentMicroUsd) && typeof spentIsLowerBound === 'boolean' ? { spentMicroUsd, spentIsLowerBound } : {}),
   }
 }
 

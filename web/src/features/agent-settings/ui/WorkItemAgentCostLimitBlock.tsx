@@ -98,7 +98,9 @@ export function WorkItemAgentCostLimitBlock({
   const feedbackMessage = !feedback
     ? undefined
     : feedback.kind === 'conflict'
-      ? t(display.kind === 'no-team-limit' ? 'agentSettings.workItemCostLimit.teamLimitMissing' : 'agentSettings.workItemCostLimit.conflict')
+      ? t(feedback.setsLimit && display.kind === 'no-team-limit'
+        ? 'agentSettings.workItemCostLimit.teamLimitMissing'
+        : 'agentSettings.workItemCostLimit.conflict')
       : feedback.kind === 'invalid'
         ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
         : t(feedbackMessageKeys[feedback.kind])
@@ -124,7 +126,7 @@ export function WorkItemAgentCostLimitBlock({
       {display.kind === 'limit' && display.amounts ? (
         <div className="grid min-w-0 gap-0.5" data-testid="work-item-agent-cost-limit-amounts">
           <p className="text-xs font-semibold text-[var(--workbench-text)]">
-            {t('agentSettings.workItemCostLimit.spent')
+            {t(display.amounts.spentIsLowerBound ? 'agentSettings.workItemCostLimit.spentAtLeast' : 'agentSettings.workItemCostLimit.spent')
               .replace('{spent}', formatUsd(display.amounts.spentMicroUsd))
               .replace('{limit}', formatUsd(display.amounts.limitMicroUsd))}
           </p>

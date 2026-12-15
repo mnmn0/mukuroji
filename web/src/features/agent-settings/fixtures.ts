@@ -102,7 +102,18 @@ export const workItemAgentCostLimitViewerLimitedFixture: WorkItemAgentCostLimitR
 export const workItemAgentCostLimitManagerLimitedFixture: WorkItemAgentCostLimitResponse = {
   ...workItemAgentCostLimitViewerLimitedFixture,
   canManage: true,
-  amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 20_480_000 },
+  amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 20_480_000, spentIsLowerBound: false },
+}
+
+/**
+ * A Work Item with more runs or usage than the server reads, as a manager reads it: the cost read so
+ * far is under the $20.00 Team limit, and the whole cost may be higher.
+ */
+export const workItemAgentCostLimitLowerBoundFixture: WorkItemAgentCostLimitResponse = {
+  ...workItemAgentCostLimitViewerLimitedFixture,
+  limited: false,
+  canManage: true,
+  amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 18_750_000, spentIsLowerBound: true },
 }
 
 /** A Work Item a manager gave its own limit of $50.00, which it is still under. */
@@ -117,6 +128,7 @@ export const workItemAgentCostLimitOwnLimitFixture: WorkItemAgentCostLimitRespon
     workItemLimitMicroUsd: 50_000_000,
     effectiveLimitMicroUsd: 50_000_000,
     spentMicroUsd: 21_300_000,
+    spentIsLowerBound: false,
   },
 }
 

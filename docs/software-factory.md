@@ -380,8 +380,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   続きの page の予算まで読む（使い切ったらそこまでの費用で、下限になる）。新しい 1,000 件より古い Run があるときか
   page の予算を使い切ったときは、`spentIsLowerBound` を `true` にして費用が下限であることを返す。
 - Web の Work Item ページは、Run 欄の **AI 費用の上限** にこの `GET` を表示する。印が効いていれば誰にでも止まっている
-  ことを示し、金額は `amounts` があるときだけ出す。`canManage` の人には Work Item の上限の入力と「Team の上限に戻す」
-  （`limitMicroUsd: null`）を出す。Team に上限がないときは入力を出さず、Team の Agent settings で設定するよう案内する。
+  ことを示し、金額は `amounts` があるときだけ出す。`spentIsLowerBound` が `true` なら費用を「以上」と出す。
+  `canManage` の人には Work Item の上限の入力と「Team の上限に戻す」（`limitMicroUsd: null`）を出す。Team に上限が
+  ないときは入力を出さず、Team の Agent settings で設定するよう案内する。上限を設定する保存が `409` で断られ、
+  読み直すと Team に上限がなかったときだけ、Team の上限がないことを理由として出す。外す保存の `409` は revision の
+  競合なので、ほかの人が先に保存したことを出す。
 
 ### Definition of Ready
 
