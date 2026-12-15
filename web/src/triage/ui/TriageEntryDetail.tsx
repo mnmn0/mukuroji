@@ -13,7 +13,6 @@ import type {
   WorkItemConfiguration,
 } from '@mukuroji/contracts'
 import {
-  useEffect,
   useId,
   useMemo,
   useRef,
@@ -237,18 +236,10 @@ export function TriageEntryDetail({
     readonly draft: AcceptanceCriteriaDraft
   }>({ drafted: [], draft: { nextRowNumber: 1 } })
   /**
-   * Latest criteria and action mode, for AI adoption callbacks that run after an awaited approval and
-   * would otherwise see the values from the render that started it.
+   * Whether the operator changed the criteria since the 起票 form last drafted them. A ref, so AI adoption
+   * callbacks that run after an awaited approval see edits made while the approval was in flight.
    */
-  const latestCriteriaStateRef = useRef<{
-    /** Criteria state as last rendered. */
-    readonly criteria: typeof criteria
-    /** Action mode as last rendered. */
-    readonly actionMode: TriageActionMode | undefined
-  }>({ criteria, actionMode })
-  useEffect(() => {
-    latestCriteriaStateRef.current = { criteria, actionMode }
-  }, [criteria, actionMode])
+  const criteriaEditedRef = useRef(false)
   /** Acceptance criteria from an adopted AI draft, used instead of the template when 起票 opens for that entry. */
   const aiSuggestedCriteriaRef = useRef<{
     /** Triage entry the AI draft was made for. */
@@ -311,15 +302,17 @@ export function TriageEntryDetail({
   /**
    * Custom field values as the operator last edited them in the open 起票 form. The field editor is
    * uncontrolled, so the delegation check reads them from the form on each change; they apply only
-   * while the editor and the Work Item Type they were read from are still the ones shown.
+   * while the editor they were read from is still mounted.
    */
   const [editedAcceptCustomFields, setEditedAcceptCustomFields] = useState<{
-    /** Editor mount and Work Item Type the values were read from. */
+    /** Editor mount the values were read from. */
     readonly key: string
     /** Parsed value per applicable field, null when the operator left it empty. */
     readonly values: Readonly<Record<string, CustomFieldValue | null>>
   }>()
-  const editedAcceptCustomFieldsKey = `${acceptFieldsEditorKey}:${selectedWorkItemType?.id ?? ''}`
+  // The editor keeps a field shared by two Work Item Types mounted when the Type changes, so edits are
+  // keyed by the editor mount only and kept per field across Types.
+  const editedAcceptCustomFieldsKey = acceptFieldsEditorKey
   // Only fields of the selected Type that apply to the current Project reach the new Work Item, so
   // only those count for the delegation check.
   const delegationCustomFieldValues: Readonly<Record<string, CustomFieldValue | null>> = Object.fromEntries(
@@ -346,7 +339,10 @@ export function TriageEntryDetail({
       if (definition.type === 'formula' || !isCustomFieldApplicable(definition, fieldProjectId)) continue
       values[definition.id] = parsed.values[definition.id] ?? null
     }
-    setEditedAcceptCustomFields({ key: editedAcceptCustomFieldsKey, values })
+    setEditedAcceptCustomFields((current) => ({
+      key: editedAcceptCustomFieldsKey,
+      values: { ...(current?.key === editedAcceptCustomFieldsKey ? current.values : {}), ...values },
+    }))
   }
   const hasAcceptCustomFields = acceptCustomFieldDefinitions.some((definition) =>
     isCustomFieldApplicable(definition, projectId || undefined),
@@ -393,12 +389,14 @@ export function TriageEntryDetail({
       : aiSuggested?.entryId === view.entry.id
         ? aiSuggested.texts
         : draftTriageAcceptanceCriteria(view.entry, t)
+    criteriaEditedRef.current = false
     setCriteria({ drafted, draft: createNewWorkItemAcceptanceCriteriaDraft(drafted) })
   }
   const closeAction = () => {
     setActionMode(undefined)
     setPinnedAcceptValues(undefined)
     setEditedAcceptCustomFields(undefined)
+    criteriaEditedRef.current = false
     setActionError(false)
     setAcceptFieldErrors({})
     actionTrigger.current?.focus()
@@ -419,6 +417,8 @@ export function TriageEntryDetail({
     const cleanState = { owner: false, project: false }
     routingDirtyRef.current = cleanState
     setRoutingDirty(cleanState)
+    // Leaving 起票 drops its rows, since opening it again drafts them anew.
+    if (mode !== 'create') criteriaEditedRef.current = false
     if (mode === 'create') pinCreateForm()
     else setPinnedAcceptValues(undefined)
     setActionMode(mode)
@@ -502,20 +502,12 @@ export function TriageEntryDetail({
       )
     : undefined
 
-  /** Returns whether the open 起票 form holds criteria that differ from what was drafted for it. */
-  const hasEditedCriteria = () => {
-    const latest = latestCriteriaStateRef.current
-    if (latest.actionMode !== 'create') return false
-    const texts = (latest.criteria.draft.rows ?? []).map((row) => row.text)
-    return texts.length !== latest.criteria.drafted.length ||
-      texts.some((text, index) => text !== latest.criteria.drafted[index])
-  }
 
   /** Returns whether this AI draft would replace a locally edited routing field or criteria list. */
   const shouldConfirmTriageAdoption = (draft: AiTriageDraft) => (
     (draft.assigneeUserId !== undefined && routingDirtyRef.current.owner) ||
     (draft.projectId !== undefined && routingDirtyRef.current.project) ||
-    ((draft.acceptanceCriteria?.length ?? 0) > 0 && canCreateWorkItemFromTriage && hasEditedCriteria())
+    ((draft.acceptanceCriteria?.length ?? 0) > 0 && canCreateWorkItemFromTriage && criteriaEditedRef.current)
   )
 
   /** Copies owner, Project, and acceptance-criteria suggestions supported by the triage action contracts. */
@@ -543,12 +535,12 @@ export function TriageEntryDetail({
       // The suggested criteria replace the template draft whenever 起票 opens for this entry, and become
       // what canceling an edit restores. An open 起票 form takes them at once.
       aiSuggestedCriteriaRef.current = { entryId: entry.id, texts: suggestedCriteria }
-      if (latestCriteriaStateRef.current.actionMode === 'create') {
-        setCriteria({
-          drafted: suggestedCriteria,
-          draft: createNewWorkItemAcceptanceCriteriaDraft(suggestedCriteria),
-        })
-      }
+      // Replacing the rows while 起票 is closed is harmless: opening it drafts from the same suggestion.
+      criteriaEditedRef.current = false
+      setCriteria({
+        drafted: suggestedCriteria,
+        draft: createNewWorkItemAcceptanceCriteriaDraft(suggestedCriteria),
+      })
     }
     if (draft.assigneeUserId && entry.capabilities.canAssign) {
       setActionMode('assign')
@@ -862,13 +854,16 @@ export function TriageEntryDetail({
                     draftState={{
                       draft: criteria.draft,
                       // Canceling an edit restores the drafted criteria instead of dropping them.
-                      setDraft: (update) => setCriteria((current) => ({
+                      setDraft: (update) => {
+                        criteriaEditedRef.current = true
+                        setCriteria((current) => ({
                         ...current,
                         draft: keepInheritedAcceptanceCriteria(
-                          typeof update === 'function' ? update(current.draft) : update,
-                          current.drafted,
-                        ),
-                      })),
+                            typeof update === 'function' ? update(current.draft) : update,
+                            current.drafted,
+                          ),
+                        }))
+                      },
                     }}
                     formId={createFormId}
                     locale={locale}
