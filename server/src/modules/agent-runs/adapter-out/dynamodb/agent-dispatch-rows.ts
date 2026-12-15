@@ -126,25 +126,30 @@ export function createAgentDispatchItems(
  * @param tableName - Agent Runs table name.
  * @param partition - Team partition of the dispatch.
  * @param dispatch - Dispatch as recorded.
- * @returns The state update, conditioned on the dispatch still being `sending`, then the claim
- * delete, conditioned on the claim still naming the dispatch.
+ * @param releaseClaim - Whether the claim names the dispatch as read; a claim another dispatch
+ *   took after this one's expired, or one already deleted, is left alone.
+ * @returns The state update, conditioned on the dispatch still being `sending`, then, when
+ * releasing, the claim delete, conditioned on the claim still naming the dispatch.
  */
 export function createAgentDispatchFailureItems(
   tableName: string,
   partition: string,
   dispatch: StoredAgentDispatch,
+  releaseClaim: boolean,
 ): DispatchTransactItem[] {
-  return [
-    {
-      Update: {
-        TableName: tableName,
-        Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
-        UpdateExpression: 'SET #state = :failed',
-        ConditionExpression: '#state = :sending',
-        ExpressionAttributeNames: { '#state': 'state' },
-        ExpressionAttributeValues: { ':failed': 'failed', ':sending': 'sending' },
-      },
+  const stateUpdate: DispatchTransactItem = {
+    Update: {
+      TableName: tableName,
+      Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
+      UpdateExpression: 'SET #state = :failed',
+      ConditionExpression: '#state = :sending',
+      ExpressionAttributeNames: { '#state': 'state' },
+      ExpressionAttributeValues: { ':failed': 'failed', ':sending': 'sending' },
     },
+  }
+  if (!releaseClaim) return [stateUpdate]
+  return [
+    stateUpdate,
     {
       Delete: {
         TableName: tableName,
