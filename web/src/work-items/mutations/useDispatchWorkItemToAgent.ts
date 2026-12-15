@@ -1,0 +1,119 @@
+import { useCallback, useMemo } from 'react'
+import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { createAgentRunDispatch } from '../api/agentRuns'
+import { WorkItemConfigurationApiError } from '../api/errors'
+
+/**
+ * Why a hand-off to a GitHub Actions agent did not happen, as the action shows it.
+ *
+ * - `changed`: the Work Item, its settings, or the repository link changed, and the options were read again.
+ * - `github-rejected`: GitHub refused the event, usually because the GitHub App lacks Contents write.
+ * - `github-unavailable`: GitHub could not be reached.
+ * - `failed`: anything else, including a lost connection.
+ */
+export type AgentRunDispatchFailure = 'changed' | 'github-rejected' | 'github-unavailable' | 'failed'
+
+/** Outcome of handing a Work Item to a GitHub Actions agent. */
+export type AgentRunDispatchOutcome =
+  | {
+      /** GitHub took the event. */
+      status: 'dispatched'
+      /** `owner/repo` the event went to. */
+      repository: string
+      /** GitHub Actions page of the repository. */
+      actionsUrl: string
+    }
+  | {
+      /** The hand-off did not happen. */
+      status: 'failed'
+      /** Why. */
+      reason: AgentRunDispatchFailure
+    }
+
+/** Inputs of the hand-off mutation. */
+export type DispatchWorkItemToAgentInput = {
+  /** Session access token; nothing is sent without it. */
+  accessToken?: string
+  /** Team that owns the Work Item. */
+  teamId: string
+  /** Work Item ID. */
+  workItemId: string
+  /** Reads the dispatch options again, so the action shows the state the hand-off left. */
+  refreshOptions: () => Promise<unknown>
+}
+
+/** Codes with which the server refuses a hand-off because something it checked has changed. */
+const changedCodes = new Set(['AgentDispatchBlocked', 'AgentDispatchRepositoryNotLinked', 'AgentDispatchConflict'])
+
+/**
+ * Reports whether the server answered the request, so a retry needs a new Idempotency-Key. GitHub's
+ * refusals mark the dispatch failed, and the server refuses its key from then on.
+ *
+ * @param error - Thrown value.
+ * @returns Whether the request's key must not be reused.
+ */
+function isDefinitiveAnswer(error: unknown): boolean {
+  return error instanceof WorkItemConfigurationApiError &&
+    (error.status < 500 || error.code === 'AgentDispatchGitHubRejected' || error.code === 'AgentDispatchGitHubUnavailable')
+}
+
+/**
+ * Converts a failed hand-off to the reason the action shows.
+ *
+ * @param error - Thrown value.
+ * @returns Reason.
+ */
+function readDispatchFailure(error: unknown): AgentRunDispatchFailure {
+  if (!(error instanceof WorkItemConfigurationApiError)) return 'failed'
+  if (error.status === 409 && error.code !== undefined && changedCodes.has(error.code)) return 'changed'
+  if (error.code === 'AgentDispatchGitHubRejected') return 'github-rejected'
+  if (error.code === 'AgentDispatchGitHubUnavailable') return 'github-unavailable'
+  return 'failed'
+}
+
+/**
+ * Hands a Work Item to a coding agent on GitHub Actions. A retry after a lost connection reuses the
+ * Idempotency-Key, so the server returns the recorded dispatch instead of sending a second event;
+ * any answer from the server ends the key. The options are read again either way.
+ *
+ * @param runner - Keeps the request's Idempotency-Key for retries.
+ * @param input - Session, Work Item, and the options refresh.
+ * @param repositoryId - Repository whose workflow runs the agent.
+ * @returns The outcome.
+ */
+export async function dispatchWorkItemToAgent(
+  runner: MutationRequestRunner,
+  { accessToken, refreshOptions, teamId, workItemId }: DispatchWorkItemToAgentInput,
+  repositoryId: string,
+): Promise<AgentRunDispatchOutcome> {
+  if (!accessToken) return { status: 'failed', reason: 'failed' }
+  try {
+    const { actionsUrl, dispatch } = await runner.run(
+      `agent-run:dispatch:${teamId}:${workItemId}`,
+      repositoryId,
+      (context) => createAgentRunDispatch(accessToken, teamId, workItemId, repositoryId, context),
+      (error) => !isDefinitiveAnswer(error),
+    )
+    return { status: 'dispatched', repository: dispatch.repository, actionsUrl }
+  } catch (error) {
+    return { status: 'failed', reason: readDispatchFailure(error) }
+  } finally {
+    // A failed refresh must not change the outcome the server gave.
+    void refreshOptions().catch(() => undefined)
+  }
+}
+
+/**
+ * Returns the hand-off of one Work Item to a GitHub Actions agent.
+ *
+ * @param input - Session, Work Item, and the options refresh.
+ * @returns Function that hands the Work Item to the chosen repository and resolves to the outcome.
+ */
+export function useDispatchWorkItemToAgent(input: DispatchWorkItemToAgentInput): (repositoryId: string) => Promise<AgentRunDispatchOutcome> {
+  const runner = useMemo(() => createMutationRequestRunner(), [])
+  const { accessToken, refreshOptions, teamId, workItemId } = input
+  return useCallback(
+    (repositoryId: string) => dispatchWorkItemToAgent(runner, { accessToken, refreshOptions, teamId, workItemId }, repositoryId),
+    [accessToken, refreshOptions, runner, teamId, workItemId],
+  )
+}
