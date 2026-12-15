@@ -29,6 +29,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 1. 渡し方は 3 段にし、PR を 3 つに分ける。
    1. **dispatch（PR 1）**: member が Web で Work Item と repository を選ぶ。server は dispatch row と claim row を記録し、
       GitHub App の installation token で `POST /repos/{owner}/{repo}/dispatches`（`event_type` は `mukuroji-agent-run`）を送る。
+      送り先の `owner/repo` は link が持つ名前ではなく、repository ID を `GET /repositories/{id}` で読んだ今の名前にする。
    2. **token 交換（PR 2）**: workflow は Actions の OIDC token（`iss` は `https://token.actions.githubusercontent.com`、
       `aud` はアプリの origin）と `{ teamId, dispatchId }` を `POST /api/integrations/github/agent-token` に送る。server は
       token の署名と `repository_id` が dispatch の repository であること、`event_name` が `repository_dispatch` であることを
@@ -48,9 +49,11 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 3. claim row は sort key `agent-dispatch-claim#<sha256(workItemId)>`、`expiresAt` は `exchangeDeadline` と同じで、
    「行がない、または `expiresAt` を過ぎた」条件で put する。Agent Run の claim（`agent-run-claim#`）とは別の行にし、dispatch は
    Run の claim を取らない。Run を始めるのは agent の `start_task` である。dispatch row・claim row・Agent Run の claim がない
-   ことの ConditionCheck・Team の Agent settings の revision・Project agent policy の revision・Work Item の revision・audit event
-   `agent-run.dispatched` を 1 つの transaction で書く。判定から commit までに assignee、status、Project、設定が変われば dispatch は
-   記録されず、server は読み直して今の理由を返す。
+   ことの ConditionCheck・Team の Agent settings の revision・Project agent policy の revision・Work Item の revision・選んだ
+   repository の link（Planning table の `GITHUB_REPOSITORY#<repositoryId>`）の revision・audit event `agent-run.dispatched` を
+   1 つの transaction で書く。判定から commit までに assignee、status、Project、設定、link（外す、別の Team・Project に移す）が
+   変われば dispatch は記録されず、server は読み直して今の理由（link なら `no-linked-repository` か
+   `409 AgentDispatchRepositoryNotLinked`）を返す。
 4. 可否の判定は閉じた理由の一覧（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）を順に見て、最初に当たったものを返す。
    `github-app-not-configured`（App がない、または App がこの Workspace のものでない）→ `no-linked-repository` → `not-assignee` →
    `personal-credentials-disabled` → `not-accepting-runs` → `runtime-not-allowed`（Project が `claude-code` を許していない）→
@@ -108,7 +111,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   （GitHub が拒否したときはすぐ外れる）。
 - dispatch を記録してから GitHub に送るまでの間に API が落ちると、dispatch は `dispatched` のまま送られない。同じ key の再送も
   送り直さないので、30 分後に claim が切れてから新しい key で渡し直す。頻度は低いと見て受け入れる。
-- repository の名前を変えると、link が新しい名前に追いつくまで GitHub が dispatch を拒み、`502` になる。
+- repository の名前を変えても、dispatch は repository ID の今の名前に届く。古い名前を別の repository が使っていても、そちらには
+  送らない。installation が repository ID を読めなければ送らずに `502 AgentDispatchGitHubRejected` で断る。
 - PR 1 は Public API と MCP の tool を変えないので `CHANGELOG.md` は更新しない。PR 2 の交換 endpoint は `/api/v1` の外に置き、
   OIDC token で認証する。PR 3 で利用者ガイドを更新する。
 - 更新した文書: `docs/software-factory.md`、`docs/github-integration.md`、`docs/architecture.md`。

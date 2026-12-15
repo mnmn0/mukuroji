@@ -426,9 +426,11 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   }
 
   /**
-   * Sends one `repository_dispatch` event with the repository's installation token (ADR 0147).
+   * Sends one `repository_dispatch` event with the repository's installation token (ADR 0147). The
+   * event goes to the name the repository ID has now: after a rename, the stored name can belong
+   * to another repository.
    *
-   * @param reference - Repository and installation.
+   * @param reference - Repository ID and installation; the stored name is not used.
    * @param eventType - `event_type` the workflow filters on.
    * @param clientPayload - At most 10 string properties, none of them secret.
    */
@@ -440,9 +442,15 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (Object.keys(clientPayload).length > DISPATCH_PAYLOAD_PROPERTIES_MAX) {
       throw new GitHubIntegrationError('invalid-input', 'GitHubDispatchPayloadInvalid', 'The dispatch payload has too many properties.')
     }
+    const repository = await this.readRepositoryName(reference)
+    if (repository === null) {
+      throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', 'The installation cannot read the repository to dispatch to.', {
+        retryable: false,
+      })
+    }
     const response = await this.request(
       'POST',
-      `${repositoryPath(reference)}/dispatches`,
+      `${repositoryPath({ ...reference, repository })}/dispatches`,
       this.installation(reference),
       DISPATCH_REJECTED_STATUSES,
       { event_type: eventType, client_payload: clientPayload },
