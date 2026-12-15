@@ -604,3 +604,41 @@ test('Issue #866: drops a bar change when a reload brings another version of the
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
   expect(changes.previews).toHaveLength(0)
 })
+
+test('Issue #866: drops a calendar move when a reload brings another version of the Work Item', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  let reads = 0
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    reads += 1
+    // From the second read on, someone else has moved the roadmap into January.
+    const served = reads === 1
+      ? workItems
+      : workItems.map((workItem) => workItem.id === 'roadmap' ? { ...workItem, revision: workItem.revision + 1, schedule: createDefaultDueDateWorkItemSchedule('2027-01-08') } : workItem)
+    return route.fulfill({ json: { workItems: served } })
+  })
+  await page.goto('/teams/core-team/tasks?view=calendar')
+
+  const calendar = page.getByTestId('plan-calendar')
+  const month = calendar.getByTestId('plan-calendar-month')
+  const card = calendar.getByTestId('plan-calendar-card').filter({ hasText: 'Update the roadmap' })
+  await expect(card).toBeVisible()
+  await card.focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await expect(month).toHaveText('2027年1月')
+  await expect(calendar.locator('[data-date="2027-01-05"]').getByTestId('plan-calendar-card')).toBeFocused()
+
+  // The plan is read again without the card losing focus, as when the window regains focus.
+  const readsBefore = reads
+  // Past the ten seconds a read is reused, regaining focus reads the plan again.
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(() => reads).toBeGreaterThan(readsBefore)
+  // The move was made against the old date, so it is dropped and the month it began in comes back.
+  await expect(month).toHaveText('2026年12月')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(changes.previews).toHaveLength(0)
+})

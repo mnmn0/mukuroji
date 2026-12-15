@@ -17,6 +17,12 @@ import { addDays, type PlanRow } from '../model/planRows'
 /** Translation function used by the calendar. */
 type PlanCalendarTranslator = (key: MessageKey) => string
 
+/** A keyboard move in progress, tied to the version of the Work Item it began on. */
+type PlanCalendarMove = PlanCalendarDraft & {
+  /** Revision of the Work Item when the move began; a reload with another one drops the move. */
+  revision: number
+}
+
 /** Props of {@link PlanCalendar}. */
 export type PlanCalendarProps = {
   /** Plan lines in display order. */
@@ -52,25 +58,40 @@ export type PlanCalendarProps = {
  * @returns The month navigation, the calendar, and the list of Work Items with no dates.
  */
 export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen, onScheduleChange, today, t }: PlanCalendarProps) {
-  const [draft, setDraft] = useState<PlanCalendarDraft>()
+  const [storedDraft, setDraft] = useState<PlanCalendarMove>()
   const [dragged, setDragged] = useState<PlanRow>()
   const sectionRef = useRef<HTMLElement>(null)
   const cancelledRowKey = useRef<string | undefined>(undefined)
   // Month shown when the current keyboard move began, shown again when the move is dropped.
   const startMonth = useRef(month)
+  // A move is made against the dates the card had when it began: if a reload brings another
+  // version of the Work Item, the move is dropped rather than carried onto the new dates.
+  const draft = storedDraft && rows.some((row) => createPlanRowKey(row) === storedDraft.rowKey && row.workItem.revision === storedDraft.revision)
+    ? storedDraft
+    : undefined
+  const droppedRowKey = storedDraft && !draft ? storedDraft.rowKey : undefined
   const layout = createPlanCalendarMonth(rows, month, weekStartDay, draft)
   const editable = onScheduleChange !== undefined
   const weekdays = Array.from({ length: 7 }, (_, index) => planWeekdayKeys[(weekStartDay + index) % 7] ?? 'plan.calendar.day.sun')
 
+  // A dropped move gives back the month it began in, as Esc does, once: later month changes are
+  // the viewer's own.
+  const handledDrop = useRef<PlanCalendarMove | undefined>(undefined)
+  useEffect(() => {
+    if (!droppedRowKey || handledDrop.current === storedDraft) return
+    handledDrop.current = storedDraft
+    if (startMonth.current !== month) onMonthChange(startMonth.current)
+  }, [droppedRowKey, storedDraft, month, onMonthChange])
+
   // The card being moved is drawn in another cell, so focus follows it to its new button, and
   // back to its own day when the move is dropped.
   useEffect(() => {
-    const rowKey = draft?.rowKey ?? cancelledRowKey.current
+    const rowKey = draft?.rowKey ?? droppedRowKey ?? cancelledRowKey.current
     cancelledRowKey.current = undefined
     if (!rowKey) return
     const card = sectionRef.current?.querySelector<HTMLElement>(`[data-plan-calendar-row="${CSS.escape(rowKey)}"]`)
     card?.focus()
-  }, [draft])
+  }, [draft, droppedRowKey])
 
   /** Hands a finished change over for review. */
   const review = (row: PlanRow, operation: WorkItemScheduleOperation | undefined) => {
@@ -95,10 +116,10 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
       event.preventDefault()
       if (!current) startMonth.current = month
       if (!anchor) {
-        setDraft({ rowKey, days: 0, from: today.startsWith(month) ? today : `${month}-01` })
+        setDraft({ rowKey, revision: row.workItem.revision, days: 0, from: today.startsWith(month) ? today : `${month}-01` })
         return
       }
-      setDraft({ rowKey, days: (current?.days ?? 0) + step, ...(current?.from ? { from: current.from } : {}) })
+      setDraft({ rowKey, revision: row.workItem.revision, days: (current?.days ?? 0) + step, ...(current?.from ? { from: current.from } : {}) })
       // The card stays on screen, and so keeps the focus, when it moves into another month.
       const target = addDays(anchor, (current?.days ?? 0) + step).slice(0, 7)
       if (target !== month) onMonthChange(target)
