@@ -16,6 +16,7 @@ import {
   AGENT_SETTINGS_MAX_RESUMABLE_STATUSES,
   AGENT_SETTINGS_SCHEMA_VERSION,
   AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD,
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD,
   isArtifactRepositoryPath,
   isWorkItemCostLimitMicroUsd,
   type AgentRun,
@@ -766,7 +767,7 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
   if (value.workItemCostLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(value.workItemCostLimitMicroUsd)) {
     throw new AgentRunError(
       'validation_failed',
-      `workItemCostLimitMicroUsd must be an integer from 1 to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
+      `workItemCostLimitMicroUsd must be a multiple of ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} from ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
       { pointer: '/workItemCostLimitMicroUsd' },
     )
   }

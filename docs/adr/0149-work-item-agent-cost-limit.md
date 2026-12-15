@@ -16,7 +16,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 
 ## 決定
 
-1. Team の Agent settings に `workItemCostLimitMicroUsd`（正の整数、micro USD、省略は上限なし）を足す。通貨は USD
+1. Team の Agent settings に `workItemCostLimitMicroUsd`（micro USD、1 セント = 10,000 の倍数の正の整数、省略は上限なし）を足す。通貨は USD
    のまま換算しない（ADR 0119）。Team の設定なので保存できる人は今の Agent settings と同じ Team manager。
    Web の Agent settings panel では USD（小数 2 桁まで）で入れる。金額なので、Web の
    `GET /api/teams/:teamId/agent-settings` は設定を保存できる人（`canManage`）にだけこの値を返し、panel も

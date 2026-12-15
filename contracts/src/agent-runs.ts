@@ -57,15 +57,22 @@ export const AGENT_SETTINGS_BRIEF_MAX_BYTES = 16 * 1024
 export const AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD = 1_000_000_000_000
 
 /**
+ * Step of an AI cost limit per Work Item, in millionths of US dollars (one cent). Limits are whole
+ * cents so the Web form, which edits dollars with two decimals, can show any stored limit unchanged.
+ */
+export const AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD = 10_000
+
+/**
  * Reports whether a value is a valid AI cost limit per Work Item.
  *
  * @param value - Untrusted value.
- * @returns Whether the value is a positive integer of millionths of US dollars no larger than
- * {@link AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.
+ * @returns Whether the value is a positive whole number of cents, in millionths of US dollars,
+ * no larger than {@link AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.
  */
 export function isWorkItemCostLimitMicroUsd(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 &&
-    value <= AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD
+    value <= AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD &&
+    value % AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD === 0
 }
 
 /**
