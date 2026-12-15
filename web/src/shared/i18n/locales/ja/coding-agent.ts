@@ -35,6 +35,7 @@ export const codingAgentMessages = {
   'agents.handoff.github.loadFailed': 'GitHub の agent に渡せるかを読み込めませんでした。',
   'agents.handoff.github.retry': '渡せるかをもう一度確認',
   'agents.handoff.github.blocked.noLinkedRepository': 'Team にもこの Project にも GitHub の repository が link されていません。',
+  'agents.handoff.github.blocked.noEditAccess': 'このタスクは閲覧だけできるため、渡せません。',
   'agents.handoff.github.blocked.notAssignee': '渡せるのは担当者だけです。agent は担当者の個人 API key で動きます。',
   'agents.handoff.github.blocked.personalCredentialsDisabled': 'あなたは個人 API key を発行できないため渡せません（Workspace の設定か権限）。',
   'agents.handoff.github.blocked.notAcceptingRuns': 'Team のエージェント設定で、新しい Agent Run の受け付けが止まっています。',

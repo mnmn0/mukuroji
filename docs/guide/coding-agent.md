@@ -180,6 +180,7 @@ workflow で実装して pull request を開き、ほかの agent と同じ MCP 
 | --- | --- |
 | GitHub の repository が link されていない | 管理者に、Team かタスクの Project へ repository を link してもらう |
 | 渡せるのは担当者だけ | 担当者が渡す。agent は担当者の個人 API key で動くため |
+| 閲覧だけできるため渡せない | Project の管理者に、タスクを編集できる権限をもらう |
 | 個人 API key を発行できない | 管理者に「メンバーによる agent 用キーの発行」と自分の権限を確かめてもらう |
 | 新しい Agent Run の受け付けが止まっている | Team のエージェント設定で「新しい Agent Run を受け付ける」が on に戻るのを待つ |
 | Project のエージェント許可が Claude Code を許していない | Project の管理者に相談する（下の「ランタイムが許されていない」） |

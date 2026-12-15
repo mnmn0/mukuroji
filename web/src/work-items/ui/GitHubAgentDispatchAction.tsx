@@ -54,6 +54,7 @@ type ExplainedBlockedReason = Exclude<AgentRunDispatchBlockedReason, 'github-app
 const blockedReasonKeys: Record<ExplainedBlockedReason, MessageKey> = {
   'no-linked-repository': 'agents.handoff.github.blocked.noLinkedRepository',
   'not-assignee': 'agents.handoff.github.blocked.notAssignee',
+  'no-edit-access': 'agents.handoff.github.blocked.noEditAccess',
   'personal-credentials-disabled': 'agents.handoff.github.blocked.personalCredentialsDisabled',
   'not-accepting-runs': 'agents.handoff.github.blocked.notAcceptingRuns',
   'runtime-not-allowed': 'agents.handoff.github.blocked.runtimeNotAllowed',

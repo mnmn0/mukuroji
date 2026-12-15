@@ -35,6 +35,7 @@ export const codingAgentMessages = {
   'agents.handoff.github.loadFailed': 'Could not check whether this task can go to the GitHub agent.',
   'agents.handoff.github.retry': 'Check the GitHub agent again',
   'agents.handoff.github.blocked.noLinkedRepository': 'No GitHub repository is linked to the Team or to this Project.',
+  'agents.handoff.github.blocked.noEditAccess': 'You can view this task but not edit it, so you cannot hand it off.',
   'agents.handoff.github.blocked.notAssignee': 'Only the assignee can hand this off, because the agent works with the assignee’s personal API key.',
   'agents.handoff.github.blocked.personalCredentialsDisabled': 'You cannot issue personal API keys (Workspace policy or permissions), so you cannot hand this off.',
   'agents.handoff.github.blocked.notAcceptingRuns': 'The Team’s Agent settings stopped accepting new agent runs.',
