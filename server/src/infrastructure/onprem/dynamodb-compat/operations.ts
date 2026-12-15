@@ -145,7 +145,7 @@ export class DynamoDbCompatEngine {
    */
   private async updateItem(input: unknown): Promise<Record<string, unknown>> {
     const schema = await this.store.readSchema(requiredString(input, 'TableName'))
-    const { write, updatedNames } = prepareUpdate(schema, input)
+    const { write, updatedPaths } = prepareUpdate(schema, input)
     const returnValues = optionalString(input, 'ReturnValues') ?? 'NONE'
     if (!['NONE', 'ALL_OLD', 'ALL_NEW', 'UPDATED_OLD', 'UPDATED_NEW'].includes(returnValues)) {
       throw validation('Invalid ReturnValues')
@@ -160,9 +160,7 @@ export class DynamoDbCompatEngine {
         return next
       },
     })
-    const pick = (item: Item | undefined) => item
-      ? Object.fromEntries(Object.entries(item).filter(([name]) => updatedNames.has(name)))
-      : undefined
+    const pick = (item: Item | undefined) => item ? projectItem(item, updatedPaths) : undefined
     const attributes = returnValues === 'ALL_OLD' ? old
       : returnValues === 'ALL_NEW' ? written
         : returnValues === 'UPDATED_OLD' ? pick(old)
@@ -547,13 +545,13 @@ function preparePut(schema: TableSchema, input: unknown): PreparedWrite {
  *
  * @param schema - Table schema.
  * @param input - Update input.
- * @returns The prepared write and the top-level names the update touches.
+ * @returns The prepared write and the document paths the update touches.
  */
 function prepareUpdate(schema: TableSchema, input: unknown): {
   /** Prepared write. */
   write: PreparedWrite
-  /** Top-level attribute names the update expression touches. */
-  updatedNames: Set<string>
+  /** Document paths the update expression touches, for UPDATED_OLD and UPDATED_NEW. */
+  updatedPaths: DocumentPath[]
 } {
   const { key, itemKey } = readPrimaryKey(schema, parseItem(field(input, 'Key')), true)
   const placeholders = readPlaceholders(input)
@@ -562,10 +560,6 @@ function prepareUpdate(schema: TableSchema, input: unknown): {
   const condition = readConditionExpression(input, placeholders)
   placeholders.assertAllUsed()
   const keyNames = Object.keys(key)
-  const updatedNames = new Set(actions.flatMap((action) => {
-    const [first] = action.path
-    return first?.kind === 'name' ? [first.name] : []
-  }))
   return {
     write: {
       schema,
@@ -574,7 +568,7 @@ function prepareUpdate(schema: TableSchema, input: unknown): {
       returnOldOnFailure: readReturnOldOnFailure(input),
       apply: (current) => applyUpdate(current ?? key, actions, keyNames),
     },
-    updatedNames,
+    updatedPaths: actions.map((action) => action.path),
   }
 }
 

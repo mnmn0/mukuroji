@@ -173,6 +173,12 @@ export function parseItem(value: unknown): Item {
   return item
 }
 
+/** Largest {@link Decimal} exponent DynamoDB stores: magnitudes below 1E+126. */
+const MAX_NUMBER_EXPONENT = 126
+
+/** Smallest {@link Decimal} exponent DynamoDB stores: magnitudes from 1E-130. */
+const MIN_NUMBER_EXPONENT = -129
+
 /** A decimal number split into sign, digits and the position of the decimal point. */
 type Decimal = {
   /** `-1` for negative numbers, otherwise `1`. Zero is always positive. */
@@ -201,11 +207,12 @@ function parseDecimal(text: string): Decimal {
   const digits = all.slice(leading).replace(/0+$/u, '')
   if (digits.length === 0) return { sign: 1, digits: '', exponent: 0 }
   if (digits.length > 38) throw validation('Attempting to store more than 38 significant digits in a Number')
-  return {
-    sign: match[1] === '-' ? -1 : 1,
-    digits,
-    exponent: integer.length - leading + Number(match[4] ?? '0'),
-  }
+  const exponent = integer.length - leading + Number(match[4] ?? '0')
+  // DynamoDB numbers range from 1E-130 to 9.99…E+125 in magnitude; checking the exponent first
+  // also keeps a huge exponent from expanding into a huge string.
+  if (exponent > MAX_NUMBER_EXPONENT) throw validation('Number overflow. Attempting to store a number with magnitude larger than supported range')
+  if (exponent < MIN_NUMBER_EXPONENT) throw validation('Number underflow. Attempting to store a number with magnitude smaller than supported range')
+  return { sign: match[1] === '-' ? -1 : 1, digits, exponent }
 }
 
 /**

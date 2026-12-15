@@ -208,6 +208,69 @@ test('stops a page at about 1 MB of items and continues from LastEvaluatedKey', 
   expect([...(first.Items ?? []), ...(rest.Items ?? [])].map((item) => item.sk)).toEqual(['a', 'b', 'c', 'd'])
 })
 
+// Floci 1.5.33 returns whole top-level attributes for UPDATED_*; DynamoDB returns only the updated paths.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('returns only the updated document paths', async () => {
+  const key = { pk: 'customer#5', sk: 'order#003' }
+  await backend.documentClient.send(new PutCommand({
+    TableName: ordersTable,
+    Item: { ...key, details: { a: 1, b: 2 }, steps: ['x', 'y', 'z'] },
+  }))
+  const updatedNew = await backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'SET details.a = :a, steps[2] = :step',
+    ExpressionAttributeValues: { ':a': 10, ':step': 'last' },
+    ReturnValues: 'UPDATED_NEW',
+  }))
+  expect(updatedNew.Attributes).toEqual({ details: { a: 10 }, steps: ['last'] })
+  const updatedOld = await backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'SET details.c = :c',
+    ExpressionAttributeValues: { ':c': 3 },
+    ReturnValues: 'UPDATED_OLD',
+  }))
+  expect(updatedOld.Attributes).toBeUndefined()
+})
+
+test('projects nested members and list elements by index', async () => {
+  const key = { pk: 'customer#5', sk: 'order#004' }
+  await backend.documentClient.send(new PutCommand({
+    TableName: ordersTable,
+    Item: { ...key, details: { a: 1, b: 2 }, steps: ['x', 'y', 'last'] },
+  }))
+  const projected = await backend.documentClient.send(new GetCommand({
+    TableName: ordersTable,
+    Key: key,
+    ProjectionExpression: 'steps[2], details.b',
+  }))
+  expect(projected.Item).toEqual({ steps: ['last'], details: { b: 2 } })
+  // Floci 1.5.33 keeps only one element per list; DynamoDB keeps every projected index in order.
+  if (process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci') return
+  const elements = await backend.documentClient.send(new GetCommand({
+    TableName: ordersTable,
+    Key: key,
+    ProjectionExpression: 'steps[2], steps[0]',
+  }))
+  expect(elements.Item).toEqual({ steps: ['x', 'last'] })
+})
+
+test('stores numbers across DynamoDB magnitude range and rejects numbers outside it', async () => {
+  const smallest = '1E-130'
+  const largest = '9.9999999999999999999999999999999999999E+125'
+  await backend.client.send(new PutItemCommand({
+    TableName: ledgerTable,
+    Item: { id: { S: 'number-range' }, smallest: { N: smallest }, largest: { N: largest } },
+  }))
+  const read = await backend.client.send(new GetItemCommand({ TableName: ledgerTable, Key: { id: { S: 'number-range' } } }))
+  expect(Number(read.Item?.smallest?.N)).toBe(1e-130)
+  expect(Number(read.Item?.largest?.N)).toBe(9.9999999999999999999999999999999999999e125)
+  for (const outside of ['1E+126', '1E-131', '1e100000000']) {
+    const put = backend.client.send(new PutItemCommand({ TableName: ledgerTable, Item: { id: { S: 'number-outside' }, value: { N: outside } } }))
+    expect((await failure(put)).name).toBe('ValidationException')
+  }
+})
+
 test('treats an absent attribute named like an object property as absent', async () => {
   await backend.client.send(new PutItemCommand({
     TableName: ledgerTable,

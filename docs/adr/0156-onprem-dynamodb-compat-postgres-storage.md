@@ -27,7 +27,8 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
   TransactWriteItems は DynamoDB と同じ `CancellationReasons` を返して何も書かない。
 - TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で10分残す。
   応答が失われた後の再送は書き込みも条件の評価もせずに成功を返し、同じ token の別の request は `IdempotentParameterMismatchException` にする。
-- 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新は DynamoDB と同じく拒否する。
+- 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新、範囲外の数値（38桁超、1E-130 未満、1E+126 以上）は DynamoDB と同じく拒否する。
+  projection と UpdateItem の `UPDATED_OLD`・`UPDATED_NEW` は、map の要素と list の index をたどった文書の path ごとに切り出す。
   `Expected` などの古い引数は受け付けない。Query の `Limit` は filter の前に数え、最大 1,000 件、または item の大きさの合計が 1 MB を超えた所でページを切って `LastEvaluatedKey` を返す。
   大きさは PostgreSQL の中で足すので、1 MB を超えた先の item は API のプロセスに読み込まない。key の大きさの上限（partition 2,048、sort 1,024 バイト）も DynamoDB と同じく拒否する。
 - onprem の API は `server/src/handlers/onprem-api.ts` から起動し、`MUKUROJI_POSTGRES_URL` の PostgreSQL に Bun の組み込み client でつなぐ。

@@ -963,36 +963,89 @@ function removePath(item: Item, path: DocumentPath): void {
   else if (last.kind === 'index' && parent && 'L' in parent) parent.L.splice(last.index, 1)
 }
 
+/** Requested sub-paths below one document position, built from projected paths. */
+type ProjectionNode = {
+  /** Whether a path ends here, so the whole value is kept. */
+  whole: boolean
+  /** Requested map members by name. */
+  names: Map<string, ProjectionNode>
+  /** Requested list elements by index. */
+  indexes: Map<number, ProjectionNode>
+}
+
 /**
- * Keeps only the projected paths of an item.
+ * Creates an empty projection node.
+ *
+ * @returns A node with no requested paths.
+ */
+function projectionNode(): ProjectionNode {
+  return { whole: false, names: new Map(), indexes: new Map() }
+}
+
+/**
+ * Copies the requested parts of a value: map members by name and list elements by index, kept
+ * in index order and packed together like DynamoDB returns them.
+ *
+ * @param value - Stored value.
+ * @param node - Requested sub-paths.
+ * @returns The projected value, or `undefined` when nothing requested exists.
+ */
+function projectValue(value: AttributeValue, node: ProjectionNode): AttributeValue | undefined {
+  if (node.whole) return structuredClone(value)
+  if ('M' in value && node.names.size > 0) {
+    const projected = projectMembers(value.M, node.names)
+    return Object.keys(projected).length > 0 ? { M: projected } : undefined
+  }
+  if ('L' in value && node.indexes.size > 0) {
+    const elements = [...node.indexes.entries()]
+      .sort(([left], [right]) => left - right)
+      .flatMap(([index, child]) => {
+        const element = value.L[index]
+        const projected = element === undefined ? undefined : projectValue(element, child)
+        return projected === undefined ? [] : [projected]
+      })
+    return elements.length > 0 ? { L: elements } : undefined
+  }
+  return undefined
+}
+
+/**
+ * Copies the requested members of a map or an item.
+ *
+ * @param members - Map members or item attributes.
+ * @param names - Requested members by name.
+ * @returns The projected members.
+ */
+function projectMembers(members: Item, names: Map<string, ProjectionNode>): Item {
+  const projected: Item = {}
+  for (const [name, child] of names) {
+    const value = readAttribute(members, name)
+    const kept = value === undefined ? undefined : projectValue(value, child)
+    if (kept !== undefined) writeAttribute(projected, name, kept)
+  }
+  return projected
+}
+
+/**
+ * Keeps only the given document paths of an item, like ProjectionExpression and the
+ * UPDATED_OLD / UPDATED_NEW return values do.
  *
  * @param item - Full item.
- * @param paths - Projected paths.
+ * @param paths - Kept paths, which may go through map members and list indexes.
  * @returns The projected item.
  */
 export function projectItem(item: Item, paths: DocumentPath[]): Item {
-  const projected: Item = {}
+  const root = projectionNode()
   for (const path of paths) {
-    const value = readPath(item, path)
-    if (value === undefined) continue
-    let target: Item = projected
-    for (const [index, element] of path.entries()) {
-      if (element.kind !== 'name') {
-        throw validation('List indexes in projection expressions are not supported by the compat layer')
-      }
-      if (index === path.length - 1) {
-        writeAttribute(target, element.name, structuredClone(value))
-        break
-      }
-      const existing = readAttribute(target, element.name)
-      if (existing && 'M' in existing) {
-        target = existing.M
-      } else {
-        const child: Item = {}
-        writeAttribute(target, element.name, { M: child })
-        target = child
-      }
+    let node = root
+    for (const element of path) {
+      const children: Map<string | number, ProjectionNode> = element.kind === 'name' ? node.names : node.indexes
+      const key = element.kind === 'name' ? element.name : element.index
+      const child = children.get(key) ?? projectionNode()
+      children.set(key, child)
+      node = child
     }
+    node.whole = true
   }
-  return projected
+  return projectMembers(item, root.names)
 }
