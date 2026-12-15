@@ -337,8 +337,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が上限を上げると、行を消さなくても外れる。
   印が効いている Work Item は Run を読み直さずに断る。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
-  印には印を付けたときの Work Item の Project（`projectId`）を記録し、`projectBriefs` と同じく caller が見られる
-  Project の Work Item だけを返す。Project のない Work Item は Team を見られる caller に返す。
+  一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
+  Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていれば結果の `costLimitNotice` で handoff を report して Run を終えるよう案内する。
 - 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。

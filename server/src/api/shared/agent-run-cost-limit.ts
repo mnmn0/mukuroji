@@ -119,24 +119,25 @@ export async function enforceWorkItemAgentCostLimit(
 
 /**
  * Lists the Work Items of a Team whose reached mark is in effect, so agents can skip them before a
- * start is refused (ADR 0149). Like the check, a Team without a limit reads nothing.
+ * start is refused (ADR 0149). Like the check, a Team without a limit reads nothing. Each marked Work
+ * Item is authorized against its current state, not the Project recorded with its mark, so a Work
+ * Item that moved into a Project the caller cannot view is left out at once.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param settings - Team Agent settings read for the request.
- * @param canViewProject - Whether the caller may view a Work Item of the Project recorded with its
- * mark; undefined stands for a Work Item without a Project.
+ * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
  * @returns Work Item IDs, in sort key order, without any amount.
  */
 export async function listCostLimitedWorkItemIds(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
-  canViewProject: (projectId: string | undefined) => boolean,
+  canViewWorkItem: (workItemId: string) => Promise<boolean>,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
   const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
-  return rows
-    .filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)) && canViewProject(row.projectId))
-    .map((row) => row.workItemId)
+  const marked = rows.filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)))
+  const visible = await mapInOrderWithConcurrency(marked, usageReadConcurrency, (row) => canViewWorkItem(row.workItemId))
+  return marked.filter((_row, index) => visible[index]).map((row) => row.workItemId)
 }

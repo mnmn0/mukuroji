@@ -42,8 +42,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    MCP の `get_next_task` はこれに入る候補を `skipped`（reason `cost_limit_exceeded`）にする。金額は返さない。
    Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていれば「区切りのよいところで handoff を
    report して Run を終える」と案内する。Public API の report 応答は閉じた schema なので field を足さない。
-   印には印を付けたときの Work Item の Project を記録し、一覧は `projectBriefs` と同じく caller が見られる Project の
-   Work Item だけに絞る。Project のない Work Item は Team を見られる caller に返す。
+   一覧は、印の付いた Work Item を1件ずつ読み直し、今の Project を caller が見られる Work Item だけに絞る
+   （Run の一覧と同じ）。印に記録した Project は移動のあと次の判定まで古いので、絞り込みには使わない。
+   Project のない Work Item は Team を見られる caller に返す。読み直しは印が効いている Work Item の数だけ増える。
 6. 印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager（Team manager、
    その Work Item の Project の manager）に `agent-run-cost-limit` の通知を送る。通知と MCP の応答には金額を書かない。
    金額は ADR 0111 の閲覧範囲で Web の Run 一覧から見る。

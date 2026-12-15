@@ -1195,11 +1195,14 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       ])
       const settings = withVisibleProjectBriefs(principal, permission, resolved)
       const brief = resolveTeamAgentBrief(settings)
-      // Like the Project briefs, a cost-limited Work Item is listed only when the caller can view the
-      // Project it had when it was marked; one without a Project is listed for every Team viewer.
+      // Like the run listings, a cost-limited Work Item is listed only when the caller can view the
+      // Project it is assigned to now; one without a Project is listed for every Team viewer.
       const costLimitedWorkItemIds = await listCostLimitedWorkItemIds(
         principal.directoryId, teamId, settings,
-        (projectId) => canAccessAssignedProject(principal, permission, projectId, 'viewer'),
+        async (workItemId) => {
+          const assignedProjectId = await readAssignedProjectId(principal, teamId, workItemId)
+          return assignedProjectId !== null && canAccessAssignedProject(principal, permission, assignedProjectId, 'viewer')
+        },
       )
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows
       // every runtime is left out, so the map stays the list of Projects that narrow their runtimes.

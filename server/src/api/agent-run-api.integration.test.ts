@@ -4052,14 +4052,14 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
 
-  test('lists a marked Work Item only to callers who can view the Project it was marked in', async () => {
+  test('lists a marked Work Item only to callers who can view the Project it is in now', async () => {
     const { store, projectOptions } = await configureSpentWorkItem(5_000_000)
     projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    projectOptions.detailAssignedProjectIds = { 'task-2': 'secret' }
     limitTeamCost(store, 5_000_000)
     await expect(start('marked-in-project')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
-    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'refero' })
-    // A Work Item without a Project is listed for every Team viewer.
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', undefined, 5_000_000, new Date())
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', 'secret', 5_000_000, new Date())
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }, { projectId: 'secret', role: 'viewer' }]
     expect(await costLimitedWorkItemIds()).toEqual(['task-1', 'task-2'])
 
     // A Team viewer who cannot view Refero is not told about its Work Item.
@@ -4067,7 +4067,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await costLimitedWorkItemIds()).toEqual(['task-2'])
   })
 
-  test('moves a marked Work Item to the viewers of its new Project once a check sees it there', async () => {
+  test('follows a marked Work Item into another Project at once, before any check records the move', async () => {
     const { store, projectOptions } = await configureSpentWorkItem(5_000_000)
     projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
     limitTeamCost(store, 5_000_000)
@@ -4075,18 +4075,18 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     projectOptions.projectAccesses = [{ projectId: 'secret', role: 'viewer' }]
     expect(await costLimitedWorkItemIds()).toEqual([])
 
-    // The Work Item now belongs to Secret; the next check records that without reading the runs again.
+    // The mark still records Refero, but the list reads the Work Item as it is now.
+    projectOptions.detailAssignedProjectIds = { 'task-1': 'secret' }
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
+    expect(await costLimitedWorkItemIds()).toEqual([])
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'refero' })
+
+    // The next check brings the recorded Project up to date without reading the runs again.
     const settings = await store.getSettings(workspaceId, 'core-team')
     expect(await runWithTestAppDependencies(() =>
       markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', 'secret', settings, new Date()))).toBe('reached')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'secret', reachedLimitMicroUsd: 5_000_000 })
-    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
-
-    // Moving it out of every Project lists it for any Team viewer.
-    await runWithTestAppDependencies(() =>
-      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', undefined, settings, new Date()))
-    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).not.toHaveProperty('projectId')
-    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
 
   test('returns the Team limit in the Web settings only to those who can save them, and a manager\'s save keeps it', async () => {
