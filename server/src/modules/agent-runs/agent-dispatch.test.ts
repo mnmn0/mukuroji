@@ -66,9 +66,9 @@ describe('dispatch domain', () => {
     expect(deriveAgentDispatchId({ ...input, idempotencyKey: 'key-2' })).not.toBe(id)
   })
 
-  test('records a dispatched dispatch that may be exchanged for 30 minutes', () => {
+  test('records a sending dispatch that may be exchanged for 30 minutes once confirmed', () => {
     expect(dispatchAt()).toMatchObject({
-      state: 'dispatched',
+      state: 'sending',
       createdAt: '2026-12-15T09:00:00.000Z',
       exchangeDeadline: '2026-12-15T09:30:00.000Z',
     })
@@ -116,8 +116,9 @@ describe('dispatch domain', () => {
 
   test('lets only a repository_dispatch run of the dispatch repository exchange a pending dispatch before its deadline', () => {
     const token = { repositoryId: '42', eventName: 'repository_dispatch' }
-    const dispatch = dispatchAt()
+    const dispatch = dispatchAt({ state: 'dispatched' })
     expect(decideAgentDispatchExchange(dispatch, token, new Date('2026-12-15T09:29:59.999Z'))).toBeUndefined()
+    expect(decideAgentDispatchExchange(dispatchAt(), token, now)).toBe('not-dispatched')
     expect(decideAgentDispatchExchange(undefined, token, now)).toBe('unknown-dispatch')
     expect(decideAgentDispatchExchange(dispatch, { ...token, repositoryId: '43' }, now)).toBe('repository-mismatch')
     expect(decideAgentDispatchExchange(dispatch, { ...token, eventName: 'workflow_dispatch' }, now)).toBe('event-mismatch')
@@ -170,8 +171,12 @@ describe('in-memory dispatch store', () => {
 
   test('exchanges a dispatch once before its deadline and keeps its claim', async () => {
     const store = new InMemoryAgentRunStore()
-    const dispatch = dispatchAt()
-    store.applyTransactItems(store.createDispatchItems(dispatch))
+    const sending = dispatchAt()
+    store.applyTransactItems(store.createDispatchItems(sending))
+    const early = new Date('2026-12-15T09:01:00.000Z')
+    expect(() => store.applyTransactItems([store.createDispatchExchangeItem(sending, early)])).toThrow(InMemoryTransactionCanceledError)
+    store.applyTransactItems(store.createDispatchSentItems(sending, sending.repository))
+    const dispatch: StoredAgentDispatch = { ...sending, state: 'dispatched' }
     const late = new Date('2026-12-15T09:30:00.000Z')
     expect(() => store.applyTransactItems([store.createDispatchExchangeItem(dispatch, late)])).toThrow(InMemoryTransactionCanceledError)
 
@@ -225,7 +230,7 @@ describe('DynamoDB dispatch store', () => {
         workspaceId: 'workspace-1',
         workItemKey: 'ABC-1',
         memberId: 'demo@example.com',
-        state: 'dispatched',
+        state: 'sending',
         exchangeDeadline: '2026-12-15T09:30:00.000Z',
         usageExpiresAt: ttl,
       },
@@ -309,14 +314,26 @@ describe('DynamoDB dispatch store', () => {
     await expect(store.getDispatchClaim('workspace-1', 'core', 'task-1')).rejects.toMatchObject({ status: 503 })
   })
 
-  test('marks a dispatch failed only from dispatched and deletes the claim only while it names the dispatch', () => {
+  test('confirms a dispatch only from sending, with the name the event went to', () => {
+    const store = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
+    const dispatch = dispatchAt()
+    const [update] = store.createDispatchSentItems(dispatch, 'acme/renamed')
+    expect(update?.Update).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: `agent-dispatch#${dispatch.dispatchId}` },
+      UpdateExpression: 'SET #state = :dispatched, #repository = :repository',
+      ConditionExpression: '#state = :sending',
+      ExpressionAttributeValues: { ':dispatched': 'dispatched', ':sending': 'sending', ':repository': 'acme/renamed' },
+    })
+  })
+
+  test('marks a dispatch failed only from sending and deletes the claim only while it names the dispatch', () => {
     const store = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
     const dispatch = dispatchAt()
     const [update, remove] = store.createDispatchFailureItems(dispatch)
     expect(update?.Update).toMatchObject({
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: `agent-dispatch#${dispatch.dispatchId}` },
       UpdateExpression: 'SET #state = :failed',
-      ConditionExpression: '#state = :dispatched',
+      ConditionExpression: '#state = :sending',
     })
     expect(remove?.Delete).toMatchObject({
       ConditionExpression: '#dispatchId = :dispatchId',

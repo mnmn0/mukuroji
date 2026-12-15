@@ -144,7 +144,7 @@ function configureExchange(overrides: {
  *
  * @param store - Agent Run store.
  * @param at - Recording time; now by default.
- * @returns The dispatch.
+ * @returns The dispatch, confirmed as sent.
  */
 function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): StoredAgentDispatch {
   const dispatch = createAgentDispatch({
@@ -160,7 +160,9 @@ function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): StoredAgen
     now: at,
   })
   store.applyTransactItems(store.createDispatchItems(dispatch))
-  return dispatch
+  // GitHub took the event.
+  store.applyTransactItems(store.createDispatchSentItems(dispatch, dispatch.repository))
+  return { ...dispatch, state: 'dispatched' }
 }
 
 /**
