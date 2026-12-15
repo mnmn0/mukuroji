@@ -55,7 +55,7 @@ const originSchema: z.ZodType<WorkItemOrigin> = z.union([
   z.object({ kind: z.literal('member') }),
   z.object({
     kind: z.enum(['external-request', 'imported']),
-    channel: z.enum(['form', 'chat', 'email', 'webhook', 'manual-handoff', 'agent-run']),
+    channel: z.enum(['form', 'chat', 'email', 'webhook', 'manual-handoff', 'agent-run', 'connector']),
     review: z.object({ reviewedBy: z.string().min(1), reviewedAt: z.iso.datetime() }).optional(),
   }),
 ])

@@ -1030,6 +1030,12 @@ describe('public Agent Run service', () => {
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
     })
     const service = createCanonicalPublicAgentRunService()
+    /**
+     * Starts the Work Item from one laptop.
+     *
+     * @param key - Idempotency key, distinct for each attempt.
+     * @returns The start response.
+     */
     const start = (key: string) => runWithTestAppDependencies(() => service.start(
       credential, 'core-team', 'task-1',
       readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1' }),
@@ -1046,7 +1052,7 @@ describe('public Agent Run service', () => {
   })
 
   test('takes over a stalled run of another instance only when the Team allows it', async () => {
-    const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     // The stalled run started on a server whose clock is ahead of this one.
     const stalled = {
       ...createHeldRun('task-1', 'laptop-1'),
@@ -1093,6 +1099,18 @@ describe('public Agent Run service', () => {
       { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: 'fp', reservationId: 'reservation' },
     ))
     await expect(takeOver('laptop-2', 'take-over-0')).rejects.toMatchObject({ reason: 'agent_run_takeover_disabled' })
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    // A take over starts a new run on the text, so it waits for a person's check like a start (ADR 0148).
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true, requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    projectOptions.detailOrigin = { kind: 'external-request', channel: 'email' }
+    await expect(takeOver('laptop-2', 'take-over-unchecked')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    delete projectOptions.detailOrigin
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true,
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
@@ -1459,12 +1477,20 @@ describe('public Agent Run service', () => {
     await expect(resume('unstarted')).rejects.toMatchObject({ reason: 'invalid_transition' })
     configureUnstartedAssignedWorkItem({ statusCategory: 'started', assigneeUserId: 'sato@example.com' })
     await expect(resume('other-assignee')).rejects.toMatchObject({ reason: 'agent_run_forbidden' })
-    const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 1, resumableStatusIds: ['review'],
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
     })
     await expect(resume('not-resumable')).rejects.toMatchObject({ reason: 'not_resumable' })
+    // A resume starts a new run on the text, so it waits for a person's check like a start (ADR 0148).
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 2, resumableStatusIds: ['in-progress'], requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    projectOptions.detailOrigin = { kind: 'imported', channel: 'connector' }
+    await expect(resume('unchecked-origin')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    delete projectOptions.detailOrigin
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 2, resumableStatusIds: ['in-progress'],
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',

@@ -2,16 +2,21 @@ import { useState } from 'react'
 import type { WorkItemOrigin } from '@mukuroji/contracts'
 import type { MessageKey } from '../../shared/i18n/i18n'
 
-/** Outcome of a check: saved, or refused because the text on screen is not the saved text. */
-export type WorkItemOriginReviewResult = 'saved' | 'unsaved-edits'
+/**
+ * Outcome of a check: `sent` once the update went to the screen's save, which shows its own failure
+ * and refreshes the Work Item so the notice reads the stored check; `unsaved-edits` when nothing was
+ * sent because the text on screen is not the saved text.
+ */
+export type WorkItemOriginReviewResult = 'sent' | 'unsaved-edits'
 
 /** Props of {@link WorkItemOriginNotice}. */
 export type WorkItemOriginNoticeProps = {
   /** Origin of the Work Item's text; absent means a member wrote it. */
   origin: WorkItemOrigin | undefined
   /**
-   * Records the viewer's check; omitted when the viewer cannot edit the Work Item. Resolves to
-   * `unsaved-edits` without saving when the title or description on screen differs from the saved text.
+   * Sends the viewer's check; omitted when the viewer cannot edit the Work Item. Resolves to
+   * `unsaved-edits` without sending when the title or description on screen differs from the saved text.
+   * The notice shows the check as done only once the refreshed origin carries it.
    */
   onMarkReviewed?: () => Promise<WorkItemOriginReviewResult>
   /** Translator for the notice. */
@@ -35,7 +40,7 @@ export function WorkItemOriginNotice({ origin, onMarkReviewed, t }: WorkItemOrig
     if (!onMarkReviewed || state === 'saving') return
     setState('saving')
     try {
-      setState(await onMarkReviewed() === 'saved' ? 'idle' : 'unsaved-edits')
+      setState(await onMarkReviewed() === 'sent' ? 'idle' : 'unsaved-edits')
     } catch {
       setState('failed')
     }

@@ -579,6 +579,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         if (!resumableStatusIds.has(task.workflowStatusId)) continue
         // The server would refuse the resume, so a Project that disallows this runtime costs no read.
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
+        // The server refuses a resume until a person checks text written outside the Workspace.
+        if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
         const blockerReads = task.relationIds.filter((relation) => relation.startsWith('blockedBy:')).length
         if (resumeReads + 1 > maximumResumeReads) { skip(task.id, 'resume_unchecked'); break }
         const offer = await rateLimitedAsUndefined(async () => {

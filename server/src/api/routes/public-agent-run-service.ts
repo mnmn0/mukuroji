@@ -4,6 +4,8 @@ import {
   hasWorkItemAcceptanceCriteria,
   isWorkItemOriginUnreviewed,
   type AgentRun,
+  type AgentSettings,
+  type WorkItemOrigin,
   type CustomFieldDefinition,
   type ReportAgentRunResponse,
   type ResumeAgentRunResponse,
@@ -453,6 +455,23 @@ async function recordAnalyticsRunStart(
 }
 
 /**
+ * Refuses a new run on external text nobody checked while the Team requires a check (ADR 0148).
+ *
+ * @param settings - Team agent settings.
+ * @param origin - Origin of the Work Item's text; absent means a member wrote it.
+ * @throws AgentRunError `not_ready` with pointer `/origin` when the text still needs a check.
+ */
+function requireCheckedOrigin(settings: Pick<AgentSettings, 'requireOriginReview'>, origin: WorkItemOrigin | undefined): void {
+  if (settings.requireOriginReview && isWorkItemOriginUnreviewed(origin)) {
+    throw new AgentRunError(
+      'conflict',
+      'The Team requires a person to check text written outside the Workspace before agents start, and nobody has checked this Work Item yet.',
+      { reason: 'not_ready', pointer: '/origin' },
+    )
+  }
+}
+
+/**
  * Creates the Public API Agent Run service backed by canonical Work Items and the Agent Run store.
  *
  * @returns Agent Run service.
@@ -530,13 +549,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                   { reason: 'not_ready', pointer: '/acceptanceCriteria' },
                 )
               }
-              if (settings.requireOriginReview && isWorkItemOriginUnreviewed(current.origin)) {
-                throw new AgentRunError(
-                  'conflict',
-                  'The Team requires a person to check text written outside the Workspace before agents start, and nobody has checked this Work Item yet.',
-                  { reason: 'not_ready', pointer: '/origin' },
-                )
-              }
+              requireCheckedOrigin(settings, current.origin)
               // Every transport decides a start here, so the Project's runtime policy is applied once
               // for the Web, the Public API, and MCP alike (ADR 0137).
               const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
@@ -905,6 +918,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // A Team that stopped accepting runs reports that first, even when take over is also disabled.
       requireAcceptingNewRuns(settings)
       if (!settings.allowTakeoverAfterLeaseExpiry) throw createAgentRunTakeoverDisabledError()
+      // Every new run reads the text, so a take over also waits for a person's check (ADR 0148).
+      requireCheckedOrigin(settings, detail.issue.origin)
       // A take over starts a run of the caller's runtime, so the Project's allowlist applies (ADR 0137).
       const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
@@ -1037,6 +1052,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const settings = await store.getSettings(principal.directoryId, teamId)
       requireAcceptingNewRuns(settings)
       requireResumable(principal, detail.issue, input.expectedRevision, settings.resumableStatusIds)
+      // Every new run reads the text, so a resume also waits for a person's check (ADR 0148).
+      requireCheckedOrigin(settings, detail.issue.origin)
       // A resume starts a run of the caller's runtime, so the Project's allowlist applies (ADR 0137).
       const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,

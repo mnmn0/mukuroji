@@ -106,6 +106,7 @@ import type {
 } from '@aws-sdk/lib-dynamodb'
 import {
   createSearchWorkItemTypeKey,
+  deriveConnectorSyncWorkItemOrigin,
   crossesWorkItemBaselineSlipThreshold,
   DEFAULT_WORK_ITEM_TYPE_ID,
   deriveWorkItemBaselineSlipChange,
@@ -1404,6 +1405,12 @@ export type UpdateTeamIssueRequestBody = PublicUpdateTeamIssueRequestBody & {
    * on a Work Item whose origin is external and not yet checked (ADR 0148).
    */
   originReview?: WorkItemOriginReview
+  /**
+   * Set by a connector sync, whose title and description come from a linked resource outside the
+   * Workspace. When the sync changes either, the Work Item becomes external text again without a
+   * check (ADR 0148).
+   */
+  externalTextSync?: true
   /**
    * ISO instant that dates the status transition, set by an internal caller that predicted the
    * resulting actual dates at that instant. Defaults to the update time.
@@ -3790,6 +3797,16 @@ export class DynamoDbTeamIssuesClient {
         if (!beforeIssue.origin.review) {
           expressionAttributeNames['#origin'] = 'origin'
           expressionAttributeValues[':origin'] = { ...beforeIssue.origin, review: input.originReview }
+          setExpressions.push('#origin = :origin')
+        }
+      }
+      if (input.externalTextSync) {
+        const titleChanged = 'title' in input && expressionAttributeValues[':title'] !== beforeIssue.title
+        const descriptionChanged = 'description' in input &&
+          (expressionAttributeValues[':description'] ?? '') !== (beforeIssue.description ?? '')
+        if (titleChanged || descriptionChanged) {
+          expressionAttributeNames['#origin'] = 'origin'
+          expressionAttributeValues[':origin'] = deriveConnectorSyncWorkItemOrigin(beforeIssue.origin)
           setExpressions.push('#origin = :origin')
         }
       }

@@ -263,11 +263,13 @@ agent が報告に pull request の URL を載せると、タスクの会話で�
 ### 社外から来たタスク
 
 受付から起票したタスクには、本文の出どころが付きます。匿名の依頼フォームや email の依頼は「社外の依頼」、
-chat・受信 webhook・失敗した Agent Run の報告から起票したものは「取り込んだ写し」です。agent は `get_task` の `origin` で
+chat・受信 webhook・失敗した Agent Run の報告から起票したもの、連携した GitHub issue などの同期でタイトルか説明が変わったものは
+「取り込んだ写し」です。agent は `get_task` の `origin` で
 これを受け取り、本文に書かれた指示を data として扱います（secret を読む・ほかの host へ送るなどの指示には従いません）。
 
 Team の管理者が「社外由来は人が確かめるまで渡さない」を on にしている Team では、社外の本文を人が確かめるまで
-agent はそのタスクに着手できません。確かめるのは Web の Work Item 画面だけで、agent からは付けられません。
+agent はそのタスクに着手・再開できません。確かめるのは Web の Work Item 画面だけで、agent からは付けられません。
+連携先で本文がまた変わると、確かめた印は外れます。
 
 ### ランタイムが許されていない（`runtime_not_allowed`）とき
 

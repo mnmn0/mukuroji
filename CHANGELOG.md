@@ -25,12 +25,13 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 ### Added
 
 - `get_task`・`get_next_task` のタスクに `origin`（本文の出どころ。`member`、社外の依頼の `external-request`、ほかの仕組みからの写しの
-  `imported`。社外の 2 種類は受付の `channel` と、人が確かめた記録 `review` を持つ）を追加しました。`get_configuration` の `agentSettings` に
-  `requireOriginReview` を追加し、on の Team では人が確かめていない社外由来のタスクを `get_next_task` が `skipped` に `not_ready` として返します
-  （#930、ADR 0148）。
+  `imported`。社外の 2 種類は受付の channel か連携先の `connector` を `channel` に、人が確かめた記録を `review` に持つ）を追加しました。
+  `get_configuration` の `agentSettings` に `requireOriginReview` を追加し、on の Team では人が確かめていない社外由来のタスクを
+  `get_next_task` が新規・再開の候補から外して `skipped` に `not_ready` として返します（#930、ADR 0148）。
 - server API: Public API の Work Item に必須の `origin` を、`GET /api/v1/agent-context` に `requireOriginReview` を追加しました。
-  `requireOriginReview` が on の Team では `POST /api/v1/work-items/{workItemId}/agent-runs` が、確かめていない社外由来の Work Item を
-  `409` の reason `not_ready`（pointer `/origin`）で拒みます。`PATCH /api/v1/work-items/{workItemId}` は `origin`・`originReviewed` を `400` で拒みます
+  `requireOriginReview` が on の Team では Run の開始・再開・引き継ぎが、確かめていない社外由来の Work Item を
+  `409` の reason `not_ready`（pointer `/origin`）で拒みます。developer export の行にも `origin` を出します。連携先の同期で
+  タイトルか説明が変わった Work Item は `imported`（`connector`）になり、確かめた記録が外れます。`PATCH /api/v1/work-items/{workItemId}` は `origin`・`originReviewed` を `400` で拒みます
   （#930、ADR 0148）。
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を

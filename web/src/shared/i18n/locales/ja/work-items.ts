@@ -991,6 +991,7 @@ export const workItemsMessages = {
   'workItems.origin.channel.webhook': '受信 webhook',
   'workItems.origin.channel.manual-handoff': '手動の引き継ぎ',
   'workItems.origin.channel.agent-run': 'Agent Run の報告',
+  'workItems.origin.channel.connector': '連携先(GitHub など)',
   'workItems.origin.unreviewed': 'タイトルと説明は Workspace の外で書かれています。agent に渡す前に、secret を読む・ほかの場所へ送るといった指示が紛れていないか確かめてください。',
   'workItems.origin.reviewed': '本文は確かめ済みです。',
   'workItems.origin.markReviewed': '本文を確かめた',

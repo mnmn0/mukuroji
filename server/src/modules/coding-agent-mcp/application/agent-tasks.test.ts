@@ -592,6 +592,22 @@ describe('agent task lifecycle', () => {
     expect(await open.service.next({})).toMatchObject({ action: 'start', task: { id: 'anonymous', origin: { kind: 'external-request' } } })
   })
 
+  test('does not offer a paused external task nobody checked for resume when the Team requires a check', async () => {
+    const settings = {
+      schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
+      readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: true, projectBriefs: {}, projectAllowedRuntimes: {},
+    }
+    const rows = [task('paused', { priority: 'high', statusCategory: 'started', workflowStatusId: 'coding', origin: { kind: 'imported', channel: 'connector' } })]
+    let runReads = 0
+    const { service } = fixture(rows, {
+      async agentSettings() { return settings },
+      async latestRun() { runReads += 1; return undefined },
+    })
+    expect(await service.next({})).toMatchObject({ skipped: [{ taskId: 'paused', reason: 'not_ready' }] })
+    // The check costs no run read.
+    expect(runReads).toBe(0)
+  })
+
   test('skips tasks without acceptance criteria when the Team requires them and marks criteria by ID', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,

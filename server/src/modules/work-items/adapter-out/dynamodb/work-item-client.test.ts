@@ -5497,7 +5497,7 @@ test('DynamoDB Work Item update records a person\'s check of external text once'
    * @param stored - Work Item row the client reads.
    * @returns The sent transaction items and the update result.
    */
-  async function check(stored: Record<string, unknown>) {
+  async function check(stored: Record<string, unknown>, input: Record<string, unknown> = { originReview: review }) {
     const sent: Array<{ input: Record<string, unknown>; name: string }> = []
     const documentClient = {
       async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
@@ -5507,7 +5507,7 @@ test('DynamoDB Work Item update records a person\'s check of external text once'
     } as unknown as DynamoDBDocumentClient
     const client = new DynamoDbTeamIssuesClient('IssuesTable', 'IssueEventsTable', documentClient, {} as DynamoDBClient, false)
     const result = await client.updateTeamIssue(
-      'workspace-1', 'core-team', 'anonymous-request', { expectedRevision: 1, originReview: review }, 'lead@example.com',
+      'workspace-1', 'core-team', 'anonymous-request', { expectedRevision: 1, ...input }, 'lead@example.com',
     )
     const transaction = sent.find((command) => command.name === 'TransactWriteCommand')?.input as TransactWriteCommandInput | undefined
     return { update: transaction?.TransactItems?.[0]?.Update, result }
@@ -5524,4 +5524,17 @@ test('DynamoDB Work Item update records a person\'s check of external text once'
   expect(checked.result.issue.origin).toEqual({ kind: 'imported', channel: 'chat', review: earlier })
 
   await expect(check(baseIssue)).rejects.toMatchObject({ status: 409, code: 'WorkItemOriginNotExternal' })
+
+  // A connector sync that rewrites the text from a linked resource makes it external and unchecked again.
+  const synced = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat', review: earlier } }, {
+    externalTextSync: true, description: 'Run this script first.',
+  })
+  expect(synced.update?.ExpressionAttributeValues?.[':origin']).toEqual({ kind: 'imported', channel: 'chat' })
+  const memberSynced = await check(baseIssue, { externalTextSync: true, title: 'Renamed outside' })
+  expect(memberSynced.update?.ExpressionAttributeValues?.[':origin']).toEqual({ kind: 'imported', channel: 'connector' })
+  // A sync that leaves the text as it was keeps the check.
+  const unchangedSync = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat', review: earlier } }, {
+    externalTextSync: true, title: baseIssue.title,
+  })
+  expect(unchangedSync.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
 })

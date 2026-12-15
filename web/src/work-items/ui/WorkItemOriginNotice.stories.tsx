@@ -2,11 +2,12 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { WorkItemOriginNotice, type WorkItemOriginReviewResult } from './WorkItemOriginNotice'
 
+/** Storybook entry for the notice that marks text written outside the Workspace. */
 const meta = {
   title: 'Application/Work Items/WorkItemOriginNotice',
   component: WorkItemOriginNotice,
   args: {
-    onMarkReviewed: async (): Promise<WorkItemOriginReviewResult> => 'saved',
+    onMarkReviewed: async (): Promise<WorkItemOriginReviewResult> => 'sent',
     origin: { kind: 'external-request', channel: 'form' },
     t: createTranslator('ja'),
   },
@@ -17,6 +18,7 @@ const meta = {
 
 export default meta
 
+/** One state of the origin notice. */
 type Story = StoryObj<typeof meta>
 
 /** An anonymous request nobody has checked yet. */
@@ -37,6 +39,11 @@ export const Reviewed: Story = {
 /** Pressing the button with unsaved title or description edits asks the viewer to save first. */
 export const UnsavedEdits: Story = {
   args: { onMarkReviewed: async (): Promise<WorkItemOriginReviewResult> => 'unsaved-edits' },
+}
+
+/** Text a sync with a linked GitHub issue rewrote. */
+export const Connector: Story = {
+  args: { origin: { kind: 'imported', channel: 'connector' } },
 }
 
 /** A failed save of the check. */

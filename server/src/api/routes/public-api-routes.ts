@@ -417,7 +417,11 @@ async function readAccessibleWorkItemExportPage(
     // contributors and acceptance criteria for a re-import; the original export keeps its closed
     // Work Item schema. Remaining effort and progress have their own endpoints and stay out of both.
     items: page.issues.map((issue) => {
-      const exported = omitWorkItemExportExcludedFields(issue)
+      // A row stores only external origins; every export row names its origin (ADR 0148).
+      const exported = {
+        ...omitWorkItemExportExcludedFields(issue),
+        origin: structuredClone(issue.origin ?? MEMBER_WORK_ITEM_ORIGIN),
+      }
       return includeStructure ? exported : omitWorkItemStructureFields(exported)
     }),
     hasMore: nextContinuation !== undefined,
@@ -2820,7 +2824,8 @@ export function createCanonicalConnectorWorkItemGateway(): ConnectorWorkItemGate
           input.workspaceId,
           input.teamId,
           input.workItemId,
-          { ...configuredBody, authorizationSnapshot },
+          // The linked resource is written outside the Workspace, so new text needs a check (ADR 0148).
+          { ...configuredBody, authorizationSnapshot, externalTextSync: true },
           principal.userKey,
           createMutationAuditContext({
             workspaceId: input.workspaceId,

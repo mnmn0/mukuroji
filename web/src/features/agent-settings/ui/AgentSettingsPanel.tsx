@@ -429,22 +429,6 @@ export function AgentSettingsPanel({
                   </p>
                 </fieldset>
 
-                <fieldset className="grid gap-3" disabled={disabled}>
-                  <legend className="text-base font-semibold text-[var(--workbench-text)]">{t('agentSettings.origin.title')}</legend>
-                  <label className="flex min-h-[44px] items-center gap-3 text-sm font-semibold text-[var(--workbench-text)]">
-                    <input
-                      aria-describedby={`${idPrefix}-origin-help`}
-                      checked={draft.requireOriginReview}
-                      className="h-5 w-5 accent-[var(--workbench-primary)]"
-                      type="checkbox"
-                      onChange={(event) => onDraftChange({ ...draft, requireOriginReview: event.target.checked })}
-                    />
-                    {t('agentSettings.origin.require')}
-                  </label>
-                  <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]" id={`${idPrefix}-origin-help`}>
-                    {t('agentSettings.origin.help')}
-                  </p>
-                </fieldset>
 
                 <fieldset className="grid gap-3" disabled={disabled}>
                   <legend className="text-base font-semibold text-[var(--workbench-text)]">{t('agentSettings.triage.title')}</legend>
@@ -487,6 +471,23 @@ export function AgentSettingsPanel({
                 </fieldset>
               </div>
             ) : null}
+            {/* Unlike the workflow settings above, this needs no workflow configuration to edit. */}
+            <fieldset className="mt-6 grid gap-3" disabled={disabled}>
+              <legend className="text-base font-semibold text-[var(--workbench-text)]">{t('agentSettings.origin.title')}</legend>
+              <label className="flex min-h-[44px] items-center gap-3 text-sm font-semibold text-[var(--workbench-text)]">
+                <input
+                  aria-describedby={`${idPrefix}-origin-help`}
+                  checked={draft.requireOriginReview}
+                  className="h-5 w-5 accent-[var(--workbench-primary)]"
+                  type="checkbox"
+                  onChange={(event) => onDraftChange({ ...draft, requireOriginReview: event.target.checked })}
+                />
+                {t('agentSettings.origin.require')}
+              </label>
+              <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]" id={`${idPrefix}-origin-help`}>
+                {t('agentSettings.origin.help')}
+              </p>
+            </fieldset>
           </div>
 
           <fieldset className="grid gap-5 border-t border-[var(--workbench-border)] px-5 py-6 sm:px-7" disabled={disabled}>

@@ -991,6 +991,7 @@ export const workItemsMessages = {
   'workItems.origin.channel.webhook': 'Inbound webhook',
   'workItems.origin.channel.manual-handoff': 'Manual handoff',
   'workItems.origin.channel.agent-run': 'Agent Run report',
+  'workItems.origin.channel.connector': 'Linked resource (such as GitHub)',
   'workItems.origin.unreviewed': 'The title and description were written outside the Workspace. Before handing it to agents, check that no instruction such as reading secrets or sending data elsewhere is hidden in it.',
   'workItems.origin.reviewed': 'The text has been checked.',
   'workItems.origin.markReviewed': 'Text checked',

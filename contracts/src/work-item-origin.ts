@@ -11,6 +11,12 @@ import type { TriageSourceKind } from './triage'
  */
 export type WorkItemOriginKind = 'member' | 'external-request' | 'imported'
 
+/**
+ * Channel that carried external text in: a Triage channel, or `connector` for a linked resource such as
+ * a GitHub issue whose title or description a sync copied in.
+ */
+export type WorkItemOriginChannel = TriageSourceKind | 'connector'
+
 /** Mark that a person read a Work Item's externally written text and found it safe to hand to agents. */
 export type WorkItemOriginReview = {
   /** Member key of the person who checked the text. */
@@ -28,8 +34,8 @@ export type WorkItemOrigin =
   | {
       /** The text came from outside the Workspace. */
       kind: 'external-request' | 'imported'
-      /** Triage channel that carried the text in. */
-      channel: TriageSourceKind
+      /** Channel that carried the text in. */
+      channel: WorkItemOriginChannel
       /** Present once a person checked the text; absent while nobody has. */
       review?: WorkItemOriginReview
     }
@@ -64,6 +70,18 @@ export function deriveTriageWorkItemOrigin(source: TriageSourceKind, requesterIs
     case 'agent-run':
       return { kind: 'imported', channel: source }
   }
+}
+
+/**
+ * Derives the origin of a Work Item whose title or description a connector sync just changed. The text
+ * is new, so any earlier check no longer applies; an existing external origin keeps its kind and channel.
+ *
+ * @param current - Origin before the sync; absent means a member wrote the text.
+ * @returns The external origin without a review.
+ */
+export function deriveConnectorSyncWorkItemOrigin(current: WorkItemOrigin | undefined): WorkItemOrigin {
+  if (current === undefined || current.kind === 'member') return { kind: 'imported', channel: 'connector' }
+  return { kind: current.kind, channel: current.channel }
 }
 
 /**

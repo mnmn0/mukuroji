@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { deriveTriageWorkItemOrigin, isWorkItemOriginUnreviewed } from '@mukuroji/contracts'
+import { deriveConnectorSyncWorkItemOrigin, deriveTriageWorkItemOrigin, isWorkItemOriginUnreviewed } from '@mukuroji/contracts'
 import { isStoredWorkItemOrigin } from './work-item-origin'
 
 describe('Work Item origin', () => {
@@ -13,6 +13,14 @@ describe('Work Item origin', () => {
     }
   })
 
+  test('makes text a connector sync rewrote external and unchecked', () => {
+    expect(deriveConnectorSyncWorkItemOrigin(undefined)).toEqual({ kind: 'imported', channel: 'connector' })
+    expect(deriveConnectorSyncWorkItemOrigin({ kind: 'member' })).toEqual({ kind: 'imported', channel: 'connector' })
+    expect(deriveConnectorSyncWorkItemOrigin({
+      kind: 'external-request', channel: 'form', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' },
+    })).toEqual({ kind: 'external-request', channel: 'form' })
+  })
+
   test('holds external text until a person checks it', () => {
     expect(isWorkItemOriginUnreviewed(undefined)).toBe(false)
     expect(isWorkItemOriginUnreviewed({ kind: 'member' })).toBe(false)
@@ -24,6 +32,7 @@ describe('Work Item origin', () => {
 
   test('stores only external origins with a known channel and a complete review', () => {
     expect(isStoredWorkItemOrigin({ kind: 'external-request', channel: 'form' })).toBe(true)
+    expect(isStoredWorkItemOrigin({ kind: 'imported', channel: 'connector' })).toBe(true)
     expect(isStoredWorkItemOrigin({
       kind: 'imported', channel: 'webhook', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' },
     })).toBe(true)
@@ -34,6 +43,8 @@ describe('Work Item origin', () => {
       { kind: 'imported', channel: 'chat', extra: true },
       { kind: 'imported', channel: 'chat', review: { reviewedBy: '' , reviewedAt: '2026-06-01T00:00:00.000Z' } },
       { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: 'yesterday' } },
+      { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01' } },
+      { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T09:00:00+09:00' } },
       null,
       'external',
     ]) {
