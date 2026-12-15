@@ -310,8 +310,9 @@ export function TriageEntryDetail({
     /** Parsed value per applicable field, null when the operator left it empty. */
     readonly values: Readonly<Record<string, CustomFieldValue | null>>
   }>()
-  // The editor keeps a field shared by two Work Item Types mounted when the Type changes, so edits are
-  // keyed by the editor mount only and kept per field across Types.
+  // Each change re-reads every field shown at that moment, so a field shared by two Work Item Types
+  // keeps its edit when the Type changes, and a field that unmounts drops out and comes back with its
+  // initial value, as the editor recreates it. Keyed by the editor mount only.
   const editedAcceptCustomFieldsKey = acceptFieldsEditorKey
   // Only fields of the selected Type that apply to the current Project reach the new Work Item, so
   // only those count for the delegation check.
@@ -339,10 +340,7 @@ export function TriageEntryDetail({
       if (definition.type === 'formula' || !isCustomFieldApplicable(definition, fieldProjectId)) continue
       values[definition.id] = parsed.values[definition.id] ?? null
     }
-    setEditedAcceptCustomFields((current) => ({
-      key: editedAcceptCustomFieldsKey,
-      values: { ...(current?.key === editedAcceptCustomFieldsKey ? current.values : {}), ...values },
-    }))
+    setEditedAcceptCustomFields({ key: editedAcceptCustomFieldsKey, values })
   }
   const hasAcceptCustomFields = acceptCustomFieldDefinitions.some((definition) =>
     isCustomFieldApplicable(definition, projectId || undefined),

@@ -182,6 +182,48 @@ export const CreateWithCriteriaField: Story = {
   },
 }
 
+/** A criteria field that leaves with the Type comes back empty, and the agent check follows it. */
+export const CreateWithCriteriaFieldTypeSwitch: Story = {
+  args: {
+    workItemConfiguration: {
+      ...agentSettingsConfigurationFixture,
+      workflow: {
+        ...agentSettingsConfigurationFixture.workflow,
+        transitions: [{ fromStatusId: 'backlog', toStatusId: 'ready' }],
+      },
+      workItemTypes: [
+        {
+          ...DEFAULT_WORK_ITEM_TYPE,
+          customFieldIds: ['definition-of-done'],
+          defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
+        },
+        {
+          ...DEFAULT_WORK_ITEM_TYPE,
+          customFieldIds: [],
+          defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
+          id: 'bug',
+          name: 'Bug',
+          sortOrder: 1,
+        },
+      ],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    await userEvent.click(form.getByRole('button', { name: /Remove: Criterion 1/ }))
+    await userEvent.type(form.getByRole('textbox', { name: /Definition of done/ }), 'Customers finish provisioning')
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('move it to "Ready"')
+    const typeSelect = form.getByRole('combobox', { name: 'Work Item Type' })
+    await userEvent.selectOptions(typeSelect, 'bug')
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+    await userEvent.selectOptions(typeSelect, DEFAULT_WORK_ITEM_TYPE.id)
+    await expect(form.getByRole('textbox', { name: /Definition of done/ })).toHaveValue('')
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+  },
+}
+
 /** An agent cannot take the Work Item because the Team stopped new runs. */
 export const CreateWhileRunsStopped: Story = {
   args: { agentSettings: { ...agentSettingsFixture, acceptNewRuns: false }, explicitEntryId: 'triage-chat-1' },
