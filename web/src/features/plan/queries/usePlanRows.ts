@@ -11,6 +11,7 @@ import {
   type WorkItemBaselineProjectResult,
 } from '../../../work-items/model/workItemScheduleBaselines'
 import { useTeamWorkItemHierarchies } from '../../../work-items/queries/useTeamWorkItemHierarchies'
+import { createPlanReload } from '../model/planReload'
 import { createPlanProjectKey, createPlanRows, type PlanRowsState, type PlanScope } from '../model/planRows'
 
 /** Baselines and Project log entries of the plan's Projects, and how many Projects failed. */
@@ -72,6 +73,15 @@ export function usePlanRows(
     raidEntriesByProject: projectRecords.data?.entriesByProject ?? emptyEntries,
   }), [baselineFor, hierarchies.data, projectRecords.data, scope.kind, workItems])
 
+  const { mutate: reloadWorkItems } = workItemsQuery
+  const { mutate: reloadHierarchies } = hierarchies
+  const { mutate: reloadProjectRecords } = projectRecords
+  // One read at a time, and each caller waits for a read started after it called, so a reload
+  // after a saved change never settles with dates read before the change.
+  const retry = useMemo(() => createPlanReload(async () => {
+    await Promise.all([reloadWorkItems(), reloadHierarchies(), reloadProjectRecords()])
+  }), [reloadHierarchies, reloadProjectRecords, reloadWorkItems])
+
   return {
     rows,
     isLoading: Boolean(workItemsQuery.key) && workItemsQuery.isLoading,
@@ -79,11 +89,7 @@ export function usePlanRows(
     failedProjectCount: projectRecords.error ? projects.length : projectRecords.data?.failedCount ?? 0,
     hierarchyUnavailable: Boolean(hierarchies.error) || (hierarchies.data?.errorsByTeam.size ?? 0) > 0,
     annotationsLoading: hierarchies.isLoading || projectRecords.isLoading,
-    retry: () => {
-      void workItemsQuery.mutate()
-      void hierarchies.mutate()
-      void projectRecords.mutate()
-    },
+    retry,
   }
 }
 

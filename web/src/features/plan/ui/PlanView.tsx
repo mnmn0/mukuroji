@@ -1,5 +1,5 @@
-import type { CanonicalWorkItem } from '@mukuroji/contracts'
-import { useId } from 'react'
+import type { CanonicalWorkItem, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import {
@@ -14,6 +14,18 @@ import {
   type PlanRowsState,
   type PlanScopeKind,
 } from '../model/planRows'
+import {
+  applyPlanBarDraft,
+  canResizePlanBar,
+  createPlanScheduleOperation,
+  pixelsToPlanDays,
+  widenPlanWindowForEditing,
+  type PlanBarDraft,
+  type PlanBarEditKind,
+} from '../model/planScheduleEdit'
+import { TeamIssuesApiError } from '../../../issues/api/errors'
+import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
+import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
 /** Translation function used by the plan. */
 type PlanTranslator = (key: MessageKey) => string
@@ -48,6 +60,11 @@ export type PlanViewProps = {
   onCreate?: () => void
   /** Short "Team · Project" text of a Work Item, shown when the scope spans Projects. */
   describeWorkItem?: (workItem: CanonicalWorkItem) => string | undefined
+  /**
+   * Moves and resizes bars, with a server preview before the change is applied; without it the
+   * bars are drawn only.
+   */
+  scheduleChange?: PlanScheduleChange
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
   today: string
   /** Translation function for the current locale. */
@@ -75,11 +92,88 @@ export function PlanView({
   onOpenWorkItem,
   onCreate,
   describeWorkItem,
+  scheduleChange,
   today,
   t,
 }: PlanViewProps) {
   const projectSelectId = useId()
-  const timeline = resolvePlanWindow(plan.rows)
+  const planWindow = resolvePlanWindow(plan.rows)
+  const liveTimeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
+  const [draft, setDraft] = useState<{ rowKey: string; revision: number; draft: PlanBarDraft }>()
+  const [pending, setPending] = useState<PendingScheduleChange>()
+  const [frozenTimeline, setFrozenTimeline] = useState<PlanDateRange>()
+  const changing = draft !== undefined || pending !== undefined
+
+  // While a bar is being changed or reviewed the timeline keeps the scale it had when the change
+  // began, so annotations that arrive meanwhile do not move the bars away from the pointer.
+  if (changing && !frozenTimeline && liveTimeline) setFrozenTimeline(liveTimeline)
+  if (!changing && frozenTimeline) setFrozenTimeline(undefined)
+  const timeline = changing ? frozenTimeline ?? liveTimeline : liveTimeline
+  const sectionRef = useRef<HTMLElement>(null)
+  const previewRef = useRef<HTMLElement>(null)
+  const editedRowKey = useRef<string | undefined>(undefined)
+  const reviewing = pending !== undefined
+  const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
+  const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
+
+  // A change belongs to the scope it was made in: switching the scope drops it, so a late preview
+  // of the old scope can never be confirmed in the new one.
+  if (editedScopeKey !== scopeKey) {
+    setEditedScopeKey(scopeKey)
+    setDraft(undefined)
+    setPending(undefined)
+  }
+
+  // A change is made against the dates the bar had when it began: if a reload brings another
+  // version of the Work Item, the change is dropped rather than moved onto the new dates.
+  if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision)) {
+    setDraft(undefined)
+  }
+
+  // Focus moves into the review when it opens and back to the changed Work Item when it closes,
+  // so the keyboard flow goes on from where it was.
+  useEffect(() => {
+    if (reviewing) {
+      previewRef.current?.focus()
+      return
+    }
+    const rowKey = editedRowKey.current
+    editedRowKey.current = undefined
+    if (!rowKey) return
+    sectionRef.current?.querySelector<HTMLElement>(`[data-plan-edit-target="${CSS.escape(rowKey)}"]`)?.focus()
+  }, [reviewing])
+
+  /** Asks the server what a finished bar change would do, and shows it for confirmation. */
+  const reviewDraft = (row: PlanRow, barDraft: PlanBarDraft) => {
+    setDraft(undefined)
+    if (!scheduleChange || !row.planned) return
+    const operation = createPlanScheduleOperation(row.workItem, row.planned, barDraft)
+    if (!operation) return
+    editedRowKey.current = `${row.workItem.teamId}:${row.workItem.id}`
+    const change: PendingScheduleChange = { row, operation, status: 'loading' }
+    setPending(change)
+    scheduleChange.preview(row.workItem, operation).then(
+      (preview) => setPending((current) => current === change ? { ...change, status: 'ready', preview } : current),
+      (error: unknown) => setPending((current) => current === change
+        ? { ...change, status: error instanceof TeamIssuesApiError && error.status === 403 ? 'forbidden' : 'preview-error' }
+        : current),
+    )
+  }
+
+  /** Applies the previewed change. */
+  const confirmPending = () => {
+    if (!scheduleChange || pending?.status !== 'ready' && pending?.status !== 'save-error') return
+    const { preview } = pending
+    if (!preview) return
+    const change: PendingScheduleChange = { ...pending, status: 'saving' }
+    setPending(change)
+    scheduleChange.confirm(pending.row.workItem, pending.operation, preview).then(
+      () => setPending((current) => current === change ? undefined : current),
+      (error: unknown) => setPending((current) => current === change
+        ? { ...change, status: error instanceof PlanSchedulePreviewStaleError ? 'stale' : 'save-error' }
+        : current),
+    )
+  }
   const selectedProjectId = scope.kind === 'project' ? scope.projectId : projects[0]?.id
 
   /** Switches to another scope kind, starting a Project scope on the selected or first Project. */
@@ -91,7 +185,7 @@ export function PlanView({
   }
 
   return (
-    <section className="grid gap-3" data-testid="plan">
+    <section className="grid gap-3" data-testid="plan" ref={sectionRef}>
       <div className="flex flex-wrap items-center gap-3">
         {onScopeChange ? (
           <div
@@ -161,7 +255,7 @@ export function PlanView({
       {plan.failedProjectCount > 0 ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-project-records-unavailable" role="status">
           <span>{t('plan.projectRecordsUnavailable').replace('{count}', String(plan.failedProjectCount))}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={plan.retry} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -169,10 +263,25 @@ export function PlanView({
       {plan.hierarchyUnavailable ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-hierarchy-unavailable" role="status">
           <span>{t('plan.hierarchyUnavailable')}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={plan.retry} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
+      ) : null}
+      {pending ? (
+        <PlanSchedulePreview
+          ref={previewRef}
+          change={pending}
+          onCancel={() => setPending(undefined)}
+          onConfirm={confirmPending}
+          reloadFailed={Boolean(plan.error)}
+          rows={plan.rows}
+          t={t}
+          today={today}
+        />
+      ) : null}
+      {scheduleChange && plan.rows.some((row) => row.planned) ? (
+        <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
       ) : null}
       {plan.annotationsLoading && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-annotations-loading" role="status">
@@ -186,7 +295,7 @@ export function PlanView({
           role="alert"
         >
           <span>{t('plan.loadError')}</span>
-          <button className="min-h-[44px] px-3 font-semibold" onClick={plan.retry} type="button">
+          <button className="min-h-[44px] px-3 font-semibold" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -210,23 +319,180 @@ export function PlanView({
             {timeline ? <PlanTimelineHeader timeline={timeline} today={today} /> : <span>{t('plan.column.timeline')}</span>}
           </div>
           <ul className="min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows">
-            {plan.rows.map((row) => (
-              <li className="border-b border-[var(--workbench-border)] last:border-b-0" key={`${row.workItem.teamId}:${row.workItem.id}`}>
-                <PlanLine
-                  {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
-                  onOpen={() => onOpenWorkItem(row.workItem)}
-                  row={row}
-                  t={t}
-                  today={today}
-                  {...(timeline ? { timeline } : {})}
-                />
-              </li>
-            ))}
+            {plan.rows.map((row) => {
+              const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
+              const editable = Boolean(scheduleChange && row.planned && !pending)
+              return (
+                // The scope is part of the key, so a drag begun in another scope never carries over.
+                <li className="border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
+                  <PlanLine
+                    {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
+                    onOpen={() => onOpenWorkItem(row.workItem)}
+                    row={row}
+                    t={t}
+                    today={today}
+                    {...(timeline ? { timeline } : {})}
+                    {...(editable ? {
+                      edit: {
+                        ...(draft?.rowKey === rowKey && draft.revision === row.workItem.revision ? { draft: draft.draft } : {}),
+                        onDraft: (next: PlanBarDraft | undefined) => setDraft(next ? { rowKey, revision: row.workItem.revision, draft: next } : undefined),
+                        onCommit: (next: PlanBarDraft) => reviewDraft(row, next),
+                      },
+                    } : {})}
+                  />
+                </li>
+              )
+            })}
           </ul>
         </div>
       )}
     </section>
   )
+}
+
+/** Bar editing of one plan line. */
+type PlanBarEdit = {
+  /** Change being made to this line's bar, before it is reviewed. */
+  draft?: PlanBarDraft
+  /** Shows a change while it is being made, or drops it. */
+  onDraft: (draft: PlanBarDraft | undefined) => void
+  /** Finishes a change and asks for its review. */
+  onCommit: (draft: PlanBarDraft) => void
+}
+
+/** A finished bar change while it is previewed, confirmed, or failed. */
+type PendingScheduleChange = {
+  /** Line whose bar was changed. */
+  row: PlanRow
+  /** Schedule operation sent to the server. */
+  operation: WorkItemScheduleOperation
+  /**
+   * Where the change is: being previewed, ready to confirm, being saved, failed, refused because
+   * the viewer may not change this Work Item, or refused because the Work Items changed after the
+   * preview, which only starting over can fix.
+   */
+  status: 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'stale'
+  /** What the server says the change does, once previewed. */
+  preview?: WorkItemScheduleChangePreview
+}
+
+/** Props of {@link PlanSchedulePreview}. */
+type PlanSchedulePreviewProps = {
+  /** Change to review. */
+  change: PendingScheduleChange
+  /** Plan lines, used to name the Work Items a change pushes. */
+  rows: readonly PlanRow[]
+  /** Applies the change. */
+  onConfirm: () => void
+  /** Drops the change. */
+  onCancel: () => void
+  /** Whether reading the plan again failed, so a stale change cannot say the plan was reloaded. */
+  reloadFailed: boolean
+  /** Panel element, focused when the review opens. */
+  ref?: Ref<HTMLElement>
+  /** Today as `YYYY-MM-DD`. */
+  today: string
+  /** Translation function. */
+  t: PlanTranslator
+}
+
+/**
+ * Shows what a bar change does before it is applied: the new dates of the changed Work Item, how
+ * many following Work Items move with it, and whether dependencies keep it from applying.
+ *
+ * @param props - Change, lines, and callbacks.
+ * @returns The review panel.
+ */
+function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, today, t, ref }: PlanSchedulePreviewProps) {
+  const { preview, row, status } = change
+  const direct = preview?.impacts.find((impact) => impact.kind === 'direct')
+  const dependents = preview?.impacts.filter((impact) => impact.kind === 'dependency') ?? []
+  const blocked = (preview?.conflicts.length ?? 0) > 0
+  const before = direct ? scheduleRange(direct.before) : row.planned
+  const after = direct ? scheduleRange(direct.after) : undefined
+  return (
+    <section
+      aria-label={t('plan.edit.previewTitle')}
+      ref={ref}
+      tabIndex={-1}
+      className="grid gap-2 rounded-lg border border-[var(--workbench-primary-border)] bg-[var(--workbench-primary-surface)] px-4 py-3 text-sm"
+      data-testid="plan-schedule-preview"
+    >
+      <h2 className="font-semibold">{t('plan.edit.previewTitle')}</h2>
+      <div aria-live="polite" role="status">
+        {status === 'loading' ? <p>{t('plan.edit.previewLoading')}</p> : null}
+        {status === 'preview-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.previewError')}</p> : null}
+        {status === 'forbidden' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-forbidden">{t('plan.edit.forbidden')}</p> : null}
+        {status === 'saving' ? <p>{t('plan.edit.saving')}</p> : null}
+        {status === 'save-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.saveError')}</p> : null}
+        {status === 'stale' ? (
+          <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-stale">
+            {t(reloadFailed ? 'plan.edit.staleReloadError' : 'plan.edit.stale')}
+          </p>
+        ) : null}
+      </div>
+      {before && after ? (
+        <p data-testid="plan-schedule-preview-direct">
+          {t('plan.edit.direct')
+            .replace('{title}', row.workItem.title)
+            .replace('{before}', formatRange(before, today))
+            .replace('{after}', formatRange(after, today))}
+        </p>
+      ) : null}
+      {dependents.length > 0 ? (
+        <div>
+          <p>{t('plan.edit.dependents').replace('{count}', String(dependents.length))}</p>
+          <ul className="list-disc pl-5" data-testid="plan-schedule-preview-dependents">
+            {dependents.map((impact) => {
+              const dependent = rows.find((candidate) =>
+                candidate.workItem.teamId === impact.teamId && candidate.workItem.id === impact.workItemId)
+              const range = scheduleRange(impact.after)
+              return (
+                <li key={`${impact.teamId}:${impact.workItemId}`}>
+                  {dependent?.workItem.title ?? impact.workItemId}
+                  {range ? `: ${formatRange(range, today)}` : ''}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ) : null}
+      {blocked ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-conflicts">{t('plan.edit.conflicts')}</p> : null}
+      <div className="flex flex-wrap gap-2">
+        <button
+          className="workbench-button-primary min-h-[44px] px-4 font-semibold"
+          data-testid="plan-schedule-confirm"
+          disabled={blocked || !preview || status === 'saving' || status === 'loading' || status === 'stale'}
+          onClick={onConfirm}
+          type="button"
+        >
+          {t('plan.edit.confirm')}
+        </button>
+        <button
+          className="workbench-button-secondary min-h-[44px] px-4 font-semibold"
+          data-testid="plan-schedule-cancel"
+          disabled={status === 'saving'}
+          onClick={onCancel}
+          type="button"
+        >
+          {t('plan.edit.cancel')}
+        </button>
+      </div>
+    </section>
+  )
+}
+
+/**
+ * Reads the range a schedule covers; a deadline or milestone alone is a one-day range.
+ *
+ * @param schedule - Schedule to read.
+ * @returns The range, or undefined when unscheduled.
+ */
+function scheduleRange(schedule: CanonicalWorkItem['schedule']): PlanDateRange | undefined {
+  const endDate = resolveTaskScheduleEndDate(schedule)
+  if (!endDate) return undefined
+  const startDate = resolveTaskScheduleStartDate(schedule)
+  return { startDate: startDate && startDate <= endDate ? startDate : endDate, endDate }
 }
 
 /** Props of {@link PlanLine}. */
@@ -241,26 +507,34 @@ type PlanLineProps = {
   today: string
   /** Opens the Work Item. */
   onOpen: () => void
+  /** Bar editing of the line, when its schedule can be changed. */
+  edit?: PlanBarEdit
   /** Translation function. */
   t: PlanTranslator
 }
 
 /**
- * Renders one plan line as a button that opens the Work Item.
+ * Renders one plan line: a button that opens the Work Item, and the timeline beside it.
  *
  * @param props - Line, timeline range, and callbacks.
  * @returns The WBS number, title, assignee, dates, and the timeline bars.
  */
-function PlanLine({ row, timeline, context, today, onOpen, t }: PlanLineProps) {
+function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
-  const dates = row.planned ? formatRange(row.planned, today) : t('plan.unscheduled')
+  // While a bar is being changed, the dates follow it, even past the edge of the timeline.
+  const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.workItem, row.planned, edit.draft) : row.planned
+  const dates = shown ? formatRange(shown, today) : t('plan.unscheduled')
   const delay = describeBaselineDelay(row.baselineEndDelayDays, t)
 
   return (
-    <button
-      className="grid min-h-[44px] w-full grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-center gap-x-3 px-3 py-2 text-left text-sm text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1"
+    <div
+      className="grid min-h-[44px] w-full grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-center gap-x-3 px-3 py-2 text-sm text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1"
       data-testid="plan-row"
+    >
+    <button
+      className="col-span-4 grid grid-cols-subgrid items-center text-left max-[980px]:col-span-1 max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1"
+      data-testid="plan-row-open"
       onClick={onOpen}
       type="button"
     >
@@ -299,9 +573,26 @@ function PlanLine({ row, timeline, context, today, onOpen, t }: PlanLineProps) {
       <span className="hidden text-xs text-[var(--workbench-muted)] max-[980px]:block">
         {[assignee, dates, delay?.text].filter(Boolean).join(' · ')}
       </span>
-      {timeline ? <PlanTrack row={row} t={t} today={today} timeline={timeline} /> : <span />}
     </button>
+      {timeline ? <PlanTrack {...(edit ? { edit } : {})} onOpen={onOpen} row={row} t={t} today={today} timeline={timeline} /> : <span />}
+    </div>
   )
+}
+
+/** A pointer drag of a bar, measured against the timeline as it was when the drag began. */
+type PlanBarGesture = {
+  /** Whether the bar or its end is dragged. */
+  kind: PlanBarEditKind
+  /** Pointer position where the drag began. */
+  startX: number
+  /** Whole days moved so far. */
+  days: number
+  /** Width of the timeline when the drag began. */
+  trackWidth: number
+  /** Range the timeline covered when the drag began. */
+  timeline: PlanDateRange
+  /** Revision of the Work Item when the drag began; a reload with another one drops the drag. */
+  revision: number
 }
 
 /** Props of {@link PlanTrack}. */
@@ -312,6 +603,10 @@ type PlanTrackProps = {
   timeline: PlanDateRange
   /** Today as `YYYY-MM-DD`. */
   today: string
+  /** Opens the Work Item when the timeline is clicked outside an editable bar. */
+  onOpen: () => void
+  /** Bar editing, when the schedule can be changed. */
+  edit?: PlanBarEdit
   /** Translation function. */
   t: PlanTranslator
 }
@@ -320,20 +615,108 @@ type PlanTrackProps = {
  * Draws one line's bars: the planned bar, the baseline under it, and each pending change as a
  * dashed outline.
  *
- * @param props - Line and timeline range.
+ * With editing, the planned bar is a button: dragging it moves the dates, dragging its right end
+ * changes the end date, and the arrow keys do the same a day at a time before Enter reviews the
+ * change.
+ *
+ * @param props - Line, timeline range, and editing callbacks.
  * @returns The timeline cell of the line.
  */
-function PlanTrack({ row, timeline, today, t }: PlanTrackProps) {
+function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
   const todayInWindow = today >= timeline.startDate && today <= timeline.endDate
+  const trackRef = useRef<HTMLSpanElement>(null)
+  const gesture = useRef<PlanBarGesture>(undefined)
+  const stopEscapeListener = useRef<(() => void) | undefined>(undefined)
+
+  // A drag still in progress when the line goes away stops listening for Esc.
+  useEffect(() => () => stopEscapeListener.current?.(), [])
+
+  /** Drops the drag in progress and the change it made. */
+  const cancelDrag = () => {
+    stopEscapeListener.current?.()
+    stopEscapeListener.current = undefined
+    if (!gesture.current) return
+    gesture.current = undefined
+    edit?.onDraft(undefined)
+  }
+  const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.workItem, row.planned, edit.draft) : row.planned
+  const resizable = canResizePlanBar(row.workItem)
+
+  /** Starts dragging the bar, or its end. */
+  const startDrag = (event: PointerEvent<HTMLElement>, kind: PlanBarEditKind) => {
+    if (!edit || event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    // The scale is fixed for the whole drag, so a reload that widens the timeline does not change
+    // how far the same pointer movement moves the bar.
+    gesture.current = { kind, startX: event.clientX, days: 0, trackWidth: trackRef.current?.clientWidth ?? 0, timeline, revision: row.workItem.revision }
+    edit.onDraft({ kind, days: 0 })
+    stopEscapeListener.current?.()
+    /** Cancels the drag when Esc is pressed, wherever the focus is. */
+    const onKeyDown = (keyEvent: globalThis.KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      cancelDrag()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    stopEscapeListener.current = () => window.removeEventListener('keydown', onKeyDown)
+  }
+
+  /** Follows the pointer in whole days. */
+  const moveDrag = (event: PointerEvent<HTMLElement>) => {
+    const current = gesture.current
+    if (!edit || !current) return
+    if (current.revision !== row.workItem.revision) {
+      cancelDrag()
+      return
+    }
+    const days = pixelsToPlanDays(event.clientX - current.startX, current.trackWidth, current.timeline)
+    if (days === current.days) return
+    gesture.current = { ...current, days }
+    edit.onDraft({ kind: current.kind, days })
+  }
+
+  /** Ends the drag and reviews the change, if the bar moved. */
+  const endDrag = (event: PointerEvent<HTMLElement>) => {
+    const current = gesture.current
+    if (!edit || !current) return
+    event.stopPropagation()
+    gesture.current = undefined
+    stopEscapeListener.current?.()
+    stopEscapeListener.current = undefined
+    if (current.days === 0 || current.revision !== row.workItem.revision) edit.onDraft(undefined)
+    else edit.onCommit({ kind: current.kind, days: current.days })
+  }
+
+  /** Moves the bar or its end a day at a time from the keyboard. */
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!edit) return
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+    if (step !== 0) {
+      event.preventDefault()
+      const kind: PlanBarEditKind = event.shiftKey && resizable ? 'resize' : 'move'
+      const days = edit.draft?.kind === kind ? edit.draft.days + step : step
+      edit.onDraft(days === 0 ? undefined : { kind, days })
+    } else if (event.key === 'Enter' && edit.draft) {
+      event.preventDefault()
+      edit.onCommit(edit.draft)
+    } else if (event.key === 'Escape' && edit.draft) {
+      event.preventDefault()
+      edit.onDraft(undefined)
+    }
+  }
+
   return (
-    <span className="block">
+    <span className="block" onClick={onOpen}>
       {/* The bars are drawn only; the baseline range is read out here. */}
       {row.baseline ? (
         <span className="sr-only">{t('plan.baselineRange').replace('{range}', formatRange(row.baseline, today))}</span>
       ) : null}
-      <span aria-hidden="true" className="relative block h-7 max-[980px]:h-4" data-testid="plan-track">
+      <span className="relative block h-7 max-[980px]:h-4" data-testid="plan-track" ref={trackRef}>
         {todayInWindow ? (
           <span
+            aria-hidden="true"
             className="absolute inset-y-0 w-px bg-[var(--workbench-border-strong)]"
             style={{ left: `${placePlanBar({ startDate: today, endDate: today }, timeline).left}%` }}
             title={t('plan.today')}
@@ -341,21 +724,49 @@ function PlanTrack({ row, timeline, today, t }: PlanTrackProps) {
         ) : null}
         {row.pendingChanges.map((change) => change.proposed ? (
           <span
+            aria-hidden="true"
             className="absolute top-0.5 h-3.5 rounded-sm border border-dashed border-[var(--workbench-primary)] bg-[var(--workbench-primary-surface)] max-[980px]:h-2.5"
             data-testid="plan-bar-pending"
             key={`${change.changeRequestId}:${change.type}`}
             style={barStyle(change.proposed, timeline)}
           />
         ) : null)}
-        {row.planned ? (
+        {shown && edit ? (
+          <button
+            aria-label={t(resizable ? 'plan.edit.barLabel' : 'plan.edit.barLabelMoveOnly').replace('{title}', row.workItem.title)}
+            className={`absolute top-0 flex h-4.5 cursor-grab touch-none rounded-sm bg-[var(--workbench-text)] outline-offset-2 active:cursor-grabbing max-[980px]:h-2.5 ${edit.draft ? 'opacity-70 ring-2 ring-[var(--workbench-primary)]' : ''}`}
+            data-plan-edit-target={`${row.workItem.teamId}:${row.workItem.id}`}
+            data-testid="plan-bar-planned"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={handleKeyDown}
+            onPointerCancel={cancelDrag}
+            onPointerDown={(event) => startDrag(event, 'move')}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            style={barStyle(shown, timeline)}
+            type="button"
+          >
+            {/* The handle sits just past the end, so even a one-day bar keeps its whole body for moving. */}
+            {resizable ? (
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 left-full w-2 cursor-ew-resize rounded-r-sm bg-[var(--workbench-primary)] max-[980px]:hidden"
+                data-testid="plan-bar-resize"
+                onPointerDown={(event) => startDrag(event, 'resize')}
+              />
+            ) : null}
+          </button>
+        ) : shown ? (
           <span
+            aria-hidden="true"
             className="absolute top-1 h-2.5 rounded-sm bg-[var(--workbench-text)] max-[980px]:top-0.5 max-[980px]:h-1.5"
             data-testid="plan-bar-planned"
-            style={barStyle(row.planned, timeline)}
+            style={barStyle(shown, timeline)}
           />
         ) : null}
         {row.baseline ? (
           <span
+            aria-hidden="true"
             className="absolute bottom-1 h-1 rounded-sm bg-[var(--workbench-muted-soft)] max-[980px]:bottom-0"
             data-testid="plan-bar-baseline"
             style={barStyle(row.baseline, timeline)}
@@ -418,6 +829,8 @@ function listMonthStarts(timeline: PlanDateRange): string[] {
       month = 1
       year += 1
     }
+    // Dates end with the year 9999, and a five-digit year would sort before the end date.
+    if (year > 9999) break
     const date = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`
     if (date > timeline.endDate) break
     months.push(date)

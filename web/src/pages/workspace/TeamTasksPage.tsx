@@ -5,6 +5,7 @@ import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
 import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
 import { PlanView } from '../../features/plan/ui/PlanView'
 import { createTranslator } from '../../shared/i18n/i18n'
@@ -36,6 +37,11 @@ export function TeamTasksPage() {
     [projects, searchParams, teamId],
   )
   const plan = usePlanRows(workspace.accessToken, scope, includeCompleted, workspace.canLoadWorkspaceData && Boolean(team))
+  const scheduleChange = usePlanScheduleChange({
+    accessToken: workspace.accessToken,
+    guardEnterpriseSession: workspace.guardEnterpriseSession,
+    refresh: plan.retry,
+  })
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
 
   /** Describes where a Work Item belongs, as "Team · Project". */
@@ -70,7 +76,7 @@ export function TeamTasksPage() {
           includeCompleted={includeCompleted}
           onIncludeCompletedChange={setIncludeCompleted}
           onOpenWorkItem={workspace.onOpenTask}
-          {...(team && canMutateWorkspaceContent(currentUser) ? { onCreate: startCreate } : {})}
+          {...(team && canMutateWorkspaceContent(currentUser) ? { onCreate: startCreate, scheduleChange } : {})}
           onScopeChange={changeScope}
           plan={plan}
           projects={projects}

@@ -118,8 +118,8 @@ export type PlanRowsState = {
   hierarchyUnavailable: boolean
   /** Whether the WBS, baselines, or pending changes are still loading while the lines are shown. */
   annotationsLoading: boolean
-  /** Reads the Work Items and their annotations again. */
-  retry: () => void
+  /** Reads the Work Items and their annotations again; settles once the reads are done. */
+  retry: () => Promise<void>
 }
 
 /** Inputs of {@link createPlanRows}, all of them already filtered to what the viewer may read. */
@@ -248,7 +248,7 @@ export function countDaysBetween(from: string, to: string): number {
  * @param days - Days to add; negative moves back.
  * @returns The new date as `YYYY-MM-DD`.
  */
-function addDays(date: string, days: number): string {
+export function addDays(date: string, days: number): string {
   return new Date(toUtcTime(date) + days * 86_400_000).toISOString().slice(0, 10)
 }
 
