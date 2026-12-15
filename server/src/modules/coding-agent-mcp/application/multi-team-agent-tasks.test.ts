@@ -101,6 +101,11 @@ function teamApi(teamId: string, tasks: AgentTask[], runs: AgentRunRecord[] = []
         brief: `${teamId} brief`, projectBriefs, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
       }
     },
+    /**
+     * Reads the Team's tasks whose AI cost reached their limit, as the MCP does after a report.
+     *
+     * @returns No tasks; these tests do not exercise the cost limit.
+     */
     async costLimitedWorkItemIds() { return [] },
     async acceptanceCriteria() { return [] },
     async effort() { return undefined },

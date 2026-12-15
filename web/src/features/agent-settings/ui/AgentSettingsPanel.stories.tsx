@@ -142,6 +142,26 @@ export const OverLimit: Story = {
   },
 }
 
+/** Saved settings that limit the AI cost of each Work Item to 12.50 USD. */
+const costLimitedSettings: AgentSettings = { ...agentSettingsFixture, workItemCostLimitMicroUsd: 12_500_000 }
+
+/** A Team manager reads the saved AI cost limit per Work Item as a USD amount. */
+export const CostLimitSaved: Story = {
+  args: {
+    draft: createAgentSettingsDraft(costLimitedSettings),
+    settings: costLimitedSettings,
+  },
+}
+
+/** An AI cost limit with more than two decimals is explained under the field and blocks the save. */
+export const CostLimitInvalid: Story = {
+  args: {
+    draft: { ...createAgentSettingsDraft(costLimitedSettings), workItemCostLimitUsd: '12.345' },
+    isDirty: true,
+    settings: costLimitedSettings,
+  },
+}
+
 /** A Team whose settings were never saved, without Projects or selected statuses. */
 export const Defaults: Story = {
   args: {
