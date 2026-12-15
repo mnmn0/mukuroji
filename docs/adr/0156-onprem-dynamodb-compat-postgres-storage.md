@@ -24,6 +24,8 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
 - 書き込みは、触る key をすべて並べ替えて `pg_advisory_xact_lock` を取り、今の item を読み、条件式を評価してから書く。
   まだない item の key も lock するので、同じ key への作成の競合でも片方だけが通る。1つの API call が1つの PostgreSQL transaction になり、
   TransactWriteItems は DynamoDB と同じ `CancellationReasons` を返して何も書かない。
+- TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で10分残す。
+  応答が失われた後の再送は書き込みも条件の評価もせずに成功を返し、同じ token の別の request は `IdempotentParameterMismatchException` にする。
 - 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新は DynamoDB と同じく拒否する。
   `Expected` などの古い引数は受け付けない。Query の `Limit` は filter の前に数え、最大 1,000 件でページを切って `LastEvaluatedKey` を返す。
 - onprem の API は `server/src/handlers/onprem-api.ts` から起動し、`MUKUROJI_POSTGRES_URL` の PostgreSQL に Bun の組み込み client でつなぐ。
