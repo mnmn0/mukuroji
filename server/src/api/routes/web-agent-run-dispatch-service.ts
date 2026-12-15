@@ -194,8 +194,8 @@ export async function createWebAgentRunDispatch(
     if (!(error instanceof AgentRunError)) throw error
     return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId)
   }
-  await sendAgentDispatch(dispatch, auditContext)
-  return toDispatchResponse(dispatch)
+  const repository = await sendAgentDispatch(dispatch, auditContext)
+  return toDispatchResponse(await recordDispatchRepository(dispatch, repository))
 }
 
 /**
@@ -298,13 +298,14 @@ async function explainDispatchCommitFailure(
  *
  * @param dispatch - Recorded dispatch.
  * @param auditContext - Audit context of the request.
+ * @returns `owner/repo` the event went to, which differs from the recorded name after a rename.
  * @throws AgentDispatchError when GitHub did not take the event.
  */
-async function sendAgentDispatch(dispatch: StoredAgentDispatch, auditContext: MutationAuditContext): Promise<void> {
+async function sendAgentDispatch(dispatch: StoredAgentDispatch, auditContext: MutationAuditContext): Promise<string> {
   const origin = loadServerConfig().webAppOrigins[0]
   try {
     // The payload names the dispatch only; the credential is exchanged for it later (ADR 0147).
-    await workItemDependencies.githubIntegration.dispatcher.dispatchRepositoryEvent(
+    return await workItemDependencies.githubIntegration.dispatcher.dispatchRepositoryEvent(
       { installationId: dispatch.installationId, repositoryId: dispatch.repositoryId, repository: dispatch.repository },
       AGENT_DISPATCH_EVENT_TYPE,
       {
@@ -319,6 +320,30 @@ async function sendAgentDispatch(dispatch: StoredAgentDispatch, auditContext: Mu
     await recordAgentDispatchFailure(dispatch, auditContext)
     throw toDispatchSendError(error)
   }
+}
+
+/**
+ * Records the name the event went to when the repository was renamed after it was linked, so the
+ * response and its replays point at the repository whose workflow started. A failure to record it
+ * is logged: the event was sent, and the response still names where it went.
+ *
+ * @param dispatch - Dispatch as recorded.
+ * @param repository - `owner/repo` the event went to.
+ * @returns The dispatch with the name the event went to.
+ */
+async function recordDispatchRepository(dispatch: StoredAgentDispatch, repository: string): Promise<StoredAgentDispatch> {
+  if (repository === dispatch.repository) return dispatch
+  const store = workItemDependencies.agentRuns
+  const items = store.createDispatchRepositoryItems(dispatch, repository)
+  try {
+    await store.commit(items, items.length)
+  } catch (error) {
+    console.error('Recording the renamed repository of an agent dispatch failed.', {
+      dispatchId: dispatch.dispatchId,
+      error: error instanceof Error ? error.name : 'unknown',
+    })
+  }
+  return { ...dispatch, repository }
 }
 
 /**

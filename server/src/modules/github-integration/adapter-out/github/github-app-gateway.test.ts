@@ -228,7 +228,8 @@ test('sends a repository dispatch to the name its repository ID has now', async 
   const payload = { teamId: 'core', workItemId: 'task-1', dispatchId: 'dsp_1' }
 
   // The link still has the old name of a renamed repository.
-  await gateway.dispatchRepositoryEvent({ installationId: '7', repositoryId: '42', repository: 'acme/old-app' }, 'mukuroji-agent-run', payload)
+  expect(await gateway.dispatchRepositoryEvent({ installationId: '7', repositoryId: '42', repository: 'acme/old-app' }, 'mukuroji-agent-run', payload))
+    .toBe('acme/app')
   expect(posted).toEqual(['/repos/acme/app/dispatches'])
 
   // The repository was renamed and another repository took its old name, which the link still has.

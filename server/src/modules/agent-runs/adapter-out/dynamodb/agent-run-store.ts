@@ -56,6 +56,7 @@ import {
   agentDispatchRecordKey,
   createAgentDispatchExchangeItem,
   createAgentDispatchFailureItems,
+  createAgentDispatchRepositoryItems,
   createAgentDispatchItems,
   parseAgentDispatch,
   parseAgentDispatchClaim,
@@ -444,6 +445,13 @@ export interface AgentRunStore {
    * @returns The state update conditioned on the dispatch still being `dispatched` before its deadline.
    */
   createDispatchExchangeItem(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem
+  /**
+   * Builds the write that records the current name of a dispatch's repository.
+   * @param dispatch - Dispatch as recorded.
+   * @param repository - `owner/repo` the event went to.
+   * @returns The update, conditioned on the dispatch row still existing.
+   */
+  createDispatchRepositoryItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[]
   /**
    * Lists one Work Item's runs, newest first.
    * @param directoryId - Workspace ID.
@@ -2549,6 +2557,13 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   /** @inheritdoc */
   createDispatchExchangeItem(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem {
     return createAgentDispatchExchangeItem(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, now)
+  }
+
+  /** @inheritdoc */
+  createDispatchRepositoryItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
+    return createAgentDispatchRepositoryItems(
+      this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, repository,
+    )
   }
 
   /** @inheritdoc */

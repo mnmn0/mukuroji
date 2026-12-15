@@ -187,6 +187,36 @@ export function createAgentDispatchExchangeItem(
 }
 
 /**
+ * Builds the write that records the name a dispatch went to, when the repository was renamed
+ * after it was linked.
+ *
+ * @param tableName - AgentRunsTable name.
+ * @param partition - Team partition key.
+ * @param dispatch - Dispatch as recorded.
+ * @param repository - `owner/repo` GitHub resolved for the repository ID.
+ * @returns The update, conditioned on the dispatch row still existing.
+ */
+export function createAgentDispatchRepositoryItems(
+  tableName: string,
+  partition: string,
+  dispatch: StoredAgentDispatch,
+  repository: string,
+): DispatchTransactItem[] {
+  return [
+    {
+      Update: {
+        TableName: tableName,
+        Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
+        UpdateExpression: 'SET #repository = :repository',
+        ConditionExpression: 'attribute_exists(#recordKey)',
+        ExpressionAttributeNames: { '#recordKey': 'recordKey', '#repository': 'repository' },
+        ExpressionAttributeValues: { ':repository': repository },
+      },
+    },
+  ]
+}
+
+/**
  * Checks that a stored value is a dispatch state.
  *
  * @param value - Stored value.
