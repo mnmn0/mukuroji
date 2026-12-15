@@ -167,3 +167,6 @@
 | [0143](0143-outlook-user-lookup-permission.md) | Outlook の休暇読み取りの app には、利用者を探すために application 権限 `User.Read.All` を求める | 提案 |
 | [0144](0144-document-version-reviewer-read-check.md) | Document version の承認依頼で、各レビュアーが Document を読めるかを server で確かめる | 提案 |
 | [0145](0145-team-configuration-manage-permissions.md) | Enterprise の Work Item 設定の保存に管理権限を求め、Team 設定の読み取りで編集できるかを返す | 提案 |
+| [0153](0153-deployment-platform-switch.md) | 起動時の `MUKUROJI_PLATFORM` で aws と onprem を切り替え、AWS SDK client を共通の入口で作る | 提案 |
+| [0154](0154-onprem-dynamodb-compatibility-layer.md) | onprem の DynamoDB は PostgreSQL 上の互換層を DynamoDBClient の requestHandler に差し込んで動かす | 提案 |
+| [0155](0155-onprem-helm-deployment.md) | onprem は Helm chart で Kubernetes に配布する | 提案 |

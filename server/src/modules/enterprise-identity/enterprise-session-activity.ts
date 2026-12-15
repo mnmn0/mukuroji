@@ -1,10 +1,10 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
 } from '@aws-sdk/lib-dynamodb'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
 
 /**
  * Enterprise interactive session の idle activity 更新入力です。
@@ -412,7 +412,6 @@ implements EnterpriseSessionActivityClient {
     )?.authenticationMethods ?? [])]
   }
 
-
   /** 更新前の access token の activity と assurance を更新後の access token へ引き継ぎます。 */
   async continueSession(input: EnterpriseSessionContinuationInput) {
     validateContinuationInput(input)
@@ -564,7 +563,7 @@ function createEnterpriseSessionActivityDocumentClient() {
   const endpoint = environment.DYNAMODB_ENDPOINT ??
     environment.AWS_ENDPOINT_URL_DYNAMODB ??
     environment.AWS_ENDPOINT_URL
-  return DynamoDBDocumentClient.from(new DynamoDBClient({
+  return wrapDynamoDbDocumentClient(createDynamoDbSdkClient({
     region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'ap-northeast-1',
     ...(endpoint ? { endpoint } : {}),
   }), {

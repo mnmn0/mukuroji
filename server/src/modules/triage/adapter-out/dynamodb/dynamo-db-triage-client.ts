@@ -5,9 +5,9 @@ import {
   randomBytes,
   randomUUID,
 } from 'node:crypto'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import type { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -94,6 +94,7 @@ import {
 } from './triage-transactions'
 import type { TriageAuditOutboxConfiguration } from './triage-audit-events'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../../../infrastructure/aws/dynamodb-client'
 
 /** Default Team queue GSI name. */
 export const TRIAGE_TEAM_QUEUE_INDEX_NAME = 'triage-team-queue-index'
@@ -317,7 +318,7 @@ export class DynamoDbTriageClient implements TriageClient {
   constructor(options: DynamoDbTriageClientOptions = {}) {
     const environment = loadServerConfig().environment
     const endpoint = getConfiguredDynamoDbEndpoint()
-    const dynamoDbClient = options.dynamoDbClient ?? new DynamoDBClient({
+    const dynamoDbClient = options.dynamoDbClient ?? createDynamoDbSdkClient({
       region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'us-east-1',
       ...(endpoint
         ? {
@@ -329,7 +330,7 @@ export class DynamoDbTriageClient implements TriageClient {
           }
         : {}),
     })
-    this.documentClient = options.documentClient ?? DynamoDBDocumentClient.from(dynamoDbClient, {
+    this.documentClient = options.documentClient ?? wrapDynamoDbDocumentClient(dynamoDbClient, {
       marshallOptions: { removeUndefinedValues: true },
     })
     const configuredCustomerTableName = options.customerTableName?.trim() ?? readEnvironment('CUSTOMERS_TABLE_NAME')
@@ -1674,7 +1675,6 @@ export class DynamoDbTriageClient implements TriageClient {
     }
     throw new TriageError(409, 'TriageConfigurationConflict', 'Triage settings changed.')
   }
-
 
   /** Lists reverse source associations under the Workspace partition.
    *
