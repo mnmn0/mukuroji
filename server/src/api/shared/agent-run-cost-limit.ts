@@ -81,7 +81,7 @@ export async function markWorkItemAgentCostLimitWhenReached(
   const limit = resolveWorkItemCostLimit(settings, row)
   if (limit === undefined) return 'under'
   if (isWorkItemCostLimitReached(row, limit)) {
-    // A Work Item moved after it was marked is listed for the viewers of its current Project from now on.
+    // Keep the recorded Project current for a Work Item that moved; who sees the mark is decided from the Work Item itself.
     if (row?.reachedLimitMicroUsd !== undefined && row.projectId !== projectId) {
       await store.recordWorkItemCostLimitProject(directoryId, teamId, workItemId, row.reachedLimitMicroUsd, projectId)
     }

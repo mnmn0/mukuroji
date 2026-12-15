@@ -439,9 +439,9 @@ export interface AgentRunStore {
     now: Date,
   ): Promise<boolean>
   /**
-   * Replaces the Project recorded with a mark that is still at the given limit, so a Work Item that
-   * moved to another Project after it was marked is listed for the viewers of its current Project.
-   * Nothing is written when the mark has moved since it was read.
+   * Replaces the Project recorded with a mark that is still at the given limit, so the record follows a
+   * Work Item that moved after it was marked. Visibility never reads this record. Nothing is written
+   * when the mark has moved since it was read.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
