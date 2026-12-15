@@ -64,6 +64,7 @@ export {
   isAgentDispatchPending,
   isWorkItemReadyForAgentRun,
   toAgentRunDispatch,
+  type AgentDispatchErrorCode,
   type AgentDispatchExchangeErrorCode,
   type AgentDispatchFacts,
   type StoredAgentDispatch,
