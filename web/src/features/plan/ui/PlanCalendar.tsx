@@ -265,9 +265,10 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
                 }}
               >
                 <span
+                  data-testid="plan-calendar-day-label"
                   className={`text-xs ${
                     date === today
-                      ? 'inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--workbench-primary)] font-semibold text-[var(--workbench-on-primary)]'
+                      ? 'inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--workbench-primary)] font-semibold text-[var(--workbench-on-primary)] max-[980px]:w-auto max-[980px]:px-2'
                       : 'text-[var(--workbench-muted)]'
                   }`}
                 >

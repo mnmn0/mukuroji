@@ -443,7 +443,7 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
 })
 
 test('Issue #866: lists only the days that hold tasks on the calendar at phone width', async ({ page }) => {
-  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await page.clock.setFixedTime(new Date('2026-12-07T10:00:00+09:00'))
   await page.setViewportSize({ width: 390, height: 844 })
   await mockWorkspace(page)
   await page.route(/\/api\/workspace\/calendar-settings$/, (route) => route.fulfill({ status: 500, json: { message: 'Unavailable' } }))
@@ -456,6 +456,10 @@ test('Issue #866: lists only the days that hold tasks on the calendar at phone w
   const visibleDays = calendar.locator('[data-testid="plan-calendar-day"]:visible')
   await expect(visibleDays).toHaveCount(3)
   await expect(visibleDays.first()).toContainText('12/1 火')
+  // Today's mark grows to hold the longer phone label instead of letting it spill over the cards.
+  const todayLabel = calendar.locator('[data-testid="plan-calendar-day"][data-date="2026-12-07"]').getByTestId('plan-calendar-day-label')
+  await expect(todayLabel).toContainText('12/7 月')
+  expect(await todayLabel.evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true)
   const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
   expect(scrollWidth).toBeLessThanOrEqual(390)
 })
@@ -588,6 +592,23 @@ test('Issue #866: gives a card with no dates a date and clears dates from the ke
   await page.getByTestId('plan-schedule-cancel').click()
   await expect(month).toHaveText('2026年12月')
   await expect(calendar.getByTestId('plan-calendar-unscheduled').getByTestId('plan-calendar-card')).toBeFocused()
+
+  // A move that was not reviewed is dropped when the scope changes with the card still focused, as
+  // going back in history does, even when the other scope was read before and shows the same version
+  // of the Work Item.
+  await page.getByTestId('plan-scope-mine').click()
+  await expect(calendar.getByTestId('plan-calendar-card')).toHaveCount(2)
+  await page.getByTestId('plan-scope-team').click()
+  await expect(calendar.getByTestId('plan-calendar-card')).toHaveCount(4)
+  await day('2026-12-22').getByTestId('plan-calendar-card').focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(day('2026-12-23').getByTestId('plan-calendar-card')).toBeFocused()
+  await page.goBack()
+  await expect(page).toHaveURL(/scope=mine/u)
+  await expect(day('2026-12-22').getByTestId('plan-calendar-card')).toHaveText('Update the roadmap')
+  await expect(day('2026-12-23').getByTestId('plan-calendar-card')).toHaveCount(0)
+  await page.goForward()
+  await expect(calendar.getByTestId('plan-calendar-card')).toHaveCount(4)
 
   await day('2026-12-22').getByTestId('plan-calendar-card').focus()
   await page.keyboard.press('Delete')

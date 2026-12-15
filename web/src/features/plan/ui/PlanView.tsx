@@ -389,6 +389,7 @@ export function PlanView({
         </p>
       ) : layout === 'calendar' ? (
         <PlanCalendar
+          key={scopeKey}
           month={calendarMonth}
           onMonthChange={setCalendarMonth}
           onOpen={(row) => onOpenWorkItem(row.workItem)}
