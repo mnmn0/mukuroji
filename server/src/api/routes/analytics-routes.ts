@@ -75,6 +75,7 @@ import {
   analyticsSnapshotReadEarnedValue,
   createAnalyticsEarnedValueProjectKey,
 } from '../../modules/analytics/analytics-earned-value'
+import { analyticsQueryReadsInvestment } from '../../modules/analytics/analytics-investment'
 import {
   readAnalyticsWorkItemHistoryEvents,
   type AnalyticsWorkItemHistoryReader,
@@ -103,6 +104,7 @@ import {
   readAuthorizedAnalyticsAgentUsage,
 } from '../shared/analytics-agent-usage'
 import { readAuthorizedAnalyticsWorkItemCosts } from '../shared/analytics-work-item-cost'
+import { readAuthorizedAnalyticsInvestment } from '../shared/analytics-investment'
 import { analyticsQueryReadsWorkItemCosts } from '../../modules/analytics/analytics-work-item-cost'
 import {
   readAnalyticsEarnedValueProjects,
@@ -882,6 +884,15 @@ async function executeNormalizedAnalyticsQuery(
         normalizedQuery.timeZone,
       )
     : undefined
+  const investment = costAccess !== undefined && analyticsQueryReadsInvestment(normalizedQuery)
+    ? await readAuthorizedAnalyticsInvestment(
+        principal,
+        normalizedQuery.filter,
+        normalizedQuery.asOf,
+        normalizedQuery.timeZone,
+        costAccess,
+      )
+    : undefined
   const workflowStatuses = analyticsQueryReadsWorkflowStatuses(normalizedQuery)
     ? await readAnalyticsWorkflowStatusCatalog(principal.directoryId, authorized.workItems)
     : undefined
@@ -893,6 +904,7 @@ async function executeNormalizedAnalyticsQuery(
       ...(agentUsage === undefined ? {} : { agentUsage }),
       ...(workItemCosts === undefined ? {} : { workItemCosts }),
       ...(earnedValue === undefined ? {} : { earnedValue }),
+      ...(investment === undefined ? {} : { investment }),
       ...(workflowStatuses === undefined ? {} : { workflowStatuses }),
       query: normalizedQuery,
     }),

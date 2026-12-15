@@ -103,6 +103,12 @@ import {
   isAnalyticsEarnedValueMetric,
   type AnalyticsEarnedValue,
 } from './analytics-earned-value'
+import {
+  ANALYTICS_INVESTMENT_UNAVAILABLE_WARNING,
+  createAnalyticsInvestmentWidgetParts,
+  isAnalyticsInvestmentMetric,
+  type AnalyticsInvestment,
+} from './analytics-investment'
 
 const REPORT_RECORD_PREFIX = 'REPORT#'
 const SNAPSHOT_RECORD_PREFIX = 'SNAPSHOT#'
@@ -206,6 +212,9 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       'evm-cpi': 'Cost performance index (CPI)',
       'evm-eac': 'Estimate at completion (EAC)',
       'status-time': 'Time in status',
+      'investment-person-months': 'Person-months by investment category',
+      'investment-share': 'Share by investment category',
+      'investment-cost': 'Cost by investment category',
     }),
     unitLabels: Object.freeze({
       count: 'items',
@@ -217,6 +226,7 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       usd: 'USD',
       money: '',
       index: '',
+      'person-months': 'person-months',
     }),
     riskLabels: Object.freeze({
       unknown: 'Unknown',
@@ -326,6 +336,9 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       'evm-cpi': 'コスト効率指数（CPI）',
       'evm-eac': '完了時総見積（EAC）',
       'status-time': 'ステータス滞在時間',
+      'investment-person-months': '投資区分ごとの人月',
+      'investment-share': '投資区分ごとの割合',
+      'investment-cost': '投資区分ごとの金額',
     }),
     unitLabels: Object.freeze({
       count: '件',
@@ -337,6 +350,7 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       usd: 'USD',
       money: '',
       index: '',
+      'person-months': '人月',
     }),
     riskLabels: Object.freeze({
       unknown: '不明',
@@ -494,6 +508,11 @@ export type AnalyticsEngineInput = {
    * Earned value widget を含む query で渡します。省略時、その widget は warning だけを返します。
    */
   earnedValue?: AnalyticsEarnedValue
+  /**
+   * Time by investment category of the Teams the viewer manages as a whole (ADR 0150). Investment
+   * widget を含む query で渡します。省略時、その widget は warning だけを返します。
+   */
+  investment?: AnalyticsInvestment
   /**
    * Workflow statuses of the Teams in the query (ADR 0115). `status-time` widget を含む query で渡します。
    * 省略時、status で分けた group は status ID を label にし、phase で分けた widget は warning を返します。
@@ -935,6 +954,30 @@ export const ANALYTICS_METRIC_DEFINITIONS: Readonly<Record<
     unit: 'hours',
     description:
       'Adds up the hours Work Items spent in unstarted and started workflow statuses within the period. Grouped by status or phase, the hours are split by the status they were spent in and its work phase.',
+  }),
+  'investment-person-months': Object.freeze({
+    key: 'investment-person-months',
+    version: 1,
+    label: 'Person-months by investment category',
+    unit: 'person-months',
+    description:
+      'Hours recorded in the period divided by the Workspace hours per person-month, split by the investment category of each entry\'s Work Item or else its Project. Only time of Teams the viewer manages as a whole counts.',
+  }),
+  'investment-share': Object.freeze({
+    key: 'investment-share',
+    version: 1,
+    label: 'Share by investment category',
+    unit: 'percent',
+    description:
+      'Percentage of the hours recorded in the period that each investment category or accounting group took; without a grouping, the share of Capex. Only time of Teams the viewer manages as a whole counts.',
+  }),
+  'investment-cost': Object.freeze({
+    key: 'investment-cost',
+    version: 1,
+    label: 'Cost by investment category',
+    unit: 'money',
+    description:
+      'Billable cost of the time recorded in the period in the Workspace currency, split by investment category. Cost in other currencies is left out. Only time of Teams the viewer manages as a whole counts.',
   }),
 })
 
@@ -1378,6 +1421,8 @@ export function createAnalyticsSnapshot(input: AnalyticsEngineInput): AnalyticsS
       ? createMilestoneTrendWidgetResult(widget, input.milestones, normalized)
       : isAnalyticsEarnedValueMetric(widget.metric)
         ? createEarnedValueWidgetResult(widget, input.earnedValue)
+      : isAnalyticsInvestmentMetric(widget.metric)
+        ? createInvestmentWidgetResult(widget, input.investment)
       // Checked before the Planning groups so every Agent usage widget of a run without usage carries
       // the warning that tells the snapshot permission check its hash has no cost Teams. A widget
       // that also misses its Planning groups keeps that warning too, for the same reason.
@@ -1430,8 +1475,8 @@ export function createAnalyticsSnapshot(input: AnalyticsEngineInput): AnalyticsS
       ? input.planningGroups.entityScopeKeys
       : undefined,
     analyticsQueryReadsCostScope(normalized.query) &&
-      (input.agentUsage !== undefined || input.workItemCosts !== undefined)
-      ? input.agentUsage?.costScopeKeys ?? input.workItemCosts?.costScopeKeys ?? []
+      (input.agentUsage !== undefined || input.workItemCosts !== undefined || input.investment !== undefined)
+      ? input.agentUsage?.costScopeKeys ?? input.workItemCosts?.costScopeKeys ?? input.investment?.costScopeKeys ?? []
       : undefined,
     input.earnedValue !== undefined && analyticsQueryReadsEarnedValue(normalized.query)
       ? input.earnedValue.managedProjectKeys
@@ -2557,6 +2602,32 @@ function normalizeWidgets(value: unknown): AnalyticsWidget[] {
         'Earned value widgets are measured at the as-of date, so they group only by Team or Project and a chart must group by one of them.',
       )
     }
+    if (
+      isAnalyticsInvestmentMetric(metric) &&
+      (
+        (
+          groupBy !== undefined &&
+          groupBy.dimension !== 'investment-category' &&
+          groupBy.dimension !== 'investment-group' &&
+          (groupBy.dimension !== 'team' || metric === 'investment-share')
+        ) ||
+        (type === 'chart' && groupBy === undefined)
+      )
+    ) {
+      throw invalid(
+        'AnalyticsGroupByInvalid',
+        'Investment widgets group only by investment category, accounting group, or (except the share) Team, and a chart must group by one of them.',
+      )
+    }
+    if (
+      (groupBy?.dimension === 'investment-category' || groupBy?.dimension === 'investment-group') &&
+      !isAnalyticsInvestmentMetric(metric)
+    ) {
+      throw invalid(
+        'AnalyticsGroupByInvalid',
+        'Only investment widgets group by investment category or accounting group.',
+      )
+    }
     if (groupBy?.dimension === 'phase' && metric !== 'status-time') {
       throw invalid(
         'AnalyticsGroupByInvalid',
@@ -2653,6 +2724,8 @@ function normalizeGroupBy(value: unknown): AnalyticsGroupBy {
     dimension !== 'milestone' &&
     dimension !== 'phase' &&
     dimension !== 'model' &&
+    dimension !== 'investment-category' &&
+    dimension !== 'investment-group' &&
     dimension !== 'custom-field'
   ) {
     throw invalid('AnalyticsGroupByInvalid', 'Analytics group-by dimension is invalid.')
@@ -3600,6 +3673,29 @@ function createEarnedValueWidgetResult(
 }
 
 /**
+ * Computes an investment widget from the time the API read (ADR 0150).
+ *
+ * @param widget - Investment widget.
+ * @param investment - Time by investment category, or `undefined` when the run cannot read it.
+ * @returns The widget result; a run without the time returns only the unavailable warning.
+ */
+function createInvestmentWidgetResult(
+  widget: AnalyticsWidget,
+  investment: AnalyticsInvestment | undefined,
+): AnalyticsWidgetResult {
+  const base = {
+    widgetId: widget.id,
+    metric: widget.metric,
+    definition: resolveAnalyticsMetricDefinition(widget.metric, widget.weighting),
+    series: [],
+  }
+  if (investment === undefined || !isAnalyticsInvestmentMetric(widget.metric)) {
+    return { ...base, value: null, sampleSize: 0, groups: [], rows: [], warnings: [ANALYTICS_INVESTMENT_UNAVAILABLE_WARNING] }
+  }
+  return { ...base, ...createAnalyticsInvestmentWidgetParts({ ...widget, metric: widget.metric }, investment) }
+}
+
+/**
  * Computes a `milestone-trend` widget from the authorized Milestones.
  *
  * @param widget - Milestone trend widget.
@@ -4159,8 +4255,9 @@ function calculateMetric(
     // Milestones are Planning entities, not Work Items, so they add no Work Item evidence.
     return { value: null, sampleSize: 0, evidence: [], warnings: [] }
   }
-  if (isAnalyticsEarnedValueMetric(metric)) {
-    // Earned value is measured per Project, not per Work Item, so it adds no Work Item evidence.
+  if (isAnalyticsEarnedValueMetric(metric) || isAnalyticsInvestmentMetric(metric)) {
+    // Earned value is measured per Project and investment time per Team, not per Work Item, so they
+    // add no Work Item evidence.
     return { value: null, sampleSize: 0, evidence: [], warnings: [] }
   }
   if (isAnalyticsWorkItemCostMetric(metric)) {
@@ -7234,7 +7331,10 @@ function readMetricKey(value: unknown): AnalyticsMetricKey {
     value === 'evm-spi' ||
     value === 'evm-cpi' ||
     value === 'evm-eac' ||
-    value === 'status-time'
+    value === 'status-time' ||
+    value === 'investment-person-months' ||
+    value === 'investment-share' ||
+    value === 'investment-cost'
   ) return value
   throw invalid('AnalyticsMetricInvalid', 'Analytics metric key is invalid.')
 }

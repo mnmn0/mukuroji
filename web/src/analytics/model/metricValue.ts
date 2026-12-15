@@ -40,7 +40,7 @@ export function formatMetricValue(
     return new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
   }
   const formatter = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: unit === 'count' || unit === 'tokens' ? 0 : 1,
+    maximumFractionDigits: unit === 'count' || unit === 'tokens' ? 0 : unit === 'person-months' ? 2 : 1,
   })
   const formatted = formatter.format(value)
 
@@ -49,5 +49,6 @@ export function formatMetricValue(
   if (unit === 'hours-per-week') return t('analytics.value.hoursPerWeek').replace('{value}', formatted)
   if (unit === 'percent') return `${formatted}%`
   if (unit === 'tokens') return t('analytics.value.tokens').replace('{value}', formatted)
+  if (unit === 'person-months') return t('analytics.value.personMonths').replace('{value}', formatted)
   return formatted
 }

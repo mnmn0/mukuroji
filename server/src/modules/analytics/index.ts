@@ -65,6 +65,14 @@ export {
   type AnalyticsEarnedValue,
   type AnalyticsEarnedValueProject,
 } from './analytics-earned-value'
+/** Time by investment category read by the investment metrics (ADR 0150). */
+export {
+  MAX_ANALYTICS_INVESTMENT_TEAMS,
+  analyticsQueryReadsInvestment,
+  type AnalyticsInvestment,
+  type AnalyticsInvestmentCategory,
+  type AnalyticsInvestmentCell,
+} from './analytics-investment'
 export {
   ANALYTICS_PLANNING_GROUPS_UNAVAILABLE_WARNING,
   MAX_ANALYTICS_RECIPIENT_DELIVERY_PAGE,

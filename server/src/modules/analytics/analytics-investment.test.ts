@@ -1,0 +1,94 @@
+import { expect, test } from 'bun:test'
+import {
+  ANALYTICS_INVESTMENT_UNAVAILABLE_WARNING,
+  analyticsSnapshotReadInvestment,
+  createAnalyticsInvestmentWidgetParts,
+  type AnalyticsInvestment,
+} from './analytics-investment'
+import { createAnalyticsSnapshot } from './analytics'
+import { analyticsSnapshotReadAgentCost } from './analytics-agent-usage'
+
+/** Two Teams' time: 160 hours of new development, 80 of operations, and 80 without a category. */
+const investment: AnalyticsInvestment = {
+  categories: [
+    { key: 'new-development', label: 'new-development', group: 'capex' },
+    { key: 'operations', label: 'Run', group: 'opex' },
+    { key: 'unclassified', label: 'unclassified', group: 'unclassified' },
+  ],
+  personMonthHours: 160,
+  currency: 'JPY',
+  currencyFractionDigits: 0,
+  measuredTeamIds: ['alpha', 'beta'],
+  unmeasuredTeamCount: 1,
+  cells: [
+    { teamId: 'alpha', categoryKey: 'new-development', minutes: 120 * 60, costMinorByCurrency: { JPY: 600_000 } },
+    { teamId: 'beta', categoryKey: 'new-development', minutes: 40 * 60, costMinorByCurrency: { JPY: 200_000, USD: 5_000 } },
+    { teamId: 'beta', categoryKey: 'operations', minutes: 80 * 60, costMinorByCurrency: { JPY: 300_000 } },
+    { teamId: 'alpha', categoryKey: 'unclassified', minutes: 80 * 60, costMinorByCurrency: {} },
+  ],
+  costScopeKeys: ['whole-team:alpha', 'whole-team:beta'],
+}
+
+test('converts hours to person-months by category and by Team', () => {
+  const byCategory = createAnalyticsInvestmentWidgetParts(
+    { type: 'chart', metric: 'investment-person-months', groupBy: { dimension: 'investment-category' } },
+    investment,
+  )
+  expect(byCategory.value).toBe(2)
+  expect(byCategory.groups.map((group) => [group.key, group.label, group.value, group.sampleSize])).toEqual([
+    ['new-development', 'new-development', 1, 2],
+    ['operations', 'Run', 0.5, 1],
+    ['unclassified', 'unclassified', 0.5, 1],
+  ])
+  const byTeam = createAnalyticsInvestmentWidgetParts(
+    { type: 'chart', metric: 'investment-person-months', groupBy: { dimension: 'team' } },
+    investment,
+  )
+  expect(byTeam.groups.map((group) => [group.key, group.value])).toEqual([['alpha', 1.25], ['beta', 0.75]])
+  expect(byCategory.warnings).toEqual(['1 Team(s) you do not manage as a whole were left out.'])
+})
+
+test('gives the share of each accounting group, and the Capex share without a grouping', () => {
+  const byGroup = createAnalyticsInvestmentWidgetParts(
+    { type: 'chart', metric: 'investment-share', groupBy: { dimension: 'investment-group' } },
+    investment,
+  )
+  expect(byGroup.groups.map((group) => [group.key, group.value])).toEqual([['capex', 50], ['opex', 25], ['unclassified', 25]])
+  const capex = createAnalyticsInvestmentWidgetParts({ type: 'metric', metric: 'investment-share' }, investment)
+  expect(capex.value).toBe(50)
+})
+
+test('adds up cost in the Workspace currency and names the currencies left out', () => {
+  const cost = createAnalyticsInvestmentWidgetParts({ type: 'table', metric: 'investment-cost' }, investment)
+  expect(cost.value).toBe(1_100_000)
+  expect(cost.currency).toBe('JPY')
+  expect(cost.rows.map((row) => row.values)).toEqual([
+    { investmentGroup: 'capex', hours: 160, personMonths: 1, share: 50, cost: 800_000 },
+    { investmentGroup: 'opex', hours: 80, personMonths: 0.5, share: 25, cost: 300_000 },
+    { investmentGroup: 'unclassified', hours: 80, personMonths: 0.5, share: 25, cost: 0 },
+  ])
+  expect(cost.warnings).toContain('Cost recorded in USD was left out of the JPY cost.')
+})
+
+test('has no share when no time was recorded', () => {
+  const parts = createAnalyticsInvestmentWidgetParts({ type: 'metric', metric: 'investment-share' }, { ...investment, cells: [] })
+  expect(parts.value).toBeNull()
+  expect(parts.warnings).toContain('No time was recorded in this period by the Teams you manage.')
+})
+
+test('a run without the time returns only the unavailable warning, and its snapshot reads no cost scope', () => {
+  const query = {
+    filter: { period: { from: '2026-06-01T00:00:00.000Z', to: '2026-06-30T23:59:59.999Z' } },
+    widgets: [{ id: 'share', title: 'Share', type: 'metric' as const, metric: 'investment-share' as const }],
+    asOf: '2026-07-01T00:00:00.000Z',
+    timeZone: 'UTC',
+  }
+  const without = createAnalyticsSnapshot({ workItems: [], events: [], authorizedProjectIds: new Set(), query })
+  expect(without.widgets[0]?.warnings).toEqual([ANALYTICS_INVESTMENT_UNAVAILABLE_WARNING])
+  expect(analyticsSnapshotReadInvestment(without)).toBe(false)
+  expect(analyticsSnapshotReadAgentCost(without)).toBe(false)
+  const withTime = createAnalyticsSnapshot({ workItems: [], events: [], authorizedProjectIds: new Set(), query, investment })
+  expect(withTime.widgets[0]?.value).toBe(50)
+  expect(analyticsSnapshotReadAgentCost(withTime)).toBe(true)
+  expect(withTime.permissionScopeHash).not.toBe(without.permissionScopeHash)
+})
