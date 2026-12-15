@@ -10,7 +10,8 @@ import {
 import { workItemDependencies } from '../shared/app-dependencies'
 import { loadFileProofingRequestContext } from '../shared/collaboration-access'
 import {
-  listProjectFileApprovalReviewerCandidates,
+  createProjectFileApprovalReviewerScope,
+  listApprovalReviewerCandidates,
   normalizeApprovalReviewerMemberKeys,
   readFileProofingJson,
   requireProjectFileApprovalReviewers,
@@ -315,10 +316,12 @@ export function registerFilesRoutes(routeApp: Hono): void {
       if (!actor.canWrite || actor.guest) {
         throw new FileProofingError(403, 'FileWriteDenied', 'File write access is required.')
       }
-      return c.json(await listProjectFileApprovalReviewerCandidates(
-        principal.directoryId,
-        scope.teamId,
-        readRequiredRouteId(c.req.param('projectId'), 'Project ID'),
+      return c.json(await listApprovalReviewerCandidates(
+        createProjectFileApprovalReviewerScope(
+          principal.directoryId,
+          scope.teamId,
+          readRequiredRouteId(c.req.param('projectId'), 'Project ID'),
+        ),
         c.req.query('cursor'),
       ))
     } catch (error) {
