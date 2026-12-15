@@ -26,8 +26,9 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
 - row は `entryType: 'document-work-item-conversion'`、`schemaVersion: 1`、`documentId`、`teamId`、`workItemId`、`createdAt` を持つ。
 - 予約 row は Work Item の作成と同じ `TransactWriteItems` で、`attribute_not_exists(recordKey)` を条件に書く。
   作成と予約は一緒に確定するか、一緒に失敗する。予約だけ残る、または予約のない Work Item だけ残る状態は作らない。
-- 同じ transaction に、作成者がドキュメントを編集できることの認可 guard（Document の版の承認依頼と同じ、
-  ドキュメントと祖先の行・作成者の認可 snapshot の ConditionCheck）を入れる。予約の前に、作成者に編集権限があり、項目がドキュメントに
+- 同じ transaction に、作成者がドキュメントを編集できると判断したときのドキュメントと祖先の行の ConditionCheck を入れる。
+  作成者の認可 snapshot（Planning の revision など）の guard は入れない。Work Item の作成が同じ Planning の revision 行を
+  更新するので、DynamoDB が 1 つの transaction で同じ行への 2 つの操作を断るため。予約の前に、作成者に編集権限があり、項目がドキュメントに
   まだあることを server で確かめる。
 
 ### API

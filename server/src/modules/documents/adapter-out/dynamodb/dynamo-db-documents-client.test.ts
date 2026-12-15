@@ -2077,6 +2077,21 @@ test('reserves each checklist item for one Work Item, and only an editor while t
   }
 
   expect(await client.findWorkItemConversion('workspace-1', source)).toBeUndefined()
+  // Joined to the Work Item create, the contribution touches only Documents rows, so it never
+  // repeats a row that transaction already writes, such as the Planning revision.
+  const contribution = await client.prepareWorkItemConversionTransactWrite({
+    workspaceId: 'workspace-1',
+    source,
+    access: {
+      ...ownerAccess,
+      authorizationSnapshots: [{ workspaceId: 'workspace-1', planningRevision: 4 }],
+    },
+    teamId: 'core-team',
+    workItemId: 'web-first',
+    createdAt: '2026-07-18T00:00:00.000Z',
+  })
+  expect(contribution.transactItems.map((item) => item.Put?.TableName ?? item.ConditionCheck?.TableName))
+    .toEqual(contribution.transactItems.map(() => 'documents-table'))
   await expect(reserve('web-viewer', { memberKey: 'viewer@example.com', workspaceRole: 'guest' }))
     .rejects.toMatchObject({ status: 403 })
   await expect(client.prepareWorkItemConversionTransactWrite({
