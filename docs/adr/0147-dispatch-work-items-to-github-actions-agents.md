@@ -50,9 +50,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    「行がない、または `expiresAt` を過ぎた」条件で put する。Agent Run の claim（`agent-run-claim#`）とは別の行にし、dispatch は
    Run の claim を取らない。Run を始めるのは agent の `start_task` である。dispatch row・claim row・Agent Run の claim がない
    ことの ConditionCheck・Team の Agent settings の revision・Project agent policy の revision・Work Item の revision・選んだ
-   repository の link（Planning table の `GITHUB_REPOSITORY#<repositoryId>`）の revision・audit event `agent-run.dispatched` を
-   1 つの transaction で書く。判定から commit までに assignee、status、Project、設定、link（外す、別の Team・Project に移す）が
-   変われば dispatch は記録されず、server は読み直して今の理由（link なら `no-linked-repository` か
+   repository の link（Planning table の `GITHUB_REPOSITORY#<repositoryId>`）の revision・呼び出した人の権限（Work Item の
+   コメントと同じ fence: Team・Project の有効性、Workspace の member 行、Project の member 行または Enterprise の付与）・
+   audit event `agent-run.dispatched` を 1 つの transaction で書く。判定から commit までに assignee、status、Project、設定、
+   link（外す、別の Team・Project に移す）、呼び出した人の権限が変われば dispatch は記録されず、server は読み直して今の理由（link なら `no-linked-repository` か
    `409 AgentDispatchRepositoryNotLinked`）を返す。
 4. 可否の判定は閉じた理由の一覧（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）を順に見て、最初に当たったものを返す。
    `github-app-not-configured`（App がない、または App がこの Workspace のものでない）→ `no-linked-repository` → `not-assignee` →
