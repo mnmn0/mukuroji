@@ -116,6 +116,7 @@ export interface GitHubRepositoryDispatcher {
    * @param eventType - `event_type` the workflow filters on.
    * @param clientPayload - At most 10 string properties. Anyone who can read the repository's
    *   Actions runs sees them, so they never carry a secret.
+   * @returns `owner/repo` the event went to: the repository's current name.
    * @throws GitHubIntegrationError `not-configured` without an App; `unavailable` with code
    *   `GitHubDispatchRejected` and no retry when GitHub refuses the event (a missing permission or
    *   a repository ID the installation no longer reads), or retryable for a transient failure.
@@ -124,7 +125,7 @@ export interface GitHubRepositoryDispatcher {
     reference: GitHubRepositoryReference,
     eventType: string,
     clientPayload: Readonly<Record<string, string>>,
-  ): Promise<void>
+  ): Promise<string>
 }
 
 /** Claims of a GitHub Actions OIDC token whose signature and validity were verified. */

@@ -438,7 +438,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     reference: GitHubRepositoryReference,
     eventType: string,
     clientPayload: Readonly<Record<string, string>>,
-  ): Promise<void> {
+  ): Promise<string> {
     if (Object.keys(clientPayload).length > DISPATCH_PAYLOAD_PROPERTIES_MAX) {
       throw new GitHubIntegrationError('invalid-input', 'GitHubDispatchPayloadInvalid', 'The dispatch payload has too many properties.')
     }
@@ -461,6 +461,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
       })
     }
     if (response.status !== 204) throw unexpected('repository dispatch response')
+    return repository
   }
 
   /**
