@@ -210,7 +210,8 @@ function storedString(item: Record<string, unknown>, name: string): string {
 }
 
 /**
- * Reads a required UTC timestamp from a stored row.
+ * Reads a required UTC timestamp from a stored row. Conditions compare these strings in time
+ * order, so only the `toISOString()` form the writer stores is accepted.
  *
  * @param item - Stored row.
  * @param name - Attribute name.
@@ -218,7 +219,8 @@ function storedString(item: Record<string, unknown>, name: string): string {
  */
 function storedTimestamp(item: Record<string, unknown>, name: string): string {
   const value = storedString(item, name)
-  if (!Number.isFinite(Date.parse(value))) throw createAgentRunIntegrityError()
+  const time = Date.parse(value)
+  if (!Number.isFinite(time) || new Date(time).toISOString() !== value) throw createAgentRunIntegrityError()
   return value
 }
 

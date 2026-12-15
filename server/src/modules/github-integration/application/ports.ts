@@ -126,6 +126,13 @@ export interface GitHubRepositoryDispatcher {
     eventType: string,
     clientPayload: Readonly<Record<string, string>>,
   ): Promise<string>
+  /**
+   * Reads the current name of a repository by its ID, without sending anything.
+   *
+   * @param reference - Installation and repository ID.
+   * @returns `owner/repo`, or `null` when the installation cannot read the repository.
+   */
+  readRepositoryName(reference: GitHubRepositoryReference): Promise<string | null>
 }
 
 /** Link of a repository to the Team its pull requests belong to. */

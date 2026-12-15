@@ -22,6 +22,7 @@ export const AGENT_RUN_DISPATCH_BLOCKED_REASONS = [
   'github-app-not-configured',
   'no-linked-repository',
   'not-assignee',
+  'no-edit-access',
   'personal-credentials-disabled',
   'not-accepting-runs',
   'runtime-not-allowed',

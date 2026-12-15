@@ -58,7 +58,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    `409 AgentDispatchRepositoryNotLinked`）を返す。
 4. 可否の判定は閉じた理由の一覧（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）を順に見て、最初に当たったものを返す。
    `github-app-not-configured`（App がない、または App がこの Workspace のものでない）→ `no-linked-repository` → `not-assignee` →
-   `personal-credentials-disabled` → `not-accepting-runs` → `runtime-not-allowed`（Project が `claude-code` を許していない）→
+   `no-edit-access`（Work Item を編集できない）→ `personal-credentials-disabled` → `not-accepting-runs` → `runtime-not-allowed`（Project が `claude-code` を許していない）→
    `active-run` → `not-ready`（`start_task` と同じ Ready 条件）→ `dispatch-pending`。
    候補の repository は、Work Item の Team に Project なしで link されたものと、Work Item の Project に link されたものである。
    dispatch は assignee 本人だけができる。agent は dispatcher の個人 API key で動き、Run の actor は assignee と一致しないと

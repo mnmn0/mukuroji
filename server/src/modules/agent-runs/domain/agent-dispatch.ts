@@ -186,6 +186,8 @@ export type AgentDispatchFacts = {
   repositoryCount: number
   /** Whether the caller is the Work Item's assignee. */
   callerIsAssignee: boolean
+  /** Whether the caller may edit the Work Item, as a dispatch requires. */
+  callerCanEdit: boolean
   /** Whether the caller may issue personal API keys. */
   canIssuePersonalCredentials: boolean
   /** Whether the Team accepts new Agent Runs. */
@@ -212,6 +214,7 @@ export function decideAgentDispatchBlock(facts: AgentDispatchFacts): AgentRunDis
     'github-app-not-configured': !facts.appConfigured,
     'no-linked-repository': facts.repositoryCount === 0,
     'not-assignee': !facts.callerIsAssignee,
+    'no-edit-access': !facts.callerCanEdit,
     'personal-credentials-disabled': !facts.canIssuePersonalCredentials,
     'not-accepting-runs': !facts.acceptingNewRuns,
     'runtime-not-allowed': !facts.runtimeAllowed,
