@@ -528,7 +528,6 @@ async function recordAgentDispatchFailure(
   auditContext: MutationAuditContext,
 ): Promise<'recorded' | 'settled' | 'unrecorded'> {
   const store = workItemDependencies.agentRuns
-  const items = store.createDispatchFailureItems(dispatch)
   const auditPut = createAgentDispatchAuditPut(
     auditContext,
     { ...dispatch, state: 'failed' },
@@ -540,7 +539,11 @@ async function recordAgentDispatchFailure(
   // A dispatch left `sending` keeps its claim until it expires, so a transient write failure is retried.
   for (let attempt = 1; attempt <= DISPATCH_OUTCOME_RECORD_ATTEMPTS; attempt += 1) {
     try {
-      await store.commit([...items, ...(auditPut ? [auditPut] : [])], items.length)
+      // After the claim expired another dispatch may hold it, or it may be gone; leave it then.
+      const claim = await store.getDispatchClaim(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
+      const items = store.createDispatchFailureItems(dispatch, claim?.dispatchId === dispatch.dispatchId)
+      // Only the state update decides `settled`; a claim that changed since the read is retried.
+      await store.commit([...items, ...(auditPut ? [auditPut] : [])], 1)
       return 'recorded'
     } catch (error) {
       console.error('Recording a failed agent dispatch failed.', {

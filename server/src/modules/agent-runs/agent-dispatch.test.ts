@@ -148,11 +148,23 @@ describe('in-memory dispatch store', () => {
     const store = new InMemoryAgentRunStore()
     const dispatch = dispatchAt()
     store.applyTransactItems(store.createDispatchItems(dispatch))
-    store.applyTransactItems(store.createDispatchFailureItems(dispatch))
+    store.applyTransactItems(store.createDispatchFailureItems(dispatch, true))
     expect(await store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).toMatchObject({ state: 'failed' })
     expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toBeUndefined()
     // A failure is recorded once.
-    expect(() => store.applyTransactItems(store.createDispatchFailureItems(dispatch))).toThrow(InMemoryTransactionCanceledError)
+    expect(() => store.applyTransactItems(store.createDispatchFailureItems(dispatch, true))).toThrow(InMemoryTransactionCanceledError)
+  })
+
+  test('marks a dispatch failed without touching a claim another dispatch took', async () => {
+    const store = new InMemoryAgentRunStore()
+    const dispatch = dispatchAt()
+    store.applyTransactItems(store.createDispatchItems(dispatch))
+    const later = dispatchAt({ dispatchId: 'dsp_00000000000000000000000000000009' }, new Date('2026-12-15T09:31:00.000Z'))
+    store.applyTransactItems(store.createDispatchItems(later))
+    expect(store.createDispatchFailureItems(dispatch, false)).toHaveLength(1)
+    store.applyTransactItems(store.createDispatchFailureItems(dispatch, false))
+    expect(await store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).toMatchObject({ state: 'failed' })
+    expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toMatchObject({ dispatchId: later.dispatchId })
   })
 })
 
@@ -269,7 +281,7 @@ describe('DynamoDB dispatch store', () => {
   test('marks a dispatch failed only from sending and deletes the claim only while it names the dispatch', () => {
     const store = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
     const dispatch = dispatchAt()
-    const [update, remove] = store.createDispatchFailureItems(dispatch)
+    const [update, remove] = store.createDispatchFailureItems(dispatch, true)
     expect(update?.Update).toMatchObject({
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: `agent-dispatch#${dispatch.dispatchId}` },
       UpdateExpression: 'SET #state = :failed',
