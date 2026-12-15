@@ -149,7 +149,9 @@ export function selectCompletionGateAcceptanceCriteria(
     // The server keeps an earlier marker only for a criterion that stays met with the same text.
     const previous = saved?.find((savedCriterion) => savedCriterion.id === row.criterionId)
     const keepsMarker = row.reconfirm !== true && previous?.satisfied === true && previous.text === row.text.trim()
-    return { ...criterion, satisfiedBy: keepsMarker ? previous.satisfiedBy ?? 'person' : 'person' }
+    if (!keepsMarker) return { ...criterion, satisfiedBy: 'person' as const }
+    // A criterion saved without a marker keeps none, so it does not count as confirmed by a person.
+    return previous.satisfiedBy === undefined ? criterion : { ...criterion, satisfiedBy: previous.satisfiedBy }
   })
 }
 

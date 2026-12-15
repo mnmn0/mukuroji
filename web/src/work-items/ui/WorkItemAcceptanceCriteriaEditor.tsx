@@ -210,11 +210,14 @@ export function WorkItemAcceptanceCriteriaEditor({
                     />
                     {t('workItems.acceptanceCriteria.satisfied')}
                   </label>
-                  {row.satisfied && row.satisfiedBy !== undefined && row.satisfiedBy !== 'person' ? (
+                  {/* A saved criterion not marked by a person, also one whose marker is unknown, can be confirmed. */}
+                  {row.satisfied && row.criterionId !== undefined && row.satisfiedBy !== 'person' ? (
                     <>
-                      <span className="text-xs text-[var(--workbench-muted)]" data-marker={row.satisfiedBy}>
-                        {t(markerLabelKeys[row.satisfiedBy])}
-                      </span>
+                      {row.satisfiedBy === undefined ? null : (
+                        <span className="text-xs text-[var(--workbench-muted)]" data-marker={row.satisfiedBy}>
+                          {t(markerLabelKeys[row.satisfiedBy])}
+                        </span>
+                      )}
                       <label className="flex items-center gap-1.5 text-xs text-[var(--workbench-text)]">
                         <input
                           checked={row.reconfirm === true}
