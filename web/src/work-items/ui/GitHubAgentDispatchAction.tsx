@@ -144,7 +144,9 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
   const blockedReason = value.available ? undefined : value.blockedReason
   if (blockedReason === 'github-app-not-configured') return null
 
-  if (result.status === 'dispatched') {
+  // Once the server allows a new hand-off again (the earlier one expired), the controls come back
+  // below the earlier run's Actions link.
+  if (result.status === 'dispatched' && !value.available) {
     return (
       <GitHubAgentDispatchSection t={t} titleId={titleId}>
         <p className="text-xs font-medium leading-5 text-[var(--workbench-primary-text)]" role="status">
@@ -172,6 +174,16 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
 
   return (
     <GitHubAgentDispatchSection t={t} titleId={titleId}>
+      {result.status === 'dispatched' ? (
+        <a
+          className="w-fit text-sm font-medium text-[var(--workbench-primary-text)] underline underline-offset-2"
+          href={result.actionsUrl}
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {t('agents.handoff.github.openActions')}
+        </a>
+      ) : null}
       {value.available && repositories.length === 1 ? (
         <p className="text-xs leading-5 text-[var(--workbench-text)]">
           {t('agents.handoff.github.single').replace('{repository}', repositories[0]?.repository ?? '')}
