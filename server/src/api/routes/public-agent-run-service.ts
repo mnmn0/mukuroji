@@ -540,7 +540,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                 principal.directoryId, teamId, current.assignedProjectId, input.runtime,
               )
               // The Work Item's AI cost limit is decided here for every transport too (ADR 0149).
-              await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, workItemId, current.assignedProjectId, settings, now)
+              await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+                workItemId, projectId: current.assignedProjectId, assigneeUserId: current.assigneeUserId,
+              }, settings, now)
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
               // fails this start if another run starts meanwhile.
@@ -880,9 +882,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // The run keeps going, but once its Work Item's AI cost reached the limit the Work Item is marked,
       // so agents learn of it from the agent context (ADR 0149). The report has committed, so a failure
       // here is only logged, without any amount.
-      await markWorkItemAgentCostLimitWhenReached(
-        principal.directoryId, teamId, run.workItemId, detail.issue.assignedProjectId, settings, now,
-      )
+      await markWorkItemAgentCostLimitWhenReached(principal.directoryId, teamId, {
+        workItemId: run.workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+      }, settings, now)
         .catch((error: unknown) => {
           console.warn('The Work Item AI cost limit could not be checked after an Agent Run report.', error instanceof Error ? error.name : 'unknown')
         })
@@ -917,9 +919,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
       // A take over starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
-      await enforceWorkItemAgentCostLimit(
-        principal.directoryId, teamId, workItemId, detail.issue.assignedProjectId, settings, new Date(),
-      )
+      await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+        workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+      }, settings, new Date())
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
           reason: 'invalid_transition',
@@ -1053,9 +1055,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
       // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
-      await enforceWorkItemAgentCostLimit(
-        principal.directoryId, teamId, workItemId, detail.issue.assignedProjectId, settings, new Date(),
-      )
+      await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+        workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+      }, settings, new Date())
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
       if (holder) throw createAgentRunConflictError(describeHoldingRun(holder, new Date()), '/instanceId')

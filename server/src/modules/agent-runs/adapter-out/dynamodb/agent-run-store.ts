@@ -22,6 +22,7 @@ import {
   type AgentSettings,
   type ProjectAgentPolicy,
   type UpdateProjectAgentPolicyRequest,
+  type UpdateWorkItemAgentCostLimitRequest,
   type WorkspaceAgentDefaults,
 } from '@mukuroji/contracts'
 import {
@@ -47,7 +48,9 @@ import {
 import { isAgentRunQuestionReport, readAgentRunReportDetails, type AgentRunReportDetails, type StoredAgentRunReport } from '../../domain/agent-run-report'
 import {
   WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+  isSameWorkItemCostLimitSave,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostLimitSave,
 } from '../../domain/work-item-agent-cost-limit'
 import {
   AgentRunError,
@@ -420,13 +423,15 @@ export interface AgentRunStore {
   /**
    * Marks a Work Item's AI cost as having reached a limit, creating its row when absent. The mark
    * only moves up, so concurrent and repeated calls converge on the highest limit reached. A new
-   * mark also records the Work Item's current Project.
+   * mark also records the Work Item's current Project. Only the mark's own fields are written, so a
+   * manager's limit saved meanwhile is kept.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
    * @param projectId - Project the Work Item is assigned to, or undefined when it has none.
    * @param limitMicroUsd - Effective limit the cost reached.
    * @param now - Time of the finding.
+   * @param extraItems - Writes that commit only with a new mark, such as the event that announces it.
    * @returns True when the mark is new: the row had no mark or a lower one. False when an equal or
    * higher mark already existed and nothing was written.
    */
@@ -437,7 +442,34 @@ export interface AgentRunStore {
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
+    extraItems?: readonly AgentRunTransactItem[],
   ): Promise<boolean>
+  /**
+   * Saves or removes the limit a manager set for one Work Item alone, with revision CAS. Only the
+   * manager's fields are written, so the reached mark is kept; it stops applying by itself once the
+   * effective limit rises above it.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param update - Validated change; revision `0` matches a Work Item without a row or with a row
+   * that only a mark created.
+   * @param actorMemberKey - Manager who saves.
+   * @param now - Save time.
+   * @param mutationKey - Opaque key of this save. Every committed key keeps a receipt: a retry with
+   * the same key and change replays the save, and any other reuse is a conflict.
+   * @param extraItems - Authorization checks and the audit write committed with the save.
+   * @returns The Work Item's row as it is after the save or its replay.
+   */
+  saveWorkItemCostLimit(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    update: UpdateWorkItemAgentCostLimitRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+    extraItems: readonly AgentRunTransactItem[],
+  ): Promise<WorkItemAgentCostLimit>
   /**
    * Replaces the Project recorded with a mark that is still at the given limit, so a Work Item that
    * moved to another Project after it was marked is listed for the viewers of its current Project.
@@ -903,8 +935,99 @@ function readStoredProjectAgentPolicy(
   }
 }
 
-/** Sort key prefix of the per-Work-Item AI cost limit rows of a Team (ADR 0149). */
+/**
+ * Sort key prefix of the per-Work-Item AI cost limit rows of a Team (ADR 0149). The receipt prefix
+ * separates the two with `-`, so a `begins_with` query on this prefix never reads a receipt.
+ */
 const workItemCostLimitKeyPrefix = 'work-item-cost-limit#'
+
+/** Update parts that give a Work Item AI cost limit row its identity when the update creates it. */
+type WorkItemCostLimitRowIdentity = {
+  /** `SET` clauses that write each identity field only when it is absent. */
+  set: string[]
+  /** Attribute names the clauses use. */
+  names: Record<string, string>
+  /** Attribute values the clauses use. */
+  values: Record<string, string | number>
+}
+
+/**
+ * Builds the update parts that create a Work Item AI cost limit row with its identity, so either the
+ * mark or a manager's save can create the row while each writes only its own fields.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns The `SET` clauses with their names and values.
+ */
+function createWorkItemCostLimitRowIdentity(directoryId: string, teamId: string, workItemId: string): WorkItemCostLimitRowIdentity {
+  return {
+    set: [
+      'SET #entityType = if_not_exists(#entityType, :entityType)',
+      '#schemaVersion = if_not_exists(#schemaVersion, :schemaVersion)',
+      '#workspaceId = if_not_exists(#workspaceId, :workspaceId)',
+      '#teamId = if_not_exists(#teamId, :teamId)',
+      '#workItemId = if_not_exists(#workItemId, :workItemId)',
+    ],
+    names: {
+      '#entityType': 'entityType',
+      '#schemaVersion': 'schemaVersion',
+      '#workspaceId': 'workspaceId',
+      '#teamId': 'teamId',
+      '#workItemId': 'workItemId',
+    },
+    values: {
+      ':entityType': 'work-item-cost-limit',
+      ':schemaVersion': WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+      ':workspaceId': directoryId,
+      ':teamId': teamId,
+      ':workItemId': workItemId,
+    },
+  }
+}
+
+/**
+ * Builds the sort key of a receipt of a manager's Work Item AI cost limit save.
+ *
+ * @param mutationKey - Opaque key of the save.
+ * @returns Sort key.
+ */
+function workItemCostLimitMutationRecordKey(mutationKey: string): string {
+  return `work-item-cost-limit-mutation#${mutationKey}`
+}
+
+/**
+ * Reads a stored receipt of a manager's Work Item AI cost limit save and fails closed on any
+ * unexpected shape.
+ *
+ * @param item - Stored receipt.
+ * @param directoryId - Expected Workspace ID.
+ * @param teamId - Expected Team ID.
+ * @returns What the save committed.
+ */
+function readStoredWorkItemCostLimitReceipt(
+  item: Record<string, unknown>,
+  directoryId: string,
+  teamId: string,
+): WorkItemAgentCostLimitSave {
+  const limit = item.limitMicroUsd
+  if (
+    item.entityType !== 'work-item-cost-limit-mutation' ||
+    item.schemaVersion !== WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION ||
+    item.workspaceId !== directoryId ||
+    item.teamId !== teamId ||
+    (limit !== undefined && !isWorkItemCostLimitMicroUsd(limit))
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  const revision = storedInteger(item, 'revision')
+  if (revision < 1) throw createAgentRunIntegrityError()
+  return {
+    workItemId: storedString(item, 'workItemId'),
+    revision,
+    ...(isWorkItemCostLimitMicroUsd(limit) ? { limitMicroUsd: limit } : {}),
+  }
+}
 
 /**
  * Builds the sort key of one Work Item's AI cost limit row.
@@ -2020,54 +2143,169 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
+    extraItems: readonly AgentRunTransactItem[] = [],
   ): Promise<boolean> {
+    const identity = createWorkItemCostLimitRowIdentity(directoryId, teamId, workItemId)
     try {
-      await this.#client.send(new UpdateCommand({
-        TableName: this.#tableName,
-        Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
-        // A row the mark creates has no manager limit, so its revision starts at 0; an existing row keeps its own.
-        // Each new mark records the Work Item's current Project, or removes the one a moved Work Item left.
-        UpdateExpression: [
-          'SET #entityType = if_not_exists(#entityType, :entityType)',
-          '#schemaVersion = if_not_exists(#schemaVersion, :schemaVersion)',
-          '#workspaceId = if_not_exists(#workspaceId, :workspaceId)',
-          '#teamId = if_not_exists(#teamId, :teamId)',
-          '#workItemId = if_not_exists(#workItemId, :workItemId)',
-          '#revision = if_not_exists(#revision, :zero)',
-          '#reached = :limit',
-          '#reachedAt = :reachedAt',
-          ...(projectId === undefined ? [] : ['#projectId = :projectId']),
-        ].join(', ') + (projectId === undefined ? ' REMOVE #projectId' : ''),
-        // The mark only moves up, so a repeated or concurrent finding writes nothing and is not new.
-        ConditionExpression: 'attribute_not_exists(#reached) OR #reached < :limit',
-        ExpressionAttributeNames: {
-          '#entityType': 'entityType',
-          '#schemaVersion': 'schemaVersion',
-          '#workspaceId': 'workspaceId',
-          '#teamId': 'teamId',
-          '#workItemId': 'workItemId',
-          '#revision': 'revision',
-          '#reached': 'reachedLimitMicroUsd',
-          '#reachedAt': 'reachedAt',
-          '#projectId': 'projectId',
-        },
-        ExpressionAttributeValues: {
-          ':entityType': 'work-item-cost-limit',
-          ':schemaVersion': WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
-          ':workspaceId': directoryId,
-          ':teamId': teamId,
-          ':workItemId': workItemId,
-          ':zero': 0,
-          ':limit': limitMicroUsd,
-          ':reachedAt': now.toISOString(),
-          ...(projectId === undefined ? {} : { ':projectId': projectId }),
-        },
+      await this.#client.send(new TransactWriteCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: this.#tableName,
+              Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
+              // A row the mark creates has no manager limit, so its revision starts at 0; an existing row keeps its own.
+              // Each new mark records the Work Item's current Project, or removes the one a moved Work Item left.
+              UpdateExpression: [
+                ...identity.set,
+                '#revision = if_not_exists(#revision, :zero)',
+                '#reached = :limit',
+                '#reachedAt = :reachedAt',
+                ...(projectId === undefined ? [] : ['#projectId = :projectId']),
+              ].join(', ') + (projectId === undefined ? ' REMOVE #projectId' : ''),
+              // The mark only moves up, so a repeated or concurrent finding writes nothing and is not new.
+              ConditionExpression: 'attribute_not_exists(#reached) OR #reached < :limit',
+              ExpressionAttributeNames: {
+                ...identity.names,
+                '#revision': 'revision',
+                '#reached': 'reachedLimitMicroUsd',
+                '#reachedAt': 'reachedAt',
+                '#projectId': 'projectId',
+              },
+              ExpressionAttributeValues: {
+                ...identity.values,
+                ':zero': 0,
+                ':limit': limitMicroUsd,
+                ':reachedAt': now.toISOString(),
+                ...(projectId === undefined ? {} : { ':projectId': projectId }),
+              },
+            },
+          },
+          ...extraItems,
+        ],
       }))
       return true
     } catch (error) {
-      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return false
+      if (isLeadingConditionalFailure(error, 1)) return false
       throw error
     }
+  }
+
+  /** @inheritdoc */
+  async saveWorkItemCostLimit(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    update: UpdateWorkItemAgentCostLimitRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+    extraItems: readonly AgentRunTransactItem[],
+  ): Promise<WorkItemAgentCostLimit> {
+    const partition = createAgentRunPartition(directoryId, teamId)
+    const identity = createWorkItemCostLimitRowIdentity(directoryId, teamId, workItemId)
+    const revision = update.expectedRevision + 1
+    const limit = update.limitMicroUsd
+    try {
+      await this.#client.send(new TransactWriteCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: this.#tableName,
+              Key: { directoryTeamId: partition, recordKey: workItemCostLimitRecordKey(workItemId) },
+              // Only the manager's fields change, so a mark placed meanwhile is kept.
+              UpdateExpression: [
+                ...identity.set,
+                '#revision = :revision',
+                '#updatedAt = :updatedAt',
+                '#updatedBy = :updatedBy',
+                ...(limit === null ? [] : ['#limit = :limit']),
+              ].join(', ') + (limit === null ? ' REMOVE #limit' : ''),
+              // Revision 0 matches a Work Item without a row, or with a row that only a mark created.
+              ConditionExpression: update.expectedRevision === 0
+                ? 'attribute_not_exists(#revision) OR #revision = :expectedRevision'
+                : '#revision = :expectedRevision',
+              ExpressionAttributeNames: {
+                ...identity.names,
+                '#revision': 'revision',
+                '#updatedAt': 'updatedAt',
+                '#updatedBy': 'updatedBy',
+                '#limit': 'limitMicroUsd',
+              },
+              ExpressionAttributeValues: {
+                ...identity.values,
+                ':expectedRevision': update.expectedRevision,
+                ':revision': revision,
+                ':updatedAt': now.toISOString(),
+                ':updatedBy': actorMemberKey,
+                ...(limit === null ? {} : { ':limit': limit }),
+              },
+            },
+          },
+          {
+            // A durable receipt per key: a committed key may only ever replay the save that used it.
+            Put: {
+              TableName: this.#tableName,
+              Item: {
+                directoryTeamId: partition,
+                recordKey: workItemCostLimitMutationRecordKey(mutationKey),
+                entityType: 'work-item-cost-limit-mutation',
+                schemaVersion: WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+                workspaceId: directoryId,
+                teamId,
+                workItemId,
+                revision,
+                ...(limit === null ? {} : { limitMicroUsd: limit }),
+                updatedAt: now.toISOString(),
+                updatedBy: actorMemberKey,
+              },
+              ConditionExpression: 'attribute_not_exists(recordKey)',
+            },
+          },
+          ...extraItems,
+        ],
+      }))
+    } catch (error) {
+      if (isLeadingConditionalFailure(error, 2)) {
+        const receipt = await this.#readWorkItemCostLimitReceipt(directoryId, teamId, mutationKey)
+        if (receipt === undefined) {
+          throw new AgentRunError('conflict', 'The Work Item AI cost limit changed. Reload it before saving.', {
+            pointer: '/expectedRevision',
+          })
+        }
+        if (!isSameWorkItemCostLimitSave(receipt, workItemId, update)) {
+          throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Work Item AI cost limit save.')
+        }
+      } else if (isConditionCheckFailure(error, 2, extraItems)) {
+        // The caller's membership, Enterprise control, or the Work Item's Project changed before the save committed.
+        throw new AgentRunError('conflict', 'Your access to this Work Item changed during the save. Reload it and try again.')
+      } else {
+        throw error
+      }
+    }
+    // A replay answers with the row as it is now, since a mark or a later save may have changed it.
+    const saved = await this.getWorkItemCostLimit(directoryId, teamId, workItemId)
+    if (saved === undefined) throw createAgentRunIntegrityError()
+    return saved
+  }
+
+  /**
+   * Reads what an earlier save of a Work Item's own AI cost limit with this key committed.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param mutationKey - Opaque key of the save.
+   * @returns The committed save, or undefined when no save used the key.
+   */
+  async #readWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined> {
+    const response = await this.#client.send(new GetCommand({
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitMutationRecordKey(mutationKey) },
+      ConsistentRead: true,
+    }))
+    return response.Item === undefined ? undefined : readStoredWorkItemCostLimitReceipt(response.Item, directoryId, teamId)
   }
 
   /** @inheritdoc */

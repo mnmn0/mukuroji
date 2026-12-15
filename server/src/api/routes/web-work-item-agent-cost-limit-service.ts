@@ -1,0 +1,224 @@
+import { createHash } from 'node:crypto'
+import type { AgentSettings, WorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
+import {
+  createMutationAuditEventPut,
+  getConfiguredAuditTableName,
+  type MutationAuditContext,
+} from '../../modules/audit/audit'
+import {
+  AgentRunError,
+  isWorkItemCostLimitReached,
+  readUpdateWorkItemAgentCostLimitRequest,
+  resolveWorkItemCostLimit,
+  type AgentRunTransactItem,
+  type WorkItemAgentCostLimit,
+} from '../../modules/agent-runs'
+import { ProjectDataError } from '../../modules/directory'
+import { createWorkItemProjectConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
+import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
+import { readWorkItemAgentCostMicroUsd } from '../shared/agent-run-cost-limit'
+import { workItemDependencies } from '../shared/app-dependencies'
+import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
+import {
+  canWorkspaceBusinessWrite,
+  requireWorkspaceBusinessRead,
+  requireWorkspaceBusinessWrite,
+  type WorkspacePrincipal,
+} from '../shared/project-access'
+import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
+
+/** Stable code of the refusal a viewer who may not change the limit receives. */
+export const WORK_ITEM_AGENT_COST_LIMIT_FORBIDDEN_CODE = 'WorkItemAgentCostLimitForbidden'
+
+/**
+ * Builds the refusal a caller who may see the Work Item but not manage its Project receives.
+ *
+ * @returns Forbidden error with a stable code.
+ */
+function createWorkItemAgentCostLimitForbiddenError(): ProjectDataError {
+  return new ProjectDataError(
+    403,
+    WORK_ITEM_AGENT_COST_LIMIT_FORBIDDEN_CODE,
+    'Only a Workspace administrator, a Team manager, or a manager of the Work Item\'s Project can change its AI cost limit.',
+  )
+}
+
+/**
+ * Loads a Work Item for a caller who can see it. A Work Item the caller may not see answers like a
+ * missing one, so the route does not reveal which Work Items exist.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns The Project the Work Item is assigned to, if any.
+ * @throws AgentRunError `not_found` when the caller may not see the Work Item.
+ */
+async function loadViewableWorkItemProject(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+): Promise<{
+  /** Project the Work Item is assigned to, or undefined when it has none. */
+  projectId: string | undefined
+}> {
+  try {
+    const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
+    return { projectId: detail.issue.assignedProjectId }
+  } catch (error) {
+    if (error instanceof ProjectDataError && error.status === 403) {
+      throw new AgentRunError('not_found', 'Work Item was not found.', { pointer: '/workItemId' })
+    }
+    throw error
+  }
+}
+
+/**
+ * Builds the response for one Work Item's AI cost limit. Amounts are added only for a caller who may
+ * see the Work Item's whole cost (ADR 0111); the others learn only whether a limit applies and
+ * whether it was reached. A Work Item's own limit applies only while the Team sets a limit (ADR 0149).
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param settings - Team Agent settings.
+ * @param row - The Work Item's cost limit row, if any.
+ * @param seesAmounts - Whether the caller may see the Work Item's whole cost.
+ * @param canManage - Whether the caller may change the Work Item's limit.
+ * @returns The response body.
+ */
+async function toWorkItemAgentCostLimitResponse(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  row: WorkItemAgentCostLimit | undefined,
+  seesAmounts: boolean,
+  canManage: boolean,
+): Promise<WorkItemAgentCostLimitResponse> {
+  const effectiveLimit = settings.workItemCostLimitMicroUsd === undefined ? undefined : resolveWorkItemCostLimit(settings, row)
+  const response: WorkItemAgentCostLimitResponse = {
+    workItemId,
+    revision: row?.revision ?? 0,
+    limited: isWorkItemCostLimitReached(row, effectiveLimit),
+    hasLimit: effectiveLimit !== undefined,
+    canManage,
+  }
+  if (!seesAmounts) return response
+  // The runs are read only while a limit applies, like the check before a start.
+  const spentMicroUsd = effectiveLimit === undefined ? undefined : await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId)
+  return {
+    ...response,
+    amounts: {
+      ...(settings.workItemCostLimitMicroUsd === undefined ? {} : { teamLimitMicroUsd: settings.workItemCostLimitMicroUsd }),
+      ...(row?.limitMicroUsd === undefined ? {} : { workItemLimitMicroUsd: row.limitMicroUsd }),
+      ...(effectiveLimit === undefined ? {} : { effectiveLimitMicroUsd: effectiveLimit }),
+      ...(spentMicroUsd === undefined ? {} : { spentMicroUsd }),
+    },
+  }
+}
+
+/**
+ * Reads one Work Item's AI cost limit for anyone who can see the Work Item (ADR 0149).
+ *
+ * @param principal - Viewer.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns Whether a limit applies and was reached, the revision to save against, and the amounts
+ * for a caller who may see the Work Item's cost.
+ */
+export async function getWebWorkItemAgentCostLimit(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+): Promise<WorkItemAgentCostLimitResponse> {
+  requireWorkspaceBusinessRead(principal)
+  const { projectId } = await loadViewableWorkItemProject(principal, teamId, workItemId)
+  const store = workItemDependencies.agentRuns
+  const [settings, row, costAccess] = await Promise.all([
+    store.getSettings(principal.directoryId, teamId),
+    store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId),
+    readAgentRunCostAccess(principal, teamId),
+  ])
+  const managesProject = costAccess.managesProject(projectId)
+  // Resolved the way a save resolves it, so the panel offers the change exactly when a save would pass.
+  return await toWorkItemAgentCostLimitResponse(
+    principal.directoryId, teamId, workItemId, settings, row, managesProject, managesProject && canWorkspaceBusinessWrite(principal),
+  )
+}
+
+/**
+ * Saves or removes one Work Item's own AI cost limit for a Workspace administrator, a Team manager,
+ * or a manager of the Work Item's Project, with revision CAS, a replay receipt, and an audit event
+ * (ADR 0149). Only the limit changes: the reached mark stays and stops applying by itself once the
+ * effective limit rises above it. The body is validated only after the caller is authorized.
+ *
+ * @param principal - Manager.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param body - Untrusted request body.
+ * @param auditContext - Audit context of the request.
+ * @returns The Work Item's limit after the save, with amounts.
+ */
+export async function updateWebWorkItemAgentCostLimit(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+  body: unknown,
+  auditContext: MutationAuditContext,
+): Promise<WorkItemAgentCostLimitResponse> {
+  requireWorkspaceBusinessWrite(principal)
+  const { projectId } = await loadViewableWorkItemProject(principal, teamId, workItemId)
+  const costAccess = await readAgentRunCostAccess(principal, teamId)
+  if (!costAccess.managesProject(projectId)) throw createWorkItemAgentCostLimitForbiddenError()
+  const update = readUpdateWorkItemAgentCostLimitRequest(body)
+  const store = workItemDependencies.agentRuns
+  const [settings, before] = await Promise.all([
+    store.getSettings(principal.directoryId, teamId),
+    store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId),
+  ])
+  // A Work Item's own limit only adjusts the Team limit, so without one it would never apply.
+  if (update.limitMicroUsd !== null && settings.workItemCostLimitMicroUsd === undefined) {
+    throw new AgentRunError(
+      'conflict',
+      'The Team sets no AI cost limit per Work Item, so a Work Item limit would not apply. Set the Team limit first.',
+      { pointer: '/limitMicroUsd' },
+    )
+  }
+  const now = new Date()
+  const auditPut = createMutationAuditEventPut(getConfiguredAuditTableName(), auditContext, {
+    directoryId: principal.directoryId,
+    eventType: 'work-item-cost-limit.updated',
+    entityType: 'work-item-cost-limit',
+    entityId: `team/${teamId}/work-item-cost-limit/${workItemId}`,
+    action: 'updated',
+    occurredAt: now.toISOString(),
+    summary: update.limitMicroUsd === null
+      ? 'The Work Item\'s own AI cost limit was removed, so the Team limit applies.'
+      : 'The Work Item\'s own AI cost limit was set.',
+    changes: [
+      { field: 'limitMicroUsd', before: before?.limitMicroUsd ?? null, after: update.limitMicroUsd },
+    ].filter((change) => change.before !== change.after),
+    metadata: {
+      adapter: 'work-item-cost-limit',
+      teamId,
+      issueId: workItemId,
+      ...(projectId === undefined ? {} : { projectId }),
+      beforeRevision: update.expectedRevision,
+    },
+  })
+  const extraItems: AgentRunTransactItem[] = [
+    // The caller's membership and Enterprise control must still hold when the limit commits.
+    ...createPlanningCallerAuthorizationConditionChecks(principal, [], principal.principalKind !== 'service-account'),
+    // The caller was authorized as a manager of this Project, so the Work Item must still be in it.
+    createWorkItemProjectConditionCheck(getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, projectId),
+    ...(auditPut ? [auditPut] : []),
+  ]
+  // A retry with the same Idempotency-Key replays the committed save instead of failing its revision check.
+  const mutationKey = createHash('sha256')
+    .update(`work-item-cost-limit\0${workItemId}\0${principal.userKey}\0${auditContext.idempotencyKeyHash}`)
+    .digest('hex')
+  const saved = await store.saveWorkItemCostLimit(
+    principal.directoryId, teamId, workItemId, update, principal.userKey, now, mutationKey, extraItems,
+  )
+  return await toWorkItemAgentCostLimitResponse(principal.directoryId, teamId, workItemId, settings, saved, true, true)
+}

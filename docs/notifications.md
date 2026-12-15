@@ -25,6 +25,7 @@ Mukuroji の Inbox は、Work Item の現在状態から都度組み立てる at
 - Milestone の完了 / 日付の変更（`planning-entity.milestone-completed` / `planning-entity.milestone-rescheduled`）: `watcher`（下の「Milestone の watch」）
 - Triage assignment / SLA / escalation: `triage-assignment` / `triage-sla` / `triage-escalation`
 - Agent Run の blocker / handoff report、`failed` の finish、停滞（Team の Agent settings で有効にした場合）: 担当者に `agent-run-blocker` / `agent-run-handoff` / `agent-run-failed` / `agent-run-stalled`。agent は担当者の credential で動くため、actor 本人を除く規則の例外として担当者本人に届く。category は `status`（[Software factory](./software-factory.md) の「担当者への通知」）
+- Work Item の AI 費用が上限に届いた（新しい超過の印、ADR 0149）: 担当者と、Work Item の Project の manager（Project のない Work Item では Team のすべての Project を管理する manager）に `agent-run-cost-limit`。Team の `notifyAssigneeOfRunEvents` に関係なく送る。event の actor は system なので担当者本人にも届く。通知には金額を入れない。category は `action`
 
 Approval と automation の各 subsystem は、実装時に同じ契約で `approval` / `automation-failure` candidate と deep link を発行します。notification projector は event type を限定せず、候補を持つ audit event を同じ重複排除・認可ルールで扱います。
 
@@ -111,7 +112,7 @@ in-app を無効にした状態で投影された notification は Inbox unread 
 
 通知は受信者ごとに 1 つの種類（category）に入ります（[ADR 0132](adr/0132-notification-three-categories.md)）。種類は次の 3 つです。
 
-- `action`（対応待ち）: 受信者が動くのを待っている通知。reasons の `approval-requested`・`review-requested`・`agent-run-*`・期限（`due`・`due-soon`・`overdue`・`overdue-reminder`・`stale`）・escalation（`escalation`・`triage-escalation`・`triage-sla`）・提出の督促（`timesheet`・`weekly-report`・`weekly-report-escalation`）・`member-access-expiry`
+- `action`（対応待ち）: 受信者が動くのを待っている通知。reasons の `approval-requested`・`review-requested`・`agent-run-*`（`agent-run-cost-limit` を含む）・期限（`due`・`due-soon`・`overdue`・`overdue-reminder`・`stale`）・escalation（`escalation`・`triage-escalation`・`triage-sla`）・提出の督促（`timesheet`・`weekly-report`・`weekly-report-escalation`）・`member-access-expiry`
 - `direct`（自分宛て）: 受信者に向けた通知。reasons の `mention`・`reply`・担当（`assignee`・`assignment`・`contributor`・`triage-assignment`・`workload-assignment`）・`pull-request-author`・`requester`
 - `info`（参考情報）: それ以外。watcher・作成者・Project メンバーとして受け取る状態・日程・ヘルスの変化など
 

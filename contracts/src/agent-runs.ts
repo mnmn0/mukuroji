@@ -760,6 +760,57 @@ export type TeamAgentSettingsResponse = AgentSettings & {
 }
 
 /**
+ * Amounts of one Work Item's AI cost limit, in millionths of US dollars (ADR 0149). Returned only to
+ * callers who may see the cost of every run of the Work Item (ADR 0111).
+ */
+export type WorkItemAgentCostLimitAmounts = {
+  /** The Team's limit per Work Item; absent when the Team sets none. */
+  teamLimitMicroUsd?: number
+  /** The limit a manager set for this Work Item alone; absent when it follows the Team limit. */
+  workItemLimitMicroUsd?: number
+  /**
+   * Limit that applies now: the Work Item's own limit, or else the Team's. Absent while the Team
+   * sets no limit, because a Work Item's own limit only adjusts the Team limit.
+   */
+  effectiveLimitMicroUsd?: number
+  /**
+   * Estimated cost of the Work Item's newest 1,000 runs, from the usage that has arrived so far.
+   * Read only while a limit applies, so absent when {@link effectiveLimitMicroUsd} is.
+   */
+  spentMicroUsd?: number
+}
+
+/**
+ * Response of the Web `GET` and `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`:
+ * whether new runs on the Work Item are refused for its AI cost, and what the caller may do (ADR 0149).
+ */
+export type WorkItemAgentCostLimitResponse = {
+  /** Work Item ID. */
+  workItemId: string
+  /** Revision of the Work Item's own limit, sent back as `expectedRevision`; `0` while no manager saved one. */
+  revision: number
+  /** Whether the cost reached the limit, so starting, resuming, or taking over a run fails with `cost_limit_exceeded`. */
+  limited: boolean
+  /** Whether a limit applies to the Work Item; a Work Item's own limit applies only while the Team sets one. */
+  hasLimit: boolean
+  /** Whether the caller may change the Work Item's own limit. */
+  canManage: boolean
+  /** Amounts, only for callers who may see the Work Item's cost; absent for everyone else. */
+  amounts?: WorkItemAgentCostLimitAmounts
+}
+
+/** Request body of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`. */
+export type UpdateWorkItemAgentCostLimitRequest = {
+  /** Revision the editor read; `0` while no manager saved a limit for the Work Item. */
+  expectedRevision: number
+  /**
+   * The Work Item's own limit in millionths of US dollars, above or below the Team limit, or `null`
+   * to follow the Team limit again. A number needs the Team to set a limit.
+   */
+  limitMicroUsd: number | null
+}
+
+/**
  * Agent settings returned by `GET /api/v1/agent-settings`. The Public API schema is closed, so
  * fields added later are published through {@link AgentContext} instead.
  */

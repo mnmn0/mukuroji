@@ -50,6 +50,7 @@ export {
 } from './domain/agent-run'
 export {
   isWorkItemCostLimitReached,
+  readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
   type WorkItemAgentCostLimit,
 } from './domain/work-item-agent-cost-limit'
@@ -204,6 +205,7 @@ export {
 } from './adapter-in/schedules/agent-run-triage-sweep'
 export {
   createAgentRunNotificationMetadata,
+  createWorkItemCostLimitNotificationMetadata,
   selectAgentRunFinishNotification,
   selectAgentRunReportNotification,
   type AgentRunAssigneeNotification,

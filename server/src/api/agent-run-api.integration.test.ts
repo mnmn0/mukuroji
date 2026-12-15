@@ -19,6 +19,7 @@ import {
   hashAgentInstanceId,
   readReportAgentRunRequest,
   readStartAgentRunRequest,
+  type AgentRunTransactItem,
   type StoredAgentRun,
 } from '../modules/agent-runs'
 import { createAgentRunFenceConflictError } from '../modules/work-items/adapter-out/dynamodb/work-item-client'
@@ -2102,15 +2103,34 @@ describe('Agent Run reports', () => {
   })
 
   test('marks the Work Item once a report finds its AI cost reached the limit, without stopping the run (ADR 0149)', async () => {
-    const { store, held, report, service } = configureReport()
-    const usage = new InMemoryAgentRunUsageStore()
-    setTestAppDependencies({ agentRunUsage: usage })
-    await usage.recordBatch(workspaceId, held.assigneeUserId, 'spent', [createUsageBucket(held, 5_000_000)])
-    limitTeamCost(store, 5_000_000)
-    expect(await report({ message: 'Tests pass' }, 'report-at-limit')).toMatchObject({ run: { state: 'active' } })
-    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
-    expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team'))).costLimitedWorkItemIds)
-      .toEqual(['task-1'])
+    await withAuditTable(async () => {
+      const { store, held, report, service, projectOptions } = configureReport()
+      projectOptions.projectMembers = { refero: [{ id: 'pm@example.com', role: 'manager' }] }
+      const usage = new InMemoryAgentRunUsageStore()
+      setTestAppDependencies({ agentRunUsage: usage })
+      await usage.recordBatch(workspaceId, held.assigneeUserId, 'spent', [createUsageBucket(held, 5_000_000)])
+      // Run event notifications are off, yet a reached limit is still told.
+      limitTeamCost(store, 5_000_000, { notifyAssigneeOfRunEvents: false })
+      const announcements = captureCostLimitAnnouncements(store)
+      expect(await report({ message: 'Tests pass' }, 'report-at-limit')).toMatchObject({ run: { state: 'active' } })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+      expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team'))).costLimitedWorkItemIds)
+        .toEqual(['task-1'])
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({
+        eventType: 'agent-run.cost-limit-reached',
+        metadata: {
+          issueId: 'task-1',
+          notificationCandidates: [
+            { memberKey: 'demo@example.com', reason: 'agent-run-cost-limit' },
+            { memberKey: 'pm@example.com', reason: 'agent-run-cost-limit' },
+          ],
+        },
+      })
+      // The next report finds the mark in place and tells nobody again.
+      await report({ message: 'Still going' }, 'report-after-limit')
+      expect(announcements).toHaveLength(1)
+    })
   })
 
   test('keeps a committed report when the cost cannot be read afterwards (ADR 0149)', async () => {
@@ -3970,6 +3990,46 @@ function limitTeamCost(
   })
 }
 
+/**
+ * Runs a test with the audit table configured, so a new cost limit mark carries its announcement
+ * and a manager's save carries its audit event.
+ *
+ * @param run - Test body.
+ * @returns What the body returns.
+ */
+async function withAuditTable<T>(run: () => Promise<T>): Promise<T> {
+  const previous = process.env.AUDIT_EVENTS_TABLE_NAME
+  process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+  try {
+    return await run()
+  } finally {
+    if (previous === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+    else process.env.AUDIT_EVENTS_TABLE_NAME = previous
+  }
+}
+
+/**
+ * Records the events each new cost limit mark commits with. The in-memory store does not apply
+ * writes of other tables, so the test reads them as the store receives them.
+ *
+ * @param store - Store whose marks are watched.
+ * @returns The announcing events, in commit order.
+ */
+function captureCostLimitAnnouncements(store: InMemoryAgentRunStore): Record<string, unknown>[] {
+  const announcements: Record<string, unknown>[] = []
+  const mark = store.markWorkItemCostLimitReached.bind(store)
+  store.markWorkItemCostLimitReached = async (directoryId, teamId, workItemId, projectId, limitMicroUsd, now, extraItems = []) => {
+    const placed = await mark(directoryId, teamId, workItemId, projectId, limitMicroUsd, now, extraItems)
+    if (placed) {
+      for (const item of extraItems) {
+        if (isRecord(item.Put) && isRecord(item.Put.Item)) announcements.push(item.Put.Item)
+      }
+    }
+    return placed
+  }
+  return announcements
+}
+
 describe('Work Item AI cost limit (ADR 0149)', () => {
   /** Transactions fake that answers every mutation with an idempotency receipt write. */
   const transactions = {
@@ -4078,13 +4138,17 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // The Work Item now belongs to Secret; the next check records that without reading the runs again.
     const settings = await store.getSettings(workspaceId, 'core-team')
     expect(await runWithTestAppDependencies(() =>
-      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', 'secret', settings, new Date()))).toBe('reached')
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
+        workItemId: 'task-1', projectId: 'secret', assigneeUserId: 'demo@example.com',
+      }, settings, new Date()))).toBe('reached')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'secret', reachedLimitMicroUsd: 5_000_000 })
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
 
     // Moving it out of every Project lists it for any Team viewer.
     await runWithTestAppDependencies(() =>
-      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', undefined, settings, new Date()))
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
+        workItemId: 'task-1', projectId: undefined, assigneeUserId: 'demo@example.com',
+      }, settings, new Date()))
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).not.toHaveProperty('projectId')
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
@@ -4182,5 +4246,300 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       { credentialId: 'agent-key', idempotencyKey: 'take-over', requestFingerprint: 'fp', reservationId: 'reservation' },
     ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
     expect(takeOverStore.state.claims.get(`${workspaceId}|core-team|task-1`)).toMatchObject({ runId: stalled.runId })
+  })
+
+  test('tells the assignee and the Project managers once per new mark, without any amount', async () => {
+    await withAuditTable(async () => {
+      const { store, usage, earlier, projectOptions } = await configureSpentWorkItem(5_000_000)
+      projectOptions.projectMembers = {
+        refero: [
+          { id: 'pm@example.com', role: 'manager' },
+          { id: 'Lead@Example.com', role: 'manager' },
+          { id: 'dev@example.com', role: 'member' },
+        ],
+      }
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      await expect(start('first-refusal')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      expect(announcements).toHaveLength(1)
+      const [first] = announcements
+      expect(first).toMatchObject({
+        eventType: 'agent-run.cost-limit-reached',
+        actor: { id: 'system:agent-run-cost-limit', kind: 'system' },
+        entityType: 'work-item-cost-limit',
+        entityId: 'team/core-team/work-item-cost-limit/task-1',
+        metadata: {
+          teamId: 'core-team',
+          issueId: 'task-1',
+          projectId: 'refero',
+          deepLink: expect.stringContaining('task-1'),
+          notificationTitle: 'Agent cost limit reached',
+          notificationCandidates: [
+            { memberKey: 'demo@example.com', reason: 'agent-run-cost-limit' },
+            { memberKey: 'pm@example.com', reason: 'agent-run-cost-limit' },
+            { memberKey: 'lead@example.com', reason: 'agent-run-cost-limit' },
+          ],
+        },
+      })
+      // Neither the limit nor the cost is written anywhere in the event.
+      expect(JSON.stringify(first)).not.toMatch(/5000000|MicroUsd/u)
+
+      // A second refusal finds the mark and tells nobody again.
+      await expect(start('second-refusal')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+      expect(announcements).toHaveLength(1)
+
+      // Raising the limit lifts the mark; reaching the raised limit is a new mark and is told again.
+      limitTeamCost(store, 6_000_000)
+      await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'spent-more', [{
+        ...createUsageBucket(earlier, 1_000_000),
+        bucketStart: formatUsageBucketStart(Date.parse(earlier.startedAt) + 120_000),
+      }])
+      await expect(start('raised-refusal')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+      expect(announcements).toHaveLength(2)
+      expect(announcements[1]?.eventId).not.toBe(first?.eventId)
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 6_000_000 })
+    })
+  })
+
+  test('tells the Team managers of a Work Item without a Project', async () => {
+    await withAuditTable(async () => {
+      const { store, projectOptions } = await configureSpentWorkItem(5_000_000)
+      projectOptions.unassignedIssue = true
+      projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+      // Only the lead manages every Project of the Team.
+      projectOptions.projectMembers = {
+        refero: [{ id: 'pm@example.com', role: 'manager' }, { id: 'lead@example.com', role: 'manager' }],
+        secret: [{ id: 'lead@example.com', role: 'manager' }, { id: 'other@example.com', role: 'manager' }],
+      }
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      await expect(start('team-only')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]?.metadata).toEqual(expect.not.objectContaining({ projectId: expect.anything() }))
+      expect(announcements[0]).toMatchObject({
+        metadata: {
+          notificationCandidates: [
+            { memberKey: 'demo@example.com', reason: 'agent-run-cost-limit' },
+            { memberKey: 'lead@example.com', reason: 'agent-run-cost-limit' },
+          ],
+        },
+      })
+    })
+  })
+
+  test('keeps refusing when the announcement cannot be written, and announces with the next check', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000)
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      const mark = store.markWorkItemCostLimitReached.bind(store)
+      let failing = true
+      store.markWorkItemCostLimitReached = async (...args) => {
+        // The event write fails, so the transaction places no mark either.
+        if (failing) throw new InMemoryTransactionCanceledError([{ Code: 'None' }, { Code: 'ValidationError' }])
+        return mark(...args)
+      }
+      const warnings: unknown[][] = []
+      const warn = console.warn
+      console.warn = (...values: unknown[]) => {
+        warnings.push(values)
+      }
+      try {
+        const refusal = await start('announce-failed').catch((error: unknown) => error)
+        expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      } finally {
+        console.warn = warn
+      }
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+      expect(warnings).toHaveLength(1)
+      expect(JSON.stringify(warnings)).not.toMatch(/5000000|demo@example\.com/u)
+
+      failing = false
+      await expect(start('announce-retried')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+      expect(announcements).toHaveLength(1)
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+    })
+  })
+})
+
+describe('Work Item AI cost limit routes (ADR 0149)', () => {
+  const url = 'http://localhost/api/teams/core-team/work-items/task-1/agent-cost-limit'
+  const headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }
+
+  /**
+   * Configures the Work Item with an earlier run that spent the given cost, under a Team limit.
+   *
+   * @param spentMicroUsd - Estimated cost of the earlier run.
+   * @param teamLimitMicroUsd - Team limit, or undefined for none.
+   * @returns The store and the fake directory options.
+   */
+  async function configureLimitedWorkItem(spentMicroUsd: number, teamLimitMicroUsd: number | undefined) {
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage })
+    const started = createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 2,
+      leaseMinutes: 30,
+      now: new Date(Date.now() - 3_600_000),
+    })
+    const earlier = finishAgentRun(started, 'paused', 'agent', new Date(Date.now() - 1_800_000))
+    store.seed(earlier)
+    await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'spent', [createUsageBucket(earlier, spentMicroUsd)])
+    limitTeamCost(store, teamLimitMicroUsd)
+    return { store, projectOptions }
+  }
+
+  /**
+   * Saves the Work Item's own limit through the Web route.
+   *
+   * @param body - Request body.
+   * @param key - Idempotency key.
+   * @returns The response.
+   */
+  function save(body: Record<string, unknown>, key: string) {
+    return app.request(url, { method: 'PUT', headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify(body) })
+  }
+
+  /**
+   * Reads the Work Items the agent context reports as cost-limited.
+   *
+   * @returns Their IDs.
+   */
+  async function costLimitedWorkItemIds() {
+    const service = createCanonicalPublicAgentRunService()
+    return (await runWithTestAppDependencies(() => service.getContext(credential, 'core-team'))).costLimitedWorkItemIds
+  }
+
+  test('shows a viewer only whether the limit was reached, and a manager the amounts', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(5_000_000, 5_000_000)
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', 'refero', 5_000_000, new Date())
+    // The fake reads Project accesses on every call, so the caller's role can change between requests.
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
+    const viewed = await app.request(url, { headers })
+    expect(viewed.status).toBe(200)
+    const viewerBody: unknown = await viewed.json()
+    expect(viewerBody).toEqual({ workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: false })
+
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const managed = await app.request(url, { headers })
+    expect(await managed.json()).toEqual({
+      workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: true,
+      amounts: { teamLimitMicroUsd: 5_000_000, effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 5_000_000 },
+    })
+
+    // A member who cannot view the Work Item's Project learns nothing, not even that it exists.
+    projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    projectOptions.projectAccesses = [{ projectId: 'secret', role: 'manager' }]
+    expect((await app.request(url, { headers })).status).toBe(404)
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'hidden')).status).toBe(404)
+  })
+
+  test('lets a manager raise the limit so the Work Item starts again, replays a retry, and returns it to the Team limit', async () => {
+    await withAuditTable(async () => {
+      const { store, projectOptions } = await configureLimitedWorkItem(5_000_000, 5_000_000)
+      setTestAppDependencies({
+        transactions: {
+          /**
+           * Returns a receipt write for the transaction.
+           *
+           * @returns The receipt write.
+           */
+          async prepareIdempotencyCompletionTransactWrite() {
+            return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+          },
+        },
+      })
+      await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', 'refero', 5_000_000, new Date())
+      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+      projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+      const saves: AgentRunTransactItem[][] = []
+      const saveLimit = store.saveWorkItemCostLimit.bind(store)
+      store.saveWorkItemCostLimit = async (directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems) => {
+        saves.push([...extraItems])
+        return saveLimit(directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems)
+      }
+
+      const raised = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'raise')
+      expect(raised.status).toBe(200)
+      expect(await raised.json()).toEqual({
+        workItemId: 'task-1', revision: 1, limited: false, hasLimit: true, canManage: true,
+        amounts: { teamLimitMicroUsd: 5_000_000, workItemLimitMicroUsd: 6_000_000, effectiveLimitMicroUsd: 6_000_000, spentMicroUsd: 5_000_000 },
+      })
+      // The mark stays; it no longer applies because the effective limit is above it.
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+        .toMatchObject({ revision: 1, limitMicroUsd: 6_000_000, reachedLimitMicroUsd: 5_000_000, updatedBy: 'demo@example.com' })
+      expect(await costLimitedWorkItemIds()).toEqual([])
+      const event = saves[0]?.find((item) => isRecord(item.Put) && isRecord(item.Put.Item) && item.Put.Item.eventType === 'work-item-cost-limit.updated')
+      expect(event?.Put?.Item).toMatchObject({
+        entityType: 'work-item-cost-limit',
+        changes: [{ field: 'limitMicroUsd', before: null, after: 6_000_000 }],
+        metadata: { teamId: 'core-team', issueId: 'task-1', projectId: 'refero', beforeRevision: 0 },
+      })
+      // The save commits only while the Work Item stays in the Project the manager was authorized for.
+      expect(saves[0]?.some((item) => isRecord(item.ConditionCheck) &&
+        item.ConditionCheck.ConditionExpression === 'attribute_exists(issueId) AND assignedProjectId = :assignedProjectId')).toBe(true)
+
+      // A retry with the same key replays the save; the same key with another change, or a stale revision, conflicts.
+      const replayed = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'raise')
+      expect(replayed.status).toBe(200)
+      expect(await replayed.json()).toMatchObject({ revision: 1 })
+      const reused = await save({ expectedRevision: 0, limitMicroUsd: 7_000_000 }, 'raise')
+      expect(reused.status).toBe(409)
+      const stale = await save({ expectedRevision: 0, limitMicroUsd: 7_000_000 }, 'stale')
+      expect(stale.status).toBe(409)
+      expect(await stale.json()).toMatchObject({ code: 'conflict' })
+
+      // The raised limit lets an agent start on the Work Item again.
+      const started = await runWithTestAppDependencies(() => createCanonicalPublicAgentRunService().start(
+        credential, 'core-team', 'task-1',
+        readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-2' }),
+        { requestId: 'after-raise', idempotencyKey: 'after-raise' },
+        { credentialId: 'agent-key', idempotencyKey: 'after-raise', requestFingerprint: 'fp', reservationId: 'reservation' },
+      ))
+      expect(started.run).toMatchObject({ state: 'active' })
+
+      // Removing the Work Item's limit returns it to the Team limit, under which the mark applies again.
+      const removed = await save({ expectedRevision: 1, limitMicroUsd: null }, 'remove')
+      expect(removed.status).toBe(200)
+      expect(await removed.json()).toEqual({
+        workItemId: 'task-1', revision: 2, limited: true, hasLimit: true, canManage: true,
+        amounts: { teamLimitMicroUsd: 5_000_000, effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 5_000_000 },
+      })
+      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+    })
+  })
+
+  test('refuses a change from a manager of another Project and a limit the Team would not apply', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    // The caller manages Secret but only works in Refero, where the Work Item is.
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'member' }, { projectId: 'secret', role: 'manager' }]
+    expect(await (await app.request(url, { headers })).json())
+      .toEqual({ workItemId: 'task-1', revision: 0, limited: false, hasLimit: true, canManage: false })
+    const refused = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'other-project')
+    expect(refused.status).toBe(403)
+    expect(await refused.json()).toMatchObject({ code: 'WorkItemAgentCostLimitForbidden' })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // Without a Team limit a Work Item limit would never apply, so it is refused; removing one is allowed.
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }, { projectId: 'secret', role: 'manager' }]
+    limitTeamCost(store, undefined)
+    expect(await (await app.request(url, { headers })).json())
+      .toEqual({ workItemId: 'task-1', revision: 0, limited: false, hasLimit: false, canManage: true, amounts: {} })
+    const unlimited = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'no-team-limit')
+    expect(unlimited.status).toBe(409)
+    expect((await save({ expectedRevision: 0, limitMicroUsd: null }, 'clear')).status).toBe(200)
+
+    // A body the route does not understand is refused after the caller is authorized.
+    const invalid = await save({ expectedRevision: 1, limitMicroUsd: 0 }, 'invalid')
+    expect(invalid.status).toBe(400)
   })
 })
