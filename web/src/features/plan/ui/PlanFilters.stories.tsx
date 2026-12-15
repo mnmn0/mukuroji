@@ -43,6 +43,7 @@ const meta = {
     locale: 'ja',
     onChange: fn(),
     onClear: fn(),
+    personOptions: [{ email: 'sato@example.com', id: 'sato@example.com', name: 'Sato' }],
     t: createTranslator('ja'),
     teamId: 'core-team',
   },

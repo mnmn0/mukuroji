@@ -3,7 +3,7 @@ import {
   type TaskViewDefinition,
   type WorkItemConfiguration,
 } from '@mukuroji/contracts'
-import { useId, useMemo } from 'react'
+import { useId, useMemo, useState } from 'react'
 import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
 import {
   projectStateToTaskViewDefinition,
@@ -23,6 +23,7 @@ import {
   resolveWorkItemTypeWorkflowStatuses,
 } from '../../../work-items/model/workItemDisplay'
 import { WorkItemDefinitionFilters } from '../../../work-items/ui/WorkItemDefinitionFilters'
+import type { WorkItemPersonOption } from '../../../work-items/ui/WorkItemFieldsEditor'
 import { hasPlanTaskViewFilters, type PlanAssigneeOption } from '../model/planTaskView'
 
 /** Props of {@link PlanFilters}. */
@@ -39,6 +40,8 @@ export type PlanFiltersProps = {
   configuration?: WorkItemConfiguration
   /** Assignees of the scope's Work Items. */
   assigneeOptions: readonly PlanAssigneeOption[]
+  /** Workspace members a person custom field can be filtered by. */
+  personOptions?: readonly WorkItemPersonOption[]
   /** Display locale, for the category and custom-field filters. */
   locale: Locale
   /** Translation function for the current locale. */
@@ -62,11 +65,16 @@ export function PlanFilters({
   teamId,
   configuration,
   assigneeOptions,
+  personOptions,
   locale,
   t,
 }: PlanFiltersProps) {
   const id = useId()
   const state = taskViewDefinitionToProjectState(definition)
+  // The view keeps the keyword trimmed and reaches the URL a moment later, so while the box has
+  // focus it shows what was typed (a space between words included), and the view's keyword after.
+  const [keywordDraft, setKeywordDraft] = useState<string | undefined>(undefined)
+  const keyword = keywordDraft ?? state.searchQuery
   const statusOptions = useMemo(
     () => teamId && configuration
       ? resolveWorkItemTypeWorkflowStatuses(configuration).map(({ status, workItemTypeId }) => ({
@@ -110,10 +118,15 @@ export function PlanFilters({
           className={selectClass}
           data-testid="plan-filter-keyword"
           id={`${id}-keyword`}
-          onChange={(event) => change({ searchQuery: event.target.value })}
+          onBlur={() => setKeywordDraft(undefined)}
+          onChange={(event) => {
+            setKeywordDraft(event.target.value)
+            change({ searchQuery: event.target.value })
+          }}
+          onFocus={() => setKeywordDraft(state.searchQuery)}
           placeholder={t('tasks.search')}
           type="search"
-          value={state.searchQuery}
+          value={keyword}
         />
       </label>
       {statusOptions.length > 0 ? (
@@ -210,6 +223,7 @@ export function PlanFilters({
         idPrefix="plan"
         locale={locale}
         onChange={(definitionFilter) => change({ definitionFilter })}
+        {...(personOptions ? { personOptions } : {})}
         value={state.definitionFilter}
       />
       {hasPlanTaskViewFilters(definition) ? (

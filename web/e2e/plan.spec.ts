@@ -931,6 +931,10 @@ test('Issue #866: filters the plan, saves the filters as a view, and opens the v
 
   await page.getByTestId('plan-filter-clear').click()
   await expect(rows).toHaveCount(3)
+  // Typed key by key, the space between words stays in the box and both words are searched.
+  await page.getByTestId('plan-filter-keyword').pressSequentially('build plan')
+  await expect(page.getByTestId('plan-filter-keyword')).toHaveValue('build plan')
+  await expect(rows).toHaveCount(1)
   await page.getByTestId('plan-filter-keyword').fill('nothing matches this')
   await expect(page.getByTestId('plan-empty')).toContainText('絞り込みに合うタスクはありません。')
   await page.getByTestId('plan-empty-clear-filters').click()
@@ -967,13 +971,13 @@ test('Issue #866: opens a view saved on the old Team list with its filters and c
     definition: {
       surface: 'team',
       scope: { kind: 'team', teamId: 'core-team' },
-      filters: { keyword: 'roadmap', priorities: ['medium', 'high'] },
+      filters: { keyword: 'roadmap', priorities: ['medium', 'high'], includeArchived: true },
       layout: {
         mode: 'table',
-        sort: [{ field: 'dueDate', direction: 'asc' }],
-        columns: [{ field: 'title' }, { field: 'status' }],
+        sort: [{ field: 'actualEndDate', direction: 'asc' }],
+        columns: [{ field: 'title' }, { field: 'status' }, { field: 'completionDelayDays' }],
         density: 'comfortable',
-        displayOptions: { showCompleted: true },
+        displayOptions: { showCompleted: true, showArchived: true },
       },
     },
     revision: 1,
@@ -990,8 +994,47 @@ test('Issue #866: opens a view saved on the old Team list with its filters and c
   await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: 'ロードマップ' })).toBeVisible()
   await expect(page.getByTestId('plan-filter-keyword')).toHaveValue('roadmap')
   await expect(page.getByTestId('plan-include-completed')).toBeChecked()
-  // The plan waits for the view, so it never read the open Work Items only.
+  // The plan waits for the view, so it never read the open Work Items only, and it reads the
+  // archived ones the view shows.
   expect(listQueries.every((query) => query.get('open') === null)).toBe(true)
+  expect(listQueries.every((query) => query.get('includeArchived') === 'true')).toBe(true)
   // A view saved as a table keeps its layout instead of being reset with a warning.
   await expect(page.getByTestId('task-view-toolbar').locator('.bg-amber-50')).toHaveCount(0)
+})
+
+test('Issue #866: keeps saved views closed while the Team settings cannot be read, and opens them after a retry', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await mockTaskViews(page, [{
+    schemaVersion: 1,
+    id: 'status-view',
+    name: '進行中',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'build' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: true, isPersonalDefault: true, isTeamDefault: false, isProjectDefault: false, defaultSource: 'personal' },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }])
+  let configurationFails = true
+  await page.route('**/api/teams/*/work-item-configuration', (route) => configurationFails
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fulfill({ json: { configuration: structuredClone(teamWorkItemConfigurationFixture) } }))
+  await page.goto('/teams/core-team/tasks')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(page.getByTestId('plan-views-configuration-error')).toContainText('保存ビューを開けません')
+  await expect(rows).toHaveCount(3)
+  configurationFails = false
+  await page.getByTestId('plan-views-configuration-error').getByRole('button', { name: '再読み込み' }).click()
+  await expect(page.getByTestId('plan-views-configuration-error')).toHaveCount(0)
+  await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: /進行中/ })).toBeVisible()
+  await expect(rows).toHaveCount(1)
 })

@@ -1,7 +1,7 @@
 import type { CanonicalWorkItem, TaskViewDefinition, WorkItemConfiguration } from '@mukuroji/contracts'
 import { useCallback, useMemo } from 'react'
 import { useTaskViewController, type TaskViewController } from '../../../task-views/mutations/useTaskViewController'
-import { filterTasksByTaskViewDefinition } from '../../../task-views/model/taskViewSurfaceState'
+import { filterTasksByTaskViewDefinition, taskViewDefinitionRequiresArchivedItems } from '../../../task-views/model/taskViewSurfaceState'
 import { useWorkItemConfiguration } from '../../../work-items/queries/useWorkItemConfigurations'
 import type { PlanScope } from '../model/planRows'
 import {
@@ -50,6 +50,15 @@ export type PlanTaskView = {
   teamId?: string
   /** That Team's Work Item configuration, once read. */
   configuration?: WorkItemConfiguration
+  /** Whether archived Work Items are read too, because the view shows them. */
+  includeArchived: boolean
+  /**
+   * Whether the Team configuration could not be read. Saved views stay closed meanwhile, as their
+   * status and custom-field filters cannot be checked, and the plan shows the built-in view.
+   */
+  configurationUnavailable: boolean
+  /** Reads the Team configuration again. */
+  retryConfiguration: () => void
   /** Whether the view is known, so the plan reads with the view's completed setting. */
   ready: boolean
 }
@@ -68,15 +77,17 @@ export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
   const configurationQuery = useWorkItemConfiguration(options.accessToken, teamId, options.enabled)
   const configuration = configurationQuery.data?.configuration
   // The statuses and custom fields a Team view filters by are known only from the configuration,
-  // so its views wait for it; a view read before would lose those filters with a warning.
-  const configurationSettled = !teamId || Boolean(configuration) || Boolean(configurationQuery.error)
+  // so its views wait for it; a view read without it would lose those filters, and saving it would
+  // keep them lost. A failed read keeps the views closed until a retry succeeds.
+  const configurationReady = !teamId || Boolean(configuration)
+  const configurationUnavailable = Boolean(teamId) && !configuration && Boolean(configurationQuery.error)
   const builtInDefinition = useMemo(() => createPlanBuiltInTaskViewDefinition(target), [target])
   const capabilities = useMemo(() => createPlanTaskViewCapabilities(teamId, configuration), [configuration, teamId])
   const controller = useTaskViewController({
     accessToken: options.accessToken,
     builtInDefinition,
     capabilities,
-    enabled: options.enabled && configurationSettled,
+    enabled: options.enabled && configurationReady,
     onSearchParamsChange: options.onSearchParamsChange,
     scope: target.scope,
     searchParams: options.searchParams,
@@ -99,6 +110,9 @@ export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
     selectWorkItems,
     ...(teamId ? { teamId } : {}),
     ...(configuration ? { configuration } : {}),
-    ready: options.enabled && configurationSettled && !controller.isLoading,
+    includeArchived: taskViewDefinitionRequiresArchivedItems(definition),
+    configurationUnavailable,
+    retryConfiguration: () => void configurationQuery.mutate(),
+    ready: options.enabled && (configurationReady || configurationUnavailable) && !controller.isLoading,
   }
 }

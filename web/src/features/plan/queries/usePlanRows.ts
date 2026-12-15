@@ -27,6 +27,17 @@ type PlanProjectRecords = {
 const emptyEntries: ReadonlyMap<string, readonly ProjectRaidEntry[]> = new Map()
 const emptyWorkItems: readonly CanonicalWorkItem[] = []
 
+/** What a saved view adds to the plan's read. */
+export type PlanRowsView = {
+  /** Whether archived Work Items are read too, for a view that shows them. */
+  includeArchived?: boolean
+  /**
+   * Keeps the Work Items the view shows, before the lines are built, so a child whose parent is
+   * hidden starts at the left; keep it referentially stable.
+   */
+  selectWorkItems?: (workItems: readonly CanonicalWorkItem[]) => readonly CanonicalWorkItem[]
+}
+
 /** Plan lines with the Work Items they were drawn from, before a view's filters. */
 export type PlanRowsQuery = PlanRowsState & {
   /** Every Work Item of the scope the server returned, including ones the filters hide. */
@@ -43,8 +54,7 @@ export type PlanRowsQuery = PlanRowsState & {
  * @param scope - Which Work Items to show.
  * @param includeCompleted - Whether completed and canceled Work Items stay in the plan.
  * @param enabled - Whether the requests may run.
- * @param selectWorkItems - Keeps the Work Items a view shows, before the lines are built, so a
- *   child whose parent is hidden starts at the left; keep it referentially stable.
+ * @param view - What a saved view adds to the read, if any.
  * @returns The plan lines, their load state, and the unfiltered Work Items.
  */
 export function usePlanRows(
@@ -52,10 +62,11 @@ export function usePlanRows(
   scope: PlanScope,
   includeCompleted: boolean,
   enabled: boolean,
-  selectWorkItems?: (workItems: readonly CanonicalWorkItem[]) => readonly CanonicalWorkItem[],
+  view: PlanRowsView = {},
 ): PlanRowsQuery {
+  const { includeArchived = false, selectWorkItems } = view
   const filter = useMemo(() => createPlanFilter(scope, includeCompleted), [scope, includeCompleted])
-  const workItemsQuery = useWorkspaceWorkItems(accessToken, enabled, false, filter)
+  const workItemsQuery = useWorkspaceWorkItems(accessToken, enabled, includeArchived, filter)
   const workItems = workItemsQuery.data
   const teamIds = useMemo(() => [...new Set((workItems ?? []).map((item) => item.teamId))], [workItems])
   const hierarchies = useTeamWorkItemHierarchies(accessToken, teamIds, enabled)

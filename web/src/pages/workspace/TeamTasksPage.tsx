@@ -16,6 +16,8 @@ import { PlanView } from '../../features/plan/ui/PlanView'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { filterTaskViewAudienceTeams } from '../../task-views/model/taskViewSurfaceState'
 import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
+import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
+import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -51,7 +53,13 @@ export function TeamTasksPage() {
     searchParams,
   })
   // The plan waits for the view, so it reads completed Work Items only when the view keeps them.
-  const plan = usePlanRows(workspace.accessToken, scope, taskView.includeCompleted, canLoad && taskView.ready, taskView.selectWorkItems)
+  const plan = usePlanRows(workspace.accessToken, scope, taskView.includeCompleted, canLoad && taskView.ready, {
+    includeArchived: taskView.includeArchived,
+    selectWorkItems: taskView.selectWorkItems,
+  })
+  const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canLoad)
+  const workspaceMembers = workspaceAccess.data?.members
+  const personOptions = useMemo(() => resolveWorkItemPersonOptions(workspaceMembers ?? []), [workspaceMembers])
   const assigneeOptions = useMemo(() => createPlanAssigneeOptions(plan.sourceWorkItems), [plan.sourceWorkItems])
   const { writableTeamIds } = taskView.controller
   const viewTeams = useMemo(() => {
@@ -135,6 +143,9 @@ export function TeamTasksPage() {
           viewControls={(
             <PlanTaskViewControls
               assigneeOptions={assigneeOptions}
+              configurationUnavailable={taskView.configurationUnavailable}
+              onRetryConfiguration={taskView.retryConfiguration}
+              personOptions={personOptions}
               {...(taskView.configuration ? { configuration: taskView.configuration } : {})}
               controller={taskView.controller}
               definition={taskView.definition}

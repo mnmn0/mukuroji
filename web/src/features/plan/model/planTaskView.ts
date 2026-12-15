@@ -41,12 +41,19 @@ export type PlanTaskViewCapabilities = {
   workflowStatuses: readonly TaskViewWorkflowStatusFilter[]
 }
 
-/** Fields the Team and Project lists filter, sort, and group by, kept so their views load unchanged. */
+/**
+ * Fields the Team and Project lists filter, sort, and group by, kept so their views load and save
+ * back unchanged. The Project list also shows the recorded actual dates and their delays.
+ */
 const planTaskViewBuiltInFields = [
   'title',
   'status',
   'assignee',
   'dueDate',
+  'actualStartDate',
+  'actualEndDate',
+  'startDelayDays',
+  'completionDelayDays',
   'priority',
   'workItemType',
   'project',

@@ -5,6 +5,7 @@ import { taskViewDefinitionToPresentationSettings } from '../../../task-views/mo
 import { TaskViewToolbar, type TaskViewTeamOption } from '../../../task-views/ui/TaskViewToolbar'
 import { createTaskViewOption, formatTaskViewMigrationWarning } from '../../../task-views/ui/taskViewToolbarAdapter'
 import type { PlanAssigneeOption } from '../model/planTaskView'
+import type { WorkItemPersonOption } from '../../../work-items/ui/WorkItemFieldsEditor'
 import { PlanFilters } from './PlanFilters'
 
 /** Props of {@link PlanTaskViewControls}. */
@@ -25,6 +26,12 @@ export type PlanTaskViewControlsProps = {
   configuration?: WorkItemConfiguration
   /** Assignees of the scope's Work Items. */
   assigneeOptions: readonly PlanAssigneeOption[]
+  /** Workspace members a person custom field can be filtered by. */
+  personOptions?: readonly WorkItemPersonOption[]
+  /** Whether the Team configuration could not be read, so saved views stay closed. */
+  configurationUnavailable?: boolean
+  /** Reads the Team configuration again. */
+  onRetryConfiguration?: () => void
   /** Display locale. */
   locale: Locale
   /** Translation function for the current locale. */
@@ -49,11 +56,24 @@ export function PlanTaskViewControls({
   teamId,
   configuration,
   assigneeOptions,
+  personOptions,
+  configurationUnavailable = false,
+  onRetryConfiguration,
   locale,
   t,
 }: PlanTaskViewControlsProps) {
   return (
     <div className="grid gap-2" data-testid="plan-views">
+      {configurationUnavailable ? (
+        <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-views-configuration-error" role="status">
+          <span>{t('plan.views.configurationError')}</span>
+          {onRetryConfiguration ? (
+            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={onRetryConfiguration} type="button">
+              {t('plan.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <TaskViewToolbar
         builtInName={t('plan.views.builtIn')}
         canManageShared={controller.canManageShared}
@@ -89,6 +109,7 @@ export function PlanTaskViewControls({
         locale={locale}
         onChange={onDefinitionChange}
         onClear={onClearFilters}
+        {...(personOptions ? { personOptions } : {})}
         {...(teamId ? { teamId } : {})}
         t={t}
       />
