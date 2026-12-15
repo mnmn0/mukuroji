@@ -6483,20 +6483,6 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
   })
 }
 
-/**
- * Requires that the creator may read a Work Item a retry returns, as the detail GET does.
- *
- * A create route is authorized with `work-items.write`, which under Enterprise roles can grant
- * Project membership without `work-items.read`, and its Team context lists only the Projects
- * the creator may write. A retry returns the stored row as it is now, possibly in another
- * Project, so it is checked against a context built from the creator's read permission.
- *
- * @param principal - Creator, as authorized for the create route.
- * @param teamId - Team that owns the Work Item.
- * @param assignedProjectId - Project the Work Item is assigned to now, if any.
- * @returns Nothing once the creator may read the Work Item.
- * @throws ProjectDataError 403 when the creator may not read the Work Item.
- */
 /** Outcome of looking up the Work Item a Document element was converted into. */
 type DocumentWorkItemConversionLookup =
   | {
@@ -6559,6 +6545,9 @@ async function replayDocumentWorkItemConversion(
       throw toDocumentConversionProjectDataError(error)
     })
   if (!reserved) return undefined
+  // Only an editor of the Document converts its elements, so only an editor learns which Work
+  // Item an element became.
+  await requireDocumentWorkItemConversionEditor(principal, source.documentId)
   const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
     principal.directoryId,
     reserved.teamId,
@@ -6579,6 +6568,27 @@ async function replayDocumentWorkItemConversion(
     correlationId,
   )
   return { kind: 'replayed', response }
+}
+
+/**
+ * Requires that the creator can edit the Document an element belongs to.
+ *
+ * @param principal - Creator.
+ * @param documentId - Document that holds the element.
+ * @throws ProjectDataError 403 `DocumentEditDenied`, or 404 when the Document cannot be read.
+ */
+async function requireDocumentWorkItemConversionEditor(principal: WorkspacePrincipal, documentId: string) {
+  const { documentAccess } = await createWorkspaceSearchContext(principal)
+  const document = await workItemDependencies.documents.get({
+    workspaceId: principal.directoryId,
+    documentId,
+    access: documentAccess,
+  }).catch((error: unknown) => {
+    throw toDocumentConversionProjectDataError(error)
+  })
+  if (!document.capabilities.canEdit) {
+    throw new ProjectDataError(403, 'DocumentEditDenied', 'Document edit access is denied.')
+  }
 }
 
 /**
@@ -6616,6 +6626,20 @@ async function prepareDocumentWorkItemConversion(
   }
 }
 
+/**
+ * Requires that the creator may read a Work Item a retry returns, as the detail GET does.
+ *
+ * A create route is authorized with `work-items.write`, which under Enterprise roles can grant
+ * Project membership without `work-items.read`, and its Team context lists only the Projects
+ * the creator may write. A retry returns the stored row as it is now, possibly in another
+ * Project, so it is checked against a context built from the creator's read permission.
+ *
+ * @param principal - Creator, as authorized for the create route.
+ * @param teamId - Team that owns the Work Item.
+ * @param assignedProjectId - Project the Work Item is assigned to now, if any.
+ * @returns Nothing once the creator may read the Work Item.
+ * @throws ProjectDataError 403 when the creator may not read the Work Item.
+ */
 async function requireCreatedWorkItemReadable(
   principal: WorkspacePrincipal,
   teamId: string,

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import {
   createDefaultDueDateWorkItemSchedule,
+  type DocumentDetail,
   type DocumentWorkItemSource,
 } from '@mukuroji/contracts'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
@@ -25,6 +26,34 @@ const source: DocumentWorkItemSource = {
   documentId: 'minutes',
   blockId: 'actions',
   itemId: 'item-1',
+}
+
+const minutes: DocumentDetail = {
+  schemaVersion: 1,
+  id: 'minutes',
+  kind: 'page',
+  scope: { type: 'workspace' },
+  title: 'Minutes',
+  position: 'a0',
+  revision: 3,
+  permission: { mode: 'inherit', memberGrants: [] },
+  relations: [],
+  favorite: false,
+  capabilities: {
+    canView: true,
+    canEdit: true,
+    canComment: true,
+    canShare: false,
+    canManagePermissions: false,
+    canArchive: false,
+    canRestore: false,
+    canExport: true,
+  },
+  createdByUserId: 'demo@example.com',
+  updatedByUserId: 'demo@example.com',
+  createdAt: '2026-11-01T00:00:00.000Z',
+  updatedAt: '2026-11-01T00:00:00.000Z',
+  blocks: [],
 }
 
 const reservationPut = {
@@ -93,6 +122,9 @@ test('returns the Work Item another member already made from the element without
   const calls = configureFakeProjectClients(true)
   setTestAppDependencies({
     documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
       async findWorkItemConversion(_workspaceId, requested) {
         expect(requested).toEqual(source)
         return { teamId: 'core-team', workItemId: 'web-first' }
@@ -107,6 +139,26 @@ test('returns the Work Item another member already made from the element without
   expect(calls.issueCreates).toEqual([])
 })
 
+test('does not tell a member who cannot edit the Document which Work Item its element became', async () => {
+  const calls = configureFakeProjectClients(true)
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async get() {
+        return { ...minutes, capabilities: { ...minutes.capabilities, canEdit: false } }
+      },
+      async findWorkItemConversion() {
+        return { teamId: 'core-team', workItemId: 'web-first' }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(403)
+  expect(await response.json()).toMatchObject({ code: 'DocumentEditDenied' })
+  expect(calls.issueCreates).toEqual([])
+})
+
 test('returns the racing member\'s Work Item when the reservation is taken during the create', async () => {
   let reserved: { teamId: string, workItemId: string } | undefined
   configureFakeProjectClients(true, {
@@ -118,6 +170,9 @@ test('returns the racing member\'s Work Item when the reservation is taken durin
   })
   setTestAppDependencies({
     documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
       async findWorkItemConversion() {
         return reserved
       },
@@ -138,6 +193,9 @@ test('converts the element again when the Work Item it named no longer exists', 
   const calls = configureFakeProjectClients(true, { detailMissingIssueIds: ['web-deleted'] })
   setTestAppDependencies({
     documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
       async findWorkItemConversion() {
         return { teamId: 'core-team', workItemId: 'web-deleted' }
       },

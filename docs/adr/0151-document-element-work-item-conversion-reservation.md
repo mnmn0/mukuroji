@@ -26,8 +26,8 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
 - row は `entryType: 'document-work-item-conversion'`、`schemaVersion: 1`、`documentId`、`teamId`、`workItemId`、`createdAt` を持つ。
 - 予約 row は Work Item の作成と同じ `TransactWriteItems` で、`attribute_not_exists(recordKey)` を条件に書く。
   作成と予約は一緒に確定するか、一緒に失敗する。予約だけ残る、または予約のない Work Item だけ残る状態は作らない。
-- 同じ transaction に、作成者がドキュメントを編集できることの認可 guard（ADR 0144 などと同じ Document の
-  authorization snapshot）を ConditionCheck で入れる。予約の前に、作成者に編集権限があり、項目がドキュメントに
+- 同じ transaction に、作成者がドキュメントを編集できることの認可 guard（Document の版の承認依頼と同じ、
+  ドキュメントと祖先の行・作成者の認可 snapshot の ConditionCheck）を入れる。予約の前に、作成者に編集権限があり、項目がドキュメントに
   まだあることを server で確かめる。
 
 ### API
@@ -39,7 +39,8 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
 - 処理の順は次のとおり。
   1. ADR 0142 の自分の送り直しのリプレイ。
   2. 予約 row を強い整合性で読む。あれば、その Work Item を返す（Team の設定や要求の値は検査しない）。返す前に、
-     ADR 0142 のリプレイと同じく、予約された Team で今の閲覧権限を求め、検索文書を今の行から直す。
+     作成者がそのドキュメントを今も編集できることを確かめる（編集できない人には、項目がどの Work Item になったかを教えない）。
+     さらに ADR 0142 のリプレイと同じく、予約された Team で今の閲覧権限を求め、検索文書を今の行から直す。
      応答は 201 で、作成者がほかの人でも、別の Team でも同じ。
   3. なければ、編集権限と項目の存在を確かめて、予約 row を含めて作成する。
   4. 作成の transaction が予約の条件で失敗した（ほかの人が先に確定した）ときは、adapter が 409
