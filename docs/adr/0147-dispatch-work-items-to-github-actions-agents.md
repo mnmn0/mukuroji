@@ -30,6 +30,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    1. **dispatch（PR 1）**: member が Web で Work Item と repository を選ぶ。server は dispatch row と claim row を記録し、
       GitHub App の installation token で `POST /repos/{owner}/{repo}/dispatches`（`event_type` は `mukuroji-agent-run`）を送る。
       送り先の `owner/repo` は link が持つ名前ではなく、repository ID を `GET /repositories/{id}` で読んだ今の名前にする。
+      名前が link と違えば dispatch row の `repository` をその名前に書き換え、応答と再送の応答の Actions の URL もそれを指す。
    2. **token 交換（PR 2）**: workflow は Actions の OIDC token（`iss` は `https://token.actions.githubusercontent.com`、
       `aud` はアプリの origin）と `{ teamId, dispatchId }` を `POST /api/integrations/github/agent-token` に送る。server は
       token の署名と `repository_id` が dispatch の repository であること、`event_name` が `repository_dispatch` であることを

@@ -102,6 +102,8 @@ function configureDispatch(overrides: {
   send?: () => Promise<void>
   /** Whether the Work Item is missing. */
   missing?: boolean
+  /** Current name GitHub resolves for the repository; the linked name by default. */
+  currentName?: string
 } = {}) {
   const store = new InMemoryAgentRunStore()
   configureFakeProjectClients(true, {
@@ -148,10 +150,12 @@ function configureDispatch(overrides: {
          * @param reference - Repository.
          * @param eventType - Event type.
          * @param payload - Client payload.
+         * @returns The name GitHub resolves for the repository.
          */
         async dispatchRepositoryEvent(reference, eventType, payload) {
           sent.push({ repository: reference.repository, installationId: reference.installationId, eventType, payload })
           await overrides.send?.()
+          return overrides.currentName ?? reference.repository
         },
       },
     },
@@ -395,6 +399,23 @@ describe('Agent dispatch', () => {
     const otherRepository = await postDispatch('key-1', { repositoryId: '44' })
     expect(otherRepository.status).toBe(409)
     expect(await otherRepository.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+    expect(sent).toHaveLength(1)
+  })
+
+  test('points the response and its replays at the name a renamed repository has now', async () => {
+    const { store, sent } = configureDispatch({ currentName: 'acme/renamed-app' })
+    const first = await postDispatch('key-1')
+    expect(first.status).toBe(201)
+    const body: unknown = await first.json()
+    expect(body).toMatchObject({
+      dispatch: { repository: 'acme/renamed-app' },
+      actionsUrl: 'https://github.com/acme/renamed-app/actions',
+    })
+    const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
+    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-app')
+
+    const again = await postDispatch('key-1')
+    expect(await again.json()).toEqual(body)
     expect(sent).toHaveLength(1)
   })
 
