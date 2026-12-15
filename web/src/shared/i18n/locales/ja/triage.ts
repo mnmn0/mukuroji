@@ -132,7 +132,7 @@ export const triageMessages = {
   'triage.agent.blocked.noAcceptanceCriteria': 'エージェント設定で受け入れ条件が必須ですが、下書きが空です。',
   'triage.agent.blocked.initialStatusNotCandidate': '起票したときの「{initial}」は着手前の状態ではありません。',
   'triage.agent.blocked.noTransition': '起票したときの状態から、エージェント設定の Ready status へ移せる遷移がありません。',
-  'triage.agent.blocked.readyStatusRequirements': 'エージェント設定の Ready status は、起票したときに空の項目(期限など)を必須にしています。起票後に入力してから移してください。',
+  'triage.agent.blocked.readyStatusRequirements': 'エージェント設定の Ready status は、起票したときに空の項目を必須にしています。起票後に入力してから移してください。',
   'triage.agent.blockedByNote': '起票後に blocker（blockedBy）を付けると、それが終わるまで任せられません。',
   'triage.action.ownerUserId': '担当者ユーザー ID',
   'triage.action.ownerOptional': '未割り当てにする場合は空欄',

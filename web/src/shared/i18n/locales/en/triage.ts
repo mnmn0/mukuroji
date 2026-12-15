@@ -132,7 +132,7 @@ export const triageMessages = {
   'triage.agent.blocked.noAcceptanceCriteria': 'The Agent settings require acceptance criteria, and the draft has none.',
   'triage.agent.blocked.initialStatusNotCandidate': '"{initial}", where it starts, is not a status before work begins.',
   'triage.agent.blocked.noTransition': 'No workflow transition leads from the starting status to a Ready status in the Agent settings.',
-  'triage.agent.blocked.readyStatusRequirements': 'The Ready status in the Agent settings requires fields the new Work Item leaves empty, such as a due date. Fill them in after creating it, then move it.',
+  'triage.agent.blocked.readyStatusRequirements': 'The Ready status in the Agent settings requires fields the new Work Item leaves empty. Fill them in after creating it, then move it.',
   'triage.agent.blockedByNote': 'If you add a blocker (blockedBy) after creating it, an agent cannot take it until the blocker is done.',
   'triage.action.ownerUserId': 'Owner user ID',
   'triage.action.ownerOptional': 'Leave blank for unowned',

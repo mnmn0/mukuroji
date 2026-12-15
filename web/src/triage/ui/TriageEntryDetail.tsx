@@ -485,7 +485,7 @@ export function TriageEntryDetail({
 
   const entry = view.entry
   const canCreateWorkItemFromTriage = entry.capabilities.canAcceptCreate && hasCreatableWorkItemType
-  // The server starts a form request in its routed status only when it converts the form.
+  // The server starts a form request in its routed status, with its due date, only when it converts the form.
   const usesRoutedStatus = entry.source.kind === 'form' && entry.retention.redactedAt === undefined
   const routedStatusState = usesRoutedStatus ? preferredWorkflowStatusState : 'loaded'
   const agentDelegation: TriageAgentDelegationState = !workItemConfiguration || !selectedWorkItemType
@@ -500,6 +500,8 @@ export function TriageEntryDetail({
             configuration: workItemConfiguration,
             workItemTypeId: selectedWorkItemType.id,
             ...(usesRoutedStatus && preferredWorkflowStatusId ? { routedWorkflowStatusId: preferredWorkflowStatusId } : {}),
+            // Converting a form request also gives the Work Item the form's due date.
+            hasDueDate: usesRoutedStatus,
             ...(projectId ? { projectId } : {}),
             acceptanceCriteria: (criteria.draft.rows ?? []).map((row) => row.text.trim()).filter(Boolean),
             customFieldValues: delegationCustomFieldValues,

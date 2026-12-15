@@ -116,6 +116,8 @@ describe('triage agent delegation', () => {
     })
     expect(resolveTriageAgentDelegation({ ...base, settings, configuration: requiring({ requiredFields: ['due-date'] }) }))
       .toMatchObject({ kind: 'blocked', reasons: ['readyStatusRequirements'] })
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: requiring({ requiredFields: ['due-date'] }), hasDueDate: true }).kind)
+      .toBe('afterMove')
     const criteria = requiring({ requiredFields: ['acceptance-criteria'] })
     expect(resolveTriageAgentDelegation({ ...base, settings, configuration: criteria }).kind).toBe('blocked')
     expect(resolveTriageAgentDelegation({ ...base, settings, configuration: criteria, acceptanceCriteria: ['Export finishes'] }).kind)

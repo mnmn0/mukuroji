@@ -59,6 +59,8 @@ export type TriageAgentDelegationInput = {
   routedWorkflowStatusId?: string
   /** Project chosen in the form; it decides which custom fields a status can require. */
   projectId?: string
+  /** Whether the new Work Item gets a due date; the server sets one when it converts a form request. */
+  hasDueDate?: boolean
   /** Non-empty criterion texts in the draft. */
   acceptanceCriteria: readonly string[]
   /** Custom field values the form starts with; the Team's criteria field may hold criteria. */
@@ -71,7 +73,8 @@ export type TriageAgentDelegationInput = {
  * It applies the `get_next_task` checks that need no hidden data to the Work Item as it would be
  * created: the status it starts in (the form's routed status or the type's initial status), the Team's Ready statuses, required acceptance criteria, and
  * whether the Team accepts new runs. A Ready status reached by a move must also find the fields it
- * requires filled, since the server refuses the move otherwise; a new Work Item has no due date.
+ * requires filled, since the server refuses the move otherwise; only a converted form request starts
+ * with a due date.
  * Blockers the operator cannot see are left to the server.
  *
  * @param input - Team settings, configuration, and the form's current values.
@@ -81,6 +84,7 @@ export function resolveTriageAgentDelegation({
   acceptanceCriteria,
   configuration,
   customFieldValues,
+  hasDueDate = false,
   projectId,
   routedWorkflowStatusId,
   settings,
@@ -120,7 +124,7 @@ export function resolveTriageAgentDelegation({
       ...transition.status,
       requiredCustomFieldIds: transition.status.requiredCustomFieldIds?.filter((fieldId) => applicableFieldIds.has(fieldId)),
     }, {
-      hasDueDate: false,
+      hasDueDate,
       acceptanceCriteriaCount: acceptanceCriteria.length,
       filledCustomFieldIds: new Set(Object.entries(customFieldValues)
         .filter(([, value]) => value !== null &&
