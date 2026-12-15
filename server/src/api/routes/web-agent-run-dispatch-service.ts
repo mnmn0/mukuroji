@@ -1,0 +1,484 @@
+import {
+  hasWorkItemAcceptanceCriteria,
+  isProjectAgentRuntimeAllowed,
+  parseCreateAgentRunDispatchRequest,
+  type AgentRunDispatchOptionsResponse,
+  type AgentRunDispatchRepository,
+  type CreateAgentRunDispatchResponse,
+  type ProjectAgentPolicy,
+} from '@mukuroji/contracts'
+import {
+  AGENT_DISPATCH_EVENT_TYPE,
+  AGENT_DISPATCH_RUNTIME,
+  AgentDispatchError,
+  AgentRunError,
+  createAgentDispatch,
+  createAgentDispatchBlockedError,
+  decideAgentDispatchBlock,
+  deriveAgentDispatchId,
+  isAgentDispatchPending,
+  isWorkItemReadyForAgentRun,
+  toAgentRunDispatch,
+  type AgentDispatchFacts,
+  type AgentRunTransactItem,
+  type ResolvedAgentSettings,
+  type StoredAgentDispatch,
+} from '../../modules/agent-runs'
+import {
+  createMutationAuditEventPut,
+  getConfiguredAuditTableName,
+  type MutationAuditContext,
+} from '../../modules/audit/audit'
+import { decidePersonalCredentialIssuance } from '../../modules/developer-platform'
+import { GitHubIntegrationError, type GitHubRepositoryLinkRecord } from '../../modules/github-integration'
+import { createTeamIssueAuditEntityId, createTeamIssueDeepLink, type TeamIssueResponseItem } from '../../modules/work-items'
+import { createWorkItemRevisionConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
+import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
+import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
+import { requireWorkspaceBusinessWrite, type WorkspacePrincipal } from '../shared/project-access'
+import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
+
+/** Longest Idempotency-Key the audit trail accepts. */
+const IDEMPOTENCY_KEY_MAX_LENGTH = 256
+
+/** Audit sequence of the failure event, which shares the dispatch's Idempotency-Key. */
+const DISPATCH_FAILURE_AUDIT_SEQUENCE = 1
+
+/** What the server read to decide a dispatch, with what the dispatch transaction fences. */
+type AgentDispatchContext = {
+  /** Facts the decision is made from. */
+  facts: AgentDispatchFacts
+  /** Repositories linked to the Work Item's Team and Project, by name. */
+  links: GitHubRepositoryLinkRecord[]
+  /** Team Agent settings as read. */
+  settings: ResolvedAgentSettings
+  /** Policy of the Work Item's Project as read; undefined for a Work Item outside any Project. */
+  policy?: ProjectAgentPolicy
+}
+
+/**
+ * Reads the Idempotency-Key a dispatch requires.
+ *
+ * @param value - Raw header value.
+ * @returns The trimmed key.
+ * @throws AgentDispatchError `IdempotencyKeyRequired` when it is missing or longer than 256 characters.
+ */
+export function readAgentDispatchIdempotencyKey(value: string | undefined): string {
+  const key = value?.trim()
+  if (!key || key.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
+    throw new AgentDispatchError('IdempotencyKeyRequired', 'An Idempotency-Key of 1 to 256 characters is required.')
+  }
+  return key
+}
+
+/**
+ * Tells the Web application whether the caller can hand a Work Item to a coding agent on GitHub
+ * Actions now, and to which repositories (ADR 0147).
+ *
+ * @param principal - Viewer of the Work Item.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @returns The first reason that blocks a dispatch, if any, and the candidate repositories.
+ */
+export async function getWebAgentRunDispatchOptions(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+): Promise<AgentRunDispatchOptionsResponse> {
+  const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
+  const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date())
+  const repositories = context.links.map(toDispatchRepository)
+  const blockedReason = decideAgentDispatchBlock(context.facts)
+  return blockedReason === undefined
+    ? { available: true, repositories }
+    : { available: false, blockedReason, repositories }
+}
+
+/**
+ * Hands a Work Item to a coding agent on GitHub Actions: records the dispatch and the claim that
+ * keeps a second one from starting, then sends `repository_dispatch` to the chosen repository
+ * (ADR 0147). A request resent with the same Idempotency-Key returns the recorded dispatch without
+ * sending the event again.
+ *
+ * @param principal - Assignee of the Work Item.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @param body - Untrusted request body.
+ * @param idempotencyKey - Validated Idempotency-Key.
+ * @param auditContext - Audit context of the request, keyed by the same Idempotency-Key.
+ * @returns The dispatch and the repository's GitHub Actions page.
+ */
+export async function createWebAgentRunDispatch(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+  body: unknown,
+  idempotencyKey: string,
+  auditContext: MutationAuditContext,
+): Promise<CreateAgentRunDispatchResponse> {
+  requireWorkspaceBusinessWrite(principal)
+  const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
+  const request = readCreateDispatchRequest(body)
+  const store = workItemDependencies.agentRuns
+  const dispatchId = deriveAgentDispatchId({
+    directoryId: principal.directoryId,
+    teamId,
+    workItemId,
+    memberId: principal.userKey,
+    idempotencyKey,
+  })
+  const recorded = await store.getDispatch(principal.directoryId, teamId, dispatchId)
+  if (recorded) return replayAgentDispatch(recorded, request.repositoryId)
+
+  const now = new Date()
+  const context = await readAgentDispatchContext(principal, teamId, detail.issue, now)
+  const blockedReason = decideAgentDispatchBlock(context.facts)
+  if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
+  const link = context.links.find((candidate) => candidate.repositoryId === request.repositoryId)
+  if (!link) {
+    throw new AgentDispatchError(
+      'AgentDispatchRepositoryNotLinked',
+      "The repository is not linked to the Work Item's Team and Project.",
+    )
+  }
+  const dispatch = createAgentDispatch({
+    directoryId: principal.directoryId,
+    teamId,
+    dispatchId,
+    workItemId,
+    ...(detail.issue.key === undefined ? {} : { workItemKey: detail.issue.key }),
+    memberId: principal.userKey,
+    repositoryId: link.repositoryId,
+    installationId: link.installationId,
+    repository: link.repository,
+    now,
+  })
+  const dispatchItems = store.createDispatchItems(dispatch)
+  const auditPut = createAgentDispatchAuditPut(
+    auditContext,
+    dispatch,
+    'dispatched',
+    'Work Item was handed to a coding agent on GitHub Actions.',
+    { projectId: detail.issue.assignedProjectId },
+  )
+  try {
+    await store.commit([
+      ...dispatchItems,
+      store.createClaimAbsentCheck(principal.directoryId, teamId, workItemId),
+      // The decision above holds only while the Team settings, the Project's runtime policy, and the
+      // Work Item (its assignee, status, and Project) are as read.
+      ...store.createSettingsRevisionChecks(principal.directoryId, teamId, context.settings),
+      ...(context.policy === undefined
+        ? []
+        : [store.createProjectAgentPolicyRevisionCheck(
+            principal.directoryId, teamId, context.policy.projectId, context.policy.revision,
+          )]),
+      createWorkItemRevisionConditionCheck(
+        getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision,
+      ),
+      ...(auditPut ? [auditPut] : []),
+    ], dispatchItems.length)
+  } catch (error) {
+    if (!(error instanceof AgentRunError)) throw error
+    return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId)
+  }
+  await sendAgentDispatch(dispatch, auditContext)
+  return toDispatchResponse(dispatch)
+}
+
+/**
+ * Parses the request body into an input error the HTTP adapter maps to 400.
+ *
+ * @param body - Untrusted request body.
+ * @returns The request.
+ */
+function readCreateDispatchRequest(body: unknown) {
+  try {
+    return parseCreateAgentRunDispatchRequest(body)
+  } catch (error) {
+    if (error instanceof TypeError) throw new AgentDispatchError('InvalidAgentDispatch', error.message)
+    throw error
+  }
+}
+
+/**
+ * Answers a request resent with an Idempotency-Key that already names a dispatch.
+ *
+ * @param dispatch - Recorded dispatch.
+ * @param repositoryId - Repository the resent request names.
+ * @returns The recorded dispatch.
+ * @throws AgentDispatchError when the key was used for another repository, or the dispatch failed.
+ */
+function replayAgentDispatch(dispatch: StoredAgentDispatch, repositoryId: string): CreateAgentRunDispatchResponse {
+  if (dispatch.repositoryId !== repositoryId) {
+    throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for a dispatch to another repository.')
+  }
+  if (dispatch.state === 'failed') {
+    throw new AgentDispatchError('AgentDispatchFailed', 'GitHub did not accept this dispatch. Send a new request to try again.')
+  }
+  return toDispatchResponse(dispatch)
+}
+
+/**
+ * Explains a dispatch transaction that did not commit: a concurrent request with the same key
+ * recorded it, something the decision read changed, or the write raced another one.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param issue - Work Item as read for the decision.
+ * @param dispatch - Dispatch that was not recorded.
+ * @param repositoryId - Repository the request names.
+ * @returns The dispatch a concurrent request with the same key recorded.
+ * @throws AgentDispatchError naming the reason that now blocks the dispatch, or a retryable conflict.
+ */
+async function explainDispatchCommitFailure(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  issue: TeamIssueResponseItem,
+  dispatch: StoredAgentDispatch,
+  repositoryId: string,
+): Promise<CreateAgentRunDispatchResponse> {
+  const store = workItemDependencies.agentRuns
+  const recorded = await store.getDispatch(principal.directoryId, teamId, dispatch.dispatchId)
+  if (recorded) return replayAgentDispatch(recorded, repositoryId)
+  const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issue.id, 'member')
+  const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date())
+  const blockedReason = decideAgentDispatchBlock(context.facts)
+  if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
+  throw new AgentDispatchError('AgentDispatchConflict', 'The Work Item changed during the request. Retry the dispatch.')
+}
+
+/**
+ * Sends the `repository_dispatch` of a recorded dispatch. When GitHub does not take it, the
+ * dispatch is marked failed and its claim released, so the Work Item can be dispatched again and
+ * the workflow, if it starts anyway, cannot exchange it.
+ *
+ * @param dispatch - Recorded dispatch.
+ * @param auditContext - Audit context of the request.
+ * @throws AgentDispatchError when GitHub did not take the event.
+ */
+async function sendAgentDispatch(dispatch: StoredAgentDispatch, auditContext: MutationAuditContext): Promise<void> {
+  const origin = loadServerConfig().webAppOrigins[0]
+  try {
+    // The payload names the dispatch only; the credential is exchanged for it later (ADR 0147).
+    await workItemDependencies.githubIntegration.dispatcher.dispatchRepositoryEvent(
+      { installationId: dispatch.installationId, repositoryId: dispatch.repositoryId, repository: dispatch.repository },
+      AGENT_DISPATCH_EVENT_TYPE,
+      {
+        ...(origin === undefined ? {} : { origin }),
+        teamId: dispatch.teamId,
+        workItemId: dispatch.workItemId,
+        ...(dispatch.workItemKey === undefined ? {} : { workItemKey: dispatch.workItemKey }),
+        dispatchId: dispatch.dispatchId,
+      },
+    )
+  } catch (error) {
+    await recordAgentDispatchFailure(dispatch, auditContext)
+    throw toDispatchSendError(error)
+  }
+}
+
+/**
+ * Marks a dispatch failed and releases its claim. A failure to record it is logged and does not
+ * replace the GitHub failure: the claim then expires on its own.
+ *
+ * @param dispatch - Dispatch GitHub did not take.
+ * @param auditContext - Audit context of the request.
+ */
+async function recordAgentDispatchFailure(dispatch: StoredAgentDispatch, auditContext: MutationAuditContext): Promise<void> {
+  const store = workItemDependencies.agentRuns
+  const items = store.createDispatchFailureItems(dispatch)
+  const auditPut = createAgentDispatchAuditPut(
+    auditContext,
+    { ...dispatch, state: 'failed' },
+    'dispatch-failed',
+    'GitHub did not accept the hand-off of the Work Item to a coding agent.',
+    undefined,
+    DISPATCH_FAILURE_AUDIT_SEQUENCE,
+  )
+  try {
+    await store.commit([...items, ...(auditPut ? [auditPut] : [])], items.length)
+  } catch (error) {
+    console.error('Recording a failed agent dispatch failed.', {
+      dispatchId: dispatch.dispatchId,
+      error: error instanceof Error ? error.name : 'unknown',
+    })
+  }
+}
+
+/**
+ * Maps a failed send to the error the caller sees.
+ *
+ * @param error - Failure of the send.
+ * @returns The dispatch error.
+ */
+function toDispatchSendError(error: unknown): AgentDispatchError {
+  if (error instanceof GitHubIntegrationError) {
+    if (error.category === 'not-configured') return createAgentDispatchBlockedError('github-app-not-configured')
+    if (!error.retryable) {
+      return new AgentDispatchError(
+        'AgentDispatchGitHubRejected',
+        'GitHub refused the dispatch. Check that the GitHub App can write the repository contents.',
+        { cause: error },
+      )
+    }
+  }
+  return new AgentDispatchError(
+    'AgentDispatchGitHubUnavailable',
+    'GitHub could not be reached. Try again in a moment.',
+    { cause: error },
+  )
+}
+
+/**
+ * Reads everything that decides whether the caller can dispatch the Work Item now.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param issue - Work Item as read with the caller's access.
+ * @param now - Read time.
+ * @returns Facts, candidate links, and what the dispatch transaction fences.
+ */
+async function readAgentDispatchContext(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  issue: TeamIssueResponseItem,
+  now: Date,
+): Promise<AgentDispatchContext> {
+  const store = workItemDependencies.agentRuns
+  const integration = workItemDependencies.githubIntegration
+  const projectId = issue.assignedProjectId
+  const [appConfigured, links, settings, policy, claim, dispatchClaim, credentialPolicy] = await Promise.all([
+    isGitHubAppConfiguredFor(principal.directoryId),
+    integration.store.listRepositoryLinks(principal.directoryId),
+    store.getSettings(principal.directoryId, teamId),
+    projectId === undefined ? undefined : store.getProjectAgentPolicy(principal.directoryId, teamId, projectId),
+    store.getClaim(principal.directoryId, teamId, issue.id),
+    store.getDispatchClaim(principal.directoryId, teamId, issue.id),
+    developerPlatformDependencies.apiKeys.getPersonalCredentialPolicy(principal.directoryId),
+  ])
+  // A link without a Project serves every Project of its Team; a Project link serves that Project only.
+  const candidates = links
+    .filter((link) => link.teamId === teamId && (link.projectId === undefined || link.projectId === projectId))
+    .sort((left, right) => left.repository.localeCompare(right.repository))
+  return {
+    facts: {
+      appConfigured,
+      repositoryCount: candidates.length,
+      callerIsAssignee: issue.assigneeUserId === principal.userKey,
+      canIssuePersonalCredentials: decidePersonalCredentialIssuance(
+        resolvePersonalCredentialEligibility(principal),
+        credentialPolicy,
+      ).canIssue,
+      acceptingNewRuns: settings.acceptNewRuns,
+      runtimeAllowed: policy === undefined || isProjectAgentRuntimeAllowed(policy, AGENT_DISPATCH_RUNTIME),
+      activeRun: claim !== undefined,
+      ready: isWorkItemReadyForAgentRun({
+        statusCategory: issue.statusCategory,
+        ...(issue.workflowStatusId === undefined ? {} : { workflowStatusId: issue.workflowStatusId }),
+        hasAcceptanceCriteria: hasWorkItemAcceptanceCriteria(issue, settings.acceptanceCriteriaFieldId),
+      }, settings),
+      dispatchPending: isAgentDispatchPending(dispatchClaim, now),
+    },
+    links: candidates,
+    settings,
+    ...(policy === undefined ? {} : { policy }),
+  }
+}
+
+/**
+ * Reports whether this deployment's GitHub App serves the caller's Workspace. A deployment serves
+ * one Workspace, and its App is made for that Workspace only.
+ *
+ * @param directoryId - Caller's Workspace.
+ * @returns Whether a dispatch may use the App.
+ * @throws AgentDispatchError `AgentDispatchGitHubUnavailable` when the App credentials cannot be read.
+ */
+async function isGitHubAppConfiguredFor(directoryId: string): Promise<boolean> {
+  const integration = workItemDependencies.githubIntegration
+  if (integration.workspaceId !== directoryId) return false
+  try {
+    return await integration.credentials.read() !== null
+  } catch (error) {
+    if (!(error instanceof GitHubIntegrationError)) throw error
+    throw new AgentDispatchError('AgentDispatchGitHubUnavailable', 'The GitHub App credentials could not be read.', {
+      cause: error,
+    })
+  }
+}
+
+/**
+ * Builds the audit event of a dispatch.
+ *
+ * @param auditContext - Audit context of the request.
+ * @param dispatch - Dispatch after the change.
+ * @param action - What happened.
+ * @param summary - Human-readable summary.
+ * @param projectScope - Work Item Project fenced by the same transaction, or undefined when none is.
+ * @param projectScope.projectId - Project the Work Item is assigned to, if any.
+ * @param sequence - Audit sequence slot when another event shares the Idempotency-Key.
+ * @returns Audit put, or undefined when auditing is not configured.
+ */
+function createAgentDispatchAuditPut(
+  auditContext: MutationAuditContext,
+  dispatch: StoredAgentDispatch,
+  action: 'dispatched' | 'dispatch-failed',
+  summary: string,
+  projectScope: {
+    /** Project the Work Item is assigned to, if any. */
+    projectId?: string
+  } | undefined,
+  sequence?: number,
+): AgentRunTransactItem | undefined {
+  return createMutationAuditEventPut(getConfiguredAuditTableName(), auditContext, {
+    directoryId: dispatch.directoryId,
+    eventType: `agent-run.${action}`,
+    entityType: 'agent-dispatch',
+    entityId: `team/${dispatch.teamId}/agent-dispatch/${dispatch.dispatchId}`,
+    action,
+    ...(sequence === undefined ? {} : { sequence }),
+    summary,
+    changes: [],
+    metadata: {
+      adapter: 'agent-run',
+      teamId: dispatch.teamId,
+      issueId: dispatch.workItemId,
+      workItemEntityId: createTeamIssueAuditEntityId(dispatch.teamId, dispatch.workItemId),
+      deepLink: createTeamIssueDeepLink(dispatch.teamId, dispatch.workItemId),
+      dispatchId: dispatch.dispatchId,
+      repository: dispatch.repository,
+      runtime: AGENT_DISPATCH_RUNTIME,
+      state: dispatch.state,
+      ...(projectScope === undefined
+        ? {}
+        : {
+            ...(projectScope.projectId === undefined ? {} : { projectId: projectScope.projectId }),
+            projectScopeRecorded: true,
+          }),
+    },
+  })
+}
+
+/**
+ * Projects a linked repository as a dispatch option.
+ *
+ * @param link - Repository link.
+ * @returns The option.
+ */
+function toDispatchRepository(link: GitHubRepositoryLinkRecord): AgentRunDispatchRepository {
+  return { repositoryId: link.repositoryId, repository: link.repository }
+}
+
+/**
+ * Builds the response of a created or replayed dispatch.
+ *
+ * @param dispatch - Recorded dispatch.
+ * @returns The dispatch and the repository's GitHub Actions page.
+ */
+function toDispatchResponse(dispatch: StoredAgentDispatch): CreateAgentRunDispatchResponse {
+  return {
+    dispatch: toAgentRunDispatch(dispatch),
+    actionsUrl: `https://github.com/${dispatch.repository}/actions`,
+  }
+}

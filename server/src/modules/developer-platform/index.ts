@@ -10,6 +10,10 @@ export {
 } from './application/member-credential-revocation'
 export type { IdempotencyCompletionTransactWrite } from './adapter-out/dynamodb/developer-platform-transaction-port'
 export { API_SCOPES } from './domain/credential-policy'
+export {
+  decidePersonalCredentialIssuance,
+  type PersonalCredentialEligibility,
+} from './domain/personal-credential-policy'
 export { DeveloperPlatformError } from './errors'
 export { PUBLIC_API_MAX_PAGE_SIZE } from './public-api'
 export { createWebhookSignature } from './domain/webhook-signature'

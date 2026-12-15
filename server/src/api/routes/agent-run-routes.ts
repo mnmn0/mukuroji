@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono'
 import { CognitoServiceError } from '../../modules/authentication'
-import { AgentRunError, readAgentRunId, readAnswerAgentRunReportRequest } from '../../modules/agent-runs'
+import { AgentDispatchError, AgentRunError, readAgentRunId, readAnswerAgentRunReportRequest } from '../../modules/agent-runs'
 import { CollaborationError } from '../../modules/collaboration'
 import { ProjectDataError } from '../../modules/directory'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
@@ -27,6 +27,11 @@ import {
   updateWebProjectAgentPolicy,
 } from './web-project-agent-policy-service'
 import { answerWebAgentRunReport } from './web-agent-run-answer-service'
+import {
+  createWebAgentRunDispatch,
+  getWebAgentRunDispatchOptions,
+  readAgentDispatchIdempotencyKey,
+} from './web-agent-run-dispatch-service'
 import { readWebWorkItemArtifactStatuses } from './web-agent-run-artifact-service'
 import { getWebTeamFactoryAnalytics, readFactoryAnalyticsPeriod } from './web-agent-run-analytics-service'
 import { getWebTeamAgentRunHistory, readAgentRunHistoryRequest } from './web-agent-run-history-service'
@@ -54,6 +59,14 @@ function toAgentRunErrorResponse(c: Context, error: unknown): Response {
   if (error instanceof ProjectDataError || isTeamIssueNotFoundError(error)) return toProjectDataErrorResponse(c, error)
   // An answer saves a comment, whose authorization and condition failures keep their 403 or 409.
   if (error instanceof CollaborationError) return toCollaborationErrorResponse(c, error)
+  if (error instanceof AgentDispatchError) {
+    if (error.status >= 500) console.error(error)
+    return c.json({
+      code: error.code,
+      message: error.message,
+      ...(error.blockedReason === undefined ? {} : { blockedReason: error.blockedReason }),
+    }, error.status)
+  }
   if (!(error instanceof AgentRunError)) {
     console.error(error)
     return c.json({ code: 'AgentRunsUnavailable', message: 'Agent Runs are unavailable.' }, 502)
@@ -120,6 +133,38 @@ export function registerAgentRunRoutes(routeApp: Hono): void {
         c.req.param('workItemId'),
         readHistoryLimit(c.req.query('limit')),
       ))
+    } catch (error) {
+      return toAgentRunErrorResponse(c, error)
+    }
+  })
+
+  routeApp.get('/api/teams/:teamId/work-items/:workItemId/agent-runs/dispatch-options', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      c.header('Cache-Control', 'private, no-store')
+      return c.json(await getWebAgentRunDispatchOptions(principal, c.req.param('teamId'), c.req.param('workItemId')))
+    } catch (error) {
+      return toAgentRunErrorResponse(c, error)
+    }
+  })
+
+  routeApp.post('/api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      const idempotencyKey = readAgentDispatchIdempotencyKey(c.req.header('Idempotency-Key'))
+      const body = await readJson(c.req)
+      return c.json(await createWebAgentRunDispatch(
+        principal,
+        c.req.param('teamId'),
+        c.req.param('workItemId'),
+        body,
+        idempotencyKey,
+        createRequestMutationContext(c, principal.directoryId, principal.actorId, principal.userKey, body, idempotencyKey),
+      ), 201)
     } catch (error) {
       return toAgentRunErrorResponse(c, error)
     }

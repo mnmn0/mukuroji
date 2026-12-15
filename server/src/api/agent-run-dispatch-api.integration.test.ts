@@ -1,0 +1,377 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { AGENT_RUN_DISPATCH_BLOCKED_REASONS, type AgentRunDispatchBlockedReason } from '@mukuroji/contracts'
+import {
+  InMemoryAgentRunStore,
+  createActiveAgentRun,
+  createDefaultAgentSettings,
+  readStartAgentRunRequest,
+} from '../modules/agent-runs'
+import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
+import {
+  GitHubIntegrationError,
+  InMemoryGitHubIntegrationStore,
+  type GitHubRepositoryLinkRecord,
+} from '../modules/github-integration'
+import { createApiTestHarness } from './test-support/api-test-harness'
+
+const {
+  app,
+  configureFakeProjectClients,
+  getTestAppDependencies,
+  resetTestApp,
+  setTestAppDependencies,
+} = createApiTestHarness()
+
+afterEach(() => {
+  resetTestApp()
+})
+
+const workspaceId = 'user#demo@example.com'
+const headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }
+const optionsUrl = 'http://localhost/api/teams/core-team/work-items/task-1/agent-runs/dispatch-options'
+const dispatchesUrl = 'http://localhost/api/teams/core-team/work-items/task-1/agent-runs/dispatches'
+
+/**
+ * Builds a repository link of the Workspace.
+ *
+ * @param repositoryId - GitHub repository ID.
+ * @param repository - `owner/repo`.
+ * @param teamId - Linked Team.
+ * @param projectId - Linked Project, if any.
+ * @returns The link.
+ */
+function link(repositoryId: string, repository: string, teamId = 'core-team', projectId?: string): GitHubRepositoryLinkRecord {
+  return {
+    installationId: '7',
+    repositoryId,
+    repository,
+    private: true,
+    teamId,
+    ...(projectId === undefined ? {} : { projectId }),
+    revision: 1,
+    linkedAt: '2026-12-01T00:00:00.000Z',
+  }
+}
+
+/** One `repository_dispatch` the fake dispatcher received. */
+type SentDispatch = {
+  /** Repository the event was sent to. */
+  repository: string
+  /** Installation whose token sent it. */
+  installationId: string
+  /** `event_type`. */
+  eventType: string
+  /** `client_payload`. */
+  payload: Readonly<Record<string, string>>
+}
+
+/**
+ * Configures a Work Item `task-1` (`CORE-1`) in Project `refero`, the GitHub App, and the stores.
+ *
+ * @param overrides - Fixture options.
+ * @returns The Agent Run store and the dispatches GitHub received.
+ */
+function configureDispatch(overrides: {
+  /** Assignee of the Work Item; the caller by default. */
+  assignee?: string
+  /** Status category of the Work Item. */
+  statusCategory?: 'backlog' | 'unstarted' | 'started'
+  /** Whether the deployment has a GitHub App. */
+  appConfigured?: boolean
+  /** Workspace the deployment's GitHub App serves. */
+  appWorkspaceId?: string
+  /** Repository links of the Workspace. */
+  links?: GitHubRepositoryLinkRecord[]
+  /** Runs when GitHub receives a dispatch, to simulate a refusal. */
+  send?: () => Promise<void>
+  /** Whether the Work Item is missing. */
+  missing?: boolean
+} = {}) {
+  const store = new InMemoryAgentRunStore()
+  configureFakeProjectClients(true, {
+    directoryId: workspaceId,
+    role: 'member',
+    workspaceRole: 'member',
+    detailAssigneeUserId: overrides.assignee ?? 'demo@example.com',
+    detailWorkflowStatusId: overrides.statusCategory === 'started' ? 'in-progress' : 'todo',
+    detailStatusCategory: overrides.statusCategory ?? 'unstarted',
+    detailAssignedProjectId: 'refero',
+    detailKeys: { 'task-1': 'CORE-1' },
+    teamProjects: [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }],
+    ...(overrides.missing ? { detailMissingIssueIds: ['task-1'] } : {}),
+  })
+  const links = new InMemoryGitHubIntegrationStore()
+  for (const record of overrides.links ?? [link('42', 'acme/app')]) {
+    links.links.set(`${workspaceId}\0${record.repositoryId}`, record)
+  }
+  const sent: SentDispatch[] = []
+  const integration = getTestAppDependencies().workItems.githubIntegration
+  setTestAppDependencies({
+    agentRuns: store,
+    apiKeys: createInMemoryDeveloperPlatformAdapters().apiKeys,
+    githubIntegration: {
+      ...integration,
+      workspaceId: overrides.appWorkspaceId ?? workspaceId,
+      store: links,
+      credentials: {
+        /**
+         * Returns credentials unless the App is not configured.
+         *
+         * @returns The credentials, or null.
+         */
+        async read() {
+          return overrides.appConfigured === false
+            ? null
+            : { appId: '1', privateKey: 'unused', webhookSecrets: ['unused'] }
+        },
+      },
+      dispatcher: {
+        /**
+         * Records the dispatch, then runs the fixture's refusal, if any.
+         *
+         * @param reference - Repository.
+         * @param eventType - Event type.
+         * @param payload - Client payload.
+         */
+        async dispatchRepositoryEvent(reference, eventType, payload) {
+          sent.push({ repository: reference.repository, installationId: reference.installationId, eventType, payload })
+          await overrides.send?.()
+        },
+      },
+    },
+  })
+  return { store, sent }
+}
+
+/**
+ * Sends a dispatch request.
+ *
+ * @param idempotencyKey - Idempotency-Key header; omitted when undefined.
+ * @param body - Request body.
+ * @returns The response.
+ */
+async function postDispatch(idempotencyKey: string | undefined, body: unknown = { repositoryId: '42' }) {
+  return app.request(dispatchesUrl, {
+    method: 'POST',
+    headers: { ...headers, ...(idempotencyKey === undefined ? {} : { 'Idempotency-Key': idempotencyKey }) },
+    body: JSON.stringify(body),
+  })
+}
+
+/**
+ * Reads the dispatch options.
+ *
+ * @returns Status and body.
+ */
+async function readOptions(): Promise<{ status: number; body: unknown }> {
+  const response = await app.request(optionsUrl, { headers })
+  return { status: response.status, body: await response.json() }
+}
+
+/**
+ * Seeds an active run of the caller that holds `task-1`.
+ *
+ * @param store - Agent Run store.
+ */
+function seedActiveRun(store: InMemoryAgentRunStore): void {
+  store.seed(createActiveAgentRun({
+    directoryId: workspaceId,
+    teamId: 'core-team',
+    workItemId: 'task-1',
+    assigneeUserId: 'demo@example.com',
+    start: readStartAgentRunRequest({
+      expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop',
+    }),
+    credentialId: 'agent-key',
+    startRevision: 1,
+    leaseMinutes: 30,
+    now: new Date(),
+    runId: 'run_00000000-0000-4000-8000-000000000001',
+  }))
+}
+
+describe('Agent dispatch options', () => {
+  test('offers the repositories of the Team and of the Work Item Project, by name', async () => {
+    configureDispatch({
+      links: [
+        link('44', 'acme/web', 'core-team', 'refero'),
+        link('42', 'acme/app'),
+        link('45', 'acme/hidden', 'core-team', 'secret'),
+        link('46', 'acme/other', 'other-team'),
+      ],
+    })
+    expect(await readOptions()).toEqual({
+      status: 200,
+      body: {
+        available: true,
+        repositories: [
+          { repositoryId: '42', repository: 'acme/app' },
+          { repositoryId: '44', repository: 'acme/web' },
+        ],
+      },
+    })
+  })
+
+  test('answers 404 for a Work Item the caller cannot see', async () => {
+    configureDispatch({ missing: true })
+    expect((await readOptions()).status).toBe(404)
+  })
+
+  /** Arranges each blocked reason on its own; the other checks pass. */
+  const blockedCases: Record<AgentRunDispatchBlockedReason, () => Promise<void> | void> = {
+    'github-app-not-configured': () => { configureDispatch({ appConfigured: false }) },
+    'no-linked-repository': () => { configureDispatch({ links: [link('46', 'acme/other', 'other-team')] }) },
+    'not-assignee': () => { configureDispatch({ assignee: 'sato@example.com' }) },
+    'personal-credentials-disabled': async () => {
+      configureDispatch()
+      await getTestAppDependencies().developerPlatform.apiKeys.updatePersonalCredentialPolicy({
+        workspaceId, updatedByUserId: 'admin@example.com', input: { selfIssuanceEnabled: false },
+      })
+    },
+    'not-accepting-runs': () => {
+      const { store } = configureDispatch()
+      store.state.settings.set(`${workspaceId}|core-team`, { ...createDefaultAgentSettings('core-team'), acceptNewRuns: false })
+    },
+    'runtime-not-allowed': async () => {
+      const { store } = configureDispatch()
+      await store.saveProjectAgentPolicy(
+        workspaceId, 'core-team', 'refero', { expectedRevision: 0, allowedRuntimes: ['codex'] },
+        'pm@example.com', new Date(), 'seed-policy',
+      )
+    },
+    'active-run': () => { seedActiveRun(configureDispatch().store) },
+    'not-ready': () => { configureDispatch({ statusCategory: 'started' }) },
+    'dispatch-pending': async () => {
+      configureDispatch()
+      expect((await postDispatch('first')).status).toBe(201)
+    },
+  }
+
+  for (const reason of AGENT_RUN_DISPATCH_BLOCKED_REASONS) {
+    test(`reports ${reason} and refuses the dispatch with it`, async () => {
+      await blockedCases[reason]()
+      const options = await readOptions()
+      expect(options).toMatchObject({ status: 200, body: { available: false, blockedReason: reason } })
+
+      const refused = await postDispatch('blocked')
+      expect(refused.status).toBe(409)
+      expect(await refused.json()).toMatchObject({ code: 'AgentDispatchBlocked', blockedReason: reason })
+    })
+  }
+
+  test('treats a GitHub App made for another Workspace as not configured', async () => {
+    configureDispatch({ appWorkspaceId: 'user#other@example.com' })
+    expect(await readOptions()).toMatchObject({ body: { available: false, blockedReason: 'github-app-not-configured' } })
+  })
+})
+
+describe('Agent dispatch', () => {
+  test('records the dispatch and its claim, then sends repository_dispatch without secrets', async () => {
+    const { store, sent } = configureDispatch()
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(201)
+    const body: unknown = await response.json()
+    expect(body).toMatchObject({
+      dispatch: { repository: 'acme/app', state: 'dispatched' },
+      actionsUrl: 'https://github.com/acme/app/actions',
+    })
+    const dispatch = await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')
+    expect(dispatch).toBeDefined()
+    const dispatchId = dispatch?.dispatchId ?? ''
+    expect(dispatchId).toMatch(/^dsp_[0-9a-f]{32}$/u)
+    expect(body).toMatchObject({ dispatch: { dispatchId } })
+    expect(await store.getDispatch(workspaceId, 'core-team', dispatchId)).toMatchObject({
+      workItemId: 'task-1',
+      workItemKey: 'CORE-1',
+      memberId: 'demo@example.com',
+      repositoryId: '42',
+      installationId: '7',
+      state: 'dispatched',
+    })
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      repository: 'acme/app',
+      installationId: '7',
+      eventType: 'mukuroji-agent-run',
+      payload: { teamId: 'core-team', workItemId: 'task-1', workItemKey: 'CORE-1', dispatchId },
+    })
+    expect(Object.keys(sent[0]?.payload ?? {}).every((name) =>
+      ['origin', 'teamId', 'workItemId', 'workItemKey', 'dispatchId'].includes(name))).toBe(true)
+  })
+
+  test('returns the recorded dispatch to a resent request without sending it again', async () => {
+    const { sent } = configureDispatch()
+    const first = await postDispatch('key-1')
+    const again = await postDispatch('key-1')
+    expect(again.status).toBe(201)
+    expect(await again.json()).toEqual(await first.json())
+    expect(sent).toHaveLength(1)
+
+    const otherRepository = await postDispatch('key-1', { repositoryId: '44' })
+    expect(otherRepository.status).toBe(409)
+    expect(await otherRepository.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+    expect(sent).toHaveLength(1)
+  })
+
+  test('marks a dispatch GitHub refuses failed and releases its claim', async () => {
+    const { store, sent } = configureDispatch({
+      /**
+       * Refuses the dispatch the way GitHub refuses an App without write access.
+       */
+      async send() {
+        throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', 'GitHub refused the repository dispatch (403).', {
+          retryable: false,
+        })
+      },
+    })
+    const refused = await postDispatch('key-1')
+    expect(refused.status).toBe(502)
+    expect(await refused.json()).toMatchObject({ code: 'AgentDispatchGitHubRejected' })
+    expect(sent).toHaveLength(1)
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    const [failed] = [...store.state.dispatches.values()]
+    expect(failed).toMatchObject({ state: 'failed' })
+
+    const replay = await postDispatch('key-1')
+    expect(replay.status).toBe(409)
+    expect(await replay.json()).toMatchObject({ code: 'AgentDispatchFailed' })
+    expect(sent).toHaveLength(1)
+    expect(await readOptions()).toMatchObject({ body: { available: true } })
+  })
+
+  test('answers 503 when GitHub cannot be reached, and frees the Work Item for another attempt', async () => {
+    const { store } = configureDispatch({
+      /** Fails the way a GitHub outage does. */
+      async send() {
+        throw new GitHubIntegrationError('unavailable', 'GitHubUnavailable', 'GitHub is unavailable.')
+      },
+    })
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchGitHubUnavailable' })
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('requires an Idempotency-Key and a linked repository', async () => {
+    const { sent } = configureDispatch({ links: [link('42', 'acme/app'), link('46', 'acme/other', 'other-team')] })
+    const missingKey = await postDispatch(undefined)
+    expect(missingKey.status).toBe(400)
+    expect(await missingKey.json()).toMatchObject({ code: 'IdempotencyKeyRequired' })
+
+    const invalid = await postDispatch('key-1', { repositoryId: 'acme/app' })
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toMatchObject({ code: 'InvalidAgentDispatch' })
+
+    const otherTeam = await postDispatch('key-2', { repositoryId: '46' })
+    expect(otherTeam.status).toBe(409)
+    expect(await otherTeam.json()).toMatchObject({ code: 'AgentDispatchRepositoryNotLinked' })
+    expect(sent).toHaveLength(0)
+  })
+
+  test('answers 404 for a Work Item the caller cannot see', async () => {
+    const { sent } = configureDispatch({ missing: true })
+    expect((await postDispatch('key-1')).status).toBe(404)
+    expect(sent).toHaveLength(0)
+  })
+})

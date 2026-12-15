@@ -20,6 +20,7 @@ export type {
   GitHubIntegrationStore,
   GitHubPullRequestNotificationSink,
   GitHubRepositoryDispatcher,
+  GitHubRepositoryLinkRecord,
   GitHubSyncQueue,
 } from './application/ports'
 export {
