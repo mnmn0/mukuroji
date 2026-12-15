@@ -353,6 +353,21 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
+  async recordWorkItemCostLimitProject(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    reachedLimitMicroUsd: number,
+    projectId: string | undefined,
+  ): Promise<void> {
+    const rowKey = key(directoryId, teamId, workItemId)
+    const current = this.state.workItemCostLimits.get(rowKey)
+    if (current?.reachedLimitMicroUsd !== reachedLimitMicroUsd) return
+    const { projectId: _previousProjectId, ...row } = current
+    this.state.workItemCostLimits.set(rowKey, { ...row, ...(projectId === undefined ? {} : { projectId }) })
+  }
+
+  /** @inheritdoc */
   async listTriageTeams(cursor: string | undefined, limit: number, from?: AgentRunTriageTeam): Promise<AgentRunTriageTeamPage> {
     const fromKey = cursor === undefined && from !== undefined ? `${from.directoryId}|${from.teamId}` : undefined
     const teams = [...this.state.settings.entries()]

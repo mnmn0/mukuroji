@@ -196,4 +196,40 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     await expect(new DynamoDbAgentRunStore(throttled.client, 'AgentRuns')
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).rejects.toThrow('throttled')
   })
+
+  test('records the current Project of a mark only while the mark is unchanged', async () => {
+    const moved = createClient([{}])
+    await new DynamoDbAgentRunStore(moved.client, 'AgentRuns')
+      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret')
+    const command = moved.commands[0]
+    if (!(command instanceof UpdateCommand)) throw new Error('The Project must be a conditional update.')
+    expect(command.input).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#task-1' },
+      UpdateExpression: 'SET #projectId = :projectId',
+      ConditionExpression: '#reached = :limit',
+      ExpressionAttributeValues: { ':limit': 5_000_000, ':projectId': 'secret' },
+    })
+
+    const removed = createClient([{}])
+    await new DynamoDbAgentRunStore(removed.client, 'AgentRuns')
+      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, undefined)
+    const removal = removed.commands[0]
+    if (!(removal instanceof UpdateCommand)) throw new Error('The Project must be a conditional update.')
+    expect(removal.input.UpdateExpression).toBe('REMOVE #projectId')
+    expect(removal.input.ExpressionAttributeValues).not.toHaveProperty(':projectId')
+
+    // A mark placed meanwhile already recorded the Project, so the write gives way without an error.
+    const raced = createClient([() => {
+      throw Object.assign(new Error('failed'), { name: 'ConditionalCheckFailedException' })
+    }])
+    await new DynamoDbAgentRunStore(raced.client, 'AgentRuns')
+      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret')
+
+    const memory = new InMemoryAgentRunStore()
+    await memory.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)
+    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 4_000_000, 'secret')
+    expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'refero' })
+    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret')
+    expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'secret' })
+  })
 })

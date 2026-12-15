@@ -32,7 +32,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    （`<directoryId>#team#<teamId>`）に置く。この行は次を持つ。
    - `limitMicroUsd`: manager がその Work Item だけに決めた上限。あれば Team の上限より優先する。
    - `reachedLimitMicroUsd`・`reachedAt`: 費用が上限に届いたと最後に分かったときの上限と時刻（超過の印）。
-   - `projectId`: 印を付けたときの Work Item の Project。Project のない Work Item では持たない。
+   - `projectId`: 印を付けたときの Work Item の Project。Project のない Work Item では持たない。印が効いている
+     Work Item を判定したとき（開始・再開・引き継ぎ・report）に Project が変わっていれば、その Project に書き直す。
    - `revision`: manager の上限変更の CAS。
    超過の印は、断ったときと、動いている Run の report のあとに費用が上限に届いていたときに付ける。
    印は「いまの実効上限 ≤ 印の上限」のあいだだけ効くので、manager が上限を上げる（Team でも Work Item でも）と

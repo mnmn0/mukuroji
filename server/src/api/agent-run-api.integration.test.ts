@@ -31,6 +31,7 @@ import {
   createAgentRunDeletionFences,
 } from './shared/agent-run-access'
 import { resolveDeveloperCredentialPrincipal } from './shared/developer-platform-access'
+import { markWorkItemAgentCostLimitWhenReached } from './shared/agent-run-cost-limit'
 import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
 import {
   CollaborationError,
@@ -4064,6 +4065,28 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // A Team viewer who cannot view Refero is not told about its Work Item.
     projectOptions.projectAccesses = [{ projectId: 'secret', role: 'viewer' }]
     expect(await costLimitedWorkItemIds()).toEqual(['task-2'])
+  })
+
+  test('moves a marked Work Item to the viewers of its new Project once a check sees it there', async () => {
+    const { store, projectOptions } = await configureSpentWorkItem(5_000_000)
+    projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    limitTeamCost(store, 5_000_000)
+    await expect(start('marked-before-move')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+    projectOptions.projectAccesses = [{ projectId: 'secret', role: 'viewer' }]
+    expect(await costLimitedWorkItemIds()).toEqual([])
+
+    // The Work Item now belongs to Secret; the next check records that without reading the runs again.
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    expect(await runWithTestAppDependencies(() =>
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', 'secret', settings, new Date()))).toBe('reached')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'secret', reachedLimitMicroUsd: 5_000_000 })
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+
+    // Moving it out of every Project lists it for any Team viewer.
+    await runWithTestAppDependencies(() =>
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', undefined, settings, new Date()))
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).not.toHaveProperty('projectId')
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
 
   test('returns the Team limit in the Web settings only to those who can save them, and a manager\'s save keeps it', async () => {

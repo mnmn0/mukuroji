@@ -439,6 +439,24 @@ export interface AgentRunStore {
     now: Date,
   ): Promise<boolean>
   /**
+   * Replaces the Project recorded with a mark that is still at the given limit, so a Work Item that
+   * moved to another Project after it was marked is listed for the viewers of its current Project.
+   * Nothing is written when the mark has moved since it was read.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param reachedLimitMicroUsd - Limit of the mark as it was read.
+   * @param projectId - Project the Work Item is assigned to now, or undefined when it has none.
+   * @returns Resolves once the Project is recorded or the mark is found to have moved.
+   */
+  recordWorkItemCostLimitProject(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    reachedLimitMicroUsd: number,
+    projectId: string | undefined,
+  ): Promise<void>
+  /**
    * Lists one Work Item's runs, newest first.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
@@ -2048,6 +2066,33 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       return true
     } catch (error) {
       if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return false
+      throw error
+    }
+  }
+
+  /** @inheritdoc */
+  async recordWorkItemCostLimitProject(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    reachedLimitMicroUsd: number,
+    projectId: string | undefined,
+  ): Promise<void> {
+    try {
+      await this.#client.send(new UpdateCommand({
+        TableName: this.#tableName,
+        Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
+        UpdateExpression: projectId === undefined ? 'REMOVE #projectId' : 'SET #projectId = :projectId',
+        // A mark placed meanwhile records the Project itself, so this write gives way to it.
+        ConditionExpression: '#reached = :limit',
+        ExpressionAttributeNames: { '#reached': 'reachedLimitMicroUsd', '#projectId': 'projectId' },
+        ExpressionAttributeValues: {
+          ':limit': reachedLimitMicroUsd,
+          ...(projectId === undefined ? {} : { ':projectId': projectId }),
+        },
+      }))
+    } catch (error) {
+      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return
       throw error
     }
   }

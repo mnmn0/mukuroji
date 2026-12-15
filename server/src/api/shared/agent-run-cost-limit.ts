@@ -57,7 +57,7 @@ export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId:
  * cost reached the limit, without refusing anything. After a run reports, this lets agents and people
  * learn of the limit before the next run is refused; the active run is not stopped. A Team without a
  * limit reads nothing: a Work Item's own limit only adjusts the Team limit (ADR 0149). A mark already
- * in effect is trusted without reading the runs again.
+ * in effect is trusted without reading the runs again; only the Project it recorded is brought up to date.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -80,7 +80,13 @@ export async function markWorkItemAgentCostLimitWhenReached(
   const row = await store.getWorkItemCostLimit(directoryId, teamId, workItemId)
   const limit = resolveWorkItemCostLimit(settings, row)
   if (limit === undefined) return 'under'
-  if (isWorkItemCostLimitReached(row, limit)) return 'reached'
+  if (isWorkItemCostLimitReached(row, limit)) {
+    // A Work Item moved after it was marked is listed for the viewers of its current Project from now on.
+    if (row?.reachedLimitMicroUsd !== undefined && row.projectId !== projectId) {
+      await store.recordWorkItemCostLimitProject(directoryId, teamId, workItemId, row.reachedLimitMicroUsd, projectId)
+    }
+    return 'reached'
+  }
   if (await readWorkItemAgentCostMicroUsd(directoryId, teamId, workItemId) < limit) return 'under'
   return await store.markWorkItemCostLimitReached(directoryId, teamId, workItemId, projectId, limit, now) ? 'newly-reached' : 'reached'
 }
