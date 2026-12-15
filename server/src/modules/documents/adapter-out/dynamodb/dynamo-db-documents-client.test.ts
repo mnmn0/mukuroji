@@ -7,6 +7,8 @@ import type {
   PublicDocument,
 } from '@mukuroji/contracts'
 import {
+  GetCommand,
+  PutCommand,
   TransactWriteCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
@@ -2116,6 +2118,13 @@ test('reserves each checklist item for one Work Item, and only an editor while t
   await reserve('web-third', ownerAccess, { teamId: 'core-team', workItemId: 'web-first' })
   expect(await client.findWorkItemConversion('workspace-1', source))
     .toEqual({ teamId: 'core-team', workItemId: 'web-third' })
+  // A reservation in a schema this server does not know is not read as one.
+  const reservationKey = { workspaceId: 'workspace-1', recordKey: contribution.transactItems[0]?.Put?.Item?.recordKey }
+  const stored = await memory.client.send(new GetCommand({ TableName: 'documents-table', Key: reservationKey }))
+  expect(stored.Item).toMatchObject({ schemaVersion: 1, workItemId: 'web-third' })
+  await memory.client.send(new PutCommand({ TableName: 'documents-table', Item: { ...stored.Item, schemaVersion: 2 } }))
+  await expect(client.findWorkItemConversion('workspace-1', source))
+    .rejects.toMatchObject({ status: 503, code: 'DocumentWorkItemConversionUnreadable' })
 })
 
 test('reconstructs retained version deltas across paginated Query results', async () => {

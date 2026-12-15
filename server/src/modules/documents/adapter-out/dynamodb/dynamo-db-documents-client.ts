@@ -2972,6 +2972,8 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
     const workItemId: unknown = result.Item.workItemId
     if (
       result.Item.entryType !== 'document-work-item-conversion' ||
+      // An unknown schema fails closed instead of being read, or replaced, as a reservation.
+      result.Item.schemaVersion !== 1 ||
       result.Item.documentId !== source.documentId ||
       typeof teamId !== 'string' ||
       typeof workItemId !== 'string'
