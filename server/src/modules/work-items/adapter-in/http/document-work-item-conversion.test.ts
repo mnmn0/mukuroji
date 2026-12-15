@@ -6,6 +6,7 @@ import {
 } from '@mukuroji/contracts'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
 import { ProjectDataError } from '../../../directory/project-data-error'
+import { DocumentError } from '../../../documents/errors'
 import type { PrepareDocumentWorkItemConversionRequest } from '../../../documents'
 import type { CreateTeamIssueRequestBody } from '../../adapter-out/dynamodb/work-item-client'
 
@@ -99,6 +100,9 @@ test('reserves the element in the same transaction as the Work Item it creates',
   })
   setTestAppDependencies({
     documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
       async findWorkItemConversion() {
         return undefined
       },
@@ -131,6 +135,9 @@ test('gives one Idempotency-Key used for two elements two creates', async () => 
   })
   setTestAppDependencies({
     documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
       async findWorkItemConversion() {
         return undefined
       },
@@ -189,6 +196,105 @@ test('does not tell a member who cannot edit the Document which Work Item its el
   expect(response.status).toBe(403)
   expect(await response.json()).toMatchObject({ code: 'DocumentEditDenied' })
   expect(calls.issueCreates).toEqual([])
+})
+
+test('does not replay a member\'s own conversion once they can no longer edit the Document', async () => {
+  configureFakeProjectClients(true, {
+    idempotentCreateReplay: () => {
+      throw new Error('The replay must not run before the Document edit check.')
+    },
+  })
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async get() {
+        return { ...minutes, capabilities: { ...minutes.capabilities, canEdit: false } }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(403)
+  expect(await response.json()).toMatchObject({ code: 'DocumentEditDenied' })
+})
+
+test('refuses a member who cannot read the Document as access denied', async () => {
+  const calls = configureFakeProjectClients(true)
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async get() {
+        throw new DocumentError(403, 'DocumentViewDenied', 'Document access is denied.')
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(403)
+  expect(await response.json()).toMatchObject({ code: 'DocumentViewDenied' })
+  expect(calls.issueCreates).toEqual([])
+})
+
+test('retries a conversion that lost only to another create advancing the Planning revision', async () => {
+  let attempts = 0
+  let prepared = 0
+  configureFakeProjectClients(true, {
+    issueCreateHook() {
+      attempts += 1
+      if (attempts === 1) {
+        throw new ProjectDataError(409, 'PlanningRevisionConflict', 'Planning changed. Reload and try again.')
+      }
+    },
+  })
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
+      async findWorkItemConversion() {
+        return undefined
+      },
+      async prepareWorkItemConversionTransactWrite() {
+        prepared += 1
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(201)
+  expect(attempts).toBe(2)
+  // Document access is read again for the second attempt.
+  expect(prepared).toBe(2)
+})
+
+test('gives up on a conversion after three Planning conflicts', async () => {
+  let attempts = 0
+  configureFakeProjectClients(true, {
+    issueCreateHook() {
+      attempts += 1
+      throw new ProjectDataError(409, 'PlanningRevisionConflict', 'Planning changed. Reload and try again.')
+    },
+  })
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
+      async findWorkItemConversion() {
+        return undefined
+      },
+      async prepareWorkItemConversionTransactWrite() {
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(409)
+  expect(attempts).toBe(3)
 })
 
 test('returns the racing member\'s Work Item when the reservation is taken during the create', async () => {

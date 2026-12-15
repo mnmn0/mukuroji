@@ -155,7 +155,7 @@ import {
   planWorkItemCompletionOperations,
 } from '../../domain/work-item-completion'
 import {
-  documentWorkItemSourceElementKey,
+  documentWorkItemSourceDigest,
   hasDocumentWorkItemSource,
 } from '../../domain/work-item-conversion'
 import {
@@ -817,7 +817,7 @@ type StoredPublicLinkItem = {
 type StoredDocumentWorkItemConversionItem = {
   /** Canonical Workspace partition key. */
   workspaceId: string
-  /** `DOCUMENT_WORK_ITEM#<documentId>#<elementKey>` sort key. */
+  /** `DOCUMENT_WORK_ITEM#<element digest>` sort key. */
   recordKey: string
   /** Row discriminator. */
   entryType: 'document-work-item-conversion'
@@ -7736,7 +7736,7 @@ function documentChildKey(
  * @returns Sort key unique to the element.
  */
 function workItemConversionKey(source: DocumentWorkItemSource): string {
-  return `DOCUMENT_WORK_ITEM#${encodeKeyPart(source.documentId)}#${documentWorkItemSourceElementKey(source)}`
+  return `DOCUMENT_WORK_ITEM#${documentWorkItemSourceDigest(source)}`
 }
 
 function versionKey(documentId: string, revision: number): string {

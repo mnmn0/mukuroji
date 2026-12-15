@@ -4958,6 +4958,11 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           'A Work Item made from a Document element needs an Idempotency-Key.',
         )
       }
+      // Which Work Item an element became is told only to an editor of the Document, also when
+      // this member's own earlier send made it.
+      if (documentSource) {
+        await requireDocumentWorkItemConversionEditor(principal, documentSource.documentId)
+      }
       const replayedResponse = await replayIdempotentWorkItemCreate(idempotentCreate, {
         findStoredCreate: async (identity) => workItemDependencies.teamIssues.findIdempotentTeamIssueCreate?.(
           principal.directoryId,
@@ -5033,47 +5038,75 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
-      const documentConversion = documentSource && idempotentCreate
-        ? await prepareDocumentWorkItemConversion(principal, {
-            source: documentSource,
-            teamId,
-            workItemId: idempotentCreate.issueId,
-            ...(conversion?.kind === 'stale' ? { replacing: conversion.stale } : {}),
-          })
-        : undefined
-      const created = await workItemDependencies.teamIssues.createTeamIssue(
-        principal.directoryId,
-        teamId,
-        {
-          ...configuredBody,
-          assigneeUserId,
-          ...withContributorAssignmentChange(configuredBody, contributorChange),
-          acceptanceCriteria,
-          ...(idempotentCreate
-            ? {
-                idempotentIssueId: idempotentCreate.issueId,
-                idempotentRequestDigest: idempotentCreate.requestDigest,
-              }
-            : {}),
-          // The Document access the reservation relied on is fenced by the creator's membership,
-          // Planning, and Enterprise generations, as well as the Document rows themselves.
-          ...(documentConversion
-            ? {
-                documentConversionTransactItems: documentConversion.transactItems,
-                authorizationSnapshot: documentConversion.authorizationSnapshot,
-              }
-            : {}),
-          ...newWorkItemProjectFence,
-        },
-        principal.userKey,
-        createApiMutationContext(
-          c,
-          principal,
-          { teamId, ...configuredBody },
-          // One key may convert several elements; each create needs its own audit event ID.
-          documentSource && idempotentCreate ? `document-work-item:${idempotentCreate.issueId}` : undefined,
-        ),
-      ).catch(async (error: unknown) => {
+      /**
+       * Prepares the element reservation from the Document access at the current Planning
+       * revision and creates the Work Item with it.
+       *
+       * @returns The create result.
+       */
+      const createOnce = async () => {
+        const documentConversion = documentSource && idempotentCreate
+          ? await prepareDocumentWorkItemConversion(principal, {
+              source: documentSource,
+              teamId,
+              workItemId: idempotentCreate.issueId,
+              ...(conversion?.kind === 'stale' ? { replacing: conversion.stale } : {}),
+            })
+          : undefined
+        return workItemDependencies.teamIssues.createTeamIssue(
+          principal.directoryId,
+          teamId,
+          {
+            ...configuredBody,
+            assigneeUserId,
+            ...withContributorAssignmentChange(configuredBody, contributorChange),
+            acceptanceCriteria,
+            ...(idempotentCreate
+              ? {
+                  idempotentIssueId: idempotentCreate.issueId,
+                  idempotentRequestDigest: idempotentCreate.requestDigest,
+                }
+              : {}),
+            // The Document access the reservation relied on is fenced by the creator's membership,
+            // Planning, and Enterprise generations, as well as the Document rows themselves.
+            ...(documentConversion
+              ? {
+                  documentConversionTransactItems: documentConversion.transactItems,
+                  authorizationSnapshot: documentConversion.authorizationSnapshot,
+                }
+              : {}),
+            ...newWorkItemProjectFence,
+          },
+          principal.userKey,
+          createApiMutationContext(
+            c,
+            principal,
+            { teamId, ...configuredBody },
+            // One key may convert several elements; each create needs its own audit event ID.
+            documentSource && idempotentCreate ? `document-work-item:${idempotentCreate.issueId}` : undefined,
+          ),
+        )
+      }
+      // Every Work Item create advances the Planning revision a conversion fences, so a create
+      // elsewhere in the Workspace can fail this one. Document access is read again at the new
+      // revision and the create retried; a real change in access still fails then.
+      const createWithRetry = async () => {
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            return await createOnce()
+          } catch (error) {
+            if (
+              !documentSource ||
+              attempt >= documentConversionCreateAttempts ||
+              !(error instanceof ProjectDataError) ||
+              error.code !== 'PlanningRevisionConflict'
+            ) {
+              throw error
+            }
+          }
+        }
+      }
+      const created = await createWithRetry().catch(async (error: unknown) => {
         // Another member converted the element between the read above and this write; their
         // Work Item is returned instead of a second one.
         if (
@@ -6567,6 +6600,9 @@ function toDocumentConversionProjectDataError(error: unknown): unknown {
     ? new ProjectDataError(error.status, error.code, error.message)
     : error
 }
+
+/** Attempts of a create from a Document element when only the Planning revision moved meanwhile. */
+const documentConversionCreateAttempts = 3
 
 /**
  * Finds the Work Item a Document element was already converted into, by any member (ADR 0151).

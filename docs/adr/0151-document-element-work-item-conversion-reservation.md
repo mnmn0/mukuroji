@@ -21,8 +21,9 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
 ### 予約 row
 
 - Documents table の Workspace partition（`workspaceId`）に、項目ごとの予約 row を置く。sort key は
-  `DOCUMENT_WORK_ITEM#<documentId>#<要素 key>`。要素 key はチェック項目が `item:<blockId>:<itemId>`、付箋が
-  `object:<objectId>` で、各 ID は URI エンコードする。
+  `DOCUMENT_WORK_ITEM#<要素 digest>`。要素 digest は、チェック項目なら `["checklist-item", documentId, blockId, itemId]`、
+  付箋なら `["whiteboard-note", documentId, objectId]` の JSON の SHA-256 を base64url にしたもの。ID の区切り文字が
+  衝突せず、ID が上限の 500 文字でも DynamoDB の sort key の上限（1,024 byte）に収まる。
 - row は `entryType: 'document-work-item-conversion'`、`schemaVersion: 1`、`documentId`、`teamId`、`workItemId`、`createdAt` を持つ。
 - 予約 row は Work Item の作成と同じ `TransactWriteItems` で、`attribute_not_exists(recordKey)` を条件に書く。
   作成と予約は一緒に確定するか、一緒に失敗する。予約だけ残る、または予約のない Work Item だけ残る状態は作らない。
@@ -31,6 +32,9 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
   Work Item の作成の authorization snapshot として渡す。Work Item の作成は同じ Planning の revision 行を更新するので、
   Planning の世代はその更新の条件に入る（DynamoDB は 1 つの transaction で同じ行への 2 操作を断るため、Documents 側では
   fence しない）。
+- どの Work Item の作成も Planning の revision を進めるので、同じ Workspace でほかの作成が先に確定すると、権限が
+  変わっていなくても Planning の条件で失敗する。そのときだけ server は今の Planning の revision でドキュメントの権限を
+  読み直し、予約と作成を最大 3 回まで試す。権限が本当に変わっていれば読み直しの時点で断る。
 
 ### API
 
@@ -41,7 +45,7 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
   使っても、別の作成として扱う。項目の変換は予約で 1 つの結果に決まるので、キーが項目をまたいで別の結果を指すことはない。
   予約済みの Work Item を返すときは本文を比べない（予約した人の Work Item を返すため）。
 - 処理の順は次のとおり。
-  1. ADR 0142 の自分の送り直しのリプレイ。
+  1. 作成者がドキュメントを今も編集できることを確かめてから、ADR 0142 の自分の送り直しのリプレイ。
   2. 予約 row を強い整合性で読む。あれば、その Work Item を返す（Team の設定や要求の値は検査しない）。返す前に、
      作成者がそのドキュメントを今も編集できることを確かめる（編集できない人には、項目がどの Work Item になったかを教えない）。
      さらに ADR 0142 のリプレイと同じく、予約された Team で今の閲覧権限を求め、検索文書を今の行から直す。

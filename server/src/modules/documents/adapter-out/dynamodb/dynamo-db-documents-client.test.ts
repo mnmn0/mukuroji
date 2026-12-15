@@ -2061,6 +2061,14 @@ test('reserves each checklist item for one Work Item, and only an editor while t
     blocks: [{ id: 'actions', type: 'checklist', items: [{ id: 'item-1', text: 'Send', checked: false }] }],
   })
   const source = { kind: 'checklist-item', documentId: created.id, blockId: 'actions', itemId: 'item-1' } as const
+  /**
+   * Commits the reservation of the checklist item for a Work Item.
+   *
+   * @param workItemId - Work Item the item is reserved for.
+   * @param access - Creator access.
+   * @param replacing - Reservation whose Work Item no longer exists.
+   * @returns Nothing once the reservation is committed.
+   */
   const reserve = async (
     workItemId: string,
     access: DocumentAccessContext = ownerAccess,

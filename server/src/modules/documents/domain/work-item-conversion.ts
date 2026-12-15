@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { DocumentDetail, DocumentWorkItemSource } from '@mukuroji/contracts'
 import { DocumentError } from '../errors'
 
@@ -37,23 +38,25 @@ export function readDocumentWorkItemSource(value: unknown): DocumentWorkItemSour
  * Tells whether a value can be used as a Document, block, item, or object ID.
  *
  * @param value - Value to check.
- * @returns Whether it is a non-empty string of at most 256 characters.
+ * @returns Whether it is a non-empty string of at most 500 characters, the Document ID limit.
  */
 function isIdentifier(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 256
+  return typeof value === 'string' && value.length > 0 && value.length <= 500
 }
 
 /**
- * Builds the key of the element inside its Document. Each ID is URI-encoded so that IDs
- * containing `:` cannot collide.
+ * Builds a fixed-length key naming the element and its Document. The IDs are hashed as a JSON
+ * array, so IDs containing a separator cannot collide and IDs of any allowed length still fit a
+ * DynamoDB sort key.
  *
  * @param source - Checklist item or Whiteboard note.
- * @returns Key unique to the element within the Document.
+ * @returns Base64url SHA-256 digest unique to the element.
  */
-export function documentWorkItemSourceElementKey(source: DocumentWorkItemSource): string {
-  return source.kind === 'checklist-item'
-    ? `item:${encodeURIComponent(source.blockId)}:${encodeURIComponent(source.itemId)}`
-    : `object:${encodeURIComponent(source.objectId)}`
+export function documentWorkItemSourceDigest(source: DocumentWorkItemSource): string {
+  const parts = source.kind === 'checklist-item'
+    ? [source.kind, source.documentId, source.blockId, source.itemId]
+    : [source.kind, source.documentId, source.objectId]
+  return createHash('sha256').update(JSON.stringify(parts)).digest('base64url')
 }
 
 /**

@@ -810,6 +810,7 @@ const documentWorkItemConversionErrorStatuses = new Map<string, 400 | 403 | 404 
   ['InvalidDocumentWorkItemSource', 400],
   ['DocumentWorkItemSourceRequiresIdempotencyKey', 400],
   ['DocumentEditDenied', 403],
+  ['DocumentViewDenied', 403],
   ['DocumentNotFound', 404],
   ['DocumentWorkItemSourceNotFound', 409],
   ['DocumentWorkItemSourceConverted', 409],
