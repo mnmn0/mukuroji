@@ -1059,7 +1059,8 @@ async function readCompletionGatePullRequests(
     )
     return {
       // A status kept through a provider outage may be out of date, so the Gate does not judge it.
-      pullRequests: readWorkItemCompletionGatePullRequests(response, now),
+      // Freshness is judged after the read, so a status that went stale while others were read counts too.
+      pullRequests: readWorkItemCompletionGatePullRequests(response, new Date()),
       reportGenerationCheck: agentRuns.createPullRequestReportGenerationCheck(directoryId, teamId, workItemId, generation),
     }
   } catch (error) {
@@ -1165,6 +1166,12 @@ async function assertWorkItemCompletionGate(
   // An approval created or decided meanwhile changes the counts, so a required approval condition
   // that passed is fenced, also when an override lets other unmet conditions through. An overridden
   // condition is recorded instead, and a `warn` condition never blocks, so neither needs a fence.
+  /**
+   * Checks whether a condition is required by the Team's Gate and passed, that is, it is not unmet.
+   *
+   * @param condition - Completion Gate condition.
+   * @returns True only when the condition is `required` and not among the unmet conditions.
+   */
   const passedRequired = (condition: WorkItemCompletionGateConditionId): boolean =>
     getWorkItemCompletionGateRequirement(policy, condition) === 'required' &&
     !unmet.some((unmetCondition) => unmetCondition.condition === condition)
