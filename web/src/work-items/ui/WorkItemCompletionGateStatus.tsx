@@ -2,6 +2,7 @@ import {
   WORK_ITEM_COMPLETION_GATE_OVERRIDE_REASON_MAX_LENGTH,
   describeWorkItemCompletionGate,
   needsWorkItemCompletionGatePullRequests,
+  readWorkItemCompletionGatePullRequests,
   type ApprovalSummary,
   type WorkItemAcceptanceCriterion,
   type WorkItemCompletionGateConditionState,
@@ -87,11 +88,8 @@ export function WorkItemCompletionGateStatus({
   // A failed or not yet finished read leaves the pull request conditions unavailable.
   const pullRequests = artifactStatusesError || artifactStatuses?.workItemId !== workItemId
     ? undefined
-    : {
-      items: artifactStatuses.items,
-      incomplete: artifactStatuses.incomplete === true,
-      unrecognizedCount: artifactStatuses.unrecognizedCount ?? 0,
-    }
+    // The server's Gate does not judge a status kept through a provider outage, so neither does this.
+    : readWorkItemCompletionGatePullRequests(artifactStatuses, new Date())
   const statuses = describeWorkItemCompletionGate(policy, {
     acceptanceCriteria: acceptanceCriteria ?? [],
     approvalSummary: approvalSummary ?? { pendingCount: 0, approvedCount: 0, changesRequestedCount: 0 },

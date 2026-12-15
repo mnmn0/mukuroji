@@ -1,4 +1,8 @@
-import type { AgentRunArtifactStatus } from './agent-run-artifact-statuses'
+import {
+  isStaleAgentRunArtifactStatus,
+  type AgentRunArtifactStatus,
+  type WorkItemArtifactStatusesResponse,
+} from './agent-run-artifact-statuses'
 import type { WorkItemAcceptanceCriterion } from './work-item-acceptance-criteria'
 
 /**
@@ -152,6 +156,36 @@ export type WorkItemCompletionGatePullRequests = {
    * host. They are not in `items` and leave every pull request condition unavailable.
    */
   unrecognizedCount: number
+}
+
+/**
+ * Reads the reported pull requests a completion Gate judges from an artifact status response. A
+ * verified status that went stale without being read again, as the display keeps it through a short
+ * provider outage, may be out of date, so it counts as unverified (ADR 0146).
+ *
+ * @param response - Artifact statuses of the Work Item.
+ * @param now - Time of the read.
+ * @returns The pull requests to judge.
+ */
+export function readWorkItemCompletionGatePullRequests(
+  response: Pick<WorkItemArtifactStatusesResponse, 'items' | 'incomplete' | 'unrecognizedCount'>,
+  now: Date,
+): WorkItemCompletionGatePullRequests {
+  return {
+    items: response.items.map((item) => item.verification === 'verified' && isStaleAgentRunArtifactStatus(item, now)
+      ? {
+          url: item.url,
+          provider: item.provider,
+          repository: item.repository,
+          number: item.number,
+          verification: 'unverified' as const,
+          unverifiedReason: 'unavailable' as const,
+          checkedAt: item.checkedAt,
+        }
+      : item),
+    incomplete: response.incomplete === true,
+    unrecognizedCount: response.unrecognizedCount ?? 0,
+  }
 }
 
 /** State a completion Gate is evaluated against. */

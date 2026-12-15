@@ -1,4 +1,5 @@
 import {
+  isFinalAgentRunArtifactStatus,
   WORK_ITEM_ARTIFACT_STATUS_MAX_ITEMS,
   type AgentRunArtifactProvider,
   type AgentRunArtifactStatus,
@@ -163,7 +164,7 @@ export function createUnverifiedArtifactStatus(
  * after a rerun, which a completion Gate must see (ADR 0146).
  */
 export function isFinalArtifactStatus(status: AgentRunArtifactStatus): boolean {
-  return status.pullRequest?.state === 'merged' && status.pullRequest.checks === 'success'
+  return isFinalAgentRunArtifactStatus(status)
 }
 
 /** Result of reading one pull request through the Workspace's connector. */
