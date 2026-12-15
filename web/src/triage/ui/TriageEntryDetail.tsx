@@ -43,6 +43,7 @@ import {
 import type { TriageEntryView } from '../model/triageView'
 import { TriageSourceIcon } from './TriageSourceIcon'
 import {
+  createCustomFieldFormName,
   createDefaultCustomFieldValues,
   isCustomFieldApplicable,
   parseCustomFieldFormData,
@@ -338,6 +339,8 @@ export function TriageEntryDetail({
     const values: Record<string, CustomFieldValue | null> = {}
     for (const definition of acceptCustomFieldDefinitions) {
       if (definition.type === 'formula' || !isCustomFieldApplicable(definition, fieldProjectId)) continue
+      // A control that mounts only after this change (a Project made it apply) keeps its initial value.
+      if (form.elements.namedItem(createCustomFieldFormName(definition.id)) === null) continue
       values[definition.id] = parsed.values[definition.id] ?? null
     }
     setEditedAcceptCustomFields({ key: editedAcceptCustomFieldsKey, values })
