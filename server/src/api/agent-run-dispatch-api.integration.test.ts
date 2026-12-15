@@ -437,6 +437,28 @@ describe('Agent dispatch', () => {
     expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
+  test('sends nothing when the caller loses Workspace membership before the dispatch commits', async () => {
+    const { store, sent } = configureDispatch()
+    const commit = store.commit.bind(store)
+    const fencedTables: string[] = []
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      for (const item of items) {
+        if (item.ConditionCheck?.TableName !== undefined) fencedTables.push(item.ConditionCheck.TableName)
+      }
+      // DynamoDB cancels the transaction when the member row no longer matches.
+      if (items.some((item) => item.ConditionCheck?.Key?.['recordKey'] === 'MEMBER#demo@example.com')) {
+        throw createAgentRunCommitConflictError()
+      }
+      return commit(items, fenceItemCount)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(fencedTables).toEqual(expect.arrayContaining(['WorkspaceAccessTable', 'DirectoryTable']))
+    expect(sent).toHaveLength(0)
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
   test('requires an Idempotency-Key and a linked repository', async () => {
     const { sent } = configureDispatch({ links: [link('42', 'acme/app'), link('46', 'acme/other', 'other-team')] })
     const missingKey = await postDispatch(undefined)

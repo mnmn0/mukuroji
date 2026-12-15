@@ -43,6 +43,7 @@ import {
 } from '../../modules/work-items'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
+import { createCollaborationCommentAuthorizationConditionChecks } from '../shared/collaboration-access'
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
 import { requireWorkspaceBusinessWrite, type WorkspacePrincipal } from '../shared/project-access'
 import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
@@ -126,7 +127,7 @@ export async function createWebAgentRunDispatch(
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   requireWorkspaceBusinessWrite(principal)
-  const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
+  const { context: permissionContext, detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
   const request = readCreateDispatchRequest(body)
   const store = workItemDependencies.agentRuns
   const dispatchId = deriveAgentDispatchId({
@@ -164,6 +165,10 @@ export async function createWebAgentRunDispatch(
     'Work Item was handed to a coding agent on GitHub Actions.',
     { projectId: detail.issue.assignedProjectId },
   )
+  // The caller's membership, Project access, and Enterprise grants as authorized above.
+  const authorizationConditionChecks = await createCollaborationCommentAuthorizationConditionChecks(
+    principal, permissionContext, teamId, detail.issue.assignedProjectId,
+  )
   try {
     await store.commit([
       ...dispatchItems,
@@ -182,6 +187,7 @@ export async function createWebAgentRunDispatch(
       createGitHubRepositoryLinkRevisionConditionCheck(
         getPlanningTableName(), principal.directoryId, link.repositoryId, link.revision,
       ),
+      ...authorizationConditionChecks,
       ...(auditPut ? [auditPut] : []),
     ], dispatchItems.length)
   } catch (error) {
