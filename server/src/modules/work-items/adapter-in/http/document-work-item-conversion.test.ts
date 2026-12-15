@@ -122,9 +122,11 @@ test('reserves the element in the same transaction as the Work Item it creates',
 
 test('gives one Idempotency-Key used for two elements two creates', async () => {
   const sends: CreateTeamIssueRequestBody[] = []
+  const auditKeys: (string | undefined)[] = []
   configureFakeProjectClients(true, {
-    issueCreateHook(input) {
+    issueCreateHook(input, auditContext) {
       sends.push({ ...input })
+      auditKeys.push(auditContext?.idempotencyKeyHash)
     },
   })
   setTestAppDependencies({
@@ -143,6 +145,9 @@ test('gives one Idempotency-Key used for two elements two creates', async () => 
 
   expect(sends).toHaveLength(2)
   expect(sends[0]?.idempotentIssueId).not.toBe(sends[1]?.idempotentIssueId)
+  // The audit event ID comes from the audit idempotency key hash, so it is scoped to the element too.
+  expect(auditKeys[0]).toBeDefined()
+  expect(auditKeys[0]).not.toBe(auditKeys[1])
 })
 
 test('returns the Work Item another member already made from the element without creating one', async () => {

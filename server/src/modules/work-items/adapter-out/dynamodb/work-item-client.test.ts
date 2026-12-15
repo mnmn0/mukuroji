@@ -2908,82 +2908,102 @@ test('DynamoDB Work Item client classifies configuration conflicts from the actu
 })
 
 test('DynamoDB Work Item client reports a taken Document element reservation apart from a Document access change', async () => {
-  const documentConversionTransactItems: NonNullable<TransactWriteCommandInput['TransactItems']> = [
-    {
-      Put: {
-        TableName: 'DocumentsTable',
-        Item: { workspaceId: 'workspace-1', recordKey: 'DOCUMENT_WORK_ITEM#minutes#item:actions:item-1' },
-        ConditionExpression: 'attribute_not_exists(recordKey)',
-      },
-    },
-    {
-      ConditionCheck: {
-        TableName: 'DocumentsTable',
-        Key: { workspaceId: 'workspace-1', recordKey: 'DOCUMENT#minutes' },
-        ConditionExpression: 'revision = :revision',
-        ExpressionAttributeValues: { ':revision': 3 },
-      },
-    },
-  ]
-  for (const [failedIndex, code] of [[0, 'DocumentWorkItemSourceConverted'], [1, 'DocumentAuthorizationChanged']] as const) {
-    let committedItems: unknown[] = []
-    const documentClient = {
-      async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
-        if (command.constructor.name === 'QueryCommand') return { Items: [] }
-        if (command.constructor.name === 'GetCommand') return {}
-        if (command.constructor.name === 'TransactWriteCommand') {
-          const transactItems = command.input.TransactItems as unknown[]
-          committedItems = transactItems
-          const failing = transactItems.indexOf(documentConversionTransactItems[failedIndex])
-          const error = new Error('Transaction was canceled.')
-          error.name = 'TransactionCanceledException'
-          Object.assign(error, {
-            CancellationReasons: transactItems.map((_, index) => ({
-              Code: index === failing ? 'ConditionalCheckFailed' : 'None',
-            })),
-          })
-          throw error
-        }
-        return {}
-      },
-    } as unknown as DynamoDBDocumentClient
-    const client = new DynamoDbTeamIssuesClient(
-      'IssuesTable',
-      'IssueEventsTable',
-      withWorkItemKeyCounter(documentClient),
-      {} as DynamoDBClient,
-      false,
-      'AuditTable',
-    )
-
-    await expect(client.createTeamIssue(
-      'workspace-1',
-      'core-team',
+  await withTestEnvironment({
+    WORKSPACE_ACCESS_TABLE_NAME: 'WorkspaceAccessTable',
+    PLANNING_TABLE_NAME: 'PlanningTable',
+  }, async () => {
+    const documentConversionTransactItems: NonNullable<TransactWriteCommandInput['TransactItems']> = [
       {
-        title: 'Send the minutes',
-        assigneeUserId: 'sato@example.com',
-        workflowSchemaVersion: 1,
-        workflowStatusId: 'todo',
-        statusCategory: 'unstarted',
-        customFieldValues: {},
-        schedule: createDueDateSchedule('2026-07-20'),
-        priority: 'medium',
-        idempotentIssueId: `web-${'a'.repeat(48)}`,
-        idempotentRequestDigest: 'b'.repeat(64),
-        documentConversionTransactItems,
+        Put: {
+          TableName: 'DocumentsTable',
+          Item: { workspaceId: 'workspace-1', recordKey: 'DOCUMENT_WORK_ITEM#minutes#item:actions:item-1' },
+          ConditionExpression: 'attribute_not_exists(recordKey)',
+        },
       },
-      'demo@example.com',
-      createMutationAuditContext({
-        workspaceId: 'workspace-1',
-        actor: { id: 'demo@example.com', kind: 'user' },
-        idempotencyKey: 'document-conversion',
-        occurredAt: '2026-07-12T00:00:00.000Z',
-        request: { method: 'POST', path: '/api/teams/core-team/issues' },
-        source: { kind: 'api', requestId: 'document-conversion' },
-      }),
-    )).rejects.toMatchObject({ status: 409, code })
-    expect(committedItems).toEqual(expect.arrayContaining(documentConversionTransactItems))
-  }
+      {
+        ConditionCheck: {
+          TableName: 'DocumentsTable',
+          Key: { workspaceId: 'workspace-1', recordKey: 'DOCUMENT#minutes' },
+          ConditionExpression: 'revision = :revision',
+          ExpressionAttributeValues: { ':revision': 3 },
+        },
+      },
+    ]
+    // `undefined` fails every item: a racing conversion also bumps the Planning and
+    // authorization rows, and the taken reservation still decides the outcome.
+    for (const [failedIndex, code] of [
+      [0, 'DocumentWorkItemSourceConverted'],
+      [1, 'DocumentAuthorizationChanged'],
+      [undefined, 'DocumentWorkItemSourceConverted'],
+    ] as const) {
+      let committedItems: unknown[] = []
+      const documentClient = {
+        async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
+          if (command.constructor.name === 'QueryCommand') return { Items: [] }
+          if (command.constructor.name === 'GetCommand') return {}
+          if (command.constructor.name === 'TransactWriteCommand') {
+            const transactItems = command.input.TransactItems as unknown[]
+            committedItems = transactItems
+            const failing = failedIndex === undefined
+              ? undefined
+              : transactItems.indexOf(documentConversionTransactItems[failedIndex])
+            const error = new Error('Transaction was canceled.')
+            error.name = 'TransactionCanceledException'
+            Object.assign(error, {
+              CancellationReasons: transactItems.map((_, index) => ({
+                Code: failing === undefined || index === failing ? 'ConditionalCheckFailed' : 'None',
+              })),
+            })
+            throw error
+          }
+          return {}
+        },
+      } as unknown as DynamoDBDocumentClient
+      const client = new DynamoDbTeamIssuesClient(
+        'IssuesTable',
+        'IssueEventsTable',
+        withWorkItemKeyCounter(documentClient),
+        {} as DynamoDBClient,
+        false,
+        'AuditTable',
+      )
+
+      await expect(client.createTeamIssue(
+        'workspace-1',
+        'core-team',
+        {
+          title: 'Send the minutes',
+          assigneeUserId: 'sato@example.com',
+          workflowSchemaVersion: 1,
+          workflowStatusId: 'todo',
+          statusCategory: 'unstarted',
+          customFieldValues: {},
+          schedule: createDueDateSchedule('2026-07-20'),
+          priority: 'medium',
+          idempotentIssueId: `web-${'a'.repeat(48)}`,
+          idempotentRequestDigest: 'b'.repeat(64),
+          documentConversionTransactItems,
+          // The creator's Planning fence is the Planning revision increment a racing conversion bumps.
+          authorizationSnapshot: {
+            workspaceId: 'workspace-1',
+            memberKey: 'demo@example.com',
+            workspaceMemberVersion: 7,
+            planningRevision: 0,
+          },
+        },
+        'demo@example.com',
+        createMutationAuditContext({
+          workspaceId: 'workspace-1',
+          actor: { id: 'demo@example.com', kind: 'user' },
+          idempotencyKey: 'document-conversion',
+          occurredAt: '2026-07-12T00:00:00.000Z',
+          request: { method: 'POST', path: '/api/teams/core-team/issues' },
+          source: { kind: 'api', requestId: 'document-conversion' },
+        }),
+      )).rejects.toMatchObject({ status: 409, code })
+      expect(committedItems).toEqual(expect.arrayContaining(documentConversionTransactItems))
+    }
+  })
 })
 
 test('DynamoDB Work Item client compiles authorization snapshots inside the adapter', async () => {

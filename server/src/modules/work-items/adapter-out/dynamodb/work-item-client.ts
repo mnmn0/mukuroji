@@ -3110,6 +3110,28 @@ export class DynamoDbTeamIssuesClient {
         issue: toTeamIssueResponseItem(item),
       } satisfies CreateTeamIssueResponse
     } catch (error) {
+      // A racing conversion of the same Document element also bumps the Planning and
+      // authorization rows this create fences, so the reservation failure is classified first:
+      // the caller returns the Work Item reserved first after checking access again.
+      if (
+        documentConversionTransactItems.length > 0 &&
+        isTransactionConditionalFailureAt(error, documentConversionStartIndex)
+      ) {
+        if (idempotentIssueId && idempotentRequestDigest) {
+          const replayed = await this.findIdempotentTeamIssueCreate(
+            directoryId,
+            teamId,
+            idempotentIssueId,
+            idempotentRequestDigest,
+          )
+          if (replayed) return { ...replayed, idempotentReplay: true }
+        }
+        throw new ProjectDataError(
+          409,
+          'DocumentWorkItemSourceConverted',
+          'The Document element was converted into a Work Item meanwhile.',
+        )
+      }
       const configurationConditionStartIndex = resolveConfigurationConditionStartIndex(
         2,
         auditPut,
@@ -3160,16 +3182,6 @@ export class DynamoDbTeamIssuesClient {
             idempotentRequestDigest,
           )
           if (replayed) return { ...replayed, idempotentReplay: true }
-        }
-        if (
-          documentConversionTransactItems.length > 0 &&
-          isTransactionConditionalFailureAt(error, documentConversionStartIndex)
-        ) {
-          throw new ProjectDataError(
-            409,
-            'DocumentWorkItemSourceConverted',
-            'The Document element was converted into a Work Item meanwhile.',
-          )
         }
         if (documentConversionTransactItems.some((_, index) =>
           index > 0 && isTransactionConditionalFailureAt(error, documentConversionStartIndex + index)

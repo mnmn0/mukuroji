@@ -5064,7 +5064,13 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           ...newWorkItemProjectFence,
         },
         principal.userKey,
-        createApiMutationContext(c, principal, { teamId, ...configuredBody }),
+        createApiMutationContext(
+          c,
+          principal,
+          { teamId, ...configuredBody },
+          // One key may convert several elements; each create needs its own audit event ID.
+          documentSource && idempotentCreate ? `document-work-item:${idempotentCreate.issueId}` : undefined,
+        ),
       ).catch(async (error: unknown) => {
         // Another member converted the element between the read above and this write; their
         // Work Item is returned instead of a second one.

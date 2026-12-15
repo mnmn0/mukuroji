@@ -1673,7 +1673,10 @@ function configureFakeProjectClients(
     /** Team key prefix states by Team ID; a change replaces the Team's state. */
     teamWorkItemKeyPrefixes?: Record<string, TeamWorkItemKeyPrefixState>
     /** Canonical Work Item create transaction 直前の競合を再現する hook です。 */
-    issueCreateHook?: (input: CreateTeamIssueRequestBody) => Promise<void> | void
+    issueCreateHook?: (
+      input: CreateTeamIssueRequestBody,
+      auditContext?: MutationAuditContext,
+    ) => Promise<void> | void
     /** Work Item an earlier create stored under a deterministic ID, returned to a retry. */
     idempotentCreateReplay?: (input: {
       /** Deterministic Work Item ID derived from the Idempotency-Key. */
@@ -3555,8 +3558,8 @@ function configureFakeProjectClients(
       async findIdempotentTeamIssueCreate(_directoryId, _teamId, issueId, requestDigest) {
         return options.idempotentCreateReplay?.({ issueId, requestDigest })
       },
-      async createTeamIssue(directoryId, teamId, input, actorUserId) {
-        await options.issueCreateHook?.(input)
+      async createTeamIssue(directoryId, teamId, input, actorUserId, auditContext) {
+        await options.issueCreateHook?.(input, auditContext)
         calls.issueCreates.push({
           actorUserId,
           assignedProjectId: input.assignedProjectId,
