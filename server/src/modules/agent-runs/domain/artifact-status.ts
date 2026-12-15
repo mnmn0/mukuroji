@@ -139,10 +139,11 @@ export function createUnverifiedArtifactStatus(
  * Checks whether a stored status no longer changes, so a refresh need not read it again.
  *
  * @param status - Stored status.
- * @returns True for a merged pull request; a closed one may still be reopened.
+ * @returns True for a merged pull request whose checks have finished; a closed one may still be
+ * reopened, and checks still pending at the merge settle later (ADR 0146).
  */
 export function isFinalArtifactStatus(status: AgentRunArtifactStatus): boolean {
-  return status.pullRequest?.state === 'merged'
+  return status.pullRequest?.state === 'merged' && status.pullRequest.checks !== 'pending'
 }
 
 /** Result of reading one pull request through the Workspace's connector. */

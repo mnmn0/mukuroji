@@ -1,0 +1,59 @@
+# 0146. 完了 Gate に、報告された pull request の merge・check・review の条件を足し、確かめられなければ閉じる
+
+- 状態: 提案
+- 日付: 2026-12-15
+- 関連: Issue #929、ADR 0100（完了 Gate の override）、ADR 0103（報告された pull request の照会）
+
+## 背景
+
+完了 Gate（`completionGate`）の条件は、受け入れ条件・判断待ちの承認・承認済みの承認の 3 つだけだった。
+agent は `update_task` で受け入れ条件に「満たした」を付けられるので、承認を必須にしない Team では
+agent の自己申告だけで Work Item を完了にできる。
+
+一方、agent が report に載せた pull request は、ADR 0103 で Workspace の connector から状態
+（open / closed / merged、check、review）を照会して保存している。照会の結果は Web の会話に出すだけで、
+完了の判定には使っていなかった。
+
+## 決定
+
+- 完了 Gate に 3 つの条件を足す。policy の key と条件 ID は次のとおり。
+  - `pullRequestsMerged`（`pull-requests-merged`）: 報告された pull request に open のものがなく、
+    報告があれば 1 件以上が merge 済み。
+  - `pullRequestChecks`（`pull-request-checks`）: 報告された pull request のうち open か merge 済みのものすべてで、
+    check の合成結果が `success`。check も status もない（`none`）ものは満たさない。
+  - `pullRequestReviews`（`pull-request-reviews`）: 同じく open か merge 済みのものすべてで、review が `approved`。
+- merge せずに close された pull request は、作り直しで捨てられたものとして条件の対象から外す。
+  ただし報告されたものがすべてそうなら、`pull-requests-merged` は満たさない。
+- pull request を 1 件も報告していない Work Item は 3 条件を満たす。受け入れ条件のない Work Item が
+  `acceptance-criteria` を満たすのと同じで、コードを伴わない Work Item を同じ Team で扱えるようにする。
+- 判定は ADR 0103 の照会（`readWorkItemArtifactStatuses`）をそのまま使う。保存した状態が 2 分より古い open の
+  pull request は、完了の更新のときにも provider から読み直す。照会の claim（1 Work Item に 1 分 1 回）は共有するので、
+  直前に誰かが照会していれば保存済みの状態で判定する。
+- 照会できないときは閉じる側に倒す（`reason: "unavailable"`）。対象は、未確認の pull request が 1 件でもある
+  （`repository-not-allowed`、`no-connector`、`not-accessible`、`unsupported-provider`、`unavailable`）、
+  report を読み切れなかった（`incomplete`）、照会そのものが失敗した、照会の store を持たない実行環境
+  （自動化の worker）で判定した、のどれか。`required` なら完了を拒否し、manager は ADR 0100 の override で通せる。
+- merge 済みの pull request は読み直さないとしていたが（ADR 0103）、merge の時点で check が `pending` だったものは、
+  check が決まるまで読み直す。そうしないと `pull-request-checks` が満たされないまま残る。
+- 判定は Web の更新、Public API と MCP の `complete_task`、承認の決定のどの経路でも server で行う。
+  Public API の `GET /api/v1/work-items/{workItemId}/completion-gate` と MCP の `get_task` の `completionGate` にも同じ条件が出る。
+  Web の Work Item 詳細の「完了 Gate」は、会話と同じ照会 API の結果で条件を示す。
+
+## 検討した選択肢
+
+- **check と review の結果を、照会した時点で Work Item に書き写す。** 判定が速くなるが、写しと provider の状態が
+  ずれたときの扱いが増える。保存済みの照会結果をそのまま読むことにした。
+- **merge されずに close された pull request を満たさない扱いにする。** 厳しいが、agent が pull request を作り直すたびに
+  Work Item が完了できなくなり、override が日常の操作になる。対象から外し、すべて close のときだけ止める。
+- **pull request の報告がない Work Item を満たさない扱いにする。** agent が報告しないことで Gate を避けることは防げるが、
+  コードを伴わない Work Item も止まる。報告を避ける抜け道は、受け入れ条件の確認を人に求める条件で塞ぐ（#929 の続き）。
+- **GitHub の branch protection が求める review 数や必須 check の一覧を読む。** repository の設定を読む権限が要り、
+  connector の範囲が広がる。今は review の承認と check の合成結果だけを見る。
+
+## 結果
+
+- `required` にした Team では、open や check が失敗した pull request が残る Work Item は、どの経路でも完了にできない。
+- Workspace に GitHub の接続がない、または Team の `artifactRepositories` の外の repository を報告した Work Item は、
+  pull request の条件が `unavailable` になり、`required` なら manager の override が要る。
+- Public API の `WorkItemCompletionGateConditionStatus.condition` の enum が広がる（説明に「条件は増える」と書いてある）。
+- 完了の更新が provider を読むことがあり、その分だけ遅くなる（1 回 8 秒まで、ADR 0103）。

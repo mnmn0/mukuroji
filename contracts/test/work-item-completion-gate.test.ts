@@ -4,6 +4,7 @@ import {
   evaluateWorkItemCompletionGate,
   hasWorkItemCompletionGateConditions,
   needsWorkItemCompletionGateApprovals,
+  needsWorkItemCompletionGatePullRequests,
 } from '../src/work-item-completion-gate'
 
 const noApprovals = { pendingCount: 0, approvedCount: 0, changesRequestedCount: 0 }
@@ -72,4 +73,81 @@ test('describes met, unmet, and unavailable conditions for a checklist', () => {
       message: 'Approvals could not be read, so the Gate fails closed.',
     },
   ])
+})
+
+/**
+ * Builds one reported pull request status for the pull request conditions.
+ *
+ * @param pullRequest - Provider state overrides; `undefined` makes the status unverified.
+ * @param number - Pull request number.
+ * @returns A verified status, or an unverified one when `pullRequest` is `undefined`.
+ */
+function reportedPullRequest(
+  pullRequest: Partial<{ state: 'open' | 'closed' | 'merged'; checks: 'success' | 'failure' | 'pending' | 'none'; review: 'approved' | 'changes-requested' | 'none' }> | undefined,
+  number = 1,
+) {
+  const base = {
+    url: `https://github.com/org/repo/pull/${number}`,
+    provider: 'github',
+    repository: 'org/repo',
+    number,
+    checkedAt: '2026-12-15T00:00:00.000Z',
+  } as const
+  if (pullRequest === undefined) return { ...base, verification: 'unverified', unverifiedReason: 'no-connector' } as const
+  return {
+    ...base,
+    verification: 'verified',
+    pullRequest: { state: 'merged', draft: false, headSha: 'a'.repeat(40), checks: 'success', review: 'approved', ...pullRequest },
+  } as const
+}
+
+const pullRequestPolicy = { pullRequestsMerged: 'required', pullRequestChecks: 'required', pullRequestReviews: 'required' } as const
+
+test('reads pull requests only for pull request conditions', () => {
+  expect(needsWorkItemCompletionGatePullRequests({ humanApproval: 'required' })).toBe(false)
+  expect(needsWorkItemCompletionGatePullRequests({ pullRequestChecks: 'warn' })).toBe(true)
+})
+
+test('meets the pull request conditions when every reported pull request is merged, green, and approved', () => {
+  expect(evaluateWorkItemCompletionGate(pullRequestPolicy, {
+    acceptanceCriteria: [],
+    approvalSummary: undefined,
+    pullRequests: { items: [reportedPullRequest({}), reportedPullRequest({ state: 'closed', checks: 'failure' }, 2)], incomplete: false },
+  })).toEqual([])
+  expect(evaluateWorkItemCompletionGate(pullRequestPolicy, {
+    acceptanceCriteria: [],
+    approvalSummary: undefined,
+    pullRequests: { items: [], incomplete: false },
+  })).toEqual([])
+})
+
+test('reports open, failing, and unapproved pull requests as unmet', () => {
+  expect(evaluateWorkItemCompletionGate(pullRequestPolicy, {
+    acceptanceCriteria: [],
+    approvalSummary: undefined,
+    pullRequests: {
+      items: [reportedPullRequest({ state: 'open', checks: 'pending', review: 'none' }), reportedPullRequest({ checks: 'failure' }, 2)],
+      incomplete: false,
+    },
+  })).toEqual([
+    { condition: 'pull-requests-merged', requirement: 'required', reason: 'unmet', message: '1 reported pull request(s) are not merged.' },
+    { condition: 'pull-request-checks', requirement: 'required', reason: 'unmet', message: '2 of 2 reported pull request(s) do not have successful checks.' },
+    { condition: 'pull-request-reviews', requirement: 'required', reason: 'unmet', message: '1 of 2 reported pull request(s) are not approved.' },
+  ])
+  expect(evaluateWorkItemCompletionGate({ pullRequestsMerged: 'required' }, {
+    acceptanceCriteria: [],
+    approvalSummary: undefined,
+    pullRequests: { items: [reportedPullRequest({ state: 'closed' })], incomplete: false },
+  }).map(({ reason, message }) => ({ reason, message }))).toEqual([
+    { reason: 'unmet', message: 'Every reported pull request was closed without merging.' },
+  ])
+})
+
+test('fails pull request conditions closed when a pull request cannot be verified or read', () => {
+  const unavailable = (pullRequests: Parameters<typeof evaluateWorkItemCompletionGate>[1]['pullRequests']) =>
+    evaluateWorkItemCompletionGate({ pullRequestsMerged: 'required' }, { acceptanceCriteria: [], approvalSummary: undefined, ...(pullRequests ? { pullRequests } : {}) })
+      .map(({ reason }) => reason)
+  expect(unavailable(undefined)).toEqual(['unavailable'])
+  expect(unavailable({ items: [reportedPullRequest({})], incomplete: true })).toEqual(['unavailable'])
+  expect(unavailable({ items: [reportedPullRequest({}), reportedPullRequest(undefined, 2)], incomplete: false })).toEqual(['unavailable'])
 })

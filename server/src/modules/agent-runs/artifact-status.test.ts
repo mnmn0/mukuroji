@@ -32,13 +32,14 @@ test('recognizes GitHub pull requests and GitLab merge requests by URL only', ()
   }
 })
 
-test('an empty allowlist admits any repository, and only merged pull requests are final', () => {
+test('an empty allowlist admits any repository, and only merged pull requests with finished checks are final', () => {
   expect(isArtifactRepositoryAllowed([], 'org/repo')).toBeTrue()
   expect(isArtifactRepositoryAllowed(['org/repo'], 'org/repo')).toBeTrue()
   expect(isArtifactRepositoryAllowed(['org/repo'], 'org/other')).toBeFalse()
   const base = { url: 'https://github.com/org/repo/pull/1', provider: 'github', repository: 'org/repo', number: 1, checkedAt: '2026-11-26T00:00:00.000Z' } as const
   const pull = { draft: false, headSha: 'a'.repeat(40), checks: 'success', review: 'none' } as const
   expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged' } })).toBeTrue()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', checks: 'pending' } })).toBeFalse()
   expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'closed' } })).toBeFalse()
   expect(isFinalArtifactStatus({ ...base, verification: 'unverified', unverifiedReason: 'unavailable' })).toBeFalse()
 })

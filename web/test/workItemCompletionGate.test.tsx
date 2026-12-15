@@ -62,7 +62,24 @@ test('shows each saved Gate requirement in the configuration section', () => {
 
   expect(markup).toContain('Completion Gate')
   expect(markup.match(/<option value="required" selected="">/g)?.length).toBe(1)
-  expect(markup.match(/<option value="off" selected="">/g)?.length).toBe(2)
+  expect(markup.match(/<option value="off" selected="">/g)?.length).toBe(5)
+  expect(markup).toContain('Every reported pull request is merged')
+})
+
+test('shows pull request conditions as unavailable until the reported pull requests are read', () => {
+  const markup = renderToStaticMarkup(
+    <WorkItemCompletionGateStatus
+      acceptanceCriteria={[]}
+      approvalSummary={undefined}
+      locale="en"
+      policy={{ pullRequestsMerged: 'required', pullRequestChecks: 'warn' }}
+      pullRequestSource={{ accessToken: undefined, teamId: 'team', workItemId: 'item' }}
+    />,
+  )
+
+  expect(markup).toContain('Every reported pull request is merged')
+  expect(markup).toContain('Every reported pull request has passing checks')
+  expect(markup.match(/data-state="unavailable"/g)?.length).toBe(2)
 })
 
 test('offers a manager the override reason only while a required condition is unmet', () => {

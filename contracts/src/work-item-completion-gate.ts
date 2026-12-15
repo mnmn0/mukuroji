@@ -1,3 +1,4 @@
+import type { AgentRunArtifactStatus } from './agent-run-artifact-statuses'
 import type { WorkItemAcceptanceCriterion } from './work-item-acceptance-criteria'
 
 /**
@@ -22,17 +23,37 @@ export const WORK_ITEM_COMPLETION_GATE_REQUIREMENTS: readonly WorkItemCompletion
  * - `acceptance-criteria`: every acceptance criterion is satisfied. A Work Item without criteria meets it.
  * - `no-pending-approvals`: no approval on the Work Item is pending or has changes requested.
  * - `human-approval`: at least one approval on the Work Item has been approved.
+ * - `pull-requests-merged`: no pull request that agents reported is still open, and one was merged
+ *   when any was reported. Pull requests closed without merging are left out.
+ * - `pull-request-checks`: every reported pull request that is open or merged has successful checks.
+ * - `pull-request-reviews`: every reported pull request that is open or merged is approved.
+ *
+ * The pull request conditions read the states Mukuroji verified through the Workspace's connector
+ * (ADR 0103, ADR 0146). A Work Item without reported pull requests meets them.
  */
 export type WorkItemCompletionGateConditionId =
   | 'acceptance-criteria'
   | 'no-pending-approvals'
   | 'human-approval'
+  | 'pull-requests-merged'
+  | 'pull-request-checks'
+  | 'pull-request-reviews'
 
 /** Completion Gate conditions in evaluation and display order. */
 export const WORK_ITEM_COMPLETION_GATE_CONDITIONS: readonly WorkItemCompletionGateConditionId[] = [
   'acceptance-criteria',
   'no-pending-approvals',
   'human-approval',
+  'pull-requests-merged',
+  'pull-request-checks',
+  'pull-request-reviews',
+]
+
+/** Completion Gate conditions that read the Work Item's reported pull requests. */
+const WORK_ITEM_COMPLETION_GATE_PULL_REQUEST_CONDITIONS: readonly WorkItemCompletionGateConditionId[] = [
+  'pull-requests-merged',
+  'pull-request-checks',
+  'pull-request-reviews',
 ]
 
 /**
@@ -47,6 +68,12 @@ export type WorkItemCompletionGatePolicy = {
   noPendingApprovals?: WorkItemCompletionGateRequirement
   /** Requirement for at least one approved approval. */
   humanApproval?: WorkItemCompletionGateRequirement
+  /** Requirement for every reported pull request being merged. */
+  pullRequestsMerged?: WorkItemCompletionGateRequirement
+  /** Requirement for successful checks on every reported pull request. */
+  pullRequestChecks?: WorkItemCompletionGateRequirement
+  /** Requirement for an approved review on every reported pull request. */
+  pullRequestReviews?: WorkItemCompletionGateRequirement
 }
 
 /**
@@ -111,12 +138,25 @@ export type WorkItemCompletionGateApprovalCounts = {
   changesRequestedCount: number
 }
 
+/** Reported pull requests a completion Gate reads; a subset of the Work Item artifact statuses. */
+export type WorkItemCompletionGatePullRequests = {
+  /** One verification per reported pull request URL. */
+  items: readonly AgentRunArtifactStatus[]
+  /** Whether older reports were not scanned, so a reported pull request may be missing. */
+  incomplete: boolean
+}
+
 /** State a completion Gate is evaluated against. */
 export type WorkItemCompletionGateState = {
   /** Acceptance criteria the Work Item will hold after the change. */
   acceptanceCriteria: readonly WorkItemAcceptanceCriterion[]
   /** Approval counts for the Work Item, or `undefined` when they could not be read. */
   approvalSummary: WorkItemCompletionGateApprovalCounts | undefined
+  /**
+   * Reported pull requests of the Work Item, or absent when they could not be read; pull request
+   * conditions then fail closed.
+   */
+  pullRequests?: WorkItemCompletionGatePullRequests
 }
 
 /** Maps each condition to the policy property that sets its requirement. */
@@ -126,6 +166,31 @@ const WORK_ITEM_COMPLETION_GATE_POLICY_KEYS: Readonly<
   'acceptance-criteria': 'acceptanceCriteria',
   'no-pending-approvals': 'noPendingApprovals',
   'human-approval': 'humanApproval',
+  'pull-requests-merged': 'pullRequestsMerged',
+  'pull-request-checks': 'pullRequestChecks',
+  'pull-request-reviews': 'pullRequestReviews',
+}
+
+/**
+ * Returns the policy property that sets one condition's requirement.
+ *
+ * @param condition - Condition to look up.
+ * @returns The property of {@link WorkItemCompletionGatePolicy} for the condition.
+ */
+export function getWorkItemCompletionGatePolicyKey(
+  condition: WorkItemCompletionGateConditionId,
+): keyof WorkItemCompletionGatePolicy {
+  return WORK_ITEM_COMPLETION_GATE_POLICY_KEYS[condition]
+}
+
+/**
+ * Returns whether a value names a property of {@link WorkItemCompletionGatePolicy}.
+ *
+ * @param value - Candidate property name.
+ * @returns Whether it sets one condition's requirement.
+ */
+export function isWorkItemCompletionGatePolicyKey(value: string): value is keyof WorkItemCompletionGatePolicy {
+  return Object.values(WORK_ITEM_COMPLETION_GATE_POLICY_KEYS).some((key) => key === value)
 }
 
 /**
@@ -178,6 +243,19 @@ export function needsWorkItemCompletionGateApprovals(
 ): boolean {
   return getWorkItemCompletionGateRequirement(policy, 'no-pending-approvals') !== 'off' ||
     getWorkItemCompletionGateRequirement(policy, 'human-approval') !== 'off'
+}
+
+/**
+ * Tells whether a policy evaluates a condition that needs the Work Item's reported pull requests.
+ *
+ * @param policy - Team completion Gate, if any.
+ * @returns Whether a pull request condition is `warn` or `required`.
+ */
+export function needsWorkItemCompletionGatePullRequests(
+  policy: WorkItemCompletionGatePolicy | undefined,
+): boolean {
+  return WORK_ITEM_COMPLETION_GATE_PULL_REQUEST_CONDITIONS.some((condition) =>
+    getWorkItemCompletionGateRequirement(policy, condition) !== 'off')
 }
 
 /**
@@ -263,6 +341,9 @@ function evaluateWorkItemCompletionGateCondition(
       ? undefined
       : { reason: 'unmet', message: `${open} of ${state.acceptanceCriteria.length} acceptance criteria are not satisfied.` }
   }
+  if (WORK_ITEM_COMPLETION_GATE_PULL_REQUEST_CONDITIONS.includes(condition)) {
+    return evaluateWorkItemCompletionGatePullRequestCondition(condition, state.pullRequests)
+  }
   const summary = state.approvalSummary
   if (!summary) {
     return { reason: 'unavailable', message: 'Approvals could not be read, so the Gate fails closed.' }
@@ -276,4 +357,48 @@ function evaluateWorkItemCompletionGateCondition(
   return summary.approvedCount > 0
     ? undefined
     : { reason: 'unmet', message: 'No approval has been approved.' }
+}
+
+/**
+ * Evaluates one pull request condition. Any pull request Mukuroji could not verify, or reports that
+ * were not all scanned, leave the condition `unavailable`, so the Gate fails closed.
+ *
+ * @param condition - Pull request condition to evaluate.
+ * @param pullRequests - Reported pull requests, or `undefined` when they could not be read.
+ * @returns The failure reason and message, or `undefined` when the condition is met.
+ */
+function evaluateWorkItemCompletionGatePullRequestCondition(
+  condition: WorkItemCompletionGateConditionId,
+  pullRequests: WorkItemCompletionGatePullRequests | undefined,
+): Pick<WorkItemCompletionGateUnmetCondition, 'reason' | 'message'> | undefined {
+  if (!pullRequests) {
+    return { reason: 'unavailable', message: 'Reported pull requests could not be read, so the Gate fails closed.' }
+  }
+  if (pullRequests.incomplete) {
+    return { reason: 'unavailable', message: 'Not every report was read, so a reported pull request may be missing.' }
+  }
+  const unverified = pullRequests.items.filter((item) => item.verification !== 'verified' || !item.pullRequest).length
+  if (unverified > 0) {
+    return { reason: 'unavailable', message: `${unverified} reported pull request(s) could not be verified.` }
+  }
+  // Every item is verified here; one closed without merging was abandoned and is left out.
+  const live = pullRequests.items.flatMap((item) =>
+    item.pullRequest && item.pullRequest.state !== 'closed' ? [item.pullRequest] : [])
+  if (condition === 'pull-requests-merged') {
+    const open = live.filter((pullRequest) => pullRequest.state === 'open').length
+    if (open > 0) return { reason: 'unmet', message: `${open} reported pull request(s) are not merged.` }
+    return pullRequests.items.length > 0 && live.length === 0
+      ? { reason: 'unmet', message: 'Every reported pull request was closed without merging.' }
+      : undefined
+  }
+  if (condition === 'pull-request-checks') {
+    const failing = live.filter((pullRequest) => pullRequest.checks !== 'success').length
+    return failing === 0
+      ? undefined
+      : { reason: 'unmet', message: `${failing} of ${live.length} reported pull request(s) do not have successful checks.` }
+  }
+  const unapproved = live.filter((pullRequest) => pullRequest.review !== 'approved').length
+  return unapproved === 0
+    ? undefined
+    : { reason: 'unmet', message: `${unapproved} of ${live.length} reported pull request(s) are not approved.` }
 }

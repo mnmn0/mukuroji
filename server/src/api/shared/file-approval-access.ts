@@ -6,6 +6,7 @@ import {
   hasWorkItemCompletionGateConditions,
   isWorkItemHierarchyClosedCategory,
   needsWorkItemCompletionGateApprovals,
+  needsWorkItemCompletionGatePullRequests,
   PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT,
   WORK_ITEM_CONFIGURATION_SCHEMA_VERSION,
   type ApprovalSummary,
@@ -17,6 +18,7 @@ import {
   type WorkItemCompletionGateApprovalCounts,
   type WorkItemCompletionGateConditionStatus,
   type WorkItemCompletionGateOverrideRecord,
+  type WorkItemCompletionGatePullRequests,
   type WorkItemConfiguration,
   type WorkflowStatusCategory,
 } from '@mukuroji/contracts'
@@ -65,6 +67,7 @@ import {
   type AutomationActionExecutorDependencies,
   workItemDependencies,
 } from './app-dependencies'
+import { readWorkItemArtifactStatuses } from './agent-run-artifact-status-access'
 import { toCognitoDirectoryErrorResponse } from './enterprise-access'
 import { readJson } from './http'
 import {
@@ -745,7 +748,7 @@ export async function prepareConfiguredUpdateWorkItem(
   rulePrincipal: WorkflowRulePrincipal,
   options: {
     relationDependencies?: Pick<WorkItemDependencies, 'teamIssues' | 'workItemConfigurations'> &
-      Partial<Pick<WorkItemDependencies, 'fileProofing'>>
+      Partial<Pick<WorkItemDependencies, 'fileProofing' | CompletionGatePullRequestStore>>
     acceptanceCriteriaMarks?: unknown
     completionGateOverrideReason?: string
   } = {},
@@ -906,7 +909,7 @@ export async function prepareConfiguredUpdateWorkItem(
     () => readCompletionGateAcceptanceCriteria(current, input, options.acceptanceCriteriaMarks),
     options.relationDependencies?.fileProofing === undefined
       ? workItemDependencies
-      : { fileProofing: options.relationDependencies.fileProofing },
+      : withCompletionGatePullRequestStores(options.relationDependencies, options.relationDependencies.fileProofing),
     {
       expectedRevision: input.expectedRevision,
       // The override is a person's exception: a service account or another credential never gets one.
@@ -955,6 +958,75 @@ export async function prepareConfiguredUpdateWorkItem(
   }
 }
 
+/**
+ * Stores a completion Gate reads: approvals, and the Work Item's reported pull requests when a pull
+ * request condition is evaluated. A runtime without the pull request stores leaves those conditions
+ * `unavailable`, so the Gate fails closed there.
+ */
+type WorkItemCompletionGateDependencies = Pick<WorkItemDependencies, 'fileProofing'> &
+  Partial<Pick<WorkItemDependencies, CompletionGatePullRequestStore>>
+
+/** Stores the completion Gate's pull request conditions read. */
+type CompletionGatePullRequestStore = 'agentRuns' | 'agentRunArtifactStatuses' | 'pullRequestStatusReader'
+
+/**
+ * Pairs a caller's approval store with the pull request stores the same caller carries, read only
+ * when a pull request condition is evaluated. A caller without them, such as an Automation worker,
+ * leaves the pull request conditions unavailable.
+ *
+ * @param source - Caller dependencies that may carry the pull request stores.
+ * @param fileProofing - Approval store the caller supplies.
+ * @returns Completion Gate dependencies.
+ */
+function withCompletionGatePullRequestStores(
+  source: Partial<Pick<WorkItemDependencies, CompletionGatePullRequestStore>>,
+  fileProofing: WorkItemDependencies['fileProofing'],
+): WorkItemCompletionGateDependencies {
+  return {
+    fileProofing,
+    get agentRuns() {
+      return source.agentRuns
+    },
+    get agentRunArtifactStatuses() {
+      return source.agentRunArtifactStatuses
+    },
+    get pullRequestStatusReader() {
+      return source.pullRequestStatusReader
+    },
+  }
+}
+
+/**
+ * Reads the pull requests agents reported on a Work Item, verified through the Workspace's
+ * connector (ADR 0103, ADR 0146). An open pull request whose stored state is stale is read again.
+ *
+ * @param directoryId - Workspace directory ID.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @param dependencies - Completion Gate dependencies.
+ * @returns The reported pull requests, or `undefined` when they could not be read.
+ */
+async function readCompletionGatePullRequests(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  dependencies: WorkItemCompletionGateDependencies,
+): Promise<WorkItemCompletionGatePullRequests | undefined> {
+  try {
+    // Ambient stores resolve when read, so a runtime that binds none fails here and closes the Gate.
+    const { agentRuns, agentRunArtifactStatuses, pullRequestStatusReader } = dependencies
+    if (!agentRuns || !agentRunArtifactStatuses || !pullRequestStatusReader) return undefined
+    const response = await readWorkItemArtifactStatuses(
+      { directoryId, teamId, workItemId },
+      { agentRuns, statuses: agentRunArtifactStatuses, reader: pullRequestStatusReader },
+    )
+    return { items: response.items, incomplete: response.incomplete === true }
+  } catch (error) {
+    console.error('Reported pull requests could not be read for the completion Gate.', error)
+    return undefined
+  }
+}
+
 /** What a passed completion Gate read and must keep unchanged until the change commits. */
 type WorkItemCompletionGateFence = {
   /** Condition check on the approval counts the Gate judged; absent when none was judged. */
@@ -999,7 +1071,7 @@ async function assertWorkItemCompletionGate(
   nextStatusCategory: WorkflowStatusCategory,
   configuration: WorkItemConfiguration,
   acceptanceCriteria: readonly WorkItemAcceptanceCriterion[] | (() => readonly WorkItemAcceptanceCriterion[]),
-  dependencies: Pick<WorkItemDependencies, 'fileProofing'>,
+  dependencies: WorkItemCompletionGateDependencies,
   options: {
     expectedRevision?: unknown
     adjustApprovals?: (summary: ApprovalSummary) => WorkItemCompletionGateApprovalCounts
@@ -1032,9 +1104,13 @@ async function assertWorkItemCompletionGate(
       fence = undefined
     }
   }
+  const pullRequests = needsWorkItemCompletionGatePullRequests(policy)
+    ? await readCompletionGatePullRequests(directoryId, teamId, current.id, dependencies)
+    : undefined
   const unmet = evaluateWorkItemCompletionGate(policy, {
     acceptanceCriteria: typeof acceptanceCriteria === 'function' ? acceptanceCriteria() : acceptanceCriteria,
     approvalSummary: fence && options.adjustApprovals ? options.adjustApprovals(fence.summary) : fence?.summary,
+    ...(pullRequests ? { pullRequests } : {}),
   }).filter((condition) => condition.requirement === 'required')
   if (unmet.length > 0 && options.overrideReason === undefined) throw new WorkItemCompletionGateError(unmet)
   const override: WorkItemCompletionGateOverrideRecord | undefined = unmet.length > 0 && options.overrideReason !== undefined
@@ -1081,7 +1157,7 @@ export async function readWorkItemCompletionGateStatus(
   teamId: string,
   workItem: Pick<TeamIssueResponseItem, 'id' | 'acceptanceCriteria'>,
   configuration: Pick<WorkItemConfiguration, 'completionGate'>,
-  dependencies: Pick<WorkItemDependencies, 'fileProofing'>,
+  dependencies: WorkItemCompletionGateDependencies,
 ): Promise<{ conditions: WorkItemCompletionGateConditionStatus[]; blocksCompletion: boolean }> {
   const policy = configuration.completionGate
   let approvalSummary: WorkItemCompletionGateApprovalCounts | undefined
@@ -1097,9 +1173,13 @@ export async function readWorkItemCompletionGateStatus(
       console.error('Work Item approvals could not be read for the completion Gate status.', error)
     }
   }
+  const pullRequests = needsWorkItemCompletionGatePullRequests(policy)
+    ? await readCompletionGatePullRequests(directoryId, teamId, workItem.id, dependencies)
+    : undefined
   const conditions = describeWorkItemCompletionGate(policy, {
     acceptanceCriteria: workItem.acceptanceCriteria ?? [],
     approvalSummary,
+    ...(pullRequests ? { pullRequests } : {}),
   })
   return {
     conditions,

@@ -1,23 +1,17 @@
 import {
   WORK_ITEM_COMPLETION_GATE_OVERRIDE_REASON_MAX_LENGTH,
   describeWorkItemCompletionGate,
+  needsWorkItemCompletionGatePullRequests,
   type ApprovalSummary,
   type WorkItemAcceptanceCriterion,
-  type WorkItemCompletionGateConditionId,
   type WorkItemCompletionGateConditionState,
   type WorkItemCompletionGatePolicy,
   type WorkItemCompletionGateRequirement,
 } from '@mukuroji/contracts'
 import { useId } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../shared/i18n/i18n'
-import { COMPLETION_GATE_OVERRIDE_REASON_FORM_FIELD } from '../model/completionGateOverride'
-
-/** Label of each completion Gate condition. */
-const conditionLabelKeys = {
-  'acceptance-criteria': 'workItems.configuration.completionGate.condition.acceptance-criteria',
-  'no-pending-approvals': 'workItems.configuration.completionGate.condition.no-pending-approvals',
-  'human-approval': 'workItems.configuration.completionGate.condition.human-approval',
-} as const satisfies Record<WorkItemCompletionGateConditionId, MessageKey>
+import { useWorkItemArtifactStatuses } from '../queries/useWorkItemArtifactStatuses'
+import { COMPLETION_GATE_CONDITION_LABEL_KEYS, COMPLETION_GATE_OVERRIDE_REASON_FORM_FIELD } from '../model/completionGateOverride'
 
 /** Label of each evaluated requirement. */
 const requirementLabelKeys = {
@@ -46,6 +40,18 @@ export type WorkItemCompletionGateStatusProps = {
   /** Display locale. */
   locale: Locale
   /**
+   * Work Item whose reported pull requests the pull request conditions read. Without an access
+   * token those conditions show as unavailable, as the server would fail them closed.
+   */
+  pullRequestSource?: {
+    /** Session access token. */
+    accessToken: string | undefined
+    /** Team that owns the Work Item. */
+    teamId: string | undefined
+    /** Work Item ID. */
+    workItemId: string
+  }
+  /**
    * Editor form that submits an override reason with the Work Item's other changes. Pass it only
    * when the viewer manages the Work Item; the reason field is shown while a required condition is
    * unmet.
@@ -66,12 +72,26 @@ export function WorkItemCompletionGateStatus({
   locale,
   overrideFormId,
   policy,
+  pullRequestSource,
 }: WorkItemCompletionGateStatusProps) {
   const t = createTranslator(locale)
   const headingId = useId()
+  const needsPullRequests = needsWorkItemCompletionGatePullRequests(policy)
+  const workItemId = pullRequestSource?.workItemId ?? ''
+  const { data: artifactStatuses, error: artifactStatusesError } = useWorkItemArtifactStatuses(
+    needsPullRequests ? pullRequestSource?.accessToken : undefined,
+    pullRequestSource?.teamId,
+    workItemId,
+    needsPullRequests ? 1 : 0,
+  )
+  // A failed or not yet finished read leaves the pull request conditions unavailable.
+  const pullRequests = artifactStatusesError || artifactStatuses?.workItemId !== workItemId
+    ? undefined
+    : { items: artifactStatuses.items, incomplete: artifactStatuses.incomplete === true }
   const statuses = describeWorkItemCompletionGate(policy, {
     acceptanceCriteria: acceptanceCriteria ?? [],
     approvalSummary: approvalSummary ?? { pendingCount: 0, approvedCount: 0, changesRequestedCount: 0 },
+    ...(pullRequests ? { pullRequests } : {}),
   })
   if (statuses.length === 0) return null
   const met = statuses.filter((status) => status.state === 'met').length
@@ -109,7 +129,7 @@ export function WorkItemCompletionGateStatus({
             </span>
             <span className="min-w-0 flex-1 break-words">
               <span className="sr-only">{t(stateLabelKeys[status.state])}{': '}</span>
-              {t(conditionLabelKeys[status.condition])}
+              {t(COMPLETION_GATE_CONDITION_LABEL_KEYS[status.condition])}
             </span>
             <span className="text-xs text-[var(--workbench-muted)]">
               {t(requirementLabelKeys[status.requirement])}
