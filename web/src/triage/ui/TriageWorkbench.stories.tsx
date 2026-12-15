@@ -158,6 +158,30 @@ export const CreateWithCriteriaDraft: Story = {
   },
 }
 
+/** Typing into the Team's criteria field counts as criteria for the agent check. */
+export const CreateWithCriteriaField: Story = {
+  args: {
+    workItemConfiguration: {
+      ...agentSettingsConfigurationFixture,
+      workflow: {
+        ...agentSettingsConfigurationFixture.workflow,
+        transitions: [{ fromStatusId: 'backlog', toStatusId: 'ready' }],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    await userEvent.click(form.getByRole('button', { name: /Remove: Criterion 1/ }))
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+    await userEvent.type(form.getByRole('textbox', { name: /Definition of done/ }), 'Customers finish provisioning')
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('move it to "Ready"')
+    await userEvent.clear(form.getByRole('textbox', { name: /Definition of done/ }))
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+  },
+}
+
 /** An agent cannot take the Work Item because the Team stopped new runs. */
 export const CreateWhileRunsStopped: Story = {
   args: { agentSettings: { ...agentSettingsFixture, acceptNewRuns: false }, explicitEntryId: 'triage-chat-1' },

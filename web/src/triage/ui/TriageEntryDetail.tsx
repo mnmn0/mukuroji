@@ -293,6 +293,41 @@ export function TriageEntryDetail({
     }),
     [acceptDefaultCustomFieldValues, createInitialCustomFieldValues],
   )
+  const acceptFieldsEditorKey = `${view?.entry.revision}:${JSON.stringify(createInitialCustomFieldValues)}`
+  /**
+   * Custom field values as the operator last edited them in the open 起票 form. The field editor is
+   * uncontrolled, so the delegation check reads them from the form on each change; they apply only
+   * while the editor and the Work Item Type they were read from are still the ones shown.
+   */
+  const [editedAcceptCustomFields, setEditedAcceptCustomFields] = useState<{
+    /** Editor mount and Work Item Type the values were read from. */
+    readonly key: string
+    /** Parsed value per applicable field, null when the operator left it empty. */
+    readonly values: Readonly<Record<string, CustomFieldValue | null>>
+  }>()
+  const editedAcceptCustomFieldsKey = `${acceptFieldsEditorKey}:${selectedWorkItemType?.id ?? ''}`
+  const delegationCustomFieldValues: Readonly<Record<string, CustomFieldValue | null>> =
+    editedAcceptCustomFields?.key === editedAcceptCustomFieldsKey
+      ? { ...acceptCustomFieldValues, ...editedAcceptCustomFields.values }
+      : acceptCustomFieldValues
+
+  /**
+   * Re-reads the custom field values from the 起票 form after the operator changes any control.
+   *
+   * @param form - The 起票 action form.
+   */
+  const readEditedAcceptCustomFields = (form: HTMLFormElement) => {
+    if (actionMode !== 'create') return
+    const formData = new FormData(form)
+    const fieldProjectId = readFormValue(formData, 'projectId') || undefined
+    const parsed = parseCustomFieldFormData(formData, acceptCustomFieldDefinitions, { projectId: fieldProjectId })
+    const values: Record<string, CustomFieldValue | null> = {}
+    for (const definition of acceptCustomFieldDefinitions) {
+      if (definition.type === 'formula' || !isCustomFieldApplicable(definition, fieldProjectId)) continue
+      values[definition.id] = parsed.values[definition.id] ?? null
+    }
+    setEditedAcceptCustomFields({ key: editedAcceptCustomFieldsKey, values })
+  }
   const hasAcceptCustomFields = acceptCustomFieldDefinitions.some((definition) =>
     isCustomFieldApplicable(definition, projectId || undefined),
   )
@@ -331,6 +366,7 @@ export function TriageEntryDetail({
       setSelectedWorkItemTypeId(selectedWorkItemType.id)
     }
     setPinnedAcceptValues({ values: initialAcceptCustomFieldValues })
+    setEditedAcceptCustomFields(undefined)
     const aiSuggested = aiSuggestedCriteriaRef.current
     const drafted = !view
       ? []
@@ -342,6 +378,7 @@ export function TriageEntryDetail({
   const closeAction = () => {
     setActionMode(undefined)
     setPinnedAcceptValues(undefined)
+    setEditedAcceptCustomFields(undefined)
     setActionError(false)
     setAcceptFieldErrors({})
     actionTrigger.current?.focus()
@@ -434,7 +471,7 @@ export function TriageEntryDetail({
               ? { routedWorkflowStatusId: preferredWorkflowStatusId }
               : {}),
             acceptanceCriteria: (criteria.draft.rows ?? []).map((row) => row.text.trim()).filter(Boolean),
-            customFieldValues: acceptCustomFieldValues,
+            customFieldValues: delegationCustomFieldValues,
           }),
         }
       : { kind: isAgentSettingsLoading ? 'loading' : 'unavailable' }
@@ -688,6 +725,7 @@ export function TriageEntryDetail({
             className="grid gap-4 border-l-2 border-[var(--workbench-primary)] bg-[var(--workbench-surface-muted)] p-4"
             data-testid={`triage-action-${actionMode}`}
             id={createFormId}
+            onChange={(event) => readEditedAcceptCustomFields(event.currentTarget)}
             onSubmit={(event) => void submitAction(event)}
           >
             <h3 className="text-base font-semibold text-[var(--workbench-text)]">
@@ -785,7 +823,7 @@ export function TriageEntryDetail({
                       disabled={actionIsPending}
                       errors={acceptFieldErrors}
                       // Keep uncontrolled shared fields mounted while scope applicability changes.
-                      key={`${entry.revision}:${JSON.stringify(createInitialCustomFieldValues)}`}
+                      key={acceptFieldsEditorKey}
                       locale={locale}
                       personOptions={workItemPersonOptions}
                       projectId={projectId || undefined}
