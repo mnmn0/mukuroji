@@ -47,7 +47,7 @@ agent の自己申告だけで Work Item を完了にできる。
   自動化と import は `automation`。満たしていない条件には持たせない。
   - 「満たしていない」から「満たした」に変えた印、`acceptanceCriteriaMarks` の `satisfied: true`（すでに満たしていても）、
     置き換えの一覧で `reconfirm: true` を付けた条件は、呼び出し元を記録する。
-  - 置き換えの一覧で満たしたままの条件は、元の `satisfiedBy` を保つ。人が一覧を保存し直しただけで agent の印を
+  - 置き換えの一覧で文言を変えずに満たしたままの条件は、元の `satisfiedBy` を保つ。文言を変えた条件は新しい要求なので、呼び出し元を記録する。人が一覧を保存し直しただけで agent の印を
     人の確認に変えないため。Web では、agent や自動化の印に「人として確認する」を出し、選ぶと `reconfirm` を送る。
 - 完了 Gate に `acceptanceCriteriaByPerson`（`acceptance-criteria-by-person`）を足す。受け入れ条件がすべて満たされ、
   どれも `satisfiedBy: "person"` のときに満たす。agent の自己申告だけで完了させない Team はこれを `required` にする。

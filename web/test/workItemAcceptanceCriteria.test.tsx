@@ -156,6 +156,8 @@ test('keeps who marked a criterion met, and lets a person confirm an agent mark 
   const rows = toAcceptanceCriterionDraftRows(byAgent).map((row, index) => index === 0 ? { ...row, reconfirm: true } : row)
 
   expect(selectCompletionGateAcceptanceCriteria(rows, byAgent)?.map((criterion) => criterion.satisfiedBy)).toEqual(['person', 'agent'])
+  const rewritten = toAcceptanceCriterionDraftRows(byAgent).map((row, index) => index === 1 ? { ...row, text: 'Docs and guide updated' } : row)
+  expect(selectCompletionGateAcceptanceCriteria(rewritten, byAgent)?.map((criterion) => criterion.satisfiedBy)).toEqual(['agent', 'person'])
   expect(parseAcceptanceCriterionDraftRows(rows)).toEqual({
     criteria: [
       { id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, reconfirm: true },

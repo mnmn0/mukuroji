@@ -52,6 +52,15 @@ describe('acceptance criteria', () => {
     // A person saving the list again does not take over the agent's marks.
     expect(normalizeAcceptanceCriteria(byAgent.map(({ id, text }) => ({ id, text, satisfied: true })), context))
       .toEqual(byAgent)
+    // A changed text is a new requirement, so an agent rewriting a person's confirmed criterion marks it itself.
+    const byPerson = byAgent.map((criterion) => ({ ...criterion, satisfiedBy: 'person' as const }))
+    expect(normalizeAcceptanceCriteria(
+      [{ id: 'a'.repeat(32), text: 'Tests pass on CI', satisfied: true }, { id: 'b'.repeat(32), text: '  Docs updated ', satisfied: true }],
+      { ...context, existing: byPerson, marker: 'agent' },
+    )).toEqual([
+      { id: 'a'.repeat(32), text: 'Tests pass on CI', satisfied: true, satisfiedBy: 'agent' },
+      { id: 'b'.repeat(32), text: 'Docs updated', satisfied: true, satisfiedBy: 'person' },
+    ])
     // `reconfirm` and an unmark record the person or drop the marker.
     expect(normalizeAcceptanceCriteria([
       { id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, reconfirm: true },

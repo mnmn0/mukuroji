@@ -168,8 +168,8 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   一覧を送り直さずに条件を満たした・満たしていないにするには、`acceptanceCriteriaMarks: [{ id, satisfied }]` を送ります。
   server は保存済みの一覧に印を重ねるため、応答を失った後に同じ body と `Idempotency-Key` で再送すると、その間に
   一覧が変わっていても replay になります。`acceptanceCriteria` と同時には送れません。`satisfied: true` の印は、
-  すでに満たしている条件にも呼び出し元を `satisfiedBy` として記録します。置き換えの一覧では、満たしたままの条件は
-  元の `satisfiedBy` を保ち、`reconfirm: true` を付けた条件だけ呼び出し元に付け替えます（[ADR 0146](adr/0146-completion-gate-pull-request-conditions.md)）。
+  すでに満たしている条件にも呼び出し元を `satisfiedBy` として記録します。置き換えの一覧では、文言を変えずに満たしたままの条件は
+  元の `satisfiedBy` を保ち、文言を変えた条件と `reconfirm: true` を付けた条件は呼び出し元に付け替えます（[ADR 0146](adr/0146-completion-gate-pull-request-conditions.md)）。
   Agent context の `requireAcceptanceCriteria` が `true` の場合、受け入れ条件（または `acceptanceCriteriaFieldId` の
   custom field の値）がない Work Item の Run start は `not_ready` です。
 - 見積の正本は `WorkItem` の `schedule.plannedEffortMinutes` です。残工数と手入力の進捗率は

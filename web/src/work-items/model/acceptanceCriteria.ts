@@ -136,7 +136,7 @@ export function countSatisfiedAcceptanceCriteria(
  * @param rows - Rows of the open draft; absent while the saved list is only shown.
  * @param saved - Criteria stored on the Work Item.
  * @returns Criteria to evaluate, with a new row keyed by its draft key. A row the person marks met,
- * newly or with `reconfirm`, counts as marked by a person, as the server records it.
+ * newly, with `reconfirm`, or with changed text, counts as marked by a person, as the server records it.
  */
 export function selectCompletionGateAcceptanceCriteria(
   rows: readonly AcceptanceCriterionDraftRow[] | undefined,
@@ -146,7 +146,10 @@ export function selectCompletionGateAcceptanceCriteria(
   return rows.map((row) => {
     const criterion = { id: row.criterionId ?? row.key, text: row.text, satisfied: row.satisfied }
     if (!row.satisfied) return criterion
-    return { ...criterion, satisfiedBy: row.reconfirm === true ? 'person' : row.satisfiedBy ?? 'person' }
+    // The server keeps an earlier marker only for a criterion that stays met with the same text.
+    const previous = saved?.find((savedCriterion) => savedCriterion.id === row.criterionId)
+    const keepsMarker = row.reconfirm !== true && previous?.satisfied === true && previous.text === row.text.trim()
+    return { ...criterion, satisfiedBy: keepsMarker ? previous.satisfiedBy ?? 'person' : 'person' }
   })
 }
 

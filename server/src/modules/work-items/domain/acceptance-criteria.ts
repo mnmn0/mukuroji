@@ -115,8 +115,9 @@ export function normalizeAcceptanceCriteria(
  * @param previous - The same criterion before the change, if it existed.
  * @param marker - Who makes the change.
  * @param remarked - Whether the change marks the criterion met explicitly, even if it already was.
- * @returns The criterion with the caller as marker when it becomes met or is marked again, the
- * previous marker when it stays met, and no marker when it is not met.
+ * @returns The criterion with the caller as marker when it becomes met, is marked again, or has its
+ * text changed; the previous marker when it stays met with the same text; and no marker when it is
+ * not met.
  */
 function markCriterion(
   criterion: Omit<WorkItemAcceptanceCriterion, 'satisfiedBy'>,
@@ -125,7 +126,8 @@ function markCriterion(
   remarked: boolean,
 ): WorkItemAcceptanceCriterion {
   if (!criterion.satisfied) return criterion
-  if (!remarked && previous?.satisfied) {
+  // A changed text is a new requirement, so the earlier confirmation does not carry over to it.
+  if (!remarked && previous?.satisfied && previous.text === criterion.text) {
     return previous.satisfiedBy === undefined ? criterion : { ...criterion, satisfiedBy: previous.satisfiedBy }
   }
   return { ...criterion, satisfiedBy: marker }

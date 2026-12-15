@@ -6110,6 +6110,13 @@
             "pattern": "^[0-9a-f]{32}$",
             "type": "string"
           },
+          "reconfirm": {
+            "description": "Records the caller as the one who marked an already met criterion met, for example a person confirming an agent's mark. Needs `satisfied: true`; when omitted, a criterion that stays met with the same text keeps its previous marker.",
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
           "satisfied": {
             "description": "Whether the condition is met; omitted means not met.",
             "type": "boolean"

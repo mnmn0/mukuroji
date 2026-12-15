@@ -25,6 +25,7 @@ import {
   type WorkItemScheduleCalendarPolicy,
   createWorkItemTitleMatcher,
   haveSameWorkCalendarRules,
+  type WorkItemAcceptanceCriterionMarker,
 } from '@mukuroji/contracts'
 import type { Hono } from 'hono'
 import type { Context } from 'hono'
@@ -925,6 +926,8 @@ function keepSharedCalendarSource<TSchedule extends { calendarPolicy: WorkItemSc
  * @param authorizationSnapshot - Authorization the create is fenced on.
  * @param keepScheduleCalendar - Whether a given schedule keeps its calendar instead of taking the
  *   target's shared calendar.
+ * @param acceptanceCriteriaMarker - Who marks the satisfied acceptance criteria of the input: an agent
+ *   through the Public API, automation for the import worker.
  * @returns The created Work Item.
  */
 async function createCanonicalPublicWorkItem(
@@ -936,6 +939,7 @@ async function createCanonicalPublicWorkItem(
   idempotentCreate?: IdempotentWorkItemCreate,
   authorizationSnapshot?: WorkItemAuthorizationSnapshot,
   keepScheduleCalendar = false,
+  acceptanceCriteriaMarker: WorkItemAcceptanceCriterionMarker = 'agent',
 ) {
   rejectInternalPublicCreateWorkItemFields(input)
   requireWorkspaceBusinessWrite(principal)
@@ -982,7 +986,7 @@ async function createCanonicalPublicWorkItem(
       ...configuredBody,
       assigneeUserId,
       ...withContributorAssignmentChange(configuredBody, contributorChange),
-      acceptanceCriteria: readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria, 'agent'),
+      acceptanceCriteria: readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria, acceptanceCriteriaMarker),
       ...(idempotentCreate
         ? {
             idempotentIssueId: idempotentCreate.issueId,
@@ -3826,6 +3830,7 @@ export function createWorkItemImportWorkerDependencies(): WorkItemImportWorkerDe
           authorization.authorizationSnapshot,
           // Rows keep the Team calendar pinned when the job was staged (ADR 0058).
           true,
+          'automation',
         )
       } catch (error) {
         throw toWorkItemImportWorkerError(error)

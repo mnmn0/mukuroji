@@ -4681,7 +4681,7 @@ function readPublicAcceptanceCriteria(value: unknown): WorkItemAcceptanceCriteri
   }
   return value.map((entry, index) => {
     const criterion = requireRecord(entry, `acceptanceCriteria[${index}] must be an object.`)
-    assertAllowedFields(criterion, ['id', 'text', 'satisfied'], `acceptanceCriteria[${index}]`)
+    assertAllowedFields(criterion, ['id', 'text', 'satisfied', 'reconfirm'], `acceptanceCriteria[${index}]`)
     if (typeof criterion.text !== 'string') {
       throw new PublicApiServiceError(400, 'validation_failed', `acceptanceCriteria[${index}].text must be a string.`)
     }
@@ -4691,10 +4691,15 @@ function readPublicAcceptanceCriteria(value: unknown): WorkItemAcceptanceCriteri
     if (criterion.satisfied !== undefined && typeof criterion.satisfied !== 'boolean') {
       throw new PublicApiServiceError(400, 'validation_failed', `acceptanceCriteria[${index}].satisfied must be a boolean.`)
     }
+    // The Work Item service checks that a reconfirmed criterion is also marked met.
+    if (criterion.reconfirm !== undefined && criterion.reconfirm !== true) {
+      throw new PublicApiServiceError(400, 'validation_failed', `acceptanceCriteria[${index}].reconfirm must be true.`)
+    }
     return {
       ...(criterion.id === undefined ? {} : { id: criterion.id }),
       text: criterion.text,
       ...(criterion.satisfied === undefined ? {} : { satisfied: criterion.satisfied }),
+      ...(criterion.reconfirm === true ? { reconfirm: true as const } : {}),
     }
   })
 }
