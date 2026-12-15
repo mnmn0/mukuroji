@@ -168,6 +168,51 @@ test('looks up a repository by its current name without following a rename', asy
   expect(requests).toHaveLength(4)
 })
 
+test('sends a repository dispatch with the installation token and classifies GitHub\'s refusals', async () => {
+  let answer: Response = new Response(null, { status: 204 })
+  const requests: { method: string | undefined, url: string, authorization: string | null, body: unknown }[] = []
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requests.push({
+      method: init.method,
+      url,
+      authorization: new Headers(init.headers).get('Authorization'),
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+    })
+    return answer
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  const payload = { teamId: 'core', workItemId: 'task-1', dispatchId: 'dsp_1' }
+  await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', payload)
+  expect(requests).toEqual([{
+    method: 'POST',
+    url: 'https://api.github.com/repos/acme/app/dispatches',
+    authorization: 'token ghs_installation',
+    body: { event_type: 'mukuroji-agent-run', client_payload: payload },
+  }])
+
+  // An App without the Contents write permission, or a repository it cannot read, is refused for good.
+  for (const status of [403, 404, 422]) {
+    answer = json(status, { message: 'Resource not accessible by integration' })
+    await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', payload))
+      .rejects.toMatchObject({ code: 'GitHubDispatchRejected', retryable: false })
+  }
+  answer = json(502, {})
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', payload))
+    .rejects.toMatchObject({ code: 'GitHubRequestRejected', retryable: true })
+  answer = new Response('{}', { status: 403, headers: { 'retry-after': '60' } })
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', payload))
+    .rejects.toMatchObject({ code: 'GitHubRateLimited', retryable: true })
+
+  // GitHub accepts at most 10 payload properties, so a larger payload is not sent.
+  const sent = requests.length
+  const large = Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`p${index}`, 'x']))
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', large))
+    .rejects.toMatchObject({ code: 'GitHubDispatchPayloadInvalid' })
+  expect(requests).toHaveLength(sent)
+})
+
 test('classifies a response body that fails while it is read', async () => {
   const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
     ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })

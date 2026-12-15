@@ -34,6 +34,7 @@ import type {
   GitHubOpenPullRequestReadResult,
   GitHubPullRequestActivityRead,
   GitHubPullRequestReadResult,
+  GitHubRepositoryDispatcher,
   GitHubRepositoryReference,
 } from '../../application/ports'
 import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX } from '../../application/ports'
@@ -114,6 +115,15 @@ const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 /** Pull requests whose branches one GraphQL request reads. */
 const BRANCH_READ_BATCH = 100
 
+/** Most top-level properties GitHub accepts in a `repository_dispatch` client payload. */
+const DISPATCH_PAYLOAD_PROPERTIES_MAX = 10
+
+/**
+ * Statuses with which GitHub refuses a `repository_dispatch`: the App lacks the Contents write
+ * permission (403), the installation no longer reads the repository (404), or the event is invalid (422).
+ */
+const DISPATCH_REJECTED_STATUSES: readonly number[] = [403, 404, 422]
+
 /** Repository ID: a positive decimal integer. */
 const NUMERIC_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
 
@@ -158,7 +168,7 @@ type GitHubResponse = {
  * read at most 4 MiB. Tokens stay in memory for their lifetime minus five minutes and are never
  * logged.
  */
-export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGateway {
+export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGateway, GitHubRepositoryDispatcher {
   /** App credentials. */
   private readonly credentials: GitHubAppCredentialSource
 
@@ -413,6 +423,36 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (pull.status !== 200) return null
     requireSameRepository(pull.body, reference)
     return parseGitHubPullRequest(pull.body, reference, syncedAt)
+  }
+
+  /**
+   * Sends one `repository_dispatch` event with the repository's installation token (ADR 0147).
+   *
+   * @param reference - Repository and installation.
+   * @param eventType - `event_type` the workflow filters on.
+   * @param clientPayload - At most 10 string properties, none of them secret.
+   */
+  async dispatchRepositoryEvent(
+    reference: GitHubRepositoryReference,
+    eventType: string,
+    clientPayload: Readonly<Record<string, string>>,
+  ): Promise<void> {
+    if (Object.keys(clientPayload).length > DISPATCH_PAYLOAD_PROPERTIES_MAX) {
+      throw new GitHubIntegrationError('invalid-input', 'GitHubDispatchPayloadInvalid', 'The dispatch payload has too many properties.')
+    }
+    const response = await this.request(
+      'POST',
+      `${repositoryPath(reference)}/dispatches`,
+      this.installation(reference),
+      DISPATCH_REJECTED_STATUSES,
+      { event_type: eventType, client_payload: clientPayload },
+    )
+    if (DISPATCH_REJECTED_STATUSES.includes(response.status)) {
+      throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', `GitHub refused the repository dispatch (${response.status}).`, {
+        retryable: false,
+      })
+    }
+    if (response.status !== 204) throw unexpected('repository dispatch response')
   }
 
   /**
