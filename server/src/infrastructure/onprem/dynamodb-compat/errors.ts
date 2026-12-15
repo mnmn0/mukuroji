@@ -1,4 +1,5 @@
-import type { Item } from './attribute-value'
+/** A stored item in DynamoDB wire JSON, returned with a failed condition. */
+type WireItem = Record<string, unknown>
 
 /** DynamoDB error names that the compat layer returns, as the `__type` suffix of the wire error. */
 export type DynamoDbCompatErrorName =
@@ -16,7 +17,7 @@ export type CancellationReason = {
   /** Human-readable reason, absent for `None`. */
   Message?: string
   /** Stored item, when the caller asked for ALL_OLD on condition failure. */
-  Item?: Item
+  Item?: WireItem
 }
 
 /** An error the compat layer answers with a DynamoDB-shaped 400 response. */
@@ -24,7 +25,7 @@ export class DynamoDbCompatError extends Error {
   /** DynamoDB error name sent as `__type`. */
   readonly errorName: DynamoDbCompatErrorName
   /** Stored item returned with a failed condition when ALL_OLD was asked for. */
-  readonly item: Item | undefined
+  readonly item: WireItem | undefined
   /** Per-item reasons of a cancelled transaction. */
   readonly cancellationReasons: CancellationReason[] | undefined
 
@@ -38,7 +39,7 @@ export class DynamoDbCompatError extends Error {
   constructor(
     errorName: DynamoDbCompatErrorName,
     message: string,
-    details: { item?: Item, cancellationReasons?: CancellationReason[] } = {},
+    details: { item?: WireItem, cancellationReasons?: CancellationReason[] } = {},
   ) {
     super(message)
     this.name = errorName

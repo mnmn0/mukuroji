@@ -159,13 +159,11 @@ export class DynamoDbCompatEngine {
     const pick = (item: Item | undefined) => item
       ? Object.fromEntries(Object.entries(item).filter(([name]) => updatedNames.has(name)))
       : undefined
-    const attributes = {
-      NONE: undefined,
-      ALL_OLD: old,
-      ALL_NEW: written,
-      UPDATED_OLD: pick(old),
-      UPDATED_NEW: pick(written),
-    }[returnValues]
+    const attributes = returnValues === 'ALL_OLD' ? old
+      : returnValues === 'ALL_NEW' ? written
+        : returnValues === 'UPDATED_OLD' ? pick(old)
+          : returnValues === 'UPDATED_NEW' ? pick(written)
+            : undefined
     return attributes && Object.keys(attributes).length > 0 ? { Attributes: attributes } : {}
   }
 
@@ -194,9 +192,8 @@ export class DynamoDbCompatEngine {
     return await this.store.write([write], (current) => {
       const old = current(write.schema, write.itemKey)
       if (write.condition && !evaluateCondition(old ?? {}, write.condition)) {
-        throw new DynamoDbCompatError('ConditionalCheckFailedException', 'The conditional request failed', {
-          ...(write.returnOldOnFailure && old ? { item: old } : {}),
-        })
+        throw new DynamoDbCompatError('ConditionalCheckFailedException', 'The conditional request failed',
+          write.returnOldOnFailure && old ? { item: old } : {})
       }
       const next = write.apply(old)
       return { writes: next === 'keep' ? [] : [toItemWrite(write, next)], result: old }

@@ -278,13 +278,14 @@ export class PostgresItemStore {
     const column = rangeColumn(read.rangeAttribute)
     const conditions = ['e.table_name = $1', 'e.index_name = $2']
     if (read.hash) conditions.push(`e.hash_key = ${parameter(read.hash.text)}`)
-    if (read.rangeCondition && column && read.rangeAttribute) {
-      const bound = (value: EncodedKeyValue) => rangeParameter(read.rangeAttribute, value, parameter)
+    const rangeAttribute = read.rangeAttribute
+    if (read.rangeCondition && column && rangeAttribute) {
+      const bound = (value: EncodedKeyValue) => rangeParameter(rangeAttribute, value, parameter)
       const condition = read.rangeCondition
       if (condition.kind === 'compare') conditions.push(`e.${column} ${condition.operator} ${bound(condition.value)}`)
       else if (condition.kind === 'between') conditions.push(`e.${column} between ${bound(condition.low)} and ${bound(condition.high)}`)
-      else if (read.rangeAttribute.type === 'S') conditions.push(`starts_with(e.range_s, ${parameter(condition.prefix.string)})`)
-      else if (read.rangeAttribute.type === 'B') {
+      else if (rangeAttribute.type === 'S') conditions.push(`starts_with(e.range_s, ${parameter(condition.prefix.string)})`)
+      else if (rangeAttribute.type === 'B') {
         const prefix = bound(condition.prefix)
         conditions.push(`substring(e.range_b from 1 for length(${prefix})) = ${prefix}`)
       } else {
