@@ -8,7 +8,7 @@ import {
   artifactStatusRecordKeyPrefix,
   parseArtifactStatus,
 } from './adapter-out/dynamodb/agent-run-artifact-status-store'
-import { isArtifactRepositoryAllowed, isFinalArtifactStatus, readPullRequestArtifactReference } from './index'
+import { countUnrecognizedPullRequestArtifacts, isArtifactRepositoryAllowed, isFinalArtifactStatus, readPullRequestArtifactReference, type StoredAgentRunReport } from './index'
 
 test('recognizes GitHub pull requests and GitLab merge requests by URL only', () => {
   expect(readPullRequestArtifactReference('https://github.com/Org/Repo/pull/12')).toEqual({
@@ -32,7 +32,20 @@ test('recognizes GitHub pull requests and GitLab merge requests by URL only', ()
   }
 })
 
-test('an empty allowlist admits any repository, and only merged pull requests with finished checks are final', () => {
+test('counts distinct reported pull request URLs that name no readable pull request', () => {
+  const report = (urls: string[]): StoredAgentRunReport => ({
+    schemaVersion: 1, runId: 'run', teamId: 'team', workItemId: 'item', sequence: 1, kind: 'progress', commentId: 'comment',
+    verifications: [], createdAt: '2026-11-26T00:00:00.000Z', directoryId: 'workspace', createdBy: 'member',
+    artifacts: urls.map((url) => ({ type: 'pull-request', url })),
+  })
+  expect(countUnrecognizedPullRequestArtifacts([
+    report(['https://bitbucket.org/org/repo/pull-requests/1', 'https://github.com/org/repo/pull/1']),
+    report(['https://bitbucket.org/org/repo/pull-requests/1', 'https://github.com/org/repo/issues/2']),
+  ])).toBe(2)
+  expect(countUnrecognizedPullRequestArtifacts([])).toBe(0)
+})
+
+test('an empty allowlist admits any repository, and only merged pull requests whose checks succeeded are final', () => {
   expect(isArtifactRepositoryAllowed([], 'org/repo')).toBeTrue()
   expect(isArtifactRepositoryAllowed(['org/repo'], 'org/repo')).toBeTrue()
   expect(isArtifactRepositoryAllowed(['org/repo'], 'org/other')).toBeFalse()
@@ -40,6 +53,8 @@ test('an empty allowlist admits any repository, and only merged pull requests wi
   const pull = { draft: false, headSha: 'a'.repeat(40), checks: 'success', review: 'none' } as const
   expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged' } })).toBeTrue()
   expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', checks: 'pending' } })).toBeFalse()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', checks: 'failure' } })).toBeFalse()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', checks: 'none' } })).toBeFalse()
   expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'closed' } })).toBeFalse()
   expect(isFinalArtifactStatus({ ...base, verification: 'unverified', unverifiedReason: 'unavailable' })).toBeFalse()
 })

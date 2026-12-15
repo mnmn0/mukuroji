@@ -87,7 +87,11 @@ export function WorkItemCompletionGateStatus({
   // A failed or not yet finished read leaves the pull request conditions unavailable.
   const pullRequests = artifactStatusesError || artifactStatuses?.workItemId !== workItemId
     ? undefined
-    : { items: artifactStatuses.items, incomplete: artifactStatuses.incomplete === true }
+    : {
+      items: artifactStatuses.items,
+      incomplete: artifactStatuses.incomplete === true,
+      unrecognizedCount: artifactStatuses.unrecognizedCount ?? 0,
+    }
   const statuses = describeWorkItemCompletionGate(policy, {
     acceptanceCriteria: acceptanceCriteria ?? [],
     approvalSummary: approvalSummary ?? { pendingCount: 0, approvedCount: 0, changesRequestedCount: 0 },

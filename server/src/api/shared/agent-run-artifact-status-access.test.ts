@@ -313,6 +313,26 @@ test('reads report pages until a pull request is found, and flags a read that st
   expect(truncated).toMatchObject({ items: [], incomplete: true })
 })
 
+test('flags a read that leaves a reported pull request out, and counts pull request URLs it cannot read', async () => {
+  const reader: PullRequestStatusReader = async () => ({ kind: 'verified', pullRequest: openPullRequest })
+  const now = new Date('2026-11-26T01:00:00.000Z')
+  const urls = Array.from({ length: 21 }, (_, index) => `https://github.com/org/repo/pull/${index + 1}`)
+  const capped = await readWorkItemArtifactStatuses(target, dependencies([report(1, urls)], reader), now)
+  expect(capped.items).toHaveLength(20)
+  expect(capped.incomplete).toBeTrue()
+  const exact = await readWorkItemArtifactStatuses(target, dependencies([report(1, urls.slice(0, 20))], reader), now)
+  expect(exact.items).toHaveLength(20)
+  expect(exact.incomplete).toBeUndefined()
+  expect(exact.unrecognizedCount).toBeUndefined()
+
+  const details = await readWorkItemArtifactStatuses(target, dependencies([
+    report(2, ['https://bitbucket.org/org/repo/pull-requests/7', 'https://github.com/org/repo/pull/1']),
+    report(1, ['https://bitbucket.org/org/repo/pull-requests/7', 'https://gitlab.example.com/group/app/-/merge_requests/3']),
+  ], reader), now)
+  expect(details.items.map((item) => item.number)).toEqual([1])
+  expect(details.unrecognizedCount).toBe(2)
+})
+
 test('the connector reader reaches accounts past the first ten on a later read, and does not call the pull request inaccessible before', async () => {
   const reference = { url: 'https://github.com/org/repo/pull/1', provider: 'github' as const, repository: 'org/repo', number: 1 }
   // Twenty accounts and a refresh period that is a multiple of ten: a clock-based start would

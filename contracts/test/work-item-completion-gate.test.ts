@@ -112,12 +112,12 @@ test('meets the pull request conditions when every reported pull request is merg
   expect(evaluateWorkItemCompletionGate(pullRequestPolicy, {
     acceptanceCriteria: [],
     approvalSummary: undefined,
-    pullRequests: { items: [reportedPullRequest({}), reportedPullRequest({ state: 'closed', checks: 'failure' }, 2)], incomplete: false },
+    pullRequests: { items: [reportedPullRequest({}), reportedPullRequest({ state: 'closed', checks: 'failure' }, 2)], incomplete: false, unrecognizedCount: 0 },
   })).toEqual([])
   expect(evaluateWorkItemCompletionGate(pullRequestPolicy, {
     acceptanceCriteria: [],
     approvalSummary: undefined,
-    pullRequests: { items: [], incomplete: false },
+    pullRequests: { items: [], incomplete: false, unrecognizedCount: 0 },
   })).toEqual([])
 })
 
@@ -128,6 +128,7 @@ test('reports open, failing, and unapproved pull requests as unmet', () => {
     pullRequests: {
       items: [reportedPullRequest({ state: 'open', checks: 'pending', review: 'none' }), reportedPullRequest({ checks: 'failure' }, 2)],
       incomplete: false,
+      unrecognizedCount: 0,
     },
   })).toEqual([
     { condition: 'pull-requests-merged', requirement: 'required', reason: 'unmet', message: '1 reported pull request(s) are not merged.' },
@@ -137,7 +138,7 @@ test('reports open, failing, and unapproved pull requests as unmet', () => {
   expect(evaluateWorkItemCompletionGate({ pullRequestsMerged: 'required' }, {
     acceptanceCriteria: [],
     approvalSummary: undefined,
-    pullRequests: { items: [reportedPullRequest({ state: 'closed' })], incomplete: false },
+    pullRequests: { items: [reportedPullRequest({ state: 'closed' })], incomplete: false, unrecognizedCount: 0 },
   }).map(({ reason, message }) => ({ reason, message }))).toEqual([
     { reason: 'unmet', message: 'Every reported pull request was closed without merging.' },
   ])
@@ -148,8 +149,9 @@ test('fails pull request conditions closed when a pull request cannot be verifie
     evaluateWorkItemCompletionGate({ pullRequestsMerged: 'required' }, { acceptanceCriteria: [], approvalSummary: undefined, ...(pullRequests ? { pullRequests } : {}) })
       .map(({ reason }) => reason)
   expect(unavailable(undefined)).toEqual(['unavailable'])
-  expect(unavailable({ items: [reportedPullRequest({})], incomplete: true })).toEqual(['unavailable'])
-  expect(unavailable({ items: [reportedPullRequest({}), reportedPullRequest(undefined, 2)], incomplete: false })).toEqual(['unavailable'])
+  expect(unavailable({ items: [reportedPullRequest({})], incomplete: true, unrecognizedCount: 0 })).toEqual(['unavailable'])
+  expect(unavailable({ items: [reportedPullRequest({}), reportedPullRequest(undefined, 2)], incomplete: false, unrecognizedCount: 0 })).toEqual(['unavailable'])
+  expect(unavailable({ items: [], incomplete: false, unrecognizedCount: 1 })).toEqual(['unavailable'])
 })
 
 test('requires every acceptance criterion to be marked met by a person for the by-person condition', () => {
