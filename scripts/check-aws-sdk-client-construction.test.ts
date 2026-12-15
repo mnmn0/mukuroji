@@ -49,10 +49,19 @@ describe('findAwsSdkClientConstructions', () => {
   })
 
   test('reports DynamoDB classes passed to the generic factory, even in the entry directory', () => {
-    const source = "import { DynamoDBClient } from '@aws-sdk/client-dynamodb'\nconst db = createAwsSdkClient(DynamoDBClient, {})"
+    const source = [
+      "import { DynamoDBClient, DynamoDBClient as D } from '@aws-sdk/client-dynamodb'",
+      "import * as ddb from '@aws-sdk/client-dynamodb'",
+      "import { createAwsSdkClient, createAwsSdkClient as build } from './aws-sdk-client'",
+      'createAwsSdkClient(DynamoDBClient, {})',
+      'createAwsSdkClient(D, {})',
+      'build(ddb.DynamoDBClient, {})',
+    ].join('\n')
 
     expect(findAwsSdkClientConstructions('server/src/infrastructure/aws/x.ts', source)).toEqual([
-      { path: 'server/src/infrastructure/aws/x.ts', line: 2, construction: 'createAwsSdkClient(DynamoDBClient' },
+      { path: 'server/src/infrastructure/aws/x.ts', line: 4, construction: 'createAwsSdkClient(DynamoDBClient' },
+      { path: 'server/src/infrastructure/aws/x.ts', line: 5, construction: 'createAwsSdkClient(D' },
+      { path: 'server/src/infrastructure/aws/x.ts', line: 6, construction: 'build(ddb.DynamoDBClient' },
     ])
   })
 })
