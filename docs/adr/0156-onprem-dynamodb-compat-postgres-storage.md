@@ -1,0 +1,46 @@
+# 0156. DynamoDB 互換層は PostgreSQL の3つの表に保存し、key ごとの advisory lock と1つの transaction で書く
+
+- 状態: 提案
+- 日付: 2026-12-15
+- 関連: Issue #942、#944、#947、ADR 0154（互換層の方式）
+
+## 背景
+
+ADR 0154 で、onprem の DynamoDB は PostgreSQL 上の互換層を requestHandler に差し込んで動かすと決めた。
+table の持ち方、条件式と transaction の写し方、テストの流し方は #944 で決めることになっていた。
+
+業務コードは、複数 table をまたぐ TransactWriteItems、条件付き書き込み、GSI の範囲 Query とページ分割に頼っている。
+互換層はこれらを DynamoDB と同じ意味で返す必要がある。
+
+## 決定
+
+- PostgreSQL には DynamoDB の table ごとに表を作らず、互換層の3つの表に全 table を入れる。
+  - `mukuroji_ddb_tables`: CreateTable の入力をそのまま jsonb で持つ。key・GSI・projection はここから読む。
+  - `mukuroji_ddb_items`: 1 item 1行。item は DynamoDB の wire JSON（`{"S": ...}` の形）のまま jsonb で持つ。
+  - `mukuroji_ddb_index_entries`: 1 item が載る index ごとに1行（table 自身の key も1つの index として扱う）。
+    partition key は型つきの文字列、sort key は型ごとの列（`text collate "C"`、`numeric`、`bytea`）に入れ、
+    DynamoDB と同じ順（文字列は UTF-8 のバイト順、数値は10進の値順）で並べて範囲を読む。GSI の key がない item は行を作らない（sparse index）。
+- table は CreateTable で作る。local の bootstrap（`ensureLocal*`）も CDK から作った `floci/init/dynamodb/tables.json` も同じ呼び方で使える。
+- 書き込みは、触る key をすべて並べ替えて `pg_advisory_xact_lock` を取り、今の item を読み、条件式を評価してから書く。
+  まだない item の key も lock するので、同じ key への作成の競合でも片方だけが通る。1つの API call が1つの PostgreSQL transaction になり、
+  TransactWriteItems は DynamoDB と同じ `CancellationReasons` を返して何も書かない。
+- 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新は DynamoDB と同じく拒否する。
+  `Expected` などの古い引数は受け付けない。Query の `Limit` は filter の前に数え、最大 1,000 件でページを切って `LastEvaluatedKey` を返す。
+- onprem の API は `server/src/handlers/onprem-api.ts` から起動し、`MUKUROJI_POSTGRES_URL` の PostgreSQL に Bun の組み込み client でつなぐ。
+- 互換層のテストは同じテストを3つの相手に流す。既定は PGlite（PostgreSQL を同じプロセスで動かす devDependency。CI に PostgreSQL がなくても動く）、
+  `MUKUROJI_TEST_POSTGRES_URL` で実 PostgreSQL、`MUKUROJI_DYNAMODB_TEST_BACKEND=floci` で Floci。Floci で通ることで、互換層だけが通るテストを防ぐ。
+
+## 検討した選択肢
+
+- **DynamoDB の table ごとに PostgreSQL の表を作る**: GSI ごとに列と index を作る migration が table の数だけ要る。
+  item の形は table ごとに違い、結局 jsonb に入れることになるので、まとめた3表の方が少ない。
+- **SERIALIZABLE で書いて衝突したら最初からやり直す**: lock は要らないが、条件付き書き込みが多い業務では retry が増え、
+  まだない key の作成の競合を一意制約の違反として読み替える必要がある。advisory lock は順に取るので deadlock もしない。
+- **テストを実 PostgreSQL だけで流す**: CI に PostgreSQL の service を足す workflow 変更が要る。PGlite なら今の `server:test` のままで流れる。
+
+## 結果
+
+- 実サーバーの e2e（`playwright.real-server.config.ts` の9件）が、DynamoDB を全部互換層に向けても Floci と同じく通った（2026-12-15）。
+- Streams、TTL での削除、`UpdateTable`（GSI の追加）、`TransactGetItems` はまだない。#947 で足す。
+- 文字列に NUL 文字は保存できない（PostgreSQL の `text` と `jsonb` が受け付けない）。互換層は ValidationException で拒否する。
+- 全 item が1つの表に入るので、table ごとの容量やバックアップの単位は PostgreSQL 側では分けられない。

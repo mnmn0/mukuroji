@@ -150,6 +150,22 @@ test('queries a table and a sparse index in key order with ranges, filters, and 
   }))
   expect(prefix.Items?.map((item) => item.sk)).toEqual(['order#004', 'order#003', 'order#002', 'order#001', 'order#000'])
 
+  const descending: unknown[] = []
+  let descendingStart: Record<string, unknown> | undefined
+  do {
+    const page = await backend.documentClient.send(new QueryCommand({
+      TableName: ordersTable,
+      KeyConditionExpression: 'pk = :pk AND sk BETWEEN :from AND :to',
+      ExpressionAttributeValues: { ':pk': pk, ':from': 'order#001', ':to': 'order#003' },
+      ScanIndexForward: false,
+      Limit: 2,
+      ExclusiveStartKey: descendingStart,
+    }))
+    descending.push(...(page.Items ?? []).map((item) => item.sk))
+    descendingStart = page.LastEvaluatedKey
+  } while (descendingStart)
+  expect(descending).toEqual(['order#003', 'order#002', 'order#001'])
+
   const pages: number[][] = []
   let startKey: Record<string, unknown> | undefined
   do {

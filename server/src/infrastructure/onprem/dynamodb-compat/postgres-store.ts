@@ -413,7 +413,7 @@ function rangeParameter(
   value: EncodedKeyValue,
   parameter: (value: string | null) => string,
 ): string {
-  if (attribute.type === 'S') return `${parameter(value.string)}::text collate "C"`
+  if (attribute.type === 'S') return `${parameter(value.string)}::text`
   if (attribute.type === 'N') return `${parameter(value.number)}::numeric`
   return `decode(${parameter(value.binary)}, 'base64')`
 }

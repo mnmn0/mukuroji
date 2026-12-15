@@ -46,8 +46,8 @@ export class PostgresDynamoDbRequestHandler {
    * @returns The SDK response wrapper.
    */
   async handle(request: SdkHttpRequest): Promise<{ response: SdkHttpResponse }> {
+    const target = readHeader(request.headers, 'x-amz-target') ?? ''
     try {
-      const target = readHeader(request.headers, 'x-amz-target') ?? ''
       if (!target.startsWith(TARGET_PREFIX)) {
         throw new DynamoDbCompatError('UnknownOperationException', `Unknown X-Amz-Target ${target}`)
       }
@@ -55,7 +55,17 @@ export class PostgresDynamoDbRequestHandler {
       return { response: jsonResponse(200, output) }
     } catch (error: unknown) {
       if (error instanceof DynamoDbCompatError) return { response: jsonResponse(400, error.toWireBody()) }
-      throw error
+      // A database failure is answered like a DynamoDB internal error, which the SDK retries.
+      console.error('DynamoDB compat layer failed', {
+        target,
+        error: error instanceof Error ? { name: error.name, message: error.message } : String(error),
+      })
+      return {
+        response: jsonResponse(500, {
+          __type: 'com.amazonaws.dynamodb.v20120810#InternalServerError',
+          message: 'Internal server error',
+        }),
+      }
     }
   }
 

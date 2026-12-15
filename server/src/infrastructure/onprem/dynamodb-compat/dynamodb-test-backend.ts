@@ -1,6 +1,7 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import type { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { PGlite } from '@electric-sql/pglite'
+import { createDynamoDbDocumentClient, createDynamoDbSdkClient } from '../../aws/dynamodb-client'
 import { createBunPostgresDatabase } from './bun-postgres-database'
 import type { PostgresDatabase } from './postgres-store'
 import { PostgresDynamoDbRequestHandler } from './request-handler'
@@ -39,33 +40,25 @@ export async function openDynamoDbTestBackend(
   const tablePrefix = `t${crypto.randomUUID().slice(0, 8)}-`
   const credentials = { accessKeyId: 'local', secretAccessKey: 'local' }
   if (name === 'floci') {
-    const client = new DynamoDBClient({
+    const client = createDynamoDbSdkClient({
       region: 'us-east-1',
       credentials,
       endpoint: environment.MUKUROJI_TEST_DYNAMODB_ENDPOINT ?? 'http://localhost:4566',
-    })
-    return { name, client, documentClient: toDocumentClient(client), tablePrefix, close: async () => client.destroy() }
+    }, {})
+    return { name, client, documentClient: createDynamoDbDocumentClient(client), tablePrefix, close: async () => client.destroy() }
   }
   if (name !== 'compat') throw new Error(`Unknown MUKUROJI_DYNAMODB_TEST_BACKEND ${name}`)
   const url = environment.MUKUROJI_TEST_POSTGRES_URL
   const database = url ? createBunPostgresDatabase(url) : createPGliteDatabase()
-  const client = new DynamoDBClient({
+  // The aws platform keeps the given requestHandler, which lets a test use the compat layer
+  // without registering the process-wide onprem handler.
+  const client = createDynamoDbSdkClient({
     region: 'local',
     credentials,
     endpoint: 'http://dynamodb-compat.invalid',
     requestHandler: new PostgresDynamoDbRequestHandler(database),
-  })
-  return { name, client, documentClient: toDocumentClient(client), tablePrefix, close: () => database.close() }
-}
-
-/**
- * Wraps a client the way `createDynamoDbDocumentClient` does.
- *
- * @param client - Low-level client.
- * @returns The document client.
- */
-function toDocumentClient(client: DynamoDBClient): DynamoDBDocumentClient {
-  return DynamoDBDocumentClient.from(client, { marshallOptions: { removeUndefinedValues: true } })
+  }, {})
+  return { name, client, documentClient: createDynamoDbDocumentClient(client), tablePrefix, close: () => database.close() }
 }
 
 /**

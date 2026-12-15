@@ -170,3 +170,4 @@
 | [0153](0153-deployment-platform-switch.md) | 起動時の `MUKUROJI_PLATFORM` で aws と onprem を切り替え、AWS SDK client を共通の入口で作る | 提案 |
 | [0154](0154-onprem-dynamodb-compatibility-layer.md) | onprem の DynamoDB は PostgreSQL 上の互換層を DynamoDBClient の requestHandler に差し込んで動かす | 提案 |
 | [0155](0155-onprem-helm-deployment.md) | onprem は Helm chart で Kubernetes に配布する | 提案 |
+| [0156](0156-onprem-dynamodb-compat-postgres-storage.md) | DynamoDB 互換層は PostgreSQL の3つの表に保存し、key ごとの advisory lock と1つの transaction で書く | 提案 |
