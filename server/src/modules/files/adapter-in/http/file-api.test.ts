@@ -2389,6 +2389,88 @@ test('offers Project file approval reviewers to an Enterprise role that cannot l
   })
 })
 
+test('offers Work Item file approval reviewers to an Enterprise role that cannot list Workspace members', async () => {
+  configureFakeProjectClients(true, {
+    role: 'member',
+    workspaceRole: 'member',
+    additionalActiveMemberKeys: ['tanaka@example.com'],
+    // Nobody reaches the Project through legacy membership, so only Enterprise roles decide.
+    projectAccessesByMember: { 'viewer@example.com': [], 'tanaka@example.com': [] },
+  })
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const readIdentity = identity.getSnapshot.bind(identity)
+  const requesterRole: EnterpriseCustomRole = {
+    workspaceId, roleId: 'custom:work-item-editor', name: 'Work Item editor',
+    permissions: ['teams.read', 'projects.read', 'work-items.read', 'work-items.write', 'files.read', 'files.write', 'files.approve'],
+    guestAssignable: false, revision: 1,
+    createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+  }
+  const reviewerRole: EnterpriseCustomRole = {
+    ...requesterRole, roleId: 'custom:work-item-reviewer', name: 'Work Item reviewer',
+    permissions: ['teams.read', 'projects.read', 'work-items.read', 'files.read', 'files.approve'],
+  }
+  const fileOnlyRole: EnterpriseCustomRole = {
+    ...requesterRole, roleId: 'custom:file-reviewer', name: 'File reviewer',
+    permissions: ['teams.read', 'projects.read', 'files.read', 'files.approve'],
+  }
+  const cannotDecideRole: EnterpriseCustomRole = {
+    ...requesterRole, roleId: 'custom:work-item-reader', name: 'Work Item reader',
+    permissions: ['teams.read', 'projects.read', 'work-items.read', 'files.read'],
+  }
+  /** Builds a Project-scoped role assignment of one member. */
+  const assignment = (memberKey: string, roleId: EnterpriseCustomRole['roleId']) => ({
+    workspaceId, assignmentId: `${memberKey}-${roleId}`,
+    principalKind: 'member' as const, principalId: memberKey, roleId,
+    scope: { workspaceId, kind: 'project' as const, targetId: 'refero', parentTeamId: 'core-team' },
+    source: 'direct' as const,
+  })
+  identity.getSnapshot = async (id) => ({
+    ...await readIdentity(id),
+    roleAssignments: [
+      assignment('demo@example.com', requesterRole.roleId),
+      assignment('sato@example.com', reviewerRole.roleId),
+      assignment('suzuki@example.com', fileOnlyRole.roleId),
+      assignment('tanaka@example.com', cannotDecideRole.roleId),
+    ],
+    customRoles: [requesterRole, reviewerRole, fileOnlyRole, cannotDecideRole],
+  })
+  setTestAppDependencies({ enterpriseIdentity: identity })
+
+  // The signed-in requester holds no `members.read`, so the Workspace access snapshot is refused.
+  const snapshot = await app.request('/api/workspace/access', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+  expect(snapshot.status).toBe(403)
+
+  const response = await app.request(
+    '/api/teams/core-team/issues/issue-1/approvals/reviewer-candidates',
+    { headers: { Authorization: 'Bearer test-token' } },
+  )
+
+  expect(response.status).toBe(200)
+  // A reviewer sees the Work Item and records a decision, so a member who reads only files, or
+  // who reads the Work Item but cannot approve, is left out.
+  expect(await response.json()).toEqual({
+    reviewers: [
+      { memberKey: 'demo@example.com', email: 'demo@example.com', name: 'Demo User' },
+      { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
+    ],
+  })
+})
+
+test('refuses Work Item file approval reviewer candidates to a requester who cannot write files', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'guest' })
+
+  const response = await app.request(
+    '/api/teams/core-team/issues/issue-1/approvals/reviewer-candidates',
+    { headers: { Authorization: 'Bearer test-token' } },
+  )
+
+  expect(response.status).toBe(403)
+  expect(await response.json()).toMatchObject({ code: 'FileWriteDenied' })
+})
+
 /**
  * Reads a reviewer candidates page response, validating the fields the assertions read.
  *

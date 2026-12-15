@@ -678,18 +678,18 @@ export type ProjectDeliverablePage = {
 }
 
 /**
- * How many active Workspace members are checked for one page of a Project file approval reviewer
- * candidate list. Each member costs a membership and an access read, so one request is bounded
+ * How many active Workspace members are checked for one page of a file approval reviewer candidate
+ * list. Each member costs a membership and an access read, so one request is bounded
  * instead of fanning out over every member of a large Workspace. A Workspace with more active
- * members than this returns {@link ProjectFileApprovalReviewerCandidates.nextCursor} to read on.
+ * members than this returns {@link FileApprovalReviewerCandidates.nextCursor} to read on.
  */
-export const PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT = 100
+export const FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT = 100
 
 /**
- * One member who can be named as the reviewer of a Project file approval request: an active
- * Workspace member who can read and approve the Project's files.
+ * One member who can be named as the reviewer of a file approval request: an active Workspace
+ * member who holds the reviewer permissions on the Project or Work Item that owns the file.
  */
-export type ProjectFileApprovalReviewerCandidate = {
+export type FileApprovalReviewerCandidate = {
   /** Stable member key the approval request names as a reviewer. */
   memberKey: string
   /** Member's email address, shown when they have no display name. */
@@ -699,15 +699,15 @@ export type ProjectFileApprovalReviewerCandidate = {
 }
 
 /**
- * The reviewers a Project file approval request may name. The list holds no other Workspace
- * member, so requesting an approval needs no Workspace member-list permission.
+ * The reviewers a Project or Work Item file approval request may name. The list holds no other
+ * Workspace member, so requesting an approval needs no Workspace member-list permission.
  */
-export type ProjectFileApprovalReviewerCandidates = {
-  /** Members who can review the Project's files, ordered by member key. */
-  reviewers: ProjectFileApprovalReviewerCandidate[]
+export type FileApprovalReviewerCandidates = {
+  /** Members who can review the files, ordered by member key. */
+  reviewers: FileApprovalReviewerCandidate[]
   /**
    * Cursor of the next page, present only when active members remain unchecked past
-   * {@link PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT}. The request form reads every
+   * {@link FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT}. The request form reads every
    * page, so a reviewer late in member-key order is still offered.
    */
   nextCursor?: string

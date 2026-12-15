@@ -3,8 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { SWRConfig } from 'swr'
 import type { ProjectDeliverable } from '@mukuroji/contracts'
-import { getProjectFileApprovalReviewers } from '../src/files/api/approvalReviewers'
-import { loadAllProjectFileApprovalReviewers } from '../src/files/queries/useProjectFileApprovalReviewers'
+import { getFileApprovalReviewers } from '../src/files/api/approvalReviewers'
+import { loadAllFileApprovalReviewers } from '../src/files/queries/useFileApprovalReviewers'
 import { getProjectDeliverables } from '../src/files/api/deliverables'
 import {
   fileAnnotationFixtures,
@@ -117,9 +117,12 @@ describe('Project deliverables', () => {
       }))
     }) as typeof fetch
 
-    const candidates = await getProjectFileApprovalReviewers('core', 'project/1', 'token')
+    const candidates = await getFileApprovalReviewers({ kind: 'project', teamId: 'core', projectId: 'project/1' }, 'token')
 
     expect(urls).toEqual(['/api/teams/core/projects/project%2F1/approvals/reviewer-candidates'])
+    // A Work Item's files read the candidates of that Work Item.
+    await getFileApprovalReviewers({ kind: 'work-item', teamId: 'core', issueId: 'issue/1' }, 'token')
+    expect(urls.at(-1)).toBe('/api/teams/core/issues/issue%2F1/approvals/reviewer-candidates')
     expect(candidates).toEqual({
       reviewers: [
         { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
@@ -137,14 +140,14 @@ describe('Project deliverables', () => {
         ? { reviewers: [{ memberKey: 'zz-late@example.com', email: 'zz-late@example.com' }] }
         : { reviewers: [{ memberKey: 'sato@example.com', email: 'sato@example.com' }], nextCursor: '100' }))
     }) as typeof fetch
-    expect((await loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).reviewers.map(({ memberKey }) => memberKey))
+    expect((await loadAllFileApprovalReviewers({ kind: 'project', teamId: 'core', projectId: 'refero' }, 'token')).reviewers.map(({ memberKey }) => memberKey))
       .toEqual(['sato@example.com', 'zz-late@example.com'])
     expect(pageUrls).toEqual([
       '/api/teams/core/projects/refero/approvals/reviewer-candidates',
       '/api/teams/core/projects/refero/approvals/reviewer-candidates?cursor=100',
     ])
     globalThis.fetch = (async () => new Response(JSON.stringify({ reviewers: [], nextCursor: '100' }))) as typeof fetch
-    await expect(loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).rejects.toThrow('repeated cursor')
+    await expect(loadAllFileApprovalReviewers({ kind: 'project', teamId: 'core', projectId: 'refero' }, 'token')).rejects.toThrow('repeated cursor')
 
     // A member list that changed between pages makes the reader start over from the first page.
     const restartUrls: string[] = []
@@ -158,7 +161,7 @@ describe('Project deliverables', () => {
         ? { reviewers: [{ memberKey: 'zz-late@example.com', email: 'zz-late@example.com' }] }
         : { reviewers: [{ memberKey: 'sato@example.com', email: 'sato@example.com' }], nextCursor: '100.v2' }))
     }) as typeof fetch
-    expect((await loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).reviewers.map(({ memberKey }) => memberKey))
+    expect((await loadAllFileApprovalReviewers({ kind: 'project', teamId: 'core', projectId: 'refero' }, 'token')).reviewers.map(({ memberKey }) => memberKey))
       .toEqual(['sato@example.com', 'zz-late@example.com'])
     expect(restartUrls).toHaveLength(4)
 
@@ -166,7 +169,7 @@ describe('Project deliverables', () => {
     globalThis.fetch = (async () => new Response(JSON.stringify({
       reviewers: [{ email: 'sato@example.com' }],
     }))) as typeof fetch
-    await expect(getProjectFileApprovalReviewers('core', 'refero', 'token'))
+    await expect(getFileApprovalReviewers({ kind: 'project', teamId: 'core', projectId: 'refero' }, 'token'))
       .rejects.toMatchObject({ status: 502, code: 'InvalidApprovalReviewerCandidatesResponse' })
 
     // A member without file write access keeps the API status, so the shell can stay on the page.
@@ -174,7 +177,7 @@ describe('Project deliverables', () => {
       JSON.stringify({ code: 'FileWriteDenied', message: 'File write access is required.' }),
       { status: 403 },
     )) as typeof fetch
-    await expect(getProjectFileApprovalReviewers('core', 'refero', 'token'))
+    await expect(getFileApprovalReviewers({ kind: 'project', teamId: 'core', projectId: 'refero' }, 'token'))
       .rejects.toMatchObject({ status: 403, code: 'FileWriteDenied' })
   })
 
