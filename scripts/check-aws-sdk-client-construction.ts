@@ -27,7 +27,7 @@ export interface AwsSdkClientConstructionViolation {
  * Reports where one source file builds an AWS SDK client outside the shared entry.
  *
  * A violation is `new <Client>(` or `<Client>.from(` on a `*Client` class imported from an
- * `@aws-sdk/*` package, or a DynamoDB class passed to `createAwsSdkClient`, in a file outside
+ * `@aws-sdk/*` package (by name or through a namespace import), or a DynamoDB class passed to `createAwsSdkClient`, in a file outside
  * `server/src/infrastructure/aws/`.
  *
  * @param path - Repository-relative path, used to allow the entry directory.
@@ -39,8 +39,8 @@ export function findAwsSdkClientConstructions(
   source: string,
 ): AwsSdkClientConstructionViolation[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const clientNames = readImportedAwsSdkClientNames(file)
-  if (clientNames.size === 0) return []
+  const { clientNames, namespaces } = readAwsSdkImports(file)
+  if (clientNames.size === 0 && namespaces.size === 0) return []
   const entryFile = path.startsWith(CLIENT_ENTRY_DIRECTORY)
   const violations: AwsSdkClientConstructionViolation[] = []
 
@@ -50,18 +50,29 @@ export function findAwsSdkClientConstructions(
     violations.push({ path, line: line + 1, construction })
   }
 
+  /**
+   * Returns the source text of an expression that names an imported client class, such as
+   * `S3Client` or `s3.S3Client` for a namespace import.
+   */
+  const readClientReference = (expression: ts.Expression): string | undefined => {
+    if (ts.isIdentifier(expression) && clientNames.has(expression.text)) return expression.text
+    if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression) &&
+      namespaces.has(expression.expression.text) && expression.name.text.endsWith('Client')) {
+      return `${expression.expression.text}.${expression.name.text}`
+    }
+    return undefined
+  }
+
   /** Visits every node and reports constructions of imported client classes. */
   const visit = (node: ts.Node): void => {
-    if (!entryFile && ts.isNewExpression(node) && ts.isIdentifier(node.expression) &&
-      clientNames.has(node.expression.text)) {
-      report(node, `new ${node.expression.text}(`)
-    }
+    const constructed = ts.isNewExpression(node) ? readClientReference(node.expression) : undefined
+    if (!entryFile && constructed) report(node, `new ${constructed}(`)
     if (ts.isCallExpression(node)) {
       const callee = node.expression
-      if (!entryFile && ts.isPropertyAccessExpression(callee) && callee.name.text === 'from' &&
-        ts.isIdentifier(callee.expression) && clientNames.has(callee.expression.text)) {
-        report(node, `${callee.expression.text}.from(`)
-      }
+      const wrapped = ts.isPropertyAccessExpression(callee) && callee.name.text === 'from'
+        ? readClientReference(callee.expression)
+        : undefined
+      if (!entryFile && wrapped) report(node, `${wrapped}.from(`)
       const [firstArgument] = node.arguments
       if (ts.isIdentifier(callee) && callee.text === GENERIC_CLIENT_FACTORY && firstArgument &&
         ts.isIdentifier(firstArgument) && DYNAMODB_CLIENT_CLASSES.has(firstArgument.text)) {
@@ -75,26 +86,38 @@ export function findAwsSdkClientConstructions(
 }
 
 /**
- * Collects local names of `*Client` value imports from `@aws-sdk/*` packages.
+ * Value bindings that one file imports from `@aws-sdk/*` packages.
+ */
+interface AwsSdkImports {
+  /** Local names of imported `*Client` classes, including renamed imports. */
+  readonly clientNames: Set<string>
+  /** Local names of namespace imports, such as `s3` in `import * as s3 from '@aws-sdk/client-s3'`. */
+  readonly namespaces: Set<string>
+}
+
+/**
+ * Collects the value bindings one file imports from `@aws-sdk/*` packages.
  *
  * @param file - Parsed source file.
- * @returns Local binding names, including renamed imports.
+ * @returns Imported client class names and namespace names.
  */
-function readImportedAwsSdkClientNames(file: ts.SourceFile): Set<string> {
-  const names = new Set<string>()
+function readAwsSdkImports(file: ts.SourceFile): AwsSdkImports {
+  const clientNames = new Set<string>()
+  const namespaces = new Set<string>()
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
     if (!statement.moduleSpecifier.text.startsWith('@aws-sdk/')) continue
     const clause = statement.importClause
     if (!clause || clause.isTypeOnly) continue
     const bindings = clause.namedBindings
+    if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text)
     if (!bindings || !ts.isNamedImports(bindings)) continue
     for (const element of bindings.elements) {
       const importedName = (element.propertyName ?? element.name).text
-      if (!element.isTypeOnly && importedName.endsWith('Client')) names.add(element.name.text)
+      if (!element.isTypeOnly && importedName.endsWith('Client')) clientNames.add(element.name.text)
     }
   }
-  return names
+  return { clientNames, namespaces }
 }
 
 /**

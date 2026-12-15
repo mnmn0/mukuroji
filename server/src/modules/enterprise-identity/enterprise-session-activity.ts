@@ -412,6 +412,7 @@ implements EnterpriseSessionActivityClient {
     )?.authenticationMethods ?? [])]
   }
 
+
   /** 更新前の access token の activity と assurance を更新後の access token へ引き継ぎます。 */
   async continueSession(input: EnterpriseSessionContinuationInput) {
     validateContinuationInput(input)

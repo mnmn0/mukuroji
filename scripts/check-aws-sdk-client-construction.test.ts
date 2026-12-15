@@ -20,6 +20,14 @@ describe('findAwsSdkClientConstructions', () => {
     ])
   })
 
+  test('reports SDK clients built through a namespace import', () => {
+    const source = "import * as kms from '@aws-sdk/client-kms'\nconst client = new kms.KMSClient({})"
+
+    expect(findAwsSdkClientConstructions('server/src/modules/files/files.ts', source)).toEqual([
+      { path: 'server/src/modules/files/files.ts', line: 2, construction: 'new kms.KMSClient(' },
+    ])
+  })
+
   test('allows the entry directory and the generic factory', () => {
     const entry = "import { S3Client } from '@aws-sdk/client-s3'\nconst s3 = new S3Client({})"
     const caller = "import { S3Client } from '@aws-sdk/client-s3'\nconst s3 = createAwsSdkClient(S3Client, {})"

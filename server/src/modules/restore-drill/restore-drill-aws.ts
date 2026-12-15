@@ -5146,6 +5146,7 @@ function serializeAttributeValue(value: AttributeValue): string {
   throw new RestoreDrillAwsFailure('AWS_RESPONSE_INVALID')
 }
 
+
 /**
  * Parses and verifies a successful RestoreTableToPointInTime response.
  *
