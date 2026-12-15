@@ -73,6 +73,17 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
+  async sumMemberCostMicroUsd(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): Promise<number> {
+    const prefix = `${agentUsagePartition(directoryId, memberKey)}|`
+    let total = 0
+    for (const [key, bucket] of this.buckets) {
+      if (!key.startsWith(prefix) || bucket.instanceIdHash !== instanceIdHash) continue
+      if (bucket.bucketStart >= from && (until === undefined || bucket.bucketStart < until)) total += bucket.costMicroUsd
+    }
+    return total
+  }
+
+  /** @inheritdoc */
   async recordActivityBatch(directoryId: string, memberKey: string, batchId: string, activity: AgentActivityWrite): Promise<'recorded' | 'duplicate' | 'cursor-moved'> {
     const toolReceipt = `${directoryId}|${memberKey}|activity#${batchId}`
     const waitReceipt = `${toolReceipt}#wait`

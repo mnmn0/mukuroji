@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { classifyFactoryBoardItem, type AgentRunReportKind, type EnterpriseRoleAssignment, type TeamAgentRunBoardResponse, type TeamAgentRunHistoryResponse, type TeamFactoryAnalyticsResponse } from '@mukuroji/contracts'
+import { AGENT_RUN_USAGE_MAX_BUCKETS_PER_RUN, classifyFactoryBoardItem, type AgentRunReportKind, type EnterpriseRoleAssignment, type TeamAgentRunBoardResponse, type TeamAgentRunHistoryResponse, type TeamFactoryAnalyticsResponse } from '@mukuroji/contracts'
 import { createApiTestHarness } from './test-support/api-test-harness'
 import { createCanonicalPublicAgentTelemetryService } from './routes/public-agent-telemetry-service'
 import { createCanonicalPublicAgentRunService, createCanonicalPublicWorkItemService } from './api-router'
@@ -14,6 +14,7 @@ import {
   createAgentRunNotActiveError,
   createDefaultAgentSettings,
   createDefaultWorkspaceAgentDefaults,
+  agentUsageRunBucketRange,
   finishAgentRun,
   formatUsageBucketStart,
   hashAgentInstanceId,
@@ -2121,7 +2122,7 @@ describe('Agent Run reports', () => {
      *
      * @returns Never; always rejects.
      */
-    usage.listMemberBuckets = async () => {
+    usage.sumMemberCostMicroUsd = async () => {
       throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
     }
     setTestAppDependencies({ agentRunUsage: usage })
@@ -3930,15 +3931,16 @@ describe('Agent telemetry usage', () => {
 })
 
 /**
- * Builds a usage bucket attributed to a run: its member's instance, ten seconds after it started.
+ * Builds a usage bucket attributed to a run: its member's instance, some seconds after it started.
  *
  * @param run - Run the usage belongs to.
  * @param costMicroUsd - Estimated cost of the bucket.
+ * @param offsetSeconds - Seconds after the run's start; buckets ten seconds apart are distinct.
  * @returns The bucket.
  */
-function createUsageBucket(run: StoredAgentRun, costMicroUsd: number) {
+function createUsageBucket(run: StoredAgentRun, costMicroUsd: number, offsetSeconds = 10) {
   return {
-    bucketStart: formatUsageBucketStart(Date.parse(run.startedAt) + 10_000),
+    bucketStart: formatUsageBucketStart(Date.parse(run.startedAt) + offsetSeconds * 1_000),
     instanceIdHash: run.instanceIdHash,
     model: 'claude-sonnet-5-5',
     inputTokens: 100,
@@ -4005,9 +4007,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       credentialId: 'agent-key',
       startRevision: 2,
       leaseMinutes: 30,
-      now: new Date(Date.now() - 3_600_000),
+      now: new Date(Date.now() - 8 * 3_600_000),
     })
-    const earlier = finishAgentRun(started, 'paused', 'agent', new Date(Date.now() - 1_800_000))
+    // Seven hours leave room for more usage buckets than one run list read returns.
+    const earlier = finishAgentRun(started, 'paused', 'agent', new Date(Date.now() - 3_600_000))
     store.seed(earlier)
     await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'spent', [createUsageBucket(earlier, spentMicroUsd)])
     return { store, usage, earlier, projectOptions }
@@ -4125,10 +4128,32 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      *
      * @returns Never; always rejects.
      */
-    usage.listMemberBuckets = async () => {
+    const failRead = async (): Promise<never> => {
       throw new Error('A Team without a limit must not read usage.')
     }
+    usage.listMemberBuckets = failRead
+    usage.sumMemberCostMicroUsd = failRead
     expect((await start('no-limit')).run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+  })
+
+  test('counts the whole usage of a long run, past the bucket bound of the run list read', async () => {
+    // The earlier run's first buckets, as many as the run list reads for one run, add up to less than the
+    // limit; the bucket after them reaches it.
+    const { store, usage, earlier } = await configureSpentWorkItem(1)
+    await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'long-run', Array.from(
+      { length: AGENT_RUN_USAGE_MAX_BUCKETS_PER_RUN },
+      (_, index) => createUsageBucket(earlier, index === AGENT_RUN_USAGE_MAX_BUCKETS_PER_RUN - 1 ? 5_000_000 : 1, 20 + index * 10),
+    ))
+    const range = agentUsageRunBucketRange(earlier)
+    const runListRead = await usage.listMemberBuckets(
+      workspaceId, earlier.assigneeUserId, earlier.instanceIdHash, range.from, range.until, AGENT_RUN_USAGE_MAX_BUCKETS_PER_RUN,
+    )
+    expect(runListRead.hasMore).toBe(true)
+    expect(runListRead.buckets.reduce((total, bucket) => total + bucket.costMicroUsd, 0)).toBe(AGENT_RUN_USAGE_MAX_BUCKETS_PER_RUN)
+
+    limitTeamCost(store, 5_000_000)
+    await expect(start('long-run')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
 
   test('lifts the mark when a manager raises the Team limit above it, and keeps it when the limit is lowered', async () => {

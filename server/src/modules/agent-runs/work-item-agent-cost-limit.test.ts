@@ -139,6 +139,12 @@ describe('DynamoDB Work Item AI cost limit store', () => {
   })
 
   test('lists every page of the Team rows', async () => {
+    /**
+     * Builds the stored marked row of another Work Item of the Team.
+     *
+     * @param workItemId - Work Item ID the row belongs to.
+     * @returns The row, with its sort key and Work Item ID set to that Work Item.
+     */
     const row = (workItemId: string) => ({ ...markedRow, recordKey: workItemCostLimitRecordKey(workItemId), workItemId })
     const paged = createClient([
       { Items: [row('alpha')], LastEvaluatedKey: { recordKey: 'work-item-cost-limit#alpha' } },
@@ -190,11 +196,40 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     expect(await new DynamoDbAgentRunStore(repeated.client, 'AgentRuns')
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).toBe(false)
 
-    const throttled = createClient([() => {
-      throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
-    }])
-    await expect(new DynamoDbAgentRunStore(throttled.client, 'AgentRuns')
-      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).rejects.toThrow('throttled')
+  })
+
+  test('reports a failure that may pass on retry as retryable, and passes other failures on', async () => {
+    /**
+     * Builds a store whose only request fails.
+     *
+     * @param failure - Value the request throws.
+     * @returns The store.
+     */
+    const failing = (failure: unknown) => new DynamoDbAgentRunStore(createClient([() => {
+      throw failure
+    }]).client, 'AgentRuns')
+    const unavailable = { category: 'temporarily_unavailable', status: 503 }
+    /**
+     * Lists each cost limit request, to send through a store whose request fails.
+     *
+     * @param failure - Value each request throws.
+     * @returns One request per store method, sent when called.
+     */
+    const requests = (failure: unknown) => [
+      () => failing(failure).getWorkItemCostLimit('workspace-1', 'core', 'task-1'),
+      () => failing(failure).listWorkItemCostLimits('workspace-1', 'core'),
+      () => failing(failure).markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now),
+      () => failing(failure).recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret'),
+    ]
+    for (const transient of [
+      Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }),
+      Object.assign(new Error('throttled'), { name: 'ThrottlingException' }),
+      Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+    ]) {
+      for (const send of requests(transient)) await expect(send()).rejects.toMatchObject(unavailable)
+    }
+    const validation = Object.assign(new Error('bad request'), { name: 'ValidationException' })
+    for (const send of requests(validation)) await expect(send()).rejects.toBe(validation)
   })
 
   test('records the current Project of a mark only while the mark is unchanged', async () => {

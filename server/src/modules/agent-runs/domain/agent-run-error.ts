@@ -174,6 +174,19 @@ export function createAgentRunCommitConflictError(): AgentRunError {
 }
 
 /**
+ * Reports that reading or writing Agent Run records failed for a reason that may pass on retry, such
+ * as throttling or a dropped connection, so clients get a retryable `503` instead of an unexpected error.
+ *
+ * @returns Retryable unavailable error; sending the same request again is safe.
+ */
+export function createAgentRunStorageUnavailableError(): AgentRunError {
+  return new AgentRunError(
+    'temporarily_unavailable',
+    'Agent Run storage is temporarily unavailable. Retry the same request later.',
+  )
+}
+
+/**
  * Reports that storing agent usage failed for a reason that may pass on retry, such as throttling
  * or a competing transaction. OTLP exporters retry only on 429, 502, 503, and 504, so this maps to 503.
  *

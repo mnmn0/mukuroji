@@ -326,8 +326,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 上限は Team の Agent settings の `workItemCostLimitMicroUsd` に USD のまま持つ（ADR 0119）。上限のない Team では
 以下の読み取りを何もしない。
 
-- 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run の usage の `estimatedCostMicroUsd` を足した値とする
-  （Run 一覧の `usageTotal` と同じ読み方）。それより古い Run は数えないので、費用は下限になる。
+- 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage（ADR 0061 と同じ割り当て）の
+  推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めずに Run の範囲を
+  最後の page まで読むので、長い Run の新しい usage も数える。新しい 1,000 件より古い Run は数えないので、Run が
+  1,000 件を超える Work Item では費用は下限になる。読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を
+  retryable な error で失敗させる（印の行の読み書きと usage の読み取りでは `503 temporarily_unavailable`）。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
   Team の上限は設定 row の revision の ConditionCheck で守られる。

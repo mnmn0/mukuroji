@@ -1,4 +1,5 @@
 import {
+  agentUsageRunBucketRange,
   createAgentRunCostLimitExceededError,
   isWorkItemCostLimitReached,
   resolveWorkItemCostLimit,
@@ -6,7 +7,6 @@ import {
 } from '../../modules/agent-runs'
 import type { AgentSettings } from '@mukuroji/contracts'
 import { mapInOrderWithConcurrency } from './agent-run-access'
-import { readAgentRunUsage } from './agent-run-usage-access'
 import { workItemDependencies } from './app-dependencies'
 
 /**
@@ -29,8 +29,10 @@ const usageReadConcurrency = 10
 export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached'
 
 /**
- * Adds up the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs, read
- * the same way as the Work Item's run list.
+ * Adds up the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs. Each
+ * run's usage is attributed like the Work Item's run list (ADR 0061), but read in full: the run list
+ * stops one run's read at a bucket bound and reports a lower bound, which would leave out the newest
+ * usage of a long or resumed run and keep its Work Item under the limit.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -48,8 +50,13 @@ export async function readWorkItemAgentCostMicroUsd(directoryId: string, teamId:
     runs.push(...page.runs)
     cursor = page.nextCursor
   } while (cursor !== undefined && runs.length < WORK_ITEM_AGENT_COST_MAX_RUNS)
-  const usages = await mapInOrderWithConcurrency(runs, usageReadConcurrency, (run) => readAgentRunUsage(directoryId, run, true))
-  return usages.reduce((total, usage) => total + (usage?.estimatedCostMicroUsd ?? 0), 0)
+  const costs = await mapInOrderWithConcurrency(runs, usageReadConcurrency, (run) => {
+    const range = agentUsageRunBucketRange(run)
+    return workItemDependencies.agentRunUsage.sumMemberCostMicroUsd(
+      directoryId, run.assigneeUserId, run.instanceIdHash, range.from, range.until,
+    )
+  })
+  return costs.reduce((total, cost) => total + cost, 0)
 }
 
 /**
