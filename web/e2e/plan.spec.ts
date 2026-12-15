@@ -776,3 +776,61 @@ test('Issue #866: selects lines and changes their priority together after a prev
   await expect(page.getByTestId('plan-row-select')).toHaveCount(0)
   await expect(page.getByTestId('bulk-operation-toolbar')).toHaveCount(0)
 })
+
+test('Issue #866: keeps the bulk result and its undo when the change empties the plan', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = structuredClone(workItems)
+  await mockWorkspace(page, served)
+  const undone: string[] = []
+  /**
+   * Builds the operation the mocked bulk API returns for the roadmap move.
+   *
+   * @param status - Status of the operation and its item.
+   * @returns A bulk operation record.
+   */
+  const operation = (status: 'succeeded' | 'undone') => ({
+    action: { type: 'move', targetProjectId: 'refero' },
+    actorMemberKey: 'demo@example.com',
+    createdAt: '2026-12-03T01:00:00.000Z',
+    id: 'bulk-operation-1',
+    items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', resultingRevision: 2, retryable: false, status, undoable: status === 'succeeded' }],
+    revision: status === 'succeeded' ? 1 : 2,
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    status,
+    updatedAt: '2026-12-03T01:00:01.000Z',
+    workspaceId: 'workspace-demo',
+  })
+  await page.route(/\/api\/bulk-operations\/preview$/u, (route) => route.fulfill({
+    json: {
+      action: { type: 'move', targetProjectId: 'refero' },
+      canApply: true,
+      items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', retryable: false, status: 'ready', undoable: false }],
+      operationToken: 'preview-1',
+    },
+  }))
+  await page.route(/\/api\/bulk-operations$/u, (route) => {
+    const roadmap = served.find((workItem) => workItem.id === 'roadmap')
+    if (roadmap) Object.assign(roadmap, { assignedProjectId: 'refero', revision: roadmap.revision + 1 })
+    return route.fulfill({ json: operation('succeeded') })
+  })
+  await page.route(/\/api\/bulk-operations\/bulk-operation-1\/undo$/u, (route) => {
+    undone.push('bulk-operation-1')
+    return route.fulfill({ json: operation('undone') })
+  })
+  await page.goto('/teams/core-team/tasks?scope=project&projectId=product-roadmap')
+
+  await expect(page.getByTestId('plan-row')).toHaveCount(1)
+  await page.getByTestId('plan-row-select').check()
+  const toolbar = page.getByTestId('bulk-operation-toolbar')
+  await toolbar.getByRole('button', { name: '一括移動', exact: true }).click()
+  await toolbar.getByRole('combobox', { name: '移動先プロジェクト' }).selectOption('refero')
+  await toolbar.getByRole('button', { name: '変更内容を確認', exact: true }).click()
+  await page.getByRole('region', { name: '一括操作の事前確認' }).getByRole('button', { name: '適用', exact: true }).click()
+
+  // The moved Work Item leaves this Project's plan, but the result and its undo stay.
+  await expect(page.getByTestId('plan-empty')).toBeVisible()
+  const result = page.getByRole('region', { name: '一括操作の実行結果' })
+  await expect(result).toBeVisible()
+  await result.getByRole('button', { name: '成功分を取り消す' }).click()
+  await expect.poll(() => undone).toEqual(['bulk-operation-1'])
+})

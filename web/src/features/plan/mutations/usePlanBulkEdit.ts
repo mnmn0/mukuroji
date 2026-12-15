@@ -43,23 +43,36 @@ export function usePlanBulkEdit({
     const shown = new Set(rows.map((row) => `${row.workItem.teamId}\u0000${row.workItem.id}`))
 
     /**
-     * Refuses a request for a Work Item that is no longer on the plan; the server still checks
+     * Refuses a new request for a Work Item that is no longer on the plan; the server still checks
      * the viewer's rights on every target.
      *
-     * @param items - Targets of the request or operation.
+     * @param items - Targets of the request.
      */
-    const requireWriteScopes = (items: readonly BulkOperationTarget[]) => {
+    const requireShown = (items: readonly BulkOperationTarget[]) => {
       if (items.every((item) => shown.has(`${item.teamId}\u0000${item.workItemId}`))) return
       throw new TeamIssuesApiError(403, t('taskViews.action.unavailable'), 'TeamTaskActionAccessDenied')
     }
 
-    return createBulkOperationHandlers({
+    // Retrying or undoing an operation must work after its own change took its Work Items off the
+    // plan, so only new previews and applies are held to the lines shown; the server authorizes all.
+    const handlers = createBulkOperationHandlers({
       accessToken,
       guardRequest: guardEnterpriseSession,
       mutationRequestRunner: runner,
-      requireWriteScopes,
+      requireWriteScopes: () => undefined,
       revalidate: refresh,
       t,
     })
+    return {
+      ...handlers,
+      apply: (request, preview) => {
+        requireShown(request.items)
+        return handlers.apply(request, preview)
+      },
+      preview: (request) => {
+        requireShown(request.items)
+        return handlers.preview(request)
+      },
+    }
   }, [accessToken, guardEnterpriseSession, refresh, rows, runner, t])
 }

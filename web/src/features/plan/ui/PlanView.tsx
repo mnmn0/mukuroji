@@ -415,6 +415,27 @@ export function PlanView({
           {t('plan.annotationsLoading')}
         </p>
       ) : null}
+      {/* The toolbar stays mounted when a change empties the plan, so its result and undo remain. */}
+      {bulkEdit && bulkSelectable ? (
+        <BulkOperationToolbar
+          key={scopeKey}
+          onApply={bulkEdit.handlers.apply}
+          onOperationComplete={(operation) => setSelectedKeys((current) => clearSucceededBulkSelection([...current], selectedBulkItems, operation))}
+          onPreview={bulkEdit.handlers.preview}
+          onRetry={bulkEdit.handlers.retry}
+          onUndo={bulkEdit.handlers.undo}
+          onVisibleSelectionChange={changeBulkSelection}
+          projectOptions={[...bulkEdit.projectOptions]}
+          // A schedule change under review owns the Work Items' revisions until it closes, so no bulk
+          // change is sent meanwhile, not even from a preview opened before the review.
+          onBeforeMutation={() => !reviewing}
+          readOnly={reviewing}
+          selectedItems={selectedBulkItems}
+          t={t}
+          visibleItems={visibleBulkItems}
+          workspaceId={bulkEdit.workspaceId}
+        />
+      ) : null}
       {plan.error ? (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-4 py-2 text-app-meta text-[var(--workbench-danger)]"
@@ -445,24 +466,6 @@ export function PlanView({
           weekStartDay={weekStartDay}
         />
       ) : (
-        <>
-        {bulkEdit && bulkSelectable ? (
-          <BulkOperationToolbar
-            key={scopeKey}
-            onApply={bulkEdit.handlers.apply}
-            onOperationComplete={(operation) => setSelectedKeys((current) => clearSucceededBulkSelection([...current], selectedBulkItems, operation))}
-            onPreview={bulkEdit.handlers.preview}
-            onRetry={bulkEdit.handlers.retry}
-            onUndo={bulkEdit.handlers.undo}
-            onVisibleSelectionChange={changeBulkSelection}
-            projectOptions={[...bulkEdit.projectOptions]}
-            readOnly={reviewing}
-            selectedItems={selectedBulkItems}
-            t={t}
-            visibleItems={visibleBulkItems}
-            workspaceId={bulkEdit.workspaceId}
-          />
-        ) : null}
         <div className="workbench-panel overflow-x-auto">
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
@@ -517,7 +520,6 @@ export function PlanView({
             })}
           </ul>
         </div>
-        </>
       )}
     </section>
   )
