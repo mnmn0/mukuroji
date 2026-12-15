@@ -365,7 +365,11 @@ export type ListedWorkItemEditCheck = (context: TeamPermissionContext, assignedP
  * @returns The check for the Work Items of one list response.
  */
 export function createListedWorkItemEditCheck(principal: WorkspacePrincipal): ListedWorkItemEditCheck {
-  const canWrite = canWorkspaceBusinessWrite(principal)
+  // A read route's Enterprise permissions hold only the read grant, so an Enterprise principal is
+  // gated on the guest role alone and its write grants are evaluated below.
+  const canWrite = principal.enterpriseAuthorizationEvaluation === undefined
+    ? canWorkspaceBusinessWrite(principal)
+    : principal.workspaceRole !== 'guest'
   const answers = new Map<string, boolean>()
   /** Evaluates `work-items.write` at one Team or Project resource. */
   const enterpriseWrites = (teamId: string, projectId: string | undefined) =>

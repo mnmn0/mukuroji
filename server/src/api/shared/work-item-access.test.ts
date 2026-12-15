@@ -118,6 +118,8 @@ function enterpriseMember(roleId: 'project:member' | 'project:viewer'): Workspac
     },
     workspaceRole: 'member',
     workspaceMemberStatus: 'active',
+    // The list is a read route, so the request carries only the read grant's permissions.
+    enterprisePermissions: ['work-items.read'],
     enterpriseAuthorizationEvaluation: evaluation,
   }
 }
