@@ -435,10 +435,11 @@ export interface AgentRunStore {
   /**
    * Builds the writes that mark a dispatch GitHub refused, or never confirmed, as failed and release its claim.
    * @param dispatch - Dispatch as recorded.
-   * @returns The state update conditioned on the dispatch still being `sending`, then the claim
-   * delete conditioned on the claim still naming the dispatch.
+   * @param releaseClaim - Whether the claim names the dispatch as read.
+   * @returns The state update conditioned on the dispatch still being `sending`, then, when
+   * releasing, the claim delete conditioned on the claim still naming the dispatch.
    */
-  createDispatchFailureItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[]
+  createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[]
   /**
    * Builds the write that consumes a dispatch once for the agent's credential.
    * @param dispatch - Dispatch as read.
@@ -2558,8 +2559,10 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  createDispatchFailureItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[] {
-    return createAgentDispatchFailureItems(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch)
+  createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[] {
+    return createAgentDispatchFailureItems(
+      this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, releaseClaim,
+    )
   }
 
   /** @inheritdoc */

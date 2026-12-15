@@ -80,7 +80,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    GitHub が受け取ったあと `dispatched` への更新を 3 回試しても書けなければ、`failed` にして claim を外し
    `409 AgentDispatchFailed` で答える。`failed` の記録も 3 回とも書けなければ dispatch は `sending` のまま残り、交換は断られ、
    claim は期限で切れる。同じ key の再送が `sending` の dispatch を見つけたら、`sending` を条件に `failed` にして claim を外し
-   `409 AgentDispatchFailed` で答える。最初の要求がまだ送信中でも、条件付きの更新でどちらか一方の結果だけが残り、
+   `409 AgentDispatchFailed` で答える。claim は直前に読んでその dispatch を指すときだけ外し、期限切れの後に別の dispatch が
+   取った claim や消えた claim には触れずに `failed` だけを書く。最初の要求がまだ送信中でも、条件付きの更新でどちらか一方の結果だけが残り、
    `failed` になった dispatch を最初の要求が `dispatched` にすることはない。送信の応答を失って GitHub が受け取ったか
    分からない場合も同じで、`dispatched` にならない限り workflow は credential を得られず、再送が成功と答えることもない。
 7. `client_payload` は `origin`（アプリの正規 origin）・`teamId`・`workItemId`・`workItemKey`・`dispatchId` だけにする

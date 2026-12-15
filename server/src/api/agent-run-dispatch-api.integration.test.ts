@@ -510,6 +510,42 @@ describe('Agent dispatch', () => {
     expect(sent).toHaveLength(1)
   })
 
+  for (const claimAfterExpiry of ['taken by another dispatch', 'deleted'] as const) {
+    test(`marks an unconfirmed dispatch failed on replay when its claim was ${claimAfterExpiry}`, async () => {
+      const { store } = configureDispatch({
+        /**
+         * Refuses the dispatch the way GitHub refuses an App without write access.
+         */
+        async send() {
+          throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', 'GitHub refused the repository dispatch (403).', {
+            retryable: false,
+          })
+        },
+      })
+      const commit = store.commit.bind(store)
+      let failWrites = true
+      store.commit = async (items, fenceItemCount) => {
+        const marksFailed = items.some((item) => item.Update?.ExpressionAttributeValues?.[':failed'] === 'failed')
+        if (marksFailed && failWrites) throw new Error('DynamoDB is unavailable')
+        return commit(items, fenceItemCount)
+      }
+      expect((await postDispatch('key-1')).status).toBe(502)
+      failWrites = false
+      // The claim expired; another dispatch took it, or nothing holds it now.
+      const [claimKey, claim] = [...store.state.dispatchClaims.entries()][0] ?? []
+      if (claimKey === undefined || claim === undefined) throw new Error('The claim was not recorded.')
+      if (claimAfterExpiry === 'deleted') store.state.dispatchClaims.delete(claimKey)
+      else store.state.dispatchClaims.set(claimKey, { ...claim, dispatchId: 'dsp_ffffffffffffffffffffffffffffffff' })
+
+      const replay = await postDispatch('key-1')
+      expect(replay.status).toBe(409)
+      expect(await replay.json()).toMatchObject({ code: 'AgentDispatchFailed' })
+      expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'failed' })
+      expect(store.state.dispatchClaims.get(claimKey)?.dispatchId)
+        .toBe(claimAfterExpiry === 'deleted' ? undefined : 'dsp_ffffffffffffffffffffffffffffffff')
+    })
+  }
+
   test('answers failed when GitHub took the event but the dispatch cannot be confirmed', async () => {
     const { store } = configureDispatch()
     const commit = store.commit.bind(store)

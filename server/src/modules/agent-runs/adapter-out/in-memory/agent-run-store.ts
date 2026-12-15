@@ -650,9 +650,11 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  createDispatchFailureItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[] {
-    const [stateUpdate, claimDelete] = this.#builder.createDispatchFailureItems(dispatch)
-    if (!stateUpdate || !claimDelete) throw new Error('The dispatch failure builder returned an unexpected item count.')
+  createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[] {
+    const [stateUpdate, claimDelete] = this.#builder.createDispatchFailureItems(dispatch, releaseClaim)
+    if (!stateUpdate || (releaseClaim && !claimDelete)) {
+      throw new Error('The dispatch failure builder returned an unexpected item count.')
+    }
     const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
     const claimKey = key(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
     return [
@@ -663,10 +665,10 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
           if (current) state.dispatches.set(dispatchKey, { ...current, state: 'failed' })
         },
       }),
-      this.#register(claimDelete, {
+      ...(claimDelete === undefined ? [] : [this.#register(claimDelete, {
         check: (state) => state.dispatchClaims.get(claimKey)?.dispatchId === dispatch.dispatchId,
         apply: (state) => { state.dispatchClaims.delete(claimKey) },
-      }),
+      })]),
     ]
   }
 
