@@ -689,7 +689,8 @@ function evaluateOperand(item: Item, operand: Operand): AttributeValue | undefin
  * @returns The size, or `undefined` for types `size()` does not accept.
  */
 function sizeOf(value: AttributeValue): number | undefined {
-  if ('S' in value) return [...value.S].length
+  // DynamoDB measures strings in UTF-8 bytes.
+  if ('S' in value) return Buffer.byteLength(value.S, 'utf8')
   if ('B' in value) return Buffer.from(value.B, 'base64').length
   if ('L' in value) return value.L.length
   if ('M' in value) return Object.keys(value.M).length

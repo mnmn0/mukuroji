@@ -60,3 +60,22 @@ test('rejects a write to a table that another process deleted after this one cac
     await pglite.close()
   }
 })
+
+test('answers DescribeTable from the database, not from the schema cache', async () => {
+  const pglite = new PGlite()
+  const reader = openEngine(pglite)
+  const other = openEngine(pglite)
+  try {
+    await reader.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await reader.execute('DescribeTable', { TableName: 'items' })
+    await other.execute('DeleteTable', { TableName: 'items' })
+
+    await expect(reader.execute('DescribeTable', { TableName: 'items' })).rejects.toMatchObject({ errorName: 'ResourceNotFoundException' })
+  } finally {
+    await pglite.close()
+  }
+})

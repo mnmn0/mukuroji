@@ -102,7 +102,9 @@ export class DynamoDbCompatEngine {
       case 'BatchWriteItem': return await this.batchWriteItem(input)
       case 'TransactWriteItems': return await this.transactWriteItems(input)
       case 'CreateTable': return await this.createTable(input)
-      case 'DescribeTable': return { Table: describe(await this.store.readSchema(requiredString(input, 'TableName'))) }
+      // DescribeTable reads the stored definition every time: readiness probes call it to see
+      // that the database answers, and it shows a table another process deleted.
+      case 'DescribeTable': return { Table: describe(await this.store.readSchema(requiredString(input, 'TableName'), { fresh: true })) }
       case 'DeleteTable': return { TableDescription: describe(await this.store.deleteTable(requiredString(input, 'TableName'))) }
       case 'ListTables': return { TableNames: await this.store.listTables() }
       case 'UpdateTimeToLive': return await this.updateTimeToLive(input)

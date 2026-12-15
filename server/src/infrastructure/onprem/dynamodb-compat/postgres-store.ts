@@ -238,14 +238,18 @@ export class PostgresItemStore {
    * Reads a table schema, caching it for the process.
    *
    * @param tableName - Table name.
+   * @param options - `fresh` reads the stored definition even when it is cached.
    * @returns The schema.
    */
-  async readSchema(tableName: string): Promise<TableSchema> {
-    const cached = this.schemas.get(tableName)
+  async readSchema(tableName: string, options: { /** Whether to skip the cache. */ fresh?: boolean } = {}): Promise<TableSchema> {
+    const cached = options.fresh ? undefined : this.schemas.get(tableName)
     if (cached) return cached
     await this.ensureReady()
     const [row] = await this.database.query(`select definition from ${TABLES} where table_name = $1`, [tableName])
-    if (!row) throw new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${tableName} not found`)
+    if (!row) {
+      this.schemas.delete(tableName)
+      throw new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${tableName} not found`)
+    }
     const schema = parseTableSchema(readJson(row.definition))
     this.schemas.set(tableName, schema)
     return schema

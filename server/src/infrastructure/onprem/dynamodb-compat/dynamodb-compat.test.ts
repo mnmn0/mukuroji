@@ -332,6 +332,21 @@ test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('returns the
   }
 })
 
+// Floci 1.5.33 counts characters; DynamoDB measures strings in UTF-8 bytes.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('measures string size() in UTF-8 bytes', async () => {
+  await backend.documentClient.send(new PutCommand({ TableName: ledgerTable, Item: { id: 'utf8-size', value: 'é' } }))
+  const update = backend.documentClient.send(new UpdateCommand({
+    TableName: ledgerTable,
+    Key: { id: 'utf8-size' },
+    UpdateExpression: 'SET checked = :yes',
+    ConditionExpression: 'size(#value) = :two',
+    ExpressionAttributeNames: { '#value': 'value' },
+    ExpressionAttributeValues: { ':yes': true, ':two': 2 },
+    ReturnValues: 'ALL_NEW',
+  }))
+  expect((await update).Attributes?.checked).toBe(true)
+})
+
 test('treats an absent attribute named like an object property as absent', async () => {
   await backend.client.send(new PutItemCommand({
     TableName: ledgerTable,
