@@ -37,7 +37,9 @@ import {
   type FileVersionAccess,
   FilesApiError,
 } from '../api'
+import type { ApprovalReviewerCandidatesState } from '../model/approvalReviewerCandidates'
 import type { FileResourceScope } from '../model/fileScope'
+import { useFileApprovalReviewers } from '../queries/useFileApprovalReviewers'
 import { useFileArtifactCollection } from '../queries/useFileArtifactCollection'
 
 const emptyCapabilities: FileCollectionCapabilities = {
@@ -125,6 +127,12 @@ export type FileArtifactsController = {
    * scope 全体で許可された操作です。
    */
   capabilities: FileCollectionCapabilities
+  /**
+   * Members an approval request may name as reviewers, read from the approval API so the picker
+   * needs no Workspace member-list permission. Undefined while the signed-in member cannot
+   * request an approval.
+   */
+  reviewerCandidates?: ApprovalReviewerCandidatesState
   /**
    * 最初の file 一覧を読み込み中かどうかです。
    */
@@ -256,6 +264,21 @@ export function useFileArtifacts({
     isLoading,
     mutate,
   } = useFileArtifactCollection(accessToken, scope, isConfigured)
+  const capabilities = data?.capabilities ?? emptyCapabilities
+  const canRequestApproval = capabilities.canRequestApproval
+  // Read only once the request form can be offered, so a member who cannot request never asks.
+  const {
+    data: reviewerData,
+    error: reviewerError,
+    mutate: reloadReviewers,
+  } = useFileApprovalReviewers(accessToken, scope, isConfigured && canRequestApproval)
+  // A failed read is shown with a retry in the picker instead of reading as an empty list. A failed
+  // reload wins over the list SWR still holds, so stale candidates are not offered as current.
+  const reviewerCandidates = useMemo<ApprovalReviewerCandidatesState | undefined>(() => {
+    if (!canRequestApproval) return undefined
+    if (reviewerError !== undefined) return { status: 'error', retry: () => void reloadReviewers() }
+    return reviewerData ? { status: 'ready', reviewers: reviewerData.reviewers } : { status: 'loading' }
+  }, [canRequestApproval, reloadReviewers, reviewerData, reviewerError])
 
   const refresh = useCallback(async () => {
     await mutate()
@@ -690,7 +713,7 @@ export function useFileArtifacts({
   const controller = useMemo<FileArtifactsController>(() => ({
     approvals,
     cancelApproval,
-    capabilities: data?.capabilities ?? emptyCapabilities,
+    capabilities,
     createAnnotation: addAnnotation,
     decideApproval,
     deleteAnnotation: removeAnnotation,
@@ -706,7 +729,8 @@ export function useFileArtifacts({
     mutationErrorStatus: currentMutationError?.status,
     refresh,
     requestApproval,
-    sessionErrors: [error, currentMutationError],
+    reviewerCandidates,
+    sessionErrors: [error, reviewerError, currentMutationError],
     setAnnotationResolution: changeAnnotationResolution,
     scope,
     uploadFiles,
@@ -717,7 +741,7 @@ export function useFileArtifacts({
     approvals,
     cancelApproval,
     changeAnnotationResolution,
-    data?.capabilities,
+    capabilities,
     decideApproval,
     error,
     files,
@@ -731,6 +755,8 @@ export function useFileArtifacts({
     removeAnnotation,
     removeFile,
     requestApproval,
+    reviewerCandidates,
+    reviewerError,
     scope,
     uploadFiles,
   ])
