@@ -13,7 +13,10 @@ import {
 } from '../src/features/agent-settings/model/workItemAgentCostLimit'
 import { formatWorkItemCostLimitInput } from '../src/features/agent-settings/model/workItemCostLimitInput'
 import type { WorkItemAgentCostLimitSaveFeedback } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
-import { WorkItemAgentCostLimitBlock } from '../src/features/agent-settings/ui/WorkItemAgentCostLimitBlock'
+import {
+  WorkItemAgentCostLimitBlock,
+  type WorkItemAgentCostLimitBlockProps,
+} from '../src/features/agent-settings/ui/WorkItemAgentCostLimitBlock'
 import { createTranslator, type Locale } from '../src/shared/i18n/i18n'
 
 const t = createTranslator('en')
@@ -28,6 +31,7 @@ function ignore() {}
  * @param draft - Amount typed into the editor.
  * @param feedback - Outcome of the latest save.
  * @param locale - Display locale.
+ * @param overrides - Other props, such as a failed read or a pending save.
  * @returns The rendered HTML.
  */
 function renderBlock(
@@ -35,6 +39,7 @@ function renderBlock(
   draft = '',
   feedback?: WorkItemAgentCostLimitSaveFeedback,
   locale: Locale = 'en',
+  overrides: Partial<WorkItemAgentCostLimitBlockProps> = {},
 ): string {
   return renderToStaticMarkup(
     <WorkItemAgentCostLimitBlock
@@ -50,6 +55,7 @@ function renderBlock(
       onReset={ignore}
       onRetry={ignore}
       onSave={ignore}
+      {...overrides}
     />,
   )
 }
@@ -170,5 +176,35 @@ describe('Work Item AI cost limit block', () => {
     )
     expect(removal).toContain(t('agentSettings.workItemCostLimit.conflict'))
     expect(removal).not.toContain(t('agentSettings.workItemCostLimit.teamLimitMissing'))
+  })
+
+  test('shows a failed read over the values read earlier, with a retry', () => {
+    const html = renderBlock(workItemAgentCostLimitManagerLimitedFixture, '40', undefined, 'en', { hasLoadError: true })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.loadError'))
+    expect(html).toContain(t('agentSettings.workItemCostLimit.retry'))
+    expect(html).toContain('Cost $20.48 / limit $20.00')
+    // A viewer whose block was hidden cannot tell whether agents were stopped since.
+    const hidden = { ...workItemAgentCostLimitViewerLimitedFixture, limited: false }
+    expect(renderBlock(hidden)).toBe('')
+    expect(renderBlock(hidden, '', undefined, 'en', { hasLoadError: true })).toContain(t('agentSettings.workItemCostLimit.loadError'))
+  })
+
+  test('does not claim a refused save loaded the latest values while reading them fails', () => {
+    for (const [state, setsLimit] of [
+      [workItemAgentCostLimitOwnLimitFixture, true],
+      [workItemAgentCostLimitNoTeamLimitFixture, true],
+      [workItemAgentCostLimitOwnLimitFixture, false],
+    ] as const) {
+      const html = renderBlock(state, '', { kind: 'conflict', setsLimit }, 'en', { hasLoadError: true })
+      expect(html).toContain(t('agentSettings.workItemCostLimit.conflictNotReloaded'))
+      expect(html).not.toContain(t('agentSettings.workItemCostLimit.conflict'))
+      expect(html).not.toContain(t('agentSettings.workItemCostLimit.teamLimitMissing'))
+    }
+  })
+
+  test('holds the typed amount while the save is pending', () => {
+    expect(renderBlock(workItemAgentCostLimitManagerLimitedFixture, '40', undefined, 'en', { isSaving: true }))
+      .toMatch(/<input[^>]*readOnly=""[^>]*value="40"/)
+    expect(renderBlock(workItemAgentCostLimitManagerLimitedFixture, '40')).not.toContain('readOnly')
   })
 })

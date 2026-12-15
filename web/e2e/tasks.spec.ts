@@ -11448,6 +11448,81 @@ test.describe('authenticated task page', () => {
     await expect(costLimit.getByRole('button', { name: 'Team の上限に戻す' })).toBeVisible()
   })
 
+  test('Issue #935: 保存中は額を変えられず、競合のあと読み直せないときは読み込めなかったことを表示中の値と並べて示す', async ({ page }) => {
+    const amounts = { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 20_480_000, spentIsLowerBound: false }
+    const loaded = { revision: 0, limited: true, amounts }
+    const savedByOther = { revision: 1, limited: false, amounts: { ...amounts, workItemLimitMicroUsd: 30_000_000, effectiveLimitMicroUsd: 30_000_000 } }
+    let state: typeof loaded | typeof savedByOther = loaded
+    let failReads = false
+    let releaseSave = () => {}
+    const saveHeld = new Promise<void>((resolve) => { releaseSave = resolve })
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+      if (route.request().method() === 'PUT') {
+        await saveHeld
+        await route.fulfill({ status: 409, json: { code: 'conflict', message: 'The limit changed.' } })
+        return
+      }
+      await route.fulfill(failReads
+        ? { status: 503, json: { message: 'Unavailable.' } }
+        : { json: { workItemId: decodeURIComponent(workItemId), hasLimit: true, canManage: true, ...state } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await input.fill('40')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(costLimit.getByRole('button', { name: '保存しています…' })).toBeDisabled()
+    await expect(input).not.toBeEditable()
+
+    // Someone else saved first, and reading the latest values fails.
+    state = savedByOther
+    failReads = true
+    releaseSave()
+    await expect(costLimit.getByRole('alert').filter({ hasText: 'AI 費用の上限を読み込めませんでした。' })).toBeVisible()
+    await expect(costLimit).toContainText('上限の設定が変わったため保存できませんでした。最新の値を読み込み直し、確かめてからもう一度保存してください。')
+    await expect(costLimit).not.toContainText('最新の値を読み込んだので')
+    await expect(costLimit).toContainText('費用 $20.48 / 上限 $20.00')
+    await expect(input).toBeEditable()
+
+    failReads = false
+    await costLimit.getByRole('button', { name: 'AI 費用の上限を再読み込み' }).click()
+    await expect(costLimit.getByText('AI 費用の上限を読み込めませんでした。')).toHaveCount(0)
+    await expect(costLimit).toContainText('ほかの人が上限を変えたため保存できませんでした。最新の値を読み込んだので、確かめてからもう一度保存してください。')
+    await expect(costLimit).toContainText('費用 $20.48 / 上限 $30.00')
+    await expect(input).toHaveValue('30')
+  })
+
+  test('Issue #935: Run 欄を開いたままでも、AI 費用が上限に届いたことを読み直して示す', async ({ page }) => {
+    let spentMicroUsd = 18_750_000
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+      await route.fulfill({
+        json: {
+          workItemId: decodeURIComponent(workItemId),
+          revision: 0,
+          limited: spentMicroUsd >= 20_000_000,
+          hasLimit: true,
+          canManage: true,
+          amounts: { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd, spentIsLowerBound: false },
+        },
+      })
+    })
+    await page.clock.install()
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    await expect(costLimit).toContainText('費用 $18.75 / 上限 $20.00')
+    await expect(costLimit.getByTestId('work-item-agent-cost-limit-reached')).toHaveCount(0)
+
+    // An agent's run reaches the limit while the Work Item stays open.
+    spentMicroUsd = 20_480_000
+    await page.clock.runFor(30_000)
+    await expect(costLimit.getByTestId('work-item-agent-cost-limit-reached')).toBeVisible()
+    await expect(costLimit).toContainText('費用 $20.48 / 上限 $20.00')
+  })
+
   test('Team Issue の未知 detail query はコメント下書きを確かめてから見つからない表示にする', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=wireframe')
     const body = page.locator('textarea[name="body"]')

@@ -42,6 +42,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.reset': 'Use the Team limit',
   'agentSettings.workItemCostLimit.saved': 'The AI cost limit was saved.',
   'agentSettings.workItemCostLimit.conflict': 'Someone else changed the limit, so it was not saved. The latest values are loaded; check them and save again.',
+  'agentSettings.workItemCostLimit.conflictNotReloaded': 'The limit settings changed, so this was not saved. Load the latest values, check them, and save again.',
   'agentSettings.workItemCostLimit.teamLimitMissing': 'The Team sets no limit per Work Item, so a limit for this Work Item cannot be saved. Set the Team’s limit in Agent settings first.',
   'agentSettings.workItemCostLimit.forbidden': 'Only Workspace administrators, Team managers, and managers of the Work Item’s Project can change its AI cost limit.',
   'agentSettings.workItemCostLimit.notFound': 'This Work Item can no longer be loaded. Reload the page.',

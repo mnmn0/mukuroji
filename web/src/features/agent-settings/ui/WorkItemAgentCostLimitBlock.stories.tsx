@@ -121,6 +121,50 @@ export const LoadError: Story = {
   },
 }
 
+/** Reading the limit again failed, so the values read earlier stay shown with a retry. */
+export const LoadErrorOverEarlierValues: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitManagerLimitedFixture),
+    hasLoadError: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('alert')).toHaveTextContent('The AI cost limit could not be loaded.')
+    await expect(canvas.getByRole('button', { name: 'Load the AI cost limit again' })).toBeVisible()
+    await expect(canvas.getByText('Cost $20.48 / limit $20.00')).toBeVisible()
+  },
+}
+
+/** A save was refused and reading the latest values failed, so the block asks for them first. */
+export const ConflictNotReloaded: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    feedback: { kind: 'conflict', setsLimit: true },
+    hasLoadError: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/Load the latest values, check them, and save again/)).toBeVisible()
+    await expect(canvas.queryByText(/The latest values are loaded/)).toBeNull()
+    await expect(canvas.getByRole('button', { name: 'Load the AI cost limit again' })).toBeVisible()
+  },
+}
+
+/** A save is pending, so the typed amount is held until it completes. */
+export const Saving: Story = {
+  args: {
+    canSave: true,
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitManagerLimitedFixture),
+    draft: '40',
+    isSaving: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('textbox', { name: 'Limit for this Work Item only (USD)' })).toHaveAttribute('readonly')
+    await expect(canvas.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+  },
+}
+
 /** A save was refused because the Team removed its limit in the meantime. */
 export const TeamLimitRemovedWhileEditing: Story = {
   args: {

@@ -42,6 +42,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.reset': 'Team の上限に戻す',
   'agentSettings.workItemCostLimit.saved': 'AI 費用の上限を保存しました。',
   'agentSettings.workItemCostLimit.conflict': 'ほかの人が上限を変えたため保存できませんでした。最新の値を読み込んだので、確かめてからもう一度保存してください。',
+  'agentSettings.workItemCostLimit.conflictNotReloaded': '上限の設定が変わったため保存できませんでした。最新の値を読み込み直し、確かめてからもう一度保存してください。',
   'agentSettings.workItemCostLimit.teamLimitMissing': 'Team が Work Item ごとの上限を設定していないため、この Work Item だけの上限は保存できません。先に Team のエージェント設定で上限を設定してください。',
   'agentSettings.workItemCostLimit.forbidden': 'この Work Item の AI 費用の上限を変えられるのは、Workspace 管理者、Team の管理者、Work Item の Project の管理者だけです。',
   'agentSettings.workItemCostLimit.notFound': 'この Work Item を読み込めなくなりました。ページを再読み込みしてください。',

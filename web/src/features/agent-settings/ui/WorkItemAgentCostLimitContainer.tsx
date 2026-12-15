@@ -50,7 +50,8 @@ export function WorkItemAgentCostLimitContainer({
 
   /**
    * Saves a limit and, unless the save failed for a reason the manager can retry as typed, starts
-   * the next edit from the state the server returned or reloaded.
+   * the next edit from the state the server returned or reloaded. The amount cannot be edited while
+   * the save is pending, so no newer edit is discarded here.
    *
    * @param limitMicroUsd - The Work Item's own limit, or `null` to follow the Team limit.
    */
@@ -66,7 +67,7 @@ export function WorkItemAgentCostLimitContainer({
       display={display}
       draft={draft}
       feedback={saving.feedback}
-      hasLoadError={!state && query.error !== undefined}
+      hasLoadError={query.error !== undefined}
       invalid={draft.trim() !== '' && request === undefined}
       isSaving={saving.isSaving}
       locale={locale}

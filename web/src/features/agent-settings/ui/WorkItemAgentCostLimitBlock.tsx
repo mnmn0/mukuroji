@@ -7,7 +7,7 @@ import type { WorkItemAgentCostLimitSaveFeedback } from '../mutations/useSaveWor
 export type WorkItemAgentCostLimitBlockProps = {
   /** What to show; undefined while the first read is pending or after it failed. */
   display?: WorkItemAgentCostLimitDisplay
-  /** Whether the latest read failed. */
+  /** Whether the latest read failed; shown with a retry action, also over values read earlier. */
   hasLoadError: boolean
   /** Display locale. */
   locale: Locale
@@ -75,17 +75,15 @@ export function WorkItemAgentCostLimitBlock({
    */
   const formatUsd = (microUsd: number) => usd.format(microUsd / 1_000_000)
 
-  if (!display) {
-    return hasLoadError ? (
-      <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">
-        <span>{t('agentSettings.workItemCostLimit.loadError')}</span>
-        <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRetry} type="button">
-          {t('agentSettings.workItemCostLimit.retry')}
-        </button>
-      </div>
-    ) : null
-  }
-  if (display.kind === 'hidden' && !feedback) return null
+  const loadError = hasLoadError ? (
+    <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">
+      <span>{t('agentSettings.workItemCostLimit.loadError')}</span>
+      <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRetry} type="button">
+        {t('agentSettings.workItemCostLimit.retry')}
+      </button>
+    </div>
+  ) : null
+  if (!display || (display.kind === 'hidden' && !feedback)) return loadError
 
   const titleId = `${idPrefix}-title`
   const inputId = `${idPrefix}-limit`
@@ -98,9 +96,12 @@ export function WorkItemAgentCostLimitBlock({
   const feedbackMessage = !feedback
     ? undefined
     : feedback.kind === 'conflict'
-      ? t(feedback.setsLimit && display.kind === 'no-team-limit'
-        ? 'agentSettings.workItemCostLimit.teamLimitMissing'
-        : 'agentSettings.workItemCostLimit.conflict')
+      // Until a read after the refusal succeeds, the values shown may predate it.
+      ? t(hasLoadError
+        ? 'agentSettings.workItemCostLimit.conflictNotReloaded'
+        : feedback.setsLimit && display.kind === 'no-team-limit'
+          ? 'agentSettings.workItemCostLimit.teamLimitMissing'
+          : 'agentSettings.workItemCostLimit.conflict')
       : feedback.kind === 'invalid'
         ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
         : t(feedbackMessageKeys[feedback.kind])
@@ -112,6 +113,8 @@ export function WorkItemAgentCostLimitBlock({
       data-testid="work-item-agent-cost-limit"
     >
       <h4 className="workbench-eyebrow text-[var(--workbench-muted)]" id={titleId}>{t('agentSettings.workItemCostLimit.title')}</h4>
+
+      {loadError}
 
       {display.kind === 'limit' && display.limited ? (
         <p
@@ -171,6 +174,8 @@ export function WorkItemAgentCostLimitBlock({
                   inputMode="decimal"
                   onChange={(event) => onDraftChange(event.target.value)}
                   placeholder={t('agentSettings.workItemCostLimit.placeholder')}
+                  // Held while saving, so the saved amount never replaces a newer, unsaved one.
+                  readOnly={isSaving}
                   value={draft}
                 />
                 <button className="workbench-button-primary min-h-[44px] px-3" disabled={!canSave || isSaving} type="submit">
