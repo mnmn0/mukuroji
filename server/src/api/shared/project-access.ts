@@ -797,13 +797,6 @@ const DYNAMODB_THROTTLING_ERROR_CODES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Converts project and Work Item data failures into an HTTP error response.
- *
- * @param c - Hono request context.
- * @param error - Error raised by the operation.
- * @returns The HTTP error response.
- */
-/**
  * HTTP status of each error a Work Item create from a Document element can end with (ADR 0151).
  */
 const documentWorkItemConversionErrorStatuses = new Map<string, 400 | 403 | 404 | 409 | 503>([
@@ -819,6 +812,13 @@ const documentWorkItemConversionErrorStatuses = new Map<string, 400 | 403 | 404 
   ['DocumentWorkItemConversionUnreadable', 503],
 ])
 
+/**
+ * Converts project and Work Item data failures into an HTTP error response.
+ *
+ * @param c - Hono request context.
+ * @param error - Error raised by the operation.
+ * @returns The HTTP error response.
+ */
 export function toProjectDataErrorResponse(c: Context, error: unknown) {
   if (error instanceof WorkspaceAccessError) {
     return toWorkspaceAccessErrorResponse(c, error)
