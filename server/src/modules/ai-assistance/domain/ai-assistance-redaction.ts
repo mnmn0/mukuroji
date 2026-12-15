@@ -400,6 +400,13 @@ export function redactAiAssistanceDraft(
         value: redactCustomFieldValue(field.value, aliases),
         reason: redactAliasedAiAssistanceText(field.reason, aliases),
       })),
+      ...(draft.acceptanceCriteria
+        ? {
+            acceptanceCriteria: draft.acceptanceCriteria.map((criterion) =>
+              redactSuggestedText(criterion, aliases)
+            ),
+          }
+        : {}),
     }
   }
   if (draft.kind === 'summary') {

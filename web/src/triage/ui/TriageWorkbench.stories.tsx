@@ -281,7 +281,7 @@ export const CustomerRequestAssociationError: Story = {
 }
 
 const onAiTriageAction = fn(async () => triageEntryFixtures[0] ?? Promise.reject(new Error('Missing fixture')))
-const onTeamTriageAiGenerate = fn(async (input: GenerateAiAssistanceRequest) => {
+const onTeamTriageAiGenerate = fn(async (input: GenerateAiAssistanceRequest): Promise<AiAssistanceGeneration> => {
   void input
   return aiTriageGenerationFixture
 })
@@ -354,6 +354,56 @@ export const AiDraftRoutingReplacementConfirmation: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Use in Accept / Assign form' }))
     await userEvent.click(canvas.getByRole('button', { name: 'Replace with AI draft' }))
     await expect(canvas.getByRole('textbox', { name: 'Owner user ID' })).toHaveValue('member-ada')
+  },
+}
+
+/** AI-suggested acceptance criteria replace the edited 起票 criteria only after the operator confirms. */
+export const AiDraftCriteriaAdoption: Story = {
+  args: {
+    accessToken: 'storybook-access-token',
+    onAction: onAiTriageAction,
+  },
+  render: (args) => <AiTriageWorkbenchStory {...args} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    onAiTriageAction.mockClear()
+    onTeamTriageAiGenerate.mockImplementationOnce(async () => ({
+      ...aiTriageGenerationFixture,
+      content: {
+        ...aiTriageGenerationFixture.content,
+        draft: {
+          kind: 'triage',
+          customFields: [],
+          acceptanceCriteria: [{
+            value: 'Customers can finish Workspace provisioning',
+            reason: 'The source says provisioning blocks the launch.',
+            confidence: 'high',
+            citationIds: ['citation-triage-1'],
+          }],
+        },
+      },
+    }))
+
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    await userEvent.clear(form.getByRole('textbox', { name: /Criterion 1/ }))
+    await userEvent.type(form.getByRole('textbox', { name: /Criterion 1/ }), 'Typed by hand')
+    await userEvent.click(canvas.getByRole('button', { name: 'Generate draft' }))
+    await expect(canvas.getByText('Acceptance criterion · 1')).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Use in Accept / Assign form' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Replace with AI draft' }))
+    await expect(form.getByRole('textbox', { name: /Criterion 1/ }))
+      .toHaveValue('Customers can finish Workspace provisioning')
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Run' }))
+    await expect(onAiTriageAction).toHaveBeenCalledWith(
+      'triage-chat-1',
+      expect.objectContaining({
+        action: 'accept',
+        mode: 'create',
+        acceptanceCriteria: [{ text: 'Customers can finish Workspace provisioning', satisfied: false }],
+      }),
+    )
   },
 }
 

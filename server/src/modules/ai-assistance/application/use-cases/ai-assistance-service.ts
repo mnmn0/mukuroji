@@ -1832,6 +1832,7 @@ function collectDraftCitationIds(draft: AiAssistanceDraft): string[] {
       ...(draft.teamId?.citationIds ?? []),
       ...(draft.projectId?.citationIds ?? []),
       ...draft.customFields.flatMap((field) => field.citationIds),
+      ...(draft.acceptanceCriteria ?? []).flatMap((criterion) => criterion.citationIds),
     ]
   }
   return [

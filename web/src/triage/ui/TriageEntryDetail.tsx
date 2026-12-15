@@ -433,13 +433,22 @@ export function TriageEntryDetail({
       )
     : undefined
 
-  /** Returns whether this AI draft would replace a locally edited routing field. */
+  /** Returns whether the open 起票 form holds criteria that differ from what was drafted for it. */
+  const hasEditedCriteria = () => {
+    if (actionMode !== 'create') return false
+    const texts = (criteria.draft.rows ?? []).map((row) => row.text)
+    return texts.length !== criteria.drafted.length ||
+      texts.some((text, index) => text !== criteria.drafted[index])
+  }
+
+  /** Returns whether this AI draft would replace a locally edited routing field or criteria list. */
   const shouldConfirmTriageAdoption = (draft: AiTriageDraft) => (
     (draft.assigneeUserId !== undefined && routingDirtyRef.current.owner) ||
-    (draft.projectId !== undefined && routingDirtyRef.current.project)
+    (draft.projectId !== undefined && routingDirtyRef.current.project) ||
+    ((draft.acceptanceCriteria?.length ?? 0) > 0 && canCreateWorkItemFromTriage && hasEditedCriteria())
   )
 
-  /** Copies only owner and Project fields supported by the existing triage action contracts. */
+  /** Copies owner, Project, and acceptance-criteria suggestions supported by the triage action contracts. */
   const adoptTriageDraft = (draft: AiTriageDraft, replacementConfirmed = false) => {
     if (actionIsPending || isActionMutationPendingRef.current) return
     if (shouldConfirmTriageAdoption(draft) && !replacementConfirmed) return
@@ -456,6 +465,17 @@ export function TriageEntryDetail({
       const nextDirtyState = { ...routingDirtyRef.current, project: false }
       routingDirtyRef.current = nextDirtyState
       setRoutingDirty(nextDirtyState)
+    }
+    const suggestedCriteria = (draft.acceptanceCriteria ?? []).map((criterion) => criterion.value)
+    if (suggestedCriteria.length > 0 && canCreateWorkItemFromTriage) {
+      pinCreateForm()
+      // The suggested criteria replace the template draft and become what canceling an edit restores.
+      setCriteria({
+        drafted: suggestedCriteria,
+        draft: createNewWorkItemAcceptanceCriteriaDraft(suggestedCriteria),
+      })
+      setActionMode('create')
+      return
     }
     if (draft.assigneeUserId && entry.capabilities.canAssign) {
       setActionMode('assign')
@@ -858,10 +878,12 @@ export function TriageEntryDetail({
                     draft.projectId !== undefined &&
                     !hasInvalidProject &&
                     (entry.capabilities.canAssign || entry.capabilities.canAcceptCreate)
+                  const hasSupportedCriteria =
+                    (draft.acceptanceCriteria?.length ?? 0) > 0 && canCreateWorkItemFromTriage
                   return !hasInvalidProject &&
                     !hasUnsupportedAssignee &&
                     !hasInvalidAssignee &&
-                    (hasSupportedAssignee || hasSupportedProject)
+                    (hasSupportedAssignee || hasSupportedProject || hasSupportedCriteria)
                 }}
                 // AI requests must be allowed to start; only domain mutations
                 // disable the composer itself. The combined action state still

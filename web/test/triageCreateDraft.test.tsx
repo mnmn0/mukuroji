@@ -5,6 +5,7 @@ import { createTranslator } from '../src/shared/i18n/i18n'
 import { triageEntryFixtures } from '../src/triage/fixtures'
 import { draftTriageAcceptanceCriteria } from '../src/triage/model/acceptanceCriteriaDraft'
 import { resolveTriageAgentDelegation, type TriageAgentDelegationInput } from '../src/triage/model/agentDelegation'
+import { AiTriageDraftFields } from '../src/features/ai-assistance/ui/AiTriageDraftComposer'
 import { TriageAgentDelegationNotice } from '../src/triage/ui/TriageAgentDelegation'
 import { teamWorkItemConfigurationFixture } from '../src/work-items/fixtures'
 import { resolveWorkItemTypes } from '../src/work-items/model/workItemDisplay'
@@ -123,5 +124,29 @@ describe('triage agent delegation', () => {
     )
     expect(markup).toContain(t('triage.agent.blocked'))
     expect(markup).toContain(t('triage.agent.blocked.notAcceptingRuns'))
+  })
+})
+
+describe('AI triage draft acceptance criteria', () => {
+  test('lists each suggested criterion with its reason', () => {
+    const markup = renderToStaticMarkup(
+      <AiTriageDraftFields
+        citations={[]}
+        draft={{
+          kind: 'triage',
+          customFields: [],
+          acceptanceCriteria: [{
+            value: 'Exports finish again',
+            reason: 'The request says exports stopped.',
+            confidence: 'high',
+            citationIds: ['citation-1'],
+          }],
+        }}
+        t={t}
+      />,
+    )
+    expect(markup).toContain(t('ai.triage.field.acceptanceCriterion').replace('{number}', '1'))
+    expect(markup).toContain('Exports finish again')
+    expect(markup).toContain('The request says exports stopped.')
   })
 })
