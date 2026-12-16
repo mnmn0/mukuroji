@@ -3124,6 +3124,25 @@ async function isEligibleRecipient(
     cognitoGroupIds = currentGroups
     currentSystemAdminCache.set(username, Promise.resolve(cognitoGroupIds.some((group) => readSystemAdminGroups().includes(group))))
   }
+  if (costLimitManagerRecipient) {
+    // The limit endpoint rejects Workspace guests and caps a member outside the verified domains by the
+    // external access ceiling, so neither can save the limit whatever their manager row or role says.
+    const role = readWorkspaceNotificationRole(member.role)
+    if (role === 'guest') return false
+    if (!enforceContentAuthorization && enterpriseIdentity && role) {
+      let snapshot = enterpriseSnapshotCache.get(event.workspaceId)
+      if (!snapshot) {
+        snapshot = enterpriseIdentity.getSnapshot(event.workspaceId)
+        enterpriseSnapshotCache.set(event.workspaceId, snapshot)
+      }
+      const current = await snapshot
+      if (current.workspaceId !== event.workspaceId) return false
+      const boundary = resolveNotificationRecipientBoundary(current, memberKey, readString(member.email) ?? memberKey, role)
+      if (!boundary.allowed) return false
+      permissionCeiling = boundary.permissionCeiling
+    }
+    if (permissionCeiling && !permissionCeiling.includes('work-items.write')) return false
+  }
 
   let enterpriseAuthorization: EnterpriseNotificationAuthorization | undefined
   if (

@@ -3530,12 +3530,17 @@ describe('collaboration projection pure helpers', () => {
       { entryType: 'project-member', projectId: 'platform', memberKey: 'stale-manager@example.com', role: 'manager' },
       { entryType: 'project-member', projectId: 'platform', memberKey: 'row-manager@example.com', role: 'manager' },
       { entryType: 'project-member', projectId: 'platform', memberKey: 'row-member@example.com', role: 'member' },
+      // The limit endpoint rejects Workspace guests and caps members outside the verified domain at read
+      // access, so their manager rows do not let them save the limit.
+      { entryType: 'project-member', projectId: 'platform', memberKey: 'guest-manager@example.com', role: 'manager' },
+      { entryType: 'project-member', projectId: 'platform', memberKey: 'contractor@partner.test', role: 'manager' },
     ]
     const send = spyOn(DynamoDBDocumentClient.prototype, 'send').mockImplementation(async (command) => {
       if (command instanceof GetCommand) {
         if (command.input.TableName === 'WORKSPACE_ACCESS_TABLE_NAME') {
-          const recordKey = String(command.input.Key?.recordKey)
-          return { Item: { entryType: 'workspace-member', memberKey: recordKey.slice('MEMBER#'.length), role: 'member', status: 'active' }, $metadata: {} }
+          const memberKey = String(command.input.Key?.recordKey).slice('MEMBER#'.length)
+          const role = memberKey === 'guest-manager@example.com' ? 'guest' : 'member'
+          return { Item: { entryType: 'workspace-member', memberKey, role, status: 'active' }, $metadata: {} }
         }
         if (command.input.TableName === 'WORK_ITEMS_TABLE_NAME') return { Item: workItem, $metadata: {} }
         return { $metadata: {} }
@@ -3555,6 +3560,11 @@ describe('collaboration projection pure helpers', () => {
     })
     const projectScope = { workspaceId: 'workspace-1', kind: 'project' as const, targetId: 'platform', parentTeamId: 'core' }
     const snapshot = createRealtimeEnterpriseSnapshot({
+      domains: [{
+        workspaceId: 'workspace-1', domainId: 'domain-1', domain: 'example.com', status: 'verified', revision: 1,
+        verificationRecordName: '_mukuroji.example.com', verifiedAt: '2026-12-01T00:00:00.000Z', enforceSso: false,
+        createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      }],
       roleAssignments: [
         { workspaceId: 'workspace-1', assignmentId: 'readers', principalKind: 'directory-group', principalId: 'readers',
           roleId: 'project:viewer', source: 'direct', scope: projectScope },
@@ -3577,7 +3587,7 @@ describe('collaboration projection pure helpers', () => {
       ],
       customRoles: [
         { workspaceId: 'workspace-1', roleId: 'custom:team-manage', name: 'Team manage',
-          permissions: ['work-items.read', 'teams.manage'], guestAssignable: false, revision: 1,
+          permissions: ['work-items.read', 'work-items.write', 'teams.manage'], guestAssignable: false, revision: 1,
           createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
         { workspaceId: 'workspace-1', roleId: 'custom:project-steward', name: 'Project steward',
           permissions: ['projects.read', 'projects.manage', 'work-items.read'], guestAssignable: false, revision: 1,
@@ -3594,7 +3604,7 @@ describe('collaboration projection pure helpers', () => {
     }
     const recipients = ['assignee@example.com', 'stale-manager@example.com', 'lead@example.com', 'team-lead@example.com',
       'row-manager@example.com', 'row-member@example.com', 'project-team-manage@example.com', 'owner-less-lead@example.com',
-      'steward@example.com', 'team-steward@example.com']
+      'steward@example.com', 'team-steward@example.com', 'guest-manager@example.com', 'contractor@partner.test']
     /**
      * Builds the stream record of a cost limit notice of the Work Item to every candidate recipient.
      *
@@ -3628,10 +3638,26 @@ describe('collaboration projection pure helpers', () => {
     }
     try {
       // The assignee only reads the Work Item; a stale manager row does not outrank a reading role.
-      // A Project-scoped role with `teams.manage` alone does not manage the Work Item, and a manage
-      // role that cannot write Work Items cannot save the limit.
+      // A Project-scoped role with `teams.manage` does not manage the Work Item even when it writes
+      // Work Items, and a manage role that cannot write Work Items cannot save the limit. A guest or a
+      // capped external member cannot save the limit through a manager row either.
       expect(await project('in-project')).toEqual(['assignee@example.com', 'lead@example.com',
         'owner-less-lead@example.com', 'row-manager@example.com', 'team-lead@example.com'])
+
+      // Once the external access ceiling lets external members write Work Items, the external manager
+      // may save the limit, but a guest still may not.
+      snapshot.policy = {
+        workspaceId: 'workspace-1', loginMode: 'password-or-sso', mfaRequirement: 'optional',
+        sessionLifetimeMinutes: 480, idleTimeoutMinutes: 60, reauthenticationIntervalMinutes: 120,
+        sensitiveActionReauthenticationMinutes: 15, ipAllowlistMode: 'disabled', ipAllowlist: [],
+        externalAccess: { allowGuests: true, allowExternalCollaborators: true, requireMfa: false,
+          maximumSessionLifetimeMinutes: 120, allowedGuestDomains: [],
+          permissionCeiling: ['work-items.read', 'work-items.write', 'projects.manage'] },
+        revision: 1, updatedAt: '2026-12-01T00:00:00.000Z', updatedBy: 'owner',
+      }
+      expect(await project('external-ceiling-writes')).toEqual(['assignee@example.com', 'contractor@partner.test',
+        'lead@example.com', 'owner-less-lead@example.com', 'row-manager@example.com', 'team-lead@example.com'])
+      delete snapshot.policy
 
       // Without a Project, the Team managers and the members whose manager rows cover every Project of
       // the Team remain. An Enterprise role that manages every Project but not the Team does not count,

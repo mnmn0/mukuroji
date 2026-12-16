@@ -618,7 +618,9 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   数えず、Team を記録していない古い Project の範囲は、同じ ID の Project がほかの Team にないときだけ数える
   （ADR 0028）。sign-in の group に割り当てた role はこの確認で group を
   読んで判定するので、宛先を選ぶときに role が読むだけと分からず残った manager 行の member にも届かない。manager 行の
-  ない Enterprise の manager には届く。
+  ない Enterprise の manager には届く。上限の endpoint は Workspace の guest を断り、検証済みのドメインの外の member を
+  外部アクセスの権限上限で絞るので、この確認では guest と、権限上限に `work-items.write` がない外部の member を、
+  manager 行や role があっても外す。宛先を選ぶときは Workspace の role を読まないので、ここで外す。
   event の actor は system（`system:agent-run-cost-limit`）なので、担当者本人にも actor の例外なしで届き、
   担当者だけを対象にする reason でもないため manager にも届く。
 - 費用上限の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ通知する。idempotency key は Team・
