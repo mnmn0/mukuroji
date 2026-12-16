@@ -1,4 +1,4 @@
-import { useState, type RefObject } from 'react'
+import { useId, useState, type RefObject } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { printTaskView, taskViewPrintPapers, type TaskViewPrintPaper } from '../../../shared/ui/viewPrint'
 import { TaskViewExportButtons } from '../../../tasks/ui/TaskViewExportButtons'
@@ -22,6 +22,11 @@ export type PlanOutputButtonsProps = {
   printRootRef: RefObject<HTMLElement | null>
   /** Translation function for the current locale. */
   t: (key: MessageKey) => string
+  /**
+   * Whether a schedule change is being made on the timeline. Printing then waits, so the paper
+   * never mixes the proposed dates with the saved plan.
+   */
+  changing?: boolean
 }
 
 const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
@@ -33,9 +38,10 @@ const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
  * @param props - Plan lines, timeline, and the print root.
  * @returns The output buttons.
  */
-export function PlanOutputButtons({ rows, timeline, today, printRootRef, t }: PlanOutputButtonsProps) {
+export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false }: PlanOutputButtonsProps) {
   const [exportingImage, setExportingImage] = useState(false)
   const [imageError, setImageError] = useState<MessageKey>()
+  const printWaitId = useId()
   const buttonClass = 'min-h-[36px] rounded-md border border-[var(--workbench-border)] bg-surface px-2.5 text-xs font-semibold text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-60'
 
   /**
@@ -44,7 +50,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t }: Pl
    */
   const print = (paper: TaskViewPrintPaper) => {
     const root = printRootRef.current
-    if (!root) return
+    if (!root || changing) return
     const overflowWidths = [...root.querySelectorAll<HTMLElement>('[data-print-overflow]')].map((element) => element.scrollWidth)
     printTaskView({ contentWidth: Math.max(root.scrollWidth, ...overflowWidths), paper, root, target: 'plan' })
   }
@@ -93,7 +99,15 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t }: Pl
           testId="plan-export-table"
         />
         {taskViewPrintPapers.map((paper) => (
-          <button className={buttonClass} data-testid={`plan-print-${paper}`} key={paper} onClick={() => print(paper)} type="button">
+          <button
+            aria-describedby={changing ? printWaitId : undefined}
+            className={buttonClass}
+            data-testid={`plan-print-${paper}`}
+            disabled={changing}
+            key={paper}
+            onClick={() => print(paper)}
+            type="button"
+          >
             {t(paper === 'a3' ? 'tasks.gantt.printA3' : 'tasks.gantt.printA4')}
           </button>
         ))}
@@ -110,6 +124,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t }: Pl
           </button>
         )) : null}
       </div>
+      {changing ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-print-waiting" id={printWaitId}>{t('plan.export.printWaiting')}</p> : null}
       {imageError ? <p className="text-app-meta text-[var(--workbench-danger)]" data-testid="plan-export-image-error" role="alert">{t(imageError)}</p> : null}
     </div>
   )

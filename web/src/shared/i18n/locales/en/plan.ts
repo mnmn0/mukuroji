@@ -41,6 +41,7 @@ export const planMessages = {
   'plan.export.title': 'Plan (as of {date})',
   'plan.export.imageTitle': 'Plan {start} to {end} (as of {date})',
   'plan.export.imageTooLarge': 'There are too many lines or days for a PNG. Export an SVG image instead.',
+  'plan.export.printWaiting': 'Confirm or cancel the schedule change to print the plan.',
   'plan.views.membersError': 'The Workspace members could not be read, so people cannot be filtered by name.',
   'plan.views.loadError': 'The saved views could not be read, so the standard plan is shown.',
   'plan.views.configurationError': 'The Team settings could not be read, so saved views cannot open. The standard plan is shown.',

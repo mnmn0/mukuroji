@@ -356,6 +356,9 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
   // The review takes the focus, and gives it back to the bar when it closes.
   await expect(page.getByTestId('plan-schedule-preview')).toBeFocused()
+  // Paper waits for the review, so the proposed dates never print beside the saved plan.
+  await expect(page.getByTestId('plan-print-a4')).toBeDisabled()
+  await expect(page.getByTestId('plan-print-waiting')).toBeVisible()
   // Confirm turns on once the preview arrives; wait for it so the Tab order is settled.
   await expect(page.getByTestId('plan-schedule-confirm')).toBeEnabled()
   await page.keyboard.press('Tab')
@@ -364,6 +367,8 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
   await expect(bar).toBeFocused()
+  await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+  await expect(page.getByTestId('plan-print-waiting')).toHaveCount(0)
   expect(changes.confirms).toHaveLength(0)
 
   // A deadline has a single date, so Shift with the arrows moves it instead of resizing it.

@@ -47,3 +47,14 @@ export const WithoutTimeline: Story = {
     await expect(canvas.queryByTestId('plan-export-svg')).toBeNull()
   },
 }
+
+/** While a schedule change is under review, printing waits and says why. */
+export const WhileChanging: Story = {
+  args: { changing: true },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('plan-print-a4')).toBeDisabled()
+    await expect(canvas.getByTestId('plan-print-waiting')).toBeVisible()
+    await expect(canvas.getByTestId('plan-export-table-csv')).toBeEnabled()
+  },
+}
