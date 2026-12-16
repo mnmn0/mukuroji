@@ -992,7 +992,11 @@ type WorkItemCompletionGateDependencies = Pick<WorkItemDependencies, 'fileProofi
   Partial<Pick<WorkItemDependencies, CompletionGatePullRequestStore>>
 
 /** Stores the completion Gate's pull request conditions read. */
-type CompletionGatePullRequestStore = 'agentRuns' | 'agentRunArtifactStatuses' | 'pullRequestStatusReader'
+type CompletionGatePullRequestStore =
+  | 'agentRuns'
+  | 'agentRunArtifactStatuses'
+  | 'pullRequestStatusReader'
+  | 'pullRequestConnectorPresence'
 
 /**
  * Pairs a caller's approval store with the pull request stores the same caller carries, read only
@@ -1017,6 +1021,9 @@ function withCompletionGatePullRequestStores(
     },
     get pullRequestStatusReader() {
       return source.pullRequestStatusReader
+    },
+    get pullRequestConnectorPresence() {
+      return source.pullRequestConnectorPresence
     },
   }
 }
@@ -1049,8 +1056,8 @@ async function readCompletionGatePullRequests(
 ): Promise<CompletionGatePullRequestRead | undefined> {
   try {
     // Ambient stores resolve when read, so a runtime that binds none fails here and closes the Gate.
-    const { agentRuns, agentRunArtifactStatuses, pullRequestStatusReader } = dependencies
-    if (!agentRuns || !agentRunArtifactStatuses || !pullRequestStatusReader) return undefined
+    const { agentRuns, agentRunArtifactStatuses, pullRequestStatusReader, pullRequestConnectorPresence } = dependencies
+    if (!agentRuns || !agentRunArtifactStatuses || !pullRequestStatusReader || !pullRequestConnectorPresence) return undefined
     const generation = await agentRuns.getPullRequestReportGeneration(directoryId, teamId, workItemId)
     const now = new Date()
     const response = await readWorkItemArtifactStatuses(
@@ -1061,6 +1068,10 @@ async function readCompletionGatePullRequests(
       // on an earlier result.
       { rereadFinal: true },
     )
+    // A status read shortly before the last connector was removed is still fresh, so the Gate asks
+    // whether a connector is left after reading and judges no verified pull request without one.
+    const verified = response.items.some((item) => item.verification === 'verified')
+    if (verified && !await pullRequestConnectorPresence(directoryId)) return undefined
     return {
       // A status kept through a provider outage may be out of date, so the Gate does not judge it.
       // Freshness is judged after the read, so a status that went stale while others were read counts too.

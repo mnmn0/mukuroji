@@ -63,6 +63,7 @@ import type {
   AgentRunStore,
   AgentRunUsageStore,
   AgentTelemetryAnalyticsSink,
+  PullRequestConnectorPresence,
   PullRequestStatusReader,
 } from '../../modules/agent-runs'
 import type { NotificationClient } from '../../modules/notifications/notifications'
@@ -231,6 +232,8 @@ export interface WorkItemDependencies {
   agentRunArtifactStatuses: AgentRunArtifactStatusStore
   /** Reads a reported pull request through the Workspace's connectors (ADR 0103, ADR 0146). */
   pullRequestStatusReader: PullRequestStatusReader
+  /** Tells whether the Workspace still has a connector that reads pull requests (ADR 0146). */
+  pullRequestConnectorPresence: PullRequestConnectorPresence
   /** Provides Focus policy and recipient snooze persistence. */
   focusState: FocusStateClient
   /** Provides Workspace search persistence. */

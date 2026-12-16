@@ -28,7 +28,8 @@ agent の自己申告だけで Work Item を完了にできる。
   `acceptance-criteria` を満たすのと同じで、コードを伴わない Work Item を同じ Team で扱えるようにする。
 - 判定は ADR 0103 の照会（`readWorkItemArtifactStatuses`）をそのまま使う。保存した状態が 2 分より古い open の
   pull request は、完了の更新のときにも provider から読み直す。照会の claim（1 Work Item に 1 分 1 回）は共有するので、
-  直前に誰かが照会していれば保存済みの状態で判定する。
+  直前に誰かが照会していれば保存済みの状態で判定する。保存済みの状態で判定するのは、照会から 2 分以内のものだけで、
+  それより古く読み直せなかった状態は判定に使わず `unavailable` とする。
 - 照会できないときは閉じる側に倒す（`reason: "unavailable"`）。対象は、未確認の pull request が 1 件でもある
   （`repository-not-allowed`、`no-connector`、`not-accessible`、`unsupported-provider`、`unavailable`）、
   report を読み切れなかった、または 1 回で確かめる 20 件より多く報告された（`incomplete`）、
@@ -42,6 +43,9 @@ agent の自己申告だけで Work Item を完了にできる。
 - 完了の判定では、merge 済みで check が `success`、review が `approved` の pull request も、状態が 2 分より古ければ
   読み直し、読み直せなければ判定に使わない。Workspace の最後の GitHub 接続を外したあとに、保存済みの結果だけで
   完了できないようにするため。表示の照会は従来どおり読み直さない。
+- 2 分以内の状態でも、照会のあとに Workspace に GitHub の接続（connected か degraded）が残っているかを確かめ、
+  1 つもなければ確かめた pull request があっても判定に使わず `unavailable` とする。接続を外した直後に、
+  外す前の照会結果で完了できないようにするため。
 - 判定した報告の集まりが完了の書き込みまで変わらないことを、Agent Run の table に Work Item ごとの行
   （`agent-run-pr-reports#<workItemId>`、`generation`）で確かめる。`pull-request` を含む report の書き込みは同じ
   transaction でこの行の `generation` を 1 増やす。Gate は report より先にこの行を読み、`required` の pull request
@@ -64,7 +68,10 @@ agent の自己申告だけで Work Item を完了にできる。
 
 ## 結果
 
-- `required` にした Team では、open や check が失敗した pull request が残る Work Item は、どの経路でも完了にできない。
+- 3 条件は Team が条件ごとに `off`・`warn`・`required` を選び、完了を拒否するのは `required` の条件が満たされないとき
+  だけになる。たとえば `pull-requests-merged` だけを `required` にした Team では、open の pull request が残る
+  Work Item は完了にできないが、merge 済みの pull request の check の失敗は拒否の理由にならない。
+  どの条件も、満たされなくても manager は ADR 0100 の override で理由を残して完了にできる。
 - Workspace に GitHub の接続がない、または Team の `artifactRepositories` の外の repository を報告した Work Item は、
   pull request の条件が `unavailable` になり、`required` なら manager の override が要る。
 - Public API の `WorkItemCompletionGateConditionStatus.condition` の enum が広がる（説明に「条件は増える」と書いてある）。

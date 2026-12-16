@@ -10,6 +10,7 @@ import {
 import {
   ARTIFACT_STATUS_REFRESH_INTERVAL_MS,
   ARTIFACT_STATUS_STALE_AFTER_MS,
+  createConnectorPullRequestPresence,
   createConnectorPullRequestStatusReader,
   readWorkItemArtifactStatuses,
   type ArtifactStatusDependencies,
@@ -228,6 +229,23 @@ function installation(id: string, patch: Partial<ConnectorInstallation> = {}): C
     ...patch,
   }
 }
+
+test('the connector presence counts only a connected or degraded GitHub account', async () => {
+  /**
+   * Builds the presence check over a fixed installation list.
+   *
+   * @param installations - Installations the Workspace lists.
+   * @returns The presence check.
+   */
+  const presence = (installations: ConnectorInstallation[]) => createConnectorPullRequestPresence({ listConnectors: async () => installations })
+
+  expect(await presence([installation('first')])('workspace')).toBe(true)
+  expect(await presence([installation('first', { status: 'degraded' })])('workspace')).toBe(true)
+  expect(await presence([installation('off', { status: 'disconnected' }), installation('gitlab', { provider: 'gitlab' })])('workspace')).toBe(false)
+  expect(await presence([])('workspace')).toBe(false)
+  const failing = createConnectorPullRequestPresence({ listConnectors: async () => { throw new Error('Down.') } })
+  expect(await failing('workspace')).toBe(false)
+})
 
 test('the connector reader tries each connected GitHub account and maps failures to reasons', async () => {
   const reference = { url: 'https://github.com/org/repo/pull/1', provider: 'github' as const, repository: 'org/repo', number: 1 }
