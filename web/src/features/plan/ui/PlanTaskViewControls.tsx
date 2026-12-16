@@ -32,6 +32,10 @@ export type PlanTaskViewControlsProps = {
   configurationUnavailable?: boolean
   /** Reads the Team configuration again. */
   onRetryConfiguration?: () => void
+  /** Whether the Workspace members could not be read, so people cannot be filtered by name. */
+  membersUnavailable?: boolean
+  /** Reads the Workspace members again. */
+  onRetryMembers?: () => void
   /** Display locale. */
   locale: Locale
   /** Translation function for the current locale. */
@@ -59,6 +63,8 @@ export function PlanTaskViewControls({
   personOptions,
   configurationUnavailable = false,
   onRetryConfiguration,
+  membersUnavailable = false,
+  onRetryMembers,
   locale,
   t,
 }: PlanTaskViewControlsProps) {
@@ -69,6 +75,16 @@ export function PlanTaskViewControls({
           <span>{t('plan.views.configurationError')}</span>
           {onRetryConfiguration ? (
             <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={onRetryConfiguration} type="button">
+              {t('plan.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {membersUnavailable ? (
+        <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-views-members-error" role="status">
+          <span>{t('plan.views.membersError')}</span>
+          {onRetryMembers ? (
+            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={onRetryMembers} type="button">
               {t('plan.retry')}
             </button>
           ) : null}

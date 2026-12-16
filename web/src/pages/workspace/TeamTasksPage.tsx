@@ -18,6 +18,7 @@ import { filterTaskViewAudienceTeams } from '../../task-views/model/taskViewSurf
 import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
 import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
+import { WorkspaceAccessApiError } from '../../workspace/api/errors'
 import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -47,6 +48,10 @@ export function TeamTasksPage() {
   const canLoad = workspace.canLoadWorkspaceData && Boolean(team)
   const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canLoad)
   const workspaceMembers = workspaceAccess.data?.members
+  // A member who may not list the Workspace gets 403 and simply filters without names; any other
+  // failure is shown with a retry.
+  const membersUnavailable = workspaceAccess.error !== undefined &&
+    !(workspaceAccess.error instanceof WorkspaceAccessApiError && workspaceAccess.error.status === 403)
   const personOptions = useMemo(() => resolveWorkItemPersonOptions(workspaceMembers ?? []), [workspaceMembers])
   const personLabels = useMemo(
     () => Object.fromEntries((workspaceMembers ?? []).map((member) => [member.email, member.name ?? member.email])),
@@ -155,6 +160,8 @@ export function TeamTasksPage() {
               assigneeOptions={assigneeOptions}
               configurationUnavailable={taskView.configurationUnavailable}
               onRetryConfiguration={taskView.retryConfiguration}
+              membersUnavailable={membersUnavailable}
+              onRetryMembers={() => void workspaceAccess.mutate()}
               personOptions={personOptions}
               {...(taskView.configuration ? { configuration: taskView.configuration } : {})}
               controller={taskView.controller}
