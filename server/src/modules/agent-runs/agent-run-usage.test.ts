@@ -460,7 +460,10 @@ describe('agent usage stores', () => {
     expect(queries).toHaveLength(2)
     expect(queries[0]).toMatchObject({
       ExpressionAttributeValues: { ':partition': partition, ':from': '2026-11-22T17:05:00Z', ':until': '2026-11-22T17:06:00Z' },
+      // A page's end can become a checkpoint that is never read up to again, so the page is read strongly.
+      ConsistentRead: true,
     })
+    expect(queries[1]).toMatchObject({ ConsistentRead: true })
     expect(queries[0]).not.toHaveProperty('Limit')
     expect(queries[0]).not.toHaveProperty('ExclusiveStartKey')
     expect(queries[1]).toMatchObject({ ExclusiveStartKey: { directoryTeamId: partition, recordKey: firstPageEnd } })

@@ -63,9 +63,9 @@ import {
 } from '../shared/agent-run-access'
 import { workItemDependencies } from '../shared/app-dependencies'
 import {
+  checkWorkItemAgentCostLimitAfterReport,
   enforceWorkItemAgentCostLimit,
   listCostLimitedWorkItemIds,
-  markWorkItemAgentCostLimitWhenReached,
 } from '../shared/agent-run-cost-limit'
 import {
   createCollaborationCommentAuthorizationConditionChecks,
@@ -754,11 +754,19 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       })
     },
 
-    /** Rechecks ownership and the requested Project before a report receipt replays. */
+    /**
+     * Rechecks ownership and the requested Project before a report receipt replays. While the run is
+     * still active, the AI cost check that follows a report runs again (ADR 0149), so a mark the first
+     * check could not place is placed once the retry of the report finds the cost at the limit.
+     */
     async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId) {
       const principal = await resolveWriter(credential, teamId)
-      const { workItemProjectId } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
+      const { run, workItemAssigneeUserId, workItemProjectId } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
+      if (run.state !== 'active') return
+      await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
+        workItemId: run.workItemId, projectId: workItemProjectId, assigneeUserId: workItemAssigneeUserId,
+      }, async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId))
     },
 
     /** Saves a structured report, its comment, and the run's renewed lease in one transaction. */
@@ -881,13 +889,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       ), 'Agent Run report comment creation')
       // The run keeps going, but once its Work Item's AI cost reached the limit the Work Item is marked,
       // so agents learn of it from the agent context (ADR 0149). A check still counting only saves how far
-      // it read. The report has committed, so a failure here is only logged, without any amount.
-      await markWorkItemAgentCostLimitWhenReached(principal.directoryId, teamId, {
+      // it read. The report has committed, so the check neither fails it nor holds its response long.
+      await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
         workItemId: run.workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
-      }, settings, now)
-        .catch((error: unknown) => {
-          console.warn('The Work Item AI cost limit could not be checked after an Agent Run report.', error instanceof Error ? error.name : 'unknown')
-        })
+      }, async () => settings)
       return response
     },
 
@@ -1205,7 +1210,13 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
           const assignedProjectId = await readAssignedProjectId(principal, teamId, workItemId)
           return assignedProjectId !== null && canAccessAssignedProject(principal, permission, assignedProjectId, 'viewer')
         },
-      )
+      ).catch((error: unknown) => {
+        // The list only lets agents skip a Work Item early, and a start still checks the Work Item's own
+        // cost, so a brief storage failure of the marks leaves the list empty instead of failing the context.
+        if (!(error instanceof AgentRunError) || error.category !== 'temporarily_unavailable') throw error
+        console.warn('The cost-limited Work Items could not be listed for the agent context.')
+        return []
+      })
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows
       // every runtime is left out, so the map stays the list of Projects that narrow their runtimes.
       const projectAllowedRuntimes = Object.fromEntries(policies

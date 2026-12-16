@@ -26,13 +26,14 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 - `get_next_task` は、AI の費用が Team の上限に届いたタスクを開始・再開の候補から外し、`skipped` に `cost_limit_exceeded`
   として返します。そのタスクの `start_task`・`resume_task`・`take_over_task` は `cost_limit_exceeded` で失敗します。費用を数えている途中は
-  再試行できる `unavailable` で失敗します。MCP の instructions は、`retryAfterSeconds` 待って同じ引数と `idempotencyKey` でやり直すよう案内します（#935、ADR 0149）。
-- `report_progress` は、Run のタスクの AI の費用が上限に届いていれば、結果に `costLimitNotice`（区切りのよいところで handoff を
-  report し、`finish_run` を `outcome=paused` で呼ぶ案内）を付けます。金額は返しません（#935、ADR 0149）。
+  再試行できる `unavailable` で失敗します。MCP の instructions は、`retryAfterSeconds` 待って同じ引数と `idempotencyKey` でやり直し、数回やり直しても失敗するときはユーザーに伝えるよう案内します（#935、ADR 0149）。
+- `report_progress` は、Run のタスクの AI の費用が上限に届いていて Run がまだ動いていれば、結果に `costLimitNotice`（区切りのよいところで handoff を
+  report し、`finish_run` を `outcome=paused` で呼ぶ案内）を付けます。通知は best-effort で、金額は返しません（#935、ADR 0149）。
 - server API: `GET /api/v1/agent-context` の response に `costLimitedWorkItemIds`（AI の費用が上限に届いた Team の Work Item の ID。
-  金額は含まない）を追加しました。`POST /api/v1/work-items/{workItemId}/agent-runs`・`.../agent-runs/resume`・
+  金額は含まない）を追加しました。一覧は目安で、印を一時的に読めないあいだは空のまま `200` を返します。その場合も開始・再開・引き継ぎは
+  上限に届いた Work Item を断ります。`POST /api/v1/work-items/{workItemId}/agent-runs`・`.../agent-runs/resume`・
   `.../agent-runs/{runId}/take-over` は、そうした Work Item を `409 conflict` の `errors[].code` `cost_limit_exceeded` で拒みます。
-  費用を数え終えていないあいだは再試行できる `503 temporarily_unavailable` を返し、再試行のたびに続きから数えます（#935、ADR 0149）。
+  費用を数え終えていないあいだは再試行できる `503 temporarily_unavailable` を返し、再試行のたびに読んだ位置の続きから数えます（#935、ADR 0149）。
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を
   呼ぶと `runtime_not_allowed` で失敗します（#872、ADR 0137）。

@@ -1254,7 +1254,9 @@ export interface PublicAgentRunService {
     idempotency: IdempotencyMutationToken,
   ): Promise<AgentRun>
   /**
-   * Revalidates report permissions before replaying a report receipt.
+   * Revalidates report permissions before replaying a report receipt. While the run is still active,
+   * it also reruns the bounded AI cost limit check that follows a report (ADR 0149), so a mark the first
+   * check could not place is placed on replay; that check never fails the replay.
    * @param credential - Authenticated developer credential.
    * @param teamId - Team ID.
    * @param runId - Run ID.
