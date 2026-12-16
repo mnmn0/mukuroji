@@ -4767,6 +4767,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
             workspaceId, roleId: 'custom:team-admin', name: 'Team admin', permissions: ['teams.read', 'teams.manage', 'work-items.read', 'work-items.write'],
             guestAssignable: false, revision: 1, createdAt: at, updatedAt: at,
           },
+          {
+            workspaceId, roleId: 'custom:team-writer', name: 'Team writer', permissions: ['teams.manage', 'work-items.read', 'work-items.write'],
+            guestAssignable: false, revision: 1, createdAt: at, updatedAt: at,
+          },
         ],
         roleAssignments: [
           assign('project-lead@example.com', 'project:manager', referoScope),
@@ -4777,6 +4781,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
           assign('editor@example.com', 'custom:project-editor', teamScope),
           // Manages the Team, as a request's Team manager check reads it, without any Project role.
           assign('team-admin@example.com', 'custom:team-admin', teamScope),
+          // Manages the Team but cannot read it, so opens only a Work Item of a Project.
+          assign('team-writer@example.com', 'custom:team-writer', teamScope),
           assign('elsewhere@example.com', 'team:manager', { workspaceId, kind: 'team', targetId: 'other-team' }),
         ],
       })
@@ -4808,9 +4814,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       const refero: { id: string; name: string; tone: 'blue' } = { id: 'refero', name: 'Refero', tone: 'blue' }
 
       expect(await tell('refero', [refero]))
-        .toEqual(['demo@example.com', 'editor@example.com', 'project-lead@example.com', 'row-manager@example.com', 'team-admin@example.com'])
+        .toEqual(['demo@example.com', 'editor@example.com', 'project-lead@example.com', 'row-manager@example.com', 'team-admin@example.com',
+          'team-writer@example.com'])
       // Without a Project, the limit endpoint reads an Enterprise role only through `teams.manage` on the
-      // Team, so only the manager rows of every Project count besides the Team grant.
+      // Team, so only the manager rows of every Project count besides the Team grant, which must also read the Team.
       expect(await tell(undefined, [refero]))
         .toEqual(['demo@example.com', 'row-manager@example.com', 'team-admin@example.com'])
       // A Team without Projects is managed only through the Team grant, which may raise the limit.

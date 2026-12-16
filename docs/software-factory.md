@@ -607,12 +607,13 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   `projects.manage` を持つだけの member には送らない。どちらの場合も、Enterprise の `teams.manage` を Team に持つ
   member は上限を変えられる Team manager なので宛先に入れる。Project が 1 つもない Team でも同じ。endpoint の
   route は Work Item の `work-items.write` も求めるので、Enterprise の role で manager になる member は、Work Item を
-  書ける role を持つときだけ宛先に入れる。Enterprise の role が決める member は、その role が Project を管理する
+  書ける role を持つときだけ宛先に入れる。Project のない Work Item は Team を読めないと開けないので、そこでは Team の
+  `teams.read` も求める。Enterprise の role が決める member は、その role が Project を管理する
   あいだだけ manager として数え、manager 行が残っていても role が読むだけなら送らない（予算の閾値通知と同じ、
   ADR 0105）。Workspace 管理者には送らない。
   投影と外部 channel への配信の前には、宛先がまだ上限を変えられることを確かめる。今の担当者は Work Item を
   読めればよい。それ以外の宛先は、Enterprise の role が決める member なら Project の `projects.manage` か Team の
-  `teams.manage`（Project のない Work Item では Team の `teams.manage`）と、Work Item の `work-items.write` を、
+  `teams.manage`（Project のない Work Item では Team の `teams.manage` と `teams.read`）と、Work Item の `work-items.write` を、
   role が決めない member なら Project の manager 行（Project のない Work Item では Team のすべての Project の
   manager 行）を今も持つ必要がある。上限の endpoint と同じく、Project の範囲に付けた role の `teams.manage` は
   数えず、Team を記録していない古い Project の範囲は、同じ ID の Project がほかの Team にないときだけ数える

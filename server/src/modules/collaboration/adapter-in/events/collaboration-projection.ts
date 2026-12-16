@@ -3229,7 +3229,9 @@ async function isEligibleRecipient(
         event.projectId !== undefined && allowsCostLimitScope(undefined, 'teams.manage')
       // The limit endpoint's routes also require `work-items.write` on the Work Item. A legacy
       // owner-less Project scope counts only while no other Team has a Project with the same ID (ADR 0028).
-      const writesWorkItem = !costLimitManagerRecipient || allowsCostLimitScope(event.projectId, 'work-items.write')
+      // Without a Project the endpoint opens the Work Item only through `teams.read` on the Team.
+      const writesWorkItem = !costLimitManagerRecipient || (allowsCostLimitScope(event.projectId, 'work-items.write') &&
+        (event.projectId !== undefined || allowsCostLimitScope(undefined, 'teams.read')))
       enterpriseAuthorization = {
         authoritative: authorizations.some((authorization) => authorization.authoritative),
         allowed: writesWorkItem && (managesThroughOtherScope || authorizations.some((authorization) => authorization.allowed)),
