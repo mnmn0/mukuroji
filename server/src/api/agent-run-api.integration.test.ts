@@ -4318,8 +4318,27 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toMatchObject({ revision: 3, workItemCostLimitMicroUsd: 5_000_000 })
-    expect(await saveWith(4, { workItemCostLimitMicroUsd: null })).toBeUndefined()
-    expect(await saveWith(5, {})).toBeUndefined()
+    // A key is matched on whether its save sent the limit: a same-key request that omits the limit the save sent,
+    // or sends the limit the save omitted, is a different save even when the value is the one committed.
+    /**
+     * Reuses the key of an earlier save for a request with these limit fields.
+     *
+     * @param expectedRevision - Revision of the earlier save, which also names its key.
+     * @param limit - Fields of the body about the limit.
+     * @returns Status of the response.
+     */
+    const reused = async (expectedRevision: number, limit: Record<string, number>): Promise<number> =>
+      (await app.request('http://localhost/api/teams/core-team/agent-settings', {
+        method: 'PUT',
+        headers: { ...headers, 'Idempotency-Key': `cost-limit-${expectedRevision}` },
+        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, ...limit }),
+      })).status
+    expect(await saveWith(4, { workItemCostLimitMicroUsd: 9_000_000 })).toBe(9_000_000)
+    expect(await reused(3, {})).toBe(409)
+    expect(await reused(2, { workItemCostLimitMicroUsd: 5_000_000 })).toBe(409)
+    expect(await reused(3, { workItemCostLimitMicroUsd: 7_000_000 })).toBe(200)
+    expect(await saveWith(5, { workItemCostLimitMicroUsd: null })).toBeUndefined()
+    expect(await saveWith(6, {})).toBeUndefined()
   })
 
   test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {
