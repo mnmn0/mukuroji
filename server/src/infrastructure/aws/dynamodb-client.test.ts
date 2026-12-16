@@ -1,7 +1,10 @@
 import { expect, test } from 'bun:test'
+import { ListTablesCommand } from '@aws-sdk/client-dynamodb'
 import {
   createDynamoDbClient,
   createDynamoDbDocumentClient,
+  createDynamoDbSdkClient,
+  registerOnpremDynamoDbRequestHandler,
   shouldBootstrapLocalDynamoDb,
 } from './dynamodb-client'
 import { loadServerConfig } from '../config/server-config'
@@ -102,4 +105,63 @@ test('local table bootstrap rejects userinfo and non-origin endpoint forms', asy
   }, () => {
     expect(shouldBootstrapLocalDynamoDb()).toBe(true)
   })
+})
+
+test('builds the DynamoDB client from the caller settings on aws', async () => {
+  const client = createDynamoDbSdkClient({ region: 'ap-northeast-1', maxAttempts: 2 }, {})
+
+  expect(await client.config.region()).toBe('ap-northeast-1')
+  expect(await client.config.maxAttempts()).toBe(2)
+})
+
+test('rejects an unknown deployment platform', () => {
+  expect(() => createDynamoDbSdkClient({}, { MUKUROJI_PLATFORM: 'gcp' }))
+    .toThrow('MUKUROJI_PLATFORM must be aws or onprem.')
+})
+
+test('sends onprem DynamoDB requests to the registered compatibility-layer handler', async () => {
+  const onprem = { MUKUROJI_PLATFORM: 'onprem' }
+  expect(() => createDynamoDbSdkClient({ region: 'ap-northeast-1' }, onprem))
+    .toThrow('MUKUROJI_PLATFORM=onprem requires the DynamoDB compatibility layer request handler.')
+
+  const targets: string[] = []
+  const handler = {
+    /**
+     * Records the DynamoDB operation and answers it the way the compatibility layer would.
+     *
+     * @param request - Signed HTTP request built by the SDK.
+     * @returns A ListTables response with one table.
+     */
+    async handle(request: { headers: Record<string, string> }) {
+      targets.push(request.headers['x-amz-target'] ?? '')
+      const body = new TextEncoder().encode(JSON.stringify({ TableNames: ['onprem-table'] }))
+      return {
+        response: {
+          statusCode: 200,
+          reason: 'OK',
+          headers: { 'content-type': 'application/x-amz-json-1.0' },
+          body: new Blob([body]).stream(),
+        },
+      }
+    },
+    /** Ignores SDK configuration updates because the fixture has no connection settings. */
+    updateHttpClientConfig() {},
+    /**
+     * Reports the fixture's handler settings.
+     *
+     * @returns No settings.
+     */
+    httpHandlerConfigs() {
+      return {}
+    },
+  }
+  registerOnpremDynamoDbRequestHandler(handler)
+  expect(() => registerOnpremDynamoDbRequestHandler(handler))
+    .toThrow('The onprem DynamoDB request handler is already registered.')
+
+  const client = createDynamoDbSdkClient({ region: 'ap-northeast-1' }, onprem)
+  const result = await client.send(new ListTablesCommand({}))
+
+  expect(result.TableNames).toEqual(['onprem-table'])
+  expect(targets).toEqual(['DynamoDB_20120810.ListTables'])
 })

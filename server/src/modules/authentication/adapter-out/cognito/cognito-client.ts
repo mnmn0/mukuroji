@@ -49,6 +49,7 @@ import {
   SetUserMFAPreferenceCommand,
   VerifySoftwareTokenCommand,
 } from '@aws-sdk/client-cognito-identity-provider'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 /**
  * Cognito の認証成功時に返る token set です。
@@ -778,7 +779,7 @@ export class AwsCognitoClient implements CognitoClient {
   private readonly clientId: string | undefined
 
   constructor(
-    client = new CognitoIdentityProviderClient({ region: getAwsRegion() }),
+    client = createAwsSdkClient(CognitoIdentityProviderClient, { region: getAwsRegion() }),
     userPoolId = getEnv('COGNITO_USER_POOL_ID'),
     clientId = getEnv('COGNITO_CLIENT_ID'),
   ) {
