@@ -28,8 +28,13 @@ const {
   setTestAppDependencies,
 } = createApiTestHarness()
 
+/** `WEB_APP_ORIGINS` before the tests, restored after each one. */
+const originalWebAppOrigins = process.env['WEB_APP_ORIGINS']
+
 afterEach(() => {
   resetTestApp()
+  if (originalWebAppOrigins === undefined) delete process.env['WEB_APP_ORIGINS']
+  else process.env['WEB_APP_ORIGINS'] = originalWebAppOrigins
 })
 
 const workspaceId = 'user#demo@example.com'
@@ -106,8 +111,30 @@ function configureDispatch(overrides: {
   currentName?: string
   /** Project role of the caller; `member` by default. */
   role?: 'member' | 'viewer'
+  /** Projects the caller can access, instead of every Project of the Team. */
+  projectAccesses?: Array<{
+    /** Project ID. */
+    projectId: string
+    /** Role on the Project. */
+    role: 'member' | 'viewer'
+  }>
+  /** `WEB_APP_ORIGINS` of the deployment; null leaves it unset. */
+  webAppOrigins?: string | null
+  /** Whether the Work Item is outside any Project. */
+  unassigned?: boolean
+  /** Projects of the Team; `refero` and `secret` by default. */
+  teamProjects?: Array<{
+    /** Project ID. */
+    id: string
+    /** Project name. */
+    name: string
+    /** Display tone. */
+    tone: 'blue' | 'green'
+  }>
 } = {}) {
   const store = new InMemoryAgentRunStore()
+  if (overrides.webAppOrigins === null) delete process.env['WEB_APP_ORIGINS']
+  else process.env['WEB_APP_ORIGINS'] = overrides.webAppOrigins ?? 'https://mukuroji.example.com'
   configureFakeProjectClients(true, {
     directoryId: workspaceId,
     role: overrides.role ?? 'member',
@@ -117,8 +144,11 @@ function configureDispatch(overrides: {
     detailStatusCategory: overrides.statusCategory ?? 'unstarted',
     detailAssignedProjectId: 'refero',
     detailKeys: { 'task-1': 'CORE-1' },
-    teamProjects: [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }],
+    teamProjects: overrides.teamProjects ??
+      [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }],
     ...(overrides.missing ? { detailMissingIssueIds: ['task-1'] } : {}),
+    ...(overrides.projectAccesses === undefined ? {} : { projectAccesses: overrides.projectAccesses }),
+    ...(overrides.unassigned ? { unassignedIssue: true } : {}),
   })
   const links = new InMemoryGitHubIntegrationStore()
   for (const record of overrides.links ?? [link('42', 'acme/app')]) {
@@ -278,9 +308,18 @@ describe('Agent dispatch options', () => {
     expect((await readOptions()).status).toBe(404)
   })
 
+  test('answers 404, not 403, for an existing Work Item in a Project the caller cannot view', async () => {
+    configureDispatch({ missing: true })
+    const missing = await readOptions()
+    configureDispatch({ projectAccesses: [{ projectId: 'secret', role: 'member' }] })
+    expect(await readOptions()).toEqual(missing)
+    expect(missing.status).toBe(404)
+  })
+
   /** Arranges each blocked reason on its own; the other checks pass. */
   const blockedCases: Record<AgentRunDispatchBlockedReason, () => Promise<void> | void> = {
     'github-app-not-configured': () => { configureDispatch({ appConfigured: false }) },
+    'web-app-origin-not-configured': () => { configureDispatch({ webAppOrigins: null }) },
     'no-linked-repository': () => { configureDispatch({ links: [link('46', 'acme/other', 'other-team')] }) },
     'not-assignee': () => { configureDispatch({ assignee: 'sato@example.com' }) },
     'no-edit-access': () => { configureDispatch({ role: 'viewer' }) },
@@ -368,6 +407,46 @@ describe('Agent dispatch options', () => {
       status: 200, body: { available: false, blockedReason: 'personal-credentials-disabled' },
     })
   })
+
+  /** Enterprise grants whose dispatch options must agree with the dispatch request itself. */
+  const enterpriseWriterCases = [
+    { label: 'a Workspace writer on a Work Item outside any Project', scope: 'workspace', permissions: ['work-items.read', 'work-items.write'], unassigned: true },
+    { label: 'a Workspace writer on a Project Work Item', scope: 'workspace', permissions: ['teams.read', 'work-items.read', 'work-items.write'], unassigned: false },
+    { label: 'a writer in a Team without Projects', scope: 'workspace', permissions: ['teams.read', 'work-items.read', 'work-items.write'], unassigned: true, noProjects: true },
+    { label: 'a Team writer in a Team without Projects', scope: 'workspace', permissions: ['teams.read', 'teams.write', 'work-items.read', 'work-items.write'], unassigned: true, noProjects: true },
+  ] as const
+
+  for (const writer of enterpriseWriterCases) {
+    test(`offers the dispatch to ${writer.label} only when the dispatch request passes`, async () => {
+      // The member views the Work Item's Project only; any write comes from the Enterprise grant.
+      configureDispatch({
+        role: 'viewer', unassigned: writer.unassigned, ...('noProjects' in writer ? { teamProjects: [] } : {}),
+      })
+      const identity = new InMemoryEnterpriseIdentityClient()
+      const readSnapshot = identity.getSnapshot.bind(identity)
+      identity.getSnapshot = async (requestedWorkspaceId) => ({
+        ...await readSnapshot(requestedWorkspaceId),
+        customRoles: [{
+          workspaceId, roleId: 'custom:writer', name: 'Writer', permissions: [...writer.permissions],
+          guestAssignable: false, revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+        }],
+        roleAssignments: [{
+          workspaceId, assignmentId: 'writer', principalKind: 'member', principalId: 'demo@example.com',
+          roleId: 'custom:writer', scope: { workspaceId, kind: writer.scope }, source: 'direct',
+        }],
+      })
+      setTestAppDependencies({ enterpriseIdentity: identity })
+      const options = await readOptions()
+      expect(options.status).toBe(200)
+      const dispatched = await postDispatch('enterprise')
+      if (dispatched.status === 201) {
+        expect(options.body).toMatchObject({ available: true })
+      } else {
+        expect(dispatched.status).toBe(403)
+        expect(options.body).toMatchObject({ available: false, blockedReason: 'no-edit-access' })
+      }
+    })
+  }
 })
 
 describe('Agent dispatch', () => {
@@ -401,6 +480,7 @@ describe('Agent dispatch', () => {
       eventType: 'mukuroji-agent-run',
       payload: { teamId: 'core-team', workItemId: 'task-1', workItemKey: 'CORE-1', dispatchId },
     })
+    expect(sent[0]?.payload['origin']).toBe('https://mukuroji.example.com')
     expect(Object.keys(sent[0]?.payload ?? {}).every((name) =>
       ['origin', 'teamId', 'workItemId', 'workItemKey', 'dispatchId'].includes(name))).toBe(true)
   })
@@ -449,6 +529,29 @@ describe('Agent dispatch', () => {
       repository: 'acme/renamed-app', state: 'dispatched',
     })
     expect(sent).toHaveLength(1)
+  })
+
+  test('keeps the name a concurrent replay recorded instead of an older observation', async () => {
+    const fixture: { currentName?: string } = {}
+    const { store } = configureDispatch(fixture)
+    expect((await postDispatch('key-1')).status).toBe(201)
+    const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
+
+    // This replay read `acme/renamed-b`; another replay records the later name first.
+    fixture.currentName = 'acme/renamed-b'
+    const commit = store.commit.bind(store)
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      const key = `${workspaceId}|core-team|${dispatchId}`
+      const current = store.state.dispatches.get(key)
+      if (current) store.state.dispatches.set(key, { ...current, repository: 'acme/renamed-c' })
+      return commit(items, fenceItemCount)
+    }
+    expect(await (await postDispatch('key-1')).json()).toMatchObject({
+      dispatch: { repository: 'acme/renamed-c' },
+      actionsUrl: 'https://github.com/acme/renamed-c/actions',
+    })
+    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-c')
   })
 
   test('retries recording a refused dispatch so its replay answers failed', async () => {

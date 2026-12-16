@@ -549,6 +549,7 @@ Run を始めて閉じる。
 | `blockedReason` | 条件 |
 | --- | --- |
 | `github-app-not-configured` | deploy に GitHub App がない、または App がこの Workspace のものでない |
+| `web-app-origin-not-configured` | server の `WEB_APP_ORIGINS` が空で、workflow が交換に行く `origin` を渡せない |
 | `no-linked-repository` | 候補の repository がない |
 | `not-assignee` | 呼び出し元が Work Item の assignee でない。agent は dispatcher の個人 API key で動くため |
 | `no-edit-access` | 呼び出し元が Work Item を編集できない（Project の viewer など）。渡す request と同じ権限で判定する |
@@ -561,7 +562,9 @@ Run を始めて閉じる。
 
 GitHub が受け取らなかった受け渡しは `failed` にして claim を外し、`502 AgentDispatchGitHubRejected`（拒否）または
 `503 AgentDispatchGitHubUnavailable`（到達できない）を返す。同じ `Idempotency-Key` の再送は `409 AgentDispatchFailed`
-にするので、Web は新しい key で送り直す。送るには GitHub App に Contents の Read and write 権限が要る。
+にするので、Web は新しい key で送り直す。GitHub が受け取ったあと `dispatched` を書けなかった場合も `failed` にして
+`409 AgentDispatchFailed`（受け渡しを確定できなかった）を返す。送るには GitHub App に Contents の Read and write 権限が要る。
+可否の `GET` は、Work Item がないときも見られないときも同じ `404` を返す。
 
 交換の応答は次のとおりである（contract の `ExchangeAgentRunDispatchResponse`、`Cache-Control: no-store`）。
 
