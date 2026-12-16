@@ -688,7 +688,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   createDispatchRepositoryItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
     const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
     return this.#builder.createDispatchRepositoryItems(dispatch, repository).map((item) => this.#register(item, {
-      check: (state) => state.dispatches.has(dispatchKey),
+      check: (state) => state.dispatches.get(dispatchKey)?.repository === dispatch.repository,
       apply: (state) => {
         const current = state.dispatches.get(dispatchKey)
         if (current) state.dispatches.set(dispatchKey, { ...current, repository })

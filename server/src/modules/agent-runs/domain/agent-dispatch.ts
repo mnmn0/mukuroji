@@ -183,6 +183,8 @@ export function isWorkItemReadyForAgentRun(
 export type AgentDispatchFacts = {
   /** Whether this deployment has a GitHub App. */
   appConfigured: boolean
+  /** Whether this deployment names the Web application origin the workflow exchanges the dispatch at. */
+  webAppOriginConfigured: boolean
   /** Number of repositories linked to the Work Item's Team and Project. */
   repositoryCount: number
   /** Whether the caller is the Work Item's assignee. */
@@ -213,6 +215,7 @@ export type AgentDispatchFacts = {
 export function decideAgentDispatchBlock(facts: AgentDispatchFacts): AgentRunDispatchBlockedReason | undefined {
   const applies: Record<AgentRunDispatchBlockedReason, boolean> = {
     'github-app-not-configured': !facts.appConfigured,
+    'web-app-origin-not-configured': !facts.webAppOriginConfigured,
     'no-linked-repository': facts.repositoryCount === 0,
     'not-assignee': !facts.callerIsAssignee,
     'no-edit-access': !facts.callerCanEdit,

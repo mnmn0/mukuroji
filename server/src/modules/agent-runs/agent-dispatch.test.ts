@@ -43,6 +43,7 @@ function dispatchAt(overrides: Partial<StoredAgentDispatch> = {}, at = now): Sto
 /** Facts under which a Work Item can be dispatched. */
 const dispatchable: AgentDispatchFacts = {
   appConfigured: true,
+  webAppOriginConfigured: true,
   repositoryCount: 1,
   callerIsAssignee: true,
   callerCanEdit: true,
@@ -77,6 +78,7 @@ describe('dispatch domain', () => {
     expect(decideAgentDispatchBlock(dispatchable)).toBeUndefined()
     const failing: Record<(typeof AGENT_RUN_DISPATCH_BLOCKED_REASONS)[number], Partial<AgentDispatchFacts>> = {
       'github-app-not-configured': { appConfigured: false },
+      'web-app-origin-not-configured': { webAppOriginConfigured: false },
       'no-linked-repository': { repositoryCount: 0 },
       'not-assignee': { callerIsAssignee: false },
       'no-edit-access': { callerCanEdit: false },

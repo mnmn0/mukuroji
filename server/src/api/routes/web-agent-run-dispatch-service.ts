@@ -54,6 +54,7 @@ import {
   type WorkspacePrincipal,
 } from '../shared/project-access'
 import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
+import { type TeamPermissionContext } from '../shared/workspace-access'
 
 /** Longest Idempotency-Key the audit trail accepts. */
 const IDEMPOTENCY_KEY_MAX_LENGTH = 256
@@ -76,6 +77,8 @@ type AgentDispatchContext = {
   policy?: ProjectAgentPolicy
   /** Version of the Workspace personal credential policy row as read; undefined when none is stored. */
   credentialPolicyVersion?: number
+  /** Origin the workflow exchanges the dispatch at; undefined when `WEB_APP_ORIGINS` names none. */
+  webAppOrigin?: string
 }
 
 /**
@@ -107,15 +110,36 @@ export async function getWebAgentRunDispatchOptions(
   teamId: string,
   workItemId: string,
 ): Promise<AgentRunDispatchOptionsResponse> {
-  const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
+  const { context: permissionContext, detail } = await loadViewableTeamIssue(principal, teamId, workItemId)
   const context = await readAgentDispatchContext(
-    principal, teamId, detail.issue, new Date(), await canEditTeamIssue(principal, teamId, detail.issue),
+    principal, teamId, detail.issue, new Date(), await canEditTeamIssue(principal, permissionContext, detail.issue),
   )
   const repositories = context.links.map(toDispatchRepository)
   const blockedReason = decideAgentDispatchBlock(context.facts)
   return blockedReason === undefined
     ? { available: true, repositories }
     : { available: false, blockedReason, repositories }
+}
+
+/**
+ * Reads a Work Item the caller can view for the dispatch options. A Work Item whose Team or Project
+ * the caller cannot view answers as missing, so the options do not reveal that it exists (ADR 0147).
+ *
+ * @param principal - Viewer of the Work Item.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @returns The authorized Work Item.
+ * @throws ProjectDataError `TeamIssueNotFound` when it is missing or the caller cannot view it.
+ */
+async function loadViewableTeamIssue(principal: WorkspacePrincipal, teamId: string, workItemId: string) {
+  try {
+    return await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
+  } catch (error) {
+    if (error instanceof ProjectDataError && error.code === 'ProjectAccessDenied') {
+      throw new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
+    }
+    throw error
+  }
 }
 
 /**
@@ -159,6 +183,9 @@ export async function createWebAgentRunDispatch(
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, now, true)
   const blockedReason = decideAgentDispatchBlock(context.facts)
   if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
+  // The decision above already refused a deployment without an origin; this narrows it.
+  const origin = context.webAppOrigin
+  if (origin === undefined) throw createAgentDispatchBlockedError('web-app-origin-not-configured')
   const link = requireDispatchLink(context, request.repositoryId)
   const dispatch = createAgentDispatch({
     directoryId: principal.directoryId,
@@ -177,7 +204,8 @@ export async function createWebAgentRunDispatch(
     auditContext,
     dispatch,
     'dispatched',
-    'Work Item was handed to a coding agent on GitHub Actions.',
+    // Recorded before the event is sent; the dispatch is `sending` until GitHub takes it.
+    'A hand-off of the Work Item to a coding agent on GitHub Actions was reserved before sending it to GitHub.',
     { projectId: detail.issue.assignedProjectId },
   )
   // The caller's membership, Project access, and Enterprise grants as authorized above.
@@ -213,7 +241,7 @@ export async function createWebAgentRunDispatch(
     if (!(error instanceof AgentRunError)) throw error
     return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId, auditContext)
   }
-  const repository = await sendAgentDispatch(dispatch, auditContext)
+  const repository = await sendAgentDispatch(dispatch, origin, auditContext)
   return toDispatchResponse(await confirmAgentDispatchSent(dispatch, repository, auditContext))
 }
 
@@ -289,12 +317,17 @@ async function settleUnconfirmedDispatch(
 }
 
 /**
- * Builds the answer for a dispatch that is failed: GitHub refused it, or it was never confirmed.
+ * Builds the answer for a dispatch that is failed: GitHub refused it, or the server could not
+ * confirm that GitHub took it. A refusal on the first request answers `AgentDispatchGitHubRejected`
+ * or `AgentDispatchGitHubUnavailable` instead.
  *
  * @returns The error.
  */
 function createAgentDispatchFailedError(): AgentDispatchError {
-  return new AgentDispatchError('AgentDispatchFailed', 'GitHub did not accept this dispatch. Send a new request to try again.')
+  return new AgentDispatchError(
+    'AgentDispatchFailed',
+    'The hand-off of this Work Item could not be confirmed. Send a new request to try again.',
+  )
 }
 
 /**
@@ -430,19 +463,23 @@ async function explainDispatchCommitFailure(
  * the workflow, if it starts anyway, cannot exchange it.
  *
  * @param dispatch - Recorded dispatch.
+ * @param origin - Web application origin the workflow exchanges the dispatch at.
  * @param auditContext - Audit context of the request.
  * @returns `owner/repo` the event went to, which differs from the recorded name after a rename.
  * @throws AgentDispatchError when GitHub did not take the event.
  */
-async function sendAgentDispatch(dispatch: StoredAgentDispatch, auditContext: MutationAuditContext): Promise<string> {
-  const origin = loadServerConfig().webAppOrigins[0]
+async function sendAgentDispatch(
+  dispatch: StoredAgentDispatch,
+  origin: string,
+  auditContext: MutationAuditContext,
+): Promise<string> {
   try {
     // The payload names the dispatch only; the credential is exchanged for it later (ADR 0147).
     return await workItemDependencies.githubIntegration.dispatcher.dispatchRepositoryEvent(
       { installationId: dispatch.installationId, repositoryId: dispatch.repositoryId, repository: dispatch.repository },
       AGENT_DISPATCH_EVENT_TYPE,
       {
-        ...(origin === undefined ? {} : { origin }),
+        origin,
         teamId: dispatch.teamId,
         workItemId: dispatch.workItemId,
         ...(dispatch.workItemKey === undefined ? {} : { workItemKey: dispatch.workItemKey }),
@@ -500,14 +537,16 @@ async function confirmAgentDispatchSent(
 }
 
 /**
- * Records the name the event went to when the repository was renamed after it was linked, so the
- * response and its replays point at the repository whose workflow started. A failure to record it
- * is logged: the event was sent, and the response still names where it went.
+ * Records the current name of a replayed dispatch's repository when it was renamed, so the response
+ * and later replays point at the repository whose workflow started. The write holds only while the
+ * row keeps the name read with `dispatch`: when a concurrent replay recorded another name first, the
+ * answer uses the recorded name rather than this older observation. Any other failure is logged and
+ * answers with the name just read.
  *
- * @param dispatch - Dispatch as recorded.
- * @param repository - `owner/repo` the event went to.
+ * @param dispatch - Dispatch as read for this replay.
+ * @param repository - `owner/repo` GitHub resolves now.
  * @param auditContext - Audit context of the request, for its correlation ID.
- * @returns The dispatch with the name the event went to.
+ * @returns The dispatch with the name to answer with.
  */
 async function recordDispatchRepository(
   dispatch: StoredAgentDispatch,
@@ -519,12 +558,17 @@ async function recordDispatchRepository(
   const items = store.createDispatchRepositoryItems(dispatch, repository)
   try {
     await store.commit(items, items.length)
+    return { ...dispatch, repository }
   } catch (error) {
     console.error('Recording the renamed repository of an agent dispatch failed.', {
       correlationId: auditContext.correlationId,
       dispatchId: dispatch.dispatchId,
       error: error instanceof Error ? error.name : 'unknown',
     })
+    // A concurrent replay recorded a name read after this one; answer with what it recorded.
+    if (error instanceof AgentRunError && error.reason === 'agent_run_not_active') {
+      return await store.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId) ?? dispatch
+    }
   }
   return { ...dispatch, repository }
 }
@@ -547,7 +591,7 @@ async function recordAgentDispatchFailure(
     auditContext,
     { ...dispatch, state: 'failed' },
     'dispatch-failed',
-    'GitHub did not accept the hand-off of the Work Item to a coding agent.',
+    'The hand-off of the Work Item to a coding agent could not be confirmed.',
     undefined,
     DISPATCH_FAILURE_AUDIT_SEQUENCE,
   )
@@ -618,6 +662,8 @@ async function readAgentDispatchContext(
   const store = workItemDependencies.agentRuns
   const integration = workItemDependencies.githubIntegration
   const projectId = issue.assignedProjectId
+  // The workflow exchanges the dispatch at this origin; without one the agent could never start.
+  const webAppOrigin = loadServerConfig().webAppOrigins[0]
   const [appConfigured, links, settings, policy, claim, dispatchClaim, credentialPolicy] = await Promise.all([
     isGitHubAppConfiguredFor(principal.directoryId),
     integration.store.listRepositoryLinks(principal.directoryId),
@@ -634,6 +680,7 @@ async function readAgentDispatchContext(
   return {
     facts: {
       appConfigured,
+      webAppOriginConfigured: webAppOrigin !== undefined,
       repositoryCount: candidates.length,
       callerIsAssignee: issue.assigneeUserId === principal.userKey,
       callerCanEdit,
@@ -655,29 +702,45 @@ async function readAgentDispatchContext(
     settings,
     ...(policy === undefined ? {} : { policy }),
     ...(credentialPolicy.version === undefined ? {} : { credentialPolicyVersion: credentialPolicy.version }),
+    ...(webAppOrigin === undefined ? {} : { webAppOrigin }),
   }
 }
 
 /**
- * Reports whether the caller may edit a Work Item it can read, as a dispatch request requires. The
- * options are read on a `work-items.read` route, so an Enterprise caller's `work-items.write` is
- * evaluated at the Work Item's Project, or its Team, instead of on the route.
+ * Reports whether the caller may edit a Work Item it can read, with the checks a dispatch request
+ * passes. The options are read on a `work-items.read` route, where an Enterprise caller's Project
+ * roles come from that permission, so the `member` role the dispatch requires is evaluated here
+ * from `work-items.write`, as the dispatch route derives it: at the Work Item's Project, or, for a
+ * Work Item outside any Project, from `teams.write` on the Team or `work-items.write` on one of the
+ * Team's Projects.
  *
  * @param principal - Caller.
- * @param teamId - Team ID.
+ * @param permissionContext - Caller's permission context on the Team, as read with the Work Item.
  * @param issue - Work Item as read.
  * @returns Whether the edit authorization passes.
  */
 async function canEditTeamIssue(
   principal: WorkspacePrincipal,
-  teamId: string,
+  permissionContext: TeamPermissionContext,
   issue: TeamIssueResponseItem,
 ): Promise<boolean> {
+  const teamId = permissionContext.team.id
   if (principal.enterprisePermissions !== undefined && !principal.isSystemAdmin) {
+    if (principal.workspaceRole === 'guest') return false
+    /**
+     * Reports whether the caller holds `work-items.write` at one of the Team's Projects.
+     *
+     * @param projectId - Project ID.
+     * @returns Whether the grant applies there.
+     */
+    const canWriteAt = (projectId: string) => hasEnterprisePermissionAtResource(principal, 'work-items.write', {
+      workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId,
+    })
     const projectId = issue.assignedProjectId
-    return principal.workspaceRole !== 'guest' && hasEnterprisePermissionAtResource(principal, 'work-items.write', projectId === undefined
-      ? { workspaceId: principal.directoryId, kind: 'team', targetId: teamId }
-      : { workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId })
+    if (projectId !== undefined) return canWriteAt(projectId)
+    return hasEnterprisePermissionAtResource(principal, 'teams.write', {
+      workspaceId: principal.directoryId, kind: 'team', targetId: teamId,
+    }) || permissionContext.team.projects.some((project) => canWriteAt(project.id))
   }
   try {
     requireWorkspaceBusinessWrite(principal)
