@@ -346,6 +346,30 @@ EV は Work Item の今の進捗を使うので、`asOf` が 1 日より前の q
 `teamId\0projectId` を加え、一覧・export の再検証でも同じ規則で比べます。EVM のない query の hash は変わりません。
 定期配信の runner は EVM を読まず、widget は warning だけを返します（hash にも Project を加えません）。
 
+### 投資区分ごとの人月・割合・金額
+
+[ADR 0150](adr/0150-analytics-investment-categories.md)。期間内に記録した工数を、工数の集計の `groupBy=investment`
+（[docs/time-tracking.md](time-tracking.md)、ADR 0116）と同じ規則で投資区分に分けます。
+
+- `investment-person-months`（unit `person-months`）：時間 ÷ Workspace の 1 人月の時間（小数 2 桁）。
+- `investment-share`（unit `percent`）：全体の時間に対する割合。分けないときは Capex の割合です。
+- `investment-cost`（unit `money`）：請求対象の工数の原価を Workspace の既定通貨で足します。ほかの通貨の金額は足さず、
+  通貨名を warning で返します。widget result の `currency` が通貨です。
+
+`groupBy` は `investment-category`（区分。区分のない工数は `unclassified`）、`investment-group`（`capex` / `opex` /
+`unclassified`）、`team`（割合を除く）だけで、chart はどれかで分けることが必須です。この 2 つの dimension は投資区分の
+metric だけが受け付けます。Table は区分ごとに `investmentGroup`・`hours`・`personMonths`・`share`・`cost` を返し、
+table の `currency` が `cost` の通貨です。CSV の table 行は値に widget の metric の数値、ディメンション値に
+`group=…; hours=…; personMonths=…; share=…; cost=… <通貨>` を書き、PDF は区分ごとに時間・人月・割合・金額を1行で書きます。Evidence はありません。
+
+API は投資区分の widget を含む query のときだけ、report の Team・Project の範囲（Work Item の一覧では絞りません）の
+Team のうち閲覧者が Team 全体を管理する Team を、工数の集計と同じ読み取りで Team ごとに読みます。全メンバーの entry と
+Project のない entry を含み、期間は `asOf` までです。Project の filter は entry の Project に効き、ほかの filter は効きません。
+それ以外の Team は件数を warning で返し、1 query で 20 Team を超えれば `413`（`AnalyticsInvestmentLimitExceeded`）です。
+snapshot の permission scope hash には範囲の Team（`scope:<teamId>`）と数えた Team（`whole-team:<teamId>`）の key を
+加えます。定期配信の runner は読まず、
+widget は warning だけを返します。
+
 Software factory の Run の成功率・工程別の滞在時間は Analytics engine の metric ではなく、Factory board の期間サマリーとして
 別 API で計算します（手戻り率は Analytics の `agent-rework-rate` でも見られます）。定義は
 [Software factory の「期間サマリー」](software-factory.md#期間サマリーanalytics) を参照してください。

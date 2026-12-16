@@ -671,6 +671,40 @@ describe('AnalyticsWorkbench', () => {
     expect(tableHtml).toContain('>値</th>')
   })
 
+  test('shows an investment table with localized categories, person-months, shares, and cost', () => {
+    const [base] = analyticsSnapshotFixture.widgets
+    if (base === undefined) throw new Error('Expected a fixture widget.')
+    const table = {
+      ...base,
+      widgetId: 'metric-throughput',
+      metric: 'investment-person-months' as const,
+      definition: { ...base.definition, key: 'investment-person-months' as const, label: 'Person-months', unit: 'person-months' as const },
+      value: 1.5,
+      currency: 'JPY',
+      warnings: ['1 Team(s) you do not manage as a whole were left out.', 'Cost recorded in USD was left out of the JPY cost.'],
+      rows: [
+        { id: 'new-development', label: 'new-development', values: { investmentGroup: 'capex', hours: 160, personMonths: 1, share: 66.7, cost: 800_000 } },
+        { id: 'unclassified', label: 'unclassified', values: { investmentGroup: 'unclassified', hours: 80, personMonths: 0.5, share: 33.3, cost: 0 } },
+      ],
+    }
+    const html = renderToStaticMarkup(
+      <AnalyticsWorkbench
+        {...baseProps}
+        locale="ja"
+        snapshot={{ ...analyticsSnapshotFixture, widgets: [table] }}
+        widgets={[{ ...analyticsWidgetFixtures[0]!, type: 'table', metric: 'investment-person-months' }]}
+      />,
+    )
+    expect(html).toContain('>新規開発</th>')
+    expect(html).toContain('>区分なし</th>')
+    expect(html).toContain('開発（Capex）')
+    expect(html).toContain('1人月')
+    expect(html).toContain('66.7%')
+    expect(html).toContain('￥800,000')
+    expect(html).toContain('Team 全体を管理していない Team 1件は数えていません。')
+    expect(html).toContain('USD で記録された金額は JPY の金額に含めていません。')
+  })
+
   test('renders reproducible forecast baseline date controls', () => {
     const html = renderToStaticMarkup(
       <AnalyticsWorkbench {...baseProps} />,

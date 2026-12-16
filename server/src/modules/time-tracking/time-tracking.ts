@@ -856,8 +856,8 @@ export type TimeTrackingReportInput = {
   budgetScope?: 'team' | 'project'
   /** Project ID used when budgetScope is project. */
   budgetScopeId?: string
-  /** Only entries of this Project are reported; the caller checked that the viewer may see it. */
-  filterProjectId?: string
+  /** Only entries of these Projects are reported; the caller checked that the viewer may see them. */
+  filterProjectIds?: ReadonlySet<string>
 }
 
 /** Input of {@link TimeTrackingService.summarizeProjectBudgets}. */
@@ -2837,9 +2837,10 @@ export class TimeTrackingService {
       ...(input.viewer ? { includeUnassigned: true } : {}),
     })
     const viewer = input.viewer
-    const inProject = input.filterProjectId === undefined
+    const filter = input.filterProjectIds
+    const inProject = filter === undefined
       ? entries
-      : entries.filter((entry) => entry.projectId === input.filterProjectId)
+      : entries.filter((entry) => entry.projectId !== undefined && filter.has(entry.projectId))
     if (!viewer || viewer.includeAllMembers) return inProject
     return inProject.filter((entry) =>
       entry.userId === viewer.userId ||
