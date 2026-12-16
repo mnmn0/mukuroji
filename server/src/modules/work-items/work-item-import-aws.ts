@@ -7,9 +7,8 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3'
 import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   TransactWriteCommand,
@@ -35,6 +34,8 @@ import { WORK_ITEM_IMPORT_MAX_BYTES } from './work-item-transfer'
 import { isWorkItemSchedule } from './domain/work-item-schedule'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { isRecord } from '../../infrastructure/runtime/value-guards'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 const executionRecordPrefix = 'IMPORT_EXECUTION#'
 const receiptRecordPrefix = 'IMPORT_RECEIPT#'
@@ -534,7 +535,7 @@ export function createDefaultWorkItemImportExecutionStore() {
   const endpoint = readEnvironment('DYNAMODB_ENDPOINT') ??
     readEnvironment('AWS_ENDPOINT_URL_DYNAMODB') ??
     readEnvironment('AWS_ENDPOINT_URL')
-  const client = new DynamoDBClient({
+  const client = createDynamoDbSdkClient({
     region: readEnvironment('AWS_REGION') ?? readEnvironment('AWS_DEFAULT_REGION') ?? 'ap-northeast-1',
     ...(endpoint
       ? {
@@ -547,7 +548,7 @@ export function createDefaultWorkItemImportExecutionStore() {
       : {}),
   })
   return new DynamoDbWorkItemImportExecutionStore(
-    DynamoDBDocumentClient.from(client, {
+    wrapDynamoDbDocumentClient(client, {
       marshallOptions: { removeUndefinedValues: true },
     }),
     readRequiredImportAwsResource(
@@ -562,7 +563,7 @@ export function createDefaultWorkItemImportExecutionStore() {
 export function createDefaultWorkItemImportSourceStore() {
   const endpoint = readEnvironment('AWS_ENDPOINT_URL_S3') ?? readEnvironment('AWS_ENDPOINT_URL')
   return new S3WorkItemImportSourceStore(
-    new S3Client({
+    createAwsSdkClient(S3Client, {
       region: readEnvironment('AWS_REGION') ?? readEnvironment('AWS_DEFAULT_REGION') ?? 'ap-northeast-1',
       ...(endpoint
         ? {
@@ -587,7 +588,7 @@ export function createDefaultWorkItemImportSourceStore() {
 export function createDefaultWorkItemImportQueue() {
   const endpoint = readEnvironment('AWS_ENDPOINT_URL_SQS') ?? readEnvironment('AWS_ENDPOINT_URL')
   return new SqsWorkItemImportQueue(
-    new SQSClient({
+    createAwsSdkClient(SQSClient, {
       region: readEnvironment('AWS_REGION') ?? readEnvironment('AWS_DEFAULT_REGION') ?? 'ap-northeast-1',
       ...(endpoint
         ? {

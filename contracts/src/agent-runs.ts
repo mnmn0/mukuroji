@@ -914,8 +914,11 @@ export type UpdateAgentSettingsRequest = {
   acceptNewRuns?: boolean
   /** Repositories whose pull requests are verified; omitted means none listed, so any readable repository. */
   artifactRepositories?: string[]
-  /** AI cost limit of each Work Item in millionths of US dollars; omitted means no limit. */
-  workItemCostLimitMicroUsd?: number
+  /**
+   * AI cost limit of each Work Item in millionths of US dollars. `null` removes the limit; omitted
+   * keeps the saved one, so a client that does not know the field cannot remove it (ADR 0149).
+   */
+  workItemCostLimitMicroUsd?: number | null
 }
 
 /** Newest Agent Runs of one Work Item for the Web application. */

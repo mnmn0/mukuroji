@@ -290,7 +290,7 @@ Team ごとの設定を Work Item configuration とは別の `agent-settings` co
 | `leaseMinutes` | `30` | 新しい Run の lease。 |
 | `allowTakeoverAfterLeaseExpiry` | `false` | `true` なら停滞 Run を同じ assignee の別 instance が `take_over_task` で引き継げる。 |
 | `resumableStatusIds[]` | `[]` | `active` Run のない Work Item を resume してよい `started` category の status ID（最大 50 件）。`get_next_task` はこの status の Work Item だけを再開候補として示す。空の場合は明示的な resume がどの `started` status でもでき、`get_next_task` は再開候補を示さない。 |
-| `workItemCostLimitMicroUsd` | なし | Work Item 1 件あたりの AI 費用の上限（micro USD、1 セント = 10,000 の倍数、0.01〜1,000,000 USD、ADR 0149）。なしは上限なし。Web の読み取りでは設定を保存できる人（`canManage`）にだけ返す。 |
+| `workItemCostLimitMicroUsd` | なし | Work Item 1 件あたりの AI 費用の上限（micro USD、1 セント = 10,000 の倍数、0.01〜1,000,000 USD、ADR 0149）。なしは上限なし。Web の読み取りでは設定を保存できる人（`canManage`）にだけ返す。保存で省略すると保存済みの値を残し、`null` で消す。 |
 | `brief` | なし | Team の agent brief。Markdown、最大 16 KiB。 |
 | `projectBriefs{}` | `{}` | Project ID ごとの brief。Team brief の後に連結して返す。 |
 | `acceptanceCriteriaFieldId` | なし | 受け入れ条件の代替 custom field。 |
@@ -355,6 +355,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
   直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。
   report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
+- 上限に届いた判定で、終わりのない範囲で読んだ Run があれば、印を付ける前に Run を一覧し直す。その Run が終わって
+  いたか範囲が変わっていれば（同じ instance の他の Work Item の次の Run の usage まで読んだおそれがある）、新しい範囲で
+  1回だけ足し直し、また変わったら数えている途中として扱う（印を付けず、start・resume・take over は 503）。
 - 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
   届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。event の時刻（agent の時計）から
   15 分以内に保存された usage は必ず数える。それより遅れて保存された usage（受信側は 7 日前まで受け付ける）は、

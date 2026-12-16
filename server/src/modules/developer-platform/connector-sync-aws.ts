@@ -1,7 +1,6 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
   DeleteCommand,
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -24,6 +23,7 @@ import type {
 } from './connector-sync-worker'
 import type { ConnectorWorkItemResourceType } from './connector-sync-runtime'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
 
 /** DynamoDB poll adapter の共通 options です。 */
 export type DynamoDbConnectorPollOptions = {
@@ -322,7 +322,7 @@ function createDocumentClient() {
   const environment = loadServerConfig().environment
   const endpoint = environment.DYNAMODB_ENDPOINT ?? environment.AWS_ENDPOINT_URL_DYNAMODB ??
     environment.AWS_ENDPOINT_URL
-  const client = new DynamoDBClient({
+  const client = createDynamoDbSdkClient({
     region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'ap-northeast-1',
     ...(endpoint
       ? {
@@ -334,7 +334,7 @@ function createDocumentClient() {
         }
       : {}),
   })
-  return DynamoDBDocumentClient.from(client, {
+  return wrapDynamoDbDocumentClient(client, {
     marshallOptions: { removeUndefinedValues: true },
   })
 }

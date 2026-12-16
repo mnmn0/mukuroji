@@ -171,7 +171,7 @@ describe('Agent Run domain', () => {
     expect(() => readHeartbeatAgentRunRequest({})).toThrow(AgentRunError)
     expect(() => readHeartbeatAgentRunRequest(undefined)).toThrow(AgentRunError)
     expect(readUpdateAgentSettingsRequest({ expectedRevision: 0, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false }))
-      .toEqual({ expectedRevision: 0, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [] })
+      .toEqual({ expectedRevision: 0, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [], keptWorkItemCostLimit: true })
     // The switch is on unless a save turns it off; anything but a boolean is refused.
     expect(readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: false }))
       .toMatchObject({ acceptNewRuns: false })
@@ -180,7 +180,14 @@ describe('Agent Run domain', () => {
     // The AI cost limit per Work Item is optional; when sent, it is a whole number of cents in micro USD, from 0.01 to 1,000,000 USD.
     expect(readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd: 5_000_000 }))
       .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
-    for (const workItemCostLimitMicroUsd of [0, -1, 1.5, 5_000_001, '5000000', null, 1_000_000_000_001]) {
+    // An omitted limit keeps the saved one; null removes it.
+    const unlimited = { expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false }
+    expect(readUpdateAgentSettingsRequest(unlimited, 5_000_000)).toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+    expect(readUpdateAgentSettingsRequest({ ...unlimited, workItemCostLimitMicroUsd: null }, 5_000_000))
+      .not.toHaveProperty('workItemCostLimitMicroUsd')
+    expect(readUpdateAgentSettingsRequest({ ...unlimited, workItemCostLimitMicroUsd: 7_000_000 }, 5_000_000))
+      .toMatchObject({ workItemCostLimitMicroUsd: 7_000_000 })
+    for (const workItemCostLimitMicroUsd of [0, -1, 1.5, 5_000_001, '5000000', false, 1_000_000_000_001]) {
       expect(() => readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd }))
         .toThrow(expect.objectContaining({ pointer: '/workItemCostLimitMicroUsd' }))
     }
@@ -191,7 +198,7 @@ describe('Agent Run domain', () => {
     })).toEqual({
       expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
       readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, brief: 'Run bun test.', projectBriefs: { web: 'Use Storybook.' },
-      fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [],
+      fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [], keptWorkItemCostLimit: true,
     })
     const base = { expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }
     // A `__proto__` key stays an own entry instead of replacing the prototype.

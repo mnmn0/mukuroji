@@ -3,9 +3,8 @@ import {
   createHmac,
   timingSafeEqual,
 } from 'node:crypto'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -37,6 +36,7 @@ import type {
   StoredConnectorSyncConflict,
 } from '../../connector-sync-runtime'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../../../infrastructure/aws/dynamodb-client'
 
 /** Stuck conflict resolution claim を takeover できるまでの既定秒数です。 */
 export const CONNECTOR_CONFLICT_RESOLUTION_LEASE_SECONDS = 15 * 60
@@ -1472,7 +1472,7 @@ function createDocumentClient(
   const endpoint = environment.DYNAMODB_ENDPOINT ??
     environment.AWS_ENDPOINT_URL_DYNAMODB ??
     environment.AWS_ENDPOINT_URL
-  const client = new DynamoDBClient({
+  const client = createDynamoDbSdkClient({
     region: environment.AWS_REGION ??
       environment.AWS_DEFAULT_REGION ??
       'ap-northeast-1',
@@ -1486,7 +1486,7 @@ function createDocumentClient(
         }
       : {}),
   })
-  return DynamoDBDocumentClient.from(client, {
+  return wrapDynamoDbDocumentClient(client, {
     marshallOptions: { removeUndefinedValues: true },
   })
 }

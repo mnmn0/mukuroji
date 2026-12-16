@@ -1,7 +1,5 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
   DeleteCommand,
-  DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
 } from '@aws-sdk/lib-dynamodb'
@@ -10,6 +8,7 @@ import type {
   ConnectorOAuthStateStore,
   StoredConnectorOAuthState,
 } from '../../connector-oauth-state'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../../../infrastructure/aws/dynamodb-client'
 
 /** DynamoDB response fields consumed by the connector OAuth state adapter. */
 type ConnectorOAuthStateDocumentResponse = {
@@ -52,7 +51,7 @@ export class DynamoDbConnectorOAuthStateStore implements ConnectorOAuthStateStor
     }
     this.tableName = options.tableName
     this.documentClient = options.documentClient ??
-      DynamoDBDocumentClient.from(new DynamoDBClient({}))
+      wrapDynamoDbDocumentClient(createDynamoDbSdkClient({}))
   }
 
   /** Stores encrypted state while rejecting state identifier collisions. */

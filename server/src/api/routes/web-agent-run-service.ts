@@ -855,7 +855,7 @@ function briefBytes(brief: string | undefined): number {
 
 /**
  * Reads Team Agent settings for a Team the viewer can see. The AI cost limit is an amount, so only
- * those who can save the settings read it (ADR 0149); their full-replacement save then keeps it.
+ * those who can save the settings read it (ADR 0149); a save that omits it keeps it.
  *
  * @param principal - Viewer.
  * @param teamId - Team ID.
@@ -891,9 +891,10 @@ export async function updateWebAgentSettings(
 ): Promise<TeamAgentSettingsResponse> {
   requireWorkspaceBusinessWrite(principal)
   const permission = await requireTeamPermission(principal, teamId, 'manager')
-  const requested = readUpdateAgentSettingsRequest(body)
   const store = workItemDependencies.agentRuns
   const before = await store.getSettings(principal.directoryId, teamId)
+  // An omitted cost limit keeps the saved one; the revision check fails the save if it changed since.
+  const requested = readUpdateAgentSettingsRequest(body, before.workItemCostLimitMicroUsd)
   // Briefs belong to the Team's Projects. A manager sees and edits only the briefs of Projects they
   // can view; the others are kept as saved, and briefs of Projects no longer in the Team are dropped.
   const teamProjectIds = new Set(permission.team.projects.map((project) => project.id))
