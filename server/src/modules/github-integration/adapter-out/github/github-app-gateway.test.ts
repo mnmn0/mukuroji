@@ -219,6 +219,8 @@ test('sends a repository dispatch with its own scoped token and classifies GitHu
     { permissions: { contents: 'read', metadata: 'read', pull_requests: 'read' } },
     { repository_ids: [42], permissions: { contents: 'write', metadata: 'read' } },
   ])
+  // The dispatch token is revoked without the caller waiting on it.
+  await new Promise((resolve) => setTimeout(resolve, 0))
   expect(revoked).toEqual(['token ghs_granted', 'token ghs_dispatch'])
 
   // An App without the Contents write permission, or a repository it cannot read, is refused for good.
@@ -240,6 +242,40 @@ test('sends a repository dispatch with its own scoped token and classifies GitHu
   await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', large))
     .rejects.toMatchObject({ code: 'GitHubDispatchPayloadInvalid' })
   expect(requests).toHaveLength(sent)
+})
+
+test('returns a dispatch GitHub took without waiting for the token to be revoked', async () => {
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    // GitHub never answers the revocation.
+    if (init.method === 'DELETE') return await new Promise<Response>(() => undefined)
+    if (new URL(url).pathname === '/repositories/42') return json(200, { id: 42, full_name: 'acme/app', private: true })
+    return new Response(null, { status: 204 })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+
+  expect(await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' })).toBe('acme/app')
+})
+
+test('revokes the installation token that can write when the read token cannot be minted', async () => {
+  const revoked: (string | null)[] = []
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) {
+      if (typeof init.body === 'string') return json(502, {})
+      return json(201, { token: 'ghs_granted', expires_at: '2026-11-28T02:00:00Z', permissions: { contents: 'write' } })
+    }
+    if (init.method === 'DELETE') {
+      revoked.push(new Headers(init.headers).get('Authorization'))
+      return new Response(null, { status: 204 })
+    }
+    return json(200, { id: 42, full_name: 'acme/app', private: true })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+
+  await expect(gateway.readRepositoryName({ installationId: '7', repositoryId: '42', repository: 'acme/app' }))
+    .rejects.toMatchObject({ code: 'GitHubRequestRejected' })
+  expect(revoked).toEqual(['token ghs_granted'])
 })
 
 test('sends a repository dispatch to the name its repository ID has now', async () => {

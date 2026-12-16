@@ -25,10 +25,12 @@ import {
   type StoredAgentDispatch,
 } from '../../modules/agent-runs'
 import {
+  createAuditEventId,
   createMutationAuditEventPut,
   getConfiguredAuditTableName,
+  type AuditEventEntityType,
   type MutationAuditContext,
-} from '../../modules/audit/audit'
+} from '../../modules/audit'
 import { createPersonalCredentialPolicyConditionCheck, decidePersonalCredentialIssuance } from '../../modules/developer-platform'
 import { ProjectDataError } from '../../modules/directory'
 import {
@@ -42,9 +44,9 @@ import {
   createWorkItemRevisionConditionCheck,
   type TeamIssueResponseItem,
 } from '../../modules/work-items'
-import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
+import { WorkspaceAccessError } from '../../modules/workspace-access'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
-import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
+import { developerPlatformDependencies, workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { createCollaborationCommentAuthorizationConditionChecks } from '../shared/collaboration-access'
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
 import {
@@ -143,7 +145,8 @@ async function loadViewableTeamIssue(principal: WorkspacePrincipal, teamId: stri
   try {
     return await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
   } catch (error) {
-    if (error instanceof ProjectDataError && error.code === 'ProjectAccessDenied') {
+    // A Team the caller cannot see answers like a missing one: the same 404 for both.
+    if (error instanceof ProjectDataError && (error.code === 'ProjectAccessDenied' || error.code === 'TeamNotFound')) {
       throw new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
     }
     throw error
@@ -447,7 +450,8 @@ function getPlanningTableName(): string {
  * @param repositoryId - Repository the request names.
  * @param auditContext - Audit context of the request.
  * @returns The dispatch a concurrent request with the same key recorded.
- * @throws AgentDispatchError naming the reason that now blocks the dispatch,
+ * @throws AgentDispatchError `IdempotencyKeyReused` when the key already recorded another request,
+ *   the reason that now blocks the dispatch,
  *   `AgentDispatchRepositoryNotLinked` when the repository's link no longer serves the Work Item,
  *   or a retryable conflict.
  */
@@ -462,12 +466,51 @@ async function explainDispatchCommitFailure(
   const store = workItemDependencies.agentRuns
   const recorded = await store.getDispatch(principal.directoryId, teamId, dispatch.dispatchId)
   if (recorded) return await replayAgentDispatch(recorded, repositoryId, auditContext)
+  await requireIdempotencyKeyUnused(dispatch, auditContext)
   const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issue.id, 'member')
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date(), true)
   const blockedReason = decideAgentDispatchBlock(context.facts)
   if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
   requireDispatchLink(context, repositoryId)
   throw new AgentDispatchError('AgentDispatchConflict', 'The Work Item changed during the request. Retry the dispatch.')
+}
+
+/**
+ * Refuses a key the caller already used for another request. The dispatch's audit event ID comes
+ * from the caller and the Idempotency-Key alone, so when that event exists for another entity (a
+ * dispatch of another Work Item, or another mutation) the transaction failed on it, and retrying
+ * with the same key can never succeed.
+ *
+ * @param dispatch - Dispatch that was not recorded.
+ * @param auditContext - Audit context of the request.
+ * @throws AgentDispatchError `IdempotencyKeyReused` when the key recorded another request.
+ */
+async function requireIdempotencyKeyUnused(
+  dispatch: StoredAgentDispatch,
+  auditContext: MutationAuditContext,
+): Promise<void> {
+  if (getConfiguredAuditTableName() === undefined) return
+  const entity: { type: AuditEventEntityType, id: string } = {
+    type: 'agent-dispatch',
+    id: createAgentDispatchAuditEntityId(dispatch),
+  }
+  const event = await workspaceDependencies.auditEvents.getEvent(
+    dispatch.directoryId,
+    createAuditEventId(auditContext, 'agent-run.dispatched', entity),
+  )
+  if (event !== undefined && event.entity.id !== entity.id) {
+    throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for another request.')
+  }
+}
+
+/**
+ * Names a dispatch in the audit trail.
+ *
+ * @param dispatch - Dispatch.
+ * @returns Audit entity ID of the dispatch.
+ */
+function createAgentDispatchAuditEntityId(dispatch: Pick<StoredAgentDispatch, 'teamId' | 'dispatchId'>): string {
+  return `team/${dispatch.teamId}/agent-dispatch/${dispatch.dispatchId}`
 }
 
 /**
@@ -714,7 +757,8 @@ async function readAgentDispatchContext(
       acceptingNewRuns: settings.acceptNewRuns,
       runtimeAllowed: policy === undefined || isProjectAgentRuntimeAllowed(policy, AGENT_DISPATCH_RUNTIME),
       activeRun: claim !== undefined,
-      ready: isWorkItemReadyForAgentRun({
+      // An archived Work Item is out of the plan; its revision fences an archive that races the dispatch.
+      ready: issue.archivedAt === undefined && isWorkItemReadyForAgentRun({
         statusCategory: issue.statusCategory,
         ...(issue.workflowStatusId === undefined ? {} : { workflowStatusId: issue.workflowStatusId }),
         hasAcceptanceCriteria: hasWorkItemAcceptanceCriteria(issue, settings.acceptanceCriteriaFieldId),
@@ -823,7 +867,7 @@ function createAgentDispatchAuditPut(
     directoryId: dispatch.directoryId,
     eventType: `agent-run.${action}`,
     entityType: 'agent-dispatch',
-    entityId: `team/${dispatch.teamId}/agent-dispatch/${dispatch.dispatchId}`,
+    entityId: createAgentDispatchAuditEntityId(dispatch),
     action,
     ...(sequence === undefined ? {} : { sequence }),
     summary,
