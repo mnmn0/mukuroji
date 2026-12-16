@@ -8,11 +8,9 @@ import {
   CognitoIdentityProviderClient,
   DescribeIdentityProviderCommand,
 } from '@aws-sdk/client-cognito-identity-provider'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { NodeHttpHandler } from '@smithy/node-http-handler'
 import {
   DeleteCommand,
-  DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -43,6 +41,8 @@ import { createEnterpriseSsoAuthenticationMethod } from '../../../enterprise-ide
 import { isWorkspaceMemberRowActive } from '../../../workspace-access'
 import { isRecord } from '../../../../infrastructure/runtime/value-guards'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../../../infrastructure/aws/dynamodb-client'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 /**
  * API Gateway WebSocket event の request context です。
@@ -268,9 +268,9 @@ export type RealtimeEnterpriseAccess = {
   workspaceRoleSuppressed: boolean
 }
 
-const dynamoDbClient = new DynamoDBClient({ region: getAwsRegion() })
-const cognitoClient = new CognitoIdentityProviderClient({ region: getAwsRegion() })
-const documentClient = DynamoDBDocumentClient.from(dynamoDbClient, {
+const dynamoDbClient = createDynamoDbSdkClient({ region: getAwsRegion() })
+const cognitoClient = createAwsSdkClient(CognitoIdentityProviderClient, { region: getAwsRegion() })
+const documentClient = wrapDynamoDbDocumentClient(dynamoDbClient, {
   marshallOptions: { removeUndefinedValues: true },
 })
 const managementApiClients = new Map<string, ApiGatewayManagementApiClient>()
@@ -1661,7 +1661,7 @@ function getManagementApiClient(endpoint: string) {
     return existing
   }
 
-  const client = new ApiGatewayManagementApiClient({
+  const client = createAwsSdkClient(ApiGatewayManagementApiClient, {
     endpoint,
     region: getAwsRegion(),
     // A stalled connection must not hold the API request that publishes a change signal.

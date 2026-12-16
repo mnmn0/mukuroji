@@ -1,6 +1,5 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   QueryCommand,
 } from '@aws-sdk/lib-dynamodb'
 import type {
@@ -8,6 +7,7 @@ import type {
 } from '../../application/ports/scim-group-job-worker-dependencies'
 import { WorkspaceAccessError } from '../../../workspace-access'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../../../infrastructure/aws/dynamodb-client'
 
 /**
  * Project directory を直接読む SCIM deprovisioning guard です。
@@ -90,7 +90,7 @@ export class DynamoDbEnterpriseScimProjectManagerGuard
 }
 
 function createDocumentClient() {
-  return DynamoDBDocumentClient.from(new DynamoDBClient({}), {
+  return wrapDynamoDbDocumentClient(createDynamoDbSdkClient({}), {
     marshallOptions: { removeUndefinedValues: true },
   })
 }

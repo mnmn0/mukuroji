@@ -7,6 +7,8 @@
     "github-deploy.ts",
     "github-deploy.test.ts",
     "seed-demo-data.ts",
-    "seed-demo-data.test.ts"
+    "seed-demo-data.test.ts",
+    "check-aws-sdk-client-construction.ts",
+    "check-aws-sdk-client-construction.test.ts"
   ]
 }
