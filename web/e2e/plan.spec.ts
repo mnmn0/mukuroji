@@ -1024,6 +1024,24 @@ test('Issue #866: opens a view saved on the old Team list with its filters and c
   await expect(page.getByTestId('task-view-toolbar').locator('.bg-amber-50')).toHaveCount(0)
 })
 
+test('Issue #866: says when the Workspace members cannot be read and reads them again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  let membersFail = true
+  await page.route('**/api/workspace/access', (route) => membersFail
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fulfill({ status: 403, json: { message: 'Forbidden' } }))
+  await page.goto('/teams/core-team/tasks')
+
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  const notice = page.getByTestId('plan-views-members-error')
+  await expect(notice).toContainText('メンバーを読めなかった')
+  membersFail = false
+  await notice.getByRole('button', { name: '再読み込み' }).click()
+  // A member who may not list the Workspace is not told about it.
+  await expect(notice).toHaveCount(0)
+})
+
 test('Issue #866: shows the standard plan while saved views cannot be read, and opens them after a retry', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
