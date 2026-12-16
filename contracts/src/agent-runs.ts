@@ -802,8 +802,11 @@ export type UpdateAgentSettingsRequest = {
   requireAcceptanceCriteria?: boolean
   /** Custom field that holds acceptance criteria; omitted means none. */
   acceptanceCriteriaFieldId?: string
-  /** Whether Work Items with external, unchecked text are not ready; omitted means false. */
-  requireOriginReview?: boolean
+  /**
+   * Whether Work Items with external, unchecked text are not ready. Required: a save that leaves it out
+   * is refused with `validation_failed`, so a client that does not know the setting cannot turn it off.
+   */
+  requireOriginReview: boolean
   /** Team agent brief in Markdown; omitted or empty removes it. */
   brief?: string
   /** Agent briefs per Project ID; omitted means none. */

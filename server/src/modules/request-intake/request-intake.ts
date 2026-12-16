@@ -153,6 +153,8 @@ export type RequestLinkResolution = {
 export type RequestIntakeActor = {
   /** Workspace member または service の安定 ID です。 */
   id: string
+  /** Workspace の guest として送ったかどうかです。guest の依頼は社外由来として Triage に入ります。 */
+  guest?: boolean
 }
 
 /** Anonymous submit/upload の abuse 制御 context です。 */
@@ -2142,7 +2144,7 @@ export class DynamoDbRequestIntakeClient implements RequestIntakeClient {
     const baseTriageEntry = createFormTriageEntry(
       session.workspaceId,
       submission,
-      resolution.accessMode,
+      resolution.accessMode === 'public' || requester?.guest === true,
     )
     const confirmationMessage = resolveLocalizedText(
       version.snapshot.definition.confirmation.message,
@@ -4027,13 +4029,14 @@ function resolveLocalizedText(
  *
  * @param workspaceId - Workspace that owns the submission and target Team.
  * @param submission - Canonical Request submission and immutable Form snapshot.
- * @param accessMode - Capability mode used to classify the external requester.
+ * @param requesterIsGuest - Whether the requester is outside the Workspace: an anonymous public link,
+ *   or a Workspace guest signed in to an authenticated link.
  * @returns A normalized pending Triage Entry owned by the saved routing Team.
  */
 function createFormTriageEntry(
   workspaceId: string,
   submission: StoredRequestSubmission,
-  accessMode: RequestFormAccessMode,
+  requesterIsGuest: boolean,
 ): TriageEntry {
   const preview = createFormTriagePreview(submission)
   const permission: TriageEntry['permission'] = {
@@ -4080,7 +4083,7 @@ function createFormTriageEntry(
     requester: {
       displayName: submission.requesterEmail ?? 'Request Form requester',
       ...(submission.requesterEmail ? { email: submission.requesterEmail } : {}),
-      guest: accessMode === 'public',
+      guest: requesterIsGuest,
     },
     receivedAt: submission.createdAt,
     lastActivityAt: submission.createdAt,

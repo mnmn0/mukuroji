@@ -18,7 +18,7 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
 - Work Item は文面の出どころ `origin` を持つ。`member`（Workspace のメンバーが書いた）、`external-request`（社外の人の依頼）、
   `imported`（ほかの仕組みからの写し）の 3 種類で、社外の 2 種類は運んできた channel を `channel` に持つ。channel は受付の
   channel か、連携先（GitHub issue など）を表す `connector`。
-- 出どころは起票のときに受付の Entry から決める。`form` は依頼者が guest（公開リンク）なら `external-request`、
+- 出どころは起票のときに受付の Entry から決める。`form` は依頼者が guest（公開リンクの匿名の依頼か、認証つきリンクに Workspace の guest としてサインインした依頼）なら `external-request`、
   それ以外は `member`。`manual-handoff` は `member`。`email` は `external-request`。`chat`・`webhook`・`agent-run` は `imported`。
   決め方は contracts の `deriveTriageWorkItemOrigin` 1 か所に置く。
 - 連携先との同期（connector sync）が title か description を実際に変えたら、その本文は社外で書かれたものなので、同じ更新で
@@ -64,8 +64,12 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
   人が読むまで agent は社外の文面のタスクに着手しない（本文の読み取りは止めない）。
 - Public API の Work Item schema と developer export の行に必須の `origin` が、Agent context に `requireOriginReview` が増える
   （まだ deploy していないので移行は要らない）。初回 deploy に含めるので、出どころの記録がない受付由来の Work Item は残らない。
-- deploy 後にこの変更より前の版へ切り戻すと、その間の連携同期や Public API の更新は確認を外さない。戻した後に
-  `requireOriginReview` を on にしている Team は、その間に本文が変わった社外由来の Work Item を確かめ直す。
+- この変更より前の版は一度も deploy しておらず、初回 deploy の版がこの変更を含むので、出どころを扱わない版へは
+  切り戻せない（切り戻し先にしない）。出どころを持たない版で受付の起票や本文の書き換えが起きると、社外由来の Work Item が
+  `member` に見えたり確認が残ったりして、後から直す手段がないため。以後の版でも出どころの保存と確認の失効は外さない。
+- Workspace の guest が認証つきリンクのフォームで送った依頼も、匿名の依頼と同じく社外の依頼（`external-request`）にする。
+- Team の Agent settings の保存は全項目の置き換えなので、`requireOriginReview` を送らない保存は 400 で拒否する
+  （この設定を知らない画面が保存しても、管理者が on にした設定を off に戻さないため）。
 - 受付に新しい channel を足すときは `deriveTriageWorkItemOrigin` と `isStoredWorkItemOrigin` の channel 一覧を直す。
 - 連携先を足したメンバーの Work Item も、連携先で本文が変わると `imported` になり、確かめ直しが要る。
 - agent 自身が Public API で書いた本文（作成・更新）は `member` のまま。agent が読んだ社外の文面を書き写す場合は区別できない。

@@ -2628,39 +2628,39 @@ describe('Web Agent Run routes', () => {
     expect(await read.json()).toMatchObject({ revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false })
     const keyed = { ...headers, 'Idempotency-Key': 'settings-1' }
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(saved.status).toBe(200)
     const savedBody = await saved.json()
     expect(savedBody).toMatchObject({ revision: 1, leaseMinutes: 60 })
     // A retry after a lost response replays the committed save.
     const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toEqual(savedBody)
     const changedRetry = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(changedRetry.status).toBe(409)
     // Reusing the key for a different save against the current revision is a conflict, not a second save.
     const reusedKey = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(reusedKey.status).toBe(409)
     const stale = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(stale.status).toBe(409)
     // An older key stays spent after a later save with another key.
     const later = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-2' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 90, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 90, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(later.status).toBe(200)
     const olderKey = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, requireOriginReview: false }),
     })
     expect(olderKey.status).toBe(409)
     const current = await app.request('http://localhost/api/teams/core-team/agent-settings', { headers })
@@ -2670,7 +2670,7 @@ describe('Web Agent Run routes', () => {
   test('saves ready statuses and briefs and returns them to agents', async () => {
     configureUnstartedAssignedWorkItem({ role: 'manager' })
     const body = {
-      expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
+      expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false,
       readyStatusIds: ['ready'], brief: 'Run bun test before a PR.', projectBriefs: { refero: 'Add a story for each UI change.' },
     }
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
@@ -2685,7 +2685,7 @@ describe('Web Agent Run routes', () => {
     const cleared = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-clear' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     const clearedBody = await cleared.json()
     expect(clearedBody).toMatchObject({ revision: 2, readyStatusIds: [], projectBriefs: {} })
@@ -2694,6 +2694,12 @@ describe('Web Agent Run routes', () => {
       method: 'PUT', headers, body: JSON.stringify({ ...body, expectedRevision: 2, readyStatusIds: ['ready', 'ready'] }),
     })
     expect(invalid.status).toBe(400)
+    // A save that leaves out the origin check is refused, so a screen that does not know it cannot turn it off.
+    const withoutOriginReview = await app.request('http://localhost/api/teams/core-team/agent-settings', {
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+    })
+    expect(withoutOriginReview.status).toBe(400)
+    expect(await withoutOriginReview.json()).toMatchObject({ code: 'validation_failed', message: 'requireOriginReview must be a boolean.' })
   })
 
   test('lets only a Workspace administrator read and save the Workspace agent defaults', async () => {
@@ -2743,7 +2749,7 @@ describe('Web Agent Run routes', () => {
     const own = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'team-own' },
-      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, brief: 'Team rules.' }),
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, brief: 'Team rules.' }),
     })
     expect(await own.json()).toMatchObject({ revision: 1, leaseMinutes: 20, brief: 'Team rules.', workspaceBrief: brief })
     expect(await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))
@@ -2751,7 +2757,7 @@ describe('Web Agent Run routes', () => {
     await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'team-no-brief' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))
       .toMatchObject({ brief, revision: 2 })
@@ -2779,7 +2785,7 @@ describe('Web Agent Run routes', () => {
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-visible' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(saved.status).toBe(200)
     expect((await saved.json()).projectBriefs).toEqual({ refero: 'Edited brief' })
@@ -2791,19 +2797,19 @@ describe('Web Agent Run routes', () => {
     const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-visible' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toMatchObject({ revision: 2, projectBriefs: { refero: 'Edited brief' } })
     if (current) store.state.settings.set(`${workspaceId}|core-team`, current)
     const denied = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { secret: 'Overwrite' } }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { secret: 'Overwrite' } }),
     })
     expect(denied.status).toBe(403)
     expect(store.state.settings.get(`${workspaceId}|core-team`)?.projectBriefs.secret).toBe('Hidden brief')
     // Briefs must name a Project of the Team, and briefs of Projects that left the Team are dropped.
     const outside = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { elsewhere: 'Brief' } }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { elsewhere: 'Brief' } }),
     })
     expect(outside.status).toBe(400)
     const stale = store.state.settings.get(`${workspaceId}|core-team`)
@@ -2811,7 +2817,7 @@ describe('Web Agent Run routes', () => {
     const dropped = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-drop' },
-      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(dropped.status).toBe(200)
     expect(store.state.settings.get(`${workspaceId}|core-team`)?.projectBriefs).toEqual({ refero: 'Edited brief', secret: 'Hidden brief' })
@@ -2823,7 +2829,7 @@ describe('Web Agent Run routes', () => {
     expect(read.status).toBe(200)
     expect(await read.json()).toMatchObject({ canManage: false })
     const response = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(response.status).toBe(403)
   })

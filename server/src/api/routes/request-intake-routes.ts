@@ -134,7 +134,7 @@ async function authorizeRequestLink(
   if (principal.directoryId !== resolution.workspaceId) {
     throw new RequestIntakeError(404, 'RequestFormUnavailable', 'Request form is unavailable.')
   }
-  return { id: principal.userKey }
+  return { id: principal.userKey, ...(principal.workspaceRole === 'guest' ? { guest: true } : {}) }
 }
 
 /**

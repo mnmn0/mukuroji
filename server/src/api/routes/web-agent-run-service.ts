@@ -888,6 +888,11 @@ export async function updateWebAgentSettings(
   requireWorkspaceBusinessWrite(principal)
   const permission = await requireTeamPermission(principal, teamId, 'manager')
   const requested = readUpdateAgentSettingsRequest(body)
+  // Saving replaces every setting, so a body that leaves out the origin check is refused rather than
+  // read as off: a screen that does not know the setting must not turn a manager's choice off.
+  if (!isRecord(body) || typeof body.requireOriginReview !== 'boolean') {
+    throw new AgentRunError('validation_failed', 'requireOriginReview must be a boolean.', { pointer: '/requireOriginReview' })
+  }
   const store = workItemDependencies.agentRuns
   const before = await store.getSettings(principal.directoryId, teamId)
   // Briefs belong to the Team's Projects. A manager sees and edits only the briefs of Projects they
