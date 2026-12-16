@@ -53,15 +53,18 @@ describe('findAwsSdkClientConstructions', () => {
       "import { DynamoDBClient, DynamoDBClient as D } from '@aws-sdk/client-dynamodb'",
       "import * as ddb from '@aws-sdk/client-dynamodb'",
       "import { createAwsSdkClient, createAwsSdkClient as build } from './aws-sdk-client'",
+      "import * as aws from './aws-sdk-client'",
       'createAwsSdkClient(DynamoDBClient, {})',
       'createAwsSdkClient(D, {})',
       'build(ddb.DynamoDBClient, {})',
+      'aws.createAwsSdkClient(DynamoDBClient, {})',
     ].join('\n')
 
     expect(findAwsSdkClientConstructions('server/src/infrastructure/aws/x.ts', source)).toEqual([
-      { path: 'server/src/infrastructure/aws/x.ts', line: 4, construction: 'createAwsSdkClient(DynamoDBClient' },
-      { path: 'server/src/infrastructure/aws/x.ts', line: 5, construction: 'createAwsSdkClient(D' },
-      { path: 'server/src/infrastructure/aws/x.ts', line: 6, construction: 'build(ddb.DynamoDBClient' },
+      { path: 'server/src/infrastructure/aws/x.ts', line: 5, construction: 'createAwsSdkClient(DynamoDBClient' },
+      { path: 'server/src/infrastructure/aws/x.ts', line: 6, construction: 'createAwsSdkClient(D' },
+      { path: 'server/src/infrastructure/aws/x.ts', line: 7, construction: 'build(ddb.DynamoDBClient' },
+      { path: 'server/src/infrastructure/aws/x.ts', line: 8, construction: 'aws.createAwsSdkClient(DynamoDBClient' },
     ])
   })
 })
