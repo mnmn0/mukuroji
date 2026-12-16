@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { AUTOMATION_SCHEMA_VERSION, type BulkOperation, type BulkOperationPreview, type BulkOperationRequest } from '@mukuroji/contracts'
+import { planRowFixtures } from '../src/features/plan/fixtures'
 import { createPlanBulkHandlers } from '../src/features/plan/mutations/usePlanBulkEdit'
 import { TeamIssuesApiError } from '../src/issues/api/errors'
 import { createMutationRequestRunner } from '../src/shared/api/mutationHeaders'
@@ -64,5 +65,35 @@ describe('createPlanBulkHandlers', () => {
       expect(error).toBeInstanceOf(Error)
       expect(error).not.toBeInstanceOf(TeamIssuesApiError)
     }
+  })
+
+  test('sends an apply again after its lines left the plan, when the first answer never came', async () => {
+    const shownRow = planRowFixtures[0]
+    if (!shownRow) throw new Error('The plan fixtures have no line.')
+    const sentRequest: BulkOperationRequest = {
+      ...request,
+      items: [{ teamId: shownRow.workItem.teamId, workItemId: shownRow.workItem.id, expectedRevision: shownRow.workItem.revision }],
+    }
+    const sentApplies = new Set<string>()
+    const options = {
+      accessToken: undefined,
+      guardEnterpriseSession: <Result>(pending: Promise<Result>) => pending,
+      refresh: async () => undefined,
+      t: createTranslator('en'),
+    }
+    const runner = createMutationRequestRunner()
+    // The first send passes the plan's check and fails later, as a lost answer would.
+    const first = await createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, sentApplies)
+      .apply(sentRequest, preview)
+      .then(() => undefined, (reason: unknown) => reason)
+    expect(first).not.toBeInstanceOf(TeamIssuesApiError)
+
+    // The plan is read again without the line, yet the same request may still be sent.
+    const reloaded = createPlanBulkHandlers({ ...options, rows: [] }, runner, sentApplies)
+    const again = await reloaded.apply(sentRequest, preview).then(() => undefined, (reason: unknown) => reason)
+    expect(again).toBeInstanceOf(Error)
+    expect(again).not.toBeInstanceOf(TeamIssuesApiError)
+    // Another request for a line off the plan is still held back.
+    await expect(reloaded.apply({ ...sentRequest, action: { type: 'archive', archived: false } }, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
   })
 })
