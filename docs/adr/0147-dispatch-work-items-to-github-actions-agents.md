@@ -63,22 +63,23 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    （server の `WEB_APP_ORIGINS` が空。workflow が交換に行く `origin` を渡せないので、claim を取る前に断る）→
    `no-linked-repository` → `not-assignee` →
    `no-edit-access`（Work Item を編集できない）→ `personal-credentials-disabled` → `not-accepting-runs` → `runtime-not-allowed`（Project が `claude-code` を許していない）→
-   `active-run` → `not-ready`（`start_task` と同じ Ready 条件）→ `dispatch-pending`。
+   `active-run` → `not-ready`（`start_task` と同じ Ready 条件。アーカイブ済みの Work Item もここで断る）→ `dispatch-pending`。
    候補の repository は、Work Item の Team に Project なしで link されたものと、Work Item の Project に link されたものである。
    dispatch は assignee 本人だけができる。agent は dispatcher の個人 API key で動き、Run の actor は assignee と一致しないと
    始まらないからである。
 5. route は Cognito session の内部 API とする。
    - `GET /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatch-options`: Work Item の viewer に
-     `{ available, blockedReason?, repositories[] }` を返す。Work Item がないときも、Team や Project を見られないときも
-     同じ `404` にして、見られない Work Item があることを答えない。Enterprise の呼び出し元の `no-edit-access` は、POST の route が
+     `{ available, blockedReason?, repositories[] }` を返す。Work Item や Team がないときも、Team や Project を見られないときも
+     同じ `404`（`Issue was not found.`）にして、見られない Work Item があることを答えない。Enterprise の呼び出し元の `no-edit-access` は、POST の route が
      `work-items.write` から導く Project の member 権限（Project の Work Item はその Project、Project のない Work Item は Team の
      `teams.write` か Team のどれかの Project）と同じ条件で判定する。
    - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId }`、`Idempotency-Key` 必須。
      Work Item の member 権限を求め、同じ判定で断る（`409 AgentDispatchBlocked` と `blockedReason`）。応答は `201`
      `{ dispatch: { dispatchId, repository, state, createdAt }, actionsUrl }`。
    Enterprise の権限は `work-items.read` / `work-items.write`。Software factory を外した deploy では既存の gate が `503` で断る。
-6. 同じ Idempotency-Key の再送は記録済みの dispatch を返し、GitHub に送り直さない。別の repository への再送は
-   `409 IdempotencyKeyReused`。GitHub が受け取らなかった dispatch は `failed` にして claim を外し、audit event
+6. 同じ Idempotency-Key の再送は記録済みの dispatch を返し、GitHub に送り直さない。別の repository への再送と、
+   同じ key を別の Work Item などほかの要求に使ったときは `409 IdempotencyKeyReused`（audit event の ID が key から決まるので、
+   予約の transaction が audit の put で失敗したら、その ID の event が別の entity のものかを読んで見分ける）。GitHub が受け取らなかった dispatch は `failed` にして claim を外し、audit event
    `agent-run.dispatch-failed` を書く。応答は拒否なら `502 AgentDispatchGitHubRejected`、到達できなければ
    `503 AgentDispatchGitHubUnavailable`。同じ key の再送は `409 AgentDispatchFailed` にし、利用者は新しい key で送り直す。
    audit event の ID は key から決まるので、同じ key で記録し直すと audit の put が衝突するためである。GitHub が実は受け取って
@@ -102,8 +103,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 8. GitHub App の Repository permissions は Contents を Read and write にする。`repository_dispatch` に必要で、Software factory を
    使う deploy だけが変える。既存の App は install 先で権限の変更を承認するまで dispatch が拒否される（`502`）。
    書ける token は dispatch のたびにその repository だけ（`repository_ids`）・Contents write と Metadata read だけで発行し、
-   送ったら失効させる。同期や読み取りに使い回す installation token は、installation の権限をすべて `read` に下げて発行し直し
-   （下げる前の token は失効させる）、Contents write を持たない。
+   送ったら失効させる。失効は待たずに結果を返し、GitHub が受け取った dispatch の確定を失効の遅れで止めない（失効しそこねた
+   token も 1 時間で切れる）。同期や読み取りに使い回す installation token は、installation の権限をすべて `read` に下げて発行し直し
+   （下げる前の token は、下げた token を発行できなかったときも失効させる）、Contents write を持たない。
 9. Agent Run の整合性検査は 2 種類の行を `agent-dispatch` / `agent-dispatch-claim` として見分け、件数 `dispatches` に数え、
    内容は検査しない（Agent settings と同じ扱い）。tenant の export と削除は、行の `workspaceId` で AgentRunsTable の他の行と
    同じように見つける。
@@ -128,14 +130,21 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 
 ## 結果
 
-- AWS の追加は DynamoDB の数行の書き込みと GitHub への HTTPS 1 回だけで、新しい table・index・queue・Lambda はない。API の
-  IAM も変えない（AgentRunsTable の既存の読み書き権限と外向きの HTTPS）。
+- AWS の追加は DynamoDB の数行の書き込みと GitHub への数回の HTTPS だけで、新しい table・index・queue・Lambda はない。API の
+  IAM も変えない（AgentRunsTable の既存の読み書き権限と外向きの HTTPS）。`repository_dispatch` の POST は 1 回だが、
+  1 回の dispatch で GitHub に送る HTTPS は、読み取り用 token が cache にあれば名前の読み取り・送信用 token の発行・POST・
+  token の失効の通常 4 回（失効は待たない）で、cache がなければ読み取り用 token の発行（権限を下げた発行し直しと失効を含め
+  最大 3 回）が加わる。API の Lambda の 20 秒はこの合計で見積もる。
 - AgentRunsTable の TTL 属性は usage の行だけでなく dispatch の行も使う。TTL は table に 1 つなので CDK の資源は変えず、
   定義の comment だけを直す。
 - 同じ Work Item は 30 分に 1 回しか dispatch できない。workflow が起動しなかったときは claim が切れるまで待つ
   （GitHub が拒否したときはすぐ外れる）。
 - dispatch を記録してから結果を書くまでの間に API が落ちると、dispatch は `sending` のまま残る。同じ key の再送は送り直さずに
   `failed` にして claim を外すので、利用者は新しい key で渡し直す。再送しなければ 30 分後に claim が切れる。
+- GitHub が受け取ったのに応答を失うと、mukuroji は結果を確定できず、その dispatch は `failed` になって claim が外れる。
+  利用者が新しい key で渡し直して GitHub がまた受け取れば、同じ Work Item の workflow が 2 つ起動しうる。最初の dispatch は
+  `failed` なので交換で断られ、credential は 1 つしか出ないが、起動した workflow の実行時間は取り消せない。GitHub の
+  `repository_dispatch` に重複を除く仕組みがないため、この頻度の低い二重起動は受け入れる。
 - workflow が GitHub の応答より先に交換を試すと、まだ `sending` なので断られる。workflow の起動には通常数秒以上かかり、
   `dispatched` への更新は応答の直後に書くため、頻度は低いと見て受け入れる。
 - repository の名前を変えても、dispatch は repository ID の今の名前に届く。古い名前を別の repository が使っていても、そちらには

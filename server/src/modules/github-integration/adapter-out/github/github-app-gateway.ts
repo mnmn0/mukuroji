@@ -465,7 +465,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
         { event_type: eventType, client_payload: clientPayload },
       )
     } finally {
-      await this.revokeInstallationToken(token.token)
+      // Not awaited, so a slow revocation cannot keep the caller from confirming an event GitHub
+      // took. Revoking never throws, and a token left unrevoked expires within the hour.
+      void this.revokeInstallationToken(token.token)
     }
     if (DISPATCH_REJECTED_STATUSES.includes(response.status)) {
       throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', `GitHub refused the repository dispatch (${response.status}).`, {
@@ -1054,8 +1056,12 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (readPermissions !== undefined) {
       // The installation can write (Contents, for repository_dispatch); keep only a read token.
       const granted = minted
-      minted = await this.mintInstallationToken(installationId, { permissions: readPermissions })
-      await this.revokeInstallationToken(granted.token)
+      try {
+        minted = await this.mintInstallationToken(installationId, { permissions: readPermissions })
+      } finally {
+        // The token that can write is revoked even when the read token could not be minted.
+        await this.revokeInstallationToken(granted.token)
+      }
     }
     this.tokens.set(installationId, { token: minted.token, expiresAt: minted.expiresAt })
     return minted.token
