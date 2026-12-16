@@ -176,6 +176,10 @@ export function BulkOperationToolbar({
   const [operation, setOperation] = useState<BulkOperation | undefined>(initialOperation)
   const [activeTaskActionRequest, setActiveTaskActionRequest] = useState(taskActionRequest)
   const [errorMessage, setErrorMessage] = useState<string>()
+  // An apply whose answer never arrived may have been saved. Its preview stays offered whatever
+  // is selected now, so the same request can be sent again and the server can return the stored
+  // operation instead of the selection having to rebuild it.
+  const [unconfirmedApply, setUnconfirmedApply] = useState(false)
   const [busyState, setBusyState] = useState<
     'preview' | 'apply' | 'resume' | 'retry' | 'undo'
   >()
@@ -210,7 +214,7 @@ export function BulkOperationToolbar({
   )
   const isPreviewRequestCurrent = !previewedRequest ||
     isBulkOperationPreviewRequestCurrent(previewedRequest, request)
-  const activePreview = isPreviewRequestCurrent ? preview : undefined
+  const activePreview = isPreviewRequestCurrent || unconfirmedApply ? preview : undefined
   const requestReady = request !== undefined
   const mutationsAvailable = !readOnly && Boolean(onPreview && onApply)
 
@@ -219,6 +223,7 @@ export function BulkOperationToolbar({
     setPreviewedRequest(undefined)
     setOperation(undefined)
     setErrorMessage(undefined)
+    setUnconfirmedApply(false)
   }, [])
 
   /** Dismisses preview state and cancels an accepted action that has not applied. */
@@ -287,6 +292,7 @@ export function BulkOperationToolbar({
       setPreviewedRequest(request)
       setPreview(nextPreview)
       setOperation(undefined)
+      setUnconfirmedApply(false)
       if (!nextPreview.canApply && activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           kind: 'preview-rejected',
@@ -333,6 +339,7 @@ export function BulkOperationToolbar({
     try {
       const nextOperation = await onApply(previewedRequest, activePreview)
       setOperation(nextOperation)
+      setUnconfirmedApply(false)
       if (activeTaskActionRequest) {
         onTaskActionOperationComplete?.(activeTaskActionRequest, nextOperation)
         setActiveTaskActionRequest(undefined)
@@ -340,6 +347,7 @@ export function BulkOperationToolbar({
       onOperationComplete?.(nextOperation)
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
+      setUnconfirmedApply(true)
       if (activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           error,
