@@ -44,11 +44,13 @@ export type PlanBulkHandlers = Omit<BulkOperationHandlers, 'apply'> & {
  *
  * @param options - Session, session policy, lines shown, and how to read the plan again.
  * @param runner - Runner that keeps one idempotency key per repeated request.
+ * @param sentApplies - Applies already sent from this plan, kept across reloads of the lines.
  * @returns Preview, apply, retry, and undo handlers for the bulk toolbar.
  */
 export function createPlanBulkHandlers(
   { accessToken, guardEnterpriseSession, rows, refresh, t }: PlanBulkEditOptions,
   runner: MutationRequestRunner,
+  sentApplies: Set<string> = new Set(),
 ): PlanBulkHandlers {
   const shown = new Set(rows.map((row) => `${row.workItem.teamId}\u0000${row.workItem.id}`))
 
@@ -73,7 +75,11 @@ export function createPlanBulkHandlers(
   return {
     ...handlers,
     apply: async (request, preview, resumedOperation) => {
-      if (!resumedOperation) requireShown(request.items)
+      // A request sent before may have been saved even if its answer was lost, and the lines it
+      // moved may have left the plan since. Sending it again returns the stored operation.
+      const sentKey = `${preview.operationToken}\u0000${JSON.stringify(request)}`
+      if (!resumedOperation && !sentApplies.has(sentKey)) requireShown(request.items)
+      sentApplies.add(sentKey)
       return handlers.apply(request, preview)
     },
     preview: async (request) => {
@@ -93,9 +99,10 @@ export function createPlanBulkHandlers(
  */
 export function usePlanBulkEdit(options: PlanBulkEditOptions): PlanBulkHandlers {
   const [runner] = useState(() => createMutationRequestRunner())
+  const [sentApplies] = useState(() => new Set<string>())
   const { accessToken, guardEnterpriseSession, rows, refresh, t } = options
   return useMemo(
-    () => createPlanBulkHandlers({ accessToken, guardEnterpriseSession, rows, refresh, t }, runner),
-    [accessToken, guardEnterpriseSession, refresh, rows, runner, t],
+    () => createPlanBulkHandlers({ accessToken, guardEnterpriseSession, rows, refresh, t }, runner, sentApplies),
+    [accessToken, guardEnterpriseSession, refresh, rows, runner, sentApplies, t],
   )
 }
