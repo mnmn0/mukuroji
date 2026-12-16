@@ -26,6 +26,7 @@ import { createConfiguredTimesheetReminderRevalidator } from './timesheet-remind
 import { createConfiguredPlanningMilestoneNotificationRevalidator } from './planning-milestone-notifications'
 import { createConfiguredGitHubPullRequestNotificationRevalidator } from './github-pull-request-notifications'
 import { createConfiguredWeeklyReportReminderRevalidator } from './weekly-report-reminders'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /**
  * Validates the deploy-time application origin used for Email deep links.
@@ -105,14 +106,14 @@ export function createProductionEmailNotificationHandler(): () => Promise<number
     planningMilestones: createConfiguredPlanningMilestoneNotificationRevalidator(environment.PLANNING_TABLE_NAME?.trim(), documentClient),
     githubPullRequests: createConfiguredGitHubPullRequestNotificationRevalidator(environment.PLANNING_TABLE_NAME?.trim(), documentClient),
   })
-  const ses = new SESv2Client({ region })
+  const ses = createAwsSdkClient(SESv2Client, { region })
   // Bounce and complaint events reach the feedback job only through this configuration set.
   const configurationSetName = environment.NOTIFICATION_EMAIL_CONFIGURATION_SET?.trim()
   const suppressions = new DynamoDbEmailSuppressionStore(documentClient, tableName)
   const senderOptions = {
     sender, appOrigin,
     readLocale: createMemberNotificationLocaleReader(new DynamoDbProjectDirectoryClient(undefined, documentClient)),
-    readRecipient: createCognitoEmailRecipientReader(documentClient, workspaceAccessTableName, userPoolId, new CognitoIdentityProviderClient({ region })),
+    readRecipient: createCognitoEmailRecipientReader(documentClient, workspaceAccessTableName, userPoolId, createAwsSdkClient(CognitoIdentityProviderClient, { region })),
     readSuppression: (delivery: ChannelDelivery, signal: AbortSignal) => suppressions.readActive(delivery.recipientKey, signal),
     async sendEmail(message: EmailMessage, signal: AbortSignal) {
       await ses.send(new SendEmailCommand({

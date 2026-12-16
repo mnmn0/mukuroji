@@ -13,6 +13,7 @@ import {
   type AuditExportEventReader,
   type AuditExportService,
 } from '../../modules/audit/audit-export'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /**
  * Creates the audit export service when its bucket and queue are configured.
@@ -38,7 +39,7 @@ export function createConfiguredAuditExportService(
   if (!bucketName || !queueUrl) return undefined
   return createAuditExportService({
     store: new S3AuditExportStore({
-      client: new S3Client({ region: loadServerConfig(environment).awsRegion }),
+      client: createAwsSdkClient(S3Client, { region: loadServerConfig(environment).awsRegion }),
       bucketName,
     }),
     queue: new SqsAuditExportQueue(createSqsClient(), queueUrl),

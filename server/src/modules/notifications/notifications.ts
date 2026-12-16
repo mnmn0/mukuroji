@@ -1,11 +1,11 @@
 import {
   CreateTableCommand,
   DescribeTableCommand,
-  DynamoDBClient,
+  type DynamoDBClient,
   waitUntilTableExists,
 } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -33,6 +33,7 @@ import {
 } from './domain/notification-routing'
 import { normalizePersonalReminderDays, reminderDaysEqual } from './domain/reminder-days'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
 
 export { NotificationError }
 
@@ -384,7 +385,7 @@ export class DynamoDbNotificationsClient implements NotificationClient {
     const endpoint = getConfiguredDynamoDbEndpoint()
     this.tableName = requireText(tableName, 'Notifications table name')
     this.statusIndexName = requireText(statusIndexName, 'Notifications status index name')
-    this.dynamoDbClient = dynamoDbClient ?? new DynamoDBClient({
+    this.dynamoDbClient = dynamoDbClient ?? createDynamoDbSdkClient({
       region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'us-east-1',
       ...(endpoint
         ? {
@@ -396,7 +397,7 @@ export class DynamoDbNotificationsClient implements NotificationClient {
           }
         : {}),
     })
-    this.documentClient = documentClient ?? DynamoDBDocumentClient.from(this.dynamoDbClient, {
+    this.documentClient = documentClient ?? wrapDynamoDbDocumentClient(this.dynamoDbClient, {
       marshallOptions: { removeUndefinedValues: true },
     })
     this.bootstrapLocalTable = bootstrapLocalTable
