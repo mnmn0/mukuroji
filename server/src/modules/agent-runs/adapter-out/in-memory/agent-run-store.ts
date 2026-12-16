@@ -50,6 +50,7 @@ import {
   type AgentRunFinishedPage,
   type AgentRunPage,
   type AgentRunReportPage,
+  type AgentSettingsReceipt,
   type AgentRunStore,
   type AgentRunTransactItem,
   type AgentRunTriageOutboxEntry,
@@ -169,8 +170,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }, 'in-memory-agent-runs')
   /** Effects of the items this store produced. */
   readonly #effects = new WeakMap<AgentRunTransactItem, InMemoryEffect>()
-  /** Settings each committed save key produced, by Team and key. */
-  readonly #settingsReceipts = new Map<string, AgentSettings>()
+  /** Receipt of each committed settings save key: the settings it produced and whether it omitted the limit, by Team and key. */
+  readonly #settingsReceipts = new Map<string, AgentSettingsReceipt>()
   /** Workspace defaults each committed save key produced, by Workspace and key. */
   readonly #workspaceDefaultsReceipts = new Map<string, WorkspaceAgentDefaults>()
   /** Project agent policy each committed save key produced, by Team and key. */
@@ -271,7 +272,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const receiptKey = `${settingsKey}|${mutationKey}`
     const receipt = this.#settingsReceipts.get(receiptKey)
     if (receipt) {
-      if (isSameSettingsSave(receipt, update)) return structuredClone(receipt)
+      if (isSameSettingsSave(receipt, update)) return structuredClone(receipt.settings)
       throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different settings save.')
     }
     const current = await this.getSettings(directoryId, teamId)
@@ -280,7 +281,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     }
     const settings = createSavedAgentSettings(teamId, update, actorMemberKey, now)
     this.state.settings.set(settingsKey, settings)
-    this.#settingsReceipts.set(receiptKey, settings)
+    this.#settingsReceipts.set(receiptKey, { settings, workItemCostLimitKept: update.keptWorkItemCostLimit === true })
     return structuredClone(settings)
   }
 

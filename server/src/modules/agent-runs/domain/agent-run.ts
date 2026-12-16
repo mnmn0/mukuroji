@@ -896,8 +896,8 @@ export type ValidatedAgentSettingsUpdate = Omit<UpdateAgentSettingsRequest, 'wor
    */
   keptProjectIds?: string[]
   /**
-   * Whether the AI cost limit was kept from the saved settings because the save omitted it;
-   * a retry is not compared on the limit.
+   * Whether the AI cost limit was kept from the saved settings because the save omitted it. A retry
+   * must omit it too, and is then not compared on the limit's value.
    */
   keptWorkItemCostLimit?: boolean
 }

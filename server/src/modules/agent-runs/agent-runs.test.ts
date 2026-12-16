@@ -765,6 +765,38 @@ describe('DynamoDB Agent Run store', () => {
     const otherLimit = createClient([cancelled, { Item: receipt }])
     await expect(new DynamoDbAgentRunStore(otherLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-1', []))
       .rejects.toThrow('already used for a different settings save')
+    // The receipt records whether the save omitted the limit, and a retry must match it.
+    expect(receipt).toMatchObject({ workItemCostLimitKept: false })
+    const omittedLimit = createClient([cancelled, { Item: receipt }])
+    await expect(new DynamoDbAgentRunStore(omittedLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, keptWorkItemCostLimit: true }, 'member-1', now, 'key-1', []))
+      .rejects.toThrow('already used for a different settings save')
+    const keptSave = createClient([{}])
+    const kept = { ...update, keptWorkItemCostLimit: true, workItemCostLimitMicroUsd: 5_000_000 }
+    await new DynamoDbAgentRunStore(keptSave.client, 'AgentRuns').saveSettings('workspace-1', 'core', kept, 'member-1', now, 'key-3', [])
+    const keptCommand = keptSave.commands[0]
+    if (!(keptCommand instanceof TransactWriteCommand)) throw new Error('The save must be a transaction.')
+    const keptReceipt = keptCommand.input.TransactItems?.[1]?.Put?.Item
+    expect(keptReceipt).toMatchObject({ workItemCostLimitKept: true })
+    expect(keptCommand.input.TransactItems?.[0]?.Put?.Item).not.toHaveProperty('workItemCostLimitKept')
+    const keptReplay = createClient([cancelled, { Item: keptReceipt }])
+    expect(await new DynamoDbAgentRunStore(keptReplay.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...kept, workItemCostLimitMicroUsd: 9_000_000 }, 'member-1', now, 'key-3', []))
+      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+    const sentLimit = createClient([cancelled, { Item: keptReceipt }])
+    await expect(new DynamoDbAgentRunStore(sentLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-3', []))
+      .rejects.toThrow('already used for a different settings save')
+    // A receipt saved before the limit existed has no flag and counts as a save that omitted the limit.
+    const oldReceipt = Object.fromEntries(Object.entries(keptReceipt ?? {}).filter(([name]) => name !== 'workItemCostLimitKept'))
+    const oldReplay = createClient([cancelled, { Item: oldReceipt }])
+    expect(await new DynamoDbAgentRunStore(oldReplay.client, 'AgentRuns').saveSettings('workspace-1', 'core', kept, 'member-1', now, 'key-3', []))
+      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+    const oldSent = createClient([cancelled, { Item: oldReceipt }])
+    await expect(new DynamoDbAgentRunStore(oldSent.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-3', []))
+      .rejects.toThrow('already used for a different settings save')
+    for (const corrupt of ['yes', null]) {
+      const corruptFlag = createClient([cancelled, { Item: { ...keptReceipt, workItemCostLimitKept: corrupt } }])
+      await expect(new DynamoDbAgentRunStore(corruptFlag.client, 'AgentRuns').saveSettings('workspace-1', 'core', kept, 'member-1', now, 'key-3', []))
+        .rejects.toThrow('Agent Run records are inconsistent')
+    }
     const lostUpdate = createClient([cancelled, {}])
     await expect(new DynamoDbAgentRunStore(lostUpdate.client, 'AgentRuns').saveSettings('workspace-1', 'core', update, 'member-1', now, 'key-2', []))
       .rejects.toMatchObject({ category: 'conflict', pointer: '/expectedRevision' })
