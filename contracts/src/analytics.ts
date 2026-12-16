@@ -29,6 +29,9 @@ export type AnalyticsMetricKey =
   | 'evm-cpi'
   | 'evm-eac'
   | 'status-time'
+  | 'investment-person-months'
+  | 'investment-share'
+  | 'investment-cost'
 
 /**
  * How throughput, velocity, and forecast count completed and remaining work.
@@ -157,6 +160,16 @@ export type AnalyticsGroupBy =
          * it; one run's tokens and cost are split by the model of each request (ADR 0117).
          */
         | 'model'
+        /**
+         * Investment category of the time (ADR 0116). Only investment widgets accept it (ADR 0150);
+         * time without a category is the `unclassified` group.
+         */
+        | 'investment-category'
+        /**
+         * Accounting group of the time's investment category: `capex` or `opex`. Only investment
+         * widgets accept it (ADR 0150); time without a category is the `unclassified` group.
+         */
+        | 'investment-group'
       /** Built-in dimension では custom field ID を指定しません。 */
       customFieldId?: never
     }
@@ -333,7 +346,7 @@ export type AnalyticsMetricDefinition = {
   /** Metric の表示名です。 */
   label: string
   /** Metric value の単位です。 */
-  unit: 'count' | 'hours' | 'items-per-week' | 'hours-per-week' | 'percent' | 'tokens' | 'usd' | 'index' | 'money'
+  unit: 'count' | 'hours' | 'items-per-week' | 'hours-per-week' | 'percent' | 'tokens' | 'usd' | 'index' | 'money' | 'person-months'
   /** Metric 算出規則の短い説明です。 */
   description: string
 }
@@ -446,8 +459,9 @@ export type AnalyticsWidgetResult = {
   /** 履歴不足などの非致命的な注意事項です。 */
   warnings: string[]
   /**
-   * ISO 4217 currency of the values when the definition's unit is `money`: the Workspace's default
-   * currency (ADR 0126). Absent for other units and when the currency could not be read.
+   * ISO 4217 currency of the values when the definition's unit is `money`, and of the `cost` column of
+   * an investment table (ADR 0150): the Workspace's default currency (ADR 0126). Absent for other
+   * units and when the currency could not be read.
    */
   currency?: string
 }
@@ -682,6 +696,11 @@ export type AnalyticsGroupLabelLookup = {
   priority?: (priority: string) => string | undefined
   /** Returns the localized label of a work phase key the Workspace did not name. */
   workPhase?: (phaseKey: string) => string | undefined
+  /**
+   * Returns the localized name of an investment category or accounting group the Workspace did not
+   * name, including `unclassified`, `capex`, and `opex` (ADR 0150).
+   */
+  investment?: (key: string) => string | undefined
   /** Localized label of a group whose dimension value is not set, such as an unassigned Work Item. */
   unset: string
 }
@@ -785,6 +804,10 @@ export function resolveAnalyticsGroupLabel(
     case 'phase':
       // The server labels a phase the Workspace did not name with its key.
       return group.label === group.key ? lookup.workPhase?.(group.key) ?? group.label : group.label
+    case 'investment-category':
+    case 'investment-group':
+      // The server labels a category the Workspace did not name, and every accounting group, with its key.
+      return group.label === group.key ? lookup.investment?.(group.key) ?? group.label : group.label
     case 'work-item-type': {
       const name = lookup.workItemType?.(group.key)
       if (name !== undefined) return name

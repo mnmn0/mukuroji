@@ -183,12 +183,14 @@ export function analyticsQueryReadsAgentCost(query: { widgets: readonly Pick<Ana
 /**
  * Returns whether a query has a widget whose result depends on whose cost the viewer may see:
  * `agent-cost` (ADR 0111) or a Work Item cost metric (ADR 0126). Its snapshot fixes those keys.
+ * Investment metrics fix their own Team keys instead (ADR 0150).
  *
  * @param query - Normalized query.
  * @returns Whether the snapshot permission scope must include the cost scope keys.
  */
 export function analyticsQueryReadsCostScope(query: { widgets: readonly Pick<AnalyticsWidget, 'metric'>[] }) {
-  return query.widgets.some((widget) => widget.metric === 'agent-cost' || isAnalyticsWorkItemCostMetric(widget.metric))
+  return query.widgets.some((widget) =>
+    widget.metric === 'agent-cost' || isAnalyticsWorkItemCostMetric(widget.metric))
 }
 
 /**
