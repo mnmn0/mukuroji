@@ -168,4 +168,5 @@
 | [0144](0144-document-version-reviewer-read-check.md) | Document version の承認依頼で、各レビュアーが Document を読めるかを server で確かめる | 提案 |
 | [0145](0145-team-configuration-manage-permissions.md) | Enterprise の Work Item 設定の保存に管理権限を求め、Team 設定の読み取りで編集できるかを返す | 提案 |
 | [0146](0146-completion-gate-pull-request-conditions.md) | 完了 Gate に、報告された pull request の merge・check・review の条件を足し、確かめられなければ閉じる | 提案 |
+| [0150](0150-analytics-investment-categories.md) | Analytics の投資区分の metric は query のたびに Team 全体を管理する Team の工数を読み、その Team で snapshot を固定する | 提案 |
 | [0152](0152-work-item-approval-reviewer-approve-permission.md) | Work Item の承認でも、レビュアーの選出時に `files.approve` を確かめ、選べる人の一覧を返す | 提案 |

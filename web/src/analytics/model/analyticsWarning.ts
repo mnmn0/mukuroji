@@ -62,6 +62,18 @@ export function formatAnalyticsWarning(
   if (warning === 'No Project you manage in this scope has a baseline with planned effort.') {
     return t('analytics.warning.noEarnedValue')
   }
+  if (warning === 'Investment categories are not available for this run.') {
+    return t('analytics.warning.investmentUnavailable')
+  }
+  if (warning === 'No time was recorded in this period by the Teams you manage.') {
+    return t('analytics.warning.noInvestmentTime')
+  }
+  const otherCurrencies = /^Cost recorded in ([A-Z, ]+) was left out of the ([A-Z]+) cost\.$/u.exec(warning)
+  if (otherCurrencies?.[1] && otherCurrencies[2]) {
+    return t('analytics.warning.investmentOtherCurrency')
+      .replace('{currencies}', otherCurrencies[1])
+      .replace('{currency}', otherCurrencies[2])
+  }
   const agentUsageWarnings = [
     [/^(\d+) Agent Run\(s\) whose cost you may not see were left out of the estimated cost\.$/u, 'analytics.warning.agentCostHidden'],
     [/^(\d+) Agent Run\(s\) reported no estimated cost and counted as zero\.$/u, 'analytics.warning.agentCostMissing'],
@@ -72,6 +84,7 @@ export function formatAnalyticsWarning(
     [/^(\d+) Work Item\(s\) had more Agent Runs or usage than one read returns, so their AI cost is a lower bound\.$/u, 'analytics.warning.workItemAgentCostTruncated'],
     [/^(\d+) Project\(s\) you do not manage were left out of the earned value\.$/u, 'analytics.warning.earnedValueUnmanaged'],
     [/^(\d+) Project\(s\) have no baseline with planned effort and were left out\.$/u, 'analytics.warning.earnedValueWithoutBaseline'],
+    [/^(\d+) Team\(s\) you do not manage as a whole were left out\.$/u, 'analytics.warning.investmentUnmanaged'],
   ] as const satisfies readonly (readonly [RegExp, MessageKey])[]
   for (const [pattern, key] of agentUsageWarnings) {
     const count = pattern.exec(warning)?.[1]
