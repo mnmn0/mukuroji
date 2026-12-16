@@ -30,6 +30,7 @@ export const planMessages = {
   'plan.filters.other': 'Value chosen on another screen',
   'plan.filters.clear': 'Clear filters',
   'plan.views.builtIn': 'Standard plan',
+  'plan.views.loadError': 'The saved views could not be read, so the standard plan is shown.',
   'plan.views.configurationError': 'The Team settings could not be read, so saved views cannot open. The standard plan is shown.',
   'plan.noProjects': 'This Team has no Projects.',
   'plan.unscheduled': 'No dates',

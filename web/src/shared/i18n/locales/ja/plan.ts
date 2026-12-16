@@ -28,6 +28,7 @@ export const planMessages = {
   'plan.filters.other': '別の画面で選んだ値',
   'plan.filters.clear': '絞り込みを解除',
   'plan.views.builtIn': '標準の計画',
+  'plan.views.loadError': '保存ビューを読めなかったため、標準の計画を出しています。',
   'plan.views.configurationError': 'チームの設定を読めなかったため、保存ビューを開けません。標準の計画を出しています。',
   'plan.noProjects': 'このチームにはプロジェクトがありません。',
   'plan.unscheduled': '日付なし',

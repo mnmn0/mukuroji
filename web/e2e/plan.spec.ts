@@ -1024,6 +1024,44 @@ test('Issue #866: opens a view saved on the old Team list with its filters and c
   await expect(page.getByTestId('task-view-toolbar').locator('.bg-amber-50')).toHaveCount(0)
 })
 
+test('Issue #866: shows the standard plan while saved views cannot be read, and opens them after a retry', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const savedViews: SavedTaskView[] = [{
+    schemaVersion: 1,
+    id: 'status-view',
+    name: '進行中',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'build' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: true, isPersonalDefault: true, isTeamDefault: false, isProjectDefault: false, defaultSource: 'personal' },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }]
+  await mockTaskViews(page, savedViews)
+  let viewsFail = true
+  await page.route((url) => url.pathname === '/api/task-views', (route) => viewsFail
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fallback())
+  await page.goto('/teams/core-team/tasks')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(page.getByTestId('plan-views-load-error')).toContainText('保存ビューを読めなかった')
+  await expect(rows).toHaveCount(3)
+  viewsFail = false
+  await page.getByTestId('plan-views-load-error').getByRole('button', { name: '再読み込み' }).click()
+  await expect(page.getByTestId('plan-views-load-error')).toHaveCount(0)
+  await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: /進行中/ })).toBeVisible()
+  await expect(rows).toHaveCount(1)
+})
+
 test('Issue #866: keeps saved views closed while the Team settings cannot be read, and opens them after a retry', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
