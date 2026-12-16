@@ -29,7 +29,7 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
 - 書き込みは、触る key をすべて並べ替えて `pg_advisory_xact_lock` を取り、今の item を読み、条件式を評価してから書く。
   まだない item の key も lock するので、同じ key への作成の競合でも片方だけが通る。1つの API call が1つの PostgreSQL transaction になり、
   TransactWriteItems は DynamoDB と同じ `CancellationReasons` を返して何も書かない。
-- TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で完了時刻なしで記録し、commit の後に完了時刻を付けて、DynamoDB と同じく完了から10分残す。完了時刻のない行は期限切れにならないので、commit が遅れても再送は replay になる（commit と完了時刻の記録の間でプロセスが止まった行は、書き込みから1時間で消す）。
+- TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で完了時刻なしで記録し、commit の後に完了時刻を付けて、DynamoDB と同じく完了から10分残す。完了時刻のない行は期限切れにならないので、commit がどれだけ遅れても再送は replay になる（commit と完了時刻の記録の間でプロセスが止まった行は残り続けるが、その token の再送は commit 済みの request の replay として正しく答える）。
   応答が失われた後の再送は書き込みも条件の評価もせずに成功を返し、同じ token の別の request は `IdempotentParameterMismatchException` にする。
 - 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新、範囲外の数値（38桁超、1E-130 未満、1E+126 以上）は DynamoDB と同じく拒否する。
   projection と UpdateItem の `UPDATED_OLD`・`UPDATED_NEW` は、map の要素と list の index をたどった文書の path ごとに切り出す。

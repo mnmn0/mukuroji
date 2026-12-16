@@ -233,8 +233,8 @@ test('answers a retry as a replay while the first request has not set its comple
       }],
     }
     await engine.execute('TransactWriteItems', request)
-    // The state between a commit that took 20 minutes and the update of its completion time.
-    await pglite.query(`update mukuroji_ddb_request_tokens set written_at = now() - interval '20 minutes', completed_at = null`)
+    // The state between a commit that took 2 hours and the update of its completion time.
+    await pglite.query(`update mukuroji_ddb_request_tokens set written_at = now() - interval '2 hours', completed_at = null`)
     await engine.execute('TransactWriteItems', request)
     const read = await engine.execute('GetItem', { TableName: 'ledger', Key: { id: { S: 'a' } } })
     expect(read.Item).toEqual({ id: { S: 'a' }, amount: { N: '1' } })

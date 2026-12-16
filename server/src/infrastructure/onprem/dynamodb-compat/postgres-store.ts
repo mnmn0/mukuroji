@@ -63,15 +63,11 @@ export type RequestToken = {
 /** How long a ClientRequestToken is remembered after the request completes, like DynamoDB's 10 minutes. */
 const REQUEST_TOKEN_MINUTES = 10
 
-/**
- * How long a token without a completion time is kept. It has none until its commit finishes, or
- * for good when the process stopped between the commit and setting the time.
- */
-const PENDING_REQUEST_TOKEN_MINUTES = 60
-
 /** SQL condition for a token row that still makes a retry a replay. */
-const LIVE_TOKEN = `(completed_at > clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})
-  or (completed_at is null and written_at > clock_timestamp() - make_interval(mins => ${PENDING_REQUEST_TOKEN_MINUTES})))`
+// A row without a completion time never expires: its commit may still be running. Such a row is
+// left behind only when the process stops between the commit and setting the time, and a retry
+// with that token is then correctly answered as a replay of the committed request.
+const LIVE_TOKEN = `(completed_at is null or completed_at > clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES}))`
 
 /** Which page of an index a Query or Scan reads. */
 export type IndexRead = {
@@ -181,7 +177,7 @@ export class PostgresItemStore {
         written_at timestamptz not null,
         completed_at timestamptz
       )`, [])
-      await transaction.query(`create index if not exists ${TOKENS}_written_at on ${TOKENS} (written_at)`, [])
+      await transaction.query(`create index if not exists ${TOKENS}_completed_at on ${TOKENS} (completed_at)`, [])
     }).catch((error: unknown) => {
       this.ready = undefined
       throw error
