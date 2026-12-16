@@ -74,6 +74,14 @@ export function PlanTaskViewControls({
           ) : null}
         </div>
       ) : null}
+      {controller.loadFailed ? (
+        <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-views-load-error" role="status">
+          <span>{t('plan.views.loadError')}</span>
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={controller.retryLoad} type="button">
+            {t('plan.retry')}
+          </button>
+        </div>
+      ) : null}
       <TaskViewToolbar
         builtInName={t('plan.views.builtIn')}
         canManageShared={controller.canManageShared}
@@ -81,7 +89,7 @@ export function PlanTaskViewControls({
         canSetTeamDefault={controller.canSetTeamDefault}
         canWrite={controller.canWrite}
         columnOptions={[]}
-        {...(controller.errorMessage ? { errorMessage: controller.errorMessage } : {})}
+        {...(controller.errorMessage && !controller.loadFailed ? { errorMessage: controller.errorMessage } : {})}
         groupOptions={[]}
         isDirty={controller.isDirty}
         isSaving={controller.isSaving}
