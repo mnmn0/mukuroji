@@ -7,6 +7,7 @@ import {
   ConnectorRuntimeConfigurationError,
   type ConnectorRuntimeSecretLoader,
 } from '../../connector-runtime-configuration'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 /** Internal diagnostic emitted when Secrets Manager cannot load runtime configuration. */
 type ConnectorRuntimeSecretLoadFailure = {
@@ -50,7 +51,7 @@ implements ConnectorRuntimeSecretLoader {
    * @param reportFailure - Internal diagnostic reporter for upstream failures.
    */
   constructor(
-    client: ConnectorRuntimeSecretsManagerClient = new SecretsManagerClient({}),
+    client: ConnectorRuntimeSecretsManagerClient = createAwsSdkClient(SecretsManagerClient, {}),
     reportFailure: ConnectorRuntimeSecretLoadFailureReporter =
       reportConnectorRuntimeSecretLoadFailure,
   ) {

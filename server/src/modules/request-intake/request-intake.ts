@@ -2,12 +2,12 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import {
   CreateTableCommand,
   DescribeTableCommand,
-  DynamoDBClient,
+  type DynamoDBClient,
   UpdateTimeToLiveCommand,
 } from '@aws-sdk/client-dynamodb'
 import { S3Client } from '@aws-sdk/client-s3'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -91,6 +91,8 @@ import {
   type RequestRequesterNotificationKind,
 } from './requester-notifications'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /** Request intake queue GSI の既定名です。 */
 export const REQUEST_QUEUE_INDEX_NAME = 'RequestQueueIndex'
@@ -1444,8 +1446,8 @@ export class DynamoDbRequestIntakeClient implements RequestIntakeClient {
   /** Production/local dependencies から Request intake client を作成します。 */
   constructor(options: DynamoDbRequestIntakeClientOptions = {}) {
     const endpoint = getConfiguredDynamoDbEndpoint()
-    this.dynamoDbClient = options.dynamoDbClient ?? new DynamoDBClient(createAwsConfiguration(endpoint))
-    this.documentClient = options.documentClient ?? DynamoDBDocumentClient.from(this.dynamoDbClient, {
+    this.dynamoDbClient = options.dynamoDbClient ?? createDynamoDbSdkClient(createAwsConfiguration(endpoint))
+    this.documentClient = options.documentClient ?? wrapDynamoDbDocumentClient(this.dynamoDbClient, {
       marshallOptions: { removeUndefinedValues: true },
     })
     this.tableName = options.tableName ?? readEnvironment('REQUEST_INTAKE_TABLE_NAME') ??
@@ -4662,7 +4664,7 @@ async function ensureLocalRequestIntakeTable(
 
 function createDefaultRequestObjectClient() {
   const endpoint = readEnvironment('AWS_ENDPOINT_URL_S3') ?? readEnvironment('AWS_ENDPOINT_URL')
-  const client = new S3Client({
+  const client = createAwsSdkClient(S3Client, {
     ...createAwsConfiguration(endpoint),
     forcePathStyle: Boolean(endpoint),
     requestChecksumCalculation: 'WHEN_REQUIRED',

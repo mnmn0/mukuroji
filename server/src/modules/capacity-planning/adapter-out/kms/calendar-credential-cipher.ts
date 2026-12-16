@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { DecryptCommand, GenerateDataKeyCommand, KMSClient } from '@aws-sdk/client-kms'
 import { CapacityPlanningError } from '../../capacity-planning'
 import type { CalendarCredentialCipher } from '../../google-calendar-connection'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 /** Minimal KMS operations used for envelope encryption. */
 export type CalendarCredentialKmsClient = {
@@ -181,7 +182,7 @@ function protectionFailedError(): CapacityPlanningError {
  * @returns The KMS operations backed by the AWS SDK client.
  */
 function createDefaultKmsClient(): CalendarCredentialKmsClient {
-  const client = new KMSClient({})
+  const client = createAwsSdkClient(KMSClient, {})
   return {
     async generateDataKey({ keyId, encryptionContext }) {
       const response = await client.send(new GenerateDataKeyCommand({ KeyId: keyId, KeySpec: 'AES_256', EncryptionContext: { ...encryptionContext } }))

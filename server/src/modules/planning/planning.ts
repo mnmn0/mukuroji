@@ -3,7 +3,7 @@ import {
   CreateTableCommand,
   DescribeTableCommand,
   UpdateTableCommand,
-  DynamoDBClient,
+  type DynamoDBClient,
   waitUntilTableExists,
   type AttributeDefinition,
   type GlobalSecondaryIndex,
@@ -11,7 +11,7 @@ import {
 } from '@aws-sdk/client-dynamodb'
 import {
   BatchGetCommand,
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -105,6 +105,7 @@ import {
 } from '../../infrastructure/runtime/planning-revision-fence-barrier'
 import { advancePlanningUpdateActivity, readPlanningUpdateActivity, type PlanningUpdateActivity, type PlanningUpdateActivityKind } from './planning-update-activity'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
 
 const META_RECORD_KEY = 'META'
 const META_WORKSPACE_KEY_PREFIX = 'FENCE#'
@@ -10536,7 +10537,7 @@ function isPlanningTableDescription(table: TableDescription | undefined) {
 function createDynamoDbClient() {
   const environment = loadServerConfig().environment
   const endpoint = getDynamoDbEndpoint()
-  return new DynamoDBClient({
+  return createDynamoDbSdkClient({
     region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'ap-northeast-1',
     ...(endpoint
       ? {
@@ -10553,7 +10554,7 @@ function createDynamoDbClient() {
 /** Creates the default Planning DocumentClient with its migration barrier. */
 function createDocumentClient(client = createDynamoDbClient()) {
   return bindPlanningRevisionFenceBarrierDocumentClient(
-    DynamoDBDocumentClient.from(client, {
+    wrapDynamoDbDocumentClient(client, {
       marshallOptions: { removeUndefinedValues: true },
     }),
     loadServerConfig().environment.PLANNING_TABLE_NAME,

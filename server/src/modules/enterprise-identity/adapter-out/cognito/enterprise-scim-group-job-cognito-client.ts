@@ -9,6 +9,7 @@ import type {
 } from '../../application/ports/scim-group-job-worker-dependencies'
 import { WorkspaceAccessError } from '../../../workspace-access'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 /**
  * Cognito SDK を利用する SCIM user lifecycle client です。
@@ -26,7 +27,7 @@ export class AwsEnterpriseScimGroupJobCognitoClient
    */
   constructor(
     userPoolId = readRequiredEnvironment('COGNITO_USER_POOL_ID'),
-    client = new CognitoIdentityProviderClient({}),
+    client = createAwsSdkClient(CognitoIdentityProviderClient, {}),
   ) {
     this.userPoolId = userPoolId
     this.client = client

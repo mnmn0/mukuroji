@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts'
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
   createDynamoDbClient,
   createDynamoDbDocumentClient,
   shouldBootstrapLocalDynamoDb,
+  createDynamoDbSdkClient,
 } from '../../infrastructure/aws/dynamodb-client'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import {
@@ -20,6 +20,7 @@ import {
   type DataMigrationRowStore,
 } from '../../modules/data-migration'
 import { dataMigrationRegistry } from './data-migration-registry'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /** Physical tables and plan of one migration invocation. */
 export type DataMigrationStoreRequest = {
@@ -81,7 +82,7 @@ export async function resolveProductionDataMigrationOperator(): Promise<string> 
   if (shouldBootstrapLocalDynamoDb(config)) return 'local-emulator'
   let arn: string | undefined
   try {
-    const identity = await new STSClient({ region: config.awsRegion }).send(new GetCallerIdentityCommand({}))
+    const identity = await createAwsSdkClient(STSClient, { region: config.awsRegion }).send(new GetCallerIdentityCommand({}))
     arn = identity.Arn
   } catch (error: unknown) {
     throw new DataMigrationFailure('RUN_LOG_FAILED', error)
@@ -120,7 +121,7 @@ export function createDataMigrationLambdaDependencies(
   }
   const targetTables = parseDataMigrationTargetTables(environment.DATA_MIGRATION_TARGET_TABLES)
   return createDataMigrationInvocationDependencies({
-    documentClient: createDynamoDbDocumentClient(new DynamoDBClient({ region })),
+    documentClient: createDynamoDbDocumentClient(createDynamoDbSdkClient({ region })),
     registry: dataMigrationRegistry,
     targetTables,
     checkpointTableName,
