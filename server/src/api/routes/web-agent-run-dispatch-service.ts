@@ -29,7 +29,7 @@ import {
   getConfiguredAuditTableName,
   type MutationAuditContext,
 } from '../../modules/audit/audit'
-import { decidePersonalCredentialIssuance } from '../../modules/developer-platform'
+import { createPersonalCredentialPolicyConditionCheck, decidePersonalCredentialIssuance } from '../../modules/developer-platform'
 import { ProjectDataError } from '../../modules/directory'
 import {
   createGitHubRepositoryLinkRevisionConditionCheck,
@@ -74,6 +74,8 @@ type AgentDispatchContext = {
   settings: ResolvedAgentSettings
   /** Policy of the Work Item's Project as read; undefined for a Work Item outside any Project. */
   policy?: ProjectAgentPolicy
+  /** Version of the Workspace personal credential policy row as read; undefined when none is stored. */
+  credentialPolicyVersion?: number
 }
 
 /**
@@ -199,6 +201,10 @@ export async function createWebAgentRunDispatch(
       ),
       createGitHubRepositoryLinkRevisionConditionCheck(
         getPlanningTableName(), principal.directoryId, link.repositoryId, link.revision,
+      ),
+      // The dispatch ends in a personal API key, so the Workspace must still allow issuing one.
+      createPersonalCredentialPolicyConditionCheck(
+        getDeveloperPlatformTableName(), principal.directoryId, context.credentialPolicyVersion,
       ),
       ...authorizationConditionChecks,
       ...(auditPut ? [auditPut] : []),
@@ -364,6 +370,15 @@ function requireDispatchLink(context: AgentDispatchContext, repositoryId: string
     )
   }
   return link
+}
+
+/**
+ * Reads the name of the Developer Platform table, which holds the personal credential policy.
+ *
+ * @returns The table name.
+ */
+function getDeveloperPlatformTableName(): string {
+  return loadServerConfig().environment.DEVELOPER_PLATFORM_TABLE_NAME?.trim() || 'mukuroji-developer-platform-local'
 }
 
 /**
@@ -610,7 +625,7 @@ async function readAgentDispatchContext(
     projectId === undefined ? undefined : store.getProjectAgentPolicy(principal.directoryId, teamId, projectId),
     store.getClaim(principal.directoryId, teamId, issue.id),
     store.getDispatchClaim(principal.directoryId, teamId, issue.id),
-    developerPlatformDependencies.apiKeys.getPersonalCredentialPolicy(principal.directoryId),
+    developerPlatformDependencies.apiKeys.readPersonalCredentialPolicySnapshot(principal.directoryId),
   ])
   // A link without a Project serves every Project of its Team; a Project link serves that Project only.
   const candidates = links
@@ -624,7 +639,7 @@ async function readAgentDispatchContext(
       callerCanEdit,
       canIssuePersonalCredentials: decidePersonalCredentialIssuance(
         resolvePersonalCredentialEligibility(principal),
-        credentialPolicy,
+        credentialPolicy.policy,
       ).canIssue,
       acceptingNewRuns: settings.acceptNewRuns,
       runtimeAllowed: policy === undefined || isProjectAgentRuntimeAllowed(policy, AGENT_DISPATCH_RUNTIME),
@@ -639,6 +654,7 @@ async function readAgentDispatchContext(
     links: candidates,
     settings,
     ...(policy === undefined ? {} : { policy }),
+    ...(credentialPolicy.version === undefined ? {} : { credentialPolicyVersion: credentialPolicy.version }),
   }
 }
 
