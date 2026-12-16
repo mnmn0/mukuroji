@@ -4515,6 +4515,98 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       .toEqual([agentUsageRunBucketRange(earlier).from, agentUsageRunBucketRange(active).from].sort())
   })
 
+  /**
+   * Seeds a run of the caller's first instance that started and finished the given minutes ago.
+   *
+   * @param store - Store that holds the runs.
+   * @param workItemId - Work Item of the run.
+   * @param startedMinutesAgo - Minutes since the run started.
+   * @param finishedMinutesAgo - Minutes since the run finished; undefined leaves it active.
+   * @returns The run as listed while it was active, and the run as stored.
+   */
+  function seedRunOfFirstInstance(
+    store: InMemoryAgentRunStore,
+    workItemId: string,
+    startedMinutesAgo: number,
+    finishedMinutesAgo: number | undefined,
+  ): { active: StoredAgentRun; stored: StoredAgentRun } {
+    const active = createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId,
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 3,
+      leaseMinutes: 30,
+      now: new Date(Date.now() - startedMinutesAgo * 60_000),
+    })
+    const stored = finishedMinutesAgo === undefined
+      ? active
+      : finishAgentRun(active, 'paused', 'agent', new Date(Date.now() - finishedMinutesAgo * 60_000))
+    store.seed(stored)
+    return { active, stored }
+  }
+
+  /**
+   * Makes the store list task-1's runs as the given earlier views, one view a listing, before it
+   * lists them as they are, as a listing read before the runs ended would.
+   *
+   * @param store - Store that holds the runs.
+   * @param views - Runs each listing returns, in order.
+   */
+  function listStaleRuns(store: InMemoryAgentRunStore, views: StoredAgentRun[][]): void {
+    const listCurrent = store.listWorkItemRuns.bind(store)
+    store.listWorkItemRuns = async (directoryId, teamId, workItemId, cursor, limit) => {
+      const view = workItemId === 'task-1' ? views.shift() : undefined
+      return view === undefined
+        ? await listCurrent(directoryId, teamId, workItemId, cursor, limit)
+        : { runs: view.toSorted((left, right) => right.startedAt.localeCompare(left.startedAt)) }
+    }
+  }
+
+  test('places no mark from a run read as active that ended before the same instance\'s next run on another Work Item spent', async () => {
+    const { store, usage, earlier } = await configureSpentWorkItem(0)
+    const ended = seedRunOfFirstInstance(store, 'task-1', 50, 45)
+    const next = seedRunOfFirstInstance(store, 'task-2', 40, undefined)
+    store.state.claims.delete(`${workspaceId}|core-team|task-2`)
+    await usage.recordBatch(workspaceId, 'demo@example.com', 'race', [
+      createUsageBucket(ended.stored, 1_000_000),
+      // Inside the range the ended run had while it was read as active.
+      createUsageBucket(next.stored, 5_000_000, 600),
+    ])
+    limitTeamCost(store, 5_000_000)
+    // The check lists the run while it is active and reads the next run's usage in its open range; the
+    // runs listed again show it ended, so the cost is added up again from its real range.
+    listStaleRuns(store, [[earlier, ended.active]])
+    expect(await checkCost(store)).toBe('under')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    // A start that read the same stale listing is not refused for the other Work Item's usage.
+    listStaleRuns(store, [[earlier, ended.active]])
+    expect((await start('after-stale-listing')).run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+    expect(await costLimitedWorkItemIds()).toEqual([])
+  })
+
+  test('answers as still counting when the ranges read change again while the cost is confirmed', async () => {
+    const { store, usage, earlier } = await configureSpentWorkItem(0)
+    const first = seedRunOfFirstInstance(store, 'task-1', 50, 45)
+    const second = seedRunOfFirstInstance(store, 'task-1', 44, 41)
+    const next = seedRunOfFirstInstance(store, 'task-2', 40, undefined)
+    store.state.claims.delete(`${workspaceId}|core-team|task-2`)
+    await usage.recordBatch(workspaceId, 'demo@example.com', 'race', [createUsageBucket(next.stored, 5_000_000, 600)])
+    limitTeamCost(store, 5_000_000)
+    // Each listing shows one more of the two runs ended, so neither reading can be trusted.
+    listStaleRuns(store, [[earlier, first.active, second.active], [earlier, first.stored, second.active]])
+    expect(await checkCost(store)).toBe('counting')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    listStaleRuns(store, [[earlier, first.active, second.active], [earlier, first.stored, second.active]])
+    await expect(start('ranges-keep-changing')).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    // Read as they are, the runs hold none of the other Work Item's usage.
+    expect(await checkCost(store)).toBe('under')
+  })
+
   test('keeps the checkpoint of the oldest of the most runs a check reads, so its pages past the budget are read to their end', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     // Newer runs of the last hour, each with a checkpoint saved by an earlier check, so the progress row

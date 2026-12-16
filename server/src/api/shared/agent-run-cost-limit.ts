@@ -100,7 +100,68 @@ async function listCostedWorkItemRuns(
 
 /**
  * Compares the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs with
- * a limit. Each run's usage is attributed like the Work Item's run list (ADR 0061), but not stopped at
+ * a limit, and confirms a cost that reached it. An active or stalled run's range has no end, so a run
+ * that ended after it was listed may have been read past its end, into the usage of its member's next
+ * run of the same instance, which may be on another Work Item. When the cost reached the limit, the
+ * runs are listed again; if a run that had no end then has one, or its range changed, the cost is added
+ * up once more from the new ranges. If the ranges changed again, the reading is not trusted and the
+ * check is still counting. A cost under the limit needs no confirmation, since a range read too long
+ * only adds cost.
+ *
+ * Saved progress stays consistent with a range that later ended: a checkpoint holds only the cost
+ * before its own bucket, and one at or past the run's end is dropped, so the run is read from its start.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
+ * @param now - Time of the check, recorded with the saved progress.
+ * @param signal - Once aborted, no further page is read, as when the page budget is spent.
+ * @returns `reached` once the cost reached the limit with confirmed ranges, `under` when every run was
+ * read to its end under it, and `counting` when the page budget or the signal stopped the read under it
+ * or the ranges kept changing.
+ */
+async function compareWorkItemAgentCost(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  limitMicroUsd: number,
+  now: Date,
+  signal: AbortSignal | undefined,
+): Promise<'under' | 'reached' | 'counting'> {
+  let runs = await listCostedWorkItemRuns(directoryId, teamId, workItemId, signal)
+  // Both additions share one page budget, so a confirmed check reads no more pages than any other.
+  const budget = { followUpPagesLeft: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES }
+  for (let confirmations = 0; ; confirmations += 1) {
+    const comparison = await addUpWorkItemAgentCost(directoryId, teamId, workItemId, runs, limitMicroUsd, now, budget, signal)
+    if (comparison !== 'reached' || !runs.some((run) => run.finishedAt === undefined)) return comparison
+    if (signal?.aborted === true) return 'counting'
+    const listed = await listCostedWorkItemRuns(directoryId, teamId, workItemId, signal)
+    if (!hasOpenRangeChanged(runs, listed)) return 'reached'
+    if (confirmations > 0) return 'counting'
+    runs = listed
+  }
+}
+
+/**
+ * Tells whether a run that had no end when it was listed has ended or changed its range since.
+ *
+ * @param before - Runs as the cost was added up from them.
+ * @param after - The same Work Item's runs listed again.
+ * @returns True when a run listed without an end is missing from the new listing or has another range.
+ */
+function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]): boolean {
+  const ranges = new Map(after.map((run) => [run.runId, agentUsageRunBucketRange(run)]))
+  return before.some((run) => {
+    if (run.finishedAt !== undefined) return false
+    const range = ranges.get(run.runId)
+    return range === undefined || range.until !== undefined || range.from !== agentUsageRunBucketRange(run).from
+  })
+}
+
+/**
+ * Adds up the estimated AI cost of a Work Item's listed runs and compares it with a limit. Each run's
+ * usage is attributed like the Work Item's run list (ADR 0061), but not stopped at
  * the run list's bucket bound, which would leave out the newest usage of a long or resumed run. A run's
  * range holds the rows of all of its member's instances, and an active or stalled run's range has no
  * end, so the reads stop once the cost reaches the limit or once
@@ -119,32 +180,32 @@ async function listCostedWorkItemRuns(
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
+ * @param runs - The Work Item's newest runs, newest first.
  * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
  * @param now - Time of the check, recorded with the saved progress.
+ * @param budget - Pages past the runs' first pages the check may still read, used up as they are read.
  * @param signal - Once aborted, no further page is read, as when the page budget is spent.
  * @returns `reached` once the cost reached the limit, `under` when every run was read to its end under
  * it, and `counting` when the page budget or the signal stopped the read under it.
  */
-async function compareWorkItemAgentCost(
+async function addUpWorkItemAgentCost(
   directoryId: string,
   teamId: string,
   workItemId: string,
+  runs: StoredAgentRun[],
   limitMicroUsd: number,
   now: Date,
+  budget: { followUpPagesLeft: number },
   signal: AbortSignal | undefined,
 ): Promise<'under' | 'reached' | 'counting'> {
   const store = workItemDependencies.agentRuns
-  const [runs, progress] = await Promise.all([
-    listCostedWorkItemRuns(directoryId, teamId, workItemId, signal),
-    store.getWorkItemCostReadProgress(directoryId, teamId, workItemId),
-  ])
+  const progress = await store.getWorkItemCostReadProgress(directoryId, teamId, workItemId)
   const saved = new Map(progress?.runs.map((checkpoint) => [checkpoint.runId, checkpoint]))
   // Every bucket that starts before this one ended at least the margin before the check, so a
   // checkpoint may move to a bucket up to this one.
   const settledBefore = formatUsageBucketStart(now.getTime() - WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES * 60_000)
   // Shared by the concurrent run reads; each looks at them before it asks for another page.
   let costMicroUsd = 0
-  let followUpPagesLeft = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES
   let stoppedBeforeEnd = false
   /**
    * Tells whether the signal stopped the check, read anew at each page since it aborts while pages are read.
@@ -183,11 +244,11 @@ async function compareWorkItemAgentCost(
       runCostMicroUsd += page.costMicroUsd
       if (resumeFrom === undefined) break
       if (costMicroUsd >= limitMicroUsd) break
-      if (followUpPagesLeft === 0 || aborted()) {
+      if (budget.followUpPagesLeft === 0 || aborted()) {
         stoppedBeforeEnd = true
         break
       }
-      followUpPagesLeft -= 1
+      budget.followUpPagesLeft -= 1
     }
     return checkpoint
   })
