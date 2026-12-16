@@ -374,6 +374,9 @@ const metricKeys = [
   'evm-cpi',
   'evm-eac',
   'status-time',
+  'investment-person-months',
+  'investment-share',
+  'investment-cost',
 ] as const satisfies readonly AnalyticsMetricKey[]
 
 const statusCategories = [
@@ -420,6 +423,9 @@ const metricLabelKeys: Record<AnalyticsMetricKey, MessageKey> = {
   'evm-cpi': 'analytics.metric.evmCpi',
   'evm-eac': 'analytics.metric.evmEac',
   'status-time': 'analytics.metric.statusTime',
+  'investment-person-months': 'analytics.metric.investmentPersonMonths',
+  'investment-share': 'analytics.metric.investmentShare',
+  'investment-cost': 'analytics.metric.investmentCost',
 }
 
 const metricDescriptionKeys: Record<AnalyticsMetricKey, MessageKey> = {
@@ -446,6 +452,9 @@ const metricDescriptionKeys: Record<AnalyticsMetricKey, MessageKey> = {
   'evm-cpi': 'analytics.metricDescription.evmCpi',
   'evm-eac': 'analytics.metricDescription.evmEac',
   'status-time': 'analytics.metricDescription.statusTime',
+  'investment-person-months': 'analytics.metricDescription.investmentPersonMonths',
+  'investment-share': 'analytics.metricDescription.investmentShare',
+  'investment-cost': 'analytics.metricDescription.investmentCost',
 }
 
 /**
@@ -470,6 +479,43 @@ const earnedValueGroupDimensions = ['team', 'project'] as const
  */
 function isEarnedValueMetric(metric: AnalyticsMetricKey) {
   return metric === 'evm-spi' || metric === 'evm-cpi' || metric === 'evm-eac'
+}
+
+/**
+ * Returns whether a metric splits recorded time by investment category (ADR 0150).
+ *
+ * @param metric - Metric key.
+ * @returns Whether the metric is investment person-months, share, or cost.
+ */
+function isInvestmentMetric(metric: AnalyticsMetricKey) {
+  return metric === 'investment-person-months' || metric === 'investment-share' || metric === 'investment-cost'
+}
+
+/**
+ * Lists the dimensions an investment widget may group by: investment category, accounting group,
+ * and, except for the share, Team.
+ *
+ * @param metric - Investment metric.
+ * @returns The dimensions.
+ */
+function investmentGroupDimensions(metric: AnalyticsMetricKey) {
+  return metric === 'investment-share'
+    ? ['investment-category', 'investment-group'] as const
+    : ['investment-category', 'investment-group', 'team'] as const
+}
+
+/**
+ * Keeps a widget's group-by valid for an investment metric: a chart always groups by investment
+ * category unless it already groups by a dimension the metric accepts.
+ *
+ * @param widget - Widget whose metric is an investment metric.
+ * @returns The widget with a group-by the metric accepts, or none for a metric or table.
+ */
+function withInvestmentGroupBy(widget: AnalyticsWidget): AnalyticsWidget {
+  const dimension = widget.groupBy?.dimension
+  if (investmentGroupDimensions(widget.metric).some((accepted) => accepted === dimension)) return widget
+  if (widget.type === 'chart') return { ...widget, groupBy: { dimension: 'investment-category' } }
+  return { ...widget, groupBy: undefined }
 }
 
 /**
@@ -515,6 +561,11 @@ const tableColumnLabelKeys: Readonly<Record<string, MessageKey>> = {
   budgetAtCompletionHours: 'analytics.earnedValue.budgetAtCompletionHours',
   earnedValueHours: 'analytics.earnedValue.earnedValueHours',
   plannedValueHours: 'analytics.earnedValue.plannedValueHours',
+  investmentGroup: 'analytics.investment.group',
+  hours: 'analytics.investment.hours',
+  personMonths: 'analytics.investment.personMonths',
+  share: 'analytics.investment.share',
+  cost: 'analytics.investment.cost',
   changeCount: 'analytics.milestoneTrend.changes',
   forecastEndDate: 'analytics.milestoneTrend.latest',
   milestoneId: 'analytics.milestoneTrend.milestoneId',
@@ -2231,10 +2282,14 @@ function AnalyticsWidgetEditor({
               ? { ...next, groupBy: next.type === 'chart' ? { dimension: 'week' } : undefined }
               : isEarnedValueMetric(metric)
                 ? withEarnedValueGroupBy(next)
-                : metric !== 'status-time' && next.groupBy?.dimension === 'phase'
-                  // Only time in status groups by work phase.
-                  ? { ...next, groupBy: undefined }
-                  : next)
+                : isInvestmentMetric(metric)
+                  ? withInvestmentGroupBy(next)
+                  : (metric !== 'status-time' && next.groupBy?.dimension === 'phase') ||
+                      next.groupBy?.dimension === 'investment-category' ||
+                      next.groupBy?.dimension === 'investment-group'
+                    // Only time in status groups by work phase, and only investment widgets by category.
+                    ? { ...next, groupBy: undefined }
+                    : next)
           }}
         >
           {metricKeys.map((metric) => <option key={metric} value={metric}>{t(metricLabelKeys[metric])}</option>)}
@@ -2260,10 +2315,16 @@ function AnalyticsWidgetEditor({
                 : undefined,
             })}
           >
-            {isEarnedValueMetric(widget.metric) && widget.type === 'chart'
+            {(isEarnedValueMetric(widget.metric) || isInvestmentMetric(widget.metric)) && widget.type === 'chart'
               ? null
               : <option value="">{t('analytics.builder.groupNone')}</option>}
-            {(widget.metric === 'milestone-trend' ? calendarGroupDimensions : isEarnedValueMetric(widget.metric) ? earnedValueGroupDimensions : [
+            {(widget.metric === 'milestone-trend'
+              ? calendarGroupDimensions
+              : isEarnedValueMetric(widget.metric)
+                ? earnedValueGroupDimensions
+                : isInvestmentMetric(widget.metric)
+                  ? investmentGroupDimensions(widget.metric)
+                  : [
               ...calendarGroupDimensions,
               'team',
               'project',
@@ -2800,7 +2861,10 @@ function AnalyticsTable({
               <th className="px-3 py-3 font-semibold" scope="row">
                 {groupBy?.dimension === 'work-item-type'
                   ? groupLabelLookup.workItemType?.(row.label) ?? row.label
-                  : row.label}
+                  : isInvestmentMetric(result.metric)
+                    // An investment table has one row per category, keyed by the category.
+                    ? resolveAnalyticsGroupLabel({ dimension: 'investment-category' }, { key: row.id, label: row.label }, groupLabelLookup)
+                    : row.label}
               </th>
               {columns.map((column) => (
                 <td className="px-3 py-3 tabular-nums text-[var(--workbench-muted)]" key={column}>
@@ -3465,6 +3529,7 @@ function resolveTableValueName(
   const value = values[column]
   if (typeof value !== 'string') return value
   if (column === 'teamId') return lookup.team?.(value) ?? value
+  if (column === 'investmentGroup') return lookup.investment?.(value) ?? value
   if (column === 'projectId') {
     return lookup.project?.(value, typeof values.teamId === 'string' ? values.teamId : undefined) ??
       value
@@ -3490,6 +3555,12 @@ function formatTableCell(
   locale: Locale,
   t: ReturnType<typeof createTranslator>,
 ) {
+  if (typeof value === 'number' && isInvestmentMetric(result.metric)) {
+    if (column === 'personMonths') return formatMetricValue(value, 'person-months', locale, t)
+    if (column === 'share') return formatMetricValue(value, 'percent', locale, t)
+    if (column === 'hours') return formatMetricValue(value, 'hours', locale, t)
+    if (column === 'cost') return formatMetricValue(value, 'money', locale, t, result.currency)
+  }
   if (column !== 'value' || typeof value !== 'number' || !isWorkItemCostMetric(result.metric)) return formatTableValue(value)
   if (result.definition.unit === 'money' && result.currency === undefined) {
     return `${formatTableValue(value)} (${t('analytics.value.currencyUnknown')})`

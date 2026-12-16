@@ -35,6 +35,9 @@ const metricLabelKeys: Readonly<Record<AnalyticsMetricKey, MessageKey>> = {
   'evm-cpi': 'analytics.metric.evmCpi',
   'evm-eac': 'analytics.metric.evmEac',
   'status-time': 'analytics.metric.statusTime',
+  'investment-person-months': 'analytics.metric.investmentPersonMonths',
+  'investment-share': 'analytics.metric.investmentShare',
+  'investment-cost': 'analytics.metric.investmentCost',
 }
 
 /**
