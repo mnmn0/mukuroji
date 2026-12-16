@@ -726,7 +726,7 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
       input.managedProjectIds = await dependencies.getManagedProjectIds(principal, teamId)
       input.viewer = { userId: principal.userKey, canManage, includeAllMembers: input.groupBy === 'work-item' }
       if (input.budgetScope === 'project' && input.budgetScopeId) await dependencies.verifyProject(principal, teamId, input.budgetScopeId, 'viewer')
-      if (input.filterProjectId) await dependencies.verifyProject(principal, teamId, input.filterProjectId, 'viewer')
+      for (const projectId of input.filterProjectIds ?? []) await dependencies.verifyProject(principal, teamId, projectId, 'viewer')
       return context.json(await dependencies.getTimeTracking().createSummary(input))
     })
   })
@@ -747,7 +747,7 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
       input.projectIds = await dependencies.getAccessibleProjectIds(principal, teamId)
       input.managedProjectIds = await dependencies.getManagedProjectIds(principal, teamId)
       input.viewer = { userId: principal.userKey, canManage, includeAllMembers: input.groupBy === 'work-item' }
-      if (input.filterProjectId) await dependencies.verifyProject(principal, teamId, input.filterProjectId, 'viewer')
+      for (const projectId of input.filterProjectIds ?? []) await dependencies.verifyProject(principal, teamId, projectId, 'viewer')
       const csv = await dependencies.getTimeTracking().createCsv(input)
       return new Response(csv, {
         status: 200,
@@ -1318,7 +1318,7 @@ function readReportInput(
     includeCosts,
     ...(budgetScope ? { budgetScope } : {}),
     ...(budgetScopeId ? { budgetScopeId } : {}),
-    ...(filterProjectId ? { filterProjectId } : {}),
+    ...(filterProjectId ? { filterProjectIds: new Set([filterProjectId]) } : {}),
   }
 }
 

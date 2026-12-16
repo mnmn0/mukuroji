@@ -904,7 +904,7 @@ describe('TimeTrackingService', () => {
       { key: 'new-development', label: '新規開発', minutes: 90 },
       { key: 'unclassified', label: 'Unclassified', minutes: 45 },
     ])
-    const alpha = await service.createSummary({ ...report, filterProjectId: 'alpha' })
+    const alpha = await service.createSummary({ ...report, filterProjectIds: new Set(['alpha']) })
     expect(alpha.totalMinutes).toBe(120)
 
     // A retired category stays on the Work Item that has it but cannot be newly assigned.

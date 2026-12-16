@@ -76,6 +76,10 @@ import {
   createAnalyticsEarnedValueProjectKey,
 } from '../../modules/analytics/analytics-earned-value'
 import {
+  analyticsQueryReadsInvestment,
+  analyticsSnapshotReadInvestment,
+} from '../../modules/analytics/analytics-investment'
+import {
   readAnalyticsWorkItemHistoryEvents,
   type AnalyticsWorkItemHistoryReader,
 } from '../../modules/analytics/analytics-history-reader'
@@ -103,6 +107,11 @@ import {
   readAuthorizedAnalyticsAgentUsage,
 } from '../shared/analytics-agent-usage'
 import { readAuthorizedAnalyticsWorkItemCosts } from '../shared/analytics-work-item-cost'
+import {
+  readAnalyticsInvestmentTeamAccess,
+  readAuthorizedAnalyticsInvestment,
+  type AnalyticsInvestmentTeamAccess,
+} from '../shared/analytics-investment'
 import { analyticsQueryReadsWorkItemCosts } from '../../modules/analytics/analytics-work-item-cost'
 import {
   readAnalyticsEarnedValueProjects,
@@ -588,6 +597,7 @@ async function listAnalyticsHttpSnapshots(
       const readsPlanningGroups = analyticsSnapshotReadPlanningGroups(record.query, record.snapshot)
       const readsAgentCost = analyticsSnapshotReadAgentCost(record.snapshot)
       const readsEarnedValue = analyticsSnapshotReadEarnedValue(record.snapshot)
+      const readsInvestment = analyticsSnapshotReadInvestment(record.snapshot)
       // A scheduled snapshot of the same query leaves the Milestones, Cycles, cost Teams, and managed
       // Projects out of its hash.
       const queryCacheKey = [
@@ -596,6 +606,7 @@ async function listAnalyticsHttpSnapshots(
         readsPlanningGroups ? 'planning-groups' : '',
         readsAgentCost ? 'agent-cost' : '',
         readsEarnedValue ? 'earned-value' : '',
+        readsInvestment ? 'investment' : '',
       ].join('\0')
       let pendingPermissionScopeHash = permissionScopeHashCache.get(queryCacheKey)
       if (!pendingPermissionScopeHash) {
@@ -607,6 +618,7 @@ async function listAnalyticsHttpSnapshots(
           readsPlanningGroups,
           readsAgentCost,
           readsEarnedValue,
+          readsInvestment,
         )
         permissionScopeHashCache.set(queryCacheKey, pendingPermissionScopeHash)
       }
@@ -882,6 +894,15 @@ async function executeNormalizedAnalyticsQuery(
         normalizedQuery.timeZone,
       )
     : undefined
+  const investment = analyticsQueryReadsInvestment(normalizedQuery)
+    ? await readAuthorizedAnalyticsInvestment(
+        principal,
+        normalizedQuery.filter,
+        normalizedQuery.asOf,
+        normalizedQuery.timeZone,
+        await readAnalyticsInvestmentScope(principal, normalizedQuery.filter),
+      )
+    : undefined
   const workflowStatuses = analyticsQueryReadsWorkflowStatuses(normalizedQuery)
     ? await readAnalyticsWorkflowStatusCatalog(principal.directoryId, authorized.workItems)
     : undefined
@@ -893,6 +914,7 @@ async function executeNormalizedAnalyticsQuery(
       ...(agentUsage === undefined ? {} : { agentUsage }),
       ...(workItemCosts === undefined ? {} : { workItemCosts }),
       ...(earnedValue === undefined ? {} : { earnedValue }),
+      ...(investment === undefined ? {} : { investment }),
       ...(workflowStatuses === undefined ? {} : { workflowStatuses }),
       query: normalizedQuery,
     }),
@@ -1320,6 +1342,8 @@ function createAnalyticsHistoryLimitExceededError() {
  *   viewer could see.
  * @param readsEarnedValue - Whether the stored snapshot fixed the Projects whose earned value the
  *   viewer could see.
+ * @param readsInvestment - Whether the stored snapshot fixed the Teams whose time by investment
+ *   category it counted.
  * @returns The current permission scope hash.
  */
 async function readCurrentAnalyticsPermissionScopeHash(
@@ -1330,6 +1354,7 @@ async function readCurrentAnalyticsPermissionScopeHash(
   readsPlanningGroups = false,
   readsAgentCost = false,
   readsEarnedValue = false,
+  readsInvestment = false,
 ) {
   const normalized = normalizeAnalyticsQueryInput(query)
   const current = await readCachedAccessibleAnalyticsWorkItems(principal, normalized.filter, cache)
@@ -1375,6 +1400,18 @@ async function readCurrentAnalyticsPermissionScopeHash(
       throw error
     }
   }
+  let investmentTeamKeys: string[] | undefined
+  if (readsInvestment) {
+    try {
+      investmentTeamKeys = (await readAnalyticsInvestmentScope(principal, normalized.filter)).teamScopeKeys
+    } catch (error) {
+      // A scope that grew past the Team limit can no longer match the saved one.
+      if (error instanceof AnalyticsError && error.code === 'AnalyticsInvestmentLimitExceeded') {
+        return ANALYTICS_UNMATCHED_PERMISSION_SCOPE_HASH
+      }
+      throw error
+    }
+  }
   return createAnalyticsPermissionScopeHash(
     current.workItems,
     Date.parse(normalized.asOf),
@@ -1385,6 +1422,7 @@ async function readCurrentAnalyticsPermissionScopeHash(
       : undefined,
     readsAgentCost ? (await readAnalyticsAgentCostAccess(principal, current.workItems, normalized.asOf)).scopeKeys : undefined,
     earnedValueProjectKeys,
+    investmentTeamKeys,
   )
 }
 
@@ -1426,6 +1464,24 @@ function withoutAnalyticsWorkItemList(filter: AnalyticsQueryInput['filter']): An
   const { workItems: listed, ...scope } = filter
   void listed
   return scope
+}
+
+/**
+ * Reads the Teams the investment metrics count: the report's Team and Project scope without its
+ * Work Item list, since the time is recorded per Team and not per listed Work Item (ADR 0150).
+ *
+ * @param principal - Viewer.
+ * @param filter - Normalized query filter.
+ * @returns The Teams the viewer manages as a whole among the scope's Teams.
+ */
+async function readAnalyticsInvestmentScope(
+  principal: WorkspacePrincipal,
+  filter: AnalyticsQueryInput['filter'],
+): Promise<AnalyticsInvestmentTeamAccess> {
+  const { selectedTeams } = await readAnalyticsScopeTeams(principal, withoutAnalyticsWorkItemList(filter))
+  // The same partition bound as the Work Item read, before each Team's access is read.
+  assertAnalyticsPartitionCount(selectedTeams.length)
+  return await readAnalyticsInvestmentTeamAccess(principal, selectedTeams.map((team) => team.id))
 }
 
 /** Permission scope hash that no saved snapshot has. */
@@ -1522,6 +1578,7 @@ async function resolveAnalyticsExportSnapshot(
     analyticsSnapshotReadPlanningGroups(stored.query, stored.snapshot),
     analyticsSnapshotReadAgentCost(stored.snapshot),
     analyticsSnapshotReadEarnedValue(stored.snapshot),
+    analyticsSnapshotReadInvestment(stored.snapshot),
   )
   if (currentPermissionScopeHash !== stored.snapshot.permissionScopeHash) {
     throw new AnalyticsError(
@@ -1835,10 +1892,14 @@ function toAnalyticsErrorResponse(c: Context, error: unknown) {
 }
 
 /**
- * Analytics filter の Team/Project scope を read 前に適用し、current ACL の canonical
- * Work Item を通常一覧とは独立した安全上限まで返します。
+ * Applies an Analytics filter's Team and Project scope to the Workspace directory: the Teams a
+ * query reads and the Projects the viewer may read.
+ *
+ * @param principal - Viewer.
+ * @param filter - Normalized query filter; a Work Item list narrows the Teams to the listed ones.
+ * @returns The selected Teams and the readable Project IDs.
  */
-async function readAccessibleAnalyticsWorkItems(
+async function readAnalyticsScopeTeams(
   principal: ProjectPrincipal,
   filter: AnalyticsQueryInput['filter'],
 ) {
@@ -1870,23 +1931,6 @@ async function readAccessibleAnalyticsWorkItems(
           )
           .map((access) => access.projectId),
       )
-  const workItemsById = new Map<string, TeamIssueResponseItem>()
-  const addWorkItem = (workItem: TeamIssueResponseItem) => {
-    workItemsById.set(`${workItem.teamId}\0${workItem.id}`, workItem)
-    if (workItemsById.size > ANALYTICS_WORK_ITEM_LIMIT) {
-      throw new AnalyticsError(
-        413,
-        'AnalyticsWorkItemLimitExceeded',
-        `Analytics query has more than ${ANALYTICS_WORK_ITEM_LIMIT} accessible Work Items. Narrow the report scope.`,
-      )
-    }
-  }
-  const readOptions: WorkItemListReadOptions = {
-    limit: ANALYTICS_WORK_ITEM_PARTITION_SCAN_LIMIT + 1,
-    consistentRead: true,
-    includeArchived: true,
-  }
-
   const listedTeamIds = filter.workItems === undefined
     ? undefined
     : new Set(filter.workItems.map((reference) => reference.teamId))
@@ -1904,6 +1948,35 @@ async function readAccessibleAnalyticsWorkItems(
         (filteredProjectIds === undefined || filteredProjectIds.has(project.id))
     })
   })
+  return { selectedTeams, readableProjectIds }
+}
+
+/**
+ * Analytics filter の Team/Project scope を read 前に適用し、current ACL の canonical
+ * Work Item を通常一覧とは独立した安全上限まで返します。
+ */
+async function readAccessibleAnalyticsWorkItems(
+  principal: ProjectPrincipal,
+  filter: AnalyticsQueryInput['filter'],
+) {
+  const { selectedTeams, readableProjectIds } = await readAnalyticsScopeTeams(principal, filter)
+  const workItemsById = new Map<string, TeamIssueResponseItem>()
+  const addWorkItem = (workItem: TeamIssueResponseItem) => {
+    workItemsById.set(`${workItem.teamId}\0${workItem.id}`, workItem)
+    if (workItemsById.size > ANALYTICS_WORK_ITEM_LIMIT) {
+      throw new AnalyticsError(
+        413,
+        'AnalyticsWorkItemLimitExceeded',
+        `Analytics query has more than ${ANALYTICS_WORK_ITEM_LIMIT} accessible Work Items. Narrow the report scope.`,
+      )
+    }
+  }
+  const readOptions: WorkItemListReadOptions = {
+    limit: ANALYTICS_WORK_ITEM_PARTITION_SCAN_LIMIT + 1,
+    consistentRead: true,
+    includeArchived: true,
+  }
+
   assertAnalyticsPartitionCount(selectedTeams.length)
   for (const team of selectedTeams) {
     const response = await workItemDependencies.teamIssues.getTeamIssues(
