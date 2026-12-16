@@ -206,6 +206,12 @@ describe('GitHubAgentDispatchAction', () => {
     expect(html).not.toContain('type="radio"')
   })
 
+  test('names the missing Web application origin instead of hiding the action', () => {
+    const html = renderLoaded({ available: false, blockedReason: 'web-app-origin-not-configured', repositories: [] })
+    expect(html).toContain(t('agents.handoff.github.blocked.webAppOriginNotConfigured'))
+    expect(html).toContain('WEB_APP_ORIGINS')
+  })
+
   test('offers to read the options again after a failed read', () => {
     expect(renderAction({ status: 'failed' })).toContain(`>${t('agents.handoff.github.retry')}</button>`)
   })

@@ -52,6 +52,7 @@ type GitHubAgentDispatchProgress =
 type ExplainedBlockedReason = Exclude<AgentRunDispatchBlockedReason, 'github-app-not-configured'>
 
 const blockedReasonKeys: Record<ExplainedBlockedReason, MessageKey> = {
+  'web-app-origin-not-configured': 'agents.handoff.github.blocked.webAppOriginNotConfigured',
   'no-linked-repository': 'agents.handoff.github.blocked.noLinkedRepository',
   'not-assignee': 'agents.handoff.github.blocked.notAssignee',
   'no-edit-access': 'agents.handoff.github.blocked.noEditAccess',
