@@ -19,6 +19,7 @@ import {
   readAutomationWebhookEndpoint,
 } from './automation-webhook-policy'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /** Secrets Manager で automation webhook secret を隔離する prefix です。 */
 export const AUTOMATION_WEBHOOK_SECRET_PREFIX = 'mukuroji/automation-webhooks'
@@ -338,7 +339,7 @@ function isAutomationWebhookAddressFamily(family: number): family is 4 | 6 {
 }
 
 function getSecretsManagerClient() {
-  secretsManagerClient ??= new SecretsManagerClient({
+  secretsManagerClient ??= createAwsSdkClient(SecretsManagerClient, {
     region: loadServerConfig().environment.AWS_REGION ?? 'us-east-1',
   })
   return secretsManagerClient

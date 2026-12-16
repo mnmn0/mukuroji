@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   PutCommand,
 } from '@aws-sdk/lib-dynamodb'
 import { getConfiguredDynamoDbEndpoint } from '../audit'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
 
 /** Realtime WebSocket 接続 ticket の有効秒数です。 */
 export const REALTIME_TICKET_TTL_SECONDS = 60
@@ -345,7 +345,7 @@ export class DynamoDbRealtimeTicketsClient implements RealtimeTicketsClient {
 
 function createRealtimeDocumentClient() {
   const endpoint = getConfiguredDynamoDbEndpoint()
-  const client = new DynamoDBClient({
+  const client = createDynamoDbSdkClient({
     region: readEnvironment('AWS_REGION') ?? readEnvironment('AWS_DEFAULT_REGION') ?? 'us-east-1',
     ...(endpoint
       ? {
@@ -358,7 +358,7 @@ function createRealtimeDocumentClient() {
       : {}),
   })
 
-  return DynamoDBDocumentClient.from(client, {
+  return wrapDynamoDbDocumentClient(client, {
     marshallOptions: { removeUndefinedValues: true },
   })
 }

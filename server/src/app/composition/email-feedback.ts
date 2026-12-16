@@ -2,6 +2,7 @@ import { DeleteMessageBatchCommand, ReceiveMessageCommand, SQSClient } from '@aw
 import { createDynamoDbClient, createDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { createEmailFeedbackTelemetry, DynamoDbEmailSuppressionStore, drainEmailFeedback, type EmailFeedbackQueue } from '../../modules/notifications'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /**
  * Wraps the SQS queue that EventBridge fills with SES bounce and complaint events.
@@ -39,6 +40,6 @@ export function createProductionEmailFeedbackHandler(): () => Promise<number> {
   const tableName = environment.NOTIFICATIONS_TABLE_NAME?.trim()
   if (!tableName) throw new Error('Email feedback runtime is not configured.')
   const store = new DynamoDbEmailSuppressionStore(createDynamoDbDocumentClient(createDynamoDbClient()), tableName)
-  const queue = createSqsEmailFeedbackQueue(new SQSClient({ region: loadServerConfig().awsRegion }), queueUrl)
+  const queue = createSqsEmailFeedbackQueue(createAwsSdkClient(SQSClient, { region: loadServerConfig().awsRegion }), queueUrl)
   return () => drainEmailFeedback({ queue, store, telemetry: createEmailFeedbackTelemetry(), now: () => new Date() })
 }

@@ -311,3 +311,11 @@ test('reports schema validation failures as a TypeError with the issue message',
     MUKUROJI_APPLICATION_COMMIT_SHA: 'not-a-commit-sha',
   }, { localBun: true })).toThrow(TypeError)
 })
+
+test('selects the deployment platform, defaulting to aws', () => {
+  expect(loadServerConfig({}).platform).toBe('aws')
+  expect(loadServerConfig({ MUKUROJI_PLATFORM: ' ' }).platform).toBe('aws')
+  expect(loadServerConfig({ MUKUROJI_PLATFORM: 'onprem' }).platform).toBe('onprem')
+  expect(() => loadServerConfig({ MUKUROJI_PLATFORM: 'gcp' }))
+    .toThrow('MUKUROJI_PLATFORM must be aws or onprem.')
+})
