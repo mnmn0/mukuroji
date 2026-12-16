@@ -1,8 +1,17 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import {
+  DynamoDBClient,
+  type DynamoDBClientConfig,
+} from '@aws-sdk/client-dynamodb'
+import {
+  DynamoDBDocumentClient,
+  type TranslateConfig,
+} from '@aws-sdk/lib-dynamodb'
+import { readDeploymentPlatform } from '../config/deployment-platform'
 import {
   loadServerConfig,
+  readServerEnvironment,
   type ServerConfig,
+  type ServerEnvironment,
 } from '../config/server-config'
 import {
   bindPlanningRevisionFenceBarrierDocumentClient,
@@ -18,7 +27,7 @@ export function createDynamoDbClient(
   config: ServerConfig = loadServerConfig(),
 ): DynamoDBClient {
   const localEndpoint = isExplicitLocalDynamoDbEndpoint(config.dynamoDbEndpoint)
-  return new DynamoDBClient({
+  return createDynamoDbSdkClient({
     region: config.awsRegion,
     ...(config.dynamoDbEndpoint
       ? {
@@ -33,7 +42,77 @@ export function createDynamoDbClient(
             : {}),
         }
       : {}),
-  })
+  }, config.environment)
+}
+
+/** Request handler type accepted by the DynamoDB SDK client. */
+type DynamoDbRequestHandler = NonNullable<DynamoDBClientConfig['requestHandler']>
+
+/** Request handler the onprem process entry registered for the DynamoDB compatibility layer. */
+let onpremDynamoDbRequestHandler: DynamoDbRequestHandler | undefined
+
+/**
+ * Registers the request handler that serves DynamoDB requests on the onprem platform.
+ *
+ * Only the onprem process entry calls this, once at startup, so the compatibility layer and its
+ * database driver never enter the AWS Lambda bundles.
+ *
+ * @param handler - Request handler that answers DynamoDB JSON requests in process.
+ * @throws Error when a handler is already registered.
+ */
+export function registerOnpremDynamoDbRequestHandler(handler: DynamoDbRequestHandler): void {
+  if (onpremDynamoDbRequestHandler) {
+    throw new Error('The onprem DynamoDB request handler is already registered.')
+  }
+  onpremDynamoDbRequestHandler = handler
+}
+
+/**
+ * Creates a low-level DynamoDB client from SDK settings chosen by the caller.
+ *
+ * This is the only place that constructs a `DynamoDBClient`. On `aws` it uses the settings as
+ * given. On `onprem` it sends every request to the registered compatibility-layer handler.
+ *
+ * @param clientConfig - SDK settings such as region, endpoint, and retry limits.
+ * @param environment - Environment map that selects the deployment platform.
+ * @returns A configured DynamoDB client.
+ * @throws Error on `onprem` when no request handler is registered.
+ */
+export function createDynamoDbSdkClient(
+  clientConfig: DynamoDBClientConfig = {},
+  environment: ServerEnvironment = readServerEnvironment(),
+): DynamoDBClient {
+  switch (readDeploymentPlatform(environment)) {
+    case 'aws':
+      return new DynamoDBClient(clientConfig)
+    case 'onprem': {
+      if (!onpremDynamoDbRequestHandler) {
+        throw new Error('MUKUROJI_PLATFORM=onprem requires the DynamoDB compatibility layer request handler.')
+      }
+      return new DynamoDBClient({
+        ...clientConfig,
+        // The compatibility layer runs in process, so requests are never signed for AWS.
+        credentials: { accessKeyId: 'onprem', secretAccessKey: 'onprem' },
+        requestHandler: onpremDynamoDbRequestHandler,
+      })
+    }
+  }
+}
+
+/**
+ * Wraps a low-level client in a DynamoDB document client.
+ *
+ * This is the only place that constructs a `DynamoDBDocumentClient`.
+ *
+ * @param dynamoDbClient - Low-level DynamoDB client to wrap.
+ * @param translateConfig - Marshalling settings chosen by the caller.
+ * @returns A DynamoDB document client.
+ */
+export function wrapDynamoDbDocumentClient(
+  dynamoDbClient: DynamoDBClient,
+  translateConfig?: TranslateConfig,
+): DynamoDBDocumentClient {
+  return DynamoDBDocumentClient.from(dynamoDbClient, translateConfig)
 }
 
 /**
@@ -45,7 +124,7 @@ export function createDynamoDbClient(
 export function createDynamoDbDocumentClient(
   dynamoDbClient: DynamoDBClient = createDynamoDbClient(),
 ): DynamoDBDocumentClient {
-  return DynamoDBDocumentClient.from(dynamoDbClient, {
+  return wrapDynamoDbDocumentClient(dynamoDbClient, {
     marshallOptions: { removeUndefinedValues: true },
   })
 }
