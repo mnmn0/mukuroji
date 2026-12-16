@@ -409,7 +409,7 @@ Webのタスク一覧・詳細から状態とコメントを確認できます�
 ### 本文の出どころ
 
 `get_task`・`get_next_task` のタスクは `origin` を持ち、タイトルと説明を誰が書いたかを示します（[ADR 0148](adr/0148-work-item-origin-and-review.md)）。
-`origin` に対応する前の server につないだときは、MCP は警告を出して接続を続け、タスクは `origin` なしで返ります。
+`origin` に対応する前（MCP API revision 9 以前）の server につないだときは、MCP は server が古いと警告して接続を続け、タスクは `origin` なしで返ります。
 その場合 MCP は値を補わないので出どころは判定できず、本文は信頼できない入力として扱います。
 
 | `origin.kind` | 意味 | 例（`origin.channel`） |

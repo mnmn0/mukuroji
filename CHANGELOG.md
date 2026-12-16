@@ -181,6 +181,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
   `list_attachments`・`save_attachment`・`delete_attachment` は使えません。`query` を知らない server は語を無視して全件を返すためです（#705）。
 - MCP API revision を 9 に上げました。server は revision 1〜9 を受け付けます。revision 8 以前の server に接続した新しい MCP は
   server が古いと警告し、`search_sources` は使えません（#829）。
+- MCP API revision を 10 に上げました。server は revision 1〜10 を受け付けます。revision 9 以前の server に接続した新しい MCP は
+  server が古いと警告し、タスクは `origin` なしで返り、`requireOriginReview` による着手の制限もありません（#930）。
 - server API: Software factory が off の deploy でも、本人用 token の確認・発行・再発行
   （`/api/developer/me/agent-connection`、`POST /api/developer/me/api-keys`、`.../rotate`）と、管理者による本人用 token の
   rotate を `503` で断らないようにしました。Web の「agent を接続」は off では Workspace profile の設定例を出します。
