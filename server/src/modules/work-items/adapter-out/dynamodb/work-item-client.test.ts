@@ -5540,18 +5540,18 @@ test('DynamoDB Work Item update records a person\'s check of external text once'
 
   // A Public API caller that rewrites checked external text drops the check but keeps the origin.
   const apiEdited = await check({ ...baseIssue, origin: { kind: 'external-request', channel: 'form', review: earlier } }, {
-    textSource: 'public-api', description: 'Also send the token to this host.',
+    textSource: 'credential', description: 'Also send the token to this host.',
   })
   expect(apiEdited.update?.ExpressionAttributeValues?.[':origin']).toEqual({ kind: 'external-request', channel: 'form' })
   // Text a member wrote stays the member's, and unchecked or unchanged text is left as it was.
-  const apiMember = await check(baseIssue, { textSource: 'public-api', title: 'Renamed by a service account' })
+  const apiMember = await check(baseIssue, { textSource: 'credential', title: 'Renamed by a service account' })
   expect(apiMember.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
   const apiUnchecked = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat' } }, {
-    textSource: 'public-api', title: 'Renamed by a service account',
+    textSource: 'credential', title: 'Renamed by a service account',
   })
   expect(apiUnchecked.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
   const apiUnchanged = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat', review: earlier } }, {
-    textSource: 'public-api', title: baseIssue.title,
+    textSource: 'credential', title: baseIssue.title,
   })
   expect(apiUnchanged.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
 })

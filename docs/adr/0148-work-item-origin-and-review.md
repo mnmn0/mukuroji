@@ -25,7 +25,7 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
   出どころを社外に戻し、`review` を外す。社外の出どころはそのまま種類と channel を残し、`member` だった Work Item は
   `imported`・`connector` になる。本文を変えない同期とメンバーの編集では出どころも確認も変えない
   （contracts の `deriveConnectorSyncWorkItemOrigin`）。
-- Public API の Work Item 更新（service account や agent の credential）が title か description を実際に変えたら、
+- Public API の Work Item 更新と、service account による Web の Work Item 更新が title か description を実際に変えたら、
   確かめた `review` を外す。書き手は人の代わりに確かめられないため。出どころの種類と channel は変えず、`member` の Work Item は
   `member` のまま（contracts の `deriveApiTextChangeWorkItemOrigin`）。
 - Work Item の row は社外の出どころだけを `origin` 属性に保存し、属性がなければ `member` と読む。Public API の Work Item は

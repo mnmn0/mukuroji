@@ -85,9 +85,9 @@ export function deriveConnectorSyncWorkItemOrigin(current: WorkItemOrigin | unde
 }
 
 /**
- * Origin after a Public API caller rewrites a Work Item's title or description. The caller may be a
- * service account or an agent, which cannot check text for a person, so an earlier check of external
- * text lapses; text a member wrote stays the member's.
+ * Origin after a Public API caller or a service account rewrites a Work Item's title or description.
+ * Such a writer cannot check text for a person, so an earlier check of external text lapses; text a
+ * member wrote stays the member's.
  *
  * @param current - Origin before the update; absent means a member wrote the text.
  * @returns The origin without a review, or the current origin when it has no review to drop.

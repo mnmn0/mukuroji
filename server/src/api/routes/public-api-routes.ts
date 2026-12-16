@@ -1463,7 +1463,7 @@ export async function updateCanonicalPublicWorkItem(
         ...writableBody,
         ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
         ...effortChange,
-        textSource: 'public-api',
+        textSource: 'credential',
         expectedRevision,
         authorizationSnapshot,
         ...(prepared && prepared.transactItems.length > 0

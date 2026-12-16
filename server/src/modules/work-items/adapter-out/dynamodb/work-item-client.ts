@@ -1409,10 +1409,11 @@ export type UpdateTeamIssueRequestBody = PublicUpdateTeamIssueRequestBody & {
   /**
    * Who wrote the new title and description when not a person in the Web. `connector`: a connector
    * sync from a linked resource outside the Workspace; when it changes either, the Work Item becomes
-   * external text again without a check. `public-api`: a Public API caller, which cannot check text
-   * for a person; when it changes either, an earlier check of external text lapses (ADR 0148).
+   * external text again without a check. `credential`: a Public API caller or a service account,
+   * which cannot check text for a person; when it changes either, an earlier check of external text
+   * lapses (ADR 0148).
    */
-  textSource?: 'connector' | 'public-api'
+  textSource?: 'connector' | 'credential'
   /**
    * ISO instant that dates the status transition, set by an internal caller that predicted the
    * resulting actual dates at that instant. Defaults to the update time.

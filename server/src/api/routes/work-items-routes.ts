@@ -5597,6 +5597,8 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             ...(originReviewRequest.reviewed
               ? { originReview: { reviewedBy: principal.userKey, reviewedAt: new Date().toISOString() } }
               : {}),
+            // A service account cannot check text for a person, so its edit of checked text drops the check.
+            ...(principal.principalKind === 'service-account' ? { textSource: 'credential' } : {}),
             ...effortChange,
             expectedRevision,
             ...(authorizationSnapshot ? { authorizationSnapshot } : {}),
