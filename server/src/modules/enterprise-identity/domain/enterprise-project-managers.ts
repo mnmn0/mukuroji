@@ -77,18 +77,25 @@ export function listEnterpriseProjectManagerKeys(
  *
  * @param snapshot - Enterprise state of the Workspace.
  * @param teamId - Team ID.
+ * @param options - Narrows the assignments that count.
+ * @param options.alsoRequired - Permissions the same role must grant besides `teams.manage`.
  * @returns Member keys of the managers, without duplicates.
  */
 export function listEnterpriseTeamManagerKeys(
   snapshot: Pick<EnterpriseIdentitySnapshot, 'customRoles' | 'roleAssignments'>,
   teamId: string,
+  options: {
+    /** Permissions the same role must grant besides `teams.manage`. */
+    alsoRequired?: readonly EnterprisePermissionId[]
+  } = {},
 ): string[] {
+  const required: readonly EnterprisePermissionId[] = ['teams.manage', ...options.alsoRequired ?? []]
   return [...new Set(snapshot.roleAssignments
-    .filter((assignment) =>
-      assignment.principalKind === 'member' &&
-      assignment.scope.kind === 'team' &&
-      assignment.scope.targetId === teamId &&
-      resolveEnterpriseRolePermissions(snapshot.customRoles, assignment.roleId).includes('teams.manage'))
+    .filter((assignment) => {
+      if (assignment.principalKind !== 'member' || assignment.scope.kind !== 'team' || assignment.scope.targetId !== teamId) return false
+      const permissions = resolveEnterpriseRolePermissions(snapshot.customRoles, assignment.roleId)
+      return required.every((permission) => permissions.includes(permission))
+    })
     .map((assignment) => assignment.principalId))]
 }
 
@@ -96,9 +103,9 @@ export function listEnterpriseTeamManagerKeys(
 export type EnterpriseProjectManagerStatus =
   /** No Enterprise role governs the member, so the Project member rows decide. */
   | 'not-governed'
-  /** An Enterprise role grants `projects.manage` on the Project. */
+  /** An Enterprise role grants `projects.manage`, and any further required permission, on the Project. */
   | 'manager'
-  /** The member's Enterprise roles do not grant `projects.manage` on the Project. */
+  /** The member's Enterprise roles do not grant `projects.manage`, or a further required permission, on the Project. */
   | 'not-manager'
   /** The answer depends on directory groups known only from the member's sign-in. */
   | 'unknown'
@@ -109,12 +116,14 @@ export type EnterpriseProjectManagerStatus =
  * member is governed once the directory manages them, a role is assigned to them, or one of their
  * directory groups is mapped. Directory group memberships synchronized by SCIM are known here;
  * groups that come only from a sign-in are not, so a refusal that such a group could change is
- * reported as unknown (ADR 0105).
+ * reported as unknown (ADR 0105). Each further required permission is evaluated on its own, as a
+ * request checks its route permission apart from `projects.manage`.
  *
  * @param snapshot - Enterprise state of the Workspace.
  * @param memberKey - Member key.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
+ * @param alsoRequired - Permissions the member must also hold on the Project to count as its manager.
  * @returns The status.
  */
 export function evaluateEnterpriseProjectManager(
@@ -122,6 +131,7 @@ export function evaluateEnterpriseProjectManager(
   memberKey: string,
   teamId: string,
   projectId: string,
+  alsoRequired: readonly EnterprisePermissionId[] = [],
 ): EnterpriseProjectManagerStatus {
   const normalized = memberKey.trim().toLowerCase()
   if (!normalized) return 'not-manager'
@@ -135,8 +145,9 @@ export function evaluateEnterpriseProjectManager(
       assignment.principalKind === 'directory-group' && assignment.source === 'directory-mapping') ||
     principal.compatibleGroupMappings.some((mapping) => mapping.enabled)
   if (!governed) return signInGroupAssignments ? 'unknown' : 'not-governed'
-  const { allowed } = evaluateEnterpriseAccess({
-    permission: 'projects.manage',
+  const required: readonly EnterprisePermissionId[] = ['projects.manage', ...alsoRequired]
+  const allowed = required.every((permission) => evaluateEnterpriseAccess({
+    permission,
     principal: {
       kind: 'member',
       principalId: normalized,
@@ -150,7 +161,7 @@ export function evaluateEnterpriseProjectManager(
     customRoles: snapshot.customRoles,
     groupMappings: principal.compatibleGroupMappings,
     resource: { workspaceId: snapshot.workspaceId, kind: 'project', targetId: projectId, parentTeamId: teamId },
-  })
+  }).allowed)
   if (allowed) return 'manager'
   return signInGroupAssignments ? 'unknown' : 'not-manager'
 }
@@ -167,6 +178,8 @@ export function evaluateEnterpriseProjectManager(
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
  * @param legacyManagerKeys - Member keys of the Project's manager rows.
+ * @param options - Narrows whom an Enterprise role counts as a manager.
+ * @param options.alsoRequired - Permissions an Enterprise manager must also hold on the Project.
  * @returns Trimmed, lower-case member keys, without duplicates.
  */
 export function listEffectiveProjectManagerKeys(
@@ -174,6 +187,10 @@ export function listEffectiveProjectManagerKeys(
   teamId: string,
   projectId: string,
   legacyManagerKeys: readonly string[],
+  options: {
+    /** Permissions an Enterprise manager must also hold on the Project. */
+    alsoRequired?: readonly EnterprisePermissionId[]
+  } = {},
 ): string[] {
   /**
    * Normalizes a member key the way the candidates are compared.
@@ -183,10 +200,10 @@ export function listEffectiveProjectManagerKeys(
    */
   const normalize = (memberKey: string) => memberKey.trim().toLowerCase()
   const legacy = new Set(legacyManagerKeys.map(normalize))
-  const candidates = new Set([...legacy, ...listEnterpriseProjectManagerKeys(snapshot, teamId, projectId).map(normalize)])
+  const candidates = new Set([...legacy, ...listEnterpriseProjectManagerKeys(snapshot, teamId, projectId, options).map(normalize)])
   return [...candidates].filter((memberKey) => {
     if (memberKey === '') return false
-    const status = evaluateEnterpriseProjectManager(snapshot, memberKey, teamId, projectId)
+    const status = evaluateEnterpriseProjectManager(snapshot, memberKey, teamId, projectId, options.alsoRequired)
     return status === 'manager' || (status !== 'not-manager' && legacy.has(memberKey))
   })
 }

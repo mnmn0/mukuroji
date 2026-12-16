@@ -3515,6 +3515,9 @@ describe('collaboration projection pure helpers', () => {
       ['team-lead@example.com', ['team-leads']],
       ['project-team-manage@example.com', ['project-team-manage']],
       ['owner-less-lead@example.com', ['owner-less-leads']],
+      ['steward@example.com', ['stewards']],
+      ['team-steward@example.com', ['team-stewards']],
+      ['team-writer@example.com', ['team-writers']],
     ])
     const groups = spyOn(CognitoIdentityProviderClient.prototype, 'send').mockImplementation(async (command) => {
       if (!(command instanceof AdminListGroupsForUserCommand)) throw new Error('Unexpected Cognito command')
@@ -3528,12 +3531,17 @@ describe('collaboration projection pure helpers', () => {
       { entryType: 'project-member', projectId: 'platform', memberKey: 'stale-manager@example.com', role: 'manager' },
       { entryType: 'project-member', projectId: 'platform', memberKey: 'row-manager@example.com', role: 'manager' },
       { entryType: 'project-member', projectId: 'platform', memberKey: 'row-member@example.com', role: 'member' },
+      // The limit endpoint rejects Workspace guests and caps members outside the verified domain at read
+      // access, so their manager rows do not let them save the limit.
+      { entryType: 'project-member', projectId: 'platform', memberKey: 'guest-manager@example.com', role: 'manager' },
+      { entryType: 'project-member', projectId: 'platform', memberKey: 'contractor@partner.test', role: 'manager' },
     ]
     const send = spyOn(DynamoDBDocumentClient.prototype, 'send').mockImplementation(async (command) => {
       if (command instanceof GetCommand) {
         if (command.input.TableName === 'WORKSPACE_ACCESS_TABLE_NAME') {
-          const recordKey = String(command.input.Key?.recordKey)
-          return { Item: { entryType: 'workspace-member', memberKey: recordKey.slice('MEMBER#'.length), role: 'member', status: 'active' }, $metadata: {} }
+          const memberKey = String(command.input.Key?.recordKey).slice('MEMBER#'.length)
+          const role = memberKey === 'guest-manager@example.com' ? 'guest' : 'member'
+          return { Item: { entryType: 'workspace-member', memberKey, role, status: 'active' }, $metadata: {} }
         }
         if (command.input.TableName === 'WORK_ITEMS_TABLE_NAME') return { Item: workItem, $metadata: {} }
         return { $metadata: {} }
@@ -3553,6 +3561,11 @@ describe('collaboration projection pure helpers', () => {
     })
     const projectScope = { workspaceId: 'workspace-1', kind: 'project' as const, targetId: 'platform', parentTeamId: 'core' }
     const snapshot = createRealtimeEnterpriseSnapshot({
+      domains: [{
+        workspaceId: 'workspace-1', domainId: 'domain-1', domain: 'example.com', status: 'verified', revision: 1,
+        verificationRecordName: '_mukuroji.example.com', verifiedAt: '2026-12-01T00:00:00.000Z', enforceSso: false,
+        createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      }],
       roleAssignments: [
         { workspaceId: 'workspace-1', assignmentId: 'readers', principalKind: 'directory-group', principalId: 'readers',
           roleId: 'project:viewer', source: 'direct', scope: projectScope },
@@ -3567,10 +3580,29 @@ describe('collaboration projection pure helpers', () => {
         { workspaceId: 'workspace-1', assignmentId: 'owner-less-leads', principalKind: 'directory-group',
           principalId: 'owner-less-leads', roleId: 'project:manager', source: 'direct',
           scope: { workspaceId: 'workspace-1', kind: 'project', targetId: 'platform' } },
+        // Manage roles without `work-items.write` cannot save the limit, on the Project or on the Team.
+        { workspaceId: 'workspace-1', assignmentId: 'stewards', principalKind: 'directory-group', principalId: 'stewards',
+          roleId: 'custom:project-steward', source: 'direct', scope: projectScope },
+        { workspaceId: 'workspace-1', assignmentId: 'team-stewards', principalKind: 'directory-group', principalId: 'team-stewards',
+          roleId: 'custom:team-steward', source: 'direct', scope: { workspaceId: 'workspace-1', kind: 'team', targetId: 'core' } },
+        // A Team role that manages and writes but cannot read the Team opens a Work Item only through its Project.
+        { workspaceId: 'workspace-1', assignmentId: 'team-writers', principalKind: 'directory-group', principalId: 'team-writers',
+          roleId: 'custom:team-writer', source: 'direct', scope: { workspaceId: 'workspace-1', kind: 'team', targetId: 'core' } },
       ],
-      customRoles: [{ workspaceId: 'workspace-1', roleId: 'custom:team-manage', name: 'Team manage',
-        permissions: ['work-items.read', 'teams.manage'], guestAssignable: false, revision: 1,
-        createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' }],
+      customRoles: [
+        { workspaceId: 'workspace-1', roleId: 'custom:team-manage', name: 'Team manage',
+          permissions: ['work-items.read', 'work-items.write', 'teams.manage'], guestAssignable: false, revision: 1,
+          createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+        { workspaceId: 'workspace-1', roleId: 'custom:project-steward', name: 'Project steward',
+          permissions: ['projects.read', 'projects.manage', 'work-items.read'], guestAssignable: false, revision: 1,
+          createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+        { workspaceId: 'workspace-1', roleId: 'custom:team-steward', name: 'Team steward',
+          permissions: ['teams.read', 'teams.manage', 'work-items.read'], guestAssignable: false, revision: 1,
+          createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+        { workspaceId: 'workspace-1', roleId: 'custom:team-writer', name: 'Team writer',
+          permissions: ['teams.manage', 'work-items.read', 'work-items.write'], guestAssignable: false, revision: 1,
+          createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+      ],
     })
     const dependencies = {
       deletedFileCleanup: { readFile: async () => undefined, queryRows: async () => [], tagDeletedObjectVersion: async () => {}, expireMetadata: async () => {} },
@@ -3578,7 +3610,9 @@ describe('collaboration projection pure helpers', () => {
       enterpriseIdentity: { getSnapshot: async () => snapshot },
     }
     const recipients = ['assignee@example.com', 'stale-manager@example.com', 'lead@example.com', 'team-lead@example.com',
-      'row-manager@example.com', 'row-member@example.com', 'project-team-manage@example.com', 'owner-less-lead@example.com']
+      'row-manager@example.com', 'row-member@example.com', 'project-team-manage@example.com', 'owner-less-lead@example.com',
+      'steward@example.com', 'team-steward@example.com', 'guest-manager@example.com', 'contractor@partner.test',
+      'team-writer@example.com']
     /**
      * Builds the stream record of a cost limit notice of the Work Item to every candidate recipient.
      *
@@ -3612,26 +3646,44 @@ describe('collaboration projection pure helpers', () => {
     }
     try {
       // The assignee only reads the Work Item; a stale manager row does not outrank a reading role.
-      // A Project-scoped role with `teams.manage` alone does not manage the Work Item.
+      // A Project-scoped role with `teams.manage` does not manage the Work Item even when it writes
+      // Work Items, and a manage role that cannot write Work Items cannot save the limit. A guest or a
+      // capped external member cannot save the limit through a manager row either.
       expect(await project('in-project')).toEqual(['assignee@example.com', 'lead@example.com',
-        'owner-less-lead@example.com', 'row-manager@example.com', 'team-lead@example.com'])
+        'owner-less-lead@example.com', 'row-manager@example.com', 'team-lead@example.com', 'team-writer@example.com'])
 
-      // Without a Project, the managers of every Project of the Team and the Team managers remain. The
-      // assignee's role reads only the Project, so it no longer reads the Work Item.
+      // Once the external access ceiling lets external members write Work Items, the external manager
+      // may save the limit, but a guest still may not.
+      snapshot.policy = {
+        workspaceId: 'workspace-1', loginMode: 'password-or-sso', mfaRequirement: 'optional',
+        sessionLifetimeMinutes: 480, idleTimeoutMinutes: 60, reauthenticationIntervalMinutes: 120,
+        sensitiveActionReauthenticationMinutes: 15, ipAllowlistMode: 'disabled', ipAllowlist: [],
+        externalAccess: { allowGuests: true, allowExternalCollaborators: true, requireMfa: false,
+          maximumSessionLifetimeMinutes: 120, allowedGuestDomains: [],
+          permissionCeiling: ['work-items.read', 'work-items.write', 'projects.manage'] },
+        revision: 1, updatedAt: '2026-12-01T00:00:00.000Z', updatedBy: 'owner',
+      }
+      expect(await project('external-ceiling-writes')).toEqual(['assignee@example.com', 'contractor@partner.test',
+        'lead@example.com', 'owner-less-lead@example.com', 'row-manager@example.com', 'team-lead@example.com',
+        'team-writer@example.com'])
+      delete snapshot.policy
+
+      // Without a Project, the Team managers and the members whose manager rows cover every Project of
+      // the Team remain. An Enterprise role that manages every Project but not the Team does not count,
+      // as the limit endpoint requires `teams.manage` on the Team. The assignee's role reads only the
+      // Project, so it no longer reads the Work Item. A Team role that cannot read the Team cannot open a
+      // Work Item without a Project, as the limit endpoint requires `teams.read` there.
       const { assignedProjectId: _project, directoryProjectId: _directoryProject, ...projectless } = workItem
       workItem = projectless
-      expect(await project('without-project')).toEqual(
-        ['lead@example.com', 'owner-less-lead@example.com', 'row-manager@example.com', 'team-lead@example.com'])
+      expect(await project('without-project')).toEqual(['row-manager@example.com', 'team-lead@example.com'])
 
       // A reader who is no longer the assignee is not told.
       workItem = { ...workItem, assigneeUserId: 'row-member@example.com' }
-      expect(await project('reassigned')).toEqual(['lead@example.com', 'owner-less-lead@example.com',
-        'row-manager@example.com', 'row-member@example.com', 'team-lead@example.com'])
+      expect(await project('reassigned')).toEqual(['row-manager@example.com', 'row-member@example.com', 'team-lead@example.com'])
 
-      // Once another Team has a Project with the same ID, neither the owner-less Project scope nor the
-      // manager row names this Team's Project.
+      // Once another Team has a Project with the same ID, the manager row no longer names this Team's Project.
       directory.push({ entryType: 'project', teamId: 'other', projectId: 'platform' })
-      expect(await project('duplicate-project')).toEqual(['lead@example.com', 'row-member@example.com', 'team-lead@example.com'])
+      expect(await project('duplicate-project')).toEqual(['row-member@example.com', 'team-lead@example.com'])
     } finally {
       send.mockRestore()
       groups.mockRestore()
@@ -3714,13 +3766,13 @@ describe('collaboration projection pure helpers', () => {
       workItem = { ...workItem, assigneeUserId: 'someone-else@example.com' }
       expect(await delivered()).toEqual(['lead@example.com'])
 
-      // Without a Project, the Team's reader still sees their own Work Item, and the manager of every
-      // Project of the Team manages it.
+      // Without a Project, the Team's reader still sees their own Work Item, but an Enterprise manager of
+      // every Project of the Team who does not manage the Team cannot save its limit.
       const { assignedProjectId: _project, directoryProjectId: _directoryProject, ...projectless } = workItem
       workItem = { ...projectless, assigneeUserId: 'assignee@example.com' }
-      expect(await delivered()).toEqual(['assignee@example.com', 'lead@example.com'])
+      expect(await delivered()).toEqual(['assignee@example.com'])
       workItem = { ...workItem, assigneeUserId: 'someone-else@example.com' }
-      expect(await delivered()).toEqual(['lead@example.com'])
+      expect(await delivered()).toEqual([])
     } finally {
       send.mockRestore()
       groups.mockRestore()
