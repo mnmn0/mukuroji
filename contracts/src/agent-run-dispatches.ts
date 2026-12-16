@@ -5,10 +5,13 @@ import { GITHUB_REPOSITORY_ID_PATTERN } from './github-pull-requests'
  * order the server checks them; the first that applies is reported.
  *
  * - `github-app-not-configured`: this deployment has no GitHub App.
+ * - `web-app-origin-not-configured`: this deployment does not name its Web application origin
+ *   (`WEB_APP_ORIGINS`), which the workflow needs to exchange the dispatch for a credential.
  * - `no-linked-repository`: no repository is linked to the Work Item's Team, either for every
  *   Project or for the Work Item's Project.
  * - `not-assignee`: only the Work Item's assignee can hand it to an agent, because the agent acts
  *   with the assignee's personal credential.
+ * - `no-edit-access`: the caller cannot edit the Work Item.
  * - `personal-credentials-disabled`: the caller cannot issue personal API keys, which the agent
  *   needs.
  * - `not-accepting-runs`: a Team manager stopped new Agent Runs.
@@ -20,6 +23,7 @@ import { GITHUB_REPOSITORY_ID_PATTERN } from './github-pull-requests'
  */
 export const AGENT_RUN_DISPATCH_BLOCKED_REASONS = [
   'github-app-not-configured',
+  'web-app-origin-not-configured',
   'no-linked-repository',
   'not-assignee',
   'no-edit-access',

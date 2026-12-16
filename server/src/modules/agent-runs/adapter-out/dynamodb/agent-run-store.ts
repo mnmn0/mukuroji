@@ -458,7 +458,7 @@ export interface AgentRunStore {
    * Builds the write that records the current name of a dispatch's repository.
    * @param dispatch - Dispatch as recorded.
    * @param repository - `owner/repo` the event went to.
-   * @returns The update, conditioned on the dispatch row still existing.
+   * @returns The update, conditioned on the row still holding the name recorded in `dispatch`.
    */
   createDispatchRepositoryItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[]
   /**

@@ -230,7 +230,8 @@ export function createAgentDispatchSentItems(
  * @param partition - Team partition key.
  * @param dispatch - Dispatch as recorded.
  * @param repository - `owner/repo` GitHub resolved for the repository ID.
- * @returns The update, conditioned on the dispatch row still existing.
+ * @returns The update, conditioned on the row still holding the name read with the dispatch, so a
+ *   name observed before a concurrent replay recorded a newer one does not overwrite it.
  */
 export function createAgentDispatchRepositoryItems(
   tableName: string,
@@ -244,9 +245,9 @@ export function createAgentDispatchRepositoryItems(
         TableName: tableName,
         Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
         UpdateExpression: 'SET #repository = :repository',
-        ConditionExpression: 'attribute_exists(#recordKey)',
+        ConditionExpression: 'attribute_exists(#recordKey) AND #repository = :recordedRepository',
         ExpressionAttributeNames: { '#recordKey': 'recordKey', '#repository': 'repository' },
-        ExpressionAttributeValues: { ':repository': repository },
+        ExpressionAttributeValues: { ':repository': repository, ':recordedRepository': dispatch.repository },
       },
     },
   ]

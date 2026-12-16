@@ -59,7 +59,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    link（外す、別の Team・Project に移す）、呼び出した人の権限、個人 API key の方針が変われば dispatch は記録されず、server は読み直して今の理由（link なら `no-linked-repository` か
    `409 AgentDispatchRepositoryNotLinked`）を返す。
 4. 可否の判定は閉じた理由の一覧（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）を順に見て、最初に当たったものを返す。
-   `github-app-not-configured`（App がない、または App がこの Workspace のものでない）→ `no-linked-repository` → `not-assignee` →
+   `github-app-not-configured`（App がない、または App がこの Workspace のものでない）→ `web-app-origin-not-configured`
+   （server の `WEB_APP_ORIGINS` が空。workflow が交換に行く `origin` を渡せないので、claim を取る前に断る）→
+   `no-linked-repository` → `not-assignee` →
    `no-edit-access`（Work Item を編集できない）→ `personal-credentials-disabled` → `not-accepting-runs` → `runtime-not-allowed`（Project が `claude-code` を許していない）→
    `active-run` → `not-ready`（`start_task` と同じ Ready 条件）→ `dispatch-pending`。
    候補の repository は、Work Item の Team に Project なしで link されたものと、Work Item の Project に link されたものである。
@@ -67,7 +69,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    始まらないからである。
 5. route は Cognito session の内部 API とする。
    - `GET /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatch-options`: Work Item の viewer に
-     `{ available, blockedReason?, repositories[] }` を返す。Work Item を見られなければ `404`。
+     `{ available, blockedReason?, repositories[] }` を返す。Work Item がないときも、Team や Project を見られないときも
+     同じ `404` にして、見られない Work Item があることを答えない。Enterprise の呼び出し元の `no-edit-access` は、POST の route が
+     `work-items.write` から導く Project の member 権限（Project の Work Item はその Project、Project のない Work Item は Team の
+     `teams.write` か Team のどれかの Project）と同じ条件で判定する。
    - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId }`、`Idempotency-Key` 必須。
      Work Item の member 権限を求め、同じ判定で断る（`409 AgentDispatchBlocked` と `blockedReason`）。応答は `201`
      `{ dispatch: { dispatchId, repository, state, createdAt }, actionsUrl }`。
@@ -79,12 +84,16 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    audit event の ID は key から決まるので、同じ key で記録し直すと audit の put が衝突するためである。GitHub が実は受け取って
    いても、交換は `dispatched` の dispatch だけを受け付けるので、`failed` の dispatch の workflow は credential を得られない。
    GitHub が受け取ったあと `dispatched` への更新を 3 回試しても書けなければ、`failed` にして claim を外し
-   `409 AgentDispatchFailed` で答える。`failed` の記録も 3 回とも書けなければ dispatch は `sending` のまま残り、交換は断られ、
+   `409 AgentDispatchFailed` で答える（応答と audit は「受け渡しを確定できなかった」とし、GitHub の拒否とは言わない）。
+   `failed` の記録も 3 回とも書けなければ dispatch は `sending` のまま残り、交換は断られ、
    claim は期限で切れる。同じ key の再送が `sending` の dispatch を見つけたら、`sending` を条件に `failed` にして claim を外し
    `409 AgentDispatchFailed` で答える。claim は直前に読んでその dispatch を指すときだけ外し、期限切れの後に別の dispatch が
    取った claim や消えた claim には触れずに `failed` だけを書く。最初の要求がまだ送信中でも、条件付きの更新でどちらか一方の結果だけが残り、
    `failed` になった dispatch を最初の要求が `dispatched` にすることはない。送信の応答を失って GitHub が受け取ったか
    分からない場合も同じで、`dispatched` にならない限り workflow は credential を得られず、再送が成功と答えることもない。
+   commit と同時に書く `agent-run.dispatched` は送信前の予約（`sending`）の記録で、GitHub に届いたことは示さない。
+   再送で repository の今の名前を記録し直すときは、読んだ名前のままであることを条件に書き、別の再送が先に新しい名前を
+   書いていればそちらを読み直して答える。
 7. `client_payload` は `origin`（アプリの正規 origin）・`teamId`・`workItemId`・`workItemKey`・`dispatchId` だけにする
    （GitHub の上限 10 property の内）。credential や本文は入れない。`dispatchId` だけでは何もできず、その repository の
    workflow だけが得られる OIDC token と組にしたときだけ、1 回、30 分以内に引き換えられる。
