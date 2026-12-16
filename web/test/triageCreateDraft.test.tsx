@@ -152,6 +152,23 @@ describe('triage agent delegation', () => {
       .toMatchObject({ kind: 'afterMove', readyStatus: { id: 'queued' } })
   })
 
+  test('stops when the routed status requires a field the draft leaves empty', () => {
+    const settings = { ...base.settings, readyStatusIds: ['ready'] }
+    const routedRequiring = {
+      ...configuration,
+      workflow: {
+        ...configuration.workflow,
+        statuses: configuration.workflow.statuses.map((status) =>
+          status.id === 'ready' ? { ...status, requiredFields: ['acceptance-criteria' as const] } : status),
+      },
+    }
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: routedRequiring, routedWorkflowStatusId: 'ready' }))
+      .toMatchObject({ kind: 'blocked', reasons: ['startStatusRequirements'] })
+    expect(resolveTriageAgentDelegation({
+      ...base, settings, configuration: routedRequiring, routedWorkflowStatusId: 'ready', acceptanceCriteria: ['Export finishes'],
+    }).kind).toBe('ready')
+  })
+
   test('starts from the status a form routed the request to when the workflow has it', () => {
     const settings = { ...base.settings, readyStatusIds: ['ready'] }
     expect(resolveTriageAgentDelegation({ ...base, settings, routedWorkflowStatusId: 'ready' }))

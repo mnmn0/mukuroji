@@ -23,6 +23,8 @@ export type TriageAgentBlockReason =
   | 'initialStatusNotCandidate'
   /** No workflow transition leads from the initial status to a Ready status. */
   | 'noTransition'
+  /** The status a form routed the request to requires a field the draft leaves empty, so creating it fails. */
+  | 'startStatusRequirements'
   /** Every Ready status one move away requires a field the new Work Item leaves empty, such as a due date. */
   | 'readyStatusRequirements'
 
@@ -119,30 +121,42 @@ export function resolveTriageAgentDelegation({
       else if (!reasons.includes('initialStatusNotCandidate')) reasons.push('initialStatusNotCandidate')
     }
   }
+  // As the server does, a status asks only for the custom fields this Work Item can hold.
+  const applicableFieldIds = new Set(resolveWorkItemTypeCustomFields(configuration, workItemTypeId)
+    .filter((definition) => isCustomFieldApplicable(definition, projectId))
+    .map((definition) => definition.id))
+  const state = {
+    hasDueDate,
+    acceptanceCriteriaCount: acceptanceCriteria.length,
+    filledCustomFieldIds: new Set(Object.entries(customFieldValues)
+      .filter(([, value]) => value !== null &&
+        !(typeof value === 'string' && value.trim() === '') && !(Array.isArray(value) && value.length === 0))
+      .map(([fieldId]) => fieldId)),
+  }
+  /**
+   * Returns whether the new Work Item fills every field the status requires.
+   *
+   * @param status - Status the Work Item would enter.
+   * @returns True when nothing the status requires is empty.
+   */
+  const meetsRequirements = (status: WorkflowStatusDefinition) => evaluateWorkflowStatusRequirements({
+    ...status,
+    requiredCustomFieldIds: status.requiredCustomFieldIds?.filter((fieldId) => applicableFieldIds.has(fieldId)),
+  }, state).length === 0
+  // Creating in the type's initial status is not a status change, but a routed status is entered
+  // like one, so the server refuses the create when that status requires an empty field.
+  if (initialStatus.id !== workflow?.initialStatusId && !meetsRequirements(initialStatus)) {
+    reasons.push('startStatusRequirements')
+  }
   let readyStatus: WorkflowStatusDefinition | undefined
   if (transition.kind === 'canMove') {
-    // As the server does, a status asks only for the custom fields this Work Item can hold.
-    const applicableFieldIds = new Set(resolveWorkItemTypeCustomFields(configuration, workItemTypeId)
-      .filter((definition) => isCustomFieldApplicable(definition, projectId))
-      .map((definition) => definition.id))
-    const state = {
-      hasDueDate,
-      acceptanceCriteriaCount: acceptanceCriteria.length,
-      filledCustomFieldIds: new Set(Object.entries(customFieldValues)
-        .filter(([, value]) => value !== null &&
-          !(typeof value === 'string' && value.trim() === '') && !(Array.isArray(value) && value.length === 0))
-        .map(([fieldId]) => fieldId)),
-    }
     // Any Ready status one move away will do, so take the first whose required fields the new Work Item fills.
     const readySettingIds = new Set(settings.readyStatusIds)
     readyStatus = resolveAllowedWorkflowStatuses(initialStatus.id, configuration, workItemTypeId).find((status) =>
       status.id !== initialStatus.id &&
       readySettingIds.has(status.id) &&
       (status.category === 'backlog' || status.category === 'unstarted') &&
-      evaluateWorkflowStatusRequirements({
-        ...status,
-        requiredCustomFieldIds: status.requiredCustomFieldIds?.filter((fieldId) => applicableFieldIds.has(fieldId)),
-      }, state).length === 0)
+      meetsRequirements(status))
     if (!readyStatus) reasons.push('readyStatusRequirements')
   }
   if (reasons.length > 0) return { kind: 'blocked', initialStatus, reasons }
