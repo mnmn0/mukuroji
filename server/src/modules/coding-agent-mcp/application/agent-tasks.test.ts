@@ -396,6 +396,13 @@ describe('agent task lifecycle', () => {
     const saved = await service.report('one', { message: 'Still going' }, '00000000-0000-4000-8000-000000000604', started.run.runId)
     expect(saved).toMatchObject({ report: { sequence: 3 } })
     expect(saved).not.toHaveProperty('costLimitNotice')
+
+    // A report replayed after its run finished is only acknowledged: the run no longer needs stopping.
+    contextUnavailable = false
+    await service.finishRun(started.run.runId, 'paused', '00000000-0000-4000-8000-000000000605')
+    const replayed = await service.report('one', { message: 'Tests pass', kind: 'verification' }, '00000000-0000-4000-8000-000000000603', started.run.runId)
+    expect(replayed).toMatchObject({ report: { sequence: 2 } })
+    expect(replayed).not.toHaveProperty('costLimitNotice')
   })
 
   test('offers a paused started task for resume before new work and resumes it with a linked run', async () => {

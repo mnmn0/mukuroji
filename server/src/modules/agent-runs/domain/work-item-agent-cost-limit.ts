@@ -53,6 +53,39 @@ export type WorkItemAgentCostRunCheckpoint = {
 }
 
 /**
+ * Bytes of checkpoints one saved progress row holds at most (ADR 0149), so the row stays well under
+ * DynamoDB's 400 KB item limit. A typical checkpoint takes about 250 bytes, so the newest 1,000 runs
+ * fit; a key with a long model name of multibyte characters takes up to about 600 bytes.
+ */
+export const WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES = 300_000
+
+/** Bytes a stored checkpoint takes besides its run ID and key: attribute names, the number, and map and list overhead. */
+const checkpointOverheadBytes = 64
+
+/**
+ * Keeps the checkpoints that fit in one saved progress row, in the order given, and drops the rest
+ * (ADR 0149). A run whose checkpoint is dropped is read from the start of its range by the next
+ * check, so dropping one only means more to read; nothing is counted twice.
+ *
+ * @param checkpoints - Checkpoints in the order of the runs read, newest run first.
+ * @returns The leading checkpoints whose estimated stored size is within
+ * {@link WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES}.
+ */
+export function fitWorkItemCostCheckpoints(
+  checkpoints: readonly WorkItemAgentCostRunCheckpoint[],
+): WorkItemAgentCostRunCheckpoint[] {
+  const encoder = new TextEncoder()
+  const kept: WorkItemAgentCostRunCheckpoint[] = []
+  let bytes = 0
+  for (const checkpoint of checkpoints) {
+    bytes += encoder.encode(checkpoint.runId).length + encoder.encode(checkpoint.recordKey).length + checkpointOverheadBytes
+    if (bytes > WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES) break
+    kept.push(checkpoint)
+  }
+  return kept
+}
+
+/**
  * Saved progress of the reads of one Work Item's AI cost (ADR 0149), so that a check continues where
  * an earlier one stopped instead of reading the same pages again.
  */

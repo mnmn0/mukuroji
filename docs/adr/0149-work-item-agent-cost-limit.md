@@ -46,17 +46,33 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      exporter の再送に 10 分を足した値。読み直す行（15 分と 5 分先）は instance と model の組1つで約 120 行なので、
      1 page（約 1,700 行）に組 14 まで、20 page の予算なら組 280 を超えても収まり、読み直しで予算を使い切って
      判定が出なくなることはない。1 page に収まる Run と新しい行しかない Run は位置を残さないので、そうした
-     Work Item では行を書かない。
+     Work Item では行を書かない。位置を残す page の終わりより前に、すでに保存された足し込みが読み取りに抜けていると
+     取り戻せないので、usage の Query は強整合（`ConsistentRead`）で読む。
+   - 行の大きさは DynamoDB の 1 item 400 KB に収める。位置1件は Run ID と key（model 名は 128 文字までで、
+     多バイト文字なら key は約 500 byte）で、ふつうは約 250 byte、最大で約 600 byte になる。新しい Run から順に
+     見積もった大きさが 300,000 byte に収まる分だけ残し、残りの Run の位置は落とす。落とした Run は次の判定で範囲の
+     最初から読み直すだけで、二重には数えない。ふつうの model 名なら 1,000 件すべてが収まる。行を複数に分ける案は、
+     読み取りと条件付き更新が Run の数だけ増えるので採らない。
+   - 位置は読む量を減らすためだけのものなので、行の保存が失敗しても判定の結果はそのまま使い、warning だけを残す。
+     保存済みの行は変わらないので、次の判定はその位置から読み直す。
    - 位置を進めた判定だけが、読んだときの `revision` を条件にした更新で行を書き換える。並んだ判定の片方は書けずに
      終わるが、各 Run の費用はその key までの合計なので、残るのは古い位置だけで、同じ page を二重には数えない。
      Run を閉じた時刻が残した key より前で続きが読めない Run は最初から読み直し、新しい 1,000 件から外れた Run の
      位置は次に書くときに落とす。位置は費用の合計で上限と比べていないので、上限を変えても使える。
    - 予算を使い切っても上限に届かなければ、上限未満とは決めない。開始・再開・引き継ぎは `503 temporarily_unavailable`
      （retryable。message は「費用を数えている途中」で、金額を含まない）で失敗する。再試行のたびに 20 page ずつ
-     読み進むので、数回で判定が出る。report のあとの判定は位置を残すだけで、印を付けず、report も失敗させない。
+     読み進むので、たいていは数回で判定が出る。ただし位置は 15 分前までに終わった bucket にしか残せないので、
+     直近 15 分の行だけで予算を超える（同じ member が instance と model の組を 280 を超えて並べる）と、時間が
+     たつまで位置が進まず 503 が続く。MCP はその場合、数回やり直しても失敗すればユーザーに伝えるよう案内する。
+     report のあとの判定は位置を残すだけで、印を付けず、report も失敗させない。
+   - report のあとの判定は report の commit 後に走るので、応答を待たせる時間を 5 秒で区切る。期限を過ぎると
+     次の page も Run の一覧の次の page も読まず、印も付けずに report の応答を返す（読み終えた分の位置は残す）。
+     同じキーで report を再送すると、保存済みの応答を返す前に、Run がまだ `active` なら同じ判定をやり直す。
+     最初の判定が失敗・期限切れで印を付けられなかったときも、再送で印が付く。
    1,000 件を超える古い Run は数えず、下限として扱う。Run の一覧には読み進める位置がなく、503 にすると毎回同じところで
    止まって判定が出ないので、下限が上限に届かなければ Run は始まる。
-   読み取りが一時障害で失敗したときは判定を通さず、開始・再開・引き継ぎを retryable な error で失敗させる。
+   読み取りが一時障害で失敗したときは判定を通さず、開始・再開・引き継ぎを retryable な error で失敗させる
+   （印と位置の行、usage、Work Item の Run 一覧のいずれでも `503 temporarily_unavailable`）。
    上限は「超えたら次の Run を断る」ための目安で、動いている Run を途中で止めない。
 3. 開始（`start`）・再開（`resume`）・引き継ぎ（`takeOver`）で、Project の runtime 判定（ADR 0137）と同じ
    Public API の application 層に判定を1か所ずつ置く。費用の合計が上限以上なら `AgentRunError`（category `conflict`、
@@ -74,8 +90,14 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    行を消さなくても外れる。
 5. `GET /api/v1/agent-context` に `costLimitedWorkItemIds`（Team のうち超過の印が効いている Work Item の ID）を足し、
    MCP の `get_next_task` はこれに入る候補を `skipped`（reason `cost_limit_exceeded`）にする。金額は返さない。
-   Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていれば「区切りのよいところで handoff を
-   report して Run を終える」と案内する。Public API の report 応答は閉じた schema なので field を足さない。
+   Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていて Run がまだ `active` なら「区切りのよい
+   ところで handoff を report して Run を終える」と案内する。再送された report の応答は最初の report の時点の Run を
+   持つので、MCP は Run を読み直し、終わった Run には案内しない。この案内は best-effort で、report のあとの判定が
+   期限や予算で数え終わらなかったときや失敗したときは付かない。Public API の report 応答は閉じた schema なので
+   field を足さない。
+   この一覧は agent が開始の前に候補を外すためだけのもので、開始・再開・引き継ぎは自分で判定するので、印の行の
+   読み取りが一時障害（`temporarily_unavailable`）で失敗したときは一覧を空にして `agent-context` を返す。
+   印の行の障害でその Team の `agent-context` 全体、MCP の複数 Team の候補選定まで止めないため。
    一覧は、印の付いた Work Item を1件ずつ読み直し、今の Project を caller が見られる Work Item だけに絞る
    （Run の一覧と同じ）。印に記録した Project は移動のあと次の判定まで古いので、絞り込みには使わない。
    Project のない Work Item は Team を見られる caller に返す。読み直しは印が効いている Work Item の数だけ増える。
@@ -131,6 +153,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   それで判定し、Run と usage は読み直さない（Work Item の Project が変わっていれば印の行の Project を書き直すだけ）。
   印が効いていなければ Work Item の Run（最大 1,000 件）と読んだ位置の行を読み、各 Run の usage をその位置から読む。
   usage は Run ごとに1 query と、全 Run を合わせて最大 20 page の続きを読み、費用が上限に届いたところで止める。
+  usage の Query は強整合なので、1 page の読み取り容量は結果整合の2倍になる。
   位置を進めた判定は位置の行を1件書く。
   `agent-context` は Team の印の行を全 page Query し、印が効いている Work Item の数だけ Work Item を読み直す。
   上限がない Team では読み取りは増えない。

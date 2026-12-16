@@ -525,6 +525,28 @@ describe('DynamoDB Agent Run store', () => {
     await expect(store.listWorkItemRuns('workspace-1', 'core', 'task-2', page.nextCursor, 20)).rejects.toBeInstanceOf(AgentRunError)
   })
 
+  test('reports a Work Item history read that may pass on retry as retryable, and passes other failures on', async () => {
+    /**
+     * Lists the Work Item's runs from a store whose first request fails with the given failure.
+     *
+     * @param failure - Thrown value of the request.
+     * @returns The listing.
+     */
+    const list = (failure: unknown) => new DynamoDbAgentRunStore(createClient([() => { throw failure }]).client, 'AgentRuns')
+      .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
+    await expect(list(Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    await expect(list(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    const invalid = Object.assign(new Error('bad request'), { name: 'ValidationException' })
+    await expect(list(invalid)).rejects.toBe(invalid)
+    // A run of another Work Item in the index still fails the integrity check, not the storage one.
+    const item = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns').createStartItems(createRun({ workItemId: 'task-2' }))[0]?.Put?.Item
+    if (!item) throw new Error('The start items need a run put.')
+    await expect(new DynamoDbAgentRunStore(createClient([{ Items: [item] }]).client, 'AgentRuns')
+      .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)).rejects.toThrow('Agent Run records are inconsistent.')
+  })
+
   test('re-reads Work Item history from the base table so a just-closed run is not shown as active', async () => {
     const run = createRun()
     const item = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns').createStartItems(run)[0]?.Put?.Item

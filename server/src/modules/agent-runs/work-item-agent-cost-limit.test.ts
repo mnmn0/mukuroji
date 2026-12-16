@@ -7,7 +7,12 @@ import {
   type AgentRunDocumentClient,
 } from './adapter-out/dynamodb/agent-run-store'
 import { InMemoryAgentRunStore } from './adapter-out/in-memory/agent-run-store'
-import { isWorkItemCostLimitReached, resolveWorkItemCostLimit } from './domain/work-item-agent-cost-limit'
+import {
+  fitWorkItemCostCheckpoints,
+  isWorkItemCostLimitReached,
+  resolveWorkItemCostLimit,
+  WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES,
+} from './domain/work-item-agent-cost-limit'
 
 const now = new Date('2026-12-15T00:00:00.000Z')
 
@@ -69,6 +74,38 @@ describe('Work Item AI cost limit domain', () => {
     expect(isWorkItemCostLimitReached(marked, undefined)).toBe(false)
     expect(isWorkItemCostLimitReached({}, 5_000_000)).toBe(false)
     expect(isWorkItemCostLimitReached(undefined, 5_000_000)).toBe(false)
+  })
+})
+
+describe('Work Item AI cost read progress size', () => {
+  /**
+   * Creates the checkpoint of one run at a usage key with a model name of the given characters.
+   *
+   * @param index - Run number, so each checkpoint has its own run ID.
+   * @param model - Model name in the key.
+   * @returns The checkpoint.
+   */
+  const checkpoint = (index: number, model: string) => ({
+    runId: `run_00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    recordKey: `2026-12-14T00:00:00Z#${'a'.repeat(64)}#${model}`,
+    costMicroUsd: 1_000_000,
+  })
+
+  test('keeps the checkpoints of the newest 1,000 runs with ordinary model names', () => {
+    const checkpoints = Array.from({ length: 1_000 }, (_unused, index) => checkpoint(index, 'claude-opus-5-5'))
+    expect(fitWorkItemCostCheckpoints(checkpoints)).toEqual(checkpoints)
+  })
+
+  test('drops the checkpoints of the oldest runs that would make the row too large, counting multibyte names in bytes', () => {
+    // 128 three-byte characters, the longest model name a usage key keeps.
+    const checkpoints = Array.from({ length: 1_000 }, (_unused, index) => checkpoint(index, 'モ'.repeat(128)))
+    const kept = fitWorkItemCostCheckpoints(checkpoints)
+    expect(kept.length).toBeGreaterThan(400)
+    expect(kept.length).toBeLessThan(1_000)
+    expect(kept).toEqual(checkpoints.slice(0, kept.length))
+    const encoder = new TextEncoder()
+    const storedBytes = kept.reduce((total, entry) => total + encoder.encode(JSON.stringify(entry)).length, 0)
+    expect(storedBytes).toBeLessThanOrEqual(WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES)
   })
 })
 

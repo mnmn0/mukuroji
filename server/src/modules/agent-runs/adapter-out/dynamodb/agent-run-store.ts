@@ -503,6 +503,7 @@ export interface AgentRunStore {
    * @param cursor - Continuation from a previous page of the same query.
    * @param limit - Page size from 1 to 100.
    * @returns One page of runs.
+   * @throws AgentRunError `temporarily_unavailable` when a read failed for a reason that may pass on retry.
    */
   listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunPage>
   /**
@@ -2268,6 +2269,26 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
 
   /** @inheritdoc */
   async listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunPage> {
+    try {
+      return await this.#readWorkItemRunPage(directoryId, teamId, workItemId, cursor, limit)
+    } catch (error) {
+      // Like the cost limit rows, a failure that may pass on retry is reported as retryable; a failed
+      // integrity check and any other failure reach the caller unchanged.
+      if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
+      throw error
+    }
+  }
+
+  /**
+   * Reads one page of a Work Item's runs, newest first, for {@link listWorkItemRuns}.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param cursor - Continuation from a previous page of the same query.
+   * @param limit - Page size from 1 to 100.
+   * @returns One page of runs.
+   */
+  async #readWorkItemRunPage(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunPage> {
     const key = `${createAgentRunPartition(directoryId, teamId)}#${workItemId}`
     const response = await this.#client.send(new QueryCommand({
       TableName: this.#tableName,

@@ -149,11 +149,13 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
   const reportRoutesByKey = new Map<string, ReportRoute>()
 
   /**
-   * Adds the cost limit notice to a saved run report when the run's task reached its AI cost limit. The
-   * report is already saved, so an API failure while reading the Team's cost-limited tasks leaves the
-   * report without the notice; the next report or get_next_task reads them again.
+   * Adds the cost limit notice to a saved run report when the run's task reached its AI cost limit and
+   * the run is still active. A replayed report carries the run as it was when the report was first
+   * saved, so the run is read again before the notice asks to finish it. The report is already saved,
+   * so an API failure while reading the Team's cost-limited tasks leaves the report without the notice;
+   * the next report or get_next_task reads them again.
    * @param saved - Saved or replayed run report.
-   * @returns The report, with `costLimitNotice` when the run's task is cost-limited.
+   * @returns The report, with `costLimitNotice` when the run's task is cost-limited and the run is active.
    */
   async function withCostLimitNotice(saved: AgentRunReportResult): Promise<AgentRunReportResult & { costLimitNotice?: string }> {
     const limited = await api.costLimitedWorkItemIds().then(
@@ -163,7 +165,13 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         throw error
       },
     )
-    return limited ? { ...saved, costLimitNotice } : saved
+    if (!limited) return saved
+    // A run that cannot be read now is judged by the report, which a saved report shows active.
+    const current = await api.getRun(saved.run.runId).catch((error: unknown) => {
+      if (error instanceof AgentTaskError) return saved.run
+      throw error
+    })
+    return current.state === 'active' ? { ...saved, costLimitNotice } : saved
   }
 
   /**
