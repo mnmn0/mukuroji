@@ -260,6 +260,18 @@ async function readOptions(): Promise<{ status: number; body: unknown }> {
 }
 
 /**
+ * Ages every recorded dispatch past the minute after which a replay treats a `sending` one as
+ * abandoned, as if the request that recorded it stopped a while ago.
+ *
+ * @param store - Agent Run store.
+ */
+function ageDispatches(store: InMemoryAgentRunStore): void {
+  for (const [key, dispatch] of store.state.dispatches) {
+    store.state.dispatches.set(key, { ...dispatch, createdAt: new Date(Date.now() - 2 * 60_000).toISOString() })
+  }
+}
+
+/**
  * Seeds an active run of the caller that holds `task-1`.
  *
  * @param store - Agent Run store.
@@ -537,14 +549,39 @@ describe('Agent dispatch', () => {
     expect((await postDispatch('key-1')).status).toBe(201)
     const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
 
-    // This replay read `acme/renamed-b`; another replay records the later name first.
+    // This replay read `acme/renamed-b`; the repository is renamed again and another replay
+    // records the later name first.
     fixture.currentName = 'acme/renamed-b'
+    const commit = store.commit.bind(store)
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      fixture.currentName = 'acme/renamed-c'
+      const key = `${workspaceId}|core-team|${dispatchId}`
+      const current = store.state.dispatches.get(key)
+      if (current) store.state.dispatches.set(key, { ...current, repository: 'acme/renamed-c' })
+      return commit(items, fenceItemCount)
+    }
+    expect(await (await postDispatch('key-1')).json()).toMatchObject({
+      dispatch: { repository: 'acme/renamed-c' },
+      actionsUrl: 'https://github.com/acme/renamed-c/actions',
+    })
+    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-c')
+  })
+
+  test('answers with GitHub\'s current name when a replay that read an older name recorded it first', async () => {
+    const fixture: { currentName?: string } = {}
+    const { store } = configureDispatch(fixture)
+    expect((await postDispatch('key-1')).status).toBe(201)
+    const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
+
+    // This replay read `acme/renamed-c`; a replay that read the older `acme/renamed-b` records it first.
+    fixture.currentName = 'acme/renamed-c'
     const commit = store.commit.bind(store)
     store.commit = async (items, fenceItemCount) => {
       store.commit = commit
       const key = `${workspaceId}|core-team|${dispatchId}`
       const current = store.state.dispatches.get(key)
-      if (current) store.state.dispatches.set(key, { ...current, repository: 'acme/renamed-c' })
+      if (current) store.state.dispatches.set(key, { ...current, repository: 'acme/renamed-b' })
       return commit(items, fenceItemCount)
     }
     expect(await (await postDispatch('key-1')).json()).toMatchObject({
@@ -605,6 +642,12 @@ describe('Agent dispatch', () => {
     expect(unconfirmed).toMatchObject({ state: 'sending' })
 
     failWrites = false
+    // Within a minute the first request may still be sending, so the replay leaves it alone.
+    const early = await postDispatch('key-1')
+    expect(early.status).toBe(409)
+    expect(await early.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'sending' })
+    ageDispatches(store)
     const replay = await postDispatch('key-1')
     expect(replay.status).toBe(409)
     expect(await replay.json()).toMatchObject({ code: 'AgentDispatchFailed' })
@@ -639,6 +682,7 @@ describe('Agent dispatch', () => {
       if (claimKey === undefined || claim === undefined) throw new Error('The claim was not recorded.')
       if (claimAfterExpiry === 'deleted') store.state.dispatchClaims.delete(claimKey)
       else store.state.dispatchClaims.set(claimKey, { ...claim, dispatchId: 'dsp_ffffffffffffffffffffffffffffffff' })
+      ageDispatches(store)
 
       const replay = await postDispatch('key-1')
       expect(replay.status).toBe(409)
@@ -685,11 +729,30 @@ describe('Agent dispatch', () => {
     expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeDefined()
   })
 
-  test('fails a dispatch a replay finds still sending, so the first request cannot confirm it', async () => {
+  test('leaves a dispatch still being sent to the first request, which confirms it', async () => {
     let replay: Response | undefined
     const { store, sent } = configureDispatch({
       /** Resends the request while GitHub is still taking the first one. */
       async send() {
+        replay = await postDispatch('key-1')
+      },
+    })
+    const first = await postDispatch('key-1')
+    expect(replay?.status).toBe(409)
+    expect(await replay?.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect(first.status).toBe(201)
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'dispatched' })
+    // The claim stays, so no new request can send a second event while the first is taken.
+    expect(await readOptions()).toMatchObject({ body: { available: false, blockedReason: 'dispatch-pending' } })
+    expect(sent).toHaveLength(1)
+  })
+
+  test('fails a dispatch a replay finds sending after the first request must have ended, so it cannot be confirmed', async () => {
+    let replay: Response | undefined
+    const { store, sent } = configureDispatch({
+      /** Resends the request after the first one's dispatch has aged past a minute. */
+      async send() {
+        ageDispatches(store)
         replay = await postDispatch('key-1')
       },
     })

@@ -62,6 +62,14 @@ const IDEMPOTENCY_KEY_MAX_LENGTH = 256
 /** Attempts to record the outcome of a send (taken or refused) before leaving the dispatch `sending`. */
 const DISPATCH_OUTCOME_RECORD_ATTEMPTS = 3
 
+/**
+ * Age after which a replay treats a `sending` dispatch as abandoned. The API answers within 20
+ * seconds (its Lambda timeout), so a request that recorded the dispatch cannot still be sending it
+ * after a minute; a younger dispatch may still be in flight, and failing it then would let a new
+ * request send a second event while GitHub takes the first.
+ */
+const SENDING_SETTLE_AFTER_MILLISECONDS = 60_000
+
 /** Audit sequence of the failure event, which shares the dispatch's Idempotency-Key. */
 const DISPATCH_FAILURE_AUDIT_SEQUENCE = 1
 
@@ -278,7 +286,12 @@ async function replayAgentDispatch(
   if (dispatch.repositoryId !== repositoryId) {
     throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for a dispatch to another repository.')
   }
-  if (dispatch.state === 'sending') return await settleUnconfirmedDispatch(dispatch, repositoryId, auditContext)
+  if (dispatch.state === 'sending') {
+    if (Date.now() - Date.parse(dispatch.createdAt) < SENDING_SETTLE_AFTER_MILLISECONDS) {
+      throw new AgentDispatchError('AgentDispatchConflict', 'This dispatch is still being sent. Retry the request in a minute.')
+    }
+    return await settleUnconfirmedDispatch(dispatch, repositoryId, auditContext)
+  }
   if (dispatch.state === 'failed') throw createAgentDispatchFailedError()
   // The first answer may not have recorded a rename; read the name again without sending anything.
   const repository = await readCurrentRepositoryName(dispatch, auditContext)
@@ -288,8 +301,8 @@ async function replayAgentDispatch(
 }
 
 /**
- * Answers a replay of a dispatch GitHub never confirmed: the first request failed to record the
- * outcome, or is still sending. The dispatch is marked failed, so the workflow cannot exchange it
+ * Answers a replay of a dispatch GitHub never confirmed a minute after it was recorded: the first
+ * request stopped before it recorded the outcome, or failed to record it. The dispatch is marked failed, so the workflow cannot exchange it
  * even if GitHub took the event; when the first request confirmed it meanwhile, the replay answers
  * as that request did.
  *
@@ -538,10 +551,11 @@ async function confirmAgentDispatchSent(
 
 /**
  * Records the current name of a replayed dispatch's repository when it was renamed, so the response
- * and later replays point at the repository whose workflow started. The write holds only while the
- * row keeps the name read with `dispatch`: when a concurrent replay recorded another name first, the
- * answer uses the recorded name rather than this older observation. Any other failure is logged and
- * answers with the name just read.
+ * and later replays point at the repository whose workflow started. Each write holds only while the
+ * row keeps the name it was based on: when a concurrent replay recorded another name first, the row
+ * and GitHub's current name are read again and the write retried, up to three times, so neither an
+ * older observation overwrites a newer one nor the answer names a name older than GitHub's. Any
+ * other failure is logged and answers with the name just read.
  *
  * @param dispatch - Dispatch as read for this replay.
  * @param repository - `owner/repo` GitHub resolves now.
@@ -553,24 +567,33 @@ async function recordDispatchRepository(
   repository: string,
   auditContext: MutationAuditContext,
 ): Promise<StoredAgentDispatch> {
-  if (repository === dispatch.repository) return dispatch
   const store = workItemDependencies.agentRuns
-  const items = store.createDispatchRepositoryItems(dispatch, repository)
-  try {
-    await store.commit(items, items.length)
-    return { ...dispatch, repository }
-  } catch (error) {
-    console.error('Recording the renamed repository of an agent dispatch failed.', {
-      correlationId: auditContext.correlationId,
-      dispatchId: dispatch.dispatchId,
-      error: error instanceof Error ? error.name : 'unknown',
-    })
-    // A concurrent replay recorded a name read after this one; answer with what it recorded.
-    if (error instanceof AgentRunError && error.reason === 'agent_run_not_active') {
-      return await store.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId) ?? dispatch
+  let current = dispatch
+  let name = repository
+  for (let attempt = 1; attempt <= DISPATCH_OUTCOME_RECORD_ATTEMPTS; attempt += 1) {
+    if (name === current.repository) return current
+    const items = store.createDispatchRepositoryItems(current, name)
+    try {
+      await store.commit(items, items.length)
+      return { ...current, repository: name }
+    } catch (error) {
+      console.error('Recording the renamed repository of an agent dispatch failed.', {
+        correlationId: auditContext.correlationId,
+        dispatchId: dispatch.dispatchId,
+        attempt,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+      if (!(error instanceof AgentRunError && error.reason === 'agent_run_not_active')) break
     }
+    // A concurrent replay recorded another name: start again from the row and GitHub as they are now.
+    const recorded = await store.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    if (!recorded) break
+    current = recorded
+    const now = await readCurrentRepositoryName(current, auditContext)
+    if (now === undefined) return current
+    name = now
   }
-  return { ...dispatch, repository }
+  return { ...current, repository: name }
 }
 
 /**

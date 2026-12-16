@@ -561,9 +561,15 @@ Run を始めて閉じる。
 | `dispatch-pending` | 30 分以内に渡した受け渡しがまだ有効である |
 
 GitHub が受け取らなかった受け渡しは `failed` にして claim を外し、`502 AgentDispatchGitHubRejected`（拒否）または
-`503 AgentDispatchGitHubUnavailable`（到達できない）を返す。同じ `Idempotency-Key` の再送は `409 AgentDispatchFailed`
-にするので、Web は新しい key で送り直す。GitHub が受け取ったあと `dispatched` を書けなかった場合も `failed` にして
-`409 AgentDispatchFailed`（受け渡しを確定できなかった）を返す。送るには GitHub App に Contents の Read and write 権限が要る。
+`503 AgentDispatchGitHubUnavailable`（到達できない）を返す。GitHub が受け取ったあと `dispatched` を書けなかった場合も
+`failed` にして claim を外し、`409 AgentDispatchFailed`（受け渡しを確定できなかった）を返す。どちらも `failed` の dispatch
+と同じ `Idempotency-Key` の再送は `409 AgentDispatchFailed` になるので、Web は新しい key で送り直す。
+
+`failed` の記録まで書けなかったときだけ、dispatch は `sending` のまま claim を持ち続け、新しい key の要求は
+`dispatch-pending` で断られる。その場合は 1 分たってから同じ key で再送すると、`failed` にして claim を外し
+`409 AgentDispatchFailed` を返すので、そのあと新しい key で送り直せる（再送しなくても 30 分で claim が切れる）。
+記録から 1 分未満の `sending` への再送と、記録が書けなかった再送は `409 AgentDispatchConflict` で、同じ key のまま少し
+待って再送する。送るには GitHub App に Contents の Read and write 権限が要る。
 可否の `GET` は、Work Item がないときも見られないときも同じ `404` を返す。
 
 Web はタスク詳細の **エージェントへ引き継ぐ** に **GitHub の agent に渡す** を置く。`softwareFactoryEnabled` の deploy だけが

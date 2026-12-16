@@ -166,7 +166,9 @@ type GitHubResponse = {
  *
  * Requests go only to `https://api.github.com`, refuse redirects, time out after 10 seconds, and
  * read at most 4 MiB. Tokens stay in memory for their lifetime minus five minutes and are never
- * logged.
+ * logged. Read tokens carry every permission of the installation lowered to `read`, so the
+ * Contents write that `repository_dispatch` needs is never in a cached token; each dispatch mints
+ * its own token for that one repository and revokes it after use.
  */
 export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGateway, GitHubRepositoryDispatcher {
   /** App credentials. */
@@ -448,13 +450,23 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
         retryable: false,
       })
     }
-    const response = await this.request(
-      'POST',
-      `${repositoryPath({ ...reference, repository })}/dispatches`,
-      this.installation(reference),
-      DISPATCH_REJECTED_STATUSES,
-      { event_type: eventType, client_payload: clientPayload },
-    )
+    // The only token that can write: this repository, Contents write, and nothing else.
+    const token = await this.mintInstallationToken(reference.installationId, {
+      repository_ids: [Number(reference.repositoryId)],
+      permissions: { contents: 'write', metadata: 'read' },
+    })
+    let response: GitHubResponse
+    try {
+      response = await this.request(
+        'POST',
+        `${repositoryPath({ ...reference, repository })}/dispatches`,
+        { kind: 'token', token: token.token },
+        DISPATCH_REJECTED_STATUSES,
+        { event_type: eventType, client_payload: clientPayload },
+      )
+    } finally {
+      await this.revokeInstallationToken(token.token)
+    }
     if (DISPATCH_REJECTED_STATUSES.includes(response.status)) {
       throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', `GitHub refused the repository dispatch (${response.status}).`, {
         retryable: false,
@@ -976,16 +988,19 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @returns Status and parsed body.
    */
   private async request(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
-    auth: { kind: 'app', credentials: GitHubAppCredentials } | { kind: 'installation', installationId: string },
+    auth:
+      | { kind: 'app', credentials: GitHubAppCredentials }
+      | { kind: 'installation', installationId: string }
+      | { kind: 'token', token: string },
     allowedStatuses: readonly number[] = [],
     body?: unknown,
     redirect: 'error' | 'manual' = 'error',
   ): Promise<GitHubResponse> {
     const authorization = auth.kind === 'app'
       ? `Bearer ${createGitHubAppJwt(auth.credentials, this.now())}`
-      : `token ${await this.installationToken(auth.installationId)}`
+      : `token ${auth.kind === 'token' ? auth.token : await this.installationToken(auth.installationId)}`
     let response: Response
     try {
       response = await this.fetch(`${GITHUB_API_ORIGIN}${path}`, {
@@ -1032,11 +1047,36 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @returns The token.
    */
   private async installationToken(installationId: string): Promise<string> {
-    if (!NUMERIC_ID_PATTERN.test(installationId)) throw unexpected('installation ID')
     const cached = this.tokens.get(installationId)
     if (cached && cached.expiresAt - TOKEN_REFRESH_MARGIN_SECONDS * 1000 > this.now()) return cached.token
+    let minted = await this.mintInstallationToken(installationId, undefined)
+    const readPermissions = toReadOnlyPermissions(minted.permissions)
+    if (readPermissions !== undefined) {
+      // The installation can write (Contents, for repository_dispatch); keep only a read token.
+      const granted = minted
+      minted = await this.mintInstallationToken(installationId, { permissions: readPermissions })
+      await this.revokeInstallationToken(granted.token)
+    }
+    this.tokens.set(installationId, { token: minted.token, expiresAt: minted.expiresAt })
+    return minted.token
+  }
+
+  /**
+   * Mints an installation token, narrowed to some repositories and permissions when asked.
+   *
+   * @param installationId - Installation.
+   * @param scope - `repository_ids` and `permissions` of the token; undefined for the installation's own.
+   * @returns The token, when it expires, and the permissions GitHub granted it.
+   */
+  private async mintInstallationToken(
+    installationId: string,
+    scope: Readonly<Record<string, unknown>> | undefined,
+  ): Promise<MintedInstallationToken> {
+    if (!NUMERIC_ID_PATTERN.test(installationId)) throw unexpected('installation ID')
     const credentials = await this.requireCredentials()
-    const response = await this.request('POST', `/app/installations/${installationId}/access_tokens`, { kind: 'app', credentials })
+    const response = await this.request(
+      'POST', `/app/installations/${installationId}/access_tokens`, { kind: 'app', credentials }, [], scope,
+    )
     const token = isRecord(response.body) ? response.body.token : undefined
     const expiresAt = isRecord(response.body) && typeof response.body.expires_at === 'string'
       ? Date.parse(response.body.expires_at)
@@ -1044,8 +1084,24 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (response.status !== 201 || typeof token !== 'string' || token.length === 0 || !Number.isFinite(expiresAt)) {
       throw unexpected('installation token')
     }
-    this.tokens.set(installationId, { token, expiresAt })
-    return token
+    const permissions = isRecord(response.body) && isRecord(response.body.permissions) ? response.body.permissions : {}
+    return { token, expiresAt, permissions }
+  }
+
+  /**
+   * Revokes an installation token that is no longer used. A failure is logged and left to the
+   * token's one-hour expiry.
+   *
+   * @param token - Token to revoke.
+   */
+  private async revokeInstallationToken(token: string): Promise<void> {
+    try {
+      await this.request('DELETE', '/installation/token', { kind: 'token', token }, [401])
+    } catch (error) {
+      console.warn('Revoking a GitHub installation token failed.', {
+        error: error instanceof GitHubIntegrationError ? error.code : 'unknown',
+      })
+    }
   }
 
   /**
@@ -1060,6 +1116,28 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     }
     return credentials
   }
+}
+
+/** An installation token as GitHub minted it. */
+type MintedInstallationToken = {
+  /** The token. */
+  token: string
+  /** Expiry in epoch milliseconds. */
+  expiresAt: number
+  /** Permissions GitHub granted the token, by name. */
+  permissions: Readonly<Record<string, unknown>>
+}
+
+/**
+ * Lowers every permission an installation token was granted to `read`.
+ *
+ * @param permissions - Permissions of the token, as GitHub answered them.
+ * @returns The read-only permissions, or undefined when none of them can write.
+ */
+function toReadOnlyPermissions(permissions: Readonly<Record<string, unknown>>): Record<string, string> | undefined {
+  const entries = Object.entries(permissions)
+  if (!entries.some(([, level]) => level === 'write' || level === 'admin')) return undefined
+  return Object.fromEntries(entries.map(([name]) => [name, 'read']))
 }
 
 /**
