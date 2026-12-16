@@ -60,12 +60,8 @@ export type RequestToken = {
   fingerprint: string
 }
 
-/**
- * How long a ClientRequestToken is remembered after its write. DynamoDB keeps a token for 10
- * minutes after the request completes; the time is stored before the commit, so 5 more minutes
- * cover a slow commit and a retry within 10 minutes of the reply is still answered as a replay.
- */
-const REQUEST_TOKEN_MINUTES = 15
+/** How long a ClientRequestToken is remembered after the request completes, like DynamoDB's 10 minutes. */
+const REQUEST_TOKEN_MINUTES = 10
 
 /** Which page of an index a Query or Scan reads. */
 export type IndexRead = {
@@ -332,7 +328,8 @@ export class PostgresItemStore {
     requestToken?: RequestToken & { replay: () => T },
   ): Promise<T> {
     await this.ensureReady()
-    return await this.database.transaction(async (transaction) => {
+    let committedToken = false
+    const result = await this.database.transaction(async (transaction) => {
       const lockKeys = [...new Set([
         ...keys.map((key) => JSON.stringify([key.schema.name, key.itemKey])),
         ...(requestToken ? [JSON.stringify(['request-token', requestToken.token])] : []),
@@ -369,16 +366,26 @@ export class PostgresItemStore {
           `delete from ${TOKENS} where created_at <= clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
           [],
         )
-        // DynamoDB keeps a token for 10 minutes after the request finishes, so the time is read
-        // after the writes, not at the start of the transaction like now().
+        // The time is read after the writes, not at the start of the transaction like now().
         await transaction.query(
           `insert into ${TOKENS} (token, fingerprint, created_at) values ($1, $2, clock_timestamp())
            on conflict (token) do update set fingerprint = excluded.fingerprint, created_at = excluded.created_at`,
           [requestToken.token, requestToken.fingerprint],
         )
+        committedToken = true
       }
       return result
     })
+    if (requestToken && committedToken) {
+      // DynamoDB counts the 10 minutes from the end of the request. The row written inside the
+      // transaction already makes a retry a replay; this sets its time again after the commit,
+      // so a slow commit does not shorten the window.
+      await this.database.query(
+        `update ${TOKENS} set created_at = clock_timestamp() where token = $1 and fingerprint = $2`,
+        [requestToken.token, requestToken.fingerprint],
+      )
+    }
+    return result
   }
 
   /**

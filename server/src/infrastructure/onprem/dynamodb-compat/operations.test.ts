@@ -177,3 +177,37 @@ test('changes only the TTL of a table, and fails for a missing table', async () 
     await pglite.close()
   }
 })
+
+test('counts the ClientRequestToken window from the commit, not from the write', async () => {
+  const pglite = new PGlite()
+  let committedAt = 0
+  const engine = new DynamoDbCompatEngine({
+    query: async (text, params) => (await pglite.query<Record<string, unknown>>(text, [...params])).rows,
+    transaction: async (work) => {
+      const result = await pglite.transaction((transaction) => work({
+        query: async (text, params) => (await transaction.query<Record<string, unknown>>(text, [...params])).rows,
+      }))
+      // A slow commit: the request completes well after the writes.
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      committedAt = Date.now()
+      return result
+    },
+  })
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await engine.execute('TransactWriteItems', {
+      ClientRequestToken: 'slow-commit',
+      TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'a' } } } }],
+    })
+    const rows = await pglite.query<{ at: number }>(
+      `select extract(epoch from created_at) * 1000 as at from mukuroji_ddb_request_tokens where token = 'slow-commit'`,
+    )
+    expect(Number(rows.rows[0]?.at)).toBeGreaterThanOrEqual(committedAt - 50)
+  } finally {
+    await pglite.close()
+  }
+})
