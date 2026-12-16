@@ -123,3 +123,20 @@ test('counts significant digits, not padding zeros, in item sizes', async () => 
     await pglite.close()
   }
 })
+
+test('rejects an empty binary key value', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'blobs',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'B' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await expect(engine.execute('PutItem', { TableName: 'blobs', Item: { id: { B: '' } } }))
+      .rejects.toMatchObject({ errorName: 'ValidationException' })
+    await engine.execute('PutItem', { TableName: 'blobs', Item: { id: { B: 'AQ==' }, empty: { B: '' } } })
+  } finally {
+    await pglite.close()
+  }
+})

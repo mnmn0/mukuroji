@@ -245,6 +245,7 @@ export function encodeKeyValue(attribute: KeyAttribute, value: AttributeValue): 
   }
   if ('B' in value) {
     const bytes = Buffer.from(value.B, 'base64')
+    if (bytes.length === 0) throw validation(`One or more parameter values are not valid. The AttributeValue for a key attribute cannot contain an empty binary value. Key: ${attribute.name}`)
     const binary = bytes.toString('base64')
     return { text: digestKey(`B:${binary}`), size: bytes.length, string: null, number: null, binary }
   }
