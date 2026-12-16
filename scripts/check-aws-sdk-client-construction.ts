@@ -39,7 +39,7 @@ export function findAwsSdkClientConstructions(
   source: string,
 ): AwsSdkClientConstructionViolation[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const { clientNames, namespaces, factoryNames } = readAwsSdkImports(file)
+  const { clientNames, namespaces, factoryNames, factoryNamespaces } = readAwsSdkImports(file)
   if (clientNames.size === 0 && namespaces.size === 0) return []
   const entryFile = path.startsWith(CLIENT_ENTRY_DIRECTORY)
   const violations: AwsSdkClientConstructionViolation[] = []
@@ -69,6 +69,19 @@ export function findAwsSdkClientConstructions(
     return undefined
   }
 
+  /**
+   * Returns the source text of a callee that names the generic factory, such as
+   * `createAwsSdkClient`, a renamed import, or `aws.createAwsSdkClient` for a namespace import.
+   */
+  const readFactoryReference = (callee: ts.Expression): string | undefined => {
+    if (ts.isIdentifier(callee)) return factoryNames.has(callee.text) ? callee.text : undefined
+    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
+      factoryNamespaces.has(callee.expression.text) && callee.name.text === GENERIC_CLIENT_FACTORY) {
+      return `${callee.expression.text}.${callee.name.text}`
+    }
+    return undefined
+  }
+
   /** Visits every node and reports constructions of imported client classes. */
   const visit = (node: ts.Node): void => {
     const constructed = ts.isNewExpression(node) ? readClientReference(node.expression) : undefined
@@ -81,9 +94,9 @@ export function findAwsSdkClientConstructions(
       if (!entryFile && wrapped) report(node, `${wrapped.text}.from(`)
       const [firstArgument] = node.arguments
       const passed = firstArgument ? readClientReference(firstArgument) : undefined
-      if (ts.isIdentifier(callee) && factoryNames.has(callee.text) && passed &&
-        DYNAMODB_CLIENT_CLASSES.has(passed.importedName)) {
-        report(node, `${callee.text}(${passed.text}`)
+      const factory = readFactoryReference(callee)
+      if (factory && passed && DYNAMODB_CLIENT_CLASSES.has(passed.importedName)) {
+        report(node, `${factory}(${passed.text}`)
       }
     }
     ts.forEachChild(node, visit)
@@ -112,6 +125,8 @@ interface AwsSdkImports {
   readonly namespaces: Set<string>
   /** Local names bound to `createAwsSdkClient`, including renamed imports. */
   readonly factoryNames: Set<string>
+  /** Local names of namespace imports of a module other than `@aws-sdk/*`, which may hold the factory. */
+  readonly factoryNamespaces: Set<string>
 }
 
 /**
@@ -124,6 +139,7 @@ function readAwsSdkImports(file: ts.SourceFile): AwsSdkImports {
   const clientNames = new Map<string, string>()
   const namespaces = new Set<string>()
   const factoryNames = new Set<string>()
+  const factoryNamespaces = new Set<string>()
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
     const moduleName = statement.moduleSpecifier.text
@@ -131,7 +147,9 @@ function readAwsSdkImports(file: ts.SourceFile): AwsSdkImports {
     const clause = statement.importClause
     if (!clause || clause.isTypeOnly) continue
     const bindings = clause.namedBindings
-    if (sdkImport && bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text)
+    if (bindings && ts.isNamespaceImport(bindings)) {
+      (sdkImport ? namespaces : factoryNamespaces).add(bindings.name.text)
+    }
     if (!bindings || !ts.isNamedImports(bindings)) continue
     for (const element of bindings.elements) {
       if (element.isTypeOnly) continue
@@ -140,7 +158,7 @@ function readAwsSdkImports(file: ts.SourceFile): AwsSdkImports {
       if (!sdkImport && importedName === GENERIC_CLIENT_FACTORY) factoryNames.add(element.name.text)
     }
   }
-  return { clientNames, namespaces, factoryNames }
+  return { clientNames, namespaces, factoryNames, factoryNamespaces }
 }
 
 /**
