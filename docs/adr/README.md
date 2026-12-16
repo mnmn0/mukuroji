@@ -170,3 +170,6 @@
 | [0147](0147-dispatch-work-items-to-github-actions-agents.md) | Work Item を GitHub Actions 上の coding agent に `repository_dispatch` で渡し、agent の個人 API key は Actions の OIDC token と 1 回だけ引き換える | 提案 |
 | [0150](0150-analytics-investment-categories.md) | Analytics の投資区分の metric は query のたびに Team 全体を管理する Team の工数を読み、その Team で snapshot を固定する | 提案 |
 | [0152](0152-work-item-approval-reviewer-approve-permission.md) | Work Item の承認でも、レビュアーの選出時に `files.approve` を確かめ、選べる人の一覧を返す | 提案 |
+| [0153](0153-deployment-platform-switch.md) | 起動時の `MUKUROJI_PLATFORM` で aws と onprem を切り替え、AWS SDK client を共通の入口で作る | 提案 |
+| [0154](0154-onprem-dynamodb-compatibility-layer.md) | onprem の DynamoDB は PostgreSQL 上の互換層を DynamoDBClient の requestHandler に差し込んで動かす | 提案 |
+| [0155](0155-onprem-helm-deployment.md) | onprem は Helm chart で Kubernetes に配布する | 提案 |

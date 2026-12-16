@@ -3,6 +3,7 @@ import { DecryptCommand, GenerateDataKeyCommand, KMSClient } from '@aws-sdk/clie
 import type { AiAssistanceExternalProvider } from '@mukuroji/contracts'
 import type { AiProviderCredentialCipher } from '../../application/ports/ai-provider-credential-ports'
 import { AiAssistanceError } from '../../errors'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 /** Minimal KMS operations used for envelope encryption. */
 export type AiProviderCredentialKmsClient = {
@@ -174,7 +175,7 @@ function protectionFailedError(): AiAssistanceError {
 
 /** Adapts the AWS SDK KMS client to the minimal envelope boundary. */
 function createDefaultKmsClient(): AiProviderCredentialKmsClient {
-  const client = new KMSClient({})
+  const client = createAwsSdkClient(KMSClient, {})
   return {
     async generateDataKey({ keyId, encryptionContext }) {
       const response = await client.send(new GenerateDataKeyCommand({

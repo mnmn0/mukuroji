@@ -2,11 +2,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   CreateTableCommand,
   DescribeTableCommand,
-  DynamoDBClient,
+  type DynamoDBClient,
   waitUntilTableExists,
 } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -73,7 +73,10 @@ import {
 } from '../../customers'
 import { createMutationAuditEventPut, getConfiguredAuditTableName, type MutationAuditContext } from '../../../audit'
 import { CUSTOMER_AUDIT_EVENT_LIMIT, createCustomerAuditEvents, type CustomerAuditMergeHint } from '../../customer-audit'
-import { createDynamoDbClient } from '../../../../infrastructure/aws/dynamodb-client'
+import {
+  createDynamoDbClient,
+  wrapDynamoDbDocumentClient,
+} from '../../../../infrastructure/aws/dynamodb-client'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
 
 /** Maximum number of Customer records written alongside one metadata fence. */
@@ -201,7 +204,7 @@ export class DynamoDbCustomerClient implements CustomerClient, CustomerRetention
     const serverConfig = loadServerConfig()
     const endpoint = serverConfig.dynamoDbEndpoint
     this.dynamoDbClient = options.dynamoDbClient ?? createDynamoDbClient(serverConfig)
-    this.documentClient = options.documentClient ?? DynamoDBDocumentClient.from(this.dynamoDbClient, {
+    this.documentClient = options.documentClient ?? wrapDynamoDbDocumentClient(this.dynamoDbClient, {
       marshallOptions: { removeUndefinedValues: true },
     })
     const configuredTableName = options.tableName?.trim() || serverConfig.environment.CUSTOMERS_TABLE_NAME?.trim()

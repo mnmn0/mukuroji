@@ -1,5 +1,5 @@
 import {
-  DynamoDBClient,
+  type DynamoDBClient,
   GetItemCommand,
   ScanCommand,
   type AttributeValue,
@@ -38,6 +38,8 @@ import type {
   CrossDomainIntegrityTableNames,
   CrossDomainIntegrityTableTarget,
 } from './cross-domain-integrity-page-contract'
+import { createDynamoDbSdkClient } from '../../infrastructure/aws/dynamodb-client'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /** SDK-independent normalized-page types colocated in the public contract. */
 export type {
@@ -230,13 +232,13 @@ class RawAwsReadPort implements CrossDomainIntegrityManagedAwsReadPort {
     this.bucketName = configuration.bucketName
     this.pageSize = configuration.pageSize
     this.tableNames = { ...configuration.tableNames }
-    this.dynamodb = new DynamoDBClient(
+    this.dynamodb = createDynamoDbSdkClient(
       createBoundedAwsClientConfiguration(configuration.region),
     )
-    this.s3 = new S3Client(
+    this.s3 = createAwsSdkClient(S3Client,
       createBoundedAwsClientConfiguration(configuration.region),
     )
-    this.sts = new STSClient(
+    this.sts = createAwsSdkClient(STSClient,
       createBoundedAwsClientConfiguration(configuration.region),
     )
   }
