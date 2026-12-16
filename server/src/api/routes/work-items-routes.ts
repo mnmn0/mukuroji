@@ -4975,8 +4975,13 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           identity.issueId,
           identity.requestDigest,
         ),
-        requireReadable: (assignedProjectId) =>
-          requireCreatedWorkItemReadable(principal, teamId, assignedProjectId),
+        requireReadable: async (assignedProjectId) => {
+          await requireCreatedWorkItemReadable(principal, teamId, assignedProjectId)
+          // A conversion's result is linked to the element next, so it must stay linkable.
+          if (documentSource && idempotentCreate) {
+            await requireDocumentConversionLinkable(principal, teamId, idempotentCreate.issueId)
+          }
+        },
         present: (stored) => hydrateCreateTeamIssueResponse(stored, principal.directoryId),
         repairSearchProjection: (workItemId) => repairReplayedWorkItemSearchDocumentBestEffort(
           principal.directoryId,
@@ -5125,6 +5130,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       // holds only what this request wrote, so a write-only Enterprise role still gets it back.
       if (created.idempotentReplay) {
         await requireCreatedWorkItemReadable(principal, teamId, created.issue.assignedProjectId)
+        if (documentSource) await requireDocumentConversionLinkable(principal, teamId, created.issue.id)
       } else {
         requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
       }
@@ -6628,12 +6634,7 @@ async function replayDocumentWorkItemConversion(
   // The caller links the returned Work Item to the element, so it must also be a relation target
   // the Documents write accepts. Otherwise the reservation would hand back a Work Item, possibly
   // in another Team, that the Document could never link.
-  await validateDocumentRelationTargets(await toDocumentApiPrincipal(principal), [{
-    kind: 'work-item',
-    workItemId: `team/${reserved.teamId}/issue/${reserved.workItemId}`,
-  }]).catch((error: unknown) => {
-    throw toDocumentConversionProjectDataError(error)
-  })
+  await requireDocumentConversionLinkable(principal, reserved.teamId, reserved.workItemId)
   const response = await hydrateCreateTeamIssueResponse({ issue: detail.issue }, principal.directoryId)
   await repairReplayedWorkItemSearchDocumentBestEffort(
     principal.directoryId,
@@ -6643,6 +6644,28 @@ async function replayDocumentWorkItemConversion(
     correlationId,
   )
   return { kind: 'replayed', response }
+}
+
+/**
+ * Requires that a Work Item a conversion returns is a relation target the Documents write that
+ * links it to the element accepts, as every conversion result is linked next.
+ *
+ * @param principal - Creator.
+ * @param teamId - Team of the Work Item.
+ * @param workItemId - Work Item ID within the Team.
+ * @throws ProjectDataError 403 `DocumentRelationTargetDenied`, or 409 when the Work Item is gone.
+ */
+async function requireDocumentConversionLinkable(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+) {
+  await validateDocumentRelationTargets(await toDocumentApiPrincipal(principal), [{
+    kind: 'work-item',
+    workItemId: `team/${teamId}/issue/${workItemId}`,
+  }]).catch((error: unknown) => {
+    throw toDocumentConversionProjectDataError(error)
+  })
 }
 
 /**

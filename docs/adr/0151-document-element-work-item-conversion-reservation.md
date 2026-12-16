@@ -46,12 +46,14 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
   使っても、別の作成として扱う。項目の変換は予約で 1 つの結果に決まるので、キーが項目をまたいで別の結果を指すことはない。
   予約済みの Work Item を返すときは本文を比べない（予約した人の Work Item を返すため）。
 - 処理の順は次のとおり。
-  1. 作成者がドキュメントを今も編集できることを確かめてから、ADR 0142 の自分の送り直しのリプレイ。
+  1. 作成者がドキュメントを今も編集できることを確かめてから、ADR 0142 の自分の送り直しのリプレイ。リプレイで返す
+     Work Item にも 2 と同じ Documents のリンク先の条件を求める（adapter が同じキーの同時送信を返すときも同じ）。
   2. 予約 row を強い整合性で読む。あれば、その Work Item を返す（Team の設定や要求の値は検査しない）。返す前に、
      作成者がそのドキュメントを今も編集できることを確かめる（編集できない人には、項目がどの Work Item になったかを教えない）。
      さらに ADR 0142 のリプレイと同じく、予約された Team で今の閲覧権限を求め、検索文書を今の行から直す。
      返した Work Item は呼び出し側がそのまま項目にリンクするので、Documents の保存がリンク先に求める条件
-     （`validateDocumentRelationTargets`。Work Item の Project に役割があること）も同じ時点で確かめ、満たさなければ
+     （`validateDocumentRelationTargets`。Work Item の Project に役割があること、Project のない Work Item は
+     その Team のどれかの Project の役割、システム管理者は不要）も同じ時点で確かめ、満たさなければ
      403 `DocumentRelationTargetDenied` を返す。予約先が別 Team の Work Item でも、リンクできない Work Item を
      201 で返して予約と Work Item だけが残ることはない。
      応答は 201 で、作成者がほかの人でも、別の Team でも同じ。

@@ -287,6 +287,71 @@ test('reports a Planning change between the target check and the reservation ins
   expect(calls.issueCreates).toEqual([])
 })
 
+test('does not replay a member\'s own conversion the Document could no longer link', async () => {
+  let replayRead = false
+  const calls = configureFakeProjectClients(true, {
+    idempotentCreateReplay: ({ issueId }) => {
+      replayRead = true
+      return {
+        issue: {
+          schemaVersion: 2,
+          revision: 1,
+          id: issueId,
+          teamId: 'core-team',
+          title: 'Send the minutes',
+          assigneeUserId: 'sato@example.com',
+          workflowSchemaVersion: 1,
+          workflowStatusId: 'todo',
+          statusCategory: 'unstarted',
+          customFieldValues: {},
+          relationIds: [],
+          schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+          priority: 'medium',
+          dueDate: '2026-06-20',
+          creatorMemberKey: 'demo@example.com',
+          source: 'dynamodb',
+          createdAt: '2026-06-08T00:00:00.000Z',
+          updatedAt: '2026-06-08T00:00:00.000Z',
+        },
+      }
+    },
+  })
+  const directory = getTestAppDependencies().workspace.projectDirectory
+  const { planning } = getTestAppDependencies().workItems
+  let linkChecking = false
+  setTestAppDependencies({
+    planning: {
+      ...planning,
+      // The Documents principal reads the Planning revision once the read check has passed.
+      async getAuthorizationRevision(...args: Parameters<typeof planning.getAuthorizationRevision>) {
+        if (replayRead) linkChecking = true
+        return planning.getAuthorizationRevision(...args)
+      },
+    },
+    projectDirectory: {
+      ...directory,
+      async getProjectDirectory(...args: Parameters<typeof directory.getProjectDirectory>) {
+        const read = await directory.getProjectDirectory(...args)
+        return linkChecking
+          ? { ...read, teams: read.teams.filter((team) => team.id !== 'core-team') }
+          : read
+      },
+    },
+    documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(replayRead).toBe(true)
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'InvalidDocumentRelationTarget' })
+  expect(calls.issueCreates).toEqual([])
+})
+
 test('does not tell a member who cannot edit the Document which Work Item its element became', async () => {
   const calls = configureFakeProjectClients(true)
   setTestAppDependencies({
