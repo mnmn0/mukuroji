@@ -116,7 +116,7 @@ jobs:
           # Claude の subscription を使うなら、代わりに claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: |
             --mcp-config ${{ runner.temp }}/mukuroji-mcp.json
-            --allowedTools mcp__mukuroji__get_configuration,mcp__mukuroji__get_task,mcp__mukuroji__list_progress,mcp__mukuroji__list_task_questions,mcp__mukuroji__list_task_documents,mcp__mukuroji__read_document,mcp__mukuroji__start_task,mcp__mukuroji__heartbeat,mcp__mukuroji__report_progress,mcp__mukuroji__move_task,mcp__mukuroji__complete_task,mcp__mukuroji__finish_run,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),${{ env.MUKUROJI_CHECK_TOOLS }}
+            --allowedTools mcp__mukuroji__get_configuration,mcp__mukuroji__get_task,mcp__mukuroji__list_progress,mcp__mukuroji__list_task_questions,mcp__mukuroji__list_task_documents,mcp__mukuroji__read_document,mcp__mukuroji__start_task,mcp__mukuroji__heartbeat,mcp__mukuroji__report_progress,mcp__mukuroji__update_task,mcp__mukuroji__move_task,mcp__mukuroji__complete_task,mcp__mukuroji__finish_run,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),${{ env.MUKUROJI_CHECK_TOOLS }}
           prompt: |
             You are working on the Mukuroji Work Item ${{ env.MUKUROJI_WORK_ITEM_KEY }} with the mukuroji MCP server.
             Its ID is ${{ env.MUKUROJI_WORK_ITEM_ID }}: pass the ID, not the key, as taskId to the mukuroji tools.
@@ -132,10 +132,13 @@ jobs:
                change, and run the checks this repository uses. Call heartbeat during long steps.
             4. Commit, push the branch, and open a pull request whose title starts with
                "${{ env.MUKUROJI_WORK_ITEM_KEY }}: ".
-            5. Call report_progress with kind "verification", the commands you ran and their results in
+            5. For each acceptance criterion your change and checks meet, mark it with update_task
+               acceptanceCriteria [{ id, satisfied: true }] and the task's revision. Use update_task for nothing
+               else; only people add, remove, or reword criteria.
+            6. Call report_progress with kind "verification", the commands you ran and their results in
                verifications, and the pull request as an artifact of type "pull-request" with its URL, so the
                pull request shows on the Work Item.
-            6. Follow the Team's workflow: move_task to the review status if it has one, or complete_task when
+            7. Follow the Team's workflow: move_task to the review status if it has one, or complete_task when
                the acceptance criteria are met. If a person must decide something, report_progress with kind
                "blocker" and finish_run with outcome "paused".
-            7. Call finish_run with outcome "completed" when done, or "failed" if you could not finish.
+            8. Call finish_run with outcome "completed" when done, or "failed" if you could not finish.

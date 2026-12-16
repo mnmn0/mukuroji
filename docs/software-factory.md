@@ -586,6 +586,7 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
 4. `anthropics/claude-code-action@v1` に MCP の設定と prompt を渡す。dispatch は installation token で送るので run の
    actor は App の bot で、action は `allowed_bots` にない bot の run を断る。そのため `allowed_bots` に
    `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task` → `start_task` → branch と pull request（title に key）→
+   満たした受け入れ条件に `update_task` で印を付ける（完了 Gate が受け入れ条件を求める Team でも完了できる）→
    `report_progress`（`verifications` と、`artifacts` に `pull-request` の URL）→ Team の workflow に沿った
    `move_task` / `complete_task` → `finish_run` の順を指示する。MCP の tool の `taskId` には ID を渡し、key（ない
    Work Item は ID）は branch と title にだけ使う。報告した pull request は ADR 0103 の artifact status でタスクの会話に出る。
