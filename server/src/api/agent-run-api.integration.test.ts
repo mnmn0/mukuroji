@@ -4534,6 +4534,28 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await checkCost(store)).toBe('under')
   })
 
+  test('keeps a checkpoint at the start of a bucket that spans pages, so its rows are not counted twice', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    const { addRow } = serveUsagePages([{ run: earlier, pageCosts: [10_000] }])
+    // One bucket holds more rows than the page budget reads, each served as its own page.
+    const spanning = Array.from({ length: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 5 }, (_, index) =>
+      addRow({ ...createUsageBucket(earlier, 100_000, 30), model: `model-${String(index).padStart(2, '0')}` }))
+    addRow(createUsageBucket(earlier, 10_000, 40))
+    expect(spanning).toHaveLength(WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 5)
+    // The whole cost, 2,520,000, stays under the limit.
+    limitTeamCost(store, 3_000_000)
+
+    expect(await checkCost(store)).toBe('counting')
+    const progress = await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')
+    expect(progress?.runs).toEqual([{
+      runId: earlier.runId,
+      bucketStart: createUsageBucket(earlier, 0, 30).bucketStart,
+      costMicroUsd: 10_000,
+    }])
+    // Counting the spanning bucket's first pages again from the checkpoint would pass the limit.
+    expect(await checkCost(store)).toBe('counting')
+  })
+
   test('keeps a check\'s result when its progress cannot be saved', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     serveUsagePages([{ run: earlier, pageCosts: [100_000, 100_000, 5_000_000] }])

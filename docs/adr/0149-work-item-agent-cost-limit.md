@@ -52,7 +52,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      判定が出なくなることはない。1 page に収まる Run と新しい行しかない Run は位置を残さないので、そうした
      Work Item では行を書かない。位置より前の bucket に、すでに保存された足し込みが読み取りに抜けていると
      取り戻せないので、usage の Query は強整合（`ConsistentRead`）で読む。1 page（約 1,700 行）より多くの行を持つ
-     bucket があると、位置はその bucket の開始から先へ進まない。10 秒の bucket に instance と model の組が 1,700 を
+     bucket の途中で読み取りが止まると、位置はその bucket の開始に留まり（途中までの行は次も読み直すので二重には
+     数えない）、その bucket を1回の判定で読み切れない限り先へ進まない。10 秒の bucket に instance と model の組が 1,700 を
      超えて並ぶことはまずないので、受け入れる。
    - 位置1件は Run ID（40 文字）、bucket 開始（20 文字）と費用の数値だけで、DynamoDB の数え方で最大 104 byte に
      なる。新しい 1,000 件すべての位置を1行に持っても約 104 KB で、DynamoDB の 1 item 400 KB に収まるので、

@@ -173,7 +173,9 @@ async function compareWorkItemAgentCost(
     )
     for await (const page of pages) {
       const { resumeFrom } = page
-      if (resumeFrom !== undefined && resumeFrom.bucketStart <= settledBefore) {
+      // A page that ends in the checkpoint's own bucket leaves the checkpoint where it is: its cost
+      // already holds everything before that bucket, and the bucket's rows read so far are read again.
+      if (resumeFrom !== undefined && resumeFrom.bucketStart <= settledBefore && resumeFrom.bucketStart !== checkpoint?.bucketStart) {
         // Pages come in key order, so the checkpoint stays at the newest bucket old enough to keep.
         checkpoint = { runId: run.runId, bucketStart: resumeFrom.bucketStart, costMicroUsd: runCostMicroUsd + resumeFrom.costBeforeMicroUsd }
       }
