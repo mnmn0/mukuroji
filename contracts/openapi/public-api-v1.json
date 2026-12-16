@@ -345,7 +345,7 @@
             "type": "string"
           },
           "costLimitedWorkItemIds": {
-            "description": "Work Items of the Team whose estimated AI cost reached their limit (the per-Work-Item limit in the Team's Agent settings, or a limit a manager set for that Work Item). Starting, resuming, or taking over a run on one of them is rejected with `409 conflict` and `errors[].code` `cost_limit_exceeded` until a manager raises the limit. Active runs continue. Like `projectBriefs`, only Work Items of Projects the caller can view, and Work Items without a Project, are listed. Amounts are never included. Empty when the Team sets no limit.",
+            "description": "Work Items of the Team whose estimated AI cost reached their limit (the per-Work-Item limit in the Team's Agent settings, or a limit a manager set for that Work Item). Starting, resuming, or taking over a run on one of them is rejected with `409 conflict` and `errors[].code` `cost_limit_exceeded` until a manager raises the limit. Active runs continue. Like `projectBriefs`, only Work Items of Projects the caller can view, and Work Items without a Project, are listed. Amounts are never included. Empty when the Team sets no limit. The list is advisory: while the marks cannot be read because of a temporary failure, it is empty and the response still succeeds; starting, resuming, and taking over a run still reject a Work Item whose cost reached its limit.",
             "items": {
               "type": "string"
             },

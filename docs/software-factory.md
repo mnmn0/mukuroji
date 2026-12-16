@@ -363,7 +363,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
   report の応答がこの判定を待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
-  判定は次の page を読まず、印も付けない。同じキーの report の再送は、Run がまだ `active` なら判定をやり直す。
+  判定は次の page を新しく読みにいかず、上限未満のままの費用からは印を付けない。すでに読みにいっている page は
+  読み終わり、そこまでに数えた費用が上限に届いていれば、印と位置が応答のあとに書かれることがある。同じキーの report の再送は、Run がまだ `active` なら判定をやり直す。
 - 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が上限を上げると、行を消さなくても外れる。
   印が効いている Work Item は Run を読み直さずに断る。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。

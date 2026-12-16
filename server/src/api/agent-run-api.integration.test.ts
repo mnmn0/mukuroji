@@ -4505,6 +4505,11 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     await expect(start('marked-while-unlisted')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
     // A failure that is not retryable still fails the context.
     const unexpected = new Error('unexpected')
+    /**
+     * Fails with an error that is not an Agent Run storage failure.
+     *
+     * @returns Never; always rejects.
+     */
     store.listWorkItemCostLimits = async () => {
       throw unexpected
     }

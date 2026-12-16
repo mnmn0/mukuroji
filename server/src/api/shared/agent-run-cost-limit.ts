@@ -216,7 +216,9 @@ async function compareWorkItemAgentCost(
  * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
- * @param signal - Once aborted, the check reads no further page and places no mark from a partial cost.
+ * @param signal - Once aborted, the check sends no new page request and places no mark from a cost still
+ *   under the limit. Pages already in flight finish, and when the cost counted by then reached the limit,
+ *   the mark and the saved progress may still be written.
  * @returns How the cost compares with the limit.
  */
 export async function markWorkItemAgentCostLimitWhenReached(
@@ -249,8 +251,10 @@ export async function markWorkItemAgentCostLimitWhenReached(
  * Checks a Work Item's AI cost after a run's report, or before a report receipt replays, and marks
  * the Work Item when the cost reached its limit (ADR 0149). The report has committed, so the check
  * never fails it: a failure is only logged, without any amount, and the wait is bounded by
- * {@link WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS}, after which the check reads no further page and
- * the report answers without it. A check cut short places no mark; the next check reads on.
+ * {@link WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS}, after which the report answers without it. Past
+ * that deadline the check sends no new page request and places no mark from a cost still under the
+ * limit; the next check reads on. Pages already in flight finish, and when the cost counted by then
+ * reached the limit, the mark and the saved progress may be written after the response.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
