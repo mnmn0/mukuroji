@@ -3085,13 +3085,14 @@ async function isEligibleRecipient(
   // Budget use is confidential to Project managers, so an Enterprise role must still manage the
   // Project, as the budget report and expense endpoints require (ADR 0105). A Work Item's AI cost
   // limit notice asks its recipient to raise the limit, so anyone but the current assignee must still
-  // manage the Work Item as the limit endpoint requires: its Project, or the Team without one
-  // (ADR 0149).
+  // manage the Work Item as the limit endpoint requires: `teams.manage` on its Team, or
+  // `projects.manage` on its Project (on every Project of the Team without one) (ADR 0149). The
+  // Enterprise check below evaluates each permission on its own resource.
   const costLimitManagerRecipient = isCostLimitManagerRecipient(event, memberKey)
   const contentPermissions: readonly EnterprisePermissionId[] = selectedWorkspaceRecipient ? ['workspace.read']
     : event.eventType.startsWith('approval.') ? ['files.read']
       : event.eventType === BUDGET_THRESHOLD_REACHED_EVENT_TYPE ? ['projects.manage']
-        : costLimitManagerRecipient ? event.projectId === undefined ? ['teams.manage'] : ['projects.manage', 'teams.manage']
+        : costLimitManagerRecipient ? ['projects.manage', 'teams.manage']
           : ['work-items.read']
   if (enforceContentAuthorization) {
     const role = readWorkspaceNotificationRole(member.role)
@@ -3176,28 +3177,46 @@ async function isEligibleRecipient(
           cognitoGroupIds,
           readOnlyRecipient,
           permissionCeiling,
-          contentPermissions,
+          // The limit endpoint accepts `projects.manage` only on the Project and `teams.manage` only
+          // on the Team, so a Project-scoped role with `teams.manage` does not manage the Work Item.
+          costLimitManagerRecipient ? [scope.projectId === undefined ? 'teams.manage' : 'projects.manage'] : contentPermissions,
         )
       )
-      // Without a Project, a manager of every Project of the Team also manages the Work Item.
-      const teamProjectIds = costLimitManagerRecipient && event.projectId === undefined && event.teamId !== undefined
-        ? listActiveTeamProjectIds(event.teamId, directoryItems)
-        : []
-      const managesEveryTeamProject = teamProjectIds.length > 0 && teamProjectIds.every((projectId) =>
-        resolveEnterpriseNotificationAuthorization(
-          { ...event, projectId },
+      /**
+       * Checks one permission of the recipient's Enterprise role on one scope of the Work Item's Team.
+       *
+       * @param projectId - Project to check, or none for the Team itself.
+       * @param permission - Permission to check.
+       * @returns Whether the role grants it there.
+       */
+      const allowsCostLimitScope = (projectId: string | undefined, permission: EnterprisePermissionId) => {
+        const { projectId: _workItemProjectId, ...teamEvent } = event
+        return resolveEnterpriseNotificationAuthorization(
+          projectId === undefined ? teamEvent : { ...teamEvent, projectId },
           memberKey,
           role,
           snapshot,
-          event.teamId,
+          readUniqueNotificationProjectOwnerTeamId({ projectId }, directoryItems),
           cognitoGroupIds,
           readOnlyRecipient,
           permissionCeiling,
-          ['projects.manage'],
-        ).allowed)
+          [permission],
+        ).allowed
+      }
+      // A Team manager also manages a Work Item of a Project; without a Project, a manager of every
+      // Project of the Team does too. A legacy owner-less Project scope counts only while no other
+      // Team has a Project with the same ID (ADR 0028).
+      const teamProjectIds = costLimitManagerRecipient && event.projectId === undefined && event.teamId !== undefined
+        ? listActiveTeamProjectIds(event.teamId, directoryItems)
+        : []
+      const managesThroughOtherScope = costLimitManagerRecipient && event.teamId !== undefined && (
+        event.projectId !== undefined
+          ? allowsCostLimitScope(undefined, 'teams.manage')
+          : teamProjectIds.length > 0 && teamProjectIds.every((projectId) => allowsCostLimitScope(projectId, 'projects.manage'))
+      )
       enterpriseAuthorization = {
         authoritative: authorizations.some((authorization) => authorization.authoritative),
-        allowed: managesEveryTeamProject || authorizations.some((authorization) => authorization.allowed),
+        allowed: managesThroughOtherScope || authorizations.some((authorization) => authorization.allowed),
       }
     }
   }

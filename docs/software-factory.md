@@ -609,7 +609,9 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   読めればよい。それ以外の宛先は、Enterprise の role が決める member なら Project の `projects.manage` か Team の
   `teams.manage`（Project のない Work Item では Team の `teams.manage` か、Team のすべての Project の
   `projects.manage`）を、role が決めない member なら Project の manager 行（Project のない Work Item では Team の
-  すべての Project の manager 行）を今も持つ必要がある。sign-in の group に割り当てた role はこの確認で group を
+  すべての Project の manager 行）を今も持つ必要がある。上限の endpoint と同じく、Project の範囲に付けた role の
+  `teams.manage` は数えず、Team を記録していない古い Project の範囲は、同じ ID の Project がほかの Team にない
+  ときだけ数える（ADR 0028）。sign-in の group に割り当てた role はこの確認で group を
   読んで判定するので、宛先を選ぶときに role が読むだけと分からず残った manager 行の member にも届かない。manager 行の
   ない Enterprise の manager には届く。
   event の actor は system（`system:agent-run-cost-limit`）なので、担当者本人にも actor の例外なしで届き、
