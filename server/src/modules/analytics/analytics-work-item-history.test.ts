@@ -384,9 +384,10 @@ const query: AnalyticsQueryInput = {
     includeArchived: true,
   },
   widgets: [
-    // Earned value is measured per Project at the as-of date, so it has no calendar chart.
+    // Earned value is measured per Project at the as-of date and investment time per Team for the
+    // period, so neither has a calendar chart.
     ...(Object.keys(ANALYTICS_METRIC_DEFINITIONS) as Array<keyof typeof ANALYTICS_METRIC_DEFINITIONS>)
-      .filter((metric) => !metric.startsWith('evm-'))
+      .filter((metric) => !metric.startsWith('evm-') && !metric.startsWith('investment-'))
       .map((metric) => ({
         id: `chart-${metric}`,
         title: metric,
