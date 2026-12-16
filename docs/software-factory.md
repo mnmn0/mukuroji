@@ -335,18 +335,22 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
   （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
-- 判定は Run ごとに、page の終わりの sort key と、そこまでの Run の費用を `work-item-cost-read#<workItemId>` 行に
-  残し、次の判定はそこから読み進める。残せるのは key の先頭の bucket 開始が判定の 15 分前までに終わった key だけで
-  （`WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES`）、それを満たすいちばん新しい page の終わりを残す。それより
-  新しい行は毎回読み直す。新しい行には同じ bucket への足し込みや遅れた export がまだ届き、時計が進んだ他の instance は
+- 判定は Run ごとに、次に読み始める bucket の開始と、それより前の bucket にある Run の費用を
+  `work-item-cost-read#<workItemId>` 行に残し、次の判定はその bucket を含めてそこから読み進める。位置は、後ろに
+  まだ行がある page の最後の行（どの instance の行でもよい）の bucket に置く。sort key は bucket 開始で始まるので、
+  それより前の bucket の行はすべて読んでおり、その bucket の行だけを読み直す。残せるのは、それより前の bucket が
+  すべて判定の 15 分前までに終わった位置だけで（`WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES`）、それを満たす
+  いちばん新しい位置を残す。それより新しい行は毎回読み直す。新しい行には同じ bucket への足し込みや遅れた export がまだ届き、時計が進んだ他の instance は
   最大 5 分先の行を書くため（最後の page が1行のことや、後ろに行がなくても `LastEvaluatedKey` が返ることがあるので、
   page の数では幅にならない）。読み直す行は instance と model の組1つで約 120 行なので、20 page の予算を使い切る
   ことはない。1 page に収まる Run と新しい行しかない Run は残さないので、そうした Work Item では行を書かない。
   行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
-  二重には数えない。Run を閉じた時刻が残した key より前なら、その Run は最初から読み直す。
-  usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。行は DynamoDB の
-  400 KB に収めるため、新しい Run から見積もり 300,000 byte（`WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES`）
-  までの位置だけを残し、残りの Run は次の判定で最初から読む。行の保存に失敗しても判定の結果はそのまま使う。
+  二重には数えない。Run を閉じた時刻の bucket が残した bucket 以前なら、その Run は最初から読み直す。
+  usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。位置1件は Run ID、
+  bucket 開始、費用だけで最大 104 byte なので、新しい 1,000 件すべての位置が約 104 KB の1行に収まる。1 page より
+  多くの行を持つ bucket の途中で止まると、位置はその bucket の開始に留まり（読んだ行は次も読み直すので二重には
+  数えない）、その bucket を1回で読み切るまで先へ進まない。行の保存に失敗しても判定の結果は
+  そのまま使う。
 - 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
   `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
   直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。

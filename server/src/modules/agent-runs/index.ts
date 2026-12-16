@@ -50,7 +50,6 @@ export {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from './domain/agent-run'
 export {
-  fitWorkItemCostCheckpoints,
   isWorkItemCostLimitReached,
   readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,

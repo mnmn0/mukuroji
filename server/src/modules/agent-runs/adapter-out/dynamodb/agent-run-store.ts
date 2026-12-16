@@ -46,6 +46,7 @@ import {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from '../../domain/agent-run'
 import { isAgentRunQuestionReport, readAgentRunReportDetails, type AgentRunReportDetails, type StoredAgentRunReport } from '../../domain/agent-run-report'
+import { formatUsageBucketStart } from '../../domain/agent-run-usage'
 import {
   WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
   WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION,
@@ -1176,10 +1177,24 @@ function readStoredWorkItemCostReadProgress(
   storedTimestamp(item, 'updatedAt')
   const runs = item.runs.map((entry: unknown): WorkItemAgentCostRunCheckpoint => {
     if (!isRecord(entry) || typeof entry.runId !== 'string' || !isAgentRunId(entry.runId)) throw createAgentRunIntegrityError()
-    return { runId: entry.runId, recordKey: storedString(entry, 'recordKey'), costMicroUsd: storedInteger(entry, 'costMicroUsd') }
+    const { bucketStart } = entry
+    if (!isUsageBucketStart(bucketStart)) throw createAgentRunIntegrityError()
+    return { runId: entry.runId, bucketStart, costMicroUsd: storedInteger(entry, 'costMicroUsd') }
   })
   if (revision < 1 || new Set(runs.map((run) => run.runId)).size !== runs.length) throw createAgentRunIntegrityError()
   return { revision, runs }
+}
+
+/**
+ * Checks that a stored value is a usage bucket start, as {@link formatUsageBucketStart} writes it.
+ *
+ * @param value - Untrusted value.
+ * @returns True for the start of a usage bucket.
+ */
+function isUsageBucketStart(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const epochMs = Date.parse(value)
+  return Number.isFinite(epochMs) && formatUsageBucketStart(epochMs) === value
 }
 
 /**
@@ -2456,7 +2471,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#runs = :runs',
           '#updatedAt = :updatedAt',
         ].join(', '),
-        // Each checkpoint pairs a key with the cost up to it, so a save that loses this race only leaves
+        // Each checkpoint pairs a bucket with the cost before it, so a save that loses this race only leaves
         // older progress for the next check to read on from; nothing is counted twice.
         ConditionExpression: expectedRevision === 0 ? 'attribute_not_exists(#revision)' : '#revision = :expectedRevision',
         ExpressionAttributeNames: {
@@ -2476,7 +2491,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           ':teamId': teamId,
           ':workItemId': workItemId,
           ':revision': expectedRevision + 1,
-          ':runs': runs.map(({ runId, recordKey, costMicroUsd }) => ({ runId, recordKey, costMicroUsd })),
+          ':runs': runs.map(({ runId, bucketStart, costMicroUsd }) => ({ runId, bucketStart, costMicroUsd })),
           ':updatedAt': now.toISOString(),
           ...(expectedRevision === 0 ? {} : { ':expectedRevision': expectedRevision }),
         },
