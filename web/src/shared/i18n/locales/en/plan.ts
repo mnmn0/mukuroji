@@ -40,6 +40,7 @@ export const planMessages = {
   'plan.export.title': 'Plan (as of {date})',
   'plan.export.imageTitle': 'Plan {start} to {end} (as of {date})',
   'plan.export.imageTooLarge': 'There are too many lines or days for a PNG. Export an SVG image instead.',
+  'plan.views.loadError': 'The saved views could not be read, so the standard plan is shown.',
   'plan.views.configurationError': 'The Team settings could not be read, so saved views cannot open. The standard plan is shown.',
   'plan.noProjects': 'This Team has no Projects.',
   'plan.unscheduled': 'No dates',
