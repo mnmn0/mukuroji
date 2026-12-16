@@ -169,6 +169,31 @@ describe('triage agent delegation', () => {
     }).kind).toBe('ready')
   })
 
+  test('names who may create in a restricted routed status or make a restricted move', () => {
+    const settings = { ...base.settings, readyStatusIds: ['ready'] }
+    /**
+     * Returns the fixture configuration with roles on the transition from Backlog to Ready.
+     *
+     * @param roles - Roles allowed to enter Ready from Backlog.
+     * @returns A configuration whose only way into Ready is restricted to those roles.
+     */
+    const restricted = (roles: ('project-manager' | 'assignee')[]) => ({
+      ...configuration,
+      workflow: {
+        ...configuration.workflow,
+        transitions: configuration.workflow.transitions.map((transition) =>
+          transition.toStatusId === 'ready' ? { ...transition, allowedActorRoles: roles } : transition),
+      },
+    })
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: restricted(['assignee']) }))
+      .toMatchObject({ kind: 'afterMove', moveRoles: ['assignee'] })
+    expect(resolveTriageAgentDelegation({ ...base, settings, configuration: restricted(['assignee']), routedWorkflowStatusId: 'ready' }))
+      .toMatchObject({ kind: 'blocked', reasons: ['startStatusRestricted'] })
+    expect(resolveTriageAgentDelegation({
+      ...base, settings, configuration: restricted(['project-manager', 'assignee']), routedWorkflowStatusId: 'ready',
+    })).toMatchObject({ kind: 'ready', createRoles: ['project-manager'] })
+  })
+
   test('starts from the status a form routed the request to when the workflow has it', () => {
     const settings = { ...base.settings, readyStatusIds: ['ready'] }
     expect(resolveTriageAgentDelegation({ ...base, settings, routedWorkflowStatusId: 'ready' }))
@@ -194,6 +219,24 @@ describe('triage agent delegation', () => {
     )
     expect(markup).toContain(t('triage.agent.blocked'))
     expect(markup).toContain(t('triage.agent.blocked.notAcceptingRuns'))
+  })
+
+  test('names who may make a restricted move', () => {
+    const markup = renderToStaticMarkup(
+      <TriageAgentDelegationNotice
+        state={{
+          kind: 'resolved',
+          delegation: {
+            kind: 'afterMove',
+            initialStatus: { id: 'backlog', name: 'Backlog', category: 'backlog', sortOrder: 0 },
+            readyStatus: { id: 'ready', name: 'Ready', category: 'unstarted', sortOrder: 1 },
+            moveRoles: ['assignee'],
+          },
+        }}
+        t={t}
+      />,
+    )
+    expect(markup).toContain('Only Assignee can move it to &quot;Ready&quot;.')
   })
 })
 

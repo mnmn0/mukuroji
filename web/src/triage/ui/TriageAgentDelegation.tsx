@@ -1,3 +1,4 @@
+import type { WorkflowTransitionActorRole } from '@mukuroji/contracts'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import type { TriageAgentBlockReason, TriageAgentDelegation } from '../model/agentDelegation'
 
@@ -28,12 +29,35 @@ export type TriageAgentDelegationNoticeProps = {
   readonly onRetry?: () => void
 }
 
+/** Label for each workflow transition role. */
+const actorRoleKeys: Record<WorkflowTransitionActorRole, MessageKey> = {
+  'project-manager': 'workItems.configuration.rules.actor.project-manager',
+  assignee: 'workItems.configuration.rules.actor.assignee',
+}
+
+/** Props accepted by {@link RoleNote}. */
+type RoleNoteProps = {
+  /** Sentence that names the roles. */
+  readonly children: string
+}
+
+/**
+ * Shows who may make a step that a workflow restricts to some roles.
+ *
+ * @param props - The note text.
+ * @returns The note paragraph.
+ */
+function RoleNote({ children }: RoleNoteProps) {
+  return <p className="text-xs leading-5 text-[var(--workbench-muted)]">{children}</p>
+}
+
 /** Message for each block reason. */
 const blockReasonKeys: Record<TriageAgentBlockReason, MessageKey> = {
   notAcceptingRuns: 'triage.agent.blocked.notAcceptingRuns',
   noAcceptanceCriteria: 'triage.agent.blocked.noAcceptanceCriteria',
   initialStatusNotCandidate: 'triage.agent.blocked.initialStatusNotCandidate',
   noTransition: 'triage.agent.blocked.noTransition',
+  startStatusRestricted: 'triage.agent.blocked.startStatusRestricted',
   startStatusRequirements: 'triage.agent.blocked.startStatusRequirements',
   readyStatusRequirements: 'triage.agent.blocked.readyStatusRequirements',
 }
@@ -88,17 +112,28 @@ function TriageAgentDelegationBody({ onRetry, state, t }: TriageAgentDelegationN
         <p className="text-sm font-medium text-[var(--workbench-text)]">
           {t('triage.agent.ready').replace('{status}', initialName)}
         </p>
+        {delegation.createRoles ? <RoleNote>{t('triage.agent.createRoles')}</RoleNote> : null}
         <p className="text-xs leading-5 text-[var(--workbench-muted)]">{t('triage.agent.blockedByNote')}</p>
       </>
     )
   }
   if (delegation.kind === 'afterMove') {
     return (
-      <p className="text-sm font-medium text-[var(--workbench-text)]">
-        {t('triage.agent.afterMove')
-          .replace('{status}', delegation.readyStatus.name)
-          .replace('{initial}', initialName)}
-      </p>
+      <>
+        <p className="text-sm font-medium text-[var(--workbench-text)]">
+          {t('triage.agent.afterMove')
+            .replace('{status}', delegation.readyStatus.name)
+            .replace('{initial}', initialName)}
+        </p>
+        {delegation.createRoles ? <RoleNote>{t('triage.agent.createRoles')}</RoleNote> : null}
+        {delegation.moveRoles ? (
+          <RoleNote>
+            {t('triage.agent.moveRoles')
+              .replace('{status}', delegation.readyStatus.name)
+              .replace('{roles}', delegation.moveRoles.map((role) => t(actorRoleKeys[role])).join(' / '))}
+          </RoleNote>
+        ) : null}
+      </>
     )
   }
   return (

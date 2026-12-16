@@ -1,9 +1,11 @@
 import {
   evaluateWorkflowStatusRequirements,
+  findWorkflowEntryActorRoles,
   type AgentSettings,
   type CustomFieldValue,
   type WorkflowStatusDefinition,
   type WorkItemConfiguration,
+  type WorkflowTransitionActorRole,
 } from '@mukuroji/contracts'
 import { resolveAgentReadyTransition } from '../../work-items/model/agentReadyTransition'
 import { isCustomFieldApplicable } from '../../work-items/model/customFields'
@@ -23,6 +25,8 @@ export type TriageAgentBlockReason =
   | 'initialStatusNotCandidate'
   /** No workflow transition leads from the initial status to a Ready status. */
   | 'noTransition'
+  /** Only the assignee may enter the routed status, and a new Work Item has no assignee before it is created. */
+  | 'startStatusRestricted'
   /** The status a form routed the request to requires a field the draft leaves empty, so creating it fails. */
   | 'startStatusRequirements'
   /** Every Ready status one move away requires a field the new Work Item leaves empty, such as a due date. */
@@ -35,6 +39,8 @@ export type TriageAgentDelegation =
     kind: 'ready'
     /** Status the Work Item starts in. */
     initialStatus: WorkflowStatusDefinition
+    /** Roles that may create the Work Item in a routed status; absent when anyone may. */
+    createRoles?: WorkflowTransitionActorRole[]
   }
   | {
     /** One status change after creation makes the Work Item a candidate. */
@@ -43,6 +49,10 @@ export type TriageAgentDelegation =
     initialStatus: WorkflowStatusDefinition
     /** First Ready status the workflow allows from the initial status. */
     readyStatus: WorkflowStatusDefinition
+    /** Roles that may create the Work Item in a routed status; absent when anyone may. */
+    createRoles?: WorkflowTransitionActorRole[]
+    /** Roles that may make the move to the Ready status; absent when anyone may. */
+    moveRoles?: WorkflowTransitionActorRole[]
   }
   | {
     /** The Work Item cannot go to an agent without a change to the draft or the Team settings. */
@@ -145,21 +155,38 @@ export function resolveTriageAgentDelegation({
   }, state).length === 0
   // Creating in the type's initial status is not a status change, but a routed status is entered
   // like one, so the server refuses the create when that status requires an empty field.
-  if (initialStatus.id !== workflow?.initialStatusId && !meetsRequirements(initialStatus)) {
-    reasons.push('startStatusRequirements')
-  }
+  const routedStart = workflow !== undefined && initialStatus.id !== workflow.initialStatusId
+  if (routedStart && !meetsRequirements(initialStatus)) reasons.push('startStatusRequirements')
+  // The server judges a create in a routed status as entering it; a new Work Item has no assignee
+  // yet, so only a Project manager can satisfy a restricted entry, and only the server knows who that is.
+  const createRoles = routedStart ? findWorkflowEntryActorRoles(workflow, undefined, initialStatus.id) : []
+  if (createRoles.length > 0 && !createRoles.includes('project-manager')) reasons.push('startStatusRestricted')
+  const createRoleNote = createRoles.length > 0 ? { createRoles: ['project-manager' as const] } : {}
   let readyStatus: WorkflowStatusDefinition | undefined
   if (transition.kind === 'canMove') {
     // Any Ready status one move away will do, so take the first whose required fields the new Work Item fills.
     const readySettingIds = new Set(settings.readyStatusIds)
-    readyStatus = resolveAllowedWorkflowStatuses(initialStatus.id, configuration, workItemTypeId).find((status) =>
+    const candidates = resolveAllowedWorkflowStatuses(initialStatus.id, configuration, workItemTypeId).filter((status) =>
       status.id !== initialStatus.id &&
       readySettingIds.has(status.id) &&
       (status.category === 'backlog' || status.category === 'unstarted') &&
       meetsRequirements(status))
+    /**
+     * Returns the roles that may move the new Work Item from its start status into the status.
+     *
+     * @param status - Ready status to move into.
+     * @returns Allowed roles; empty when anyone may.
+     */
+    const rolesTo = (status: WorkflowStatusDefinition) =>
+      workflow ? findWorkflowEntryActorRoles(workflow, initialStatus.id, status.id) : []
+    // A move anyone may make is preferred; otherwise the note names who can make it.
+    readyStatus = candidates.find((status) => rolesTo(status).length === 0) ?? candidates[0]
     if (!readyStatus) reasons.push('readyStatusRequirements')
   }
   if (reasons.length > 0) return { kind: 'blocked', initialStatus, reasons }
-  if (readyStatus) return { kind: 'afterMove', initialStatus, readyStatus }
-  return { kind: 'ready', initialStatus }
+  if (readyStatus && workflow) {
+    const moveRoles = findWorkflowEntryActorRoles(workflow, initialStatus.id, readyStatus.id)
+    return { kind: 'afterMove', initialStatus, readyStatus, ...createRoleNote, ...(moveRoles.length > 0 ? { moveRoles } : {}) }
+  }
+  return { kind: 'ready', initialStatus, ...createRoleNote }
 }
