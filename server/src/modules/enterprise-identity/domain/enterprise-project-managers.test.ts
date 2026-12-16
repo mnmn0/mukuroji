@@ -105,6 +105,12 @@ test('lists members whose role manages the Team itself, once each', () => {
     roleAssignments: [...snapshot.roleAssignments, assignment('custom@example.com', { roleId: 'project:member' })],
   }
   expect(listEnterpriseTeamManagerKeys(projectOnly, 't', { alsoRequired: ['work-items.write'] })).toEqual(['lead@example.com'])
+  // Evaluated on that Project, as for a Work Item in it, the Project-scoped writer role completes it;
+  // on another Project of the Team it does not.
+  expect(listEnterpriseTeamManagerKeys(projectOnly, 't', { alsoRequired: ['work-items.write'], alsoRequiredOnProjectId: 'p' }))
+    .toEqual(['lead@example.com', 'custom@example.com'])
+  expect(listEnterpriseTeamManagerKeys(projectOnly, 't', { alsoRequired: ['work-items.write'], alsoRequiredOnProjectId: 'other' }))
+    .toEqual(['lead@example.com'])
 })
 
 test('evaluates a member against the Enterprise roles that govern them', () => {
