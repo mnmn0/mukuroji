@@ -2,7 +2,7 @@
 // so every expectation here is checked against an emulator of real DynamoDB as well.
 import { randomBytes } from 'node:crypto'
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { CreateTableCommand, DeleteTableCommand, GetItemCommand, PutItemCommand } from '@aws-sdk/client-dynamodb'
+import { BatchWriteItemCommand, CreateTableCommand, DeleteTableCommand, GetItemCommand, PutItemCommand } from '@aws-sdk/client-dynamodb'
 import {
   BatchGetCommand,
   BatchWriteCommand,
@@ -13,6 +13,7 @@ import {
   TransactWriteCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb'
+import { normalizeNumber } from './attribute-value'
 import { openDynamoDbTestBackend, type DynamoDbTestBackend } from './dynamodb-test-backend'
 
 let backend: DynamoDbTestBackend
@@ -292,8 +293,9 @@ test('stores numbers across DynamoDB magnitude range and rejects numbers outside
     Item: { id: { S: 'number-range' }, smallest: { N: smallest }, largest: { N: largest } },
   }))
   const read = await backend.client.send(new GetItemCommand({ TableName: ledgerTable, Key: { id: { S: 'number-range' } } }))
-  expect(Number(read.Item?.smallest?.N)).toBe(Number(smallest))
-  expect(Number(read.Item?.largest?.N)).toBe(Number(largest))
+  // Compared as exact decimals: every one of the 38 digits must come back.
+  expect(normalizeNumber(read.Item?.smallest?.N ?? '0')).toBe(normalizeNumber(smallest))
+  expect(normalizeNumber(read.Item?.largest?.N ?? '0')).toBe(normalizeNumber(largest))
   for (const outside of ['1E+126', '1E-131', '1e100000000']) {
     const put = backend.client.send(new PutItemCommand({ TableName: ledgerTable, Item: { id: { S: 'number-outside' }, value: { N: outside } } }))
     expect((await failure(put)).name).toBe('ValidationException')
@@ -571,4 +573,84 @@ test('rejects reserved words, unused placeholders, and updates of key attributes
     UpdateExpression: 'SET id = :id',
     ExpressionAttributeValues: { ':id': 'other' },
   })))).toEqual({ name: 'ValidationException' })
+})
+
+// Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects ADD and DELETE on nested attributes', async () => {
+  const key = { pk: 'customer#nested-add', sk: 'a' }
+  await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { ...key, details: { count: 1, tags: new Set(['x']) } } }))
+  for (const expression of ['ADD details.#count :one', 'DELETE details.tags :tags']) {
+    const update = backend.documentClient.send(new UpdateCommand({
+      TableName: ordersTable,
+      Key: key,
+      UpdateExpression: expression,
+      ...(expression.includes('#count') ? { ExpressionAttributeNames: { '#count': 'count' } } : {}),
+      ExpressionAttributeValues: expression.startsWith('ADD') ? { ':one': 1 } : { ':tags': new Set(['x']) },
+    }))
+    expect((await failure(update)).name).toBe('ValidationException')
+  }
+})
+
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('does not remove a list position that only a SET past the end filled', async () => {
+  const key = { pk: 'customer#set-then-remove', sk: 'a' }
+  await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { ...key, steps: ['a'] } }))
+  const updated = await backend.documentClient.send(new UpdateCommand({
+    TableName: ordersTable,
+    Key: key,
+    UpdateExpression: 'SET steps[9] = :x REMOVE steps[1]',
+    ExpressionAttributeValues: { ':x': 'x' },
+    ReturnValues: 'UPDATED_NEW',
+  }))
+  expect(updated.Attributes).toEqual({ steps: ['x'] })
+  const read = await backend.documentClient.send(new GetCommand({ TableName: ordersTable, Key: key }))
+  expect(read.Item?.steps).toEqual(['a', 'x'])
+})
+
+// Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('cancels a transaction with ValidationError when an update gives an index key the wrong type', async () => {
+  const key = { pk: 'customer#index-type', sk: 'a' }
+  await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { ...key, status: 'open', amount: 1 } }))
+  const transaction = backend.documentClient.send(new TransactWriteCommand({
+    TransactItems: [
+      { Put: { TableName: ledgerTable, Item: { id: 'index-type' } } },
+      {
+        Update: {
+          TableName: ordersTable,
+          Key: key,
+          UpdateExpression: 'SET amount = :text',
+          ExpressionAttributeValues: { ':text': 'not a number' },
+        },
+      },
+    ],
+  }))
+  const result = await failure(transaction)
+  expect(result.name).toBe('TransactionCanceledException')
+  expect(result.codes?.[0]).toBe('None')
+  expect(result.codes?.[1]).toBe('ValidationError')
+  const ledger = await backend.documentClient.send(new GetCommand({ TableName: ledgerTable, Key: { id: 'index-type' } }))
+  expect(ledger.Item).toBeUndefined()
+})
+
+// Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects a batch write request with both a PutRequest and a DeleteRequest', async () => {
+  const write = backend.client.send(new BatchWriteItemCommand({
+    RequestItems: {
+      [ledgerTable]: [{
+        PutRequest: { Item: { id: { S: 'both-a' } } },
+        DeleteRequest: { Key: { id: { S: 'both-b' } } },
+      }],
+    },
+  }))
+  expect((await failure(write)).name).toBe('ValidationException')
+})
+
+// Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects ALL_PROJECTED_ATTRIBUTES without an index', async () => {
+  const query = backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :pk',
+    ExpressionAttributeValues: { ':pk': 'customer#projected' },
+    Select: 'ALL_PROJECTED_ATTRIBUTES',
+  }))
+  expect((await failure(query)).name).toBe('ValidationException')
 })

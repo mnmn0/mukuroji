@@ -7,7 +7,7 @@ import {
   createSet,
   isAttributeType,
   readAttribute,
-  setMemberEquals,
+  setMemberKey,
   setMembers,
   typeOf,
   validation,
@@ -480,6 +480,9 @@ class Parser {
         } else if (keyword === 'REMOVE') {
           actions.push({ kind: 'remove', path })
         } else {
+          if (path.length !== 1) {
+            throw validation(`Invalid UpdateExpression: ${keyword} can only be used on top-level attributes`)
+          }
           const value = this.parseOperand()
           if (value.kind !== 'value') throw validation(`Invalid UpdateExpression: ${keyword} needs a value placeholder`)
           actions.push({ kind: keyword === 'ADD' ? 'add' : 'delete', path, value })
@@ -762,7 +765,8 @@ export function evaluateCondition(item: Item, condition: Condition): boolean {
       const memberType = subjectType.slice(0, 1)
       if (!members || typeOf(operand) !== memberType) return false
       const needle = 'S' in operand ? operand.S : 'N' in operand ? operand.N : 'B' in operand ? operand.B : ''
-      return members.some((member) => setMemberEquals(subjectType, member, needle))
+      const needleKey = setMemberKey(subjectType, needle)
+      return members.some((member) => setMemberKey(subjectType, member) === needleKey)
     }
     case 'in': {
       const subject = evaluateOperand(item, condition.subject)
@@ -868,8 +872,12 @@ export function applyUpdate(item: Item, actions: UpdateAction[], keyNames: reado
     if (action.kind === 'set') {
       writtenPaths.push(writePath(after, action.path, evaluateSetValue(before, action.value)))
     } else if (action.kind === 'remove') {
-      removePath(after, action.path)
-      shiftAfterRemoval(writtenPaths, action.path)
+      // A removal targets the item before the update, so a position that only a SET past the
+      // end of the list filled in this update is left alone.
+      if (readPath(before, action.path) !== undefined) {
+        removePath(after, action.path)
+        shiftAfterRemoval(writtenPaths, action.path)
+      }
     } else {
       const operand = evaluateSetValue(before, action.value)
       const current = readPath(before, action.path)
@@ -944,8 +952,13 @@ function addValue(current: AttributeValue | undefined, operand: AttributeValue):
   const stored = setMembers(current)
   if (!stored || typeOf(current) !== type) throw validation('An operand in the update expression has an incorrect data type')
   const merged = [...stored]
+  const seen = new Set(stored.map((member) => setMemberKey(type, member)))
   for (const member of added) {
-    if (!merged.some((existing) => setMemberEquals(type, existing, member))) merged.push(member)
+    const key = setMemberKey(type, member)
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(member)
+    }
   }
   return createSet(type, merged)
 }
@@ -964,7 +977,8 @@ function deleteMembers(current: AttributeValue | undefined, operand: AttributeVa
   const type = typeOf(operand)
   const stored = setMembers(current)
   if (!stored || typeOf(current) !== type) throw validation('An operand in the update expression has an incorrect data type')
-  const kept = stored.filter((member) => !removed.some((other) => setMemberEquals(type, member, other)))
+  const removedKeys = new Set(removed.map((member) => setMemberKey(type, member)))
+  const kept = stored.filter((member) => !removedKeys.has(setMemberKey(type, member)))
   return kept.length === 0 ? undefined : createSet(type, kept)
 }
 

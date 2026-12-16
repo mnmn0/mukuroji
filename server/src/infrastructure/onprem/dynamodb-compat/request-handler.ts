@@ -78,6 +78,8 @@ export class PostgresDynamoDbRequestHandler {
       if (!target.startsWith(TARGET_PREFIX)) {
         throw new DynamoDbCompatError('UnknownOperationException', `Unknown X-Amz-Target ${target}`)
       }
+      // A call aborted before it starts must not start the work, which could still write.
+      if (options.abortSignal?.aborted) throw abortError()
       const output = await untilAborted(
         this.engine.execute(target.slice(TARGET_PREFIX.length), readBody(request.body)),
         options.abortSignal,

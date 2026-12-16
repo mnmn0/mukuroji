@@ -81,7 +81,7 @@ export type IndexRead = {
   after: { range: EncodedKeyValue | undefined, itemKey: string } | undefined
   /** Most entries to read. */
   limit: number
-  /** Item bytes after which the page stops, counting the item that crosses it, like DynamoDB's 1 MB. */
+  /** Most item bytes in a page; the item that would cross it starts the next page, so a page stays within DynamoDB's 1 MB. */
   maxBytes: number
   /** Parallel scan segment. */
   segment: { segment: number, total: number } | undefined
@@ -195,34 +195,54 @@ export class PostgresItemStore {
   }
 
   /**
-   * Replaces a stored table definition, such as after UpdateTimeToLive.
+   * Sets the TTL specification of a table. Only that field of the stored definition changes, in
+   * one statement, so a table recreated meanwhile keeps its own keys and indexes.
    *
-   * @param schema - New schema.
+   * @param tableName - Table name.
+   * @param specification - TimeToLiveSpecification of the request.
    */
-  async replaceTableDefinition(schema: TableSchema): Promise<void> {
-    await this.database.query(`update ${TABLES} set definition = $2::text::jsonb where table_name = $1`, [
-      schema.name,
-      JSON.stringify(schema.definition),
-    ])
-    this.schemas.set(schema.name, schema)
+  async updateTimeToLive(tableName: string, specification: Record<string, unknown>): Promise<void> {
+    await this.ensureReady()
+    const rows = await this.database.query(
+      `update ${TABLES} set definition = jsonb_set(definition, '{TimeToLiveSpecification}', $2::text::jsonb)
+       where table_name = $1 returning table_name`,
+      [tableName, JSON.stringify(specification)],
+    )
+    if (rows.length === 0) throw tableNotFound(tableName)
   }
 
   /**
-   * Deletes a table and its items.
+   * Deletes a table and its items. The definition row is read and deleted in the same
+   * transaction, so the table that is checked for deletion protection is the one deleted, also
+   * when another request deleted and recreated the table meanwhile.
    *
    * @param tableName - Table name.
    * @returns The deleted schema.
    */
   async deleteTable(tableName: string): Promise<TableSchema> {
-    const schema = await this.readSchema(tableName)
-    await this.database.transaction(async (transaction) => {
+    await this.ensureReady()
+    const schema = await this.database.transaction(async (transaction) => {
       // The definition row goes first: it waits for writes that hold it, and later writes then
       // find no table, so no item is written after the items below are deleted.
+      const [row] = await transaction.query(
+        `select definition::text as definition from ${TABLES} where table_name = $1 for update`,
+        [tableName],
+      )
+      if (!row) throw tableNotFound(tableName)
+      const deleted = parseTableSchema(readJson(String(row.definition)))
+      if (deleted.definition.DeletionProtectionEnabled === true) {
+        throw new DynamoDbCompatError(
+          'ValidationException',
+          `Resource cannot be deleted as it is currently protected against deletion. Disable deletion protection first.`,
+        )
+      }
       for (const table of [TABLES, ENTRIES, ITEMS]) {
         await transaction.query(`delete from ${table} where table_name = $1`, [tableName])
       }
+      return deleted
     })
     this.schemas.delete(tableName)
+    this.definitionTexts.delete(tableName)
     return schema
   }
 
@@ -249,7 +269,7 @@ export class PostgresItemStore {
     const [row] = await this.database.query(`select definition::text as definition from ${TABLES} where table_name = $1`, [tableName])
     if (!row) {
       this.schemas.delete(tableName)
-      throw new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${tableName} not found`)
+      throw tableNotFound(tableName)
     }
     const text = String(row.definition)
     const cached = this.schemas.get(tableName)
@@ -320,7 +340,7 @@ export class PostgresItemStore {
       if (requestToken) {
         const [stored] = await transaction.query(
           `select fingerprint from ${TOKENS}
-           where token = $1 and created_at > now() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
+           where token = $1 and created_at > clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
           [requestToken.token],
         )
         if (stored && stored.fingerprint === requestToken.fingerprint) return requestToken.replay()
@@ -342,11 +362,13 @@ export class PostgresItemStore {
       for (const write of writes) await applyWrite(transaction, write)
       if (requestToken) {
         await transaction.query(
-          `delete from ${TOKENS} where created_at <= now() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
+          `delete from ${TOKENS} where created_at <= clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
           [],
         )
+        // DynamoDB keeps a token for 10 minutes after the request finishes, so the time is read
+        // after the writes, not at the start of the transaction like now().
         await transaction.query(
-          `insert into ${TOKENS} (token, fingerprint, created_at) values ($1, $2, now())
+          `insert into ${TOKENS} (token, fingerprint, created_at) values ($1, $2, clock_timestamp())
            on conflict (token) do update set fingerprint = excluded.fingerprint, created_at = excluded.created_at`,
           [requestToken.token, requestToken.fingerprint],
         )
@@ -372,7 +394,7 @@ export class PostgresItemStore {
       if (row?.current === true) continue
       this.schemas.delete(schema.name)
       if (!row) {
-        throw new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${schema.name} not found`)
+        throw tableNotFound(schema.name)
       }
       throw new DynamoDbCompatError('ValidationException', `The definition of table ${schema.name} changed during the request; retry it`)
     }
@@ -435,12 +457,12 @@ export class PostgresItemStore {
          order by ${order('e')}
          limit ${parameter(read.limit)}
        ), sized as (
-         select p.item_key, row_number() over w as position, coalesce(sum(p.item_size) over w, 0) - p.item_size as bytes_before
+         select p.item_key, row_number() over w as position, coalesce(sum(p.item_size) over w, 0) as bytes_through
          from page p
          window w as (order by ${order('p')} rows between unbounded preceding and current row)
        )
        select s.item_key, i.item from sized s
-       left join ${ITEMS} i on i.table_name = $1 and i.item_key = s.item_key and s.bytes_before < ${parameter(read.maxBytes)}
+       left join ${ITEMS} i on i.table_name = $1 and i.item_key = s.item_key and s.bytes_through <= ${parameter(read.maxBytes)}
        order by s.position`,
       params,
     )
@@ -562,3 +584,12 @@ function readJson(value: unknown): unknown {
   return typeof value === 'string' ? JSON.parse(value) : value
 }
 
+/**
+ * Builds the error DynamoDB returns for a missing table.
+ *
+ * @param tableName - Table name.
+ * @returns A ResourceNotFoundException.
+ */
+function tableNotFound(tableName: string): DynamoDbCompatError {
+  return new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${tableName} not found`)
+}

@@ -21,15 +21,19 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
     item と partition key は型つきの値の SHA-256 で表す（DynamoDB の上限 2,048 バイトの key でも PostgreSQL の B-tree の1行の上限を超えないため）。
     sort key は型ごとの列（`text collate "C"`、`numeric`、`bytea`）に入れ、
     DynamoDB と同じ順（文字列は UTF-8 のバイト順、数値は10進の値順）で並べて範囲を読む。GSI の key がない item は行を作らない（sparse index）。
-- table は CreateTable で作る。local の bootstrap（`ensureLocal*`）も CDK から作った `floci/init/dynamodb/tables.json` も同じ呼び方で使える。
+- table は互換層への CreateTable で作る。local の bootstrap（`ensureLocal*`）は API のプロセスの中から呼ぶのでそのまま使える。
+  CDK から作った `floci/init/dynamodb/tables.json` は定義として使えるが、Floci の初期化は AWS CLI で外の endpoint を呼ぶので、
+  onprem の PostgreSQL には届かない。onprem で全 table を作り、起動時に揃っているか確かめる処理は #947 で足す。
+- DeleteTable は定義の行を読んで消すまでを1つの transaction にする。`DeletionProtectionEnabled` を付けて作った table は消さずに
+  ValidationException にする（保護を外す `UpdateTable` はまだないので、消せない）。UpdateTimeToLive は TTL の項目だけを1文で書き換え、table がなければ ResourceNotFoundException にする。
 - 書き込みは、触る key をすべて並べ替えて `pg_advisory_xact_lock` を取り、今の item を読み、条件式を評価してから書く。
   まだない item の key も lock するので、同じ key への作成の競合でも片方だけが通る。1つの API call が1つの PostgreSQL transaction になり、
   TransactWriteItems は DynamoDB と同じ `CancellationReasons` を返して何も書かない。
-- TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で10分残す。
+- TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で、書き込みを終えた時刻（`clock_timestamp()`）から10分残す。
   応答が失われた後の再送は書き込みも条件の評価もせずに成功を返し、同じ token の別の request は `IdempotentParameterMismatchException` にする。
 - 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新、範囲外の数値（38桁超、1E-130 未満、1E+126 以上）は DynamoDB と同じく拒否する。
   projection と UpdateItem の `UPDATED_OLD`・`UPDATED_NEW` は、map の要素と list の index をたどった文書の path ごとに切り出す。
-  `Expected` などの古い引数は受け付けない。Query の `Limit` は filter の前に数え、最大 1,000 件、または item の大きさの合計が 1 MB を超えた所でページを切って `LastEvaluatedKey` を返す。
+  `Expected` などの古い引数は受け付けない。Query の `Limit` は filter の前に数え、最大 1,000 件、または item の大きさの合計が 1 MB 以下に収まる所までで（超える item は次のページに回して）ページを切って `LastEvaluatedKey` を返す。
   大きさは PostgreSQL の中で足すので、1 MB を超えた先の item は API のプロセスに読み込まない。key の大きさの上限（partition 2,048、sort 1,024 バイト）も DynamoDB と同じく拒否する。
 - onprem の API は `server/src/handlers/onprem-api.ts` から起動し、`MUKUROJI_POSTGRES_URL` の PostgreSQL に Bun の組み込み client でつなぐ。
 - 互換層のテストは同じテストを3つの相手に流す。既定は PGlite（PostgreSQL を同じプロセスで動かす devDependency。CI に PostgreSQL がなくても動く）、
@@ -47,5 +51,7 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
 
 - 実サーバーの e2e（`playwright.real-server.config.ts` の9件）が、DynamoDB を全部互換層に向けても Floci と同じく通った（2026-12-15）。
 - Streams、TTL での削除、`UpdateTable`（GSI の追加）、`TransactGetItems` はまだない。#947 で足す。
+  それまで DescribeTimeToLive は設定を受け付けた印として `ENABLED` を返すが、期限切れの item は消えない。
+  onprem を利用者に出す前（#949）に、TTL での削除がそろっていることを確かめる。
 - 文字列に NUL 文字は保存できない（PostgreSQL の `text` と `jsonb` が受け付けない）。互換層は ValidationException で拒否する。
 - 全 item が1つの表に入るので、table ごとの容量やバックアップの単位は PostgreSQL 側では分けられない。

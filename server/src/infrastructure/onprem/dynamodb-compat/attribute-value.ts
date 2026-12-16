@@ -341,8 +341,10 @@ export function attributeValuesEqual(left: AttributeValue, right: AttributeValue
   const leftMembers = setMembers(left)
   const rightMembers = setMembers(right)
   if (!leftMembers || !rightMembers || typeOf(left) !== typeOf(right)) return false
-  return leftMembers.length === rightMembers.length &&
-    leftMembers.every((member) => rightMembers.some((other) => setMemberEquals(typeOf(left), member, other)))
+  if (leftMembers.length !== rightMembers.length) return false
+  const type = typeOf(left)
+  const rightKeys = new Set(rightMembers.map((member) => setMemberKey(type, member)))
+  return leftMembers.every((member) => rightKeys.has(setMemberKey(type, member)))
 }
 
 /**
@@ -359,17 +361,16 @@ export function setMembers(value: AttributeValue): string[] | undefined {
 }
 
 /**
- * Compares two set members of the same set type.
+ * Builds a canonical key for a set member, so that equal members get the same key.
  *
  * @param type - Set type tag.
- * @param left - Left member text.
- * @param right - Right member text.
- * @returns Whether the members are equal.
+ * @param member - Member text.
+ * @returns The normalized number, the hex of the bytes, or the string itself.
  */
-export function setMemberEquals(type: AttributeType, left: string, right: string): boolean {
-  if (type === 'NS') return compareNumbers(left, right) === 0
-  if (type === 'BS') return compareBinary(left, right) === 0
-  return left === right
+export function setMemberKey(type: AttributeType, member: string): string {
+  if (type === 'NS') return normalizeNumber(member)
+  if (type === 'BS') return Buffer.from(member, 'base64').toString('hex')
+  return member
 }
 
 /**

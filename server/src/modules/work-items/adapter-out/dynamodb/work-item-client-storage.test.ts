@@ -1,6 +1,7 @@
 // Runs the real Work Item adapter against a real store: the PostgreSQL compat layer by default,
 // or Floci with MUKUROJI_DYNAMODB_TEST_BACKEND=floci, so both answer the same expectations.
 import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { DeleteTableCommand } from '@aws-sdk/client-dynamodb'
 import { createDefaultDueDateWorkItemSchedule } from '@mukuroji/contracts'
 import {
   openDynamoDbTestBackend,
@@ -25,11 +26,19 @@ beforeAll(async () => {
     backend.client,
     true,
     `${backend.tablePrefix}audit-events`,
+    // No Planning table here, also when PLANNING_TABLE_NAME is set for the app.
+    '',
   )
 })
 
 afterAll(async () => {
-  await backend.close()
+  try {
+    for (const table of ['work-items', 'work-item-events', 'audit-events']) {
+      await backend.client.send(new DeleteTableCommand({ TableName: `${backend.tablePrefix}${table}` })).catch(() => undefined)
+    }
+  } finally {
+    await backend.close()
+  }
 })
 
 /**

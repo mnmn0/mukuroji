@@ -140,3 +140,40 @@ test('rejects an empty binary key value', async () => {
     await pglite.close()
   }
 })
+
+test('keeps a table created with deletion protection', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'protected',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+      DeletionProtectionEnabled: true,
+    })
+    await expect(engine.execute('DeleteTable', { TableName: 'protected' })).rejects.toMatchObject({ errorName: 'ValidationException' })
+    const described = await engine.execute('DescribeTable', { TableName: 'protected' })
+    expect(described.Table).toBeDefined()
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('changes only the TTL of a table, and fails for a missing table', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'expiring',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await engine.execute('UpdateTimeToLive', { TableName: 'expiring', TimeToLiveSpecification: { Enabled: true, AttributeName: 'expiresAt' } })
+    expect(await engine.execute('DescribeTimeToLive', { TableName: 'expiring' }))
+      .toEqual({ TimeToLiveDescription: { TimeToLiveStatus: 'ENABLED', AttributeName: 'expiresAt' } })
+    await expect(engine.execute('UpdateTimeToLive', { TableName: 'missing', TimeToLiveSpecification: { Enabled: true, AttributeName: 'expiresAt' } }))
+      .rejects.toMatchObject({ errorName: 'ResourceNotFoundException' })
+  } finally {
+    await pglite.close()
+  }
+})

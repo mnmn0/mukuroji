@@ -299,9 +299,11 @@ export class DynamoDbCompatEngine {
       for (const request of Array.isArray(requests) ? requests : []) {
         const put = field(request, 'PutRequest')
         const remove = field(request, 'DeleteRequest')
+        if ((put === undefined) === (remove === undefined)) {
+          throw validation('Each WriteRequest must have exactly one of PutRequest or DeleteRequest')
+        }
         if (put !== undefined) writes.push(preparePut(schema, { Item: field(put, 'Item') }))
-        else if (remove !== undefined) writes.push(prepareDelete(schema, { Key: field(remove, 'Key') }))
-        else throw validation('Each WriteRequest needs PutRequest or DeleteRequest')
+        else writes.push(prepareDelete(schema, { Key: field(remove, 'Key') }))
       }
     }
     if (writes.length === 0 || writes.length > 25) {
@@ -342,29 +344,26 @@ export class DynamoDbCompatEngine {
     if (total === 0 || total > MAX_BATCH_GET_KEYS) throw validation('Too many items requested for the BatchGetItem call')
     const responses: Record<string, Item[]> = {}
     const unprocessed: Record<string, unknown> = {}
-    let remaining = MAX_BATCH_GET_BYTES
-    let readAny = false
-    let full = false
+    const budget: ResponseBudget = { remaining: MAX_BATCH_GET_BYTES, readAny: false, full: false }
     for (const table of tables) {
+      // The stored sizes choose what to load; the loaded items are measured again, because an
+      // item can grow between the two reads.
       const sizes = await this.store.getItemSizes(table.schema, table.keys.map((key) => key.itemKey))
-      const chosen: string[] = []
+      const estimate = { ...budget }
+      const chosen = new Set(table.keys.filter((key) => takeFromBudget(estimate, sizes.get(key.itemKey) ?? 0)).map((key) => key.itemKey))
+      const items = await this.store.getItems(table.schema, [...chosen])
+      const returned: Item[] = []
       const left: unknown[] = []
       for (const key of table.keys) {
-        const size = sizes.get(key.itemKey) ?? 0
-        full ||= readAny && size > remaining
-        if (full) {
+        const item = items.get(key.itemKey)
+        if (!chosen.has(key.itemKey) || !takeFromBudget(budget, item ? itemSize(item) : 0)) {
+          budget.full = true
           left.push(key.key)
           continue
         }
-        chosen.push(key.itemKey)
-        remaining -= size
-        readAny ||= size > 0
+        if (item) returned.push(table.projection ? projectItem(item, table.projection) : item)
       }
-      const items = await this.store.getItems(table.schema, chosen)
-      responses[table.tableName] = chosen.flatMap((itemKey) => {
-        const item = items.get(itemKey)
-        return item ? [table.projection ? projectItem(item, table.projection) : item] : []
-      })
+      responses[table.tableName] = returned
       const request = typeof table.request === 'object' && table.request !== null ? table.request : {}
       if (left.length > 0) unprocessed[table.tableName] = { ...request, Keys: left }
     }
@@ -425,6 +424,9 @@ export class DynamoDbCompatEngine {
     if (select !== 'ALL_ATTRIBUTES' && select !== 'COUNT' && select !== 'SPECIFIC_ATTRIBUTES' && select !== 'ALL_PROJECTED_ATTRIBUTES') {
       throw validation('Invalid Select')
     }
+    if (!index && select === 'ALL_PROJECTED_ATTRIBUTES') {
+      throw validation('One or more parameter values were invalid: Select type ALL_PROJECTED_ATTRIBUTES is supported only for a secondary index')
+    }
     if (index?.global && index.projection.type !== 'ALL' && select === 'ALL_ATTRIBUTES') {
       throw validation('One or more parameter values were invalid: Select type ALL_ATTRIBUTES is not supported for global secondary index because its projection type is not ALL')
     }
@@ -484,13 +486,14 @@ export class DynamoDbCompatEngine {
    * @returns Response body.
    */
   private async updateTimeToLive(input: unknown): Promise<Record<string, unknown>> {
-    const schema = await this.store.readSchema(requiredString(input, 'TableName'))
     const specification = field(input, 'TimeToLiveSpecification')
-    await this.store.replaceTableDefinition({
-      ...schema,
-      definition: { ...schema.definition, TimeToLiveSpecification: specification },
-    })
-    return { TimeToLiveSpecification: specification }
+    const enabled = field(specification, 'Enabled')
+    const attributeName = field(specification, 'AttributeName')
+    if (typeof enabled !== 'boolean' || typeof attributeName !== 'string' || attributeName.length === 0) {
+      throw validation('TimeToLiveSpecification needs Enabled and AttributeName')
+    }
+    await this.store.updateTimeToLive(requiredString(input, 'TableName'), { Enabled: enabled, AttributeName: attributeName })
+    return { TimeToLiveSpecification: { Enabled: enabled, AttributeName: attributeName } }
   }
 
   /**
@@ -511,6 +514,31 @@ export class DynamoDbCompatEngine {
   }
 }
 
+/** What is left of the BatchGetItem response size. */
+type ResponseBudget = {
+  /** Bytes still free. */
+  remaining: number
+  /** Whether an item was already taken, so the response is never empty. */
+  readAny: boolean
+  /** Whether an item did not fit, after which no later item is taken. */
+  full: boolean
+}
+
+/**
+ * Takes an item from the response budget when it still fits.
+ *
+ * @param budget - Budget to change in place.
+ * @param size - Item size in bytes; zero for an absent item.
+ * @returns Whether the item is returned.
+ */
+function takeFromBudget(budget: ResponseBudget, size: number): boolean {
+  budget.full ||= budget.readAny && size > budget.remaining
+  if (budget.full) return false
+  budget.remaining -= size
+  budget.readAny ||= size > 0
+  return true
+}
+
 /**
  * Builds the store write of a prepared write.
  *
@@ -520,6 +548,9 @@ export class DynamoDbCompatEngine {
  */
 function toItemWrite(write: PreparedWrite, item: Item | undefined): ItemWrite {
   if (item && itemSize(item) > MAX_ITEM_BYTES) throw validation('Item size has exceeded the maximum allowed size')
+  // An update can give an index key attribute a wrong type, so the new item is checked here,
+  // where a transaction still reports it as the reason of this action.
+  if (item) for (const index of write.schema.indexes.values()) readIndexEntry(index.name, index.key, item)
   return { schema: write.schema, itemKey: write.itemKey, item }
 }
 
