@@ -55,6 +55,8 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
   4. 作成の transaction が予約の条件で失敗した（ほかの人が先に確定した）ときは、adapter が 409
      `DocumentWorkItemSourceConverted` を返し、route は予約 row を読み直してその Work Item を返す。
      認可 guard の失敗は 409 `DocumentAuthorizationChanged` で区別する。
+     同時に作成者のメンバー行・Enterprise・OrgUnit の fence も失敗していれば、予約を返さず 409
+     `WorkItemAuthorizationChanged` にする（Planning の fence だけの失敗は、勝った作成の更新なので予約を返す）。
 - 予約された Work Item が削除されて読めない（`TeamIssueNotFound`）ときは、その項目を変換し直せる。予約 row は、
   読んだ予約と同じ `teamId`・`workItemId` を条件に上書きする。アーカイブ済みの Work Item は残っているので、そのまま返す。
 - Web は返った Work Item を今までどおり relation でリンクする。relation ID は項目で決まり、Web はリンク前に最新の

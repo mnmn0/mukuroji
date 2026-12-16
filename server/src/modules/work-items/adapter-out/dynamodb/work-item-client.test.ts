@@ -2929,12 +2929,35 @@ test('DynamoDB Work Item client reports a taken Document element reservation apa
         },
       },
     ]
-    // `undefined` fails every item: a racing conversion also bumps the Planning and
-    // authorization rows, and the taken reservation still decides the outcome.
-    for (const [failedIndex, code] of [
-      [0, 'DocumentWorkItemSourceConverted'],
-      [1, 'DocumentAuthorizationChanged'],
-      [undefined, 'DocumentWorkItemSourceConverted'],
+    /**
+     * Reads the table an item of the create transaction writes or checks.
+     *
+     * @param item - Transaction item.
+     * @returns Its table name.
+     */
+    const tableOf = (item: unknown): unknown => {
+      if (typeof item !== 'object' || item === null) return undefined
+      for (const operation of ['Put', 'Update', 'ConditionCheck', 'Delete']) {
+        const body: unknown = Reflect.get(item, operation)
+        if (typeof body === 'object' && body !== null) return Reflect.get(body, 'TableName')
+      }
+      return undefined
+    }
+    const reservation = documentConversionTransactItems[0]
+    const documentGuard = documentConversionTransactItems[1]
+    // A racing conversion also bumps the Planning revision, and the taken reservation still
+    // decides the outcome; a failed membership fence is reported as an access change.
+    for (const [failsItem, code] of [
+      [(item: unknown) => item === reservation, 'DocumentWorkItemSourceConverted'],
+      [(item: unknown) => item === documentGuard, 'DocumentAuthorizationChanged'],
+      [
+        (item: unknown) => item === reservation || tableOf(item) === 'PlanningTable',
+        'DocumentWorkItemSourceConverted',
+      ],
+      [
+        (item: unknown) => item === reservation || tableOf(item) === 'WorkspaceAccessTable',
+        'WorkItemAuthorizationChanged',
+      ],
     ] as const) {
       let committedItems: unknown[] = []
       const documentClient = {
@@ -2944,14 +2967,11 @@ test('DynamoDB Work Item client reports a taken Document element reservation apa
           if (command.constructor.name === 'TransactWriteCommand') {
             const transactItems = command.input.TransactItems as unknown[]
             committedItems = transactItems
-            const failing = failedIndex === undefined
-              ? undefined
-              : transactItems.indexOf(documentConversionTransactItems[failedIndex])
             const error = new Error('Transaction was canceled.')
             error.name = 'TransactionCanceledException'
             Object.assign(error, {
               CancellationReasons: transactItems.map((_, index) => ({
-                Code: failing === undefined || index === failing ? 'ConditionalCheckFailed' : 'None',
+                Code: failsItem(transactItems[index]) ? 'ConditionalCheckFailed' : 'None',
               })),
             })
             throw error

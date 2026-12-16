@@ -3110,13 +3110,25 @@ export class DynamoDbTeamIssuesClient {
         issue: toTeamIssueResponseItem(item),
       } satisfies CreateTeamIssueResponse
     } catch (error) {
-      // A racing conversion of the same Document element also bumps the Planning and
-      // authorization rows this create fences, so the reservation failure is classified first:
-      // the caller returns the Work Item reserved first after checking access again.
+      const configurationConditionStartIndex = resolveConfigurationConditionStartIndex(
+        2,
+        auditPut,
+      )
+      const authorizationConditionStartIndex =
+        configurationConditionStartIndex + configurationConditionChecks.length
+      // A racing conversion of the same Document element also bumps the Planning revision this
+      // create fences, so a taken reservation wins over that Planning failure: the caller returns
+      // the Work Item reserved first after checking access again. A failed membership, Enterprise,
+      // or OrgUnit fence still means this member's access changed, so it is reported first.
       if (
         documentConversionTransactItems.length > 0 &&
         isTransactionConditionalFailureAt(error, documentConversionStartIndex)
       ) {
+        throwAuthorizationConditionFailureIfPresent(
+          error,
+          authorizationConditionStartIndex,
+          authorizationConditionEntries,
+        )
         if (idempotentIssueId && idempotentRequestDigest) {
           const replayed = await this.findIdempotentTeamIssueCreate(
             directoryId,
@@ -3132,12 +3144,6 @@ export class DynamoDbTeamIssuesClient {
           'The Document element was converted into a Work Item meanwhile.',
         )
       }
-      const configurationConditionStartIndex = resolveConfigurationConditionStartIndex(
-        2,
-        auditPut,
-      )
-      const authorizationConditionStartIndex =
-        configurationConditionStartIndex + configurationConditionChecks.length
       throwAuthorizationConditionFailureIfPresent(
         error,
         authorizationConditionStartIndex,
