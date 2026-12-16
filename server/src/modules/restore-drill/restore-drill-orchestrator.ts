@@ -5,13 +5,13 @@ import {
   type StandardUnit,
 } from '@aws-sdk/client-cloudwatch'
 import {
-  DynamoDBClient,
+  type DynamoDBClient,
   GetItemCommand,
   TransactWriteItemsCommand,
   type AttributeValue,
 } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -116,6 +116,8 @@ import {
   type RestoreDrillSemanticRequirement,
   type RestoreDrillSemanticRequirementBranch,
 } from './restore-drill-semantic-claims'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /** Number of days after a successful verification at which the next drill becomes due. */
 export const RESTORE_DRILL_DUE_DAYS = 89
@@ -5577,7 +5579,7 @@ export class AwsRestoreDrillEvidenceStore implements RestoreDrillEvidenceStore {
     this.accountId = configuration.accountId
     this.bucketName = configuration.evidenceBucketName
     this.kmsKeyArn = configuration.evidenceKmsKeyArn
-    this.s3 = new S3Client({ region: configuration.region })
+    this.s3 = createAwsSdkClient(S3Client, { region: configuration.region })
   }
 
   /** Releases the underlying S3 client. */
@@ -5788,7 +5790,7 @@ export class AwsRestoreDrillApprovalStore implements RestoreDrillApprovalStore {
     this.authorizedApproverRoleName = roleName
     this.bucketName = configuration.evidenceBucketName
     this.kmsKeyArn = configuration.evidenceKmsKeyArn
-    this.s3 = new S3Client({ region: configuration.region })
+    this.s3 = createAwsSdkClient(S3Client, { region: configuration.region })
   }
 
   /** Releases the underlying S3 client. */
@@ -5894,7 +5896,7 @@ export class AwsRestoreDrillMetricSink implements RestoreDrillMetricSink {
       throw new RestoreDrillOrchestratorFailure('CONFIGURATION_INVALID')
     }
     this.namespace = namespace
-    this.cloudwatch = new CloudWatchClient({ region })
+    this.cloudwatch = createAwsSdkClient(CloudWatchClient, { region })
   }
 
   /** Releases the underlying CloudWatch client. */
@@ -5957,7 +5959,7 @@ implements RestoreDrillCleanupExecutionStore {
     this.accountId = accountId
     this.cleanupWorkflowName = cleanupWorkflowName
     this.region = region
-    this.sfn = new SFNClient({ region })
+    this.sfn = createAwsSdkClient(SFNClient, { region })
   }
 
   /** Releases the underlying Step Functions client. */
@@ -6045,9 +6047,9 @@ export class AwsRestoreDrillVerifier implements RestoreDrillVerifier {
     },
   ) {
     this.configuration = configuration
-    this.dynamodb = new DynamoDBClient({ region: configuration.region })
-    this.s3 = new S3Client({ region: configuration.region })
-    this.secrets = new SecretsManagerClient({ region: configuration.region })
+    this.dynamodb = createDynamoDbSdkClient({ region: configuration.region })
+    this.s3 = createAwsSdkClient(S3Client, { region: configuration.region })
+    this.secrets = createAwsSdkClient(SecretsManagerClient, { region: configuration.region })
     this.semanticReaderFactory = semanticReaderFactory
   }
 
@@ -7039,8 +7041,8 @@ export class AwsRestoreDrillStateStore implements RestoreDrillStateStore {
       throw new RestoreDrillOrchestratorFailure('CONFIGURATION_INVALID')
     }
     this.tableName = tableName
-    this.dynamodb = new DynamoDBClient({ region })
-    this.document = DynamoDBDocumentClient.from(this.dynamodb, {
+    this.dynamodb = createDynamoDbSdkClient({ region })
+    this.document = wrapDynamoDbDocumentClient(this.dynamodb, {
       marshallOptions: { removeUndefinedValues: true },
     })
   }

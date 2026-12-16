@@ -13,6 +13,7 @@ import { loadServerConfig } from '../../../../infrastructure/config/server-confi
 import { TenantAdministrationError } from '../../domain/tenant-administration'
 import { TENANT_EXPORT_SNAPSHOT_RUN_ID_PATTERN } from '../../application/tenant-operation-resource-owner'
 import type { TenantExportDownloadPort } from '../../application/ports/tenant-administration-port'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 const DEFAULT_DOWNLOAD_TTL_SECONDS = 300
 
@@ -213,7 +214,7 @@ export function createProductionTenantExportDownloadClient(): S3TenantExportDown
   const config = loadServerConfig()
   const endpoint = config.environment.AWS_ENDPOINT_URL_S3 ??
     config.environment.AWS_ENDPOINT_URL
-  const client = new S3Client({
+  const client = createAwsSdkClient(S3Client, {
     region: config.awsRegion,
     ...(endpoint
       ? {
