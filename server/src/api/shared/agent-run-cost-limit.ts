@@ -197,8 +197,8 @@ async function readEveryProjectManagerRowKeys(
  * for a Work Item without a Project they are the members with a manager row on every Project of the
  * Team whom no Enterprise role governs. A member an Enterprise `teams.manage` grant at the Team makes
  * its manager may raise any Work Item's limit, so they are told in both cases, also while the Team has
- * no Project. An Enterprise manager is told only while their roles also write Work Items, and for a Work Item
- * without a Project also read the Team, as the limit endpoint requires. Workspace administrators are not told, so the Workspace is not flooded.
+ * no Project. An Enterprise manager is told only while their roles also write the Work Item on its own scope (the
+ * Project when it has one), and for a Work Item without a Project also read the Team, as the limit endpoint requires. Workspace administrators are not told, so the Workspace is not flooded.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -210,10 +210,12 @@ async function readWorkItemCostLimitRecipients(directoryId: string, teamId: stri
   const managers = workItem.projectId !== undefined
     ? await readProjectCostLimitManagerKeys(directoryId, teamId, workItem.projectId, snapshot)
     : await readEveryProjectManagerRowKeys(directoryId, teamId, snapshot)
-  // Without a Project the limit endpoint can open the Work Item only through `teams.read` on the Team.
-  const teamManagers = listEnterpriseTeamManagerKeys(snapshot, teamId, {
-    alsoRequired: workItem.projectId !== undefined ? costLimitWritePermissions : [...costLimitWritePermissions, 'teams.read'],
-  })
+  // The limit endpoint checks `teams.manage` on the Team but writing on the Work Item's own scope, so a
+  // Project-scoped write grant counts for a Work Item in that Project. Without a Project the endpoint can
+  // open the Work Item only through `teams.read` on the Team.
+  const teamManagers = listEnterpriseTeamManagerKeys(snapshot, teamId, workItem.projectId !== undefined
+    ? { alsoRequired: costLimitWritePermissions, alsoRequiredOnProjectId: workItem.projectId }
+    : { alsoRequired: [...costLimitWritePermissions, 'teams.read'] })
   return [...new Set([workItem.assigneeUserId ?? '', ...managers, ...teamManagers].map(normalizeMemberKey))]
     .filter((memberKey) => memberKey !== '')
 }

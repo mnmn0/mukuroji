@@ -111,24 +111,31 @@ export function listEnterpriseProjectManagerKeys(
  * @param snapshot - Enterprise state of the Workspace.
  * @param teamId - Team ID.
  * @param options - Narrows the assignments that count.
- * @param options.alsoRequired - Permissions the manager must also hold on the Team, from any of
- *   their direct roles.
+ * @param options.alsoRequired - Permissions the manager must also hold, from any of their direct
+ *   roles, on the Team or on the Project that `alsoRequiredOnProjectId` names.
+ * @param options.alsoRequiredOnProjectId - Project of the Team on which `alsoRequired` is evaluated
+ *   instead of the Team, so a grant scoped to that Project counts.
  * @returns Member keys of the managers, without duplicates.
  */
 export function listEnterpriseTeamManagerKeys(
   snapshot: Pick<EnterpriseIdentitySnapshot, 'customRoles' | 'roleAssignments'>,
   teamId: string,
   options: {
-    /** Permissions the manager must also hold on the Team, from any of their direct roles. */
+    /** Permissions the manager must also hold, from any of their direct roles, where they are evaluated. */
     alsoRequired?: readonly EnterprisePermissionId[]
+    /** Project of the Team to evaluate `alsoRequired` on; the Team itself when omitted. */
+    alsoRequiredOnProjectId?: string
   } = {},
 ): string[] {
   const alsoRequired = options.alsoRequired ?? []
+  const resource: Parameters<typeof holdsByDirectRoles>[3] = options.alsoRequiredOnProjectId === undefined
+    ? { kind: 'team', targetId: teamId }
+    : { kind: 'project', targetId: options.alsoRequiredOnProjectId, parentTeamId: teamId }
   return [...new Set(snapshot.roleAssignments
     .filter((assignment) =>
       assignment.principalKind === 'member' && assignment.scope.kind === 'team' && assignment.scope.targetId === teamId &&
       resolveEnterpriseRolePermissions(snapshot.customRoles, assignment.roleId).includes('teams.manage') &&
-      holdsByDirectRoles(snapshot, assignment, alsoRequired, { kind: 'team', targetId: teamId }))
+      holdsByDirectRoles(snapshot, assignment, alsoRequired, resource))
     .map((assignment) => assignment.principalId))]
 }
 

@@ -4797,6 +4797,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
           { ...assign('split-project@example.com', 'custom:work-item-writer', referoScope), assignmentId: 'split-project-writer' },
           assign('split-team@example.com', 'custom:team-steward', teamScope),
           { ...assign('split-team@example.com', 'custom:work-item-writer', teamScope), assignmentId: 'split-team-writer' },
+          // Manages the Team and writes Work Items only on refero, which the limit endpoint combines for a
+          // Work Item of refero; without `projects.manage` the Project's managers do not include them.
+          assign('team-refero-writer@example.com', 'custom:team-steward', teamScope),
+          { ...assign('team-refero-writer@example.com', 'custom:work-item-writer', referoScope), assignmentId: 'team-refero-writer-writer' },
         ],
       })
       /**
@@ -4828,7 +4832,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
       expect(await tell('refero', [refero]))
         .toEqual(['demo@example.com', 'editor@example.com', 'project-lead@example.com', 'row-manager@example.com', 'split-project@example.com',
-          'split-team@example.com', 'team-admin@example.com', 'team-writer@example.com'])
+          'split-team@example.com', 'team-admin@example.com', 'team-refero-writer@example.com', 'team-writer@example.com'])
       // Without a Project, the limit endpoint reads an Enterprise role only through `teams.manage` on the
       // Team, so only the manager rows of every Project count besides the Team grant, which must also read the Team.
       expect(await tell(undefined, [refero]))
