@@ -38,6 +38,7 @@ export const planMessages = {
   'plan.export.title': '計画（{date} 時点）',
   'plan.export.imageTitle': '計画 {start}〜{end}（{date} 時点）',
   'plan.export.imageTooLarge': '行や期間が多すぎて PNG にできません。SVG 画像で書き出してください。',
+  'plan.export.printWaiting': '日程の変更を確定するか取り消すと印刷できます。',
   'plan.views.membersError': 'メンバーを読めなかったため、人の名前で絞り込めません。',
   'plan.views.loadError': '保存ビューを読めなかったため、標準の計画を出しています。',
   'plan.views.configurationError': 'チームの設定を読めなかったため、保存ビューを開けません。標準の計画を出しています。',
