@@ -560,13 +560,17 @@ test('requires the manager role on both Projects when the override update also m
 
 /** Agent Run store whose every Work Item lists the same reported pull requests. */
 class ReportedPullRequestsAgentRunStore extends InMemoryAgentRunStore {
+  /** Pull request URLs one report lists. */
+  private readonly urls: readonly string[]
+
   /**
    * Creates a store that reports the given pull request URLs.
    *
    * @param urls - Pull request URLs one report lists.
    */
-  constructor(private readonly urls: readonly string[]) {
+  constructor(urls: readonly string[]) {
     super()
+    this.urls = urls
   }
 
   /**

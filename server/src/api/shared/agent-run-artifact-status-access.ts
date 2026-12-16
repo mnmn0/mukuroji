@@ -74,12 +74,17 @@ export type ArtifactStatusTarget = {
  * @param target - Authorized Work Item.
  * @param dependencies - Stores and reader.
  * @param now - Read time.
+ * @param options - Read options.
+ * @param options.rereadFinal - Reads a stale merged, passing, and approved pull request again too, as
+ * the completion Gate does, so a Workspace that lost its connector cannot complete on an old result
+ * (ADR 0146).
  * @returns One status per distinct reported pull request URL, newest report first.
  */
 export async function readWorkItemArtifactStatuses(
   target: ArtifactStatusTarget,
   dependencies: ArtifactStatusDependencies,
   now: Date = new Date(),
+  options: { rereadFinal?: boolean } = {},
 ): Promise<WorkItemArtifactStatusesResponse> {
   const { references, complete, unrecognizedCount } = await readNewestReferences(target, dependencies.agentRuns)
   // The allowlist is applied to every read, so a repository removed from it stops showing as
@@ -89,7 +94,7 @@ export async function readWorkItemArtifactStatuses(
   const stored = new Map((await dependencies.statuses.getStatuses(
     target.directoryId, target.teamId, target.workItemId, allowed.map((reference) => reference.url),
   )).map((status) => [status.url, status]))
-  const stale = allowed.filter((reference) => needsRefresh(stored.get(reference.url), now))
+  const stale = allowed.filter((reference) => needsRefresh(stored.get(reference.url), now, options.rereadFinal === true))
   const refresh = stale.length > 0
     ? await dependencies.statuses.claimRefresh(target.directoryId, target.teamId, target.workItemId, now, ARTIFACT_STATUS_REFRESH_INTERVAL_MS)
     : undefined
@@ -218,11 +223,13 @@ async function readNewestReferences(
  *
  * @param status - Stored status, if any.
  * @param now - Read time.
- * @returns True when the status is missing, or not final and older than the stale age.
+ * @param rereadFinal - Whether a final status is read again once stale too.
+ * @returns True when the status is missing, or older than the stale age and not final unless
+ * `rereadFinal` is set.
  */
-function needsRefresh(status: AgentRunArtifactStatus | undefined, now: Date): boolean {
+function needsRefresh(status: AgentRunArtifactStatus | undefined, now: Date, rereadFinal: boolean): boolean {
   if (status === undefined) return true
-  if (isFinalArtifactStatus(status)) return false
+  if (!rereadFinal && isFinalArtifactStatus(status)) return false
   return now.getTime() - Date.parse(status.checkedAt) >= ARTIFACT_STATUS_STALE_AFTER_MS
 }
 

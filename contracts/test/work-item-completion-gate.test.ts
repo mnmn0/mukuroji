@@ -148,6 +148,12 @@ test('reports open, failing, and unapproved pull requests as unmet', () => {
 })
 
 test('fails pull request conditions closed when a pull request cannot be verified or read', () => {
+  /**
+   * Evaluates a Gate that requires merged pull requests.
+   *
+   * @param pullRequests - Reported pull requests, or `undefined` when they could not be read.
+   * @returns The reason of each evaluated condition.
+   */
   const unavailable = (pullRequests: Parameters<typeof evaluateWorkItemCompletionGate>[1]['pullRequests']) =>
     evaluateWorkItemCompletionGate({ pullRequestsMerged: 'required' }, { acceptanceCriteria: [], approvalSummary: undefined, ...(pullRequests ? { pullRequests } : {}) })
       .map(({ reason }) => reason)
@@ -186,6 +192,11 @@ test('does not judge a pull request status that went stale without being read ag
   expect(stale).toMatchObject({ incomplete: false, unrecognizedCount: 1 })
   const fresh = readWorkItemCompletionGatePullRequests({ items: [open], incomplete: true }, new Date(checkedAt + 1_000))
   expect(fresh).toEqual({ items: [open], incomplete: true, unrecognizedCount: 0 })
+  // The server's Gate reads final statuses again, so one it could not read again expires too.
+  const gate = readWorkItemCompletionGatePullRequests(
+    { items: [merged] }, new Date(checkedAt + AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS), { finalStatusesExpire: true },
+  )
+  expect(gate.items.map((item) => item.verification)).toEqual(['unverified'])
 })
 
 test('finds when the next judged pull request status goes stale', () => {
