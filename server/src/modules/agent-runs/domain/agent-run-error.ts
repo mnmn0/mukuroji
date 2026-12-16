@@ -137,8 +137,9 @@ export function createAgentRunCostLimitExceededError(): AgentRunError {
 
 /**
  * Reports that the Work Item's AI cost is still being counted (ADR 0149): the check read as many usage
- * pages as one request allows, stayed under the limit, and saved how far it read. A retry reads on from
- * there, so the decision comes after a few retries. The message names no amount.
+ * pages as one request allows, stayed under the limit, and saved how far it read, or the ranges of runs
+ * that were active kept changing while a cost that reached the limit was confirmed. A retry reads on
+ * from there, so the decision comes after a few retries. The message names no amount.
  *
  * @returns Retryable unavailable error; sending the same request again is safe.
  */

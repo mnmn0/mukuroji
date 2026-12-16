@@ -26,6 +26,7 @@ import type {
   TenantOperationResourceOwnerProcessor,
 } from '../../modules/tenant-administration/adapter-in/events/tenant-operation-resource-owner'
 import { createProductionTenantAdministrationClient } from './tenant-administration'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /**
  * Creates the trusted production tenant operation executor.
@@ -83,8 +84,8 @@ export function createProductionTenantOperationResourceOwner(): TenantOperationR
     const awsOwner = new AwsTenantOperationResourceOwner({
       owner,
       documentClient,
-      s3Client: new S3Client({ region: serverConfig.awsRegion }),
-      cognitoClient: new CognitoIdentityProviderClient({
+      s3Client: createAwsSdkClient(S3Client, { region: serverConfig.awsRegion }),
+      cognitoClient: createAwsSdkClient(CognitoIdentityProviderClient, {
         region: serverConfig.awsRegion,
         ...(serverConfig.cognitoEndpoint
           ? {

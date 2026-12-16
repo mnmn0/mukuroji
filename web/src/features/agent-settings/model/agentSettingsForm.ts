@@ -257,7 +257,7 @@ export function validateAgentSettingsDraft(draft: AgentSettingsDraft): AgentSett
 
 /**
  * Builds the full-replacement request for a draft. Blank briefs and an empty field selection are
- * omitted, which clears them on the server.
+ * omitted, which clears them on the server; a blank AI cost limit is sent as `null`, which clears it.
  *
  * @param draft - Form values; the lease and the AI cost limit must be valid.
  * @param expectedRevision - Revision the draft was edited from.
@@ -289,7 +289,8 @@ export function createUpdateAgentSettingsRequest(
     notifyAssigneeOfRunEvents: draft.notifyAssigneeOfRunEvents,
     acceptNewRuns: draft.acceptNewRuns,
     artifactRepositories: readArtifactRepositoryLines(draft.artifactRepositories),
-    ...(costLimit.microUsd === undefined ? {} : { workItemCostLimitMicroUsd: costLimit.microUsd }),
+    // A blank limit is sent as null: the server keeps the saved limit when the field is omitted.
+    workItemCostLimitMicroUsd: costLimit.microUsd ?? null,
   }
 }
 

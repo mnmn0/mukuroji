@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import {
+  DEPLOYMENT_PLATFORM_MESSAGE,
+  parseDeploymentPlatform,
+  type DeploymentPlatform,
+} from './deployment-platform'
 
 /**
  * Environment values available to the server composition root.
@@ -19,6 +24,8 @@ export interface ServerRuntime {
 export interface ServerConfig {
   /** Original environment map used by domain-specific adapter configuration. */
   readonly environment: ServerEnvironment
+  /** Platform selected by `MUKUROJI_PLATFORM`: `aws` (CDK, the default) or `onprem` (Helm). */
+  readonly platform: DeploymentPlatform
   /** AWS region used by infrastructure clients. */
   readonly awsRegion: string
   /** Optional DynamoDB endpoint, including the local Bun default. */
@@ -113,6 +120,7 @@ const serverEnvironmentSchema = z.object({
   PORT: optionalEnvironmentText,
   WORKSPACE_SEARCH_TABLE_NAME: optionalEnvironmentText,
   MUKUROJI_RUNTIME_ROLE: optionalEnvironmentText,
+  MUKUROJI_PLATFORM: optionalEnvironmentText,
   MUKUROJI_APPLICATION_COMMIT_SHA: z
     .string()
     .regex(/^[0-9a-f]{40}$/, APPLICATION_COMMIT_SHA_MESSAGE)
@@ -159,6 +167,11 @@ function deriveServerConfigValues(
   runtime: ServerRuntime,
   context: z.RefinementCtx,
 ): ServerConfigValues {
+  const platform = parseDeploymentPlatform(environment.MUKUROJI_PLATFORM)
+  if (!platform) {
+    context.addIssue({ code: 'custom', message: DEPLOYMENT_PLATFORM_MESSAGE })
+    return z.NEVER
+  }
   const production = environment.NODE_ENV === 'production' ||
     Boolean(environment.AWS_LAMBDA_FUNCTION_NAME) ||
     Boolean(environment.AWS_EXECUTION_ENV)
@@ -222,6 +235,7 @@ function deriveServerConfigValues(
 
   const cognitoEndpoint = environment.COGNITO_ENDPOINT ?? environment.AWS_ENDPOINT_URL
   return {
+    platform,
     awsRegion,
     dynamoDbEndpoint,
     sqsEndpoint: firstNonBlank(

@@ -42,6 +42,7 @@ describe('Agent settings draft', () => {
       fileStalledRunsToTriage: false,
       notifyAssigneeOfRunEvents: false,
       acceptNewRuns: true,
+      workItemCostLimitMicroUsd: null,
     })
   })
 
@@ -65,6 +66,7 @@ describe('Agent settings draft', () => {
       fileStalledRunsToTriage: false,
       notifyAssigneeOfRunEvents: false,
       acceptNewRuns: true,
+      workItemCostLimitMicroUsd: null,
     })
     expect(isAgentSettingsDraftChanged(agentSettingsFixture, cleared)).toBeTrue()
     // Turning new runs off is a change the save sends.
@@ -143,7 +145,8 @@ describe('Agent settings draft', () => {
     expect(createUpdateAgentSettingsRequest(limitedDraft, limited.revision)?.workItemCostLimitMicroUsd).toBe(12_500_000)
     expect(isAgentSettingsDraftChanged(limited, { ...limitedDraft, workItemCostLimitUsd: '12.50' })).toBeFalse()
     expect(isAgentSettingsDraftChanged(limited, { ...limitedDraft, workItemCostLimitUsd: '' })).toBeTrue()
-    expect(createUpdateAgentSettingsRequest({ ...limitedDraft, workItemCostLimitUsd: ' ' }, 4)).not.toHaveProperty('workItemCostLimitMicroUsd')
+    // Clearing the limit sends null, since the server keeps the saved limit when the field is omitted.
+    expect(createUpdateAgentSettingsRequest({ ...limitedDraft, workItemCostLimitUsd: ' ' }, 4)).toHaveProperty('workItemCostLimitMicroUsd', null)
     for (const invalid of ['0', '-1', '1.234', 'abc', '1000001']) {
       const invalidDraft = { ...limitedDraft, workItemCostLimitUsd: invalid }
       expect(validateAgentSettingsDraft(invalidDraft).workItemCostLimitValid).toBeFalse()

@@ -1,10 +1,8 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
   AdminListGroupsForUserCommand,
   CognitoIdentityProviderClient,
 } from '@aws-sdk/client-cognito-identity-provider'
 import {
-  DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -97,6 +95,8 @@ import type {
   DynamoStreamRecord,
 } from '../../../../infrastructure/aws/dynamodb-stream'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../../../infrastructure/aws/dynamodb-client'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 export type {
   BatchItemFailure,
@@ -573,12 +573,12 @@ type CuratedContextSearchReceiptFence = {
   scope: CurrentWorkItemNotificationScope
 }
 
-const dynamoDbClient = new DynamoDBClient({ region: getAwsRegion() })
-const cognitoClient = new CognitoIdentityProviderClient({ region: getAwsRegion() })
-const documentClient = DynamoDBDocumentClient.from(dynamoDbClient, {
+const dynamoDbClient = createDynamoDbSdkClient({ region: getAwsRegion() })
+const cognitoClient = createAwsSdkClient(CognitoIdentityProviderClient, { region: getAwsRegion() })
+const documentClient = wrapDynamoDbDocumentClient(dynamoDbClient, {
   marshallOptions: { removeUndefinedValues: true },
 })
-const s3Client = new S3Client({ region: getAwsRegion() })
+const s3Client = createAwsSdkClient(S3Client, { region: getAwsRegion() })
 const projectionConsumerName = 'collaboration-projection-v1'
 /**
  * Receipt namespace for the context Search projection. The receipt is fenced to the parent
