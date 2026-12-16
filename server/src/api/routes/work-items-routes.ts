@@ -193,7 +193,11 @@ import {
 } from '../shared/constants'
 import { hasCustomerManagementAccess, hasCustomerReadAccess } from '../shared/customer-access'
 import { createWorkItemSearchDocument, workItemSearchWriteOptions } from '../shared/document-access'
-import { toDocumentApiPrincipal, validateDocumentRelationTargets } from '../shared/document-principal'
+import {
+  requireDocumentWorkItemTargetLinkable,
+  toDocumentApiPrincipal,
+  validateDocumentRelationTargets,
+} from '../shared/document-principal'
 import {
   type EnterpriseTeamAccess,
   toCognitoDirectoryErrorResponse,
@@ -5039,6 +5043,17 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
+      if (documentSource) {
+        // The caller links the new Work Item to the element next, and the reservation keeps the
+        // element on it, so a Work Item the Document could not link is never created.
+        await requireDocumentWorkItemTargetLinkable(
+          await toDocumentApiPrincipal(principal),
+          teamId,
+          newWorkItemProjectId ?? undefined,
+        ).catch((error: unknown) => {
+          throw toDocumentConversionProjectDataError(error)
+        })
+      }
       /**
        * Prepares the element reservation from the Document access at the current Planning
        * revision and creates the Work Item with it.

@@ -14,6 +14,7 @@ const {
   app,
   configureFakeProjectClients,
   createDocumentFake,
+  getTestAppDependencies,
   resetTestApp,
   setTestAppDependencies,
 } = createApiTestHarness()
@@ -197,6 +198,46 @@ test('refuses to hand back a Work Item the Document would not accept as the elem
 
   expect(response.status).toBe(409)
   expect(await response.json()).toMatchObject({ code: 'InvalidDocumentRelationTarget' })
+  expect(calls.issueCreates).toEqual([])
+})
+
+test('does not create a Work Item the Document could not link to the element', async () => {
+  const calls = configureFakeProjectClients(true)
+  const directory = getTestAppDependencies().workspace.projectDirectory
+  let reservationLookedUp = false
+  const reservations: unknown[] = []
+  setTestAppDependencies({
+    projectDirectory: {
+      ...directory,
+      // Once the create is authorized, the Team disappears from the directory, so the Documents
+      // relation check that the caller's link must pass would refuse the new Work Item.
+      async getProjectDirectory(...args: Parameters<typeof directory.getProjectDirectory>) {
+        const read = await directory.getProjectDirectory(...args)
+        return reservationLookedUp
+          ? { ...read, teams: read.teams.filter((team) => team.id !== 'core-team') }
+          : read
+      },
+    },
+    documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
+      async findWorkItemConversion() {
+        reservationLookedUp = true
+        return undefined
+      },
+      async prepareWorkItemConversionTransactWrite(request) {
+        reservations.push(request)
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'InvalidDocumentRelationTarget' })
+  expect(reservations).toEqual([])
   expect(calls.issueCreates).toEqual([])
 })
 

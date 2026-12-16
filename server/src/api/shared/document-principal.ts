@@ -64,6 +64,88 @@ export async function toDocumentApiPrincipal(
 }
 
 /**
+ * Requires that a Documents principal may link Work Items of a Team: the Team exists and the
+ * principal has a role in one of its Projects.
+ *
+ * @param principal - Documents principal of the writer.
+ * @param directory - Project directory of the Workspace.
+ * @param teamId - Team of the Work Item.
+ * @throws DocumentError 400 when the Team is missing, 403 when it is hidden from the principal.
+ */
+function requireDocumentWorkItemTeamVisible(
+  principal: DocumentApiPrincipal,
+  directory: Awaited<ReturnType<typeof workspaceDependencies.projectDirectory.getProjectDirectory>>,
+  teamId: string,
+) {
+  const team = directory.teams.find((candidate) => candidate.id === teamId)
+  if (!team) {
+    throw new DocumentError(
+      400,
+      'InvalidDocumentRelationTarget',
+      'The related Team was not found.',
+    )
+  }
+  if (
+    !principal.isSystemAdmin &&
+    !team.projects.some((project) => principal.projectRoles[project.id] !== undefined)
+  ) {
+    throw new DocumentError(
+      403,
+      'DocumentRelationTargetDenied',
+      'The related Work Item is not visible.',
+    )
+  }
+}
+
+/**
+ * Requires that a Documents principal has a role in the Project a Work Item is assigned to.
+ *
+ * @param principal - Documents principal of the writer.
+ * @param assignedProjectId - Project of the Work Item, when it has one.
+ * @throws DocumentError 403 when the Project is hidden from the principal.
+ */
+function requireDocumentWorkItemProjectVisible(
+  principal: DocumentApiPrincipal,
+  assignedProjectId: string | undefined,
+) {
+  if (
+    assignedProjectId &&
+    !principal.isSystemAdmin &&
+    principal.projectRoles[assignedProjectId] === undefined
+  ) {
+    throw new DocumentError(
+      403,
+      'DocumentRelationTargetDenied',
+      'The related Work Item is not visible.',
+    )
+  }
+}
+
+/**
+ * Checks, before a Work Item is created from a Document element, that the Documents write which
+ * links it to the element will accept it: the same Team and Project rules as
+ * {@link validateDocumentRelationTargets} applies to a Work Item target.
+ *
+ * @param principal - Documents principal of the creator.
+ * @param teamId - Team the Work Item is created in.
+ * @param assignedProjectId - Project the Work Item is assigned to, when it has one.
+ * @throws DocumentError when the Work Item could not be linked.
+ */
+export async function requireDocumentWorkItemTargetLinkable(
+  principal: DocumentApiPrincipal,
+  teamId: string,
+  assignedProjectId: string | undefined,
+) {
+  const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(
+    principal.workspaceId,
+    'ja',
+    true,
+  )
+  requireDocumentWorkItemTeamVisible(principal, directory, teamId)
+  requireDocumentWorkItemProjectVisible(principal, assignedProjectId)
+}
+
+/**
  * Checks that every relation target of a Documents write exists and that the principal can view
  * it, as the Documents routes require before a link is saved.
  *
@@ -178,29 +260,7 @@ export async function validateDocumentRelationTargets(
           'Work Item targets must use team/<teamId>/issue/<issueId>.',
         )
       }
-      const team = directory.teams.find(
-        (candidate) => candidate.id === parsed.teamId,
-      )
-      if (!team) {
-        throw new DocumentError(
-          400,
-          'InvalidDocumentRelationTarget',
-          'The related Team was not found.',
-        )
-      }
-      if (
-        !principal.isSystemAdmin &&
-        !team.projects.some(
-          (project) =>
-            principal.projectRoles[project.id] !== undefined,
-        )
-      ) {
-        throw new DocumentError(
-          403,
-          'DocumentRelationTargetDenied',
-          'The related Work Item is not visible.',
-        )
-      }
+      requireDocumentWorkItemTeamVisible(principal, directory, parsed.teamId)
       let detail: TeamIssueDetailResponse
       try {
         detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
@@ -219,19 +279,7 @@ export async function validateDocumentRelationTargets(
         }
         throw error
       }
-      if (
-        detail.issue.assignedProjectId &&
-        !principal.isSystemAdmin &&
-        principal.projectRoles[
-          detail.issue.assignedProjectId
-        ] === undefined
-      ) {
-        throw new DocumentError(
-          403,
-          'DocumentRelationTargetDenied',
-          'The related Work Item is not visible.',
-        )
-      }
+      requireDocumentWorkItemProjectVisible(principal, detail.issue.assignedProjectId)
     }))
   }
   return planningAuthorizationState === undefined
