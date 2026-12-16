@@ -7,12 +7,9 @@ import {
   type AgentRunDocumentClient,
 } from './adapter-out/dynamodb/agent-run-store'
 import { InMemoryAgentRunStore } from './adapter-out/in-memory/agent-run-store'
-import {
-  fitWorkItemCostCheckpoints,
-  isWorkItemCostLimitReached,
-  resolveWorkItemCostLimit,
-  WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES,
-} from './domain/work-item-agent-cost-limit'
+import { isWorkItemCostLimitReached, resolveWorkItemCostLimit } from './domain/work-item-agent-cost-limit'
+import { WORK_ITEM_AGENT_COST_MAX_RUNS } from '../../api/shared/agent-run-cost-limit'
+import { calculateDynamoDbItemSize, DYNAMODB_MAX_ITEM_SIZE_BYTES } from '../../infrastructure/aws/dynamodb-attribute-codec'
 
 const now = new Date('2026-12-15T00:00:00.000Z')
 
@@ -41,6 +38,47 @@ function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient
   return { client, commands }
 }
 
+/**
+ * Builds the stored item, as DynamoDB attribute values, that a progress save writes.
+ *
+ * @param values - Expression attribute values of the save.
+ * @returns The item with its keys and every saved attribute.
+ */
+function storedProgressItem(values: Record<string, unknown>) {
+  const runs = values[':runs']
+  if (!Array.isArray(runs)) throw new Error('The save holds no checkpoints.')
+  /**
+   * Converts a saved string attribute.
+   *
+   * @param name - Expression attribute value name.
+   * @returns The string attribute value.
+   */
+  const text = (name: string) => {
+    const value = values[name]
+    if (typeof value !== 'string') throw new Error(`${name} is not a string.`)
+    return { S: value }
+  }
+  return {
+    directoryTeamId: { S: 'workspace-1#team#core' },
+    recordKey: { S: 'work-item-cost-read#task-1' },
+    entityType: text(':entityType'),
+    schemaVersion: { N: String(values[':schemaVersion']) },
+    workspaceId: text(':workspaceId'),
+    teamId: text(':teamId'),
+    workItemId: text(':workItemId'),
+    revision: { N: String(values[':revision']) },
+    updatedAt: text(':updatedAt'),
+    runs: {
+      L: runs.map((entry: unknown) => {
+        if (typeof entry !== 'object' || entry === null || !('runId' in entry) || !('bucketStart' in entry) || !('costMicroUsd' in entry)) {
+          throw new Error('A checkpoint is malformed.')
+        }
+        return { M: { runId: { S: String(entry.runId) }, bucketStart: { S: String(entry.bucketStart) }, costMicroUsd: { N: String(entry.costMicroUsd) } } }
+      }),
+    },
+  }
+}
+
 /** Stored row of a Work Item that was only marked. */
 const markedRow = {
   directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#task-1',
@@ -54,7 +92,7 @@ const progressRow = {
   directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-read#task-1',
   entityType: 'work-item-cost-read', schemaVersion: 1, workspaceId: 'workspace-1',
   teamId: 'core', workItemId: 'task-1', revision: 3, updatedAt: now.toISOString(),
-  runs: [{ runId: 'run_00000000-0000-4000-8000-000000000001', recordKey: '2026-12-14T00:00:00Z#hash#model', costMicroUsd: 1_500 }],
+  runs: [{ runId: 'run_00000000-0000-4000-8000-000000000001', bucketStart: '2026-12-14T00:00:00Z', costMicroUsd: 1_500 }],
 }
 
 describe('Work Item AI cost limit domain', () => {
@@ -74,38 +112,6 @@ describe('Work Item AI cost limit domain', () => {
     expect(isWorkItemCostLimitReached(marked, undefined)).toBe(false)
     expect(isWorkItemCostLimitReached({}, 5_000_000)).toBe(false)
     expect(isWorkItemCostLimitReached(undefined, 5_000_000)).toBe(false)
-  })
-})
-
-describe('Work Item AI cost read progress size', () => {
-  /**
-   * Creates the checkpoint of one run at a usage key with a model name of the given characters.
-   *
-   * @param index - Run number, so each checkpoint has its own run ID.
-   * @param model - Model name in the key.
-   * @returns The checkpoint.
-   */
-  const checkpoint = (index: number, model: string) => ({
-    runId: `run_00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
-    recordKey: `2026-12-14T00:00:00Z#${'a'.repeat(64)}#${model}`,
-    costMicroUsd: 1_000_000,
-  })
-
-  test('keeps the checkpoints of the newest 1,000 runs with ordinary model names', () => {
-    const checkpoints = Array.from({ length: 1_000 }, (_unused, index) => checkpoint(index, 'claude-opus-5-5'))
-    expect(fitWorkItemCostCheckpoints(checkpoints)).toEqual(checkpoints)
-  })
-
-  test('drops the checkpoints of the oldest runs that would make the row too large, counting multibyte names in bytes', () => {
-    // 128 three-byte characters, the longest model name a usage key keeps.
-    const checkpoints = Array.from({ length: 1_000 }, (_unused, index) => checkpoint(index, 'モ'.repeat(128)))
-    const kept = fitWorkItemCostCheckpoints(checkpoints)
-    expect(kept.length).toBeGreaterThan(400)
-    expect(kept.length).toBeLessThan(1_000)
-    expect(kept).toEqual(checkpoints.slice(0, kept.length))
-    const encoder = new TextEncoder()
-    const storedBytes = kept.reduce((total, entry) => total + encoder.encode(JSON.stringify(entry)).length, 0)
-    expect(storedBytes).toBeLessThanOrEqual(WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES)
   })
 })
 
@@ -140,8 +146,8 @@ describe('in-memory Work Item AI cost read progress store', () => {
   test('saves progress only from the revision it was read at, so a check that saved first keeps its progress', async () => {
     const store = new InMemoryAgentRunStore()
     expect(await store.getWorkItemCostReadProgress('workspace-1', 'core', 'task-1')).toBeUndefined()
-    const first = [{ runId: 'run-a', recordKey: '2026-12-14T00:00:00Z#hash#model', costMicroUsd: 10 }]
-    const second = [{ runId: 'run-a', recordKey: '2026-12-14T00:10:00Z#hash#model', costMicroUsd: 25 }]
+    const first = [{ runId: 'run-a', bucketStart: '2026-12-14T00:00:00Z', costMicroUsd: 10 }]
+    const second = [{ runId: 'run-a', bucketStart: '2026-12-14T00:10:00Z', costMicroUsd: 25 }]
     expect(await store.saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', first, 0)).toBe(true)
     // A concurrent check that also read no progress loses, and the progress saved first stays.
     expect(await store.saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', second, 0)).toBe(false)
@@ -359,7 +365,13 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       { updatedAt: undefined },
       { runs: undefined },
       { runs: [{ ...checkpoint, runId: 'not-a-run' }] },
-      { runs: [{ ...checkpoint, recordKey: '' }] },
+      { runs: [{ ...checkpoint, bucketStart: '' }] },
+      { runs: [{ ...checkpoint, bucketStart: undefined }] },
+      // Only a bucket start as the usage store writes it: whole buckets, in UTC, without milliseconds.
+      { runs: [{ ...checkpoint, bucketStart: '2026-12-14T00:00:05Z' }] },
+      { runs: [{ ...checkpoint, bucketStart: '2026-12-14T00:00:00.000Z' }] },
+      { runs: [{ ...checkpoint, bucketStart: '2026-12-14T00:00:00Z#hash#model' }] },
+      { runs: [{ ...checkpoint, bucketStart: 'not a time' }] },
       { runs: [{ ...checkpoint, costMicroUsd: -1 }] },
       { runs: [{ ...checkpoint, costMicroUsd: 1.5 }] },
       { runs: [checkpoint, checkpoint] },
@@ -395,6 +407,22 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       ConditionExpression: '#revision = :expectedRevision',
       ExpressionAttributeValues: { ':revision': 4, ':expectedRevision': 3 },
     })
+
+    // The checkpoints of every run a check reads fit in one row, at the longest run ID, the latest
+    // bucket start, and the largest cost.
+    const largest = Array.from({ length: WORK_ITEM_AGENT_COST_MAX_RUNS }, (_unused, index) => ({
+      runId: `run_ffffffff-ffff-4fff-bfff-${String(index).padStart(12, '0')}`,
+      bucketStart: '9999-12-31T23:59:50Z',
+      costMicroUsd: Number.MAX_SAFE_INTEGER - index,
+    }))
+    const full = createClient([{}])
+    await new DynamoDbAgentRunStore(full.client, 'AgentRuns')
+      .saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', largest, 1_000_000, now)
+    const fullSave = full.commands[0]
+    if (!(fullSave instanceof UpdateCommand)) throw new Error('The progress must be a conditional update.')
+    const values = fullSave.input.ExpressionAttributeValues ?? {}
+    expect(values[':runs']).toEqual(largest)
+    expect(calculateDynamoDbItemSize(storedProgressItem(values))).toBeLessThan(DYNAMODB_MAX_ITEM_SIZE_BYTES / 2)
 
     // A concurrent check saved first, so this save writes nothing and reports so without an error.
     const raced = createClient([() => {

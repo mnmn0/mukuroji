@@ -37,52 +37,25 @@ export const WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION = 1
 
 /**
  * How far one run's usage was read for its Work Item's AI cost (ADR 0149). The member's usage rows
- * are read in sort key order, so the cost covers every row of the run's range up to the key.
+ * are read in sort key order, which begins with the bucket start, so the cost covers every row of the
+ * run's range in the buckets before {@link WorkItemAgentCostRunCheckpoint.bucketStart}. Every field
+ * has a bounded length, so the checkpoints of all the runs a check reads fit in one row: a run ID of 40
+ * characters, a bucket start of 20, and a cost of at most 16 digits take at most 104 bytes as DynamoDB
+ * counts them with their attribute names, about 104 KB for 1,000 runs, well under its 400 KB item limit.
  */
 export type WorkItemAgentCostRunCheckpoint = {
   /** Run whose usage was read. */
   runId: string
   /**
-   * Sort key of the member's usage row, of any instance, that ended a page with more rows after it,
-   * in a bucket that ended long enough before the check that saved it for no more usage to arrive at
-   * or before the key. The next read of the run starts after it.
+   * Start of the usage bucket the next read of the run starts at, inclusive, so the rows of this
+   * bucket are read again. It is the bucket of the last row, of any instance, of a page that had more
+   * rows after it, and it started no later than the margin before the check that saved it, so every
+   * earlier bucket ended long enough before that check for no more usage to arrive in it. A single
+   * bucket with more rows than one page holds keeps the checkpoint at its start.
    */
-  recordKey: string
-  /** Estimated cost in millionths of US dollars of the run's instance in the rows up to the key. */
+  bucketStart: string
+  /** Estimated cost in millionths of US dollars of the run's instance in the rows before the bucket. */
   costMicroUsd: number
-}
-
-/**
- * Bytes of checkpoints one saved progress row holds at most (ADR 0149), so the row stays well under
- * DynamoDB's 400 KB item limit. A typical checkpoint takes about 250 bytes, so the newest 1,000 runs
- * fit; a key with a long model name of multibyte characters takes up to about 600 bytes.
- */
-export const WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES = 300_000
-
-/** Bytes a stored checkpoint takes besides its run ID and key: attribute names, the number, and map and list overhead. */
-const checkpointOverheadBytes = 64
-
-/**
- * Keeps the checkpoints that fit in one saved progress row, in the order given, and drops the rest
- * (ADR 0149). A run whose checkpoint is dropped is read from the start of its range by the next
- * check, so dropping one only means more to read; nothing is counted twice.
- *
- * @param checkpoints - Checkpoints in the order of the runs read, newest run first.
- * @returns The leading checkpoints whose estimated stored size is within
- * {@link WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES}.
- */
-export function fitWorkItemCostCheckpoints(
-  checkpoints: readonly WorkItemAgentCostRunCheckpoint[],
-): WorkItemAgentCostRunCheckpoint[] {
-  const encoder = new TextEncoder()
-  const kept: WorkItemAgentCostRunCheckpoint[] = []
-  let bytes = 0
-  for (const checkpoint of checkpoints) {
-    bytes += encoder.encode(checkpoint.runId).length + encoder.encode(checkpoint.recordKey).length + checkpointOverheadBytes
-    if (bytes > WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES) break
-    kept.push(checkpoint)
-  }
-  return kept
 }
 
 /**

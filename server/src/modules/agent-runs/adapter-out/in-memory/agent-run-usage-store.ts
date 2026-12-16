@@ -74,14 +74,13 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
-  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, after?: string): AsyncGenerator<AgentUsageCostPage> {
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined): AsyncGenerator<AgentUsageCostPage> {
     if (until !== undefined && until <= from) return
     // One page holds the rest of the range, like a DynamoDB page of a range under 1 MB.
     const prefix = `${agentUsagePartition(directoryId, memberKey)}|`
     let costMicroUsd = 0
     for (const [key, bucket] of this.buckets) {
       if (!key.startsWith(prefix) || bucket.instanceIdHash !== instanceIdHash) continue
-      if (after !== undefined && agentUsageRecordKey(bucket) <= after) continue
       if (bucket.bucketStart >= from && (until === undefined || bucket.bucketStart < until)) costMicroUsd += bucket.costMicroUsd
     }
     yield { costMicroUsd }
