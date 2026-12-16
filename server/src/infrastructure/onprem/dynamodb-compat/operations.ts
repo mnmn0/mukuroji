@@ -42,6 +42,9 @@ export type DynamoDbOperation =
 const MAX_ITEM_BYTES = 400 * 1024
 const MAX_PAGE_ITEMS = 1000
 
+/** Item bytes one TransactWriteItems may write, like DynamoDB's 4 MB. */
+const MAX_TRANSACTION_BYTES = 4 * 1024 * 1024
+
 /** Most keys one BatchGetItem may request. */
 const MAX_BATCH_GET_KEYS = 100
 
@@ -247,13 +250,27 @@ export class DynamoDbCompatEngine {
       replay: () => undefined,
     }
     await this.store.write(writes, (current) => {
+      const itemWrites: ItemWrite[] = []
+      // Each action reports its own reason: a failed condition, or a write that the stored item
+      // makes invalid (a wrong operand type, a bad document path, an item over 400 KB).
       const reasons: CancellationReason[] = writes.map((write) => {
         const old = current(write.schema, write.itemKey)
-        if (!write.condition || evaluateCondition(old ?? {}, write.condition)) return { Code: 'None' }
-        return {
-          Code: 'ConditionalCheckFailed',
-          Message: 'The conditional request failed',
-          ...(write.returnOldOnFailure && old ? { Item: old } : {}),
+        if (write.condition && !evaluateCondition(old ?? {}, write.condition)) {
+          return {
+            Code: 'ConditionalCheckFailed',
+            Message: 'The conditional request failed',
+            ...(write.returnOldOnFailure && old ? { Item: old } : {}),
+          }
+        }
+        try {
+          const next = write.apply(old)
+          if (next !== 'keep') itemWrites.push(toItemWrite(write, next))
+          return { Code: 'None' }
+        } catch (error: unknown) {
+          if (error instanceof DynamoDbCompatError && error.errorName === 'ValidationException') {
+            return { Code: 'ValidationError', Message: error.message }
+          }
+          throw error
         }
       })
       if (reasons.some((reason) => reason.Code !== 'None')) {
@@ -263,10 +280,8 @@ export class DynamoDbCompatEngine {
           { cancellationReasons: reasons },
         )
       }
-      const itemWrites = writes.flatMap((write) => {
-        const next = write.apply(current(write.schema, write.itemKey))
-        return next === 'keep' ? [] : [toItemWrite(write, next)]
-      })
+      const total = itemWrites.reduce((sum, write) => sum + (write.item ? itemSize(write.item) : 0), 0)
+      if (total > MAX_TRANSACTION_BYTES) throw validation('Transaction request cannot be larger than 4 MB')
       return { writes: itemWrites, result: undefined }
     }, requestToken)
     return {}
@@ -408,10 +423,16 @@ export class DynamoDbCompatEngine {
     const filter = filterText ? parseCondition(filterText, placeholders) : undefined
     const projection = readProjection(input, placeholders)
     placeholders.assertAllUsed()
-    const select = optionalString(input, 'Select') ?? 'ALL_ATTRIBUTES'
+    const select = optionalString(input, 'Select') ?? (projection ? 'SPECIFIC_ATTRIBUTES' : index ? 'ALL_PROJECTED_ATTRIBUTES' : 'ALL_ATTRIBUTES')
     if (select !== 'ALL_ATTRIBUTES' && select !== 'COUNT' && select !== 'SPECIFIC_ATTRIBUTES' && select !== 'ALL_PROJECTED_ATTRIBUTES') {
       throw validation('Invalid Select')
     }
+    if (index?.global && index.projection.type !== 'ALL' && select === 'ALL_ATTRIBUTES') {
+      throw validation('One or more parameter values were invalid: Select type ALL_ATTRIBUTES is not supported for global secondary index because its projection type is not ALL')
+    }
+    // A local index reads non-projected attributes from its table when the request asks for
+    // them, so filters and requested attributes see the whole item, like DynamoDB.
+    const wholeItems = !index || (!index.global && (select === 'ALL_ATTRIBUTES' || select === 'SPECIFIC_ATTRIBUTES'))
     const limitValue = field(input, 'Limit')
     if (limitValue !== undefined && (typeof limitValue !== 'number' || !Number.isInteger(limitValue) || limitValue < 1)) {
       throw validation('Limit must be a positive integer')
@@ -435,7 +456,7 @@ export class DynamoDbCompatEngine {
       segment,
     })
     const rows = page.items
-    const visible = rows.map((row) => projectIndexItem(schema, index, row.item))
+    const visible = rows.map((row) => wholeItems ? row.item : projectIndexItem(schema, index, row.item))
     const matched = filter ? visible.filter((item) => evaluateCondition(item, filter)) : visible
     const last = rows.at(-1)
     return {

@@ -33,6 +33,11 @@ beforeAll(async () => {
       { AttributeName: 'amount', AttributeType: 'N' },
     ],
     KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'sk', KeyType: 'RANGE' }],
+    LocalSecondaryIndexes: [{
+      IndexName: 'AmountLocalIndex',
+      KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'amount', KeyType: 'RANGE' }],
+      Projection: { ProjectionType: 'KEYS_ONLY' },
+    }],
     GlobalSecondaryIndexes: [{
       IndexName: 'StatusAmountIndex',
       KeySchema: [{ AttributeName: 'status', KeyType: 'HASH' }, { AttributeName: 'amount', KeyType: 'RANGE' }],
@@ -345,6 +350,45 @@ test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('measures st
     ReturnValues: 'ALL_NEW',
   }))
   expect((await update).Attributes?.checked).toBe(true)
+})
+
+test('reads non-projected attributes through a local index when the request asks for them', async () => {
+  const pk = 'customer#7'
+  await backend.documentClient.send(new PutCommand({ TableName: ordersTable, Item: { pk, sk: 'order#001', amount: 5, note: 'from the table' } }))
+  const query = (extra: Record<string, unknown>) => backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    IndexName: 'AmountLocalIndex',
+    KeyConditionExpression: 'pk = :pk',
+    ExpressionAttributeValues: { ':pk': pk },
+    ...extra,
+  }))
+  expect((await query({})).Items).toEqual([{ pk, sk: 'order#001', amount: 5 }])
+  expect((await query({ Select: 'ALL_ATTRIBUTES' })).Items).toEqual([{ pk, sk: 'order#001', amount: 5, note: 'from the table' }])
+  expect((await query({ ProjectionExpression: 'note' })).Items).toEqual([{ note: 'from the table' }])
+})
+
+// Floci 1.5.33 applies ADD to a string attribute; DynamoDB rejects the operand type.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('cancels a transaction with ValidationError when an update does not fit the stored item', async () => {
+  await backend.documentClient.send(new PutCommand({ TableName: ledgerTable, Item: { id: 'text-amount', amount: 'not a number' } }))
+  const transaction = backend.documentClient.send(new TransactWriteCommand({
+    TransactItems: [
+      { Put: { TableName: ledgerTable, Item: { id: 'transaction-validation' } } },
+      { Update: { TableName: ledgerTable, Key: { id: 'text-amount' }, UpdateExpression: 'ADD amount :one', ExpressionAttributeValues: { ':one': 1 } } },
+    ],
+  }))
+  expect(await failure(transaction)).toEqual({ name: 'TransactionCanceledException', codes: ['None', 'ValidationError'] })
+  const untouched = await backend.documentClient.send(new GetCommand({ TableName: ledgerTable, Key: { id: 'transaction-validation' } }))
+  expect(untouched.Item).toBeUndefined()
+})
+
+test('rejects a transaction that writes more than 4 MB', async () => {
+  const payload = 'x'.repeat(380 * 1024)
+  const transaction = backend.documentClient.send(new TransactWriteCommand({
+    TransactItems: Array.from({ length: 11 }, (_, index) => ({
+      Put: { TableName: ledgerTable, Item: { id: `transaction-large-${index}`, payload } },
+    })),
+  }))
+  expect((await failure(transaction)).name).toBe('ValidationException')
 })
 
 test('treats an absent attribute named like an object property as absent', async () => {
