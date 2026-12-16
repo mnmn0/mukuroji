@@ -114,7 +114,9 @@ function normalizeMemberKey(memberKey: string): string {
 /**
  * Reads the managers of one Project that may be told (ADR 0105): its manager rows and the members an
  * Enterprise role makes its managers, Team-wide roles included. A member an Enterprise role governs
- * counts only while that role manages the Project, whatever their manager row says.
+ * counts only while that role manages the Project, whatever their manager row says. A manager row whose
+ * standing depends on sign-in groups is kept here; the notification projection, which reads those
+ * groups, drops the member unless their role still manages the Work Item.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team that owns the Project.

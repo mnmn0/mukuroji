@@ -611,8 +611,15 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   Team に持つ member は上限を変えられる Team manager なので宛先に入れる。Project が 1 つもない Team でも同じ。
   Enterprise の role が決める member は、その role が Project を管理するあいだだけ manager として数え、manager 行が
   残っていても role が読むだけなら送らない（予算の閾値通知と同じ、ADR 0105）。Workspace 管理者には送らない。
-  配信の前には、宛先が今も Work Item を読めることを Enterprise の role も含めて確かめるので、manager 行のない
-  Enterprise の manager にも届く。
+  投影と外部 channel への配信の前には、宛先がまだ上限を変えられることを確かめる。今の担当者は Work Item を
+  読めればよい。それ以外の宛先は、Enterprise の role が決める member なら Project の `projects.manage` か Team の
+  `teams.manage`（Project のない Work Item では Team の `teams.manage` か、Team のすべての Project の
+  `projects.manage`）を、role が決めない member なら Project の manager 行（Project のない Work Item では Team の
+  すべての Project の manager 行）を今も持つ必要がある。上限の endpoint と同じく、Project の範囲に付けた role の
+  `teams.manage` は数えず、Team を記録していない古い Project の範囲は、同じ ID の Project がほかの Team にない
+  ときだけ数える（ADR 0028）。sign-in の group に割り当てた role はこの確認で group を
+  読んで判定するので、宛先を選ぶときに role が読むだけと分からず残った manager 行の member にも届かない。manager 行の
+  ない Enterprise の manager には届く。
   event の actor は system（`system:agent-run-cost-limit`）なので、担当者本人にも actor の例外なしで届き、
   担当者だけを対象にする reason でもないため manager にも届く。
 - 費用上限の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ通知する。idempotency key は Team・
