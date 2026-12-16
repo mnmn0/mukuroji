@@ -210,15 +210,19 @@ export function readWorkItemCompletionGatePullRequests(
  *
  * @param response - Artifact statuses of the Work Item.
  * @param now - Time of the read.
+ * @param options - Judging options, as passed to {@link readWorkItemCompletionGatePullRequests}.
+ * @param options.finalStatusesExpire - Counts merged, passing, and approved pull requests too.
  * @returns Epoch milliseconds of the earliest expiry after `now`, or `undefined` when no status expires.
  */
 export function nextWorkItemCompletionGatePullRequestsExpiry(
   response: Pick<WorkItemArtifactStatusesResponse, 'items'>,
   now: Date,
+  options: { finalStatusesExpire?: boolean } = {},
 ): number | undefined {
   let next: number | undefined
   for (const item of response.items) {
-    if (item.verification !== 'verified' || isFinalAgentRunArtifactStatus(item)) continue
+    if (item.verification !== 'verified') continue
+    if (options.finalStatusesExpire !== true && isFinalAgentRunArtifactStatus(item)) continue
     const expiresAt = Date.parse(item.checkedAt) + AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS
     if (Number.isNaN(expiresAt) || expiresAt <= now.getTime()) continue
     if (next === undefined || expiresAt < next) next = expiresAt

@@ -134,7 +134,10 @@ export function WorkItemCompletionGateChecklist({
   // A failed or not yet finished read leaves the pull request conditions unavailable.
   const response = needsPullRequests && pullRequestRead?.failed !== true ? pullRequestRead?.response : undefined
   const now = new Date()
-  const nextExpiry = response === undefined ? undefined : nextWorkItemCompletionGatePullRequestsExpiry(response, now)
+  // The server's Gate reads merged pull requests again too, so the override field follows their expiry.
+  const nextExpiry = response === undefined
+    ? undefined
+    : nextWorkItemCompletionGatePullRequestsExpiry(response, now, { finalStatusesExpire: true })
   useEffect(() => {
     if (nextExpiry === undefined) return undefined
     // Polling keeps the same response through a provider outage, so a stale status needs its own render.
@@ -143,15 +146,24 @@ export function WorkItemCompletionGateChecklist({
   }, [nextExpiry])
   // The server's Gate does not judge a status kept through a provider outage, so neither does this.
   const pullRequests = response === undefined ? undefined : readWorkItemCompletionGatePullRequests(response, now)
-  const statuses = describeWorkItemCompletionGate(policy, {
+  const gateState = {
     acceptanceCriteria: acceptanceCriteria ?? [],
     approvalSummary: approvalSummary ?? { pendingCount: 0, approvedCount: 0, changesRequestedCount: 0 },
-    ...(pullRequests ? { pullRequests } : {}),
+  }
+  const statuses = describeWorkItemCompletionGate(policy, { ...gateState, ...(pullRequests ? { pullRequests } : {}) })
+  // The checklist shows the last read result, but the server reads a merged pull request again when
+  // it completes the Work Item and fails closed when it cannot, so the override is offered from then on.
+  const serverPullRequests = response === undefined
+    ? undefined
+    : readWorkItemCompletionGatePullRequests(response, now, { finalStatusesExpire: true })
+  const serverStatuses = describeWorkItemCompletionGate(policy, {
+    ...gateState,
+    ...(serverPullRequests ? { pullRequests: serverPullRequests } : {}),
   })
   const retryPullRequests = needsPullRequests && pullRequestRead?.failed === true ? pullRequestRead.onRetry : undefined
   if (statuses.length === 0) return null
   const met = statuses.filter((status) => status.state === 'met').length
-  const blocksCompletion = statuses.some((status) => status.requirement === 'required' && status.state !== 'met')
+  const blocksCompletion = serverStatuses.some((status) => status.requirement === 'required' && status.state !== 'met')
 
   return (
     <section

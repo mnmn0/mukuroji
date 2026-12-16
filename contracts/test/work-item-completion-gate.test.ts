@@ -190,4 +190,6 @@ test('finds when the next judged pull request status goes stale', () => {
   // A final status never goes stale, and an expired or unverified one has nothing left to wait for.
   expect(nextWorkItemCompletionGatePullRequestsExpiry({ items }, new Date(expiry))).toBeUndefined()
   expect(nextWorkItemCompletionGatePullRequestsExpiry({ items: items.slice(1) }, new Date(checkedAt))).toBeUndefined()
+  // The server's Gate lets final statuses expire too.
+  expect(nextWorkItemCompletionGatePullRequestsExpiry({ items: items.slice(1) }, new Date(checkedAt), { finalStatusesExpire: true })).toBe(expiry)
 })
