@@ -10,6 +10,7 @@ export {
 } from './application/member-credential-revocation'
 export type { IdempotencyCompletionTransactWrite } from './adapter-out/dynamodb/developer-platform-transaction-port'
 export { API_SCOPES } from './domain/credential-policy'
+export { createPersonalCredentialPolicyConditionCheck } from './adapter-out/dynamodb/personal-credential-policy-fence'
 export {
   decidePersonalCredentialIssuance,
   type PersonalCredentialEligibility,

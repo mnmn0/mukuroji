@@ -660,6 +660,53 @@ describe('Agent dispatch', () => {
     expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
+  test('sends nothing when the Workspace turns personal keys off before the dispatch commits', async () => {
+    const { store, sent } = configureDispatch()
+    const apiKeys = getTestAppDependencies().developerPlatform.apiKeys
+    const commit = store.commit.bind(store)
+    let policyCheck: Record<string, unknown> | undefined
+    store.commit = async (items) => {
+      store.commit = commit
+      const check = items.find((item) => item.ConditionCheck?.Key?.['recordKey'] === 'POLICY#PERSONALCREDENTIALS')
+      policyCheck = check?.ConditionCheck
+      await apiKeys.updatePersonalCredentialPolicy({
+        workspaceId, updatedByUserId: 'admin@example.com', input: { selfIssuanceEnabled: false },
+      })
+      // DynamoDB cancels the transaction: the policy row now exists, though none did when it was read.
+      throw createAgentRunCommitConflictError()
+    }
+    const response = await postDispatch('key-1')
+    expect(policyCheck).toMatchObject({
+      Key: { workspaceId, recordKey: 'POLICY#PERSONALCREDENTIALS' },
+      ConditionExpression: 'attribute_not_exists(workspaceId) AND attribute_not_exists(recordKey)',
+    })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ blockedReason: 'personal-credentials-disabled' })
+    expect(sent).toHaveLength(0)
+  })
+
+  test('fences the version of a stored personal credential policy', async () => {
+    const { store } = configureDispatch()
+    const apiKeys = getTestAppDependencies().developerPlatform.apiKeys
+    await apiKeys.updatePersonalCredentialPolicy({
+      workspaceId, updatedByUserId: 'admin@example.com', input: { selfIssuanceEnabled: true },
+    })
+    const { version } = await apiKeys.readPersonalCredentialPolicySnapshot(workspaceId)
+    const commit = store.commit.bind(store)
+    let policyCheck: Record<string, unknown> | undefined
+    store.commit = async (items, fenceItemCount) => {
+      policyCheck ??= items.find((item) => item.ConditionCheck?.Key?.['recordKey'] === 'POLICY#PERSONALCREDENTIALS')
+        ?.ConditionCheck
+      return commit(items, fenceItemCount)
+    }
+    expect((await postDispatch('key-1')).status).toBe(201)
+    expect(version).toBeNumber()
+    expect(policyCheck).toMatchObject({
+      ConditionExpression: '#version = :expectedVersion',
+      ExpressionAttributeValues: { ':expectedVersion': version },
+    })
+  })
+
   test('requires an Idempotency-Key and a linked repository', async () => {
     const { sent } = configureDispatch({ links: [link('42', 'acme/app'), link('46', 'acme/other', 'other-team')] })
     const missingKey = await postDispatch(undefined)
