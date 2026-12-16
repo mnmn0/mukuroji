@@ -842,7 +842,7 @@ test('Issue #866: selects lines and changes their priority together after a prev
   await expect(page.getByTestId('bulk-operation-toolbar')).toBeHidden()
 })
 
-test('Issue #866: keeps the bulk result and its undo when the change empties the plan', async ({ page }) => {
+test('Issue #866: keeps the bulk result and its undo when the change empties the plan or the scope changes', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   const served = structuredClone(workItems)
   await mockWorkspace(page, served)
@@ -896,6 +896,10 @@ test('Issue #866: keeps the bulk result and its undo when the change empties the
   await expect(page.getByTestId('plan-empty')).toBeVisible()
   const result = page.getByRole('region', { name: '一括操作の実行結果' })
   await expect(result).toBeVisible()
+  // Switching to the user's own lines, which offer no Project to move to, keeps the result too.
+  await page.getByTestId('plan-scope-mine').click()
+  await expect(result).toBeVisible()
+  await expect(toolbar.getByRole('button', { name: '一括移動', exact: true })).toHaveCount(0)
   await result.getByRole('button', { name: '成功分を取り消す' }).click()
   await expect.poll(() => undone).toEqual(['bulk-operation-1'])
 })

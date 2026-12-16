@@ -193,13 +193,16 @@ export function BulkOperationToolbar({
     }
   }, [allVisibleSelected, someVisibleSelected])
 
+  // A target picked from options that are no longer offered, such as another Team's Project,
+  // is not sent.
+  const offeredMoveProjectId = projectOptions.some((project) => project.id === moveProjectId) ? moveProjectId : ''
   const request = createBulkOperationRequest(
     workspaceId,
     action,
     selectedItems,
     editField,
     editValue,
-    moveProjectId,
+    offeredMoveProjectId,
   )
   const isPreviewRequestCurrent = !previewedRequest ||
     isBulkOperationPreviewRequestCurrent(previewedRequest, request)
@@ -433,7 +436,8 @@ export function BulkOperationToolbar({
         <span className="workbench-badge-primary" data-testid="bulk-selected-count">
           {t('bulk.selectedCount').replace('{count}', String(selectedItems.length))}
         </span>
-        {(['edit', 'move', 'assign', 'archive'] as const).map((candidate) => (
+        {/* Moving needs a Project to move to, so it is not offered when there is none. */}
+        {(['edit', 'move', 'assign', 'archive'] as const).filter((candidate) => candidate !== 'move' || projectOptions.length > 0).map((candidate) => (
           <button
             aria-pressed={action === candidate}
             className={`min-h-9 max-[720px]:min-h-11 rounded-md border px-3 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${selectedItems.length === 0 ? 'max-[760px]:hidden' : ''} ${
@@ -539,7 +543,7 @@ export function BulkOperationToolbar({
                   setMoveProjectId(event.target.value)
                   resetReview()
                 }}
-                value={moveProjectId}
+                value={offeredMoveProjectId}
               >
                 <option value="">{t('bulk.move.targetPlaceholder')}</option>
                 {projectOptions.map((project) => (
