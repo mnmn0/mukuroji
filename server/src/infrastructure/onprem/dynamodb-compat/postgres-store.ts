@@ -113,8 +113,11 @@ const TOKENS = 'mukuroji_ddb_request_tokens'
 export class PostgresItemStore {
   /** Database connection pool. */
   private readonly database: PostgresDatabase
-  /** Table schemas read so far, by table name. */
+  /** Parsed table schemas by table name, with the stored definition text they came from. */
   private readonly schemas = new Map<string, TableSchema>()
+
+  /** Stored definition text each cached schema was parsed from, by table name. */
+  private readonly definitionTexts = new Map<string, string>()
   /** Pending or finished creation of the store tables. */
   private ready: Promise<void> | undefined
 
@@ -235,23 +238,25 @@ export class PostgresItemStore {
   }
 
   /**
-   * Reads a table schema, caching it for the process.
+   * Reads a table schema from the database on every call, so a table another process deleted or
+   * recreated is seen at once. The parsed schema is reused while the stored definition is the same.
    *
    * @param tableName - Table name.
-   * @param options - `fresh` reads the stored definition even when it is cached.
    * @returns The schema.
    */
-  async readSchema(tableName: string, options: { /** Whether to skip the cache. */ fresh?: boolean } = {}): Promise<TableSchema> {
-    const cached = options.fresh ? undefined : this.schemas.get(tableName)
-    if (cached) return cached
+  async readSchema(tableName: string): Promise<TableSchema> {
     await this.ensureReady()
-    const [row] = await this.database.query(`select definition from ${TABLES} where table_name = $1`, [tableName])
+    const [row] = await this.database.query(`select definition::text as definition from ${TABLES} where table_name = $1`, [tableName])
     if (!row) {
       this.schemas.delete(tableName)
       throw new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${tableName} not found`)
     }
-    const schema = parseTableSchema(readJson(row.definition))
+    const text = String(row.definition)
+    const cached = this.schemas.get(tableName)
+    if (cached && this.definitionTexts.get(tableName) === text) return cached
+    const schema = parseTableSchema(readJson(text))
     this.schemas.set(tableName, schema)
+    this.definitionTexts.set(tableName, text)
     return schema
   }
 

@@ -374,6 +374,18 @@ export function itemSize(item: Item): number {
 }
 
 /**
+ * Approximates the stored size of a number like DynamoDB: about one byte per two significant
+ * digits plus one, so padding zeros of a large or small exponent do not count.
+ *
+ * @param text - Canonical number text.
+ * @returns Size in bytes.
+ */
+function numberSize(text: string): number {
+  const significant = text.replace(/[-.]/gu, '').replace(/^0+/u, '').replace(/0+$/u, '')
+  return Math.ceil(significant.length / 2) + 1
+}
+
+/**
  * Approximates the stored size of one value.
  *
  * @param value - Attribute value.
@@ -381,12 +393,12 @@ export function itemSize(item: Item): number {
  */
 function valueSize(value: AttributeValue): number {
   if ('S' in value) return Buffer.byteLength(value.S)
-  if ('N' in value) return Math.ceil(value.N.replace(/[-.]/gu, '').length / 2) + 1
+  if ('N' in value) return numberSize(value.N)
   if ('B' in value) return Buffer.from(value.B, 'base64').length
   if ('BOOL' in value || 'NULL' in value) return 1
   if ('L' in value) return 3 + value.L.reduce((total, element) => total + 1 + valueSize(element), 0)
   if ('M' in value) return 3 + itemSize(value.M) + Object.keys(value.M).length
   if ('SS' in value) return value.SS.reduce((total, member) => total + Buffer.byteLength(member), 0)
-  if ('NS' in value) return value.NS.reduce((total, member) => total + Math.ceil(member.length / 2) + 1, 0)
+  if ('NS' in value) return value.NS.reduce((total, member) => total + numberSize(member), 0)
   return value.BS.reduce((total, member) => total + Buffer.from(member, 'base64').length, 0)
 }

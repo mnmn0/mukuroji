@@ -79,3 +79,47 @@ test('answers DescribeTable from the database, not from the schema cache', async
     await pglite.close()
   }
 })
+
+test('reads a table that another process recreated with a different key', async () => {
+  const pglite = new PGlite()
+  const reader = openEngine(pglite)
+  const other = openEngine(pglite)
+  try {
+    await reader.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await reader.execute('GetItem', { TableName: 'items', Key: { id: { S: 'a' } } })
+    await other.execute('DeleteTable', { TableName: 'items' })
+    await other.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'code', AttributeType: 'N' }],
+      KeySchema: [{ AttributeName: 'code', KeyType: 'HASH' }],
+    })
+    await other.execute('PutItem', { TableName: 'items', Item: { code: { N: '1' } } })
+
+    const output = await reader.execute('GetItem', { TableName: 'items', Key: { code: { N: '1' } } })
+    expect(output.Item).toEqual({ code: { N: '1' } })
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('counts significant digits, not padding zeros, in item sizes', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const tiny = Array.from({ length: 7000 }, () => ({ N: '1E-130' }))
+    await engine.execute('PutItem', { TableName: 'items', Item: { id: { S: 'numbers' }, values: { L: tiny } } })
+    const output = await engine.execute('GetItem', { TableName: 'items', Key: { id: { S: 'numbers' } } })
+    expect(output.Item).toBeDefined()
+  } finally {
+    await pglite.close()
+  }
+})
