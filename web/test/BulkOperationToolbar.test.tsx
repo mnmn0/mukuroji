@@ -318,6 +318,7 @@ describe('BulkOperationToolbar', () => {
   test('exposes assign beside move and archive as a canonical bulk entrance', () => {
     const html = renderToStaticMarkup(
       <BulkOperationToolbar
+        projectOptions={[{ id: 'project-2', label: 'Project 2' }]}
         selectedItems={selections.slice(0, 2)}
         t={createTranslator('en')}
         visibleItems={selections}
@@ -337,6 +338,29 @@ describe('BulkOperationToolbar', () => {
     expect(html).toContain('Assign Work Item')
     expect(html).toContain('Bulk archive')
     expect(html).not.toContain('<option value="assigneeUserId">')
+  })
+
+  test('hides bulk move when no destination Project is offered', () => {
+    const html = renderToStaticMarkup(
+      <BulkOperationToolbar
+        selectedItems={selections.slice(0, 2)}
+        t={createTranslator('en')}
+        visibleItems={selections}
+        workspaceId="workspace-1"
+        onApply={async () => partialOperation}
+        onPreview={async () => ({
+          action: { archived: true, type: 'archive' },
+          canApply: true,
+          items: [],
+          operationToken: 'preview-token',
+        })}
+        onVisibleSelectionChange={() => undefined}
+      />,
+    )
+
+    expect(html).not.toContain('Bulk move')
+    expect(html).toContain('Bulk edit')
+    expect(html).toContain('Bulk archive')
   })
 
   test('uses a keyed canonical request as the initial toolbar action', () => {
@@ -377,6 +401,7 @@ describe('BulkOperationToolbar', () => {
 
     const deniedHtml = renderToStaticMarkup(
       <BulkOperationToolbar
+        projectOptions={[{ id: 'project-2', label: 'Project 2' }]}
         selectedItems={selections.slice(0, 2)}
         t={createTranslator('en')}
         visibleItems={selections}
