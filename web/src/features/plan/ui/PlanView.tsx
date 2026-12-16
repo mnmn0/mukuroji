@@ -1,4 +1,5 @@
 import type {
+  BulkOperation,
   CanonicalWorkItem,
   WorkItemScheduleChangePreview,
   WorkItemScheduleOperation,
@@ -173,6 +174,8 @@ export function PlanView({
   const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
   const [bulkSelection, setBulkSelection] = useState<PlanBulkSelection>({ scopeVisit: 0, items: [] })
   const selectedItems = bulkSelection.items
+  /** Last result reported for each bulk operation, so a retry or undo releases only what it changed. */
+  const reportedBulkOperations = useRef(new Map<string, BulkOperation>())
 
   // A change belongs to the scope it was made in: switching the scope drops it, so a late preview
   // of the old scope can never be confirmed in the new one.
@@ -440,18 +443,23 @@ export function PlanView({
         <PlanOutputButtons printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(timeline ? { timeline } : {})} />
       ) : null}
       {/*
-        The toolbar stays mounted when a change empties the plan or the calendar is shown, so its
-        result and undo remain; the calendar only hides it, as its lines have no checkboxes.
+        The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope
+        changes, so a sent change keeps its result, retry and undo; the calendar only hides it, as
+        its lines have no checkboxes. A preview of the old scope cannot be applied, as the new
+        scope starts with no lines selected and only lines on the plan are sent.
       */}
       {bulkEdit ? (
         <div className={bulkSelectable ? undefined : 'hidden'} data-print-hidden="" data-testid="plan-bulk-toolbar">
         <BulkOperationToolbar
-          key={`${scopeKey}:${bulkSelection.scopeVisit}`}
           onApply={bulkEdit.handlers.apply}
           // Apply, retry, resume and undo all report here. The visit is the one this toolbar was
           // drawn in, so a late completion from a scope the user has left, even one they have
           // since come back to, does not touch the selection made after it.
-          onOperationComplete={(operation) => setBulkSelection((current) => releaseFinishedPlanBulkSelection(current, bulkSelection.scopeVisit, operation))}
+          onOperationComplete={(operation) => {
+            const previous = reportedBulkOperations.current.get(operation.id)
+            reportedBulkOperations.current.set(operation.id, operation)
+            setBulkSelection((current) => releaseFinishedPlanBulkSelection(current, bulkSelection.scopeVisit, operation, previous))
+          }}
           onPreview={bulkEdit.handlers.preview}
           onRetry={bulkEdit.handlers.retry}
           onUndo={bulkEdit.handlers.undo}
