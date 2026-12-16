@@ -1614,16 +1614,26 @@ function decodeCursor(cursor: string | undefined, partitionAttribute: string, pa
   return parsed
 }
 
+/** Receipt of a committed settings save: what it saved and which values it kept rather than sent. */
+export type AgentSettingsReceipt = {
+  /** Settings the save committed. */
+  settings: AgentSettings
+  /** Whether the save omitted the AI cost limit, so the limit was kept from the saved settings. */
+  workItemCostLimitKept: boolean
+}
+
 /**
- * Checks whether saved settings are exactly what a save with these values committed.
- * @param saved - Current settings.
+ * Checks whether a receipt is exactly what a save with these values committed.
+ * @param receipt - Receipt of the save that used the key.
  * @param update - Values of the save.
- * @returns True when the save produced the current revision and values.
+ * @returns True when the save produced the receipt's revision and values.
  */
-export function isSameSettingsSave(saved: AgentSettings, update: ValidatedAgentSettingsUpdate): boolean {
+export function isSameSettingsSave(receipt: AgentSettingsReceipt, update: ValidatedAgentSettingsUpdate): boolean {
+  const saved = receipt.settings
   // Briefs the editor could not see were copied from the settings, not sent, so a retry is matched
   // on what the editor sent even if another save changed those briefs since. An omitted cost limit
-  // was copied the same way, so it is not compared either.
+  // was copied the same way, so only whether the save omitted it is compared.
+  const limitKept = update.keptWorkItemCostLimit === true
   const kept = new Set(update.keptProjectIds ?? [])
   const savedProjects = Object.keys(saved.projectBriefs).filter((projectId) => !kept.has(projectId))
   const updateProjects = Object.keys(update.projectBriefs).filter((projectId) => !kept.has(projectId))
@@ -1641,7 +1651,8 @@ export function isSameSettingsSave(saved: AgentSettings, update: ValidatedAgentS
     saved.acceptNewRuns === update.acceptNewRuns &&
     saved.artifactRepositories.length === update.artifactRepositories.length &&
     saved.artifactRepositories.every((repository, index) => repository === update.artifactRepositories[index]) &&
-    (update.keptWorkItemCostLimit === true || saved.workItemCostLimitMicroUsd === update.workItemCostLimitMicroUsd) &&
+    receipt.workItemCostLimitKept === limitKept &&
+    (limitKept || saved.workItemCostLimitMicroUsd === update.workItemCostLimitMicroUsd) &&
     saved.acceptanceCriteriaFieldId === update.acceptanceCriteriaFieldId &&
     saved.brief === update.brief &&
     savedProjects.length === updateProjects.length &&
@@ -2032,6 +2043,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
                 entityType: 'agent-settings-mutation',
                 workspaceId: directoryId,
                 ...settings,
+                workItemCostLimitKept: update.keptWorkItemCostLimit === true,
               },
               ConditionExpression: 'attribute_not_exists(recordKey)',
             },
@@ -2045,7 +2057,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         if (receipt === undefined) {
           throw new AgentRunError('conflict', 'Agent settings changed. Reload them before saving.', { pointer: '/expectedRevision' })
         }
-        if (isSameSettingsSave(receipt, update)) return receipt
+        if (isSameSettingsSave(receipt, update)) return receipt.settings
         throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different settings save.')
       }
       throw error
@@ -2058,9 +2070,9 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param mutationKey - Opaque key of the save.
-   * @returns The settings that save committed, or undefined when no save used the key.
+   * @returns Receipt of that save, or undefined when no save used the key.
    */
-  async #readSettingsReceipt(directoryId: string, teamId: string, mutationKey: string): Promise<AgentSettings | undefined> {
+  async #readSettingsReceipt(directoryId: string, teamId: string, mutationKey: string): Promise<AgentSettingsReceipt | undefined> {
     const response = await this.#client.send(new GetCommand({
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: settingsMutationRecordKey(mutationKey) },
@@ -2069,7 +2081,10 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const item = response.Item
     if (item === undefined) return undefined
     if (item.entityType !== 'agent-settings-mutation') throw createAgentRunIntegrityError()
-    return readStoredSettings(item, directoryId, teamId)
+    // A receipt saved before the limit existed has no flag; such a save could not send a limit.
+    const workItemCostLimitKept = item.workItemCostLimitKept === undefined ? true : item.workItemCostLimitKept
+    if (typeof workItemCostLimitKept !== 'boolean') throw createAgentRunIntegrityError()
+    return { settings: readStoredSettings(item, directoryId, teamId), workItemCostLimitKept }
   }
 
   /** @inheritdoc */
