@@ -71,10 +71,18 @@ test('records the signed-in person who checked external text', async () => {
   configureFakeProjectClients(true, { detailOrigin: { kind: 'external-request', channel: 'form' } })
   const reviews = captureOriginReviews()
 
+  const before = Date.now()
   const response = await patchWorkItem({ originReviewed: true })
+  const after = Date.now()
 
   expect(response.status).toBe(200)
-  expect(reviews).toEqual([{ reviewedBy: expect.any(String), reviewedAt: expect.any(String) }])
+  expect(reviews).toEqual([{ reviewedBy: 'demo@example.com', reviewedAt: expect.any(String) }])
+  const [review] = reviews
+  const reviewedAt = typeof review === 'object' && review !== null && 'reviewedAt' in review ? review.reviewedAt : undefined
+  expect(typeof reviewedAt === 'string' && reviewedAt.endsWith('Z')).toBe(true)
+  const reviewedTime = Date.parse(String(reviewedAt))
+  expect(reviewedTime).toBeGreaterThanOrEqual(before)
+  expect(reviewedTime).toBeLessThanOrEqual(after)
 })
 
 test('rejects a check of text the person did not read and a malformed check', async () => {

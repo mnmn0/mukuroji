@@ -36,6 +36,9 @@ describe('Work Item origin', () => {
     expect(isStoredWorkItemOrigin({
       kind: 'imported', channel: 'webhook', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' },
     })).toBe(true)
+    expect(isStoredWorkItemOrigin({
+      kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2028-02-29T23:59:59.123456Z' },
+    })).toBe(true)
     for (const corrupt of [
       { kind: 'member' },
       { kind: 'imported' },
@@ -45,6 +48,8 @@ describe('Work Item origin', () => {
       { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: 'yesterday' } },
       { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01' } },
       { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T09:00:00+09:00' } },
+      { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-02-30T00:00:00.000Z' } },
+      { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T24:00:00Z' } },
       null,
       'external',
     ]) {

@@ -31,5 +31,6 @@ export function hasUnsavedEditorText(formId: string, saved: SavedEditorText): bo
 function readControlChanged(form: HTMLFormElement, name: string, saved: string): boolean {
   const control = form.elements.namedItem(name)
   if (!(control instanceof HTMLInputElement) && !(control instanceof HTMLTextAreaElement)) return false
-  return control.value !== saved
+  // A textarea reports line breaks as LF, so a saved CRLF or CR must not read as an edit.
+  return control.value !== saved.replace(/\r\n?/gu, '\n')
 }

@@ -448,6 +448,52 @@ function installExternalLinksStoryFetch() {
   }
 }
 
+/** Detail of a Work Item written outside the Workspace that nobody has checked yet. */
+const unreviewedExternalIssueDetail = {
+  ...taskViewStorySelectedIssueDetail,
+  issue: {
+    ...taskViewStorySelectedIssueDetail.issue,
+    description: 'Line one\r\nLine two',
+    origin: { kind: 'external-request', channel: 'form' },
+  },
+} satisfies TeamIssueDetail
+
+/** Refuses to record a check while the title holds an edit the person has not saved. */
+export const OriginCheckWithUnsavedText: Story = {
+  args: {
+    detail: unreviewedExternalIssueDetail,
+    onUpdateIssue: createUpdateIssueSpy(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    const titleInput = canvas.getByRole('textbox', { name: 'Issue' })
+    await userEvent.type(titleInput, ' (edited)')
+    await userEvent.click(canvas.getByTestId('work-item-origin-mark-reviewed'))
+
+    await expect(await within(canvas.getByTestId('work-item-origin-notice')).findByRole('alert')).toHaveTextContent(t('workItems.origin.markUnsaved'))
+    await expect(args.onUpdateIssue).not.toHaveBeenCalled()
+  },
+}
+
+/** Records a check when only fields other than the title and description changed. */
+export const OriginCheckWithOtherUnsavedFields: Story = {
+  args: {
+    detail: unreviewedExternalIssueDetail,
+    onUpdateIssue: createUpdateIssueSpy(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'ステータス' }), 'review')
+    await userEvent.click(canvas.getByTestId('work-item-origin-mark-reviewed'))
+
+    await waitFor(async () => expect(args.onUpdateIssue).toHaveBeenCalledWith(
+      'core-team',
+      'wireframe',
+      { originReviewed: true },
+    ))
+  },
+}
+
 /** Project detail pane with the key actions and read-only external links shared with the Team pane. */
 export const KeyActionsAndExternalLinks: Story = {
   args: {

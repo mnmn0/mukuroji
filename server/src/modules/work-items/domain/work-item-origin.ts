@@ -24,6 +24,18 @@ export function isStoredWorkItemOrigin(value: unknown): value is ExternalWorkIte
   return typeof review === 'object' && review !== null &&
     'reviewedBy' in review && typeof review.reviewedBy === 'string' && review.reviewedBy !== '' &&
     'reviewedAt' in review && typeof review.reviewedAt === 'string' &&
-    UTC_INSTANT.test(review.reviewedAt) && !Number.isNaN(Date.parse(review.reviewedAt)) &&
+    isUtcInstant(review.reviewedAt) &&
     Object.keys(review).length === 2
+}
+
+/**
+ * Tells whether a value is a real UTC instant, rejecting dates such as February 30 that `Date.parse` would roll over.
+ *
+ * @param value - Stored timestamp.
+ * @returns Whether the value is a UTC timestamp whose date and time exist on the calendar.
+ */
+function isUtcInstant(value: string): boolean {
+  if (!UTC_INSTANT.test(value)) return false
+  const time = Date.parse(value)
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 19) === value.slice(0, 19)
 }
