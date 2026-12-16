@@ -241,6 +241,52 @@ test('does not create a Work Item the Document could not link to the element', a
   expect(calls.issueCreates).toEqual([])
 })
 
+test('reports a Planning change between the target check and the reservation instead of fencing past it', async () => {
+  const calls = configureFakeProjectClients(true)
+  const { projectDirectory: directory } = getTestAppDependencies().workspace
+  const { planning } = getTestAppDependencies().workItems
+  let reservationLookedUp = false
+  let targetChecked = false
+  const reservations: unknown[] = []
+  setTestAppDependencies({
+    projectDirectory: {
+      ...directory,
+      async getProjectDirectory(...args: Parameters<typeof directory.getProjectDirectory>) {
+        // The first directory read after the reservation lookup is the Document target check.
+        if (reservationLookedUp) targetChecked = true
+        return directory.getProjectDirectory(...args)
+      },
+    },
+    planning: {
+      ...planning,
+      // A role change lands right after the target check.
+      async getAuthorizationRevision(...args: Parameters<typeof planning.getAuthorizationRevision>) {
+        return (await planning.getAuthorizationRevision(...args)) + (targetChecked ? 1 : 0)
+      },
+    },
+    documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
+      async findWorkItemConversion() {
+        reservationLookedUp = true
+        return undefined
+      },
+      async prepareWorkItemConversionTransactWrite(request) {
+        reservations.push(request)
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'DocumentAuthorizationChanged' })
+  expect(reservations).toEqual([])
+  expect(calls.issueCreates).toEqual([])
+})
+
 test('does not tell a member who cannot edit the Document which Work Item its element became', async () => {
   const calls = configureFakeProjectClients(true)
   setTestAppDependencies({

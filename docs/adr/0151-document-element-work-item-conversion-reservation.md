@@ -57,7 +57,9 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
      応答は 201 で、作成者がほかの人でも、別の Team でも同じ。
   3. なければ、編集権限と項目の存在に加えて、作る Work Item の Team と Project が 2 と同じ Documents のリンク先の条件を
      満たすことを確かめて（満たさなければ作らずに 403 `DocumentRelationTargetDenied`）、予約 row を含めて作成する。
-     リンクできない Work Item に項目を予約したまま残さないためである。
+     リンクできない Work Item に項目を予約したまま残さないためである。この確認とドキュメントの権限は同じ Planning
+     revision から読み、作成はその revision を fence する（読むあいだに revision が変われば 409
+     `DocumentAuthorizationChanged`）。
   4. 作成の transaction が予約の条件で失敗した（ほかの人が先に確定した）ときは、adapter が 409
      `DocumentWorkItemSourceConverted` を返し、route は予約 row を読み直してその Work Item を返す。
      認可 guard の失敗は 409 `DocumentAuthorizationChanged` で区別する。

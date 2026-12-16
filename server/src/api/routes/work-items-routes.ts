@@ -5043,17 +5043,6 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
-      if (documentSource) {
-        // The caller links the new Work Item to the element next, and the reservation keeps the
-        // element on it, so a Work Item the Document could not link is never created.
-        await requireDocumentWorkItemTargetLinkable(
-          await toDocumentApiPrincipal(principal),
-          teamId,
-          newWorkItemProjectId ?? undefined,
-        ).catch((error: unknown) => {
-          throw toDocumentConversionProjectDataError(error)
-        })
-      }
       /**
        * Prepares the element reservation from the Document access at the current Planning
        * revision and creates the Work Item with it.
@@ -5065,6 +5054,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           ? await prepareDocumentWorkItemConversion(principal, {
               source: documentSource,
               teamId,
+              assignedProjectId: newWorkItemProjectId ?? undefined,
               workItemId: idempotentCreate.issueId,
               ...(conversion?.kind === 'stale' ? { replacing: conversion.stale } : {}),
             })
@@ -6692,19 +6682,37 @@ async function prepareDocumentWorkItemConversion(
     source: DocumentWorkItemSource
     /** Team of the new Work Item. */
     teamId: string
+    /** Project of the new Work Item, when it is assigned to one. */
+    assignedProjectId: string | undefined
     /** Deterministic ID of the new Work Item. */
     workItemId: string
     /** Reservation whose Work Item no longer exists. */
     replacing?: DocumentWorkItemConversion
   },
 ) {
-  const { documentAccess, planningRevision } = await createWorkspaceSearchContext(principal)
+  const { assignedProjectId, ...reserved } = reservation
   try {
+    // The caller links the new Work Item to the element next, and the reservation keeps the
+    // element on it, so a Work Item the Document could not link is never created.
+    const documentPrincipal = await toDocumentApiPrincipal(principal)
+    await requireDocumentWorkItemTargetLinkable(documentPrincipal, reservation.teamId, assignedProjectId)
+    const { documentAccess, planningRevision } = await createWorkspaceSearchContext(principal)
+    // The create fences one Planning generation, so the target check and the Document access must
+    // both come from it; a change in between is reported rather than fenced past.
+    if ((documentPrincipal.authorizationSnapshots ?? []).some((snapshot) =>
+      snapshot.planningRevision !== undefined && snapshot.planningRevision !== planningRevision
+    )) {
+      throw new ProjectDataError(
+        409,
+        'DocumentAuthorizationChanged',
+        'Document authorization changed. Reload and try again.',
+      )
+    }
     const contribution = await workItemDependencies.documents.prepareWorkItemConversionTransactWrite({
       workspaceId: principal.directoryId,
       access: documentAccess,
       createdAt: new Date().toISOString(),
-      ...reservation,
+      ...reserved,
     })
     return {
       transactItems: contribution.transactItems,
