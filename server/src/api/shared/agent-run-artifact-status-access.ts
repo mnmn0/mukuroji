@@ -17,6 +17,7 @@ import {
   type AgentRunStore,
   type PullRequestArtifactReference,
   type PullRequestStatusReadResult,
+  type PullRequestConnectorPresence,
   type PullRequestStatusReader,
   type StoredAgentRunReport,
 } from '../../modules/agent-runs'
@@ -371,6 +372,27 @@ export function createConnectorPullRequestStatusReader(
       }
     }
     return result
+  }
+}
+
+/**
+ * Creates the check that the Workspace still has a connected or degraded GitHub connector, the only
+ * provider the reader reads (ADR 0146).
+ *
+ * @param connectors - Installation list.
+ * @returns The check; a failure to list the installations counts as no connector.
+ */
+export function createConnectorPullRequestPresence(
+  connectors: Pick<PullRequestReaderConnectors, 'listConnectors'>,
+): PullRequestConnectorPresence {
+  return async (workspaceId) => {
+    try {
+      return (await connectors.listConnectors(workspaceId)).some((installation) => installation.provider === 'github' &&
+        (installation.status === 'connected' || installation.status === 'degraded'))
+    } catch (error) {
+      console.error(error)
+      return false
+    }
   }
 }
 

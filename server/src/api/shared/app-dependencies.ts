@@ -121,6 +121,9 @@ export const workItemDependencies: WorkItemDependencies = {
   get pullRequestStatusReader() {
     return requireAppDependencies().workItems.pullRequestStatusReader
   },
+  get pullRequestConnectorPresence() {
+    return requireAppDependencies().workItems.pullRequestConnectorPresence
+  },
   get focusState() {
     return requireAppDependencies().workItems.focusState
   },
@@ -314,6 +317,8 @@ export interface AutomationActionExecutorDependencies {
   agentRunArtifactStatuses?: WorkItemDependencies['agentRunArtifactStatuses']
   /** Reads a reported pull request through the Workspace's connectors. */
   pullRequestStatusReader?: WorkItemDependencies['pullRequestStatusReader']
+  /** Tells whether the Workspace still has a connector that reads pull requests. */
+  pullRequestConnectorPresence?: WorkItemDependencies['pullRequestConnectorPresence']
   /** Provides Workspace search projection persistence. */
   workspaceSearch: WorkItemDependencies['workspaceSearch']
   /** Enables synchronous Workspace search projection updates. */
@@ -390,6 +395,9 @@ export const ambientAutomationActionExecutorDependencies: AutomationActionExecut
   },
   get pullRequestStatusReader() {
     return workItemDependencies.pullRequestStatusReader
+  },
+  get pullRequestConnectorPresence() {
+    return workItemDependencies.pullRequestConnectorPresence
   },
   get workspaceSearch() {
     return workItemDependencies.workspaceSearch

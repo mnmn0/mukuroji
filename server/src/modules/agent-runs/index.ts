@@ -76,6 +76,7 @@ export {
   isFinalArtifactStatus,
   readPullRequestArtifactReference,
   type PullRequestArtifactReference,
+  type PullRequestConnectorPresence,
   type PullRequestStatusReadResult,
   type PullRequestStatusReader,
 } from './domain/artifact-status'

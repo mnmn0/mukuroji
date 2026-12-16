@@ -594,9 +594,10 @@ class ReportedPullRequestsAgentRunStore extends InMemoryAgentRunStore {
  * Makes the Work Item report one pull request that the connector reads in the given state.
  *
  * @param pullRequest - Provider state, or `undefined` when the connector cannot read it.
+ * @param connected - Whether the Workspace still has a connector when the Gate asks after reading.
  * @returns Provider reads made during the request.
  */
-function reportPullRequest(pullRequest: AgentRunPullRequestStatus | undefined) {
+function reportPullRequest(pullRequest: AgentRunPullRequestStatus | undefined, connected = true) {
   const reads: string[] = []
   const reader: PullRequestStatusReader = async (_workspaceId, reference) => {
     reads.push(`${reference.repository}#${reference.number}`)
@@ -605,6 +606,7 @@ function reportPullRequest(pullRequest: AgentRunPullRequestStatus | undefined) {
   setTestAppDependencies({
     agentRuns: new ReportedPullRequestsAgentRunStore(['https://github.com/org/repo/pull/7']),
     pullRequestStatusReader: reader,
+    pullRequestConnectorPresence: async () => connected,
   })
   return reads
 }
@@ -652,6 +654,19 @@ test('allows completion once every reported pull request is merged, green, and a
       Key: expect.objectContaining({ recordKey: 'agent-run-pr-reports#onboarding-friction' }),
       ConditionExpression: 'attribute_not_exists(#recordKey)',
     }),
+  })
+})
+
+test('fails pull request conditions closed when the last connector is removed after a pull request was read', async () => {
+  configureFakeProjectClients(true)
+  configureGate({ pullRequestsMerged: 'required' })
+  reportPullRequest(mergedPullRequest, false)
+
+  const response = await patchWorkItem({ workflowStatusId: 'done' })
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({
+    unmetConditions: [{ condition: 'pull-requests-merged', requirement: 'required', reason: 'unavailable' }],
   })
 })
 
