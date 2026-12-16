@@ -2958,6 +2958,8 @@ test('DynamoDB Work Item client reports a taken Document element reservation apa
         (item: unknown) => item === reservation || tableOf(item) === 'WorkspaceAccessTable',
         'WorkItemAuthorizationChanged',
       ],
+      // A Document guard failing with the reservation means the creator's Document access changed.
+      [(item: unknown) => item === reservation || item === documentGuard, 'DocumentAuthorizationChanged'],
     ] as const) {
       let committedItems: unknown[] = []
       const documentClient = {

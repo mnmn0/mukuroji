@@ -3129,6 +3129,17 @@ export class DynamoDbTeamIssuesClient {
           authorizationConditionStartIndex,
           authorizationConditionEntries,
         )
+        // The Document and ancestor guards follow the reservation. If one failed too, the
+        // creator's Document access changed, so even their own racing create is not replayed.
+        if (documentConversionTransactItems.some((_, index) =>
+          index > 0 && isTransactionConditionalFailureAt(error, documentConversionStartIndex + index)
+        )) {
+          throw new ProjectDataError(
+            409,
+            'DocumentAuthorizationChanged',
+            'Document access changed while the Work Item was created. Reload and try again.',
+          )
+        }
         if (idempotentIssueId && idempotentRequestDigest) {
           const replayed = await this.findIdempotentTeamIssueCreate(
             directoryId,
