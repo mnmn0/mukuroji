@@ -53,17 +53,19 @@ export type DispatchWorkItemToAgentInput = {
 }
 
 /** Codes with which the server refuses a hand-off because something it checked has changed. */
-const changedCodes = new Set(['AgentDispatchBlocked', 'AgentDispatchRepositoryNotLinked', 'AgentDispatchConflict'])
+const changedCodes = new Set(['AgentDispatchBlocked', 'AgentDispatchRepositoryNotLinked'])
 
 /**
  * Reports whether the server answered the request, so a retry needs a new Idempotency-Key. GitHub's
- * refusals mark the dispatch failed, and the server refuses its key from then on.
+ * refusals mark the dispatch failed, and the server refuses its key from then on. A conflict is not
+ * an answer: the dispatch may still be on its way to GitHub, and only the same key learns how it
+ * ended without sending a second event.
  *
  * @param error - Thrown value.
  * @returns Whether the request's key must not be reused.
  */
 function isDefinitiveAnswer(error: unknown): boolean {
-  return error instanceof WorkItemConfigurationApiError &&
+  return error instanceof WorkItemConfigurationApiError && error.code !== 'AgentDispatchConflict' &&
     (error.status < 500 || error.code === 'AgentDispatchGitHubRejected' || error.code === 'AgentDispatchGitHubUnavailable')
 }
 

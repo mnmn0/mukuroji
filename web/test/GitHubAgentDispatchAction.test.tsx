@@ -142,6 +142,19 @@ describe('dispatchWorkItemToAgent', () => {
     expect(refreshes.count).toBe(3)
   })
 
+  test('keeps the key when the server answers that the dispatch is still being sent', async () => {
+    const requests = respondWith(
+      { status: 409, body: { code: 'AgentDispatchConflict', message: 'This dispatch is still being sent.' } },
+      { status: 201, body: created },
+    )
+    const runner = createMutationRequestRunner()
+    const { input } = createInput()
+    expect(await dispatchWorkItemToAgent(runner, input, '100200300')).toEqual({ status: 'unanswered', repositoryId: '100200300' })
+    expect((await dispatchWorkItemToAgent(runner, input, '100200300')).status).toBe('dispatched')
+    const keys = requests.map((request) => new Headers(request.init?.headers).get('Idempotency-Key'))
+    expect(keys[1]).toBe(keys[0])
+  })
+
   test('ends the key of an unanswered request once the server answers it', async () => {
     const requests = respondWith(
       new TypeError('Failed to fetch'),
