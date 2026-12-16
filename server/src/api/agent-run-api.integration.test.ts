@@ -4771,6 +4771,14 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
             workspaceId, roleId: 'custom:team-writer', name: 'Team writer', permissions: ['teams.manage', 'work-items.read', 'work-items.write'],
             guestAssignable: false, revision: 1, createdAt: at, updatedAt: at,
           },
+          {
+            workspaceId, roleId: 'custom:team-steward', name: 'Team steward', permissions: ['teams.read', 'teams.manage'],
+            guestAssignable: false, revision: 1, createdAt: at, updatedAt: at,
+          },
+          {
+            workspaceId, roleId: 'custom:work-item-writer', name: 'Work Item writer', permissions: ['work-items.read', 'work-items.write'],
+            guestAssignable: false, revision: 1, createdAt: at, updatedAt: at,
+          },
         ],
         roleAssignments: [
           assign('project-lead@example.com', 'project:manager', referoScope),
@@ -4784,6 +4792,11 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
           // Manages the Team but cannot read it, so opens only a Work Item of a Project.
           assign('team-writer@example.com', 'custom:team-writer', teamScope),
           assign('elsewhere@example.com', 'team:manager', { workspaceId, kind: 'team', targetId: 'other-team' }),
+          // Manage in one role and write Work Items in another, which a request combines.
+          assign('split-project@example.com', 'custom:project-steward', referoScope),
+          { ...assign('split-project@example.com', 'custom:work-item-writer', referoScope), assignmentId: 'split-project-writer' },
+          assign('split-team@example.com', 'custom:team-steward', teamScope),
+          { ...assign('split-team@example.com', 'custom:work-item-writer', teamScope), assignmentId: 'split-team-writer' },
         ],
       })
       /**
@@ -4814,14 +4827,14 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       const refero: { id: string; name: string; tone: 'blue' } = { id: 'refero', name: 'Refero', tone: 'blue' }
 
       expect(await tell('refero', [refero]))
-        .toEqual(['demo@example.com', 'editor@example.com', 'project-lead@example.com', 'row-manager@example.com', 'team-admin@example.com',
-          'team-writer@example.com'])
+        .toEqual(['demo@example.com', 'editor@example.com', 'project-lead@example.com', 'row-manager@example.com', 'split-project@example.com',
+          'split-team@example.com', 'team-admin@example.com', 'team-writer@example.com'])
       // Without a Project, the limit endpoint reads an Enterprise role only through `teams.manage` on the
       // Team, so only the manager rows of every Project count besides the Team grant, which must also read the Team.
       expect(await tell(undefined, [refero]))
-        .toEqual(['demo@example.com', 'row-manager@example.com', 'team-admin@example.com'])
+        .toEqual(['demo@example.com', 'row-manager@example.com', 'split-team@example.com', 'team-admin@example.com'])
       // A Team without Projects is managed only through the Team grant, which may raise the limit.
-      expect(await tell(undefined, [])).toEqual(['demo@example.com', 'team-admin@example.com'])
+      expect(await tell(undefined, [])).toEqual(['demo@example.com', 'split-team@example.com', 'team-admin@example.com'])
     })
   })
 
@@ -5105,5 +5118,46 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     // A body the route does not understand is refused after the caller is authorized.
     const invalid = await save({ expectedRevision: 1, limitMicroUsd: 0 }, 'invalid')
     expect(invalid.status).toBe(400)
+  })
+  test('offers an Enterprise Project manager the change only while their roles also write Work Items, as the save requires', async () => {
+    const { store } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    const at = '2026-12-01T00:00:00.000Z'
+    const referoScope: EnterpriseRoleAssignment['scope'] = { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' }
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readSnapshot = identity.getSnapshot.bind(identity)
+    const assignments: EnterpriseRoleAssignment[] = [{
+      workspaceId, assignmentId: 'steward', principalKind: 'member', principalId: 'demo@example.com',
+      roleId: 'custom:project-steward', scope: referoScope, source: 'direct',
+    }]
+    identity.getSnapshot = async (requestedWorkspaceId) => ({
+      ...await readSnapshot(requestedWorkspaceId),
+      customRoles: [
+        {
+          workspaceId, roleId: 'custom:project-steward', name: 'Project steward',
+          permissions: ['projects.read', 'projects.manage', 'work-items.read'],
+          guestAssignable: false, revision: 1, createdAt: at, updatedAt: at,
+        },
+        {
+          workspaceId, roleId: 'custom:work-item-writer', name: 'Work Item writer', permissions: ['work-items.read', 'work-items.write'],
+          guestAssignable: false, revision: 1, createdAt: at, updatedAt: at,
+        },
+      ],
+      roleAssignments: [...assignments],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    // Managing the Project shows the amounts, but the save also needs `work-items.write`, which this role lacks.
+    const managed = await app.request(url, { headers })
+    expect(managed.status).toBe(200)
+    expect(await managed.json()).toMatchObject({ canManage: false, amounts: { effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 1_000_000 } })
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'steward')).status).toBe(403)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // A second role that writes the Project's Work Items completes what the save requires.
+    assignments.push({
+      workspaceId, assignmentId: 'writer', principalKind: 'member', principalId: 'demo@example.com',
+      roleId: 'custom:work-item-writer', scope: referoScope, source: 'direct',
+    })
+    expect(await (await app.request(url, { headers })).json()).toMatchObject({ canManage: true })
   })
 })

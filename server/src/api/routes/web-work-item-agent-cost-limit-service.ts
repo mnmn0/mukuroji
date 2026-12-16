@@ -25,6 +25,7 @@ import { workItemDependencies } from '../shared/app-dependencies'
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
 import {
   canWorkspaceBusinessWrite,
+  hasEnterprisePermissionAtResource,
   requireWorkspaceBusinessRead,
   requireWorkspaceBusinessWrite,
   type WorkspacePrincipal,
@@ -76,6 +77,25 @@ async function loadViewableWorkItemProject(
     }
     throw error
   }
+}
+
+/**
+ * Tells whether the limit endpoint's PUT route would let the caller in: it requires `work-items.write`
+ * on the Work Item's Project, or on its Team for a Work Item without a Project, besides business write
+ * access. An Enterprise role is evaluated at that resource, so `projects.manage` alone does not count;
+ * a caller whom no Enterprise role governs writes by their Workspace role.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param projectId - Project the Work Item is in, or undefined when it has none.
+ * @returns Whether the PUT route would authorize the caller.
+ */
+function canWriteWorkItemAgentCostLimit(principal: WorkspacePrincipal, teamId: string, projectId: string | undefined): boolean {
+  if (!canWorkspaceBusinessWrite(principal)) return false
+  if (principal.enterpriseAuthorizationEvaluation === undefined) return true
+  return hasEnterprisePermissionAtResource(principal, 'work-items.write', projectId === undefined
+    ? { workspaceId: principal.directoryId, kind: 'team', targetId: teamId }
+    : { workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId })
 }
 
 /**
@@ -153,9 +173,11 @@ export async function getWebWorkItemAgentCostLimit(
     readAgentRunCostAccess(principal, teamId),
   ])
   const managesProject = costAccess.managesProject(projectId)
-  // Resolved the way a save resolves it, so the panel offers the change exactly when a save would pass.
+  // Resolved the way a save resolves it, the route's `work-items.write` grant included, so the panel
+  // offers the change exactly when a save would pass.
+  const canManage = managesProject && canWriteWorkItemAgentCostLimit(principal, teamId, projectId)
   return await toWorkItemAgentCostLimitResponse(
-    principal.directoryId, teamId, workItemId, settings, row, managesProject, managesProject && canWorkspaceBusinessWrite(principal), new Date(),
+    principal.directoryId, teamId, workItemId, settings, row, managesProject, canManage, new Date(),
   )
 }
 
