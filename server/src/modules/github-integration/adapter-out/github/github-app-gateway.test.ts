@@ -168,12 +168,33 @@ test('looks up a repository by its current name without following a rename', asy
   expect(requests).toHaveLength(4)
 })
 
-test('sends a repository dispatch with the installation token and classifies GitHub\'s refusals', async () => {
+test('sends a repository dispatch with its own scoped token and classifies GitHub\'s refusals', async () => {
   let answer: Response = new Response(null, { status: 204 })
   const requests: { method: string | undefined, url: string, authorization: string | null, body: unknown }[] = []
+  const minted: unknown[] = []
+  const revoked: (string | null)[] = []
   const fetchImplementation: GitHubFetch = async (url, init) => {
-    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
-    if (new URL(url).pathname === '/repositories/42') return json(200, { id: 42, full_name: 'acme/app', private: true })
+    if (url.endsWith('/access_tokens')) {
+      const scope: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+      minted.push(scope)
+      // The installation itself can write Contents; a narrowed token gets what it asked for.
+      if (scope === undefined) {
+        return json(201, {
+          token: 'ghs_granted', expires_at: '2026-11-28T02:00:00Z',
+          permissions: { contents: 'write', metadata: 'read', pull_requests: 'read' },
+        })
+      }
+      const dispatching = typeof scope === 'object' && scope !== null && 'repository_ids' in scope
+      return json(201, { token: dispatching ? 'ghs_dispatch' : 'ghs_read', expires_at: '2026-11-28T02:00:00Z' })
+    }
+    if (init.method === 'DELETE') {
+      revoked.push(new Headers(init.headers).get('Authorization'))
+      return new Response(null, { status: 204 })
+    }
+    if (new URL(url).pathname === '/repositories/42') {
+      expect(new Headers(init.headers).get('Authorization')).toBe('token ghs_read')
+      return json(200, { id: 42, full_name: 'acme/app', private: true })
+    }
     requests.push({
       method: init.method,
       url,
@@ -189,9 +210,16 @@ test('sends a repository dispatch with the installation token and classifies Git
   expect(requests).toEqual([{
     method: 'POST',
     url: 'https://api.github.com/repos/acme/app/dispatches',
-    authorization: 'token ghs_installation',
+    authorization: 'token ghs_dispatch',
     body: { event_type: 'mukuroji-agent-run', client_payload: payload },
   }])
+  // Reads use a cached read-only token; the dispatch token names one repository and is revoked.
+  expect(minted).toEqual([
+    undefined,
+    { permissions: { contents: 'read', metadata: 'read', pull_requests: 'read' } },
+    { repository_ids: [42], permissions: { contents: 'write', metadata: 'read' } },
+  ])
+  expect(revoked).toEqual(['token ghs_granted', 'token ghs_dispatch'])
 
   // An App without the Contents write permission, or a repository it cannot read, is refused for good.
   for (const status of [403, 404, 422]) {

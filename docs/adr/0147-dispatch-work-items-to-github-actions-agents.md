@@ -86,8 +86,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    GitHub が受け取ったあと `dispatched` への更新を 3 回試しても書けなければ、`failed` にして claim を外し
    `409 AgentDispatchFailed` で答える（応答と audit は「受け渡しを確定できなかった」とし、GitHub の拒否とは言わない）。
    `failed` の記録も 3 回とも書けなければ dispatch は `sending` のまま残り、交換は断られ、
-   claim は期限で切れる。同じ key の再送が `sending` の dispatch を見つけたら、`sending` を条件に `failed` にして claim を外し
-   `409 AgentDispatchFailed` で答える。claim は直前に読んでその dispatch を指すときだけ外し、期限切れの後に別の dispatch が
+   claim は期限で切れる。同じ key の再送が記録から 1 分以上たった `sending` の dispatch を見つけたら、`sending` を条件に
+   `failed` にして claim を外し `409 AgentDispatchFailed` で答える。1 分未満なら最初の要求がまだ送っているかもしれない
+   （API の Lambda は 20 秒で打ち切られる）ので触れずに `409 AgentDispatchConflict` で答える。ここで `failed` にして claim を
+   外すと、新しい key の要求が 2 つ目のイベントを送れてしまうためである。claim は直前に読んでその dispatch を指すときだけ外し、期限切れの後に別の dispatch が
    取った claim や消えた claim には触れずに `failed` だけを書く。最初の要求がまだ送信中でも、条件付きの更新でどちらか一方の結果だけが残り、
    `failed` になった dispatch を最初の要求が `dispatched` にすることはない。送信の応答を失って GitHub が受け取ったか
    分からない場合も同じで、`dispatched` にならない限り workflow は credential を得られず、再送が成功と答えることもない。
@@ -99,6 +101,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    workflow だけが得られる OIDC token と組にしたときだけ、1 回、30 分以内に引き換えられる。
 8. GitHub App の Repository permissions は Contents を Read and write にする。`repository_dispatch` に必要で、Software factory を
    使う deploy だけが変える。既存の App は install 先で権限の変更を承認するまで dispatch が拒否される（`502`）。
+   書ける token は dispatch のたびにその repository だけ（`repository_ids`）・Contents write と Metadata read だけで発行し、
+   送ったら失効させる。同期や読み取りに使い回す installation token は、installation の権限をすべて `read` に下げて発行し直し
+   （下げる前の token は失効させる）、Contents write を持たない。
 9. Agent Run の整合性検査は 2 種類の行を `agent-dispatch` / `agent-dispatch-claim` として見分け、件数 `dispatches` に数え、
    内容は検査しない（Agent settings と同じ扱い）。tenant の export と削除は、行の `workspaceId` で AgentRunsTable の他の行と
    同じように見つける。
