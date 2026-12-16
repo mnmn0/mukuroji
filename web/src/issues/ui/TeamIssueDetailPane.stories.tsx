@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { useState, type ComponentProps } from 'react'
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 import { createTranslator } from '../../shared/i18n/i18n'
 import {
@@ -92,5 +93,59 @@ export const OriginCheckWithOtherUnsavedFields: Story = {
     await userEvent.click(canvas.getByTestId('work-item-origin-mark-reviewed'))
 
     await waitFor(async () => expect(args.onUpdateIssue).toHaveBeenCalledWith('wireframe', { originReviewed: true }))
+  },
+}
+
+/**
+ * Applies an effort save to the shown Work Item, as the screen does after the server answers.
+ *
+ * @param issue - Work Item shown before the save.
+ * @param input - Update the pane sent.
+ * @returns The Work Item at the next revision with the saved remaining effort.
+ */
+function applyEffortSave(issue: TeamIssue, input: UpdateTeamIssueInput): TeamIssue {
+  const remaining = 'remainingEffortMinutes' in input ? input.remainingEffortMinutes : undefined
+  return {
+    ...issue,
+    revision: issue.revision + 1,
+    ...(typeof remaining === 'number' ? { remainingEffortMinutes: remaining } : {}),
+  }
+}
+
+/**
+ * Renders the pane with a Work Item that moves to a new revision after each save.
+ *
+ * @param props - Pane props; `issue` is the Work Item before any save.
+ * @returns The pane bound to the Work Item kept in state.
+ */
+function SavingIssueDetailPane(props: ComponentProps<typeof IssueDetailPane>) {
+  const [issue, setIssue] = useState(props.issue)
+  return (
+    <IssueDetailPane
+      {...props}
+      issue={issue}
+      onUpdateIssue={async (issueId, input) => {
+        await props.onUpdateIssue?.(issueId, input)
+        setIssue((current) => current && applyEffortSave(current, input))
+      }}
+    />
+  )
+}
+
+/** Records a check after the effort editor saved on its own and the Work Item moved to a new revision. */
+export const OriginCheckAfterEffortSave: Story = {
+  args: { onUpdateIssue: createUpdateIssueSpy() },
+  render: (args) => <SavingIssueDetailPane {...args} />,
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    const remaining = canvas.getByRole('spinbutton', { name: t('workItems.effort.remainingHours') })
+    await userEvent.clear(remaining)
+    await userEvent.type(remaining, '3')
+    await userEvent.click(canvas.getByRole('button', { name: t('workItems.effort.save') }))
+    await waitFor(async () => expect(args.onUpdateIssue).toHaveBeenCalledTimes(1))
+
+    await userEvent.click(await canvas.findByTestId('work-item-origin-mark-reviewed'))
+    await waitFor(async () => expect(args.onUpdateIssue).toHaveBeenLastCalledWith('wireframe', { originReviewed: true }))
+    await expect(within(canvas.getByTestId('work-item-origin-notice')).queryByRole('alert')).toBeNull()
   },
 }
