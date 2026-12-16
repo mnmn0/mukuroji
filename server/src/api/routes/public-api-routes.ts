@@ -1463,6 +1463,7 @@ export async function updateCanonicalPublicWorkItem(
         ...writableBody,
         ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
         ...effortChange,
+        textSource: 'public-api',
         expectedRevision,
         authorizationSnapshot,
         ...(prepared && prepared.transactItems.length > 0
@@ -2825,7 +2826,7 @@ export function createCanonicalConnectorWorkItemGateway(): ConnectorWorkItemGate
           input.teamId,
           input.workItemId,
           // The linked resource is written outside the Workspace, so new text needs a check (ADR 0148).
-          { ...configuredBody, authorizationSnapshot, externalTextSync: true },
+          { ...configuredBody, authorizationSnapshot, textSource: 'connector' },
           principal.userKey,
           createMutationAuditContext({
             workspaceId: input.workspaceId,

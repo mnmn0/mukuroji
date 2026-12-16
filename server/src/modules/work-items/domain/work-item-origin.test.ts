@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { deriveConnectorSyncWorkItemOrigin, deriveTriageWorkItemOrigin, isWorkItemOriginUnreviewed } from '@mukuroji/contracts'
+import { deriveApiTextChangeWorkItemOrigin, deriveConnectorSyncWorkItemOrigin, deriveTriageWorkItemOrigin, isWorkItemOriginUnreviewed } from '@mukuroji/contracts'
 import { isStoredWorkItemOrigin } from './work-item-origin'
 
 describe('Work Item origin', () => {
@@ -19,6 +19,14 @@ describe('Work Item origin', () => {
     expect(deriveConnectorSyncWorkItemOrigin({
       kind: 'external-request', channel: 'form', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' },
     })).toEqual({ kind: 'external-request', channel: 'form' })
+  })
+
+  test('drops a check of external text a Public API caller rewrote and keeps member text', () => {
+    expect(deriveApiTextChangeWorkItemOrigin(undefined)).toBeUndefined()
+    expect(deriveApiTextChangeWorkItemOrigin({ kind: 'member' })).toEqual({ kind: 'member' })
+    expect(deriveApiTextChangeWorkItemOrigin({
+      kind: 'imported', channel: 'webhook', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' },
+    })).toEqual({ kind: 'imported', channel: 'webhook' })
   })
 
   test('holds external text until a person checks it', () => {

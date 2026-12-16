@@ -31,7 +31,9 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 - server API: Public API の Work Item に必須の `origin` を、`GET /api/v1/agent-context` に `requireOriginReview` を追加しました。
   `requireOriginReview` が on の Team では Run の開始・再開・引き継ぎが、確かめていない社外由来の Work Item を
   `409` の reason `not_ready`（pointer `/origin`）で拒みます。developer export の行にも `origin` を出します。連携先の同期で
-  タイトルか説明が変わると確かめた記録が外れ、`member` の Work Item は `imported`（`connector`）になります（社外由来の `kind`・`channel` はそのまま）。`PATCH /api/v1/work-items/{workItemId}` は `origin`・`originReviewed` を `400` で拒みます
+  タイトルか説明が変わると確かめた記録が外れ、`member` の Work Item は `imported`（`connector`）になります（社外由来の
+  `kind`・`channel` はそのまま）。`PATCH /api/v1/work-items/{workItemId}` がタイトルか説明を変えたときも確かめた記録が外れます
+  （出どころは変えません）。`PATCH /api/v1/work-items/{workItemId}` は `origin`・`originReviewed` を `400` で拒みます
   （#930、ADR 0148）。
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を

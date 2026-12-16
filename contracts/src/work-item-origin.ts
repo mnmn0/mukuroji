@@ -85,6 +85,19 @@ export function deriveConnectorSyncWorkItemOrigin(current: WorkItemOrigin | unde
 }
 
 /**
+ * Origin after a Public API caller rewrites a Work Item's title or description. The caller may be a
+ * service account or an agent, which cannot check text for a person, so an earlier check of external
+ * text lapses; text a member wrote stays the member's.
+ *
+ * @param current - Origin before the update; absent means a member wrote the text.
+ * @returns The origin without a review, or the current origin when it has no review to drop.
+ */
+export function deriveApiTextChangeWorkItemOrigin(current: WorkItemOrigin | undefined): WorkItemOrigin | undefined {
+  if (current === undefined || current.kind === 'member') return current
+  return { kind: current.kind, channel: current.channel }
+}
+
+/**
  * Tells whether a Work Item's text came from outside the Workspace and nobody has checked it yet.
  *
  * @param origin - Work Item origin; absent means a member wrote it.

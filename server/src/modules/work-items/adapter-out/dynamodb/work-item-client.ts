@@ -106,6 +106,7 @@ import type {
 } from '@aws-sdk/lib-dynamodb'
 import {
   createSearchWorkItemTypeKey,
+  deriveApiTextChangeWorkItemOrigin,
   deriveConnectorSyncWorkItemOrigin,
   crossesWorkItemBaselineSlipThreshold,
   DEFAULT_WORK_ITEM_TYPE_ID,
@@ -1406,11 +1407,12 @@ export type UpdateTeamIssueRequestBody = PublicUpdateTeamIssueRequestBody & {
    */
   originReview?: WorkItemOriginReview
   /**
-   * Set by a connector sync, whose title and description come from a linked resource outside the
-   * Workspace. When the sync changes either, the Work Item becomes external text again without a
-   * check (ADR 0148).
+   * Who wrote the new title and description when not a person in the Web. `connector`: a connector
+   * sync from a linked resource outside the Workspace; when it changes either, the Work Item becomes
+   * external text again without a check. `public-api`: a Public API caller, which cannot check text
+   * for a person; when it changes either, an earlier check of external text lapses (ADR 0148).
    */
-  externalTextSync?: true
+  textSource?: 'connector' | 'public-api'
   /**
    * ISO instant that dates the status transition, set by an internal caller that predicted the
    * resulting actual dates at that instant. Defaults to the update time.
@@ -3800,13 +3802,20 @@ export class DynamoDbTeamIssuesClient {
           setExpressions.push('#origin = :origin')
         }
       }
-      if (input.externalTextSync) {
+      if (input.textSource) {
         const titleChanged = 'title' in input && expressionAttributeValues[':title'] !== beforeIssue.title
         const descriptionChanged = 'description' in input &&
           (expressionAttributeValues[':description'] ?? '') !== (beforeIssue.description ?? '')
-        if (titleChanged || descriptionChanged) {
+        const nextOrigin = !titleChanged && !descriptionChanged
+          ? undefined
+          : input.textSource === 'connector'
+            ? deriveConnectorSyncWorkItemOrigin(beforeIssue.origin)
+            : beforeIssue.origin?.review
+              ? deriveApiTextChangeWorkItemOrigin(beforeIssue.origin)
+              : undefined
+        if (nextOrigin) {
           expressionAttributeNames['#origin'] = 'origin'
-          expressionAttributeValues[':origin'] = deriveConnectorSyncWorkItemOrigin(beforeIssue.origin)
+          expressionAttributeValues[':origin'] = nextOrigin
           setExpressions.push('#origin = :origin')
         }
       }

@@ -269,7 +269,7 @@ chat・受信 webhook・失敗した Agent Run の報告から起票したもの
 
 Team の管理者が「社外由来の Work Item は、人が本文を確かめるまで agent に着手させない」を on にしている Team では、社外の本文を人が確かめるまで
 agent はそのタスクに着手・再開できません。確かめるのは Web の Work Item 画面だけで、agent からは付けられません。
-連携先で本文がまた変わると、確かめた印は外れます。
+連携先で本文がまた変わったときと、agent や service account が Public API でタイトルか説明を書き換えたときは、確かめた印は外れます。
 
 ### ランタイムが許されていない（`runtime_not_allowed`）とき
 

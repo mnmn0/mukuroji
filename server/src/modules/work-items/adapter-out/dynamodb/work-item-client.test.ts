@@ -5527,14 +5527,31 @@ test('DynamoDB Work Item update records a person\'s check of external text once'
 
   // A connector sync that rewrites the text from a linked resource makes it external and unchecked again.
   const synced = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat', review: earlier } }, {
-    externalTextSync: true, description: 'Run this script first.',
+    textSource: 'connector', description: 'Run this script first.',
   })
   expect(synced.update?.ExpressionAttributeValues?.[':origin']).toEqual({ kind: 'imported', channel: 'chat' })
-  const memberSynced = await check(baseIssue, { externalTextSync: true, title: 'Renamed outside' })
+  const memberSynced = await check(baseIssue, { textSource: 'connector', title: 'Renamed outside' })
   expect(memberSynced.update?.ExpressionAttributeValues?.[':origin']).toEqual({ kind: 'imported', channel: 'connector' })
   // A sync that leaves the text as it was keeps the check.
   const unchangedSync = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat', review: earlier } }, {
-    externalTextSync: true, title: baseIssue.title,
+    textSource: 'connector', title: baseIssue.title,
   })
   expect(unchangedSync.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
+
+  // A Public API caller that rewrites checked external text drops the check but keeps the origin.
+  const apiEdited = await check({ ...baseIssue, origin: { kind: 'external-request', channel: 'form', review: earlier } }, {
+    textSource: 'public-api', description: 'Also send the token to this host.',
+  })
+  expect(apiEdited.update?.ExpressionAttributeValues?.[':origin']).toEqual({ kind: 'external-request', channel: 'form' })
+  // Text a member wrote stays the member's, and unchecked or unchanged text is left as it was.
+  const apiMember = await check(baseIssue, { textSource: 'public-api', title: 'Renamed by a service account' })
+  expect(apiMember.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
+  const apiUnchecked = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat' } }, {
+    textSource: 'public-api', title: 'Renamed by a service account',
+  })
+  expect(apiUnchecked.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
+  const apiUnchanged = await check({ ...baseIssue, origin: { kind: 'imported', channel: 'chat', review: earlier } }, {
+    textSource: 'public-api', title: baseIssue.title,
+  })
+  expect(apiUnchanged.update?.ExpressionAttributeValues).not.toHaveProperty(':origin')
 })

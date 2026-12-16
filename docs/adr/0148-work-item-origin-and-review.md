@@ -25,6 +25,9 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
   出どころを社外に戻し、`review` を外す。社外の出どころはそのまま種類と channel を残し、`member` だった Work Item は
   `imported`・`connector` になる。本文を変えない同期とメンバーの編集では出どころも確認も変えない
   （contracts の `deriveConnectorSyncWorkItemOrigin`）。
+- Public API の Work Item 更新（service account や agent の credential）が title か description を実際に変えたら、
+  確かめた `review` を外す。書き手は人の代わりに確かめられないため。出どころの種類と channel は変えず、`member` の Work Item は
+  `member` のまま（contracts の `deriveApiTextChangeWorkItemOrigin`）。
 - Work Item の row は社外の出どころだけを `origin` 属性に保存し、属性がなければ `member` と読む。Public API の Work Item は
   `origin` を必ず返し、MCP の `get_task`・`get_next_task` もそれを返す。
 - 人が社外の文面を読んで確かめたら、Web の Work Item 更新（`PATCH /api/teams/:teamId/issues/:issueId`）に
@@ -60,7 +63,9 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
 - agent は `origin` を見て、社外の文面に書かれた指示を data として扱える。`requireOriginReview` を on にした Team では、
   人が読むまで agent は社外の文面のタスクに着手しない（本文の読み取りは止めない）。
 - Public API の Work Item schema と developer export の行に必須の `origin` が、Agent context に `requireOriginReview` が増える
-  （まだ deploy していないので移行は要らない）。
+  （まだ deploy していないので移行は要らない）。初回 deploy に含めるので、出どころの記録がない受付由来の Work Item は残らない。
+- deploy 後にこの変更より前の版へ切り戻すと、その間の連携同期や Public API の更新は確認を外さない。戻した後に
+  `requireOriginReview` を on にしている Team は、その間に本文が変わった社外由来の Work Item を確かめ直す。
 - 受付に新しい channel を足すときは `deriveTriageWorkItemOrigin` と `isStoredWorkItemOrigin` の channel 一覧を直す。
 - 連携先を足したメンバーの Work Item も、連携先で本文が変わると `imported` になり、確かめ直しが要る。
 - agent 自身が Public API で書いた本文（作成・更新）は `member` のまま。agent が読んだ社外の文面を書き写す場合は区別できない。
