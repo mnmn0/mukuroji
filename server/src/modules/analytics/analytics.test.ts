@@ -680,6 +680,9 @@ describe('Analytics metric engine', () => {
       'evm-spi': null,
       'evm-cpi': null,
       'evm-eac': null,
+      'investment-person-months': null,
+      'investment-share': null,
+      'investment-cost': null,
       // 96 unstarted and started hours of the completed Item and 144 started hours of the active one.
       'status-time': 240,
     })
@@ -1988,10 +1991,11 @@ describe('Analytics metric engine', () => {
       to: '2026-03-31T23:59:59.999Z',
     }
     const asOf = '2026-03-24T09:30:00.000Z'
-    // Earned value is measured per Project at the as-of date, so it has no calendar chart.
+    // Earned value is measured per Project at the as-of date and investment time per Team for the
+    // period, so neither has a calendar chart.
     const metrics = (Object.keys(ANALYTICS_METRIC_DEFINITIONS) as Array<
       keyof typeof ANALYTICS_METRIC_DEFINITIONS
-    >).filter((metric) => !metric.startsWith('evm-'))
+    >).filter((metric) => !metric.startsWith('evm-') && !metric.startsWith('investment-'))
     const query = createQuery([
       ...metrics.map((metric) => ({
         id: `chart-${metric}`,
