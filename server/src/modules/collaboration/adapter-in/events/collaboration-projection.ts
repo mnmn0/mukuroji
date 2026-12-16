@@ -3086,8 +3086,8 @@ async function isEligibleRecipient(
   // Project, as the budget report and expense endpoints require (ADR 0105). A Work Item's AI cost
   // limit notice asks its recipient to raise the limit, so anyone but the current assignee must still
   // manage the Work Item as the limit endpoint requires: `teams.manage` on its Team, or
-  // `projects.manage` on its Project (on every Project of the Team without one) (ADR 0149). The
-  // Enterprise check below evaluates each permission on its own resource.
+  // `projects.manage` on its Project when it has one, together with `work-items.write` on the Work
+  // Item (ADR 0149). The Enterprise check below evaluates each permission on its own resource.
   const costLimitManagerRecipient = isCostLimitManagerRecipient(event, memberKey)
   const contentPermissions: readonly EnterprisePermissionId[] = selectedWorkspaceRecipient ? ['workspace.read']
     : event.eventType.startsWith('approval.') ? ['files.read']
@@ -3203,20 +3203,17 @@ async function isEligibleRecipient(
           [permission],
         ).allowed
       }
-      // A Team manager also manages a Work Item of a Project; without a Project, a manager of every
-      // Project of the Team does too. A legacy owner-less Project scope counts only while no other
-      // Team has a Project with the same ID (ADR 0028).
-      const teamProjectIds = costLimitManagerRecipient && event.projectId === undefined && event.teamId !== undefined
-        ? listActiveTeamProjectIds(event.teamId, directoryItems)
-        : []
-      const managesThroughOtherScope = costLimitManagerRecipient && event.teamId !== undefined && (
-        event.projectId !== undefined
-          ? allowsCostLimitScope(undefined, 'teams.manage')
-          : teamProjectIds.length > 0 && teamProjectIds.every((projectId) => allowsCostLimitScope(projectId, 'projects.manage'))
-      )
+      // A Team manager also manages a Work Item of a Project. Without a Project, the limit endpoint
+      // reads an Enterprise role only through `teams.manage` on the Team, so managing every Project of
+      // the Team is not enough.
+      const managesThroughOtherScope = costLimitManagerRecipient && event.teamId !== undefined &&
+        event.projectId !== undefined && allowsCostLimitScope(undefined, 'teams.manage')
+      // The limit endpoint's routes also require `work-items.write` on the Work Item. A legacy
+      // owner-less Project scope counts only while no other Team has a Project with the same ID (ADR 0028).
+      const writesWorkItem = !costLimitManagerRecipient || allowsCostLimitScope(event.projectId, 'work-items.write')
       enterpriseAuthorization = {
         authoritative: authorizations.some((authorization) => authorization.authoritative),
-        allowed: managesThroughOtherScope || authorizations.some((authorization) => authorization.allowed),
+        allowed: writesWorkItem && (managesThroughOtherScope || authorizations.some((authorization) => authorization.allowed)),
       }
     }
   }

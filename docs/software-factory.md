@@ -599,19 +599,24 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   watcher に配信される。
 - 閉鎖中の Workspace には停滞を通知しない。event の transaction に Workspace が active である条件を含める。
 - AI 費用上限の通知（ADR 0149）は `notifyAssigneeOfRunEvents` に関係なく送る。次の Run は断られるので、知らせない
-  選択肢を置かない。宛先は担当者と、Work Item の Project の manager（Team manager はすべての Project の manager
-  なのでここに入る。Enterprise の `projects.manage` を Team または Project に持つ member も含む）。Project のない
-  Work Item では Team のすべての Project を管理する manager に送る。どちらの場合も、Enterprise の `teams.manage` を
-  Team に持つ member は上限を変えられる Team manager なので宛先に入れる。Project が 1 つもない Team でも同じ。
-  Enterprise の role が決める member は、その role が Project を管理するあいだだけ manager として数え、manager 行が
-  残っていても role が読むだけなら送らない（予算の閾値通知と同じ、ADR 0105）。Workspace 管理者には送らない。
+  選択肢を置かない。宛先は担当者と、上限の endpoint で上限を変えられる manager だけにする。Project のある Work
+  Item では Project の manager（Team manager はすべての Project の manager なのでここに入る。Enterprise の
+  `projects.manage` を Team または Project に持つ member も含む）。Project のない Work Item では、Enterprise の
+  role が決めない member のうち Team のすべての Project に manager 行を持つ member に送る。endpoint は Project のない
+  Work Item で Enterprise の role を Team の `teams.manage` でしか読まないので、すべての Project の
+  `projects.manage` を持つだけの member には送らない。どちらの場合も、Enterprise の `teams.manage` を Team に持つ
+  member は上限を変えられる Team manager なので宛先に入れる。Project が 1 つもない Team でも同じ。endpoint の
+  route は Work Item の `work-items.write` も求めるので、Enterprise の role で manager になる member は、Work Item を
+  書ける role を持つときだけ宛先に入れる。Enterprise の role が決める member は、その role が Project を管理する
+  あいだだけ manager として数え、manager 行が残っていても role が読むだけなら送らない（予算の閾値通知と同じ、
+  ADR 0105）。Workspace 管理者には送らない。
   投影と外部 channel への配信の前には、宛先がまだ上限を変えられることを確かめる。今の担当者は Work Item を
   読めればよい。それ以外の宛先は、Enterprise の role が決める member なら Project の `projects.manage` か Team の
-  `teams.manage`（Project のない Work Item では Team の `teams.manage` か、Team のすべての Project の
-  `projects.manage`）を、role が決めない member なら Project の manager 行（Project のない Work Item では Team の
-  すべての Project の manager 行）を今も持つ必要がある。上限の endpoint と同じく、Project の範囲に付けた role の
-  `teams.manage` は数えず、Team を記録していない古い Project の範囲は、同じ ID の Project がほかの Team にない
-  ときだけ数える（ADR 0028）。sign-in の group に割り当てた role はこの確認で group を
+  `teams.manage`（Project のない Work Item では Team の `teams.manage`）と、Work Item の `work-items.write` を、
+  role が決めない member なら Project の manager 行（Project のない Work Item では Team のすべての Project の
+  manager 行）を今も持つ必要がある。上限の endpoint と同じく、Project の範囲に付けた role の `teams.manage` は
+  数えず、Team を記録していない古い Project の範囲は、同じ ID の Project がほかの Team にないときだけ数える
+  （ADR 0028）。sign-in の group に割り当てた role はこの確認で group を
   読んで判定するので、宛先を選ぶときに role が読むだけと分からず残った manager 行の member にも届かない。manager 行の
   ない Enterprise の manager には届く。
   event の actor は system（`system:agent-run-cost-limit`）なので、担当者本人にも actor の例外なしで届き、

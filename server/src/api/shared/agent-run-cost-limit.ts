@@ -11,14 +11,18 @@ import {
   type StoredAgentRun,
   type WorkItemAgentCostRunCheckpoint,
 } from '../../modules/agent-runs'
-import type { AgentSettings, EnterpriseIdentitySnapshot } from '@mukuroji/contracts'
+import type { AgentSettings, EnterpriseIdentitySnapshot, EnterprisePermissionId } from '@mukuroji/contracts'
 import {
   createMutationAuditContext,
   createMutationAuditEventPut,
   getConfiguredAuditTableName,
 } from '../../modules/audit/audit'
 import { ProjectDataError } from '../../modules/directory'
-import { listEffectiveProjectManagerKeys, listEnterpriseTeamManagerKeys } from '../../modules/enterprise-identity'
+import {
+  evaluateEnterpriseProjectManager,
+  listEffectiveProjectManagerKeys,
+  listEnterpriseTeamManagerKeys,
+} from '../../modules/enterprise-identity'
 import { createTeamIssueDeepLink } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from './agent-run-access'
 import { workItemDependencies, workspaceDependencies } from './app-dependencies'
@@ -112,41 +116,89 @@ function normalizeMemberKey(memberKey: string): string {
 }
 
 /**
- * Reads the managers of one Project that may be told (ADR 0105): its manager rows and the members an
- * Enterprise role makes its managers, Team-wide roles included. A member an Enterprise role governs
- * counts only while that role manages the Project, whatever their manager row says. A manager row whose
- * standing depends on sign-in groups is kept here; the notification projection, which reads those
- * groups, drops the member unless their role still manages the Work Item.
+ * Permission the limit endpoint's PUT route requires on the Work Item besides a manager's standing, so
+ * a manager is told only while their Enterprise role also lets them save the limit (ADR 0149).
+ */
+const costLimitWritePermissions: readonly EnterprisePermissionId[] = ['work-items.write']
+
+/**
+ * Reads the member keys of one Project's manager rows.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
- * @param snapshot - Enterprise state of the Workspace.
- * @returns Normalized member keys; none for a Project archived meanwhile.
+ * @returns The member keys; none for a Project archived meanwhile.
  */
-async function readProjectManagerKeys(
-  directoryId: string,
-  teamId: string,
-  projectId: string,
-  snapshot: EnterpriseIdentitySnapshot,
-): Promise<Set<string>> {
+async function readProjectManagerRowKeys(directoryId: string, teamId: string, projectId: string): Promise<string[]> {
   try {
     const { members } = await workspaceDependencies.projectDirectory.getProjectMembers(directoryId, projectId, teamId)
-    const legacyManagerKeys = members.filter((member) => member.role === 'manager').map((member) => member.id)
-    return new Set(listEffectiveProjectManagerKeys(snapshot, teamId, projectId, legacyManagerKeys))
+    return members.filter((member) => member.role === 'manager').map((member) => member.id)
   } catch (error) {
-    if (error instanceof ProjectDataError && error.status === 404) return new Set()
+    if (error instanceof ProjectDataError && error.status === 404) return []
     throw error
   }
 }
 
 /**
+ * Reads the managers of a Work Item's Project who may raise its limit (ADR 0105): its manager rows and
+ * the members an Enterprise role makes its managers, Team-wide roles included. A member an Enterprise
+ * role governs counts only while that role manages the Project and writes its Work Items, whatever their
+ * manager row says. A manager row whose standing depends on sign-in groups is kept here; the
+ * notification projection, which reads those groups, drops the member unless their role still manages
+ * the Work Item.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project ID.
+ * @param snapshot - Enterprise state of the Workspace.
+ * @returns Member keys.
+ */
+async function readProjectCostLimitManagerKeys(
+  directoryId: string,
+  teamId: string,
+  projectId: string,
+  snapshot: EnterpriseIdentitySnapshot,
+): Promise<string[]> {
+  const rowKeys = await readProjectManagerRowKeys(directoryId, teamId, projectId)
+  return listEffectiveProjectManagerKeys(snapshot, teamId, projectId, rowKeys, { alsoRequired: costLimitWritePermissions })
+}
+
+/**
+ * Reads the members whose manager rows on every Project of the Team let them raise the limit of a Work
+ * Item without a Project. The limit endpoint accepts such a member only by their manager rows: a member
+ * an Enterprise role governs needs `teams.manage` on the Team, however many Projects the role manages,
+ * so their rows do not count. A row whose standing depends on sign-in groups is kept for the
+ * notification projection to judge.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param snapshot - Enterprise state of the Workspace.
+ * @returns Normalized member keys; none while the Team has no Project.
+ */
+async function readEveryProjectManagerRowKeys(
+  directoryId: string,
+  teamId: string,
+  snapshot: EnterpriseIdentitySnapshot,
+): Promise<string[]> {
+  const projectIds = (await workspaceDependencies.projectDirectory.getProjectDirectory(directoryId, 'ja')).teams
+    .find((team) => team.id === teamId)?.projects.map((project) => project.id) ?? []
+  const rowSets = await Promise.all(projectIds.map(async (projectId) =>
+    new Set((await readProjectManagerRowKeys(directoryId, teamId, projectId)).map(normalizeMemberKey).filter((memberKey) => {
+      const status = evaluateEnterpriseProjectManager(snapshot, memberKey, teamId, projectId)
+      return status === 'not-governed' || status === 'unknown'
+    }))))
+  const [first = new Set<string>(), ...others] = rowSets
+  return [...first].filter((memberKey) => others.every((rowSet) => rowSet.has(memberKey)))
+}
+
+/**
  * Lists whom a new mark tells (ADR 0149): the Work Item's assignee, and the managers who may raise its
  * limit. For a Work Item in a Project they are the Project's managers, the Team's managers among them;
- * for a Work Item without a Project they are the Team's managers, who manage every Project of the Team.
- * A member an Enterprise `teams.manage` grant at the Team makes its manager may raise any Work Item's
- * limit, so they are told in both cases, also while the Team has no Project. Workspace administrators
- * are not told, so the Workspace is not flooded.
+ * for a Work Item without a Project they are the members with a manager row on every Project of the
+ * Team whom no Enterprise role governs. A member an Enterprise `teams.manage` grant at the Team makes
+ * its manager may raise any Work Item's limit, so they are told in both cases, also while the Team has
+ * no Project. An Enterprise manager is told only while their roles also write Work Items, as the limit
+ * endpoint requires. Workspace administrators are not told, so the Workspace is not flooded.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -154,16 +206,12 @@ async function readProjectManagerKeys(
  * @returns Member keys without blanks or repeats.
  */
 async function readWorkItemCostLimitRecipients(directoryId: string, teamId: string, workItem: WorkItemAgentCostSubject): Promise<string[]> {
-  const projectIds = workItem.projectId !== undefined
-    ? [workItem.projectId]
-    : (await workspaceDependencies.projectDirectory.getProjectDirectory(directoryId, 'ja')).teams
-      .find((team) => team.id === teamId)?.projects.map((project) => project.id) ?? []
   const snapshot = await workspaceDependencies.enterpriseIdentity.read.getSnapshot(directoryId)
-  const managerSets = await Promise.all(projectIds.map((projectId) =>
-    readProjectManagerKeys(directoryId, teamId, projectId, snapshot)))
-  const [first = new Set<string>(), ...others] = managerSets
-  const managers = [...first].filter((memberKey) => others.every((managerSet) => managerSet.has(memberKey)))
-  return [...new Set([workItem.assigneeUserId ?? '', ...managers, ...listEnterpriseTeamManagerKeys(snapshot, teamId)].map(normalizeMemberKey))]
+  const managers = workItem.projectId !== undefined
+    ? await readProjectCostLimitManagerKeys(directoryId, teamId, workItem.projectId, snapshot)
+    : await readEveryProjectManagerRowKeys(directoryId, teamId, snapshot)
+  const teamManagers = listEnterpriseTeamManagerKeys(snapshot, teamId, { alsoRequired: costLimitWritePermissions })
+  return [...new Set([workItem.assigneeUserId ?? '', ...managers, ...teamManagers].map(normalizeMemberKey))]
     .filter((memberKey) => memberKey !== '')
 }
 

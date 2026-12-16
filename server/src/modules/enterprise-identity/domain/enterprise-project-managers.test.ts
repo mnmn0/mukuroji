@@ -76,6 +76,8 @@ test('lists members whose role manages the Team itself, once each', () => {
     ],
   } satisfies Pick<EnterpriseIdentitySnapshot, 'customRoles' | 'roleAssignments'>
   expect(listEnterpriseTeamManagerKeys(snapshot, 't')).toEqual(['lead@example.com', 'custom@example.com'])
+  // The custom role manages the Team but cannot write Work Items, so requiring that leaves it out.
+  expect(listEnterpriseTeamManagerKeys(snapshot, 't', { alsoRequired: ['work-items.write'] })).toEqual(['lead@example.com'])
 })
 
 test('evaluates a member against the Enterprise roles that govern them', () => {
@@ -88,6 +90,16 @@ test('evaluates a member against the Enterprise roles that govern them', () => {
   expect(evaluateEnterpriseProjectManager(snapshot([assignment('a@example.com')]), 'A@example.com', 't', 'p')).toBe('manager')
   expect(evaluateEnterpriseProjectManager(snapshot([assignment('a@example.com', { roleId: 'project:viewer' })]), 'a@example.com', 't', 'p')).toBe('not-manager')
   expect(evaluateEnterpriseProjectManager(snapshot([assignment('a@example.com')]), 'a@example.com', 'other', 'p')).toBe('not-manager')
+  // A further required permission is checked on its own, so another role of the member may grant it.
+  const steward = (extra: EnterpriseRoleAssignment[]): EnterpriseIdentitySnapshot => ({
+    ...snapshot([assignment('a@example.com', { roleId: 'custom:steward' }), ...extra]),
+    customRoles: [{ workspaceId: 'w', roleId: 'custom:steward', name: 'Steward', permissions: ['projects.read', 'projects.manage'],
+      guestAssignable: false, revision: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }],
+  })
+  expect(evaluateEnterpriseProjectManager(steward([]), 'a@example.com', 't', 'p')).toBe('manager')
+  expect(evaluateEnterpriseProjectManager(steward([]), 'a@example.com', 't', 'p', ['work-items.write'])).toBe('not-manager')
+  expect(evaluateEnterpriseProjectManager(steward([assignment('a@example.com', { roleId: 'project:member' })]), 'a@example.com', 't', 'p', ['work-items.write']))
+    .toBe('manager')
   // A role given to a group that only a sign-in reveals could change either answer.
   const group = assignment('group-1', { principalKind: 'directory-group' })
   expect(evaluateEnterpriseProjectManager(snapshot([group]), 'a@example.com', 't', 'p')).toBe('unknown')

@@ -3515,6 +3515,8 @@ describe('collaboration projection pure helpers', () => {
       ['team-lead@example.com', ['team-leads']],
       ['project-team-manage@example.com', ['project-team-manage']],
       ['owner-less-lead@example.com', ['owner-less-leads']],
+      ['steward@example.com', ['stewards']],
+      ['team-steward@example.com', ['team-stewards']],
     ])
     const groups = spyOn(CognitoIdentityProviderClient.prototype, 'send').mockImplementation(async (command) => {
       if (!(command instanceof AdminListGroupsForUserCommand)) throw new Error('Unexpected Cognito command')
@@ -3567,10 +3569,23 @@ describe('collaboration projection pure helpers', () => {
         { workspaceId: 'workspace-1', assignmentId: 'owner-less-leads', principalKind: 'directory-group',
           principalId: 'owner-less-leads', roleId: 'project:manager', source: 'direct',
           scope: { workspaceId: 'workspace-1', kind: 'project', targetId: 'platform' } },
+        // Manage roles without `work-items.write` cannot save the limit, on the Project or on the Team.
+        { workspaceId: 'workspace-1', assignmentId: 'stewards', principalKind: 'directory-group', principalId: 'stewards',
+          roleId: 'custom:project-steward', source: 'direct', scope: projectScope },
+        { workspaceId: 'workspace-1', assignmentId: 'team-stewards', principalKind: 'directory-group', principalId: 'team-stewards',
+          roleId: 'custom:team-steward', source: 'direct', scope: { workspaceId: 'workspace-1', kind: 'team', targetId: 'core' } },
       ],
-      customRoles: [{ workspaceId: 'workspace-1', roleId: 'custom:team-manage', name: 'Team manage',
-        permissions: ['work-items.read', 'teams.manage'], guestAssignable: false, revision: 1,
-        createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' }],
+      customRoles: [
+        { workspaceId: 'workspace-1', roleId: 'custom:team-manage', name: 'Team manage',
+          permissions: ['work-items.read', 'teams.manage'], guestAssignable: false, revision: 1,
+          createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+        { workspaceId: 'workspace-1', roleId: 'custom:project-steward', name: 'Project steward',
+          permissions: ['projects.read', 'projects.manage', 'work-items.read'], guestAssignable: false, revision: 1,
+          createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+        { workspaceId: 'workspace-1', roleId: 'custom:team-steward', name: 'Team steward',
+          permissions: ['teams.read', 'teams.manage', 'work-items.read'], guestAssignable: false, revision: 1,
+          createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+      ],
     })
     const dependencies = {
       deletedFileCleanup: { readFile: async () => undefined, queryRows: async () => [], tagDeletedObjectVersion: async () => {}, expireMetadata: async () => {} },
@@ -3578,7 +3593,8 @@ describe('collaboration projection pure helpers', () => {
       enterpriseIdentity: { getSnapshot: async () => snapshot },
     }
     const recipients = ['assignee@example.com', 'stale-manager@example.com', 'lead@example.com', 'team-lead@example.com',
-      'row-manager@example.com', 'row-member@example.com', 'project-team-manage@example.com', 'owner-less-lead@example.com']
+      'row-manager@example.com', 'row-member@example.com', 'project-team-manage@example.com', 'owner-less-lead@example.com',
+      'steward@example.com', 'team-steward@example.com']
     /**
      * Builds the stream record of a cost limit notice of the Work Item to every candidate recipient.
      *
@@ -3612,26 +3628,26 @@ describe('collaboration projection pure helpers', () => {
     }
     try {
       // The assignee only reads the Work Item; a stale manager row does not outrank a reading role.
-      // A Project-scoped role with `teams.manage` alone does not manage the Work Item.
+      // A Project-scoped role with `teams.manage` alone does not manage the Work Item, and a manage
+      // role that cannot write Work Items cannot save the limit.
       expect(await project('in-project')).toEqual(['assignee@example.com', 'lead@example.com',
         'owner-less-lead@example.com', 'row-manager@example.com', 'team-lead@example.com'])
 
-      // Without a Project, the managers of every Project of the Team and the Team managers remain. The
-      // assignee's role reads only the Project, so it no longer reads the Work Item.
+      // Without a Project, the Team managers and the members whose manager rows cover every Project of
+      // the Team remain. An Enterprise role that manages every Project but not the Team does not count,
+      // as the limit endpoint requires `teams.manage` on the Team. The assignee's role reads only the
+      // Project, so it no longer reads the Work Item.
       const { assignedProjectId: _project, directoryProjectId: _directoryProject, ...projectless } = workItem
       workItem = projectless
-      expect(await project('without-project')).toEqual(
-        ['lead@example.com', 'owner-less-lead@example.com', 'row-manager@example.com', 'team-lead@example.com'])
+      expect(await project('without-project')).toEqual(['row-manager@example.com', 'team-lead@example.com'])
 
       // A reader who is no longer the assignee is not told.
       workItem = { ...workItem, assigneeUserId: 'row-member@example.com' }
-      expect(await project('reassigned')).toEqual(['lead@example.com', 'owner-less-lead@example.com',
-        'row-manager@example.com', 'row-member@example.com', 'team-lead@example.com'])
+      expect(await project('reassigned')).toEqual(['row-manager@example.com', 'row-member@example.com', 'team-lead@example.com'])
 
-      // Once another Team has a Project with the same ID, neither the owner-less Project scope nor the
-      // manager row names this Team's Project.
+      // Once another Team has a Project with the same ID, the manager row no longer names this Team's Project.
       directory.push({ entryType: 'project', teamId: 'other', projectId: 'platform' })
-      expect(await project('duplicate-project')).toEqual(['lead@example.com', 'row-member@example.com', 'team-lead@example.com'])
+      expect(await project('duplicate-project')).toEqual(['row-member@example.com', 'team-lead@example.com'])
     } finally {
       send.mockRestore()
       groups.mockRestore()
@@ -3714,13 +3730,13 @@ describe('collaboration projection pure helpers', () => {
       workItem = { ...workItem, assigneeUserId: 'someone-else@example.com' }
       expect(await delivered()).toEqual(['lead@example.com'])
 
-      // Without a Project, the Team's reader still sees their own Work Item, and the manager of every
-      // Project of the Team manages it.
+      // Without a Project, the Team's reader still sees their own Work Item, but an Enterprise manager of
+      // every Project of the Team who does not manage the Team cannot save its limit.
       const { assignedProjectId: _project, directoryProjectId: _directoryProject, ...projectless } = workItem
       workItem = { ...projectless, assigneeUserId: 'assignee@example.com' }
-      expect(await delivered()).toEqual(['assignee@example.com', 'lead@example.com'])
+      expect(await delivered()).toEqual(['assignee@example.com'])
       workItem = { ...workItem, assigneeUserId: 'someone-else@example.com' }
-      expect(await delivered()).toEqual(['lead@example.com'])
+      expect(await delivered()).toEqual([])
     } finally {
       send.mockRestore()
       groups.mockRestore()
