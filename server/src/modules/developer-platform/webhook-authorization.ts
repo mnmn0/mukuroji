@@ -2,9 +2,8 @@ import {
   AdminListGroupsForUserCommand,
   CognitoIdentityProviderClient,
 } from '@aws-sdk/client-cognito-identity-provider'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
 } from '@aws-sdk/lib-dynamodb'
@@ -33,6 +32,8 @@ import {
   type WorkspaceRole,
 } from '../workspace-access'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /** Webhook subscription 作成者の現在 Team access を検証する境界です。 */
 export interface WebhookSubscriptionAuthorizer {
@@ -898,7 +899,7 @@ function createDocumentClient() {
   const endpoint = environment.DYNAMODB_ENDPOINT ??
     environment.AWS_ENDPOINT_URL_DYNAMODB ??
     environment.AWS_ENDPOINT_URL
-  const client = new DynamoDBClient({
+  const client = createDynamoDbSdkClient({
     region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'ap-northeast-1',
     ...(endpoint
       ? {
@@ -910,14 +911,14 @@ function createDocumentClient() {
         }
       : {}),
   })
-  return DynamoDBDocumentClient.from(client, {
+  return wrapDynamoDbDocumentClient(client, {
     marshallOptions: { removeUndefinedValues: true },
   })
 }
 
 function createCognitoClient() {
   const environment = loadServerConfig().environment
-  return new CognitoIdentityProviderClient({
+  return createAwsSdkClient(CognitoIdentityProviderClient, {
     region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'ap-northeast-1',
   })
 }

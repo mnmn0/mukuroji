@@ -72,6 +72,7 @@ import {
   normalizeFileContentType,
 } from './file-content-type'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /** Re-exports the production File upload ceiling for existing Files consumers. */
 export { FILE_UPLOAD_MAX_SIZE_BYTES } from '../file-upload-policy'
@@ -3597,7 +3598,7 @@ export function createDefaultFileProofingClient(
   const documentClient =
     createPlanningRevisionFenceWriterDynamoDbDocumentClient(dynamoDbClient)
   const s3Endpoint = readEnvironment('AWS_ENDPOINT_URL_S3') ?? readEnvironment('AWS_ENDPOINT_URL')
-  const s3Client = new S3Client({
+  const s3Client = createAwsSdkClient(S3Client, {
     ...createAwsClientConfiguration(s3Endpoint),
     forcePathStyle: Boolean(s3Endpoint),
     requestChecksumCalculation: 'WHEN_REQUIRED',
