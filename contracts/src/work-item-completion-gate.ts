@@ -167,14 +167,28 @@ export type WorkItemCompletionGatePullRequests = {
  *
  * @param response - Artifact statuses of the Work Item.
  * @param now - Time of the read.
+ * @param options - Judging options.
+ * @param options.finalStatusesExpire - Counts a stale merged, passing, and approved pull request as
+ * unverified too. The server's Gate reads those again, so one it could not read again, such as after
+ * the Workspace's last connector was removed, is not judged on an old result.
  * @returns The pull requests to judge.
  */
 export function readWorkItemCompletionGatePullRequests(
   response: Pick<WorkItemArtifactStatusesResponse, 'items' | 'incomplete' | 'unrecognizedCount'>,
   now: Date,
+  options: { finalStatusesExpire?: boolean } = {},
 ): WorkItemCompletionGatePullRequests {
+  /**
+   * Checks whether a verified status is too old to judge.
+   *
+   * @param item - Verified status.
+   * @returns True when the status counts as unverified.
+   */
+  const expired = (item: AgentRunArtifactStatus): boolean => options.finalStatusesExpire === true
+    ? now.getTime() - Date.parse(item.checkedAt) >= AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS
+    : isStaleAgentRunArtifactStatus(item, now)
   return {
-    items: response.items.map((item) => item.verification === 'verified' && isStaleAgentRunArtifactStatus(item, now)
+    items: response.items.map((item) => item.verification === 'verified' && expired(item)
       ? {
           url: item.url,
           provider: item.provider,

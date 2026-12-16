@@ -39,6 +39,9 @@ agent の自己申告だけで Work Item を完了にできる。
 - merge 済みの pull request は読み直さないとしていたが（ADR 0103）、check が `success` でないもの
   （`pending`・`failure`・`none`）と review が `approved` でないものは、merge 後も読み直す。check の再実行や
   merge 後の承認で `pull-request-checks`・`pull-request-reviews` を満たせるようにする。
+- 完了の判定では、merge 済みで check が `success`、review が `approved` の pull request も、状態が 2 分より古ければ
+  読み直し、読み直せなければ判定に使わない。Workspace の最後の GitHub 接続を外したあとに、保存済みの結果だけで
+  完了できないようにするため。表示の照会は従来どおり読み直さない。
 - 判定した報告の集まりが完了の書き込みまで変わらないことを、Agent Run の table に Work Item ごとの行
   （`agent-run-pr-reports#<workItemId>`、`generation`）で確かめる。`pull-request` を含む report の書き込みは同じ
   transaction でこの行の `generation` を 1 増やす。Gate は report より先にこの行を読み、`required` の pull request

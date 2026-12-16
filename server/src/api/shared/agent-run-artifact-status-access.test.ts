@@ -119,6 +119,22 @@ test('does not read a repository outside the Team allowlist, and never reads a m
   expect(reads).toEqual(['org/allowed', 'org/other'])
 })
 
+test('reads a stale merged pull request again when asked, as the completion Gate does', async () => {
+  let connected = true
+  const deps = dependencies([report(1, ['https://github.com/org/repo/pull/1'])], async () => connected
+    ? { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', review: 'approved' } }
+    : { kind: 'unverified', reason: 'no-connector' })
+  const now = new Date('2026-11-26T01:00:00.000Z')
+  await readWorkItemArtifactStatuses(target, deps, now)
+  connected = false
+  const later = new Date(now.getTime() + 10 * ARTIFACT_STATUS_REFRESH_INTERVAL_MS)
+  // A view keeps the final result, but the Gate's read finds the connector gone.
+  expect((await readWorkItemArtifactStatuses(target, deps, later)).items[0]?.verification).toBe('verified')
+  expect((await readWorkItemArtifactStatuses(target, deps, later, { rereadFinal: true })).items[0]).toMatchObject({
+    verification: 'unverified', unverifiedReason: 'no-connector',
+  })
+})
+
 test('saves the reads that finish within the time budget and leaves the rest for a later view', async () => {
   const deps = {
     ...dependencies([report(1, ['https://github.com/org/fast/pull/1', 'https://github.com/org/slow/pull/2'])], (_workspaceId, reference) =>

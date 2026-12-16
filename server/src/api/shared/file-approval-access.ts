@@ -1057,11 +1057,14 @@ async function readCompletionGatePullRequests(
       { directoryId, teamId, workItemId },
       { agentRuns, statuses: agentRunArtifactStatuses, reader: pullRequestStatusReader },
       now,
+      // A merged pull request is read again too, so a Workspace without a connector cannot complete
+      // on an earlier result.
+      { rereadFinal: true },
     )
     return {
       // A status kept through a provider outage may be out of date, so the Gate does not judge it.
       // Freshness is judged after the read, so a status that went stale while others were read counts too.
-      pullRequests: readWorkItemCompletionGatePullRequests(response, new Date()),
+      pullRequests: readWorkItemCompletionGatePullRequests(response, new Date(), { finalStatusesExpire: true }),
       reportGenerationCheck: agentRuns.createPullRequestReportGenerationCheck(directoryId, teamId, workItemId, generation),
     }
   } catch (error) {
