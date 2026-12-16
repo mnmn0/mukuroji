@@ -803,6 +803,7 @@ export function readUpdateAgentSettingsRequest(
     acceptNewRuns: value.acceptNewRuns !== false,
     artifactRepositories: readArtifactRepositories(value.artifactRepositories),
     ...(workItemCostLimitMicroUsd === undefined ? {} : { workItemCostLimitMicroUsd }),
+    ...(value.workItemCostLimitMicroUsd === undefined ? { keptWorkItemCostLimit: true } : {}),
   }
 }
 
@@ -894,6 +895,11 @@ export type ValidatedAgentSettingsUpdate = Omit<UpdateAgentSettingsRequest, 'wor
    * a retry is not compared on these briefs.
    */
   keptProjectIds?: string[]
+  /**
+   * Whether the AI cost limit was kept from the saved settings because the save omitted it;
+   * a retry is not compared on the limit.
+   */
+  keptWorkItemCostLimit?: boolean
 }
 
 /**

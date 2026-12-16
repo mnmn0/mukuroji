@@ -1498,7 +1498,8 @@ function decodeCursor(cursor: string | undefined, partitionAttribute: string, pa
  */
 export function isSameSettingsSave(saved: AgentSettings, update: ValidatedAgentSettingsUpdate): boolean {
   // Briefs the editor could not see were copied from the settings, not sent, so a retry is matched
-  // on what the editor sent even if another save changed those briefs since.
+  // on what the editor sent even if another save changed those briefs since. An omitted cost limit
+  // was copied the same way, so it is not compared either.
   const kept = new Set(update.keptProjectIds ?? [])
   const savedProjects = Object.keys(saved.projectBriefs).filter((projectId) => !kept.has(projectId))
   const updateProjects = Object.keys(update.projectBriefs).filter((projectId) => !kept.has(projectId))
@@ -1516,7 +1517,7 @@ export function isSameSettingsSave(saved: AgentSettings, update: ValidatedAgentS
     saved.acceptNewRuns === update.acceptNewRuns &&
     saved.artifactRepositories.length === update.artifactRepositories.length &&
     saved.artifactRepositories.every((repository, index) => repository === update.artifactRepositories[index]) &&
-    saved.workItemCostLimitMicroUsd === update.workItemCostLimitMicroUsd &&
+    (update.keptWorkItemCostLimit === true || saved.workItemCostLimitMicroUsd === update.workItemCostLimitMicroUsd) &&
     saved.acceptanceCriteriaFieldId === update.acceptanceCriteriaFieldId &&
     saved.brief === update.brief &&
     savedProjects.length === updateProjects.length &&

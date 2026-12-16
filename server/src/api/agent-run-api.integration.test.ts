@@ -4310,6 +4310,14 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await saveWith(2, {})).toBe(5_000_000)
     // A number replaces it, and null removes it.
     expect(await saveWith(3, { workItemCostLimitMicroUsd: 7_000_000 })).toBe(7_000_000)
+    // A retry of the save that omitted the limit still replays once another save changed the limit.
+    const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
+      method: 'PUT',
+      headers: { ...headers, 'Idempotency-Key': 'cost-limit-2' },
+      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false }),
+    })
+    expect(retried.status).toBe(200)
+    expect(await retried.json()).toMatchObject({ revision: 3, workItemCostLimitMicroUsd: 5_000_000 })
     expect(await saveWith(4, { workItemCostLimitMicroUsd: null })).toBeUndefined()
     expect(await saveWith(5, {})).toBeUndefined()
   })

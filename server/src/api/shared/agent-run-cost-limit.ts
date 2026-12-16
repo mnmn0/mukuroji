@@ -62,9 +62,10 @@ const usageReadConcurrency = 10
 /**
  * Comparison of a Work Item's AI cost with its limit: no limit applies or the cost is under it, the
  * cost reached it and this check placed a new mark, the cost reached it and the mark was already
- * there, or the cost read so far is under the limit but the page budget stopped the read before every
- * run was read to its end (`counting`). A check that is still counting saved how far it read, so the
- * next check reads on from there.
+ * there, or the cost is not settled yet (`counting`): the cost read so far is under the limit but the
+ * page budget stopped the read before every run was read to its end, or the cost reached the limit but
+ * the ranges of open runs kept changing while it was being confirmed. A check that is still counting
+ * saved how far it read, so the next check reads on from there.
  */
 export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached' | 'counting'
 
