@@ -178,6 +178,28 @@ test('returns the Work Item another member already made from the element without
   expect(calls.issueCreates).toEqual([])
 })
 
+test('refuses to hand back a Work Item the Document would not accept as the element\'s link', async () => {
+  // The reservation names a Work Item the creator can read, but the Documents relation check,
+  // which the caller's link must pass next, refuses it. Here the ID is not a linkable target.
+  const calls = configureFakeProjectClients(true)
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
+      async findWorkItemConversion() {
+        return { teamId: 'core-team', workItemId: 'web/first' }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'InvalidDocumentRelationTarget' })
+  expect(calls.issueCreates).toEqual([])
+})
+
 test('does not tell a member who cannot edit the Document which Work Item its element became', async () => {
   const calls = configureFakeProjectClients(true)
   setTestAppDependencies({

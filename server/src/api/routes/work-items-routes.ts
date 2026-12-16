@@ -193,6 +193,7 @@ import {
 } from '../shared/constants'
 import { hasCustomerManagementAccess, hasCustomerReadAccess } from '../shared/customer-access'
 import { createWorkItemSearchDocument, workItemSearchWriteOptions } from '../shared/document-access'
+import { toDocumentApiPrincipal, validateDocumentRelationTargets } from '../shared/document-principal'
 import {
   type EnterpriseTeamAccess,
   toCognitoDirectoryErrorResponse,
@@ -6619,6 +6620,15 @@ async function replayDocumentWorkItemConversion(
   })
   if (!detail) return { kind: 'stale', stale: reserved }
   await requireCreatedWorkItemReadable(principal, reserved.teamId, detail.issue.assignedProjectId)
+  // The caller links the returned Work Item to the element, so it must also be a relation target
+  // the Documents write accepts. Otherwise the reservation would hand back a Work Item, possibly
+  // in another Team, that the Document could never link.
+  await validateDocumentRelationTargets(await toDocumentApiPrincipal(principal), [{
+    kind: 'work-item',
+    workItemId: `team/${reserved.teamId}/issue/${reserved.workItemId}`,
+  }]).catch((error: unknown) => {
+    throw toDocumentConversionProjectDataError(error)
+  })
   const response = await hydrateCreateTeamIssueResponse({ issue: detail.issue }, principal.directoryId)
   await repairReplayedWorkItemSearchDocumentBestEffort(
     principal.directoryId,

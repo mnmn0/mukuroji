@@ -50,6 +50,10 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
   2. 予約 row を強い整合性で読む。あれば、その Work Item を返す（Team の設定や要求の値は検査しない）。返す前に、
      作成者がそのドキュメントを今も編集できることを確かめる（編集できない人には、項目がどの Work Item になったかを教えない）。
      さらに ADR 0142 のリプレイと同じく、予約された Team で今の閲覧権限を求め、検索文書を今の行から直す。
+     返した Work Item は呼び出し側がそのまま項目にリンクするので、Documents の保存がリンク先に求める条件
+     （`validateDocumentRelationTargets`。Work Item の Project に役割があること）も同じ時点で確かめ、満たさなければ
+     403 `DocumentRelationTargetDenied` を返す。予約先が別 Team の Work Item でも、リンクできない Work Item を
+     201 で返して予約と Work Item だけが残ることはない。
      応答は 201 で、作成者がほかの人でも、別の Team でも同じ。
   3. なければ、編集権限と項目の存在を確かめて、予約 row を含めて作成する。
   4. 作成の transaction が予約の条件で失敗した（ほかの人が先に確定した）ときは、adapter が 409
@@ -78,7 +82,8 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
 - ページの再読み込みやサインアウトを挟んで作り直しても、項目から作った Work Item にリンクする。利用者ガイドの
   「作り直す前に一覧で確かめる」注意は不要になった。
 - 2 人目は自分が入力したタイトルや担当ではなく、先に作られた Work Item を受け取る。
-- 予約された Work Item を閲覧できない人が変換すると 403 になり、その項目からは作れない。
+- 予約された Work Item を閲覧できない人や、Documents がその Work Item へのリンクを認めない人が変換すると 403 になり、
+  その項目からは作れない。
 - 予約 row はドキュメントや項目が消えても残る（ドキュメントは削除せずアーカイブするため）。Workspace の削除では
   Documents table の Workspace partition ごと消える。
 - 予約 row を消す、または Work Item 以外の変換先を足すときは、新しい ADR を作る。
