@@ -900,6 +900,11 @@ test('Issue #866: keeps the bulk result and its undo when the change empties the
   await page.getByTestId('plan-scope-mine').click()
   await expect(result).toBeVisible()
   await expect(toolbar.getByRole('button', { name: '一括移動', exact: true })).toHaveCount(0)
+  // The move chosen before the switch gives way to editing once a line is selected again.
+  await expect(page.getByTestId('plan-row')).not.toHaveCount(0)
+  await page.getByTestId('plan-row-select').first().check()
+  await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' })).toHaveCount(0)
+  await expect(toolbar.getByRole('button', { name: '一括編集', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await result.getByRole('button', { name: '成功分を取り消す' }).click()
   await expect.poll(() => undone).toEqual(['bulk-operation-1'])
 })
