@@ -318,21 +318,22 @@ export class DynamoDbTriageClient implements TriageClient {
   constructor(options: DynamoDbTriageClientOptions = {}) {
     const environment = loadServerConfig().environment
     const endpoint = getConfiguredDynamoDbEndpoint()
-    const dynamoDbClient = options.dynamoDbClient ?? createDynamoDbSdkClient({
-      region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'us-east-1',
-      ...(endpoint
-        ? {
-            endpoint,
-            credentials: {
-              accessKeyId: environment.AWS_ACCESS_KEY_ID ?? 'test',
-              secretAccessKey: environment.AWS_SECRET_ACCESS_KEY ?? 'test',
-            },
-          }
-        : {}),
-    })
-    this.documentClient = options.documentClient ?? wrapDynamoDbDocumentClient(dynamoDbClient, {
-      marshallOptions: { removeUndefinedValues: true },
-    })
+    // An injected DocumentClient needs no low-level client, so none is built for it.
+    this.documentClient = options.documentClient ?? wrapDynamoDbDocumentClient(
+      options.dynamoDbClient ?? createDynamoDbSdkClient({
+        region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'us-east-1',
+        ...(endpoint
+          ? {
+              endpoint,
+              credentials: {
+                accessKeyId: environment.AWS_ACCESS_KEY_ID ?? 'test',
+                secretAccessKey: environment.AWS_SECRET_ACCESS_KEY ?? 'test',
+              },
+            }
+          : {}),
+      }),
+      { marshallOptions: { removeUndefinedValues: true } },
+    )
     const configuredCustomerTableName = options.customerTableName?.trim() ?? readEnvironment('CUSTOMERS_TABLE_NAME')
     this.customerTableName = configuredCustomerTableName
       ? requireText(configuredCustomerTableName, 'Customer table name', 1_000)

@@ -126,6 +126,12 @@ test('sends onprem DynamoDB requests to the registered compatibility-layer handl
 
   const targets: string[] = []
   const handler = {
+    /**
+     * Records the DynamoDB operation and answers it the way the compatibility layer would.
+     *
+     * @param request - Signed HTTP request built by the SDK.
+     * @returns A ListTables response with one table.
+     */
     async handle(request: { headers: Record<string, string> }) {
       targets.push(request.headers['x-amz-target'] ?? '')
       const body = new TextEncoder().encode(JSON.stringify({ TableNames: ['onprem-table'] }))
@@ -138,7 +144,13 @@ test('sends onprem DynamoDB requests to the registered compatibility-layer handl
         },
       }
     },
+    /** Ignores SDK configuration updates because the fixture has no connection settings. */
     updateHttpClientConfig() {},
+    /**
+     * Reports the fixture's handler settings.
+     *
+     * @returns No settings.
+     */
     httpHandlerConfigs() {
       return {}
     },

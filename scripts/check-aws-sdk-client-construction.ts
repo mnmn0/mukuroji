@@ -39,7 +39,7 @@ export function findAwsSdkClientConstructions(
   source: string,
 ): AwsSdkClientConstructionViolation[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const { clientNames, namespaces } = readAwsSdkImports(file)
+  const { clientNames, namespaces, factoryNames } = readAwsSdkImports(file)
   if (clientNames.size === 0 && namespaces.size === 0) return []
   const entryFile = path.startsWith(CLIENT_ENTRY_DIRECTORY)
   const violations: AwsSdkClientConstructionViolation[] = []
@@ -51,14 +51,20 @@ export function findAwsSdkClientConstructions(
   }
 
   /**
-   * Returns the source text of an expression that names an imported client class, such as
-   * `S3Client` or `s3.S3Client` for a namespace import.
+   * Resolves an expression that names an imported client class, such as `S3Client`, a renamed
+   * import, or `s3.S3Client` for a namespace import.
    */
-  const readClientReference = (expression: ts.Expression): string | undefined => {
-    if (ts.isIdentifier(expression) && clientNames.has(expression.text)) return expression.text
+  const readClientReference = (expression: ts.Expression): ClientReference | undefined => {
+    if (ts.isIdentifier(expression)) {
+      const importedName = clientNames.get(expression.text)
+      return importedName ? { text: expression.text, importedName } : undefined
+    }
     if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression) &&
       namespaces.has(expression.expression.text) && expression.name.text.endsWith('Client')) {
-      return `${expression.expression.text}.${expression.name.text}`
+      return {
+        text: `${expression.expression.text}.${expression.name.text}`,
+        importedName: expression.name.text,
+      }
     }
     return undefined
   }
@@ -66,17 +72,18 @@ export function findAwsSdkClientConstructions(
   /** Visits every node and reports constructions of imported client classes. */
   const visit = (node: ts.Node): void => {
     const constructed = ts.isNewExpression(node) ? readClientReference(node.expression) : undefined
-    if (!entryFile && constructed) report(node, `new ${constructed}(`)
+    if (!entryFile && constructed) report(node, `new ${constructed.text}(`)
     if (ts.isCallExpression(node)) {
       const callee = node.expression
       const wrapped = ts.isPropertyAccessExpression(callee) && callee.name.text === 'from'
         ? readClientReference(callee.expression)
         : undefined
-      if (!entryFile && wrapped) report(node, `${wrapped}.from(`)
+      if (!entryFile && wrapped) report(node, `${wrapped.text}.from(`)
       const [firstArgument] = node.arguments
-      if (ts.isIdentifier(callee) && callee.text === GENERIC_CLIENT_FACTORY && firstArgument &&
-        ts.isIdentifier(firstArgument) && DYNAMODB_CLIENT_CLASSES.has(firstArgument.text)) {
-        report(node, `${GENERIC_CLIENT_FACTORY}(${firstArgument.text}`)
+      const passed = firstArgument ? readClientReference(firstArgument) : undefined
+      if (ts.isIdentifier(callee) && factoryNames.has(callee.text) && passed &&
+        DYNAMODB_CLIENT_CLASSES.has(passed.importedName)) {
+        report(node, `${callee.text}(${passed.text}`)
       }
     }
     ts.forEachChild(node, visit)
@@ -86,38 +93,54 @@ export function findAwsSdkClientConstructions(
 }
 
 /**
- * Value bindings that one file imports from `@aws-sdk/*` packages.
+ * One expression that names an imported AWS SDK client class.
  */
-interface AwsSdkImports {
-  /** Local names of imported `*Client` classes, including renamed imports. */
-  readonly clientNames: Set<string>
-  /** Local names of namespace imports, such as `s3` in `import * as s3 from '@aws-sdk/client-s3'`. */
-  readonly namespaces: Set<string>
+interface ClientReference {
+  /** Source text of the reference, such as `D` or `ddb.DynamoDBClient`. */
+  readonly text: string
+  /** Name the package exports the class under, such as `DynamoDBClient`. */
+  readonly importedName: string
 }
 
 /**
- * Collects the value bindings one file imports from `@aws-sdk/*` packages.
+ * Value bindings that one file imports from `@aws-sdk/*` packages and the generic factory.
+ */
+interface AwsSdkImports {
+  /** Imported `*Client` classes, keyed by local name, with the name the package exports. */
+  readonly clientNames: Map<string, string>
+  /** Local names of namespace imports, such as `s3` in `import * as s3 from '@aws-sdk/client-s3'`. */
+  readonly namespaces: Set<string>
+  /** Local names bound to `createAwsSdkClient`, including renamed imports. */
+  readonly factoryNames: Set<string>
+}
+
+/**
+ * Collects the value bindings one file imports from `@aws-sdk/*` packages and the generic factory.
  *
  * @param file - Parsed source file.
- * @returns Imported client class names and namespace names.
+ * @returns Imported client classes, namespace names, and generic factory names.
  */
 function readAwsSdkImports(file: ts.SourceFile): AwsSdkImports {
-  const clientNames = new Set<string>()
+  const clientNames = new Map<string, string>()
   const namespaces = new Set<string>()
+  const factoryNames = new Set<string>()
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
-    if (!statement.moduleSpecifier.text.startsWith('@aws-sdk/')) continue
+    const moduleName = statement.moduleSpecifier.text
+    const sdkImport = moduleName.startsWith('@aws-sdk/')
     const clause = statement.importClause
     if (!clause || clause.isTypeOnly) continue
     const bindings = clause.namedBindings
-    if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text)
+    if (sdkImport && bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text)
     if (!bindings || !ts.isNamedImports(bindings)) continue
     for (const element of bindings.elements) {
+      if (element.isTypeOnly) continue
       const importedName = (element.propertyName ?? element.name).text
-      if (!element.isTypeOnly && importedName.endsWith('Client')) clientNames.add(element.name.text)
+      if (sdkImport && importedName.endsWith('Client')) clientNames.set(element.name.text, importedName)
+      if (!sdkImport && importedName === GENERIC_CLIENT_FACTORY) factoryNames.add(element.name.text)
     }
   }
-  return { clientNames, namespaces }
+  return { clientNames, namespaces, factoryNames }
 }
 
 /**
