@@ -163,10 +163,10 @@ export function BulkOperationToolbar({
   const valueId = useId()
   const targetProjectId = useId()
   const selectAllRef = useRef<HTMLInputElement>(null)
-  const [action, setAction] = useState<BulkOperationToolbarAction>(
+  const [chosenAction, setAction] = useState<BulkOperationToolbarAction>(
     taskActionRequest?.actionId ?? 'edit',
   )
-  const [editField, setEditField] = useState<BulkEditField>(
+  const [chosenEditField, setEditField] = useState<BulkEditField>(
     taskActionRequest?.actionId === 'assign' ? 'assigneeUserId' : 'workflowStatusId',
   )
   const [editValue, setEditValue] = useState('')
@@ -193,6 +193,10 @@ export function BulkOperationToolbar({
     }
   }, [allVisibleSelected, someVisibleSelected])
 
+  // Moving is not offered without a Project to move to, so when the options run out, such as after
+  // the plan switches to the user's own lines, the toolbar falls back to editing.
+  const action: BulkOperationToolbarAction = chosenAction === 'move' && projectOptions.length === 0 ? 'edit' : chosenAction
+  const editField: BulkEditField = action === 'edit' && chosenEditField === 'assigneeUserId' ? 'workflowStatusId' : chosenEditField
   // A target picked from options that are no longer offered, such as another Team's Project,
   // is not sent.
   const offeredMoveProjectId = projectOptions.some((project) => project.id === moveProjectId) ? moveProjectId : ''
