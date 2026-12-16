@@ -63,6 +63,16 @@ export type RequestToken = {
 /** How long a ClientRequestToken is remembered after the request completes, like DynamoDB's 10 minutes. */
 const REQUEST_TOKEN_MINUTES = 10
 
+/**
+ * How long a token without a completion time is kept. It has none until its commit finishes, or
+ * for good when the process stopped between the commit and setting the time.
+ */
+const PENDING_REQUEST_TOKEN_MINUTES = 60
+
+/** SQL condition for a token row that still makes a retry a replay. */
+const LIVE_TOKEN = `(completed_at > clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})
+  or (completed_at is null and written_at > clock_timestamp() - make_interval(mins => ${PENDING_REQUEST_TOKEN_MINUTES})))`
+
 /** Which page of an index a Query or Scan reads. */
 export type IndexRead = {
   /** Table schema. */
@@ -168,9 +178,10 @@ export class PostgresItemStore {
       await transaction.query(`create table if not exists ${TOKENS} (
         token text primary key,
         fingerprint text not null,
-        created_at timestamptz not null
+        written_at timestamptz not null,
+        completed_at timestamptz
       )`, [])
-      await transaction.query(`create index if not exists ${TOKENS}_created_at on ${TOKENS} (created_at)`, [])
+      await transaction.query(`create index if not exists ${TOKENS}_written_at on ${TOKENS} (written_at)`, [])
     }).catch((error: unknown) => {
       this.ready = undefined
       throw error
@@ -340,8 +351,7 @@ export class PostgresItemStore {
       await this.assertTablesCurrent(transaction, keys.map((key) => key.schema))
       if (requestToken) {
         const [stored] = await transaction.query(
-          `select fingerprint from ${TOKENS}
-           where token = $1 and created_at > clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
+          `select fingerprint from ${TOKENS} where token = $1 and ${LIVE_TOKEN}`,
           [requestToken.token],
         )
         if (stored && stored.fingerprint === requestToken.fingerprint) return requestToken.replay()
@@ -363,13 +373,14 @@ export class PostgresItemStore {
       for (const write of writes) await applyWrite(transaction, write)
       if (requestToken) {
         await transaction.query(
-          `delete from ${TOKENS} where created_at <= clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES})`,
+          `delete from ${TOKENS} where not ${LIVE_TOKEN}`,
           [],
         )
-        // The time is read after the writes, not at the start of the transaction like now().
+        // The row has no completion time until the commit is done, so it cannot expire while a
+        // slow commit is still holding the request open.
         await transaction.query(
-          `insert into ${TOKENS} (token, fingerprint, created_at) values ($1, $2, clock_timestamp())
-           on conflict (token) do update set fingerprint = excluded.fingerprint, created_at = excluded.created_at`,
+          `insert into ${TOKENS} (token, fingerprint, written_at, completed_at) values ($1, $2, clock_timestamp(), null)
+           on conflict (token) do update set fingerprint = excluded.fingerprint, written_at = excluded.written_at, completed_at = null`,
           [requestToken.token, requestToken.fingerprint],
         )
         committedToken = true
@@ -377,11 +388,10 @@ export class PostgresItemStore {
       return result
     })
     if (requestToken && committedToken) {
-      // DynamoDB counts the 10 minutes from the end of the request. The row written inside the
-      // transaction already makes a retry a replay; this sets its time again after the commit,
-      // so a slow commit does not shorten the window.
+      // DynamoDB counts the 10 minutes from the end of the request, so they start here, after the
+      // commit. The row written inside the transaction already makes a retry a replay.
       await this.database.query(
-        `update ${TOKENS} set created_at = clock_timestamp() where token = $1 and fingerprint = $2`,
+        `update ${TOKENS} set completed_at = clock_timestamp() where token = $1 and fingerprint = $2 and completed_at is null`,
         [requestToken.token, requestToken.fingerprint],
       )
     }

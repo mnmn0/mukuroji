@@ -204,9 +204,40 @@ test('counts the ClientRequestToken window from the commit, not from the write',
       TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'a' } } } }],
     })
     const rows = await pglite.query<{ at: number }>(
-      `select extract(epoch from created_at) * 1000 as at from mukuroji_ddb_request_tokens where token = 'slow-commit'`,
+      `select extract(epoch from completed_at) * 1000 as at from mukuroji_ddb_request_tokens where token = 'slow-commit'`,
     )
     expect(Number(rows.rows[0]?.at)).toBeGreaterThanOrEqual(committedAt - 50)
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('answers a retry as a replay while the first request has not set its completion time', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const request = {
+      ClientRequestToken: 'pending',
+      TransactItems: [{
+        Update: {
+          TableName: 'ledger',
+          Key: { id: { S: 'a' } },
+          UpdateExpression: 'ADD amount :one',
+          ExpressionAttributeValues: { ':one': { N: '1' } },
+        },
+      }],
+    }
+    await engine.execute('TransactWriteItems', request)
+    // The state between a commit that took 20 minutes and the update of its completion time.
+    await pglite.query(`update mukuroji_ddb_request_tokens set written_at = now() - interval '20 minutes', completed_at = null`)
+    await engine.execute('TransactWriteItems', request)
+    const read = await engine.execute('GetItem', { TableName: 'ledger', Key: { id: { S: 'a' } } })
+    expect(read.Item).toEqual({ id: { S: 'a' }, amount: { N: '1' } })
   } finally {
     await pglite.close()
   }
