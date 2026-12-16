@@ -388,7 +388,9 @@ export class PostgresItemStore {
     const byName = new Map(schemas.map((schema) => [schema.name, schema]))
     for (const schema of [...byName.values()].sort((left, right) => left.name.localeCompare(right.name))) {
       const [row] = await transaction.query(
-        `select definition = $2::text::jsonb as current from ${TABLES} where table_name = $1 for share`,
+        // The TTL setting does not change how items are stored, so UpdateTimeToLive does not fail writes.
+        `select definition - 'TimeToLiveSpecification' = $2::text::jsonb - 'TimeToLiveSpecification' as current
+         from ${TABLES} where table_name = $1 for share`,
         [schema.name, JSON.stringify(schema.definition)],
       )
       if (row?.current === true) continue
