@@ -60,8 +60,12 @@ export type RequestToken = {
   fingerprint: string
 }
 
-/** How long a ClientRequestToken is remembered, like DynamoDB's 10 minutes. */
-const REQUEST_TOKEN_MINUTES = 10
+/**
+ * How long a ClientRequestToken is remembered after its write. DynamoDB keeps a token for 10
+ * minutes after the request completes; the time is stored before the commit, so 5 more minutes
+ * cover a slow commit and a retry within 10 minutes of the reply is still answered as a replay.
+ */
+const REQUEST_TOKEN_MINUTES = 15
 
 /** Which page of an index a Query or Scan reads. */
 export type IndexRead = {
