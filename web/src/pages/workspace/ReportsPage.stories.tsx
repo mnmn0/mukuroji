@@ -223,6 +223,70 @@ const earnedValueSnapshot = earnedValueBaseResult === undefined
       ],
     }
 
+/** Widgets of the investment metrics: the Capex share, the share by accounting group, and every figure by category. */
+const investmentWidgets = [
+  { id: 'capex-share', type: 'metric' as const, title: 'Capex の割合', metric: 'investment-share' as const, size: 'small' as const },
+  { id: 'share-by-group', type: 'chart' as const, title: '会計区分ごとの割合', metric: 'investment-share' as const, visualization: 'bar' as const, groupBy: { dimension: 'investment-group' as const } },
+  { id: 'by-category', type: 'table' as const, title: '投資区分ごとの人月', metric: 'investment-person-months' as const, size: 'large' as const },
+]
+
+/** Base widget result the investment results copy their shape from. */
+const [investmentBaseResult] = analyticsSnapshotFixture.widgets
+
+/** Snapshot of the investment widgets in a yen Workspace, with one Team the viewer does not manage as a whole left out. */
+const investmentSnapshot = investmentBaseResult === undefined
+  ? analyticsSnapshotFixture
+  : {
+      ...analyticsSnapshotFixture,
+      widgets: [
+        {
+          ...investmentBaseResult,
+          widgetId: 'capex-share',
+          metric: 'investment-share' as const,
+          definition: { ...investmentBaseResult.definition, key: 'investment-share' as const, label: 'Investment share', unit: 'percent' as const },
+          value: 50,
+          sampleSize: 2,
+          series: [],
+          groups: [],
+          rows: [],
+          warnings: ['1 Team(s) you do not manage as a whole were left out.'],
+        },
+        {
+          ...investmentBaseResult,
+          widgetId: 'share-by-group',
+          metric: 'investment-share' as const,
+          definition: { ...investmentBaseResult.definition, key: 'investment-share' as const, label: 'Investment share', unit: 'percent' as const },
+          value: 100,
+          sampleSize: 2,
+          series: [],
+          groups: [
+            { key: 'capex', label: 'capex', value: 50, sampleSize: 2 },
+            { key: 'opex', label: 'opex', value: 25, sampleSize: 1 },
+            { key: 'unclassified', label: 'unclassified', value: 25, sampleSize: 1 },
+          ],
+          rows: [],
+          warnings: [],
+        },
+        {
+          ...investmentBaseResult,
+          widgetId: 'by-category',
+          metric: 'investment-person-months' as const,
+          definition: { ...investmentBaseResult.definition, key: 'investment-person-months' as const, label: 'Person-months', unit: 'person-months' as const },
+          value: 2,
+          sampleSize: 2,
+          series: [],
+          groups: [],
+          currency: 'JPY',
+          rows: [
+            { id: 'new-development', label: 'new-development', values: { investmentGroup: 'capex', hours: 160, personMonths: 1, share: 50, cost: 800_000 } },
+            { id: 'operations', label: 'operations', values: { investmentGroup: 'opex', hours: 80, personMonths: 0.5, share: 25, cost: 300_000 } },
+            { id: 'unclassified', label: 'unclassified', values: { investmentGroup: 'unclassified', hours: 80, personMonths: 0.5, share: 25, cost: 0 } },
+          ],
+          warnings: ['Cost recorded in USD was left out of the JPY cost.'],
+        },
+      ],
+    }
+
 const multipleFilters = {
   ...analyticsFilterFixture,
   assigneeUserIds: ['owner@example.com', 'reviewer@example.com'],
@@ -399,6 +463,30 @@ export const WorkItemCost: Story = {
     await expect(canvas.getByTestId('analytics-widget-unit-cost')).toHaveTextContent('48,000')
     await expect(canvas.getByTestId('analytics-widget-agent-cost')).toHaveTextContent('$3.25')
     await expect(canvas.getAllByTestId('analytics-widget-aggregation')[0]).toHaveValue('median')
+  },
+}
+
+/**
+ * 投資区分ごとの集計です。Capex の割合、会計区分ごとの割合（chart は分け方が必須）、区分ごとの時間・人月・割合・金額の表です。
+ * Team 全体を管理していない Team と、Workspace の通貨以外の金額は warning で知らせます。
+ */
+export const InvestmentCategories: Story = {
+  args: {
+    builder: true,
+    snapshot: investmentSnapshot,
+    widgets: investmentWidgets,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('analytics-widget-capex-share')).toHaveTextContent('50%')
+    await expect(canvas.getByTestId('analytics-widget-capex-share')).toHaveTextContent('Team 全体を管理していない Team 1件は数えていません。')
+    await expect(canvas.getByTestId('analytics-widget-by-category')).toHaveTextContent('新規開発')
+    await expect(canvas.getByTestId('analytics-widget-by-category')).toHaveTextContent('￥800,000')
+    await expect(canvas.getByTestId('analytics-widget-by-category')).toHaveTextContent('USD で記録された金額は JPY の金額に含めていません。')
+    const groupSelect = canvas.getAllByRole('combobox').find((select) =>
+      select instanceof HTMLSelectElement && select.value === 'investment-group')
+    if (!(groupSelect instanceof HTMLSelectElement)) throw new Error('Expected the investment grouping control.')
+    await expect([...groupSelect.options].map((option) => option.value)).toEqual(['investment-category', 'investment-group'])
   },
 }
 
