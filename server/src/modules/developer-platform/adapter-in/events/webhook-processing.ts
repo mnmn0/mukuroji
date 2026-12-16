@@ -47,6 +47,7 @@ import {
   createWebhookGrantCleanupItem,
 } from '../../webhook-authorization-projection'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
+import { createAwsSdkClient } from '../../../../infrastructure/aws/aws-sdk-client'
 
 /** SQS が1 message に設定できる最大 delay 秒です。 */
 export const WEBHOOK_QUEUE_MAX_DELAY_SECONDS = 15 * 60
@@ -1315,7 +1316,7 @@ function createSqsClient() {
   const endpoint = environment.SQS_ENDPOINT ??
     environment.AWS_ENDPOINT_URL_SQS ??
     environment.AWS_ENDPOINT_URL
-  return new SQSClient({
+  return createAwsSdkClient(SQSClient, {
     region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'ap-northeast-1',
     ...(endpoint
       ? {

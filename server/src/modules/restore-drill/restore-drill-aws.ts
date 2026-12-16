@@ -7,7 +7,7 @@ import {
   DescribeExportCommand,
   DescribeTableCommand,
   DescribeTimeToLiveCommand,
-  DynamoDBClient,
+  type DynamoDBClient,
   ExportTableToPointInTimeCommand,
   GetItemCommand,
   RestoreTableToPointInTimeCommand,
@@ -76,6 +76,8 @@ import {
   type RestoreDrillFileRangeWindow,
 } from './restore-drill-file-range'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient } from '../../infrastructure/aws/dynamodb-client'
+import { createAwsSdkClient } from '../../infrastructure/aws/aws-sdk-client'
 
 /** Re-exported durable checkpoint for callers that persist File range progress. */
 export type { RestoreDrillFileRangeCheckpoint } from './restore-drill-file-range'
@@ -1159,9 +1161,9 @@ export function createRestoreDrillAwsOperationsFromEnvironment(
   environment: RestoreDrillEnvironment = loadServerConfig().environment,
 ): RestoreDrillAwsEnvironmentComposition {
   const configuration = readRestoreDrillAwsConfiguration(environment)
-  const dynamodbClient = new DynamoDBClient({ region: configuration.region })
-  const kmsClient = new KMSClient({ region: configuration.region })
-  const s3Client = new S3Client({ region: configuration.region })
+  const dynamodbClient = createDynamoDbSdkClient({ region: configuration.region })
+  const kmsClient = createAwsSdkClient(KMSClient, { region: configuration.region })
+  const s3Client = createAwsSdkClient(S3Client, { region: configuration.region })
   const transport = new OfficialRestoreDrillAwsTransport(
     dynamodbClient,
     kmsClient,
@@ -1188,9 +1190,9 @@ export function createRestoreDrillAwsCleanupOperationsFromEnvironment(
 ): RestoreDrillAwsCleanupEnvironmentComposition {
   const configuration = readRestoreDrillAwsCleanupConfiguration(environment)
   const internalConfiguration = createCleanupRestrictedFullConfiguration(configuration)
-  const dynamodbClient = new DynamoDBClient({ region: configuration.region })
-  const kmsClient = new KMSClient({ region: configuration.region })
-  const s3Client = new S3Client({ region: configuration.region })
+  const dynamodbClient = createDynamoDbSdkClient({ region: configuration.region })
+  const kmsClient = createAwsSdkClient(KMSClient, { region: configuration.region })
+  const s3Client = createAwsSdkClient(S3Client, { region: configuration.region })
   const transport = new OfficialRestoreDrillAwsTransport(
     dynamodbClient,
     kmsClient,

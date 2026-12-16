@@ -1,6 +1,5 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -24,6 +23,7 @@ import {
 } from '../../adapter-out/dynamodb/triage-audit-events'
 import { repairTriageWakeIndex } from '../../adapter-out/dynamodb/triage-wake-index-repair'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../../../infrastructure/aws/dynamodb-client'
 
 /** Default sparse wake-index name. */
 export const TRIAGE_WAKE_INDEX_NAME = 'triage-wake-index'
@@ -86,7 +86,7 @@ export function createProductionTriageScheduleHandler(): (
 ) => Promise<TriageScheduleResult> {
   const environment = loadServerConfig().environment
   const endpoint = getConfiguredDynamoDbEndpoint()
-  const dynamoDbClient = new DynamoDBClient({
+  const dynamoDbClient = createDynamoDbSdkClient({
     region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'us-east-1',
     ...(endpoint
       ? {
@@ -98,7 +98,7 @@ export function createProductionTriageScheduleHandler(): (
         }
       : {}),
   })
-  const documentClient = DynamoDBDocumentClient.from(dynamoDbClient, {
+  const documentClient = wrapDynamoDbDocumentClient(dynamoDbClient, {
     marshallOptions: { removeUndefinedValues: true },
   })
   return createTriageScheduleHandler(documentClient, {

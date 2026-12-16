@@ -2,11 +2,10 @@ import {
   createHash,
   X509Certificate,
 } from 'node:crypto'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
   BatchWriteCommand,
   type BatchWriteCommandInput,
-  DynamoDBDocumentClient,
+  type DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -120,6 +119,7 @@ import {
 } from './domain/enterprise-authorization'
 import { isRecord } from '../../infrastructure/runtime/value-guards'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { createDynamoDbSdkClient, wrapDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
 
 export {
   canAssignEnterpriseRole,
@@ -4288,7 +4288,7 @@ function createEnterpriseDocumentClient() {
   const endpoint = environment.DYNAMODB_ENDPOINT ??
     environment.AWS_ENDPOINT_URL_DYNAMODB ??
     environment.AWS_ENDPOINT_URL
-  return DynamoDBDocumentClient.from(new DynamoDBClient({
+  return wrapDynamoDbDocumentClient(createDynamoDbSdkClient({
     region: environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION ?? 'ap-northeast-1',
     ...(endpoint ? { endpoint } : {}),
   }), {
