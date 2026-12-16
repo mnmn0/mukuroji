@@ -1919,7 +1919,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
                 entityType: 'agent-settings-mutation',
                 workspaceId: directoryId,
                 ...settings,
-                ...(update.keptWorkItemCostLimit === true ? { workItemCostLimitKept: true } : {}),
+                workItemCostLimitKept: update.keptWorkItemCostLimit === true,
               },
               ConditionExpression: 'attribute_not_exists(recordKey)',
             },
@@ -1957,7 +1957,8 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const item = response.Item
     if (item === undefined) return undefined
     if (item.entityType !== 'agent-settings-mutation') throw createAgentRunIntegrityError()
-    const workItemCostLimitKept = item.workItemCostLimitKept ?? false
+    // A receipt saved before the limit existed has no flag; such a save could not send a limit.
+    const workItemCostLimitKept = item.workItemCostLimitKept === undefined ? true : item.workItemCostLimitKept
     if (typeof workItemCostLimitKept !== 'boolean') throw createAgentRunIntegrityError()
     return { settings: readStoredSettings(item, directoryId, teamId), workItemCostLimitKept }
   }

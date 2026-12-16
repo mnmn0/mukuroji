@@ -167,7 +167,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }, 'in-memory-agent-runs')
   /** Effects of the items this store produced. */
   readonly #effects = new WeakMap<AgentRunTransactItem, InMemoryEffect>()
-  /** Settings each committed save key produced, by Team and key. */
+  /** Receipt of each committed settings save key: the settings it produced and whether it omitted the limit, by Team and key. */
   readonly #settingsReceipts = new Map<string, AgentSettingsReceipt>()
   /** Workspace defaults each committed save key produced, by Workspace and key. */
   readonly #workspaceDefaultsReceipts = new Map<string, WorkspaceAgentDefaults>()
