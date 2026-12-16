@@ -49,6 +49,21 @@ test('lists members whose role manages the Project or its Team, once each', () =
   expect(listEnterpriseProjectManagerKeys(snapshot, 't', 'p', { projectScopeOnly: true })).toEqual(['manager@example.com'])
   // The custom role manages but cannot read Work Items, so requiring that leaves it out.
   expect(listEnterpriseProjectManagerKeys(snapshot, 't', 'p', { alsoRequired: ['work-items.read'] })).toEqual(['manager@example.com'])
+  // A second role that reads the Project's Work Items completes it, as a request combines the member's roles.
+  const combined = {
+    ...snapshot,
+    roleAssignments: [...snapshot.roleAssignments, assignment('custom@example.com', { roleId: 'project:viewer' })],
+  }
+  expect(listEnterpriseProjectManagerKeys(combined, 't', 'p', { alsoRequired: ['work-items.read'] }))
+    .toEqual(['manager@example.com', 'custom@example.com'])
+  // A further permission held only on another Project does not count.
+  const elsewhere = {
+    ...snapshot,
+    roleAssignments: [...snapshot.roleAssignments, assignment('custom@example.com', {
+      roleId: 'project:viewer', scope: { workspaceId: 'w', kind: 'project', targetId: 'q', parentTeamId: 't' },
+    })],
+  }
+  expect(listEnterpriseProjectManagerKeys(elsewhere, 't', 'p', { alsoRequired: ['work-items.read'] })).toEqual(['manager@example.com'])
 })
 
 test('lists members whose role manages the Team itself, once each', () => {
@@ -78,6 +93,18 @@ test('lists members whose role manages the Team itself, once each', () => {
   expect(listEnterpriseTeamManagerKeys(snapshot, 't')).toEqual(['lead@example.com', 'custom@example.com'])
   // The custom role manages the Team but cannot write Work Items, so requiring that leaves it out.
   expect(listEnterpriseTeamManagerKeys(snapshot, 't', { alsoRequired: ['work-items.write'] })).toEqual(['lead@example.com'])
+  // A second role at the Team that writes Work Items completes it; one on a single Project does not
+  // reach a Work Item without a Project.
+  const combined = {
+    ...snapshot,
+    roleAssignments: [...snapshot.roleAssignments, assignment('custom@example.com', { roleId: 'team:member', scope: teamScope })],
+  }
+  expect(listEnterpriseTeamManagerKeys(combined, 't', { alsoRequired: ['work-items.write'] })).toEqual(['lead@example.com', 'custom@example.com'])
+  const projectOnly = {
+    ...snapshot,
+    roleAssignments: [...snapshot.roleAssignments, assignment('custom@example.com', { roleId: 'project:member' })],
+  }
+  expect(listEnterpriseTeamManagerKeys(projectOnly, 't', { alsoRequired: ['work-items.write'] })).toEqual(['lead@example.com'])
 })
 
 test('evaluates a member against the Enterprise roles that govern them', () => {

@@ -390,7 +390,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report
   のあとと同じく位置を残すだけで印も通知もなく、保存は成功させて今の印のとおりに `limited` を返す。
 - `GET` は Work Item を見られる人に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
-  （`canManage`）、保存に使う `revision` を返す。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
+  （`canManage`）、保存に使う `revision` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
+  人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
   管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じく
   `work-item-cost-read` 行の位置から続きの page の予算まで読み、進めた位置を判定と同じ規則（15 分前までに終わった
@@ -607,7 +608,8 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   `projects.manage` を持つだけの member には送らない。どちらの場合も、Enterprise の `teams.manage` を Team に持つ
   member は上限を変えられる Team manager なので宛先に入れる。Project が 1 つもない Team でも同じ。endpoint の
   route は Work Item の `work-items.write` も求めるので、Enterprise の role で manager になる member は、Work Item を
-  書ける role を持つときだけ宛先に入れる。Project のない Work Item は Team を読めないと開けないので、そこでは Team の
+  書けるときだけ宛先に入れる。request と同じく member に直接割り当てた role を合わせて判定するので、管理の権限と
+  `work-items.write` が別の role にあってもよい。Project のない Work Item は Team を読めないと開けないので、そこでは Team の
   `teams.read` も求める。Enterprise の role が決める member は、その role が Project を管理する
   あいだだけ manager として数え、manager 行が残っていても role が読むだけなら送らない（予算の閾値通知と同じ、
   ADR 0105）。Workspace 管理者には送らない。
