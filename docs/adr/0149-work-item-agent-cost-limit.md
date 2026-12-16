@@ -20,7 +20,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    のまま換算しない（ADR 0119）。Team の設定なので保存できる人は今の Agent settings と同じ Team manager。
    Web の Agent settings panel では USD（小数 2 桁まで）で入れる。金額なので、Web の
    `GET /api/teams/:teamId/agent-settings` は設定を保存できる人（`canManage`）にだけこの値を返し、panel も
-   読み取り専用のときは欄を出さない。
+   読み取り専用のときは欄を出さない。Agent settings の保存は全体の置き換えだが、この field だけは省略すると
+   保存済みの値を残し、`null` で消す。この field を知らない Web（開いたままの古い画面など）が他の設定を
+   保存したときに、上限が黙って消えて新しい Run を断らなくなるのを防ぐため。panel は欄を空にすると `null` を送る。
 2. Work Item の費用は、その Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage
    （ADR 0061 と同じ割り当て）の推定費用を足した値とする。Run 一覧の `usageTotal` は 1 Run の usage を
    2,000 bucket（他 instance の行を含めて 10,000 行）で止めて `hasMore` で下限と示すが、ここではその bucket 数で

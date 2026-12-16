@@ -4268,7 +4268,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'secret', reachedLimitMicroUsd: 5_000_000 })
   })
 
-  test('returns the Team limit in the Web settings only to those who can save them, and a manager\'s save keeps it', async () => {
+  test('returns the Team limit in the Web settings only to those who can save them; a save keeps it unless it sends null', async () => {
     const headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }
     const viewer = configureUnstartedAssignedWorkItem({ role: 'viewer' })
     limitTeamCost(viewer.store, 5_000_000)
@@ -4289,6 +4289,29 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(saved.status).toBe(200)
     expect(await saved.json()).toMatchObject({ revision: 2, leaseMinutes: 20, workItemCostLimitMicroUsd: 5_000_000, canManage: true })
     expect(manager.store.state.settings.get(`${workspaceId}|core-team`)).toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+
+    /**
+     * Saves the Team settings with one more revision and returns the saved limit.
+     *
+     * @param expectedRevision - Revision the save was edited from.
+     * @param limit - Fields of the body about the limit.
+     * @returns Saved limit, if any.
+     */
+    const saveWith = async (expectedRevision: number, limit: Record<string, number | null>): Promise<number | undefined> => {
+      const response = await app.request('http://localhost/api/teams/core-team/agent-settings', {
+        method: 'PUT',
+        headers: { ...headers, 'Idempotency-Key': `cost-limit-${expectedRevision}` },
+        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, ...limit }),
+      })
+      expect(response.status).toBe(200)
+      return manager.store.state.settings.get(`${workspaceId}|core-team`)?.workItemCostLimitMicroUsd
+    }
+    // A client that does not know the limit omits it, and the save keeps it.
+    expect(await saveWith(2, {})).toBe(5_000_000)
+    // A number replaces it, and null removes it.
+    expect(await saveWith(3, { workItemCostLimitMicroUsd: 7_000_000 })).toBe(7_000_000)
+    expect(await saveWith(4, { workItemCostLimitMicroUsd: null })).toBeUndefined()
+    expect(await saveWith(5, {})).toBeUndefined()
   })
 
   test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {

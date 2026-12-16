@@ -738,12 +738,18 @@ function readLeaseAndTakeover(value: Record<string, unknown>): number {
 }
 
 /**
- * Validates an Agent settings update body.
+ * Validates an Agent settings update body. The save replaces the settings, except that an omitted
+ * `workItemCostLimitMicroUsd` keeps the saved limit, so a client that does not know the field cannot
+ * remove it; `null` removes it (ADR 0149).
  *
  * @param value - Untrusted JSON body.
+ * @param savedWorkItemCostLimitMicroUsd - Limit of the saved settings, kept when the body omits the field.
  * @returns Validated update.
  */
-export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSettingsUpdate {
+export function readUpdateAgentSettingsRequest(
+  value: unknown,
+  savedWorkItemCostLimitMicroUsd?: number,
+): ValidatedAgentSettingsUpdate {
   if (!isRecord(value)) throw new AgentRunError('validation_failed', 'Agent settings body is required.')
   assertKnownFields(
     value,
@@ -764,13 +770,20 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
   const acceptanceCriteriaFieldId = value.acceptanceCriteriaFieldId === undefined
     ? undefined
     : readSettingsIdentifier(value.acceptanceCriteriaFieldId, '/acceptanceCriteriaFieldId')
-  if (value.workItemCostLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(value.workItemCostLimitMicroUsd)) {
+  if (
+    value.workItemCostLimitMicroUsd !== undefined &&
+    value.workItemCostLimitMicroUsd !== null &&
+    !isWorkItemCostLimitMicroUsd(value.workItemCostLimitMicroUsd)
+  ) {
     throw new AgentRunError(
       'validation_failed',
       `workItemCostLimitMicroUsd must be a multiple of ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} from ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
       { pointer: '/workItemCostLimitMicroUsd' },
     )
   }
+  const workItemCostLimitMicroUsd = value.workItemCostLimitMicroUsd === undefined
+    ? savedWorkItemCostLimitMicroUsd
+    : value.workItemCostLimitMicroUsd ?? undefined
   const brief = readBrief(value.brief, '/brief')
   const projectBriefs = readProjectBriefs(value.projectBriefs)
   assertAgentSettingsBriefLimits({ brief, projectBriefs })
@@ -789,7 +802,7 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
     notifyAssigneeOfRunEvents: value.notifyAssigneeOfRunEvents === true,
     acceptNewRuns: value.acceptNewRuns !== false,
     artifactRepositories: readArtifactRepositories(value.artifactRepositories),
-    ...(value.workItemCostLimitMicroUsd === undefined ? {} : { workItemCostLimitMicroUsd: value.workItemCostLimitMicroUsd }),
+    ...(workItemCostLimitMicroUsd === undefined ? {} : { workItemCostLimitMicroUsd }),
   }
 }
 
@@ -855,7 +868,9 @@ export function assertAgentSettingsBriefLimits({ brief, projectBriefs }: {
 }
 
 /** Validated settings save: every optional field of the request resolved to its saved value. */
-export type ValidatedAgentSettingsUpdate = UpdateAgentSettingsRequest & {
+export type ValidatedAgentSettingsUpdate = Omit<UpdateAgentSettingsRequest, 'workItemCostLimitMicroUsd'> & {
+  /** AI cost limit of each Work Item in micro USD; absent means no limit. */
+  workItemCostLimitMicroUsd?: number
   /** Status IDs agents may start from. */
   readyStatusIds: string[]
   /** Started status IDs agents may resume from. */

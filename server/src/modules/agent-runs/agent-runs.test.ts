@@ -180,7 +180,14 @@ describe('Agent Run domain', () => {
     // The AI cost limit per Work Item is optional; when sent, it is a whole number of cents in micro USD, from 0.01 to 1,000,000 USD.
     expect(readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd: 5_000_000 }))
       .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
-    for (const workItemCostLimitMicroUsd of [0, -1, 1.5, 5_000_001, '5000000', null, 1_000_000_000_001]) {
+    // An omitted limit keeps the saved one; null removes it.
+    const unlimited = { expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false }
+    expect(readUpdateAgentSettingsRequest(unlimited, 5_000_000)).toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+    expect(readUpdateAgentSettingsRequest({ ...unlimited, workItemCostLimitMicroUsd: null }, 5_000_000))
+      .not.toHaveProperty('workItemCostLimitMicroUsd')
+    expect(readUpdateAgentSettingsRequest({ ...unlimited, workItemCostLimitMicroUsd: 7_000_000 }, 5_000_000))
+      .toMatchObject({ workItemCostLimitMicroUsd: 7_000_000 })
+    for (const workItemCostLimitMicroUsd of [0, -1, 1.5, 5_000_001, '5000000', false, 1_000_000_000_001]) {
       expect(() => readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd }))
         .toThrow(expect.objectContaining({ pointer: '/workItemCostLimitMicroUsd' }))
     }
