@@ -167,7 +167,8 @@ export interface AgentRunUsageStore {
    * one stored page at a time, oldest first. The member's other instances share the partition, so
    * their rows fill pages too. Unlike {@link listMemberBuckets} the store sets no bound: each page
    * is queried only when the caller asks for it, so the caller decides how far to read, and where an
-   * earlier read stopped, as the Work Item AI cost limit does (ADR 0149). An empty range yields no page.
+   * earlier read stopped, as the Work Item AI cost limit does (ADR 0149). Each page is read strongly,
+   * so it holds every row stored before the read. An empty range yields no page.
    *
    * @param directoryId - Workspace ID.
    * @param memberKey - Member whose usage is read.
@@ -603,6 +604,9 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
           KeyConditionExpression: '#partition = :partition AND #recordKey BETWEEN :from AND :until',
           ExpressionAttributeNames: { '#partition': 'directoryTeamId', '#recordKey': 'recordKey' },
           ExpressionAttributeValues: { ':partition': partition, ':from': from, ':until': upper },
+          // A check keeps a page's end as its checkpoint and never reads up to it again, so the page
+          // must hold every row stored before the read, including amounts just added to a bucket.
+          ConsistentRead: true,
           ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
         }))
       } catch (error) {

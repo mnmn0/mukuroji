@@ -344,33 +344,44 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   ことはない。1 page に収まる Run と新しい行しかない Run は残さないので、そうした Work Item では行を書かない。
   行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
   二重には数えない。Run を閉じた時刻が残した key より前なら、その Run は最初から読み直す。
+  usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。行は DynamoDB の
+  400 KB に収めるため、新しい Run から見積もり 300,000 byte（`WORK_ITEM_AGENT_COST_READ_MAX_CHECKPOINT_BYTES`）
+  までの位置だけを残し、残りの Run は次の判定で最初から読む。行の保存に失敗しても判定の結果はそのまま使う。
 - 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
   `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
+  直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。
   report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
 - 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
   届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。event の時刻（agent の時計）から
   15 分以内に保存された usage は必ず数える。それより遅れて保存された usage（受信側は 7 日前まで受け付ける）は、
   その bucket より先へ位置を進めた判定のあとに届くと数えない。Run の一覧の usage には出る。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
-  （印の行の読み取りと Project の書き直し、usage の読み取りでは `503 temporarily_unavailable`）。費用が上限に
-  届いたあとの印と通知の書き込みの失敗は、「担当者への通知」のとおり判定を「届いた」として断る。
+  （印と位置の行の読み取り、印の行の Project の書き直し、usage と Work Item の Run 一覧の読み取りでは
+  `503 temporarily_unavailable`）。位置の行の保存の失敗は判定の結果を変えない。費用が上限に届いたあとの印と通知の
+  書き込みの失敗は、「担当者への通知」のとおり判定を「届いた」として断る。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
   Team の上限は設定 row の revision の ConditionCheck で守られる。
 - Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
+  report の応答がこの判定を待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
+  判定は次の page を新しく読みにいかず、上限未満のままの費用からは印を付けない（通知もしない）。すでに読みにいっている
+  page は読み終わり、そこまでに数えた費用が上限に届いていれば、印とその通知、位置が応答のあとに書かれることがある。
+  同じキーの report の再送は、Run がまだ `active` なら同じ判定（印と通知を含む）をやり直す。
 - 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が Team の上限を上げるか、manager が
   Work Item の上限を上げると、行を消さなくても外れる。印が効いている Work Item は Run を読み直さずに断る。
 - 印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager に
   `agent-run-cost-limit` を通知する（「担当者への通知」）。断る経路（start・resume・take over）、report のあとの
-  判定、manager の保存のあとの判定のどれでも同じ。数えている途中の判定は印を付けないので通知もせず、読み進めた
-  判定が上限に届いて印を付けたときに 1 回だけ通知する。
+  判定とその再送、manager の保存のあとの判定のどれでも同じ。数えている途中の判定や期限を過ぎた判定は印を付けないので
+  通知もせず、読み進めた判定が上限に届いて印を付けたときに 1 回だけ通知する。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
-  自分のタスクが入っていれば結果の `costLimitNotice` で handoff を report して Run を終えるよう案内する。
+  自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
+  案内する（best-effort）。印の行の読み取りが一時障害で失敗したときは、一覧を空にして `agent-context` を返す
+  （開始・再開・引き継ぎは自分で判定するので、候補選定だけが遅れて分かる）。
 - 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
 - 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team の上限と同じく
   1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が

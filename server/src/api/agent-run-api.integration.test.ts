@@ -4,6 +4,7 @@ import { createApiTestHarness } from './test-support/api-test-harness'
 import { createCanonicalPublicAgentTelemetryService } from './routes/public-agent-telemetry-service'
 import { createCanonicalPublicAgentRunService, createCanonicalPublicWorkItemService } from './api-router'
 import {
+  AgentRunError,
   InMemoryAgentRunStore,
   InMemoryAgentRunUsageStore,
   InMemoryAgentTelemetryAnalyticsSink,
@@ -39,6 +40,7 @@ import {
 } from './shared/agent-run-access'
 import { resolveDeveloperCredentialPrincipal } from './shared/developer-platform-access'
 import {
+  checkWorkItemAgentCostLimitAfterReport,
   markWorkItemAgentCostLimitWhenReached,
   WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES,
   WORK_ITEM_AGENT_COST_MAX_RUNS,
@@ -2157,6 +2159,65 @@ describe('Agent Run reports', () => {
     setTestAppDependencies({ agentRunUsage: usage })
     limitTeamCost(store, 5_000_000)
     expect(await report({ message: 'Tests pass' }, 'report-unread-cost')).toMatchObject({ report: { sequence: 1 } })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('checks the cost again when a report of a still active run replays, and not once the run finished (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store, held, service } = configureReport()
+      const usage = new InMemoryAgentRunUsageStore()
+      setTestAppDependencies({ agentRunUsage: usage })
+      await usage.recordBatch(workspaceId, held.assigneeUserId, 'spent', [createUsageBucket(held, 5_000_000)])
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      store.seed(finishAgentRun(held, 'paused', 'agent', new Date()))
+      await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+      expect(announcements).toHaveLength(0)
+
+      // The first check after the report failed, so the replay of the same report places the mark and tells
+      // the assignee once, like the check after a report.
+      store.seed(held)
+      await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({
+        eventType: 'agent-run.cost-limit-reached',
+        metadata: { issueId: 'task-1', notificationCandidates: [{ memberKey: 'demo@example.com', reason: 'agent-run-cost-limit' }] },
+      })
+      await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
+      expect(announcements).toHaveLength(1)
+    })
+  })
+
+  test('stops waiting for a report\'s cost check at its deadline and reads no page after it (ADR 0149)', async () => {
+    const { store, held } = configureReport()
+    const usage = new InMemoryAgentRunUsageStore()
+    let pagesAsked = 0
+    /**
+     * Serves pages that each leave more to read, every page after the first answering only after the
+     * deadline, like a slow usage read.
+     *
+     * @yields Pages of a small cost.
+     */
+    usage.readMemberCostPages = async function* () {
+      for (;;) {
+        pagesAsked += 1
+        if (pagesAsked > 1) await new Promise((resolve) => setTimeout(resolve, 1_000))
+        yield { costMicroUsd: 1, resumeAfter: formatUsageBucketStart(Date.parse(held.startedAt)) }
+      }
+    }
+    setTestAppDependencies({ agentRunUsage: usage })
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const startedAt = Date.now()
+    await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
+      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: held.assigneeUserId }, async () => settings, 30,
+    ))
+    expect(Date.now() - startedAt).toBeLessThan(800)
+    // The page that was asked for before the deadline still arrives, and no page is asked for after it.
+    await new Promise((resolve) => setTimeout(resolve, 1_200))
+    expect(pagesAsked).toBe(2)
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
@@ -4549,6 +4610,52 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // One query for each run, each from the start of its range.
     expect(queries.slice(before)).toHaveLength(2)
     expect(queries.slice(before).every((query) => query.ExclusiveStartKey === undefined)).toBe(true)
+  })
+
+  test('keeps a check\'s result when its progress cannot be saved', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    serveUsagePages([{ run: earlier, pageCosts: [100_000, 100_000, 5_000_000] }])
+    limitTeamCost(store, 5_000_000)
+    /**
+     * Fails like a progress row DynamoDB refuses to store.
+     *
+     * @returns Never; always rejects.
+     */
+    store.saveWorkItemCostReadProgress = async () => {
+      throw Object.assign(new Error('Item size has exceeded the maximum allowed size'), { name: 'ValidationException' })
+    }
+    await expect(start('progress-unsaved')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
+  test('lists no cost-limited Work Item while the marks cannot be read, and still refuses a start on a marked one', async () => {
+    const { store } = await configureSpentWorkItem(5_000_000)
+    limitTeamCost(store, 5_000_000)
+    await expect(start('marked')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+    const listWorkItemCostLimits = store.listWorkItemCostLimits.bind(store)
+    /**
+     * Fails like throttled storage.
+     *
+     * @returns Never; always rejects.
+     */
+    store.listWorkItemCostLimits = async () => {
+      throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+    }
+    expect(await costLimitedWorkItemIds()).toEqual([])
+    await expect(start('marked-while-unlisted')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
+    // A failure that is not retryable still fails the context.
+    const unexpected = new Error('unexpected')
+    /**
+     * Fails with an error that is not an Agent Run storage failure.
+     *
+     * @returns Never; always rejects.
+     */
+    store.listWorkItemCostLimits = async () => {
+      throw unexpected
+    }
+    await expect(costLimitedWorkItemIds()).rejects.toBe(unexpected)
+    store.listWorkItemCostLimits = listWorkItemCostLimits
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
 
   test('lifts the mark when a manager raises the Team limit above it, and keeps it when the limit is lowered', async () => {
