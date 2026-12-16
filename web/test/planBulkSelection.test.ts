@@ -66,6 +66,14 @@ describe('releaseFinishedPlanBulkSelection', () => {
     expect(next.items.map((item) => item.workItemId)).toEqual(['shown'])
   })
 
+  test('releases only lines whose status changed since the previous report of the same operation', () => {
+    // A retry reports the earlier success again; a line selected again since then stays selected.
+    const selection: PlanBulkSelection = { scopeVisit: 0, items: [line('earlier'), line('retried')] }
+    const previous = operationWith([['earlier', 'succeeded'], ['retried', 'failed']])
+    const next = releaseFinishedPlanBulkSelection(selection, 0, operationWith([['earlier', 'succeeded'], ['retried', 'succeeded']]), previous)
+    expect(next.items.map((item) => item.workItemId)).toEqual(['earlier'])
+  })
+
   test('leaves a selection made on a later visit as it is, even after coming back to the same scope', () => {
     // Team (visit 0) -> Project (1) -> the same Team (2): the first visit's late completion is ignored.
     const selection: PlanBulkSelection = { scopeVisit: 2, items: [line('done')] }
