@@ -651,6 +651,22 @@ test('allows completion once every reported pull request is merged, green, and a
   })
 })
 
+test('fences the reports an approval decision judged when it completes the Work Item', async () => {
+  configureFakeProjectClients(true, { role: 'member', detailWorkflowStatusIds: ['in-progress'] })
+  const resolved = configureApprovalCompletion({ pullRequestsMerged: 'required' }, approvals({ pendingCount: 1 }))
+  reportPullRequest(mergedPullRequest)
+
+  expect((await approve()).status).toBe(200)
+  // A pull request reported before the decision commits fails it, as it fails a Work Item update.
+  expect(resolved).toEqual([expect.objectContaining({
+    configurationConditionChecks: expect.arrayContaining([{
+      ConditionCheck: expect.objectContaining({
+        Key: expect.objectContaining({ recordKey: expect.stringMatching(/^agent-run-pr-reports#/) }),
+      }),
+    }]),
+  })])
+})
+
 test('fails pull request conditions closed for a reported pull request on a host Mukuroji cannot read', async () => {
   configureFakeProjectClients(true)
   configureGate({ pullRequestsMerged: 'required' })

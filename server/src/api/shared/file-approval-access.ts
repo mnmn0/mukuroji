@@ -679,12 +679,13 @@ async function resolveCompletionTransition(
         },
       )
       : {}
+    // A report naming another pull request after the Gate read the reports fails the decision too.
     const guardConditionChecks = createWorkItemConfigurationGuardConditionChecks(
       getWorkItemConfigurationTableName(),
       directoryId,
       teamId,
       resolved,
-    )
+    ).concat(gateFence.pullRequestReportCheck ? [gateFence.pullRequestReportCheck] : [])
     // An approval that completes a parent follows the Team's completion policy like any update.
     const childCompletionConditionChecks = applyParentCompletionPolicy
       ? await prepareParentCompletionConditionChecks(
