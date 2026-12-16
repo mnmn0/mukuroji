@@ -106,6 +106,9 @@ export type {
   DynamoStreamRecord,
 } from '../../../../infrastructure/aws/dynamodb-stream'
 
+/** Event that tells a Work Item's assignee and managers that its AI cost reached the limit (ADR 0149). */
+const AGENT_RUN_COST_LIMIT_REACHED_EVENT_TYPE = 'agent-run.cost-limit-reached'
+
 /**
  * Audit metadata に保存された notification recipient 候補です。
  */
@@ -174,6 +177,11 @@ export type AuditProjectionEvent = {
    * the projection. Audit metadata never supplies it.
    */
   workItemKey?: string
+  /**
+   * Lower-case member key of the current assignee of the target Work Item, read from the current
+   * Work Item row by the projection and the delivery check. Audit metadata never supplies it.
+   */
+  workItemAssigneeMemberKey?: string
   /** Audit event の安全な短い概要です。 */
   summary?: string
   /** Code and values of the system-written summary, so readers can show it in their language. */
@@ -2387,19 +2395,84 @@ export function isCurrentBudgetThresholdRecipient(
   if (event.eventType !== BUDGET_THRESHOLD_REACHED_EVENT_TYPE) return true
   const recipient = normalizeMemberKey(memberKey)
   if (!event.projectId || !event.teamId || recipient === undefined) return false
-  const projectRows = directoryItems.filter((item) => item.entryType === 'project' && item.projectId === event.projectId)
   // The Project must still be active in the event's Team.
-  if (!projectRows.some((item) => item.teamId === event.teamId && !item.archivedAt)) return false
+  if (!directoryItems.some((item) =>
+    item.entryType === 'project' && item.projectId === event.projectId && item.teamId === event.teamId && !item.archivedAt
+  )) return false
   if (enterpriseManagerKeys.some((key) => normalizeMemberKey(key) === recipient)) return true
+  return hasProjectManagerRow(event.teamId, event.projectId, recipient, directoryItems)
+}
+
+/**
+ * Reports whether a member holds a manager row of a Project of a Team.
+ *
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project ID.
+ * @param memberKey - Normalized member key.
+ * @param directoryItems - Current Project directory rows.
+ * @returns True when an unarchived manager row names the member and no other Team has a Project with the same ID.
+ */
+function hasProjectManagerRow(teamId: string, projectId: string, memberKey: string, directoryItems: ProjectDirectoryItem[]) {
   // Member rows carry no Team and a Project ID is unique only within a Team (ADR 0028), so a
   // manager row counts only when no other Team has a Project with the same ID.
-  return projectRows.every((item) => item.teamId === event.teamId) && directoryItems.some((item) =>
-    item.entryType === 'project-member' &&
-    item.projectId === event.projectId &&
-    item.role === 'manager' &&
-    item.archivedAt === undefined &&
-    normalizeMemberKey(item.memberKey) === recipient
-  )
+  return directoryItems.every((item) => item.entryType !== 'project' || item.projectId !== projectId || item.teamId === teamId) &&
+    directoryItems.some((item) =>
+      item.entryType === 'project-member' &&
+      item.projectId === projectId &&
+      item.role === 'manager' &&
+      item.archivedAt === undefined &&
+      normalizeMemberKey(item.memberKey) === memberKey
+    )
+}
+
+/**
+ * Lists the active Projects of a Team.
+ *
+ * @param teamId - Team ID.
+ * @param directoryItems - Current Project directory rows.
+ * @returns The Project IDs.
+ */
+function listActiveTeamProjectIds(teamId: string, directoryItems: ProjectDirectoryItem[]): string[] {
+  return directoryItems.flatMap((item) =>
+    item.entryType === 'project' && item.teamId === teamId && item.projectId && !item.archivedAt ? [item.projectId] : [])
+}
+
+/**
+ * Reports whether a Work Item AI cost limit notice goes to a recipient as a manager who may raise the
+ * limit (ADR 0149), rather than as the Work Item's current assignee, who needs only to read it.
+ *
+ * @param event - Event with the current Work Item assignee overlaid.
+ * @param memberKey - Recipient member key.
+ * @returns True for a cost limit notice to anyone but the current assignee.
+ */
+function isCostLimitManagerRecipient(
+  event: Pick<AuditProjectionEvent, 'eventType' | 'workItemAssigneeMemberKey'>,
+  memberKey: string,
+) {
+  return event.eventType === AGENT_RUN_COST_LIMIT_REACHED_EVENT_TYPE &&
+    normalizeMemberKey(memberKey) !== event.workItemAssigneeMemberKey
+}
+
+/**
+ * Reports whether a member no Enterprise role governs manages a Work Item's AI cost limit through
+ * Project manager rows (ADR 0149): of the Work Item's Project, or of every active Project of the Team
+ * for a Work Item without a Project.
+ *
+ * @param event - Event with the Work Item's current Team and Project.
+ * @param memberKey - Recipient member key.
+ * @param directoryItems - Current Project directory rows.
+ * @returns Whether the member may raise the limit by their manager rows.
+ */
+function hasLegacyCostLimitManagement(
+  event: Pick<AuditProjectionEvent, 'projectId' | 'teamId'>,
+  memberKey: string,
+  directoryItems: ProjectDirectoryItem[],
+) {
+  const recipient = normalizeMemberKey(memberKey)
+  const teamId = event.teamId
+  if (!teamId || recipient === undefined) return false
+  const projectIds = event.projectId === undefined ? listActiveTeamProjectIds(teamId, directoryItems) : [event.projectId]
+  return projectIds.length > 0 && projectIds.every((projectId) => hasProjectManagerRow(teamId, projectId, recipient, directoryItems))
 }
 
 /**
@@ -2505,17 +2578,22 @@ export function refreshPlanningScheduledNotificationEvent(
 }
 
 /**
- * Overlays the current Work Item project onto a curated-context audit event.
+ * Overlays the current Work Item project, key, and assignee onto a Work Item audit event.
  *
  * @param event - Audit event whose captured project may be stale.
  * @param scope - Current parent Work Item scope read by the projection.
- * @returns Event carrying the current project assignment, when one exists.
+ * @returns Event carrying the current project assignment and assignee, when they exist.
  */
 export function overlayCurrentWorkItemNotificationScope(
   event: AuditProjectionEvent,
   scope: CurrentWorkItemNotificationScope,
 ): AuditProjectionEvent {
-  const keyedEvent = scope.workItemKey === undefined ? event : { ...event, workItemKey: scope.workItemKey }
+  const { workItemAssigneeMemberKey: _staleAssignee, ...eventWithoutAssignee } = event
+  const keyedEvent = {
+    ...eventWithoutAssignee,
+    ...(scope.workItemKey === undefined ? {} : { workItemKey: scope.workItemKey }),
+    ...(scope.assigneeMemberKey === undefined ? {} : { workItemAssigneeMemberKey: scope.assigneeMemberKey }),
+  }
   if (scope.projectId !== undefined) {
     return { ...keyedEvent, projectId: scope.projectId }
   }
@@ -2580,7 +2658,7 @@ export type EnterpriseNotificationAuthorization = {
  * @param cognitoGroupIds - Current recipient Cognito groups for direct group assignments.
  * @param readOnlyRecipient - A current watcher needs only read access, including reminder deliveries.
  * @param permissionCeiling - Current external collaborator permission ceiling, when applicable.
- * @param contentPermission - Independent content permission for non-Planning sources.
+ * @param contentPermissions - Content permissions for non-Planning sources, any one of which admits the member.
  * @returns Whether Enterprise is authoritative and whether the member can perform the action.
  */
 export function resolveEnterpriseNotificationAuthorization(
@@ -2593,7 +2671,7 @@ export function resolveEnterpriseNotificationAuthorization(
   cognitoGroupIds: string[] = [],
   readOnlyRecipient = false,
   permissionCeiling?: EnterprisePermissionId[],
-  contentPermission: EnterprisePermissionId = 'work-items.read',
+  contentPermissions: readonly EnterprisePermissionId[] = ['work-items.read'],
 ): EnterpriseNotificationAuthorization {
   if (snapshot.workspaceId !== event.workspaceId) {
     return { authoritative: false, allowed: false }
@@ -2637,7 +2715,7 @@ export function resolveEnterpriseNotificationAuthorization(
   const planningContent = isPlanningContentNotification(event)
   const permissions: EnterprisePermissionId[] = planningContent
     ? requiresWrite ? ['planning.write', 'work-items.write'] : ['planning.read', 'work-items.read']
-    : [contentPermission]
+    : [...contentPermissions]
   const allowed = permissions.some((permission) => evaluateEnterpriseAccess({
     permission,
     principal: {
@@ -3005,10 +3083,16 @@ async function isEligibleRecipient(
         : candidate.reason === 'automation'
     ))
   // Budget use is confidential to Project managers, so an Enterprise role must still manage the
-  // Project, as the budget report and expense endpoints require (ADR 0105).
-  const contentPermission: EnterprisePermissionId = selectedWorkspaceRecipient ? 'workspace.read'
-    : event.eventType.startsWith('approval.') ? 'files.read'
-      : event.eventType === BUDGET_THRESHOLD_REACHED_EVENT_TYPE ? 'projects.manage' : 'work-items.read'
+  // Project, as the budget report and expense endpoints require (ADR 0105). A Work Item's AI cost
+  // limit notice asks its recipient to raise the limit, so anyone but the current assignee must still
+  // manage the Work Item as the limit endpoint requires: its Project, or the Team without one
+  // (ADR 0149).
+  const costLimitManagerRecipient = isCostLimitManagerRecipient(event, memberKey)
+  const contentPermissions: readonly EnterprisePermissionId[] = selectedWorkspaceRecipient ? ['workspace.read']
+    : event.eventType.startsWith('approval.') ? ['files.read']
+      : event.eventType === BUDGET_THRESHOLD_REACHED_EVENT_TYPE ? ['projects.manage']
+        : costLimitManagerRecipient ? event.projectId === undefined ? ['teams.manage'] : ['projects.manage', 'teams.manage']
+          : ['work-items.read']
   if (enforceContentAuthorization) {
     const role = readWorkspaceNotificationRole(member.role)
     if (!enterpriseIdentity || !role) return false
@@ -3031,7 +3115,7 @@ async function isEligibleRecipient(
     const permissions: EnterprisePermissionId[] =
       isPlanningContentNotification(event)
       ? requiresWrite ? ['planning.write', 'work-items.write'] : ['planning.read', 'work-items.read']
-      : [contentPermission]
+      : [...contentPermissions]
     if (!boundary.allowed || permissionCeiling && !permissions.some((permission) => permissionCeiling?.includes(permission))) return false
     const username = readString(member.username) ?? readString(member.email) ?? memberKey
     const currentGroups = await readNotificationCognitoGroups(username)
@@ -3057,7 +3141,7 @@ async function isEligibleRecipient(
       event.eventType === BUDGET_THRESHOLD_REACHED_EVENT_TYPE ||
       // A Work Item's AI cost limit tells its Project's or Team's managers, whose access to the Work
       // Item may come from an Enterprise role alone (ADR 0149).
-      event.eventType === 'agent-run.cost-limit-reached' ||
+      event.eventType === AGENT_RUN_COST_LIMIT_REACHED_EVENT_TYPE ||
       // A GitHub pull request notification goes to whoever can read the linked Team, as the Reviews page does.
       event.eventType.startsWith(GITHUB_PULL_REQUEST_NOTIFICATION_EVENT_TYPE_PREFIX) ||
       enforceContentAuthorization
@@ -3092,12 +3176,28 @@ async function isEligibleRecipient(
           cognitoGroupIds,
           readOnlyRecipient,
           permissionCeiling,
-          contentPermission,
+          contentPermissions,
         )
       )
+      // Without a Project, a manager of every Project of the Team also manages the Work Item.
+      const teamProjectIds = costLimitManagerRecipient && event.projectId === undefined && event.teamId !== undefined
+        ? listActiveTeamProjectIds(event.teamId, directoryItems)
+        : []
+      const managesEveryTeamProject = teamProjectIds.length > 0 && teamProjectIds.every((projectId) =>
+        resolveEnterpriseNotificationAuthorization(
+          { ...event, projectId },
+          memberKey,
+          role,
+          snapshot,
+          event.teamId,
+          cognitoGroupIds,
+          readOnlyRecipient,
+          permissionCeiling,
+          ['projects.manage'],
+        ).allowed)
       enterpriseAuthorization = {
         authoritative: authorizations.some((authorization) => authorization.authoritative),
-        allowed: authorizations.some((authorization) => authorization.allowed),
+        allowed: managesEveryTeamProject || authorizations.some((authorization) => authorization.allowed),
       }
     }
   }
@@ -3106,6 +3206,7 @@ async function isEligibleRecipient(
     if (enterpriseAuthorization.allowed) return true
   } else {
     const legacyAllowed = hasEligibleProjectAccess(event, memberKey, directoryItems) &&
+      (!costLimitManagerRecipient || hasLegacyCostLimitManagement(event, memberKey, directoryItems)) &&
       (!enforceContentAuthorization || event.teamId || event.projectId || member.role !== 'guest' || selectedWorkspaceRecipient)
     const teamProjects = directoryItems.filter((item) => item.entryType === 'project' &&
       item.teamId === event.teamId && item.projectId && !item.archivedAt)

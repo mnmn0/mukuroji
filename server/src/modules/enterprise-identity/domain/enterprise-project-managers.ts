@@ -160,7 +160,8 @@ export function evaluateEnterpriseProjectManager(
  * the Enterprise state (ADR 0105). A member an Enterprise role governs counts only while that role
  * manages the Project, whatever their manager row says; a member it does not govern counts by their
  * manager row; and the members an Enterprise role makes managers are added. A manager row whose
- * standing depends on sign-in groups is kept, because only the sign-in could refuse it.
+ * standing depends on sign-in groups is kept, because a background job cannot read those groups: the
+ * notification projection reads them and refuses such a member unless their role manages the scope.
  *
  * @param snapshot - Enterprise state of the Workspace.
  * @param teamId - Team that owns the Project.

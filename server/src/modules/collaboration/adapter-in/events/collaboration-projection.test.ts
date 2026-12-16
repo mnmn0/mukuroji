@@ -3498,6 +3498,130 @@ describe('collaboration projection pure helpers', () => {
     }
   })
 
+  test('projects a Work Item cost limit notice to its assignee and to the members who still manage the Work Item (ADR 0149)', async () => {
+    const keys = [
+      'PROCESSED_AUDIT_EVENTS_TABLE_NAME', 'WORKSPACE_ACCESS_TABLE_NAME', 'NOTIFICATIONS_TABLE_NAME',
+      'WORK_ITEMS_TABLE_NAME', 'COLLABORATION_TABLE_NAME', 'PROJECT_DIRECTORY_TABLE_NAME',
+      'PLANNING_TABLE_NAME', 'SYSTEM_ADMIN_GROUPS', 'COGNITO_USER_POOL_ID',
+    ]
+    const previous = keys.map((key) => process.env[key])
+    keys.forEach((key) => { process.env[key] = key })
+    const notifications: Array<Record<string, unknown>> = []
+    // Roles assigned to sign-in groups govern these members; the others have only Project rows.
+    const memberGroups = new Map<string, string[]>([
+      ['assignee@example.com', ['readers']],
+      ['stale-manager@example.com', ['readers']],
+      ['lead@example.com', ['leads']],
+      ['team-lead@example.com', ['team-leads']],
+    ])
+    const groups = spyOn(CognitoIdentityProviderClient.prototype, 'send').mockImplementation(async (command) => {
+      if (!(command instanceof AdminListGroupsForUserCommand)) throw new Error('Unexpected Cognito command')
+      return { Groups: (memberGroups.get(String(command.input.Username)) ?? []).map((GroupName) => ({ GroupName })), $metadata: {} }
+    })
+    let workItem = createRealtimeWorkItem({ issueId: 'task-1', assigneeUserId: 'assignee@example.com' })
+    const send = spyOn(DynamoDBDocumentClient.prototype, 'send').mockImplementation(async (command) => {
+      if (command instanceof GetCommand) {
+        if (command.input.TableName === 'WORKSPACE_ACCESS_TABLE_NAME') {
+          const recordKey = String(command.input.Key?.recordKey)
+          return { Item: { entryType: 'workspace-member', memberKey: recordKey.slice('MEMBER#'.length), role: 'member', status: 'active' }, $metadata: {} }
+        }
+        if (command.input.TableName === 'WORK_ITEMS_TABLE_NAME') return { Item: workItem, $metadata: {} }
+        return { $metadata: {} }
+      }
+      if (command instanceof QueryCommand) {
+        if (command.input.TableName === 'COLLABORATION_TABLE_NAME') return { Items: [], $metadata: {} }
+        if (command.input.TableName === 'PROJECT_DIRECTORY_TABLE_NAME') {
+          return { Items: [
+            { entryType: 'team', teamId: 'core' },
+            { entryType: 'project', teamId: 'core', projectId: 'platform' },
+            // The governed reader's manager row is stale: their role only reads the Project.
+            { entryType: 'project-member', projectId: 'platform', memberKey: 'stale-manager@example.com', role: 'manager' },
+            { entryType: 'project-member', projectId: 'platform', memberKey: 'row-manager@example.com', role: 'manager' },
+            { entryType: 'project-member', projectId: 'platform', memberKey: 'row-member@example.com', role: 'member' },
+          ], $metadata: {} }
+        }
+      }
+      if (command instanceof TransactWriteCommand) {
+        for (const item of command.input.TransactItems ?? []) {
+          if (item.Put?.TableName === 'NOTIFICATIONS_TABLE_NAME' && item.Put.Item) notifications.push(item.Put.Item)
+        }
+        return { $metadata: {} }
+      }
+      if (command instanceof PutCommand) return { $metadata: {} }
+      throw new Error('Unexpected projection command')
+    })
+    const projectScope = { workspaceId: 'workspace-1', kind: 'project' as const, targetId: 'platform', parentTeamId: 'core' }
+    const snapshot = createRealtimeEnterpriseSnapshot({
+      roleAssignments: [
+        { workspaceId: 'workspace-1', assignmentId: 'readers', principalKind: 'directory-group', principalId: 'readers',
+          roleId: 'project:viewer', source: 'direct', scope: projectScope },
+        { workspaceId: 'workspace-1', assignmentId: 'leads', principalKind: 'directory-group', principalId: 'leads',
+          roleId: 'project:manager', source: 'direct', scope: projectScope },
+        { workspaceId: 'workspace-1', assignmentId: 'team-leads', principalKind: 'directory-group', principalId: 'team-leads',
+          roleId: 'team:manager', source: 'direct', scope: { workspaceId: 'workspace-1', kind: 'team', targetId: 'core' } },
+      ],
+    })
+    const dependencies = {
+      deletedFileCleanup: { readFile: async () => undefined, queryRows: async () => [], tagDeletedObjectVersion: async () => {}, expireMetadata: async () => {} },
+      curatedContextSearch: { upsertCurrent: async () => {}, deleteCurrent: async () => {} }, realtime: { publish: async () => {} },
+      enterpriseIdentity: { getSnapshot: async () => snapshot },
+    }
+    const recipients = ['assignee@example.com', 'stale-manager@example.com', 'lead@example.com', 'team-lead@example.com',
+      'row-manager@example.com', 'row-member@example.com']
+    /**
+     * Builds the stream record of a cost limit notice of the Work Item to every candidate recipient.
+     *
+     * @param eventId - Event ID.
+     * @returns The record.
+     */
+    const record = (eventId: string) => ({
+      eventName: 'INSERT', dynamodb: { SequenceNumber: eventId, NewImage: {
+        eventId: { S: eventId }, eventType: { S: 'agent-run.cost-limit-reached' }, workspaceId: { S: 'workspace-1' },
+        entityType: { S: 'work-item-cost-limit' }, entityId: { S: 'team/core/work-item-cost-limit/task-1' },
+        occurredAt: { S: '2026-12-01T00:00:00.000Z' }, outboxStatus: { S: 'pending' },
+        metadata: { M: {
+          actorMemberKey: { S: 'system:agent-run-cost-limit' }, teamId: { S: 'core' }, issueId: { S: 'task-1' },
+          deepLink: { S: '/teams/core/issues/task-1' }, notificationTitle: { S: 'Agent cost limit reached' },
+          notificationCandidates: { L: recipients.map((memberKey) => ({
+            M: { memberKey: { S: memberKey }, reason: { S: 'agent-run-cost-limit' } },
+          })) },
+        } },
+      } },
+    })
+    /**
+     * Projects a notice and lists whom it reached.
+     *
+     * @param eventId - Event ID.
+     * @returns The recipients, sorted.
+     */
+    const project = async (eventId: string) => {
+      expect(await processCollaborationProjectionBatch({ Records: [record(eventId)] }, dependencies))
+        .toEqual({ batchItemFailures: [] })
+      return notifications.filter((item) => item.eventId === eventId).map((item) => String(item.recipientMemberKey)).sort()
+    }
+    try {
+      // The assignee only reads the Work Item; a stale manager row does not outrank a reading role.
+      expect(await project('in-project')).toEqual(
+        ['assignee@example.com', 'lead@example.com', 'row-manager@example.com', 'team-lead@example.com'])
+
+      // Without a Project, the managers of every Project of the Team and the Team managers remain. The
+      // assignee's role reads only the Project, so it no longer reads the Work Item.
+      const { assignedProjectId: _project, directoryProjectId: _directoryProject, ...projectless } = workItem
+      workItem = projectless
+      expect(await project('without-project')).toEqual(
+        ['lead@example.com', 'row-manager@example.com', 'team-lead@example.com'])
+
+      // A reader who is no longer the assignee is not told.
+      workItem = { ...workItem, assigneeUserId: 'row-member@example.com' }
+      expect(await project('reassigned')).toEqual(
+        ['lead@example.com', 'row-manager@example.com', 'row-member@example.com', 'team-lead@example.com'])
+    } finally {
+      send.mockRestore()
+      groups.mockRestore()
+      keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index] })
+    }
+  })
+
   test('drops an access expiry notice whose expiry was cleared or moved after the scan (ADR 0095)', async () => {
     const keys = [
       'PROCESSED_AUDIT_EVENTS_TABLE_NAME', 'WORKSPACE_ACCESS_TABLE_NAME', 'NOTIFICATIONS_TABLE_NAME',
