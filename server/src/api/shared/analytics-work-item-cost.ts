@@ -42,7 +42,7 @@ function createWorkItemCostLimitExceededError(what: string) {
  * @param currency - ISO 4217 currency code.
  * @returns The number of decimals, 2 when the runtime does not know the currency.
  */
-function readCurrencyFractionDigits(currency: string): number {
+export function readCurrencyFractionDigits(currency: string): number {
   try {
     return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2
   } catch {
