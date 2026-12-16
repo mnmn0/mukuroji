@@ -18,7 +18,7 @@ import { GITHUB_REPOSITORY_ID_PATTERN } from './github-pull-requests'
  * - `runtime-not-allowed`: the Work Item's Project does not allow the `claude-code` runtime
  *   (ADR 0137).
  * - `active-run`: an agent already holds the Work Item.
- * - `not-ready`: the Work Item is not in a status an Agent Run may start from.
+ * - `not-ready`: the Work Item is archived, or not in a status an Agent Run may start from.
  * - `dispatch-pending`: a dispatch of the Work Item started less than 30 minutes ago.
  */
 export const AGENT_RUN_DISPATCH_BLOCKED_REASONS = [

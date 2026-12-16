@@ -18,6 +18,7 @@ import {
   InMemoryGitHubIntegrationStore,
   type GitHubRepositoryLinkRecord,
 } from '../modules/github-integration'
+import { normalizeAuditEvent, type AuditEventV1 } from '../modules/audit'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
@@ -122,6 +123,8 @@ function configureDispatch(overrides: {
   webAppOrigins?: string | null
   /** Whether the Work Item is outside any Project. */
   unassigned?: boolean
+  /** Whether the Work Item is archived. */
+  archived?: boolean
   /** Projects of the Team; `refero` and `secret` by default. */
   teamProjects?: Array<{
     /** Project ID. */
@@ -149,6 +152,7 @@ function configureDispatch(overrides: {
     ...(overrides.missing ? { detailMissingIssueIds: ['task-1'] } : {}),
     ...(overrides.projectAccesses === undefined ? {} : { projectAccesses: overrides.projectAccesses }),
     ...(overrides.unassigned ? { unassignedIssue: true } : {}),
+    ...(overrides.archived ? { detailArchivedIssueIds: ['task-1'] } : {}),
   })
   const links = new InMemoryGitHubIntegrationStore()
   for (const record of overrides.links ?? [link('42', 'acme/app')]) {
@@ -328,6 +332,23 @@ describe('Agent dispatch options', () => {
     expect(missing.status).toBe(404)
   })
 
+  test('answers a Team that does not exist like a Work Item the caller cannot see', async () => {
+    configureDispatch({ missing: true })
+    const missing = await readOptions()
+    configureDispatch()
+    const response = await app.request(optionsUrl.replace('/core-team/', '/ghost-team/'), { headers })
+    expect({ status: response.status, body: await response.json() }).toEqual(missing)
+  })
+
+  test('refuses an archived Work Item as not ready, without sending anything', async () => {
+    const { sent } = configureDispatch({ archived: true })
+    expect(await readOptions()).toMatchObject({ status: 200, body: { available: false, blockedReason: 'not-ready' } })
+    const refused = await postDispatch('archived')
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ code: 'AgentDispatchBlocked', blockedReason: 'not-ready' })
+    expect(sent).toHaveLength(0)
+  })
+
   /** Arranges each blocked reason on its own; the other checks pass. */
   const blockedCases: Record<AgentRunDispatchBlockedReason, () => Promise<void> | void> = {
     'github-app-not-configured': () => { configureDispatch({ appConfigured: false }) },
@@ -420,16 +441,20 @@ describe('Agent dispatch options', () => {
     })
   })
 
-  /** Enterprise grants whose dispatch options must agree with the dispatch request itself. */
+  /**
+   * Enterprise grants whose dispatch options must agree with the dispatch request itself. A
+   * Workspace `work-items.write` serves the Work Item through its Project or one of the Team's;
+   * without a Project or `teams.write` nothing grants the edit.
+   */
   const enterpriseWriterCases = [
-    { label: 'a Workspace writer on a Work Item outside any Project', scope: 'workspace', permissions: ['work-items.read', 'work-items.write'], unassigned: true },
-    { label: 'a Workspace writer on a Project Work Item', scope: 'workspace', permissions: ['teams.read', 'work-items.read', 'work-items.write'], unassigned: false },
-    { label: 'a writer in a Team without Projects', scope: 'workspace', permissions: ['teams.read', 'work-items.read', 'work-items.write'], unassigned: true, noProjects: true },
-    { label: 'a Team writer in a Team without Projects', scope: 'workspace', permissions: ['teams.read', 'teams.write', 'work-items.read', 'work-items.write'], unassigned: true, noProjects: true },
+    { label: 'a Workspace writer on a Work Item outside any Project', scope: 'workspace', permissions: ['work-items.read', 'work-items.write'], unassigned: true, allowed: true },
+    { label: 'a Workspace writer on a Project Work Item', scope: 'workspace', permissions: ['teams.read', 'work-items.read', 'work-items.write'], unassigned: false, allowed: true },
+    { label: 'a writer in a Team without Projects', scope: 'workspace', permissions: ['teams.read', 'work-items.read', 'work-items.write'], unassigned: true, noProjects: true, allowed: false },
+    { label: 'a Team writer in a Team without Projects', scope: 'workspace', permissions: ['teams.read', 'teams.write', 'work-items.read', 'work-items.write'], unassigned: true, noProjects: true, allowed: true },
   ] as const
 
   for (const writer of enterpriseWriterCases) {
-    test(`offers the dispatch to ${writer.label} only when the dispatch request passes`, async () => {
+    test(`${writer.allowed ? 'offers' : 'refuses'} the dispatch to ${writer.label}, as the dispatch request does`, async () => {
       // The member views the Work Item's Project only; any write comes from the Enterprise grant.
       configureDispatch({
         role: 'viewer', unassigned: writer.unassigned, ...('noProjects' in writer ? { teamProjects: [] } : {}),
@@ -451,12 +476,10 @@ describe('Agent dispatch options', () => {
       const options = await readOptions()
       expect(options.status).toBe(200)
       const dispatched = await postDispatch('enterprise')
-      if (dispatched.status === 201) {
-        expect(options.body).toMatchObject({ available: true })
-      } else {
-        expect(dispatched.status).toBe(403)
-        expect(options.body).toMatchObject({ available: false, blockedReason: 'no-edit-access' })
-      }
+      expect(options.body).toMatchObject(writer.allowed
+        ? { available: true }
+        : { available: false, blockedReason: 'no-edit-access' })
+      expect(dispatched.status).toBe(writer.allowed ? 201 : 403)
     })
   }
 })
@@ -887,6 +910,40 @@ describe('Agent dispatch', () => {
     expect(otherTeam.status).toBe(409)
     expect(await otherTeam.json()).toMatchObject({ code: 'AgentDispatchRepositoryNotLinked' })
     expect(sent).toHaveLength(0)
+  })
+
+  test('refuses an Idempotency-Key the caller already used for another Work Item', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      const { store, sent } = configureDispatch()
+      // Audit events as the audit table keeps them: one per event ID, written only once.
+      const events = new Map<string, AuditEventV1>()
+      const commit = store.commit.bind(store)
+      store.commit = async (items, fenceItemCount) => {
+        const puts = items.flatMap((item) => item.Put?.TableName === 'AuditEvents' ? [normalizeAuditEvent(item.Put.Item)] : [])
+        if (puts.some((event) => events.has(event.eventId))) throw createAgentRunCommitConflictError()
+        await commit(items, fenceItemCount)
+        for (const event of puts) events.set(event.eventId, event)
+      }
+      const auditEvents = getTestAppDependencies().workspace.auditEvents
+      auditEvents.getEvent = async (_workspaceId, eventId) => events.get(eventId)
+
+      expect((await postDispatch('shared')).status).toBe(201)
+      // The same key on the same Work Item replays the dispatch.
+      expect((await postDispatch('shared')).status).toBe(201)
+      const reused = await app.request(dispatchesUrl.replace('/task-1/', '/task-2/'), {
+        method: 'POST',
+        headers: { ...headers, 'Idempotency-Key': 'shared' },
+        body: JSON.stringify({ repositoryId: '42' }),
+      })
+      expect(reused.status).toBe(409)
+      expect(await reused.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+      expect(sent).toHaveLength(1)
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
   })
 
   test('answers 404 for a Work Item the caller cannot see', async () => {

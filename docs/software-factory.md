@@ -557,7 +557,7 @@ Run を始めて閉じる。
 | `not-accepting-runs` | Team が新しい Run を受け付けていない |
 | `runtime-not-allowed` | Work Item の Project が `claude-code` を許していない（ADR 0137） |
 | `active-run` | Work Item に `active` Run がある |
-| `not-ready` | `start_task` と同じ Ready の条件を満たさない |
+| `not-ready` | `start_task` と同じ Ready の条件を満たさない、または Work Item がアーカイブ済み |
 | `dispatch-pending` | 30 分以内に渡した受け渡しがまだ有効である |
 
 GitHub が受け取らなかった受け渡しは `failed` にして claim を外し、`502 AgentDispatchGitHubRejected`（拒否）または
@@ -565,12 +565,13 @@ GitHub が受け取らなかった受け渡しは `failed` にして claim を�
 `failed` にして claim を外し、`409 AgentDispatchFailed`（受け渡しを確定できなかった）を返す。どちらも `failed` の dispatch
 と同じ `Idempotency-Key` の再送は `409 AgentDispatchFailed` になるので、Web は新しい key で送り直す。
 
-`failed` の記録まで書けなかったときだけ、dispatch は `sending` のまま claim を持ち続け、新しい key の要求は
-`dispatch-pending` で断られる。その場合は 1 分たってから同じ key で再送すると、`failed` にして claim を外し
+結果を確定できずに `sending` と claim が残ったとき（`failed` の記録まで書けなかったときや、予約の直後に API が止まって
+最初の要求に応答がなかったとき）は、新しい key の要求が `dispatch-pending` で断られる。その場合は 1 分たってから同じ key で再送すると、`failed` にして claim を外し
 `409 AgentDispatchFailed` を返すので、そのあと新しい key で送り直せる（再送しなくても 30 分で claim が切れる）。
 記録から 1 分未満の `sending` への再送と、記録が書けなかった再送は `409 AgentDispatchConflict` で、同じ key のまま少し
 待って再送する。送るには GitHub App に Contents の Read and write 権限が要る。
-可否の `GET` は、Work Item がないときも見られないときも同じ `404` を返す。
+可否の `GET` は、Work Item や Team がないときも見られないときも同じ `404` を返す。同じ key を別の Work Item に使うと
+`409 IdempotencyKeyReused` になる。
 
 Web はタスク詳細の **エージェントへ引き継ぐ** に **GitHub の agent に渡す** を置く。`softwareFactoryEnabled` の deploy だけが
 `dispatch-options` を読み、`github-app-not-configured` なら欄を出さない。ほかの理由ではボタンを無効にして理由を出し、
