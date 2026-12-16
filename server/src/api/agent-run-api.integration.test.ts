@@ -5120,7 +5120,11 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect(invalid.status).toBe(400)
   })
   test('offers an Enterprise Project manager the change only while their roles also write Work Items, as the save requires', async () => {
-    const { store } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.teamProjects = [
+      { id: 'refero', name: 'Refero', tone: 'blue' },
+      { id: 'other-project', name: 'Other', tone: 'blue' },
+    ]
     const at = '2026-12-01T00:00:00.000Z'
     const referoScope: EnterpriseRoleAssignment['scope'] = { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' }
     const identity = new InMemoryEnterpriseIdentityClient()
@@ -5152,6 +5156,17 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect(await managed.json()).toMatchObject({ canManage: false, amounts: { effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 1_000_000 } })
     expect((await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'steward')).status).toBe(403)
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // Writing another Project's Work Items in the same Team does not let the save through either: the
+    // save then reaches the Work Item only through that other Project, so the Work Item is not found.
+    assignments.push({
+      workspaceId, assignmentId: 'writer-elsewhere', principalKind: 'member', principalId: 'demo@example.com',
+      roleId: 'custom:work-item-writer', scope: { ...referoScope, targetId: 'other-project' }, source: 'direct',
+    })
+    expect(await (await app.request(url, { headers })).json()).toMatchObject({ canManage: false })
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'steward-elsewhere')).status).toBe(404)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    assignments.pop()
 
     // A second role that writes the Project's Work Items completes what the save requires.
     assignments.push({
