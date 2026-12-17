@@ -100,6 +100,7 @@ import {
   createPersonWorkflowRulePrincipal,
   filterRequestConversionCustomFieldValues,
   prepareConfiguredCreateWorkItem,
+  workspacePrincipalAcceptanceCriterionMarker,
 } from '../shared/work-item-configuration'
 import {
   projectAccessAllows,
@@ -1231,7 +1232,10 @@ async function acceptTriageEntryAsNewWorkItem(
       assigneeUserId,
     )
   // Criteria are stored with new IDs, as the Web create route stores them.
-  const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(request.action.acceptanceCriteria)
+  const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(
+    request.action.acceptanceCriteria,
+    workspacePrincipalAcceptanceCriterionMarker(principal),
+  )
   const guardedConfigured = {
     ...configured,
     acceptanceCriteria,
