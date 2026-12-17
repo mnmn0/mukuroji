@@ -878,7 +878,7 @@ export type AgentContext = {
    * over a run on them fails with `cost_limit_exceeded` until a manager raises the limit. Like
    * {@link AgentContext.projectBriefs}, only Work Items of Projects the caller can view, and those
    * without a Project, are listed. Amounts are never included. The list is advisory and holds at most
-   * 1,000 IDs: when the marks or a marked Work Item's Project cannot be read, for any reason or within
+   * 1,000 IDs, and only as many as keep the whole JSON response within 2 MiB less 64 KiB: when the marks or a marked Work Item's Project cannot be read, for any reason or within
    * 3 seconds, it is empty and the context still answers; starting, resuming, and taking over still refuse a Work Item whose cost reached its limit.
    */
   costLimitedWorkItemIds: string[]
