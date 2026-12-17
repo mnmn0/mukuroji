@@ -1001,6 +1001,10 @@ test('Issue #866: filters the plan, saves the filters as a view, and opens the v
   // A keyword also matches what the lists show, such as the priority name, as on the Project list.
   await page.getByTestId('plan-filter-keyword').fill('高')
   await expect(rows).toHaveCount(3)
+  // On the Team scope it also matches the Project's name, as on the Team list.
+  await page.getByTestId('plan-filter-keyword').fill('ロードマップ')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('Update the roadmap')
   await page.getByTestId('plan-filter-keyword').fill('nothing matches this')
   await expect(page.getByTestId('plan-empty')).toContainText('絞り込みに合うタスクはありません。')
   await page.getByTestId('plan-empty-clear-filters').click()

@@ -66,6 +66,7 @@ export function TeamTasksPage() {
     scope,
     searchParams,
     t,
+    ...(team ? { team } : {}),
   })
   // The plan waits for the view, so it reads closed Work Items only when the view keeps or asks for them.
   const planQuery = usePlanRows(workspace.accessToken, scope, taskView.includeClosed, canLoad && taskView.ready, {
