@@ -315,6 +315,12 @@ test('mints later read tokens with read permissions directly, learning them agai
   await gateway.readRepositoryName(reference)
   expect(minted).toEqual([{ permissions: { contents: 'read', metadata: 'read' } }])
 
+  // After six hours the permissions are learned again, so one the installation gained is read too.
+  minted.length = 0
+  now += 7 * 60 * 60_000
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([undefined, { permissions: { contents: 'read', metadata: 'read' } }])
+
   // After the installation gives up a permission, the permissions are learned again.
   minted.length = 0
   now += 2 * 60 * 60_000
