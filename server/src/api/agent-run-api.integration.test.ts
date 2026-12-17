@@ -4081,7 +4081,8 @@ function updateString(values: Record<string, unknown>, name: string): string {
  *
  * @param served - Each run with the cost of each of its pages, in key order.
  * @returns The usage queries the store sent, in order, the sort key of the row each page served, a
- * function that stores another row, as a later export would, and the usage store.
+ * function that stores another row, as a later export would, the usage store, and a function that runs
+ * work once while the next page is being served.
  */
 function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: readonly number[] }[]) {
   const rows = served
@@ -4089,6 +4090,8 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
     .map((bucket) => ({ ...bucket, recordKey: agentUsageRecordKey(bucket) }))
   const queries: Record<string, unknown>[] = []
   const servedKeys: string[] = []
+  /** Runs once, after the next page is taken and before it is returned, as a racing export would. */
+  let afterPage: ((recordKey: string) => Promise<void>) | undefined
   /** Late usage sequence rows by partition. */
   const sequences = new Map<string, Record<string, unknown>>()
   /**
@@ -4167,10 +4170,14 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
         .sort((left, right) => left.recordKey < right.recordKey ? -1 : 1)
       if (row === undefined) return { Items: [] }
       servedKeys.push(row.recordKey)
-      return {
+      const page = {
         Items: [{ ...row }],
         ...(rest.length > 0 ? { LastEvaluatedKey: { directoryTeamId: values[':partition'], recordKey: row.recordKey } } : {}),
       }
+      const served = afterPage
+      afterPage = undefined
+      await served?.(row.recordKey)
+      return page
     },
   }
   const usage = new DynamoDbAgentRunUsageStore(client, 'DeveloperPlatformTable')
@@ -4186,7 +4193,15 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
     rows.push({ ...bucket, recordKey })
     return recordKey
   }
-  return { queries, servedKeys, addRow, usage }
+  /**
+   * Runs work once, after the next page is taken and before the store receives it.
+   *
+   * @param work - Work to run, given the sort key of the page's row.
+   */
+  const onNextPage = (work: (recordKey: string) => Promise<void>) => {
+    afterPage = work
+  }
+  return { queries, servedKeys, addRow, usage, onNextPage }
 }
 
 /**
@@ -4658,6 +4673,23 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         runId: earlier.runId, bucketStart: createUsageBucket(earlier, 0, 40).bucketStart, costMicroUsd: 3_000_000, lateUsageSequence: 1,
       }],
     })
+  })
+
+  test('keeps the sequence read before the pages when usage is stored late while the check reads them', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    const { usage, onNextPage } = serveUsagePages([{ run: earlier, pageCosts: [1_000_000, 1_000_000, 1_000_000, 1_000_000] }])
+    limitTeamCost(store, 5_000_000)
+    // An export lands in the run's first bucket right after the check took that bucket's page and before it
+    // reads the next one, so the check never counts it.
+    onNextPage(async () => {
+      expect(await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'racing-export', [createUsageBucket(earlier, 1_000_000, 20)], new Date()))
+        .toBe('recorded')
+    })
+    expect(await checkCost(store)).toBe('under')
+    // The checkpoint carries the sequence read before the pages, so the late write is not hidden behind it.
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toMatchObject([{ costMicroUsd: 2_000_000, lateUsageSequence: 0 }])
+    expect(await checkCost(store)).toBe('newly-reached')
   })
 
   test('drops a checkpoint at the next check when usage is stored late while the check that saves it reads', async () => {

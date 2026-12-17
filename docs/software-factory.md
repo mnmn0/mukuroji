@@ -350,7 +350,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   多くの行を持つ bucket の途中で止まると、位置はその bucket の開始に留まり（読んだ行は次も読み直すので二重には
   数えない）、その bucket を1回で読み切るまで先へ進まない。行の保存に失敗しても判定の結果は
   そのまま使う。
-- 受信側は、受信時刻の 15 分前までに終わった bucket（位置が先へ進んでいるかもしれない bucket）に usage を保存する
+- 受信側は、受信時刻に 1 分（受信中に始まった判定の分の余裕）を足した時刻の 15 分前までに終わった bucket（処理中の判定も含め、位置が先へ進んでいるかもしれない bucket）に usage を保存する
   transaction で、member の usage partition の `#late-usage-sequence` 行の `lateUsageSequence`（遅れた usage の
   通し番号）に 1 を足す。export receipt と同じ transaction なので、再送された export は番号を上げない（usage の
   bucket は1 transaction に 98 件まで）。`#` は数字より前に並ぶので、usage の範囲の Query には入らない。行は TTL を

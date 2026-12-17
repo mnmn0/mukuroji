@@ -170,8 +170,10 @@ export interface AgentRunUsageStore {
   /**
    * Adds one export's buckets to the member's totals. A retried export with the same batch ID adds
    * nothing. Each transaction that stores a bucket that ended at least
-   * `WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES` before `now`, which a Work Item AI cost
-   * checkpoint may already have passed, also raises the member's late usage sequence (ADR 0149).
+   * `WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES` before `now` plus the request slack
+   * `WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS` (see `isLateForWorkItemAgentCostCheckpoints`), a bucket
+   * that a Work Item AI cost checkpoint taken while the export was in flight may already have passed,
+   * also raises the member's late usage sequence (ADR 0149).
    *
    * @param directoryId - Workspace ID.
    * @param memberKey - Member that sent the export.
