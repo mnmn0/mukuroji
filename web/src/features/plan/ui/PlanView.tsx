@@ -450,6 +450,7 @@ export function PlanView({
           projectOptions={[...bulkEdit.projectOptions]}
           // A schedule change under review owns the Work Items' revisions until it closes, so no bulk
           // change is sent meanwhile, not even from a preview opened before the review.
+          keepUnconfirmedApply
           onBeforeMutation={() => !reviewing}
           readOnly={reviewing}
           selectedItems={selectedBulkItems}

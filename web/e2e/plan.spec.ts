@@ -839,8 +839,14 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   // The selection no longer builds the same request, but the unconfirmed one can still be sent.
   await page.getByTestId('plan-row-select').uncheck()
   await expect(page.getByTestId('bulk-selected-count')).toHaveText('0件を選択中')
+  // No new preview replaces the only copy of the unconfirmed request until it is sent or closed.
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+  await page.getByTestId('plan-row-select').check()
+  await expect(toolbar.getByRole('button', { name: '変更内容を確認', exact: true })).toBeDisabled()
+  await page.getByTestId('plan-row-select').uncheck()
   await preview.getByRole('button', { name: '適用', exact: true }).click()
   await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toHaveCount(0)
   expect(applies).toHaveLength(2)
   expect(applies[1]).toEqual(applies[0])
 })
