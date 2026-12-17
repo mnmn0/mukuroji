@@ -17,6 +17,7 @@ import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import {
   countDaysBetween,
+  createPlanScopeKey,
   placePlanBar,
   planScopeKinds,
   resolvePlanWindow,
@@ -169,7 +170,7 @@ export function PlanView({
    */
   const focusAfterReview = useRef<{ rowKey: string; keepWhileReloading: boolean; operation: WorkItemScheduleOperation } | undefined>(undefined)
   const reviewing = pending !== undefined
-  const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
+  const scopeKey = createPlanScopeKey(scope)
   const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
   const [bulkSelection, setBulkSelection] = useState<PlanBulkSelection>({ scopeVisit: 0, items: [] })
   const selectedItems = bulkSelection.items

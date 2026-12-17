@@ -30,6 +30,7 @@ function createHandlers() {
     guardEnterpriseSession: (pending) => pending,
     refresh: async () => undefined,
     rows: [],
+    scopeKey: 'team:core-team',
     t: createTranslator('en'),
   }, createMutationRequestRunner())
 }
@@ -79,6 +80,7 @@ describe('createPlanBulkHandlers', () => {
       accessToken: undefined,
       guardEnterpriseSession: <Result>(pending: Promise<Result>) => pending,
       refresh: async () => undefined,
+      scopeKey: 'team:core-team',
       t: createTranslator('en'),
     }
     const runner = createMutationRequestRunner()
@@ -95,5 +97,9 @@ describe('createPlanBulkHandlers', () => {
     expect(again).not.toBeInstanceOf(TeamIssuesApiError)
     // Another request for a line off the plan is still held back.
     await expect(reloaded.apply({ ...sentRequest, action: { type: 'archive', archived: false } }, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
+    // In another scope the same request is held to that scope's lines, as its first send may never
+    // have arrived and would then write lines outside the scope shown.
+    const elsewhere = createPlanBulkHandlers({ ...options, rows: [], scopeKey: 'mine' }, runner, sentApplies)
+    await expect(elsewhere.apply(sentRequest, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
   })
 })
