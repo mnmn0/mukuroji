@@ -124,6 +124,9 @@ const DISPATCH_PAYLOAD_PROPERTIES_MAX = 10
  */
 const DISPATCH_REJECTED_STATUSES: readonly number[] = [403, 404, 422]
 
+/** How long the read-only permissions learned for an installation are used before learning them again. */
+const READ_PERMISSIONS_RELEARN_MILLISECONDS = 6 * 60 * 60_000
+
 /** Repository ID: a positive decimal integer. */
 const NUMERIC_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
 
@@ -182,6 +185,16 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
 
   /** Installation tokens by installation ID. */
   private readonly tokens = new Map<string, { token: string, expiresAt: number }>()
+  /**
+   * Read-only permissions of installations that can write, learned from an earlier mint, so a
+   * later read token is minted with them directly instead of minting a token that can write first.
+   */
+  private readonly readPermissions = new Map<string, {
+    /** Every permission of the installation, lowered to `read`. */
+    permissions: Record<string, string>
+    /** When they were learned, in epoch milliseconds. */
+    learnedAt: number
+  }>()
 
   /**
    * Creates the gateway.
@@ -1051,20 +1064,42 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   private async installationToken(installationId: string): Promise<string> {
     const cached = this.tokens.get(installationId)
     if (cached && cached.expiresAt - TOKEN_REFRESH_MARGIN_SECONDS * 1000 > this.now()) return cached.token
-    let minted = await this.mintInstallationToken(installationId, undefined)
-    const readPermissions = toReadOnlyPermissions(minted.permissions)
-    if (readPermissions !== undefined) {
-      // The installation can write (Contents, for repository_dispatch); keep only a read token.
-      const granted = minted
-      try {
-        minted = await this.mintInstallationToken(installationId, { permissions: readPermissions })
-      } finally {
-        // The token that can write is revoked even when the read token could not be minted.
-        await this.revokeInstallationToken(granted.token)
-      }
-    }
+    const minted = await this.mintReadToken(installationId)
     this.tokens.set(installationId, { token: minted.token, expiresAt: minted.expiresAt })
     return minted.token
+  }
+
+  /**
+   * Mints a token that can only read. An installation that can write (Contents, for
+   * repository_dispatch) gets a token with every permission lowered to `read`: directly once its
+   * permissions are known, or else after one mint that reveals them, whose token is then revoked.
+   *
+   * @param installationId - Installation.
+   * @returns The read token.
+   */
+  private async mintReadToken(installationId: string): Promise<MintedInstallationToken> {
+    const known = this.readPermissions.get(installationId)
+    // Learned again now and then, so a permission the installation gained is read too.
+    if (known !== undefined && this.now() - known.learnedAt < READ_PERMISSIONS_RELEARN_MILLISECONDS) {
+      try {
+        return await this.mintInstallationToken(installationId, { permissions: known.permissions })
+      } catch (error) {
+        // The installation's permissions may have changed; learn them again from a full mint.
+        if (!(error instanceof GitHubIntegrationError) || error.retryable) throw error
+        this.readPermissions.delete(installationId)
+      }
+    }
+    const granted = await this.mintInstallationToken(installationId, undefined)
+    const readPermissions = toReadOnlyPermissions(granted.permissions)
+    if (readPermissions === undefined) return granted
+    this.readPermissions.set(installationId, { permissions: readPermissions, learnedAt: this.now() })
+    try {
+      return await this.mintInstallationToken(installationId, { permissions: readPermissions })
+    } finally {
+      // Revoked even when the read token could not be minted, and not awaited, so reads do not wait
+      // on it; revoking never throws, and a token left unrevoked expires within the hour.
+      void this.revokeInstallationToken(granted.token)
+    }
   }
 
   /**

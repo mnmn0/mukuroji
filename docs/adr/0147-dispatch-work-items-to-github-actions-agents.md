@@ -105,7 +105,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    書ける token は dispatch のたびにその repository だけ（`repository_ids`）・Contents write と Metadata read だけで発行し、
    送ったら失効させる。失効は待たずに結果を返し、GitHub が受け取った dispatch の確定を失効の遅れで止めない（失効しそこねた
    token も 1 時間で切れる）。同期や読み取りに使い回す installation token は、installation の権限をすべて `read` に下げて発行し直し
-   （下げる前の token は、下げた token を発行できなかったときも失効させる）、Contents write を持たない。
+   （下げる前の token は、下げた token を発行できなかったときも待たずに失効させる）、Contents write を持たない。下げた権限は
+   installation ごとに 6 時間覚え、その間は最初から `read` だけで発行する（GitHub が断ったら権限が変わったとみて覚え直す。
+   足された権限は覚え直すまで読めない）ので、
+   同期が書ける token の発行と失効に毎回頼ることはない。
 9. Agent Run の整合性検査は 2 種類の行を `agent-dispatch` / `agent-dispatch-claim` として見分け、件数 `dispatches` に数え、
    内容は検査しない（Agent settings と同じ扱い）。tenant の export と削除は、行の `workspaceId` で AgentRunsTable の他の行と
    同じように見つける。
@@ -133,8 +136,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 - AWS の追加は DynamoDB の数行の書き込みと GitHub への数回の HTTPS だけで、新しい table・index・queue・Lambda はない。API の
   IAM も変えない（AgentRunsTable の既存の読み書き権限と外向きの HTTPS）。`repository_dispatch` の POST は 1 回だが、
   1 回の dispatch で GitHub に送る HTTPS は、読み取り用 token が cache にあれば名前の読み取り・送信用 token の発行・POST・
-  token の失効の通常 4 回（失効は待たない）で、cache がなければ読み取り用 token の発行（権限を下げた発行し直しと失効を含め
-  最大 3 回）が加わる。API の Lambda の 20 秒はこの合計で見積もる。
+  token の失効の通常 4 回（失効は待たない）で、cache がなければ読み取り用 token の発行（権限を覚えていれば 1 回、初回は
+  権限を下げた発行し直しと失効を含め 3 回）が加わる。API の Lambda の 20 秒はこの合計で見積もる。
 - AgentRunsTable の TTL 属性は usage の行だけでなく dispatch の行も使う。TTL は table に 1 つなので CDK の資源は変えず、
   定義の comment だけを直す。
 - 同じ Work Item は 30 分に 1 回しか dispatch できない。workflow が起動しなかったときは claim が切れるまで待つ
