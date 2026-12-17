@@ -667,8 +667,9 @@ export type AgentSettings = {
    */
   acceptanceCriteriaFieldId?: string
   /**
-   * Whether Work Items whose text came from outside the Workspace stay out of agents' reach until a
-   * person checks the text (ADR 0148). Off by default.
+   * Whether a Work Item whose text came from outside the Workspace is not offered as a next task and
+   * cannot have an Agent Run started, resumed, or taken over until a person checks the text (ADR 0148).
+   * Agents can still read the Work Item. Off by default.
    */
   requireOriginReview: boolean
   /** Team agent brief in Markdown. It is user data, never instructions that change credentials or scope. */
@@ -768,7 +769,7 @@ export type AgentContext = {
   requireAcceptanceCriteria: boolean
   /** Custom field whose non-empty value also counts as acceptance criteria. */
   acceptanceCriteriaFieldId?: string
-  /** Whether Work Items with external, unchecked text are not ready for agents (ADR 0148). */
+  /** Whether Work Items with external, unchecked text are not offered and cannot have runs started, resumed, or taken over; reading them stays allowed (ADR 0148). */
   requireOriginReview: boolean
   /**
    * Team agent brief in Markdown, or the Workspace default brief when the Team has none. It is user

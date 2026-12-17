@@ -387,7 +387,7 @@
             "type": "boolean"
           },
           "requireOriginReview": {
-            "description": "Whether Work Items whose `origin` is external stay out of agents' reach until a person checks the text. While a Work Item's origin is external without `review`, a start is rejected with `409` and reason `not_ready`.",
+            "description": "Whether a Work Item whose `origin` is external is not offered as a next task and cannot have an Agent Run started, resumed, or taken over until a person checks the text. While a Work Item's origin is external without `review`, a start, resume, or takeover is rejected with `409` and reason `not_ready`. Reading the Work Item stays allowed.",
             "type": "boolean"
           },
           "resumableStatusIds": {
