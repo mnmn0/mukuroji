@@ -110,6 +110,13 @@ export type BulkOperationToolbarProps = {
   onUndo?: (operationId: string, operation?: BulkOperation) => Promise<BulkOperation>
   /** Checks the exact target before apply, retry, resume, or undo dispatch. */
   onBeforeMutation?: (context: BulkOperationMutationContext) => boolean
+  /**
+   * Keeps the preview of an apply whose answer never arrived, whatever is selected now, so the same
+   * request can be sent again and the server returns the operation it stored. While it is kept, no
+   * new preview replaces it and leaving the page asks first. Off by default: a failed apply is then
+   * offered only while the selection still matches it.
+   */
+  keepUnconfirmedApply?: boolean
   /** Operation 更新後に selection と親 cache を同期します。 */
   onOperationComplete?: (operation: BulkOperation) => void
   /** Returns an applied operation to the exact canonical request that opened this toolbar. */
@@ -150,6 +157,7 @@ export function BulkOperationToolbar({
   onRetry,
   onUndo,
   onBeforeMutation,
+  keepUnconfirmedApply = false,
   onOperationComplete,
   onTaskActionOperationComplete,
   onTaskActionMutationStart,
@@ -176,10 +184,11 @@ export function BulkOperationToolbar({
   const [operation, setOperation] = useState<BulkOperation | undefined>(initialOperation)
   const [activeTaskActionRequest, setActiveTaskActionRequest] = useState(taskActionRequest)
   const [errorMessage, setErrorMessage] = useState<string>()
-  // An apply whose answer never arrived may have been saved. Its preview stays offered whatever
-  // is selected now, so the same request can be sent again and the server can return the stored
-  // operation instead of the selection having to rebuild it.
+  // An apply whose answer never arrived may have been saved. Where the surface keeps it, its preview
+  // stays offered whatever is selected now, so the same request can be sent again and the server
+  // can return the stored operation instead of the selection having to rebuild it.
   const [unconfirmedApply, setUnconfirmedApply] = useState(false)
+  const unconfirmedNoteId = useId()
   const [busyState, setBusyState] = useState<
     'preview' | 'apply' | 'resume' | 'retry' | 'undo'
   >()
@@ -190,6 +199,16 @@ export function BulkOperationToolbar({
   const allVisibleSelected = visibleItems.length > 0 &&
     visibleItems.every((item) => selectedKeySet.has(item.selectionKey))
   const someVisibleSelected = visibleItems.some((item) => selectedKeySet.has(item.selectionKey))
+
+  // Leaving the page would drop the only copy of a request whose answer never arrived, so the
+  // browser asks first while one is kept.
+  useEffect(() => {
+    if (!unconfirmedApply) return undefined
+    /** Asks the browser to confirm leaving the page. */
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unconfirmedApply])
 
   useEffect(() => {
     if (selectAllRef.current) {
@@ -347,7 +366,7 @@ export function BulkOperationToolbar({
       onOperationComplete?.(nextOperation)
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
-      setUnconfirmedApply(true)
+      setUnconfirmedApply(keepUnconfirmedApply)
       if (activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           error,
@@ -571,7 +590,8 @@ export function BulkOperationToolbar({
           ) : null}
           <button
             className="workbench-button-primary h-9 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!requestReady || busyState !== undefined}
+            aria-describedby={unconfirmedApply ? unconfirmedNoteId : undefined}
+            disabled={!requestReady || busyState !== undefined || unconfirmedApply}
             onClick={() => void handlePreview()}
             type="button"
           >
@@ -579,6 +599,12 @@ export function BulkOperationToolbar({
           </button>
         </div>
       )}
+
+      {unconfirmedApply ? (
+        <p className="text-sm font-semibold text-fg-amber-800" data-testid="bulk-unconfirmed-apply" id={unconfirmedNoteId}>
+          {t('bulk.unconfirmedApply')}
+        </p>
+      ) : null}
 
       {activePreview || operation || errorMessage ? (
         <BulkOperationResultPanel
