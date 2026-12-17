@@ -40,9 +40,11 @@ import {
 import { resolveDeveloperCredentialPrincipal } from './shared/developer-platform-access'
 import {
   checkWorkItemAgentCostLimitAfterReport,
+  listCostLimitedWorkItemIdsForAgents,
   markWorkItemAgentCostLimitWhenReached,
   WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES,
   WORK_ITEM_AGENT_COST_MAX_RUNS,
+  WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
 } from './shared/agent-run-cost-limit'
 import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
 import {
@@ -4743,6 +4745,35 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     await expect(start('marked-while-broken')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
     store.listWorkItemCostLimits = listWorkItemCostLimits
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
+  test('gives up the cost-limited list past its deadline and cuts a long list, so the agent context still answers', async () => {
+    const { store } = await configureSpentWorkItem(5_000_000)
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    for (let index = 0; index <= WORK_ITEM_COST_LIMITED_LIST_MAX_IDS; index += 1) {
+      await store.markWorkItemCostLimitReached(workspaceId, 'core-team', `marked-${String(index).padStart(4, '0')}`, undefined, 5_000_000, new Date())
+    }
+    /**
+     * Lets the caller view every marked Work Item.
+     *
+     * @returns Always true.
+     */
+    const canView = async () => true
+    const listed = await runWithTestAppDependencies(() =>
+      listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, canView))
+    expect(listed).toHaveLength(WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
+    expect(listed[0]).toBe('marked-0000')
+
+    // A Project check that never answers is left behind at the deadline instead of holding the context.
+    /**
+     * Never settles, like a read that hangs.
+     *
+     * @returns A promise that never settles.
+     */
+    const hang = () => new Promise<boolean>(() => undefined)
+    expect(await runWithTestAppDependencies(() =>
+      listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, hang, 20))).toEqual([])
   })
 
   test('lifts the mark when a manager raises the Team limit above it, and keeps it when the limit is lowered', async () => {

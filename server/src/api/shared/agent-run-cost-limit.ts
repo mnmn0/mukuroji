@@ -395,7 +395,7 @@ export async function enforceWorkItemAgentCostLimit(
  * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
  * @returns Work Item IDs, in sort key order, without any amount.
  */
-export async function listCostLimitedWorkItemIds(
+async function listCostLimitedWorkItemIds(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
@@ -406,4 +406,56 @@ export async function listCostLimitedWorkItemIds(
   const marked = rows.filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)))
   const visible = await mapInOrderWithConcurrency(marked, usageReadConcurrency, (row) => canViewWorkItem(row.workItemId))
   return marked.filter((_row, index) => visible[index]).map((row) => row.workItemId)
+}
+
+/**
+ * Milliseconds the agent context waits for its cost-limited list, well under the MCP request timeout,
+ * so a slow read of the marks cannot hold back held runs or other Teams' work (ADR 0149).
+ */
+export const WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS = 3_000
+
+/**
+ * Most Work Item IDs the agent context lists as cost-limited, so the list stays a small part of the
+ * response the MCP reads (2 MiB). Work Items past it are still refused when a run would start.
+ */
+export const WORK_ITEM_COST_LIMITED_LIST_MAX_IDS = 1_000
+
+/**
+ * Lists the cost-limited Work Items for the agent context, which only uses them to skip Work Items
+ * early: a start, resume, or takeover still checks the Work Item's own cost. Any failure, or a read
+ * that runs past the deadline, gives an empty list instead of failing the context, and the list is
+ * cut at {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS}. A read past the deadline is left to finish and
+ * its result is dropped.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param settings - Team Agent settings read for the request.
+ * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
+ * @param timeoutMs - Milliseconds to wait for the list.
+ * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} Work Item IDs, in sort key order; empty
+ * when they could not be listed in time.
+ */
+export async function listCostLimitedWorkItemIdsForAgents(
+  directoryId: string,
+  teamId: string,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  canViewWorkItem: (workItemId: string) => Promise<boolean>,
+  timeoutMs = WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS,
+): Promise<string[]> {
+  if (settings.workItemCostLimitMicroUsd === undefined) return []
+  const deadline = AbortSignal.timeout(timeoutMs)
+  const timedOut = new Promise<undefined>((resolve) => {
+    deadline.addEventListener('abort', () => resolve(undefined), { once: true })
+  })
+  const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewWorkItem)
+    .catch((error: unknown): string[] => {
+      console.warn('The cost-limited Work Items could not be listed for the agent context.', error)
+      return []
+    })
+  const workItemIds = await Promise.race([listed, timedOut])
+  if (workItemIds === undefined) {
+    console.warn('The cost-limited Work Items for the agent context ran past their deadline.')
+    return []
+  }
+  return workItemIds.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
 }

@@ -65,7 +65,7 @@ import { workItemDependencies } from '../shared/app-dependencies'
 import {
   checkWorkItemAgentCostLimitAfterReport,
   enforceWorkItemAgentCostLimit,
-  listCostLimitedWorkItemIds,
+  listCostLimitedWorkItemIdsForAgents,
 } from '../shared/agent-run-cost-limit'
 import {
   createCollaborationCommentAuthorizationConditionChecks,
@@ -1203,19 +1203,13 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const brief = resolveTeamAgentBrief(settings)
       // Like the run listings, a cost-limited Work Item is listed only when the caller can view the
       // Project it is assigned to now; one without a Project is listed for every Team viewer.
-      const costLimitedWorkItemIds = await listCostLimitedWorkItemIds(
+      const costLimitedWorkItemIds = await listCostLimitedWorkItemIdsForAgents(
         principal.directoryId, teamId, settings,
         async (workItemId) => {
           const assignedProjectId = await readAssignedProjectId(principal, teamId, workItemId)
           return assignedProjectId !== null && canAccessAssignedProject(principal, permission, assignedProjectId, 'viewer')
         },
-      ).catch((error: unknown) => {
-        // The list only lets agents skip a Work Item early, and a start still checks the Work Item's own
-        // cost, so any failure to read the marks or their Projects leaves the list empty instead of
-        // failing the context, which would also hold back held runs and other Teams' work.
-        console.warn('The cost-limited Work Items could not be listed for the agent context.', error)
-        return []
-      })
+      )
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows
       // every runtime is left out, so the map stays the list of Projects that narrow their runtimes.
       const projectAllowedRuntimes = Object.fromEntries(policies

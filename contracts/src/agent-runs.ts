@@ -811,9 +811,9 @@ export type AgentContext = {
    * Work Items of the Team whose AI cost reached their limit (ADR 0149). Starting, resuming, or taking
    * over a run on them fails with `cost_limit_exceeded` until a manager raises the limit. Like
    * {@link AgentContext.projectBriefs}, only Work Items of Projects the caller can view, and those
-   * without a Project, are listed. Amounts are never included. The list is advisory: when the marks
-   * or a marked Work Item's Project cannot be read, for any reason, it is empty and the context still
-   * answers; starting, resuming, and taking over still refuse a Work Item whose cost reached its limit.
+   * without a Project, are listed. Amounts are never included. The list is advisory and holds at most
+   * 1,000 IDs: when the marks or a marked Work Item's Project cannot be read, for any reason or within
+   * 3 seconds, it is empty and the context still answers; starting, resuming, and taking over still refuse a Work Item whose cost reached its limit.
    */
   costLimitedWorkItemIds: string[]
 }

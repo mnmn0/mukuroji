@@ -113,7 +113,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    report のあとの判定が期限や予算で数え終わらなかったときや失敗したときは付かない。Public API の report 応答は
    閉じた schema なので field を足さない。
    この一覧は agent が開始の前に候補を外すためだけのもので、開始・再開・引き継ぎは自分で判定するので、印の行や
-   印の付いた Work Item の Project の読み取りが理由を問わず失敗したときは一覧を空にして `agent-context` を返す。
+   印の付いた Work Item の Project の読み取りが理由を問わず失敗したとき、または3秒の期限を過ぎたときは一覧を空にして
+   `agent-context` を返す。一覧は最大 1,000 件で切り、MCP が読む応答の上限（2 MiB）を一覧だけで超えないようにする。
    一覧の障害でその Team の `agent-context` 全体、保持中の Run、MCP の複数 Team の候補選定まで止めないため。
    一覧は、印の付いた Work Item を1件ずつ読み直し、今の Project を caller が見られる Work Item だけに絞る
    （Run の一覧と同じ）。印に記録した Project は移動のあと次の判定まで古いので、絞り込みには使わない。
