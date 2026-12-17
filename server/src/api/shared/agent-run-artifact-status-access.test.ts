@@ -12,6 +12,7 @@ import {
   ARTIFACT_STATUS_STALE_AFTER_MS,
   createConnectorPullRequestStatusReader,
   readWorkItemArtifactStatuses,
+  verifyWorkItemArtifactStatusesNow,
   type ArtifactStatusDependencies,
 } from './agent-run-artifact-status-access'
 
@@ -136,10 +137,26 @@ test('reads every pull request from the provider at once when asked to verify no
   const soon = new Date(now.getTime() + 1000)
   expect((await readWorkItemArtifactStatuses(target, deps, soon)).items[0]?.verification).toBe('verified')
   expect(reads).toBe(1)
-  expect((await readWorkItemArtifactStatuses(target, deps, soon, { verifyNow: true })).items[0]).toMatchObject({
+  expect((await verifyWorkItemArtifactStatusesNow(target, deps, soon)).items[0]).toMatchObject({
     verification: 'unverified', unverifiedReason: 'no-connector',
   })
   expect(reads).toBe(2)
+})
+
+test('treats a pull request kept through a provider outage as unavailable when verifying now', async () => {
+  let outage = false
+  const deps = dependencies([report(1, ['https://github.com/org/repo/pull/1'])], async () => outage
+    ? { kind: 'unverified', reason: 'unavailable' }
+    : { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', review: 'approved' } })
+  const now = new Date('2026-11-26T01:00:00.000Z')
+  expect((await verifyWorkItemArtifactStatusesNow(target, deps, now)).items[0]?.verification).toBe('verified')
+  outage = true
+  // The same instant, so a check-time comparison could not tell the kept status from a new one.
+  expect((await verifyWorkItemArtifactStatusesNow(target, deps, now)).items[0]).toMatchObject({
+    verification: 'unverified', unverifiedReason: 'unavailable',
+  })
+  // A view keeps showing the stored result through the outage.
+  expect((await readWorkItemArtifactStatuses(target, deps, now)).items[0]?.verification).toBe('verified')
 })
 
 test('saves the reads that finish within the time budget and leaves the rest for a later view', async () => {

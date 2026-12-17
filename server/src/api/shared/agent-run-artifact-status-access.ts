@@ -74,18 +74,57 @@ export type ArtifactStatusTarget = {
  * @param target - Authorized Work Item.
  * @param dependencies - Stores and reader.
  * @param now - Read time.
- * @param options - Read options.
- * @param options.verifyNow - Reads every allowed pull request from the provider in this read, however
- * fresh or final its stored status, without waiting for the Work Item's refresh interval, as the
- * completion Gate does so it judges only what the Workspace's connectors can read now (ADR 0146).
  * @returns One status per distinct reported pull request URL, newest report first.
  */
 export async function readWorkItemArtifactStatuses(
   target: ArtifactStatusTarget,
   dependencies: ArtifactStatusDependencies,
   now: Date = new Date(),
-  options: { verifyNow?: boolean } = {},
 ): Promise<WorkItemArtifactStatusesResponse> {
+  return (await readArtifactStatuses(target, dependencies, now, false)).response
+}
+
+/**
+ * Reads every allowed reported pull request from the provider now, however fresh or final its
+ * stored status, without waiting for the Work Item's refresh interval, as the completion Gate does
+ * when it completes a Work Item (ADR 0146). A pull request this read did not verify, because the
+ * provider could not be read or the time budget ran out, is returned as `unavailable`, however
+ * recently it was verified before. The stored statuses a view returns are kept as they are.
+ *
+ * @param target - Authorized Work Item.
+ * @param dependencies - Stores and reader.
+ * @param now - Read time.
+ * @returns One status per distinct reported pull request URL, newest report first.
+ */
+export async function verifyWorkItemArtifactStatusesNow(
+  target: ArtifactStatusTarget,
+  dependencies: ArtifactStatusDependencies,
+  now: Date = new Date(),
+): Promise<WorkItemArtifactStatusesResponse> {
+  const { response, verifiedNow } = await readArtifactStatuses(target, dependencies, now, true)
+  return {
+    ...response,
+    items: response.items.map((item) => item.verification === 'verified' && !verifiedNow.has(item.url)
+      ? createUnverifiedArtifactStatus(item, 'unavailable', now)
+      : item),
+  }
+}
+
+/**
+ * Reads the artifact statuses, refreshing the stale ones, or every allowed one when verifying now.
+ *
+ * @param target - Authorized Work Item.
+ * @param dependencies - Stores and reader.
+ * @param now - Read time.
+ * @param verifyNow - Whether every allowed pull request is read now without waiting for the interval.
+ * @returns The statuses, and the URLs this read verified with the provider.
+ */
+async function readArtifactStatuses(
+  target: ArtifactStatusTarget,
+  dependencies: ArtifactStatusDependencies,
+  now: Date,
+  verifyNow: boolean,
+): Promise<{ response: WorkItemArtifactStatusesResponse, verifiedNow: ReadonlySet<string> }> {
   const { references, complete, unrecognizedCount } = await readNewestReferences(target, dependencies.agentRuns)
   // The allowlist is applied to every read, so a repository removed from it stops showing as
   // verified at once, even for a merged pull request that is never read again.
@@ -94,7 +133,6 @@ export async function readWorkItemArtifactStatuses(
   const stored = new Map((await dependencies.statuses.getStatuses(
     target.directoryId, target.teamId, target.workItemId, allowed.map((reference) => reference.url),
   )).map((status) => [status.url, status]))
-  const verifyNow = options.verifyNow === true
   const stale = verifyNow ? allowed : allowed.filter((reference) => needsRefresh(stored.get(reference.url), now))
   // A read that verifies now still claims, so the account rotation keeps moving, but does not wait.
   const refresh = stale.length > 0
@@ -102,6 +140,7 @@ export async function readWorkItemArtifactStatuses(
       target.directoryId, target.teamId, target.workItemId, now, verifyNow ? 0 : ARTIFACT_STATUS_REFRESH_INTERVAL_MS,
     )
     : undefined
+  const verifiedNow = new Set<string>()
   if (refresh !== undefined) {
     // Each stale reference leads one refresh in every round, and a leading check always starts, so
     // the reader moves on through the accounts once per round for every reference, whichever
@@ -113,20 +152,27 @@ export async function readWorkItemArtifactStatuses(
       dependencies.refreshBudgetMs ?? ARTIFACT_STATUS_REFRESH_BUDGET_MS,
     )
     await dependencies.statuses.saveStatuses(target.directoryId, target.teamId, target.workItemId, refreshed)
-    for (const status of refreshed) stored.set(status.url, status)
+    for (const status of refreshed) {
+      // A status kept through a provider outage is the stored one itself, not a new verification.
+      if (status.verification === 'verified' && status !== stored.get(status.url)) verifiedNow.add(status.url)
+      stored.set(status.url, status)
+    }
   }
   const allowedUrls = new Set(allowed.map((reference) => reference.url))
   return {
-    teamId: target.teamId,
-    workItemId: target.workItemId,
-    items: references.map((reference) => {
-      if (!allowedUrls.has(reference.url)) return createUnverifiedArtifactStatus(reference, 'repository-not-allowed', now)
-      // A reference another viewer is refreshing for the first time shows as unavailable until then.
-      return stored.get(reference.url) ?? createUnverifiedArtifactStatus(reference, 'unavailable', now)
-    }),
-    ...(complete ? {} : { incomplete: true as const }),
-    // A completion Gate must not take these for no reported pull request (ADR 0146).
-    ...(unrecognizedCount > 0 ? { unrecognizedCount } : {}),
+    response: {
+      teamId: target.teamId,
+      workItemId: target.workItemId,
+      items: references.map((reference) => {
+        if (!allowedUrls.has(reference.url)) return createUnverifiedArtifactStatus(reference, 'repository-not-allowed', now)
+        // A reference another viewer is refreshing for the first time shows as unavailable until then.
+        return stored.get(reference.url) ?? createUnverifiedArtifactStatus(reference, 'unavailable', now)
+      }),
+      ...(complete ? {} : { incomplete: true as const }),
+      // A completion Gate must not take these for no reported pull request (ADR 0146).
+      ...(unrecognizedCount > 0 ? { unrecognizedCount } : {}),
+    },
+    verifiedNow,
   }
 }
 

@@ -69,8 +69,7 @@ import {
   type AutomationActionExecutorDependencies,
   workItemDependencies,
 } from './app-dependencies'
-import { createUnverifiedArtifactStatus } from '../../modules/agent-runs'
-import { readWorkItemArtifactStatuses } from './agent-run-artifact-status-access'
+import { readWorkItemArtifactStatuses, verifyWorkItemArtifactStatusesNow } from './agent-run-artifact-status-access'
 import { toCognitoDirectoryErrorResponse } from './enterprise-access'
 import { readJson } from './http'
 import {
@@ -696,7 +695,9 @@ async function resolveCompletionTransition(
           resolved.configuration,
           dependencies,
           true,
-          guardConditionChecks.length,
+          // The pull request report fence is reserved outside the budget, so it never costs the
+          // children their revision fences.
+          guardConditionChecks.length - (gateFence.pullRequestReportCheck ? 1 : 0),
         )
       : []
     return {
@@ -963,7 +964,9 @@ export async function prepareConfiguredUpdateWorkItem(
     options.relationDependencies ?? workItemDependencies,
     // A Type change already fences the graph revision it read before this one.
     relationTransactionItems.length === 0,
-    otherConditionChecks.length,
+    // The pull request report fence is reserved outside the budget, so it never costs the children
+    // their revision fences.
+    otherConditionChecks.length - (gateFence.pullRequestReportCheck ? 1 : 0),
   )
   return {
     ...inputWithoutTypeChangeResolution,
@@ -1032,15 +1035,17 @@ type CompletionGatePullRequestRead = {
 
 /**
  * Reads the pull requests agents reported on a Work Item, verified through the Workspace's
- * connector (ADR 0103, ADR 0146). Every reported pull request is read from the provider now, and one
- * this read could not verify is not judged on an earlier result.
- * The Work Item's pull request report generation is read first, so a report written after the
- * reports were read fails the check returned with them.
+ * connector (ADR 0103, ADR 0146). When a Work Item is completed, every reported pull request is read
+ * from the provider now, and one this read could not verify is not judged on an earlier result. A
+ * view reads them as the artifact status view does, so viewing the Gate never bypasses the Work
+ * Item's refresh interval. The Work Item's pull request report generation is read first, so a
+ * report written after the reports were read fails the check returned with them.
  *
  * @param directoryId - Workspace directory ID.
  * @param teamId - Team that owns the Work Item.
  * @param workItemId - Work Item ID.
  * @param dependencies - Completion Gate dependencies.
+ * @param purpose - `complete` when the Gate decides a completion, `view` when it is only shown.
  * @returns The reported pull requests and their fence, or `undefined` when they could not be read.
  */
 async function readCompletionGatePullRequests(
@@ -1048,31 +1053,24 @@ async function readCompletionGatePullRequests(
   teamId: string,
   workItemId: string,
   dependencies: WorkItemCompletionGateDependencies,
+  purpose: 'complete' | 'view',
 ): Promise<CompletionGatePullRequestRead | undefined> {
   try {
     // Ambient stores resolve when read, so a runtime that binds none fails here and closes the Gate.
     const { agentRuns, agentRunArtifactStatuses, pullRequestStatusReader } = dependencies
     if (!agentRuns || !agentRunArtifactStatuses || !pullRequestStatusReader) return undefined
     const generation = await agentRuns.getPullRequestReportGeneration(directoryId, teamId, workItemId)
-    const now = new Date()
-    const response = await readWorkItemArtifactStatuses(
-      { directoryId, teamId, workItemId },
-      { agentRuns, statuses: agentRunArtifactStatuses, reader: pullRequestStatusReader },
-      now,
-      // Every pull request is read now, so a connector removed or narrowed after an earlier read
-      // cannot complete the Work Item on that read's result.
-      { verifyNow: true },
-    )
-    // A status this read did not verify (kept through a provider outage, or left out of the time
-    // budget) is judged as unavailable, however recently it was verified before.
-    const judged = {
-      ...response,
-      items: response.items.map((item) => item.verification === 'verified' && Date.parse(item.checkedAt) < now.getTime()
-        ? createUnverifiedArtifactStatus(item, 'unavailable', now)
-        : item),
-    }
+    const target = { directoryId, teamId, workItemId }
+    const statusDependencies = { agentRuns, statuses: agentRunArtifactStatuses, reader: pullRequestStatusReader }
+    // A completion reads every pull request now, so a connector removed or narrowed after an earlier
+    // read cannot complete the Work Item on that read's result.
+    const response = purpose === 'complete'
+      ? await verifyWorkItemArtifactStatusesNow(target, statusDependencies)
+      : await readWorkItemArtifactStatuses(target, statusDependencies)
     return {
-      pullRequests: readWorkItemCompletionGatePullRequests(judged, new Date(), { finalStatusesExpire: true }),
+      // A view judges stored statuses as the Web checklist does; a status kept through a provider
+      // outage is not judged once stale.
+      pullRequests: readWorkItemCompletionGatePullRequests(response, new Date()),
       reportGenerationCheck: agentRuns.createPullRequestReportGenerationCheck(directoryId, teamId, workItemId, generation),
     }
   } catch (error) {
@@ -1164,7 +1162,7 @@ async function assertWorkItemCompletionGate(
     }
   }
   const pullRequestRead = needsWorkItemCompletionGatePullRequests(policy)
-    ? await readCompletionGatePullRequests(directoryId, teamId, current.id, dependencies)
+    ? await readCompletionGatePullRequests(directoryId, teamId, current.id, dependencies, 'complete')
     : undefined
   const unmet = evaluateWorkItemCompletionGate(policy, {
     acceptanceCriteria: typeof acceptanceCriteria === 'function' ? acceptanceCriteria() : acceptanceCriteria,
@@ -1245,7 +1243,7 @@ export async function readWorkItemCompletionGateStatus(
     }
   }
   const pullRequestRead = needsWorkItemCompletionGatePullRequests(policy)
-    ? await readCompletionGatePullRequests(directoryId, teamId, workItem.id, dependencies)
+    ? await readCompletionGatePullRequests(directoryId, teamId, workItem.id, dependencies, 'view')
     : undefined
   const conditions = describeWorkItemCompletionGate(policy, {
     acceptanceCriteria: workItem.acceptanceCriteria ?? [],
@@ -1324,7 +1322,8 @@ const CHILD_COMPLETION_READ_CONCURRENCY = 16
  * Most configuration condition checks one Work Item update sends.
  *
  * DynamoDB allows 100 items per transaction. The rest are left for the update itself, its event,
- * audit, authorization, and other fences the persistence adapter adds.
+ * audit, authorization, and other fences the persistence adapter adds, and for the completion
+ * Gate's pull request report fence, which is not counted against this budget (ADR 0146).
  */
 const WORK_ITEM_UPDATE_CONFIGURATION_CHECK_BUDGET = 70
 
