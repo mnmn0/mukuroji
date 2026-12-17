@@ -507,11 +507,12 @@ export function BulkOperationToolbar({
       ) : selectedItems.length === 0 ? (
         <p className="mt-2 text-sm font-medium text-[var(--workbench-muted)] max-[760px]:hidden">{t('bulk.noSelection')}</p>
       ) : (
-        // While an apply's answer is unknown its request is the only copy, so the controls that would
-        // replace it stay disabled until it is sent again or closed.
+        // While a request is being sent, or an apply's answer is unknown, the request is the only
+        // copy, so the controls that would replace it stay disabled until it settles, is sent again,
+        // or is closed.
         <fieldset
           className="mt-3 flex min-w-0 flex-wrap items-end gap-3 border-t border-[var(--workbench-border)] pt-3"
-          disabled={unconfirmedApply}
+          disabled={unconfirmedApply || busyState !== undefined}
         >
           {action === 'edit' ? (
             <>
