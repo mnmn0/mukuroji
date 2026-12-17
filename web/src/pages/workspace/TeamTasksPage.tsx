@@ -105,7 +105,9 @@ export function TeamTasksPage() {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: plan.retry,
     rows: plan.rows,
-    scopeKey: createPlanScopeKey(scope),
+    // The view's filters, "Include completed" among them, decide which lines show, so they are part
+    // of what the plan shows.
+    viewKey: `${createPlanScopeKey(scope)}\u0000${JSON.stringify(taskView.definition)}`,
     t,
   })
   // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.

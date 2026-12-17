@@ -638,6 +638,8 @@ export function BulkOperationToolbar({
           preview={activePreview}
           t={t}
           onApply={activePreview && onApply ? () => void handleApply() : undefined}
+          // While a kept apply is on its way, closing would drop the request it may need to send again.
+          closeDisabled={keepUnconfirmedApply && busyState === 'apply'}
           onClose={closeReview}
           onResume={operation && previewedRequest && preview && onApply
             ? () => void handleResume()
