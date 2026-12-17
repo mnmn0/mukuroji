@@ -26,26 +26,25 @@ agent の自己申告だけで Work Item を完了にできる。
   ただし報告されたものがすべてそうなら、`pull-requests-merged` は満たさない。
 - pull request を 1 件も報告していない Work Item は 3 条件を満たす。受け入れ条件のない Work Item が
   `acceptance-criteria` を満たすのと同じで、コードを伴わない Work Item を同じ Team で扱えるようにする。
-- 判定は ADR 0103 の照会（`readWorkItemArtifactStatuses`）をそのまま使う。保存した状態が 2 分より古い open の
-  pull request は、完了の更新のときにも provider から読み直す。照会の claim（1 Work Item に 1 分 1 回）は共有するので、
-  直前に誰かが照会していれば保存済みの状態で判定する。保存済みの状態で判定するのは、照会から 2 分以内のものだけで、
-  それより古く読み直せなかった状態は判定に使わず `unavailable` とする。
+- 判定は ADR 0103 の照会（`readWorkItemArtifactStatuses`）を使うが、完了の判定では報告されたすべての pull request を
+  その場で provider から読む（`verifyNow`）。保存済みの状態の新しさや、merge 済みかどうかに関わらず読み、照会の
+  claim（1 Work Item に 1 分 1 回）も待たない（claim の回数は数えるので、account を順に試す仕組みは進む）。
+  判定に使うのは、この読み取りで確かめた状態だけで、provider の一時的な障害で前の状態が残ったものや、時間内に
+  読み終わらなかったものは、直前に確かめていても `unavailable` とする。接続を外した、または接続が repository を
+  読めなくなった直後に、外す前の照会結果で完了できないようにするため。
 - 照会できないときは閉じる側に倒す（`reason: "unavailable"`）。対象は、未確認の pull request が 1 件でもある
   （`repository-not-allowed`、`no-connector`、`not-accessible`、`unsupported-provider`、`unavailable`）、
   report を読み切れなかった、または 1 回で確かめる 20 件より多く報告された（`incomplete`）、
   GitHub・GitLab の pull request として読めない URL が `pull-request` として報告された（`unrecognizedCount`）、
-  2 分より古い状態を provider の一時的な障害で読み直せなかった（表示は前の状態を出し続けるが、Gate は判定に使わない）、
+  完了の判定のときに provider から読めなかった（表示は前の状態を出し続けるが、Gate は判定に使わない）、
   照会そのものが失敗した、照会の store を持たない実行環境（自動化の worker）で判定した、のどれか。
   `required` なら完了を拒否し、manager は ADR 0100 の override で通せる。
 - merge 済みの pull request は読み直さないとしていたが（ADR 0103）、check が `success` でないもの
   （`pending`・`failure`・`none`）と review が `approved` でないものは、merge 後も読み直す。check の再実行や
   merge 後の承認で `pull-request-checks`・`pull-request-reviews` を満たせるようにする。
-- 完了の判定では、merge 済みで check が `success`、review が `approved` の pull request も、状態が 2 分より古ければ
-  読み直し、読み直せなければ判定に使わない。Workspace の最後の GitHub 接続を外したあとに、保存済みの結果だけで
-  完了できないようにするため。表示の照会は従来どおり読み直さない。
-- 2 分以内の状態でも、照会のあとに Workspace に GitHub の接続（connected か degraded）が残っているかを確かめ、
-  1 つもなければ確かめた pull request があっても判定に使わず `unavailable` とする。接続を外した直後に、
-  外す前の照会結果で完了できないようにするため。
+- 表示の照会は従来どおりで、merge 済みで check が `success`、review が `approved` の pull request は読み直さない。
+- provider を読んでから完了を書き込むまでの間に接続を外した場合は止められない。provider の状態は transaction の
+  外にあり、pull request の状態が読んだ直後に変わるのと同じ扱いにする。
 - 判定した報告の集まりが完了の書き込みまで変わらないことを、Agent Run の table に Work Item ごとの行
   （`agent-run-pr-reports#<workItemId>`、`generation`）で確かめる。`pull-request` を含む report の書き込みは同じ
   transaction でこの行の `generation` を 1 増やす。Gate は report より先にこの行を読み、`required` の pull request
@@ -75,6 +74,7 @@ agent の自己申告だけで Work Item を完了にできる。
 - Workspace に GitHub の接続がない、または Team の `artifactRepositories` の外の repository を報告した Work Item は、
   pull request の条件が `unavailable` になり、`required` なら manager の override が要る。
 - Public API の `WorkItemCompletionGateConditionStatus.condition` の enum が広がる（説明に「条件は増える」と書いてある）。
-- 完了の更新が provider を読むことがあり、その分だけ遅くなる（1 回 8 秒まで、ADR 0103）。
+- `required` か `warn` の pull request 条件がある Team では、完了の更新のたびに provider を読み、その分だけ遅くなる
+  （1 回 8 秒まで、ADR 0103）。完了の操作は人か agent が 1 件ずつ行うので、provider の rate limit への影響は小さい。
 - Agent Run の table に Work Item ごとの行が 1 種類増える。Workspace ID を持つので tenant の export・削除の対象になり、
   整合性の点検はこの行を key と照らして確かめる。

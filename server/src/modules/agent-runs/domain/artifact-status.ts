@@ -199,10 +199,3 @@ export type PullRequestStatusReader = (
   reference: PullRequestArtifactReference,
   refresh?: number,
 ) => Promise<PullRequestStatusReadResult>
-
-/**
- * Tells whether a Workspace still has a connector that can read pull requests. The completion Gate
- * asks it after reading, so a result read before the last connector was removed does not complete
- * a Work Item (ADR 0146). It never throws: a failure to tell counts as no connector.
- */
-export type PullRequestConnectorPresence = (workspaceId: string) => Promise<boolean>

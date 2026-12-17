@@ -290,10 +290,7 @@ import {
 import { createGoogleCalendarPorts, LOCAL_DEVELOPMENT_CALENDAR_CREDENTIAL_KEY, type GoogleCalendarPorts } from './google-calendar-ports'
 import { createConfiguredAuditExportService } from './audit-export'
 import { listTeamWorkItemEffort } from '../../api/shared/work-item-effort'
-import {
-  createConnectorPullRequestPresence,
-  createConnectorPullRequestStatusReader,
-} from '../../api/shared/agent-run-artifact-status-access'
+import { createConnectorPullRequestStatusReader } from '../../api/shared/agent-run-artifact-status-access'
 import { developerPlatformDependencies } from '../../api/shared/app-dependencies'
 
 /**
@@ -853,9 +850,6 @@ export function createProductionWorkItemDependencies(
     pullRequestStatusReader: createConnectorPullRequestStatusReader({
       listConnectors: (workspaceId) => developerPlatformDependencies.connectors.listConnectors(workspaceId),
       getEngine: requireConfiguredConnectorSyncEngine,
-    }),
-    pullRequestConnectorPresence: createConnectorPullRequestPresence({
-      listConnectors: (workspaceId) => developerPlatformDependencies.connectors.listConnectors(workspaceId),
     }),
     focusState: createFocusStateClient(),
     workspaceSearch: new DynamoDbWorkspaceSearchClient(),
@@ -2299,7 +2293,6 @@ export function createTestAppDependencies(): AppDependencies {
       agentRunArtifactStatuses: new InMemoryAgentRunArtifactStatusStore(),
       // Tests never reach a provider; a test that needs pull request states overrides this reader.
       pullRequestStatusReader: async () => ({ kind: 'unverified', reason: 'no-connector' }),
-      pullRequestConnectorPresence: async () => false,
       requestIntake,
     },
     automation,
@@ -2411,9 +2404,6 @@ export function overrideAppDependencies(
       ...(overrides.agentTelemetryAnalytics ? { agentTelemetryAnalytics: overrides.agentTelemetryAnalytics } : {}),
       ...(overrides.agentRunArtifactStatuses ? { agentRunArtifactStatuses: overrides.agentRunArtifactStatuses } : {}),
       ...(overrides.pullRequestStatusReader ? { pullRequestStatusReader: overrides.pullRequestStatusReader } : {}),
-      ...(overrides.pullRequestConnectorPresence
-        ? { pullRequestConnectorPresence: overrides.pullRequestConnectorPresence }
-        : {}),
       ...(overrides.focusState ? { focusState: overrides.focusState } : {}),
       ...(overrides.workspaceSearch
         ? { workspaceSearch: overrides.workspaceSearch }

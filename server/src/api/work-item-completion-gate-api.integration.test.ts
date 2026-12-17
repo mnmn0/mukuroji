@@ -594,10 +594,9 @@ class ReportedPullRequestsAgentRunStore extends InMemoryAgentRunStore {
  * Makes the Work Item report one pull request that the connector reads in the given state.
  *
  * @param pullRequest - Provider state, or `undefined` when the connector cannot read it.
- * @param connected - Whether the Workspace still has a connector when the Gate asks after reading.
  * @returns Provider reads made during the request.
  */
-function reportPullRequest(pullRequest: AgentRunPullRequestStatus | undefined, connected = true) {
+function reportPullRequest(pullRequest: AgentRunPullRequestStatus | undefined) {
   const reads: string[] = []
   const reader: PullRequestStatusReader = async (_workspaceId, reference) => {
     reads.push(`${reference.repository}#${reference.number}`)
@@ -606,7 +605,6 @@ function reportPullRequest(pullRequest: AgentRunPullRequestStatus | undefined, c
   setTestAppDependencies({
     agentRuns: new ReportedPullRequestsAgentRunStore(['https://github.com/org/repo/pull/7']),
     pullRequestStatusReader: reader,
-    pullRequestConnectorPresence: async () => connected,
   })
   return reads
 }
@@ -657,17 +655,33 @@ test('allows completion once every reported pull request is merged, green, and a
   })
 })
 
-test('fails pull request conditions closed when the last connector is removed after a pull request was read', async () => {
+test('judges only what it reads from the provider now, not a result verified a moment before', async () => {
   configureFakeProjectClients(true)
   configureGate({ pullRequestsMerged: 'required' })
-  reportPullRequest(mergedPullRequest, false)
+  let reachable = true
+  const reads: string[] = []
+  setTestAppDependencies({
+    agentRuns: new ReportedPullRequestsAgentRunStore(['https://github.com/org/repo/pull/7']),
+    pullRequestStatusReader: async (_workspaceId, reference) => {
+      reads.push(`${reference.repository}#${reference.number}`)
+      return reachable ? { kind: 'verified', pullRequest: mergedPullRequest } : { kind: 'unverified', reason: 'unavailable' }
+    },
+  })
+  const view = await app.request('/api/teams/core-team/work-items/onboarding-friction/artifact-statuses', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+  expect(view.status).toBe(200)
+  expect(reads).toEqual(['org/repo#7'])
 
+  // The connector can no longer read the pull request; the stored result is still fresh.
+  reachable = false
   const response = await patchWorkItem({ workflowStatusId: 'done' })
 
   expect(response.status).toBe(409)
   expect(await response.json()).toMatchObject({
     unmetConditions: [{ condition: 'pull-requests-merged', requirement: 'required', reason: 'unavailable' }],
   })
+  expect(reads).toEqual(['org/repo#7', 'org/repo#7'])
 })
 
 test('fences the reports an approval decision judged when it completes the Work Item', async () => {

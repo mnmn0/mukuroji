@@ -10,7 +10,6 @@ import {
 import {
   ARTIFACT_STATUS_REFRESH_INTERVAL_MS,
   ARTIFACT_STATUS_STALE_AFTER_MS,
-  createConnectorPullRequestPresence,
   createConnectorPullRequestStatusReader,
   readWorkItemArtifactStatuses,
   type ArtifactStatusDependencies,
@@ -120,20 +119,27 @@ test('does not read a repository outside the Team allowlist, and never reads a m
   expect(reads).toEqual(['org/allowed', 'org/other'])
 })
 
-test('reads a stale merged pull request again when asked, as the completion Gate does', async () => {
+test('reads every pull request from the provider at once when asked to verify now, as the completion Gate does', async () => {
   let connected = true
-  const deps = dependencies([report(1, ['https://github.com/org/repo/pull/1'])], async () => connected
-    ? { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', review: 'approved' } }
-    : { kind: 'unverified', reason: 'no-connector' })
+  let reads = 0
+  const deps = dependencies([report(1, ['https://github.com/org/repo/pull/1'])], async () => {
+    reads += 1
+    return connected
+      ? { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', review: 'approved' } }
+      : { kind: 'unverified', reason: 'no-connector' }
+  })
   const now = new Date('2026-11-26T01:00:00.000Z')
   await readWorkItemArtifactStatuses(target, deps, now)
   connected = false
-  const later = new Date(now.getTime() + 10 * ARTIFACT_STATUS_REFRESH_INTERVAL_MS)
-  // A view keeps the final result, but the Gate's read finds the connector gone.
-  expect((await readWorkItemArtifactStatuses(target, deps, later)).items[0]?.verification).toBe('verified')
-  expect((await readWorkItemArtifactStatuses(target, deps, later, { rereadFinal: true })).items[0]).toMatchObject({
+  // A second later, within the refresh interval and while the status is fresh, a view keeps the
+  // result, but a read that verifies now goes to the provider and finds the connector gone.
+  const soon = new Date(now.getTime() + 1000)
+  expect((await readWorkItemArtifactStatuses(target, deps, soon)).items[0]?.verification).toBe('verified')
+  expect(reads).toBe(1)
+  expect((await readWorkItemArtifactStatuses(target, deps, soon, { verifyNow: true })).items[0]).toMatchObject({
     verification: 'unverified', unverifiedReason: 'no-connector',
   })
+  expect(reads).toBe(2)
 })
 
 test('saves the reads that finish within the time budget and leaves the rest for a later view', async () => {
@@ -229,23 +235,6 @@ function installation(id: string, patch: Partial<ConnectorInstallation> = {}): C
     ...patch,
   }
 }
-
-test('the connector presence counts only a connected or degraded GitHub account', async () => {
-  /**
-   * Builds the presence check over a fixed installation list.
-   *
-   * @param installations - Installations the Workspace lists.
-   * @returns The presence check.
-   */
-  const presence = (installations: ConnectorInstallation[]) => createConnectorPullRequestPresence({ listConnectors: async () => installations })
-
-  expect(await presence([installation('first')])('workspace')).toBe(true)
-  expect(await presence([installation('first', { status: 'degraded' })])('workspace')).toBe(true)
-  expect(await presence([installation('off', { status: 'disconnected' }), installation('gitlab', { provider: 'gitlab' })])('workspace')).toBe(false)
-  expect(await presence([])('workspace')).toBe(false)
-  const failing = createConnectorPullRequestPresence({ listConnectors: async () => { throw new Error('Down.') } })
-  expect(await failing('workspace')).toBe(false)
-})
 
 test('the connector reader tries each connected GitHub account and maps failures to reasons', async () => {
   const reference = { url: 'https://github.com/org/repo/pull/1', provider: 'github' as const, repository: 'org/repo', number: 1 }
