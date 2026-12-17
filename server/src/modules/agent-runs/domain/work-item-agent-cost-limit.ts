@@ -1,4 +1,5 @@
 import type { AgentSettings } from '@mukuroji/contracts'
+import { formatUsageBucketStart } from './agent-run-usage'
 
 /** Schema version of the stored per-Work-Item AI cost limit row (ADR 0149). */
 export const WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION = 1
@@ -32,16 +33,49 @@ export type WorkItemAgentCostLimit = {
   updatedBy?: string
 }
 
+/**
+ * Minutes before a check by which a usage bucket must have ended for the check to save a checkpoint
+ * past it (ADR 0149). Usage is stamped by the agent's clock: the receiver accepts clocks up to 5 minutes
+ * ahead, the same skew is allowed behind, and 10 more minutes cover an export interval of up to a minute
+ * and the exporter's retries, so usage normally arrives before a checkpoint can pass its bucket.
+ *
+ * Later checks do not read the buckets before a checkpoint again, so usage stored into them afterwards,
+ * which the receiver accepts for 7 days, would be missed. The receiver therefore raises the member's late
+ * usage sequence in the same transaction that stores usage into a bucket that ended at least this margin
+ * before it was received, and a checkpoint saved under another sequence is dropped: the next check reads
+ * the run from its start and counts the late usage.
+ *
+ * Every check reads the newer rows again: 15 minutes, and up to 5 ahead, are about 120 rows per
+ * instance and model of the member. A page of about 1,700 rows holds them for 14 instance and model
+ * pairs, and the page budget for more than 280, so reading them again does not keep a check counting.
+ */
+export const WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES = 15
+
+/**
+ * Bucket start up to which a check at the given time may move a checkpoint (ADR 0149): every bucket
+ * that starts before it ended at least {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES} before
+ * that time. Usage received at a time into a bucket that starts before this bound for that time is late:
+ * a check made no later may already have moved a checkpoint past it.
+ *
+ * @param now - Time of the check, or receive time of the usage.
+ * @returns The bound as a usage bucket start.
+ */
+export function workItemAgentCostCheckpointBound(now: Date): string {
+  return formatUsageBucketStart(now.getTime() - WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES * 60_000)
+}
+
 /** Schema version of the stored progress of a Work Item's AI cost reads (ADR 0149). */
 export const WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION = 1
 
 /**
  * How far one run's usage was read for its Work Item's AI cost (ADR 0149). The member's usage rows
  * are read in sort key order, which begins with the bucket start, so the cost covers every row of the
- * run's range in the buckets before {@link WorkItemAgentCostRunCheckpoint.bucketStart}. Every field
- * has a bounded length, so the checkpoints of all the runs a check reads fit in one row: a run ID of 40
- * characters, a bucket start of 20, and a cost of at most 16 digits take at most 104 bytes as DynamoDB
- * counts them with their attribute names, about 104 KB for 1,000 runs, well under its 400 KB item limit.
+ * run's range in the buckets before {@link WorkItemAgentCostRunCheckpoint.bucketStart}, as stored when
+ * the member's late usage sequence was {@link WorkItemAgentCostRunCheckpoint.lateUsageSequence}. Every
+ * field has a bounded length, so the checkpoints of all the runs a check reads fit in one row: a run ID
+ * of 40 characters, a bucket start of 20, and a cost and a sequence of at most 16 digits each take at
+ * most 130 bytes as DynamoDB counts them with their attribute names, about 130 KB for 1,000 runs, well
+ * under its 400 KB item limit.
  */
 export type WorkItemAgentCostRunCheckpoint = {
   /** Run whose usage was read. */
@@ -50,12 +84,19 @@ export type WorkItemAgentCostRunCheckpoint = {
    * Start of the usage bucket the next read of the run starts at, inclusive, so the rows of this
    * bucket are read again. It is the bucket of the last row, of any instance, of a page that had more
    * rows after it, and it started no later than the margin before the check that saved it, so every
-   * earlier bucket ended long enough before that check for no more usage to arrive in it. A single
-   * bucket with more rows than one page holds keeps the checkpoint at its start.
+   * earlier bucket ended long enough before that check that usage stored into it later raises the
+   * member's late usage sequence. A single bucket with more rows than one page holds keeps the
+   * checkpoint at its start.
    */
   bucketStart: string
   /** Estimated cost in millionths of US dollars of the run's instance in the rows before the bucket. */
   costMicroUsd: number
+  /**
+   * The member's late usage sequence, read before the check that saved the checkpoint read any page.
+   * Usage stored later into a bucket the checkpoint may have passed raises the sequence, so a check
+   * that reads another value drops the checkpoint and reads the run from its start.
+   */
+  lateUsageSequence: number
 }
 
 /**

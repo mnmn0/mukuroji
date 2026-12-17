@@ -346,10 +346,17 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
   二重には数えない。Run を閉じた時刻の bucket が残した bucket 以前なら、その Run は最初から読み直す。
   usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。位置1件は Run ID、
-  bucket 開始、費用だけで最大 104 byte なので、新しい 1,000 件すべての位置が約 104 KB の1行に収まる。1 page より
+  bucket 開始、費用、遅れた usage の通し番号だけで最大 130 byte なので、新しい 1,000 件すべての位置が約 130 KB の1行に収まる。1 page より
   多くの行を持つ bucket の途中で止まると、位置はその bucket の開始に留まり（読んだ行は次も読み直すので二重には
   数えない）、その bucket を1回で読み切るまで先へ進まない。行の保存に失敗しても判定の結果は
   そのまま使う。
+- 受信側は、受信時刻の 15 分前までに終わった bucket（位置が先へ進んでいるかもしれない bucket）に usage を保存する
+  transaction で、member の usage partition の `#late-usage-sequence` 行の `lateUsageSequence`（遅れた usage の
+  通し番号）に 1 を足す。export receipt と同じ transaction なので、再送された export は番号を上げない（usage の
+  bucket は1 transaction に 98 件まで）。`#` は数字より前に並ぶので、usage の範囲の Query には入らない。行は TTL を
+  持たない（数え直しで保存済みの番号に戻らないように）。判定は page を読む前に、読む Run の member ごとに番号を
+  強整合で読み（行がなければ 0）、位置にそのとき読んだ番号を持たせる。保存済みの位置の番号が今の番号と違えば
+  （番号のない位置も）、位置を捨てて Run を最初から読むので、遅れて保存された usage も次の判定で数える。
 - 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
   `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
   直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。
@@ -358,9 +365,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   いたか範囲が変わっていれば（同じ instance の他の Work Item の次の Run の usage まで読んだおそれがある）、新しい範囲で
   1回だけ足し直し、また変わったら数えている途中として扱う（印を付けず、start・resume・take over は 503）。
 - 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
-  届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。event の時刻（agent の時計）から
-  15 分以内に保存された usage は必ず数える。それより遅れて保存された usage（受信側は 7 日前まで受け付ける）は、
-  その bucket より先へ位置を進めた判定のあとに届くと数えない。Run の一覧の usage には出る。
+  届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。15 分より遅れて保存された
+  usage（受信側は 7 日前まで受け付ける）は member の通し番号を上げるので、次の判定で数える。遅れた usage を出し続ける
+  member の Run は毎回最初から読むので、20 page を超える Run があると数え終わるまで 503 が続く。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
   （印と位置の行の読み書き、usage と Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら

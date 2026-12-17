@@ -1024,7 +1024,9 @@ export function workItemCostReadRecordKey(workItemId: string): string {
 }
 
 /**
- * Reads a stored AI cost read progress row and fails closed on any unexpected shape.
+ * Reads a stored AI cost read progress row and fails closed on any unexpected shape. A checkpoint
+ * without a late usage sequence that is a non-negative integer is left out, so its run is read from
+ * its start, as after a late write.
  *
  * @param item - Stored row.
  * @param directoryId - Expected Workspace ID.
@@ -1051,14 +1053,16 @@ function readStoredWorkItemCostReadProgress(
   }
   const revision = storedInteger(item, 'revision')
   storedTimestamp(item, 'updatedAt')
-  const runs = item.runs.map((entry: unknown): WorkItemAgentCostRunCheckpoint => {
+  const entries = item.runs.map((entry: unknown): { runId: string; checkpoint?: WorkItemAgentCostRunCheckpoint } => {
     if (!isRecord(entry) || typeof entry.runId !== 'string' || !isAgentRunId(entry.runId)) throw createAgentRunIntegrityError()
-    const { bucketStart } = entry
+    const { runId, bucketStart, lateUsageSequence } = entry
     if (!isUsageBucketStart(bucketStart)) throw createAgentRunIntegrityError()
-    return { runId: entry.runId, bucketStart, costMicroUsd: storedInteger(entry, 'costMicroUsd') }
+    const costMicroUsd = storedInteger(entry, 'costMicroUsd')
+    if (typeof lateUsageSequence !== 'number' || !Number.isSafeInteger(lateUsageSequence) || lateUsageSequence < 0) return { runId }
+    return { runId, checkpoint: { runId, bucketStart, costMicroUsd, lateUsageSequence } }
   })
-  if (revision < 1 || new Set(runs.map((run) => run.runId)).size !== runs.length) throw createAgentRunIntegrityError()
-  return { revision, runs }
+  if (revision < 1 || new Set(entries.map((entry) => entry.runId)).size !== entries.length) throw createAgentRunIntegrityError()
+  return { revision, runs: entries.flatMap((entry) => entry.checkpoint ?? []) }
 }
 
 /**
@@ -2268,7 +2272,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           ':teamId': teamId,
           ':workItemId': workItemId,
           ':revision': expectedRevision + 1,
-          ':runs': runs.map(({ runId, bucketStart, costMicroUsd }) => ({ runId, bucketStart, costMicroUsd })),
+          ':runs': runs.map(({ runId, bucketStart, costMicroUsd, lateUsageSequence }) => ({ runId, bucketStart, costMicroUsd, lateUsageSequence })),
           ':updatedAt': now.toISOString(),
           ...(expectedRevision === 0 ? {} : { ':expectedRevision': expectedRevision }),
         },

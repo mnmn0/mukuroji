@@ -2,10 +2,10 @@ import {
   agentUsageRunBucketRange,
   createAgentRunCostLimitExceededError,
   createAgentRunCostStillCountingError,
-  formatUsageBucketStart,
   isWorkItemCostLimitReached,
   resolveWorkItemCostLimit,
   type StoredAgentRun,
+  workItemAgentCostCheckpointBound,
   type WorkItemAgentCostRunCheckpoint,
 } from '../../modules/agent-runs'
 import type { AgentContext, AgentSettings } from '@mukuroji/contracts'
@@ -30,21 +30,6 @@ export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
  * reads on from there.
  */
 export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
-
-/**
- * Minutes before a check by which a usage bucket must have ended for the check to save a checkpoint
- * past it (ADR 0149). Later checks never read the buckets before a checkpoint again, so usage stored
- * in them afterwards, as a new row or added to an existing one, is not counted. Usage
- * is stamped by the agent's clock: the receiver accepts clocks up to 5 minutes ahead, the same skew is
- * allowed behind, and 10 more minutes cover an export interval of up to a minute and the exporter's
- * retries. Usage stored within 15 minutes of its time is therefore always counted; usage stored later,
- * which the receiver accepts for 7 days, is missed if a check saved a checkpoint past its bucket first.
- *
- * Every check reads the newer rows again: 15 minutes, and up to 5 ahead, are about 120 rows per
- * instance and model of the member. A page of about 1,700 rows holds them for 14 instance and model
- * pairs, and the page budget for more than 280, so reading them again does not keep a check counting.
- */
-export const WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES = 15
 
 /**
  * Milliseconds a run's report waits for the AI cost check that follows it (ADR 0149). The report has
@@ -170,9 +155,13 @@ function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]):
  *
  * Each run's read starts at the bucket where the saved progress of earlier checks left it, and the
  * run's checkpoint moves to the bucket of each page's last row once every bucket before it ended
- * {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES} before the check, so a check that the budget
- * stopped leaves the next one less to read. The rows of the checkpoint's bucket are read again, and so
- * are newer rows, where late telemetry still arrives and other instances with fast clocks write ahead.
+ * `WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES` before the check, so a check that the budget
+ * stopped leaves the next one less to read. Before any page, the check reads the late usage sequence of
+ * each member of the runs; a saved checkpoint taken under another sequence may have missed usage stored
+ * late into a bucket before it, so it is dropped and its run is read from its start. Checkpoints this
+ * check keeps carry the sequence it read first, so a late write that lands while it reads drops them
+ * next time. The rows of the checkpoint's bucket are read again, and so are newer rows, where telemetry
+ * within the margin still arrives and other instances with fast clocks write ahead.
  * A bucket with more rows than one page holds keeps the checkpoint at its start, so a run is read on
  * past it only by a check with enough pages left. A check that moved a checkpoint saves the progress
  * of every run in one row, which the bounded size of a checkpoint keeps within DynamoDB's item limit.
@@ -202,9 +191,15 @@ async function addUpWorkItemAgentCost(
   const store = workItemDependencies.agentRuns
   const progress = await store.getWorkItemCostReadProgress(directoryId, teamId, workItemId)
   const saved = new Map(progress?.runs.map((checkpoint) => [checkpoint.runId, checkpoint]))
+  // Read before any page, so usage stored late while the pages are read raises the sequence past the
+  // one the new checkpoints carry.
+  const members = [...new Set(runs.map((run) => run.assigneeUserId))]
+  const memberSequences = await mapInOrderWithConcurrency(members, usageReadConcurrency, async (memberKey) =>
+    await workItemDependencies.agentRunUsage.readLateUsageSequence(directoryId, memberKey))
+  const lateUsageSequences = new Map(members.map((memberKey, index) => [memberKey, memberSequences[index]]))
   // Every bucket that starts before this one ended at least the margin before the check, so a
   // checkpoint may move to a bucket up to this one.
-  const settledBefore = formatUsageBucketStart(now.getTime() - WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES * 60_000)
+  const settledBefore = workItemAgentCostCheckpointBound(now)
   // Shared by the concurrent run reads; each looks at them before it asks for another page.
   let costMicroUsd = 0
   let stoppedBeforeEnd = false
@@ -216,10 +211,12 @@ async function addUpWorkItemAgentCost(
   const aborted = (): boolean => signal?.aborted === true
   const checkpoints = await mapInOrderWithConcurrency(runs, usageReadConcurrency, async (run) => {
     const range = agentUsageRunBucketRange(run)
+    const lateUsageSequence = lateUsageSequences.get(run.assigneeUserId) ?? 0
     const previous = saved.get(run.runId)
-    // A run closed after it was read may end before its checkpoint; then it is read from the start.
-    let checkpoint = previous !== undefined && previous.bucketStart >= range.from &&
-      (range.until === undefined || previous.bucketStart < range.until)
+    // A run closed after it was read may end before its checkpoint, and usage stored late may lie before
+    // it; then it is read from the start.
+    let checkpoint = previous !== undefined && previous.lateUsageSequence === lateUsageSequence &&
+      previous.bucketStart >= range.from && (range.until === undefined || previous.bucketStart < range.until)
       ? previous
       : undefined
     if (costMicroUsd >= limitMicroUsd) return checkpoint
@@ -239,7 +236,9 @@ async function addUpWorkItemAgentCost(
       // already holds everything before that bucket, and the bucket's rows read so far are read again.
       if (resumeFrom !== undefined && resumeFrom.bucketStart <= settledBefore && resumeFrom.bucketStart !== checkpoint?.bucketStart) {
         // Pages come in key order, so the checkpoint stays at the newest bucket old enough to keep.
-        checkpoint = { runId: run.runId, bucketStart: resumeFrom.bucketStart, costMicroUsd: runCostMicroUsd + resumeFrom.costBeforeMicroUsd }
+        checkpoint = {
+          runId: run.runId, bucketStart: resumeFrom.bucketStart, costMicroUsd: runCostMicroUsd + resumeFrom.costBeforeMicroUsd, lateUsageSequence,
+        }
       }
       costMicroUsd += page.costMicroUsd
       runCostMicroUsd += page.costMicroUsd
@@ -254,8 +253,13 @@ async function addUpWorkItemAgentCost(
     return checkpoint
   })
   const kept = checkpoints.filter((checkpoint): checkpoint is WorkItemAgentCostRunCheckpoint => checkpoint !== undefined)
-  // A Work Item whose runs each fit in one page never has a checkpoint, so its checks write nothing.
-  if (kept.some((checkpoint) => saved.get(checkpoint.runId)?.bucketStart !== checkpoint.bucketStart)) {
+  // A Work Item whose runs each fit in one page never has a checkpoint, so its checks write nothing. A
+  // checkpoint taken again at the same bucket under a new sequence is saved too, or it would be dropped
+  // and read from the start at every check.
+  if (kept.some((checkpoint) => {
+    const previous = saved.get(checkpoint.runId)
+    return previous?.bucketStart !== checkpoint.bucketStart || previous.lateUsageSequence !== checkpoint.lateUsageSequence
+  })) {
     // A save that loses to a concurrent check leaves that check's progress, which only means more to
     // read next time: each checkpoint holds the cost before its own bucket, so nothing is counted twice.
     // A save that fails leaves the saved progress as it was, so the cost read here still decides.

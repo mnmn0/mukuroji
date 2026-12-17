@@ -336,11 +336,82 @@ describe('agent usage stores', () => {
         },
         {},
         {},
+        // The buckets ended almost an hour before the export arrived, so it raises the late usage sequence.
+        {
+          Update: {
+            Key: { directoryTeamId: 'ws#agent-usage#member#member', recordKey: '#late-usage-sequence' },
+            UpdateExpression: 'SET #entityType = :entityType, #workspaceId = :workspaceId, #memberKey = :memberKey ADD #lateUsageSequence :one',
+            ExpressionAttributeValues: { ':entityType': 'agent-usage-late-sequence', ':workspaceId': 'ws', ':memberKey': 'member', ':one': 1 },
+          },
+        },
       ],
     })
     expect(JSON.stringify(input)).toContain('ADD #inputTokens :inputTokens')
     conflict = true
     expect(await store.recordBatch('ws', 'member', 'batch', buckets, now)).toBe('duplicate')
+  })
+
+  test('raises the late usage sequence only for buckets a cost checkpoint may have passed, and only when the export is stored', async () => {
+    // The last bucket starts at 17:05:20 and ends at 17:05:30; usage in it is late once received 15 minutes after that.
+    const fresh = new Date('2026-11-22T17:20:29.000Z')
+    const late = new Date('2026-11-22T17:20:30.000Z')
+    const sent: unknown[] = []
+    const client: AgentRunUsageDocumentClient = {
+      async send(command) {
+        sent.push(command.input)
+        return {}
+      },
+    }
+    const dynamo = new DynamoDbAgentRunUsageStore(client, 'runs')
+    await dynamo.recordBatch('ws', 'member', 'fresh', buckets.slice(2), fresh)
+    await dynamo.recordBatch('ws', 'member', 'late', buckets.slice(2), late)
+    /**
+     * Tells whether a transaction raises the late usage sequence.
+     *
+     * @param input - The transaction the store sent.
+     * @returns True when one of its items updates the sequence row.
+     */
+    const raises = (input: unknown) => JSON.stringify(input).includes('#late-usage-sequence')
+    expect(sent.map(raises)).toEqual([false, true])
+    // The update shares the transaction of the conditional receipt, so a replayed export adds nothing to it.
+    expect(sent[1]).toMatchObject({ TransactItems: [{ Put: { ConditionExpression: 'attribute_not_exists(recordKey)' } }, {}, {}] })
+
+    const memory = new InMemoryAgentRunUsageStore()
+    expect(await memory.readLateUsageSequence('ws', 'member')).toBe(0)
+    expect(await memory.recordBatch('ws', 'member', 'fresh', buckets.slice(2), fresh)).toBe('recorded')
+    expect(await memory.readLateUsageSequence('ws', 'member')).toBe(0)
+    expect(await memory.recordBatch('ws', 'member', 'late', buckets.slice(2), late)).toBe('recorded')
+    expect(await memory.readLateUsageSequence('ws', 'member')).toBe(1)
+    expect(await memory.recordBatch('ws', 'member', 'late', buckets.slice(2), late)).toBe('duplicate')
+    expect(await memory.readLateUsageSequence('ws', 'member')).toBe(1)
+    expect(await memory.readLateUsageSequence('ws', 'other')).toBe(0)
+  })
+
+  test('the DynamoDB store reads the late usage sequence strongly, as 0 before any late usage, and fails closed on a corrupt row', async () => {
+    let item: Record<string, unknown> | undefined
+    const sent: unknown[] = []
+    const client: AgentRunUsageDocumentClient = {
+      async send(command) {
+        sent.push(command.input)
+        return item === undefined ? {} : { Item: item }
+      },
+    }
+    const store = new DynamoDbAgentRunUsageStore(client, 'runs')
+    expect(await store.readLateUsageSequence('ws', 'member')).toBe(0)
+    expect(sent[0]).toEqual({
+      TableName: 'runs',
+      Key: { directoryTeamId: 'ws#agent-usage#member#member', recordKey: '#late-usage-sequence' },
+      ConsistentRead: true,
+    })
+    const row = { entityType: 'agent-usage-late-sequence', workspaceId: 'ws', memberKey: 'member', lateUsageSequence: 3 }
+    item = row
+    expect(await store.readLateUsageSequence('ws', 'member')).toBe(3)
+    for (const corrupt of [{ entityType: 'agent-usage' }, { workspaceId: 'other' }, { memberKey: 'other' }, { lateUsageSequence: -1 }, { lateUsageSequence: '3' }]) {
+      item = { ...row, ...corrupt }
+      await expect(store.readLateUsageSequence('ws', 'member')).rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    }
+    // The sequence row sorts before every bucket start, so no usage range read reaches it.
+    expect('#late-usage-sequence' < formatUsageBucketStart(0)).toBe(true)
   })
 
   test('the DynamoDB store reports throttling and competing transactions as retryable, and passes other failures on', async () => {

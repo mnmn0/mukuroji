@@ -57,8 +57,25 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      bucket の途中で読み取りが止まると、位置はその bucket の開始に留まり（途中までの行は次も読み直すので二重には
      数えない）、その bucket を1回の判定で読み切れない限り先へ進まない。10 秒の bucket に instance と model の組が 1,700 を
      超えて並ぶことはまずないので、受け入れる。
-   - 位置1件は Run ID（40 文字）、bucket 開始（20 文字）と費用の数値だけで、DynamoDB の数え方で最大 104 byte に
-     なる。新しい 1,000 件すべての位置を1行に持っても約 104 KB で、DynamoDB の 1 item 400 KB に収まるので、
+   - 受信側は 7 日前の event まで受け付けるので、15 分より遅れて保存された usage は、位置がすでに先へ進んだ bucket に
+     入ることがある。そこで member ごとに遅れた usage の通し番号（late usage sequence）を持つ。usage の受信は、
+     受信時刻の 15 分前までに終わった bucket（位置が先へ進んでいるかもしれない bucket）に保存する transaction で、
+     同じ transaction の中で member の usage partition の `#late-usage-sequence` 行
+     （`entityType = agent-usage-late-sequence`）の `lateUsageSequence` に 1 を足す。export receipt と同じ
+     transaction なので、再送された export（receipt が既にある）は番号を上げない。1 transaction は receipt と番号を
+     含めて 100 item までなので、usage の bucket は1 transaction に 98 件までにする。`#` は数字より前に並ぶので、
+     この行は bucket 開始で始まるどの usage の範囲の Query にも入らない。usage partition は Team partition ではないので
+     ADR 0061 の整合性検査も読まない。行は TTL を持たない。期限で消えると番号が 0 から数え直しになり、保存済みの
+     位置と同じ値に戻りうるからである。行は `workspaceId` を持つので、Workspace の削除で消える。
+     判定は page を読む前に、読む Run の member ごとに番号を強整合で読み（Get 1件ずつ、並列 10 まで。行がなければ 0）、
+     位置にはそのとき読んだ番号を持たせる。保存済みの位置の番号が今の番号と違えば、その位置より前に遅れた usage が
+     入ったかもしれないので位置を捨て、Run を最初から読む。判定が読んでいる間に遅れた usage が入っても、位置は
+     読む前の番号を持つので、次の判定で捨てる。同じ bucket の位置でも番号が変われば行を書き直す（書かなければ
+     判定のたびに捨てて読み直す）。番号のない位置（整数でないものも）は整合性の誤りとせず、捨てて最初から読む。
+     遅れた usage を出し続ける member（時計が 15 分より遅れた agent など）の Run は毎回最初から読むことになり、
+     20 page を超える Run があれば数え終わるまで 503 が続く。上限を超えて Run が始まるより安全な側に倒す。
+   - 位置1件は Run ID（40 文字）、bucket 開始（20 文字）、費用と遅れた usage の通し番号の数値だけで、DynamoDB の
+     数え方で最大 130 byte になる。新しい 1,000 件すべての位置を1行に持っても約 130 KB で、DynamoDB の 1 item 400 KB に収まるので、
      どの Run の位置も落とさない。行を複数に分ける案は、読み取りと条件付き更新が Run の数だけ増えるので採らない。
    - 位置は読む量を減らすためだけのものなので、行の保存が失敗しても判定の結果はそのまま使い、warning だけを残す。
      保存済みの行は変わらないので、次の判定はその位置から読み直す。
@@ -162,6 +179,11 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   その先の時刻の行で位置がこの Run のまだ届いていない行より先に進む。そこで位置は時刻（15 分）で決める。
 - 受信側が受け付ける 7 日より前に終わった bucket にだけ位置を残す: 遅れて届く分も漏れないが、判定のたびに
   7 日分（1 instance・1 model で約 36 page）を読み直すので、位置を残す意味がなくなる。
+- 15 分より遅れて保存された usage を数えないと受け入れる: 遅れた export を位置を進めた判定のあとに保存すると、
+  再試行しても数えないので、保存済みの usage が上限に届いていても Run が始まる。member ごとの通し番号で位置を
+  捨てる方式にする。
+- 遅れた usage を Work Item ごとに知らせる: 受信側は Run も Work Item も読まない（usage は読むときに Run に割り当てる）ので、
+  どの位置を捨てるかを受信時には決められない。member 単位の番号なら受信側は自分の partition の1行を足すだけで済む。
 - 位置を page の終わりの sort key（`LastEvaluatedKey`）にし、その key の後ろから読む: key は model 名（128 文字まで、
   多バイト文字なら約 380 byte）を含み、位置1件が最大約 600 byte になるので、1,000 件が1行に収まらない。収まる分を
   新しい Run から残すと、外れた古い Run は毎回最初から読み直すことになり、上限未満のままその未読が 20 page を
@@ -177,6 +199,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   印が効いていなければ Work Item の Run（最大 1,000 件）と読んだ位置の行を読み、各 Run の usage をその位置から読む。
   usage は Run ごとに1 query と、全 Run を合わせて最大 20 page の続きを読み、費用が上限に届いたところで止める。
   usage の Query は強整合なので、1 page の読み取り容量は結果整合の2倍になる。
+  page の前に、読む Run の member ごとに遅れた usage の通し番号を強整合で1件ずつ読む。
   位置を進めた判定は位置の行を1件書く。
   `agent-context` は Team の印の行を全 page Query し、印が効いている Work Item の数だけ Work Item を読み直す。
   上限がない Team では読み取りは増えない。
@@ -185,10 +208,11 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   位置より前の bucket は読み直さないので、次からの判定は各 Run の位置の bucket から後、つまり直近 15 分ほどの行と
   新しい行だけを読む。
 - 費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。位置より前の bucket は判定の 15 分前までに
-  終わったものに限るので、event の時刻（agent の時計）から 15 分以内に保存された usage は必ず数える。それより遅れて
-  保存された usage（受信側は 7 日前の event まで受け付ける。offline だった exporter の再送や、時計が大きく
-  遅れた agent の分）は、その bucket より先へ位置を進めた判定のあとに届くと上限の判定に数えない。
-  Run の一覧の usage には出る。usage の保持期間（400 日）を過ぎた分は、位置までの費用に入っていなければ数えなくなる。
+  終わったものに限るので、event の時刻（agent の時計）から 15 分以内に保存された usage は位置を捨てずに数える。
+  それより遅れて保存された usage（受信側は 7 日前の event まで受け付ける。offline だった exporter の再送や、時計が
+  大きく遅れた agent の分）は member の通し番号を上げるので、次の判定がその member の Run を最初から読んで数える。
+  遅れた usage を受け付ける受信は、番号の行への更新が1件増える。usage の保持期間（400 日）を過ぎた分は、
+  位置までの費用に入っていなければ数えなくなる。
 - Public API の error reason が1つ増え、開始・再開・引き継ぎは費用を数えている途中に `503` を返すことがある。
   `agent-context` は追加 field なので古い MCP は無視する。
 - 更新する文書: `docs/software-factory.md`、`docs/coding-agent-mcp.md`、`docs/notifications.md`（決定 6 の実装時）、
