@@ -372,7 +372,7 @@ describe('agent task lifecycle', () => {
   test('tells the agent to hand off and finish once its run\'s task reached the AI cost limit (ADR 0149)', async () => {
     let costLimitedWorkItemIds: string[] = []
     let contextUnavailable = false
-    const { service } = fixture([task('one')], {
+    const { service, api } = fixture([task('one')], {
       /**
        * Reads the cost-limited tasks the MCP checks after a report, apart from the run settings.
        *
@@ -403,6 +403,22 @@ describe('agent task lifecycle', () => {
     const replayed = await service.report('one', { message: 'Tests pass', kind: 'verification' }, '00000000-0000-4000-8000-000000000603', started.run.runId)
     expect(replayed).toMatchObject({ report: { sequence: 2 } })
     expect(replayed).not.toHaveProperty('costLimitNotice')
+    // A replay still shows the run active as first saved, so a run that cannot be read now gets no stop step.
+    const readRun = api.getRun
+    let runReads = 0
+    /**
+     * Reads the run for the report's own checks, then fails the read made after the replay.
+     * @param runId - Run to read.
+     * @returns The run while the report checks it.
+     */
+    api.getRun = async (runId) => {
+      runReads += 1
+      if (runReads > 1) throw new AgentTaskError('unavailable', 'Down', true)
+      return readRun(runId)
+    }
+    const unreadable = await service.report('one', { message: 'Tests pass', kind: 'verification' }, '00000000-0000-4000-8000-000000000603', started.run.runId)
+    expect(unreadable).toMatchObject({ report: { sequence: 2 }, run: { state: 'active' } })
+    expect(unreadable).not.toHaveProperty('costLimitNotice')
   })
 
   test('offers a paused started task for resume before new work and resumes it with a linked run', async () => {

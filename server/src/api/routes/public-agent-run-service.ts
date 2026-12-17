@@ -1212,9 +1212,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         },
       ).catch((error: unknown) => {
         // The list only lets agents skip a Work Item early, and a start still checks the Work Item's own
-        // cost, so a brief storage failure of the marks leaves the list empty instead of failing the context.
-        if (!(error instanceof AgentRunError) || error.category !== 'temporarily_unavailable') throw error
-        console.warn('The cost-limited Work Items could not be listed for the agent context.')
+        // cost, so any failure to read the marks or their Projects leaves the list empty instead of
+        // failing the context, which would also hold back held runs and other Teams' work.
+        console.warn('The cost-limited Work Items could not be listed for the agent context.', error)
         return []
       })
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows

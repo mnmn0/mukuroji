@@ -111,12 +111,12 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    MCP の `get_next_task` はこれに入る候補を `skipped`（reason `cost_limit_exceeded`）にする。金額は返さない。
    Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていて Run がまだ `active` なら「区切りのよい
    ところで handoff を report して Run を終える」と案内する。再送された report の応答は最初の report の時点の Run を
-   持つので、MCP は Run を読み直し、終わった Run には案内しない。この案内は best-effort で、report のあとの判定が
-   期限や予算で数え終わらなかったときや失敗したときは付かない。Public API の report 応答は閉じた schema なので
-   field を足さない。
-   この一覧は agent が開始の前に候補を外すためだけのもので、開始・再開・引き継ぎは自分で判定するので、印の行の
-   読み取りが一時障害（`temporarily_unavailable`）で失敗したときは一覧を空にして `agent-context` を返す。
-   印の行の障害でその Team の `agent-context` 全体、MCP の複数 Team の候補選定まで止めないため。
+   持つので、MCP は Run を読み直し、終わった Run と読み直せない Run には案内しない。この案内は best-effort で、
+   report のあとの判定が期限や予算で数え終わらなかったときや失敗したときは付かない。Public API の report 応答は
+   閉じた schema なので field を足さない。
+   この一覧は agent が開始の前に候補を外すためだけのもので、開始・再開・引き継ぎは自分で判定するので、印の行や
+   印の付いた Work Item の Project の読み取りが理由を問わず失敗したときは一覧を空にして `agent-context` を返す。
+   一覧の障害でその Team の `agent-context` 全体、保持中の Run、MCP の複数 Team の候補選定まで止めないため。
    一覧は、印の付いた Work Item を1件ずつ読み直し、今の Project を caller が見られる Work Item だけに絞る
    （Run の一覧と同じ）。印に記録した Project は移動のあと次の判定まで古いので、絞り込みには使わない。
    Project のない Work Item は Team を見られる caller に返す。読み直しは印が効いている Work Item の数だけ増える。
