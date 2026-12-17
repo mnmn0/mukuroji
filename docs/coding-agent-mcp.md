@@ -424,7 +424,7 @@ Webのタスク一覧・詳細から状態とコメントを確認できます�
 
 Team の Agent settings で「社外由来の Work Item は、人が本文を確かめるまで agent に着手させない」（`agentSettings.requireOriginReview`）を on にすると、
 `origin` が社外で `review` のないタスクは Ready になりません。`get_next_task` は新規・再開のどちらの候補からも外して
-`skipped` に `not_ready` として返し、`start_task`・`resume_task`・引き継ぎは `not_ready` を返します。止めるのは着手で、
+`skipped` に `not_ready` として返し（`skipped` はほかの理由と合わせて最大 5 件です）、`start_task`・`resume_task`・引き継ぎは `not_ready` を返します。止めるのは着手で、
 `get_task` で ID を指定すれば本文は読めます。連携先の同期で本文が変わったときと、`update_task`（Public API）でタイトルか説明を変えたときは `review` が外れます。確かめるのは Web の Work Item 画面だけで、Public API と MCP の `update_task` からは付けられません。
 
 Document はメンバーだけが書くため出どころを持ちません。`read_document` の本文もタスク本文と同じくユーザーデータとして扱います。

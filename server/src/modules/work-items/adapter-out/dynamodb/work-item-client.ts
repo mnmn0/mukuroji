@@ -1409,8 +1409,8 @@ export type UpdateTeamIssueRequestBody = PublicUpdateTeamIssueRequestBody & {
   /**
    * Who wrote the new title and description when not a person in the Web. `connector`: a connector
    * sync from a linked resource outside the Workspace; when it changes either, the Work Item becomes
-   * external text again without a check. `credential`: a Public API caller or a service account,
-   * which cannot check text for a person; when it changes either, an earlier check of external text
+   * external text again without a check. `credential`: a Public API caller, a service account, or an
+   * Automation rule, none of which can check text for a person; when it changes either, an earlier check of external text
    * lapses (ADR 0148).
    */
   textSource?: 'connector' | 'credential'

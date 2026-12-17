@@ -2005,6 +2005,9 @@ async function executeAutomationWorkItemUpdate(
       {
         ...configuredBody,
         ...(planningRevisionFence ? { planningRevisionFence } : {}),
+        // No person reads the text a rule writes, so a changed title or description drops an earlier
+        // check of external text, as Public API edits do (ADR 0148).
+        textSource: 'credential',
       },
       `automation:${context.execution.ruleId}`,
       mutationContext,

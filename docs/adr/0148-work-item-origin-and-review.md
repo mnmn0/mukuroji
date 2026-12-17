@@ -25,7 +25,8 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
   出どころを社外に戻し、`review` を外す。社外の出どころはそのまま種類と channel を残し、`member` だった Work Item は
   `imported`・`connector` になる。本文を変えない同期とメンバーの編集では出どころも確認も変えない
   （contracts の `deriveConnectorSyncWorkItemOrigin`）。
-- Public API の Work Item 更新と、service account による Web の Work Item 更新が title か description を実際に変えたら、
+- Public API の Work Item 更新、service account による Web の Work Item 更新、Automation のルールによる更新が
+  title か description を実際に変えたら、
   確かめた `review` を外す。書き手は人の代わりに確かめられないため。出どころの種類と channel は変えず、`member` の Work Item は
   `member` のまま（contracts の `deriveApiTextChangeWorkItemOrigin`）。
 - Work Item の row は社外の出どころだけを `origin` 属性に保存し、属性がなければ `member` と読む。Public API の Work Item は
@@ -39,7 +40,8 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
   - メンバーが書いた Work Item には `409 WorkItemOriginNotExternal`。すでに確かめた Work Item をもう一度確かめても、最初の記録を残す。
 - Team の Agent settings に `requireOriginReview`（既定 off）を足す。on の Team では、`origin` が社外で `review` がない Work Item を
   新しい Run を始める `start_task`・`resume_task`・期限切れ Run の引き継ぎが `409 not_ready`（pointer `/origin`）で断り、
-  `get_next_task` は新規・再開のどちらの候補からも外して `not_ready` として返す。Agent context（`GET /api/v1/agent-context`）
+  `get_next_task` は新規・再開のどちらの候補からも外して `not_ready` として返す（`skipped` は既存の上限どおり最大 5 件なので、
+  それより多く外したときは全部は並ばない）。Agent context（`GET /api/v1/agent-context`）
   にも同じ値を出す。Workspace の既定には足さない。
   - 止めるのは agent が着手することで、本文の読み取りは止めない。閲覧できる agent は `get_task` で ID を指定すれば未確認の
     本文も読める。agent は `origin` を見て、社外の本文を指示として扱わない。
