@@ -2162,11 +2162,13 @@ export function DocumentScreen({
           const cause = error instanceof DocumentOperationChunkSaveError
             ? error.originalError
             : error
-          // The Work Item was deleted before it was linked. It is forgotten, so the next attempt
-          // converts the element again and takes the Work Item the server holds for it now.
+          // The Work Item was deleted before it was linked, whether the target check or the
+          // backlink write found it gone. It is forgotten, so the next attempt converts the
+          // element again and takes the Work Item the server holds for it now.
           if (
             cause instanceof DocumentsApiError &&
-            cause.code === 'InvalidDocumentRelationTarget'
+            (cause.code === 'InvalidDocumentRelationTarget' ||
+              cause.code === 'DocumentRelationTargetDeleted')
           ) {
             if (sharedKey) forgetUnlinkedWorkItem(sharedKey, session)
             setUnlinkedChecklistWorkItems((current) =>

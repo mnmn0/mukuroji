@@ -215,9 +215,13 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       if (error instanceof DocumentsApiError && error.code === 'DocumentRelationSourceMissing') {
         throw new ActionItemWorkItemError('item-gone')
       }
-      // The Work Item was deleted before it was linked. It is forgotten, so the next attempt
-      // converts the item again and takes the Work Item the server holds for it now.
-      if (error instanceof DocumentsApiError && error.code === 'InvalidDocumentRelationTarget') {
+      // The Work Item was deleted before it was linked, whether the target check or the backlink
+      // write found it gone. It is forgotten, so the next attempt converts the item again and
+      // takes the Work Item the server holds for it now.
+      if (
+        error instanceof DocumentsApiError &&
+        (error.code === 'InvalidDocumentRelationTarget' || error.code === 'DocumentRelationTargetDeleted')
+      ) {
         forgetUnlinked(key, session)
         throw new ActionItemWorkItemError('link')
       }

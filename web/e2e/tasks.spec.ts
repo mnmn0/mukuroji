@@ -5946,68 +5946,73 @@ test.describe('authenticated task page', () => {
     expect(linkAttempts).toBe(1)
   })
 
-  test('Issue #920: エディターでリンク前に Work Item が消えていたら、作り直しで今の Work Item にリンクする', async ({ page }) => {
-    const meetingNotes = {
-      ...documentRecordFixture,
-      id: 'refero-weekly',
-      title: 'Refero 定例',
-      scope: { type: 'project', projectId: 'refero' },
-      capabilities: editableDocumentCapabilities,
-      updatedAt: '2026-06-09T00:00:00.000Z',
-    }
-    let storedNotes = meetingNotes
-    await routeNotesForEditor(page, () => storedNotes)
-    // The first Work Item is deleted before its link is saved; the server then holds a new one.
-    const createdIds = ['web-item-1', 'web-item-2']
-    let creates = 0
-    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
-      if (route.request().method() !== 'POST') {
-        await route.fallback()
-        return
+  for (const refusal of [
+    { status: 400, code: 'InvalidDocumentRelationTarget', when: 'リンク先の確認' },
+    { status: 409, code: 'DocumentRelationTargetDeleted', when: 'backlink の書き込み' },
+  ]) {
+    test(`Issue #920: エディターでリンク前に Work Item が消えていたら(${refusal.when}で検出)、作り直しで今の Work Item にリンクする`, async ({ page }) => {
+      const meetingNotes = {
+        ...documentRecordFixture,
+        id: 'refero-weekly',
+        title: 'Refero 定例',
+        scope: { type: 'project', projectId: 'refero' },
+        capabilities: editableDocumentCapabilities,
+        updatedAt: '2026-06-09T00:00:00.000Z',
       }
-      const id = createdIds[Math.min(creates, createdIds.length - 1)] ?? 'web-item-2'
-      creates += 1
-      await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id, title: 'item', priority: 'medium' }) } })
-    })
-    const linkedIds: string[] = []
-    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
-      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
-      const operation = input.operations[0]
-      if (operation?.type !== 'upsert-relation' || operation.relation.target.kind !== 'work-item') {
-        await route.fallback()
-        return
-      }
-      linkedIds.push(operation.relation.target.workItemId)
-      if (operation.relation.target.workItemId.endsWith('web-item-1')) {
-        await route.fulfill({
-          status: 400,
-          json: { code: 'InvalidDocumentRelationTarget', message: 'The related Work Item was not found.' },
-        })
-        return
-      }
-      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
-      await route.fulfill({
-        json: {
-          documentId: storedNotes.id,
-          revision: storedNotes.revision,
-          appliedOperationIds: [operation.operationId],
-          updatedAt: '2026-06-10T00:00:00.000Z',
-        },
+      let storedNotes = meetingNotes
+      await routeNotesForEditor(page, () => storedNotes)
+      // The first Work Item is deleted before its link is saved; the server then holds a new one.
+      const createdIds = ['web-item-1', 'web-item-2']
+      let creates = 0
+      await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+        if (route.request().method() !== 'POST') {
+          await route.fallback()
+          return
+        }
+        const id = createdIds[Math.min(creates, createdIds.length - 1)] ?? 'web-item-2'
+        creates += 1
+        await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id, title: 'item', priority: 'medium' }) } })
       })
-    })
+      const linkedIds: string[] = []
+      await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+        const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+        const operation = input.operations[0]
+        if (operation?.type !== 'upsert-relation' || operation.relation.target.kind !== 'work-item') {
+          await route.fallback()
+          return
+        }
+        linkedIds.push(operation.relation.target.workItemId)
+        if (operation.relation.target.workItemId.endsWith('web-item-1')) {
+          await route.fulfill({
+            status: refusal.status,
+            json: { code: refusal.code, message: 'The related Work Item was not found.' },
+          })
+          return
+        }
+        storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+        await route.fulfill({
+          json: {
+            documentId: storedNotes.id,
+            revision: storedNotes.revision,
+            appliedOperationIds: [operation.operationId],
+            updatedAt: '2026-06-10T00:00:00.000Z',
+          },
+        })
+      })
 
-    await page.goto('/documents/refero-weekly')
-    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
-    const dialog = page.getByRole('dialog')
-    await dialog.getByRole('button', { name: '作成', exact: true }).click()
-    await expect(dialog.getByRole('alert')).toBeVisible()
-    // The lost Work Item is not sent again; the element is converted again instead.
-    await dialog.getByRole('button', { name: '作成', exact: true }).click()
-    await expect(dialog).toBeHidden()
-    expect(creates).toBe(2)
-    expect(linkedIds).toHaveLength(2)
-    expect(linkedIds[1]).toContain('web-item-2')
-  })
+      await page.goto('/documents/refero-weekly')
+      await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('button', { name: '作成', exact: true }).click()
+      await expect(dialog.getByRole('alert')).toBeVisible()
+      // The lost Work Item is not sent again; the element is converted again instead.
+      await dialog.getByRole('button', { name: '作成', exact: true }).click()
+      await expect(dialog).toBeHidden()
+      expect(creates).toBe(2)
+      expect(linkedIds).toHaveLength(2)
+      expect(linkedIds[1]).toContain('web-item-2')
+    })
+  }
 
   test('Issue #920: エディターで作成の応答が届かず Work Item が消されていたら、新しいキーで作り直す', async ({ page }) => {
     const meetingNotes = {
