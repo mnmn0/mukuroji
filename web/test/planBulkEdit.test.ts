@@ -75,7 +75,7 @@ describe('createPlanBulkHandlers', () => {
       ...request,
       items: [{ teamId: shownRow.workItem.teamId, workItemId: shownRow.workItem.id, expectedRevision: shownRow.workItem.revision }],
     }
-    const sentApplies = new Set<string>()
+    const sentApplies = new Map<string, string>()
     const options = {
       accessToken: undefined,
       guardEnterpriseSession: <Result>(pending: Promise<Result>) => pending,
@@ -97,9 +97,13 @@ describe('createPlanBulkHandlers', () => {
     expect(again).not.toBeInstanceOf(TeamIssuesApiError)
     // Another request for a line off the plan is still held back.
     await expect(reloaded.apply({ ...sentRequest, action: { type: 'archive', archived: false } }, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
-    // In another scope the same request is held to that scope's lines, as its first send may never
-    // have arrived and would then write lines outside the scope shown.
+    // From any other scope the same request is refused, even where its lines are shown, as its first
+    // send may never have arrived and would then make a change that scope does not offer.
     const elsewhere = createPlanBulkHandlers({ ...options, rows: [], scopeKey: 'mine' }, runner, sentApplies)
     await expect(elsewhere.apply(sentRequest, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
+    const elsewhereShown = createPlanBulkHandlers({ ...options, rows: [shownRow], scopeKey: 'project:core-team:refero' }, runner, sentApplies)
+    await expect(elsewhereShown.apply(sentRequest, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
+    // A refused send from another scope does not make that scope the one it was sent from.
+    expect(sentApplies.get(`${preview.operationToken}\u0000${JSON.stringify(sentRequest)}`)).toBe('team:core-team')
   })
 })
