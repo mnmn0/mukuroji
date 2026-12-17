@@ -42,8 +42,9 @@ export type WorkItemAgentCostLimit = {
  * Later checks do not read the buckets before a checkpoint again, so usage stored into them afterwards,
  * which the receiver accepts for 7 days, would be missed. The receiver therefore raises the member's late
  * usage sequence in the same transaction that stores usage into a bucket that ended at least this margin
- * before it was received, and a checkpoint saved under another sequence is dropped: the next check reads
- * the run from its start and counts the late usage.
+ * before the receive time plus {@link WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS}, which covers the time
+ * the request takes to commit, and a checkpoint saved under another sequence is dropped: the next check
+ * reads the run from its start and counts the late usage.
  *
  * Every check reads the newer rows again: 15 minutes, and up to 5 ahead, are about 120 rows per
  * instance and model of the member. A page of about 1,700 rows holds them for 14 instance and model
@@ -54,14 +55,36 @@ export const WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES = 15
 /**
  * Bucket start up to which a check at the given time may move a checkpoint (ADR 0149): every bucket
  * that starts before it ended at least {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES} before
- * that time. Usage received at a time into a bucket that starts before this bound for that time is late:
- * a check made no later may already have moved a checkpoint past it.
+ * that time.
  *
- * @param now - Time of the check, or receive time of the usage.
+ * @param now - Time of the check.
  * @returns The bound as a usage bucket start.
  */
 export function workItemAgentCostCheckpointBound(now: Date): string {
   return formatUsageBucketStart(now.getTime() - WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES * 60_000)
+}
+
+/**
+ * Milliseconds the receiver adds to the receive time before it classifies usage as late (ADR 0149).
+ * The receive time is taken before the export is parsed and its transactions, with the SDK's retries,
+ * commit, so a check whose time is later than the receive time can read the usage pages before the
+ * write commits. The slack covers that request time: the API Lambda times out after 20 seconds, and a
+ * minute leaves room beyond it.
+ */
+export const WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS = 60_000
+
+/**
+ * Tells whether usage received at a time into a bucket is late (ADR 0149): a check made while the
+ * request that stores it is still running may already have moved a checkpoint past the bucket. The
+ * bound is taken {@link WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS} after the receive time, so it is at
+ * or past the bound of every check made before the request ends.
+ *
+ * @param bucketStart - Start of the usage bucket the usage is stored into.
+ * @param receivedAt - Time the receiver took when the export arrived.
+ * @returns Whether storing the usage must raise the member's late usage sequence.
+ */
+export function isLateForWorkItemAgentCostCheckpoints(bucketStart: string, receivedAt: Date): boolean {
+  return bucketStart < workItemAgentCostCheckpointBound(new Date(receivedAt.getTime() + WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS))
 }
 
 /** Schema version of the stored progress of a Work Item's AI cost reads (ADR 0149). */

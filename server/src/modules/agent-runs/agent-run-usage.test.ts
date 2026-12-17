@@ -21,6 +21,11 @@ import {
   type AgentUsageCostPage,
 } from './adapter-out/dynamodb/agent-run-usage-store'
 import { InMemoryAgentRunUsageStore } from './adapter-out/in-memory/agent-run-usage-store'
+import {
+  isLateForWorkItemAgentCostCheckpoints,
+  WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS,
+  workItemAgentCostCheckpointBound,
+} from './domain/work-item-agent-cost-limit'
 
 const now = new Date('2026-11-22T18:00:00.000Z')
 
@@ -352,9 +357,10 @@ describe('agent usage stores', () => {
   })
 
   test('raises the late usage sequence only for buckets a cost checkpoint may have passed, and only when the export is stored', async () => {
-    // The last bucket starts at 17:05:20 and ends at 17:05:30; usage in it is late once received 15 minutes after that.
-    const fresh = new Date('2026-11-22T17:20:29.000Z')
-    const late = new Date('2026-11-22T17:20:30.000Z')
+    // The last bucket starts at 17:05:20 and ends at 17:05:30, so a check may pass it 15 minutes after that; usage in
+    // it is late once received within the request slack of a minute before that check.
+    const fresh = new Date('2026-11-22T17:19:29.000Z')
+    const late = new Date('2026-11-22T17:19:30.000Z')
     const sent: unknown[] = []
     const client: AgentRunUsageDocumentClient = {
       async send(command) {
@@ -385,6 +391,59 @@ describe('agent usage stores', () => {
     expect(await memory.recordBatch('ws', 'member', 'late', buckets.slice(2), late)).toBe('duplicate')
     expect(await memory.readLateUsageSequence('ws', 'member')).toBe(1)
     expect(await memory.readLateUsageSequence('ws', 'other')).toBe(0)
+  })
+
+  test('classifies usage as late when a check made before its request can end may pass its bucket', () => {
+    const bucketStart = '2026-11-22T17:05:20Z'
+    // A check at 17:20:30 is the first to pass the bucket. A request received a minute before it may still be
+    // committing then, so its usage is late; one received earlier has ended before any check can pass the bucket.
+    expect(workItemAgentCostCheckpointBound(new Date('2026-11-22T17:20:29.000Z')) > bucketStart).toBe(false)
+    expect(workItemAgentCostCheckpointBound(new Date('2026-11-22T17:20:30.000Z')) > bucketStart).toBe(true)
+    expect(WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS).toBe(60_000)
+    expect(isLateForWorkItemAgentCostCheckpoints(bucketStart, new Date('2026-11-22T17:19:29.999Z'))).toBe(false)
+    expect(isLateForWorkItemAgentCostCheckpoints(bucketStart, new Date('2026-11-22T17:19:30.000Z'))).toBe(true)
+    // Without the slack, usage received at 17:19:30 would not be late although a check at 17:20:30 passes its bucket.
+    expect(bucketStart < workItemAgentCostCheckpointBound(new Date('2026-11-22T17:19:30.000Z'))).toBe(false)
+  })
+
+  test('the DynamoDB store splits a late export into transactions of 98 buckets, each with its receipt and the late usage update', async () => {
+    const start = Date.parse('2026-11-22T17:00:00.000Z')
+    const many = groupAgentUsageBuckets(parseAgentTelemetryLogs(exportOf(
+      Array.from({ length: 100 }, (_, index) => apiRequest(new Date(start + index * 10_000).toISOString())),
+    ), now).events)
+    expect(many).toHaveLength(100)
+    const sent: unknown[] = []
+    const client: AgentRunUsageDocumentClient = {
+      async send(command) {
+        sent.push(command.input)
+        return {}
+      },
+    }
+    expect(await new DynamoDbAgentRunUsageStore(client, 'runs').recordBatch('ws', 'member', 'batch', many, now)).toBe('recorded')
+    /**
+     * Reads the items of a transaction the store sent.
+     *
+     * @param input - The transaction input.
+     * @returns Its items, or an empty list when it has none.
+     */
+    const itemsOf = (input: unknown): unknown[] => {
+      if (typeof input !== 'object' || input === null || !('TransactItems' in input) || !Array.isArray(input.TransactItems)) return []
+      return input.TransactItems
+    }
+    expect(sent.map((input) => itemsOf(input).length)).toEqual([100, 4])
+    expect(sent.every((input) => itemsOf(input).length <= 100)).toBe(true)
+    expect(sent.map((input) => itemsOf(input)[0])).toMatchObject([
+      { Put: { Item: { recordKey: 'batch#0' } } },
+      { Put: { Item: { recordKey: 'batch#1' } } },
+    ])
+    // Slot 98 is the first bucket of chunk 1.
+    const slot98 = `${many[98]?.bucketStart}#${hashAgentInstanceId('laptop')}#claude-sonnet-5-5`
+    expect(JSON.stringify(itemsOf(sent[0]))).not.toContain(slot98)
+    expect(itemsOf(sent[1])[1]).toMatchObject({ Update: { Key: { recordKey: slot98 } } })
+    // Each chunk stores usage a checkpoint may have passed, so each carries the late usage update last.
+    for (const input of sent) {
+      expect(itemsOf(input).at(-1)).toMatchObject({ Update: { Key: { recordKey: '#late-usage-sequence' } } })
+    }
   })
 
   test('the DynamoDB store reads the late usage sequence strongly, as 0 before any late usage, and fails closed on a corrupt row', async () => {

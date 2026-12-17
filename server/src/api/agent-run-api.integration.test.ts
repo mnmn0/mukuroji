@@ -4650,6 +4650,14 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await checkCost(store)).toBe('newly-reached')
     // The checkpoint no longer holds every row before it, so the run is read from its start.
     expect(queryFrom(queries[before] ?? {})).toBe(agentUsageRunBucketRange(earlier).from)
+    // The checkpoint is taken again at the same bucket, now with the late usage, and saved under the new
+    // sequence; kept under the old one, every later check would drop it and read the run from its start.
+    expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')).toEqual({
+      revision: 2,
+      runs: [{
+        runId: earlier.runId, bucketStart: createUsageBucket(earlier, 0, 40).bucketStart, costMicroUsd: 3_000_000, lateUsageSequence: 1,
+      }],
+    })
   })
 
   test('drops a checkpoint at the next check when usage is stored late while the check that saves it reads', async () => {

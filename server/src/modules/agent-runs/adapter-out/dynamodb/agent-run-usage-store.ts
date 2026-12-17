@@ -8,7 +8,7 @@ import {
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb'
 import { type AgentUsageBucket } from '../../domain/agent-run-usage'
-import { workItemAgentCostCheckpointBound } from '../../domain/work-item-agent-cost-limit'
+import { isLateForWorkItemAgentCostCheckpoints } from '../../domain/work-item-agent-cost-limit'
 import {
   AGENT_ACTIVITY_MAX_WAIT_ITEMS,
   agentActivityRowKey,
@@ -535,7 +535,6 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
   /** @inheritdoc */
   async recordBatch(directoryId: string, memberKey: string, batchId: string, buckets: readonly (AgentUsageBucket | undefined)[], now: Date): Promise<'recorded' | 'duplicate'> {
     let recorded = false
-    const lateBefore = workItemAgentCostCheckpointBound(now)
     // Each chunk has its own receipt, so a retry after a partial failure adds only the missing chunks.
     // Empty slots keep the chunk boundaries of the export; a chunk with nothing to add is skipped.
     for (let start = 0, chunk = 0; start < buckets.length; start += usageBucketsPerTransaction, chunk += 1) {
@@ -604,7 +603,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         })),
       ]
       // A replayed chunk fails on its receipt, so the whole transaction, this update included, adds nothing.
-      if (chunkBuckets.some((bucket) => bucket.bucketStart < lateBefore)) items.push(this.#lateUsageSequenceUpdate(directoryId, memberKey))
+      if (chunkBuckets.some((bucket) => isLateForWorkItemAgentCostCheckpoints(bucket.bucketStart, now))) items.push(this.#lateUsageSequenceUpdate(directoryId, memberKey))
       try {
         await this.#client.send(new TransactWriteCommand({ TransactItems: items }))
         recorded = true

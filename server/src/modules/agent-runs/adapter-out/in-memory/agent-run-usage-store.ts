@@ -1,5 +1,5 @@
 import { type AgentUsageBucket } from '../../domain/agent-run-usage'
-import { workItemAgentCostCheckpointBound } from '../../domain/work-item-agent-cost-limit'
+import { isLateForWorkItemAgentCostCheckpoints } from '../../domain/work-item-agent-cost-limit'
 import { agentActivityRowKey, type AgentActivityRow, type AgentSessionCursor } from '../../domain/agent-run-activity'
 import {
   agentActivityPartition,
@@ -43,8 +43,7 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
     if (this.#receipts.has(receipt)) return 'duplicate'
     this.#receipts.add(receipt)
     // Like the DynamoDB store, a batch that stores usage a checkpoint may have passed raises the sequence.
-    const lateBefore = workItemAgentCostCheckpointBound(now)
-    if (buckets.some((bucket) => bucket !== undefined && bucket.bucketStart < lateBefore)) {
+    if (buckets.some((bucket) => bucket !== undefined && isLateForWorkItemAgentCostCheckpoints(bucket.bucketStart, now))) {
       const partition = agentUsagePartition(directoryId, memberKey)
       this.lateUsageSequences.set(partition, (this.lateUsageSequences.get(partition) ?? 0) + 1)
     }

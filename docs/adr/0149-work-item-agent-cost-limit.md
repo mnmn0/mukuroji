@@ -59,12 +59,18 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      超えて並ぶことはまずないので、受け入れる。
    - 受信側は 7 日前の event まで受け付けるので、15 分より遅れて保存された usage は、位置がすでに先へ進んだ bucket に
      入ることがある。そこで member ごとに遅れた usage の通し番号（late usage sequence）を持つ。usage の受信は、
-     受信時刻の 15 分前までに終わった bucket（位置が先へ進んでいるかもしれない bucket）に保存する transaction で、
-     同じ transaction の中で member の usage partition の `#late-usage-sequence` 行
-     （`entityType = agent-usage-late-sequence`）の `lateUsageSequence` に 1 を足す。export receipt と同じ
-     transaction なので、再送された export（receipt が既にある）は番号を上げない。1 transaction は receipt と番号を
-     含めて 100 item までなので、usage の bucket は1 transaction に 98 件までにする。`#` は数字より前に並ぶので、
-     この行は bucket 開始で始まるどの usage の範囲の Query にも入らない。usage partition は Team partition ではないので
+     受信時刻に 1 分を足した時刻の 15 分前までに終わった bucket（位置が先へ進んでいるかもしれない bucket）に保存する
+     transaction で、同じ transaction の中で member の usage partition の `#late-usage-sequence` 行
+     （`entityType = agent-usage-late-sequence`）の `lateUsageSequence` に 1 を足す。受信時刻は export を読む前に
+     取り、transaction は SDK の再試行を含めてその後に commit されるので、受信時刻より後の時刻の判定が、commit 前の
+     page を読んで受信時刻の 15 分前より後まで位置を進めることがある。1 分はその request の時間（API の Lambda の
+     timeout は 20 秒）を覆う余裕で、request が終わるまでの判定が位置を進めうる bucket はすべて遅れたものとして
+     番号を上げる。export receipt と同じ transaction なので、再送された export（receipt が既にある）は番号を
+     上げない。1 transaction は receipt と番号を含めて 100 item までなので、usage の bucket は1 transaction に 98 件までにする（98 件の bucket、receipt、番号の
+     更新で 100 item）。これは ADR 0061 の「99 bucket ごとに 1 transaction」を置き換える。receipt は
+     `<export ID>#<区切りの番号>` で、区切りの番号は bucket の位置を区切りの件数で割って決まるので、件数を変えると
+     同じ export の再送でも区切りがずれる。まだどこにも deploy していないので保存済みの receipt はなく、
+     変更をまたぐ再送は起きない。`#` は数字より前に並ぶので、この行は bucket 開始で始まるどの usage の範囲の Query にも入らない。usage partition は Team partition ではないので
      ADR 0061 の整合性検査も読まない。行は TTL を持たない。期限で消えると番号が 0 から数え直しになり、保存済みの
      位置と同じ値に戻りうるからである。行は `workspaceId` を持つので、Workspace の削除で消える。
      判定は page を読む前に、読む Run の member ごとに番号を強整合で読み（Get 1件ずつ、並列 10 まで。行がなければ 0）、
@@ -208,7 +214,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   位置より前の bucket は読み直さないので、次からの判定は各 Run の位置の bucket から後、つまり直近 15 分ほどの行と
   新しい行だけを読む。
 - 費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。位置より前の bucket は判定の 15 分前までに
-  終わったものに限るので、event の時刻（agent の時計）から 15 分以内に保存された usage は位置を捨てずに数える。
+  終わったものに限るので、event の時刻（agent の時計）から 14 分以内（受信側の 1 分の余裕を引いた分）に受信された
+  usage は位置を捨てずに数える。
   それより遅れて保存された usage（受信側は 7 日前の event まで受け付ける。offline だった exporter の再送や、時計が
   大きく遅れた agent の分）は member の通し番号を上げるので、次の判定がその member の Run を最初から読んで数える。
   遅れた usage を受け付ける受信は、番号の行への更新が1件増える。usage の保持期間（400 日）を過ぎた分は、
