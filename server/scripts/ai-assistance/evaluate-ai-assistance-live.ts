@@ -3830,6 +3830,7 @@ function collectDraftCitationIds(draft: AiAssistanceDraft): string[] {
         draft.teamId,
         draft.projectId,
         ...draft.customFields,
+        ...(draft.acceptanceCriteria ?? []),
       ].flatMap((value) => value?.citationIds ?? [])
     case 'summary':
       return [
