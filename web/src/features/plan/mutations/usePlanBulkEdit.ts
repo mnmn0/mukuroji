@@ -18,6 +18,8 @@ export type PlanBulkEditOptions = {
   guardEnterpriseSession: <Result>(request: Promise<Result>) => Promise<Result>
   /** Plan lines shown now; a bulk change may only target these. */
   rows: readonly PlanRow[]
+  /** Key of the scope the lines were read for, from `createPlanScopeKey`. */
+  scopeKey: string
   /** Reads the plan again after a change; settles once it is read. */
   refresh: () => Promise<void>
   /** Translation function for the current locale. */
@@ -48,7 +50,7 @@ export type PlanBulkHandlers = Omit<BulkOperationHandlers, 'apply'> & {
  * @returns Preview, apply, retry, and undo handlers for the bulk toolbar.
  */
 export function createPlanBulkHandlers(
-  { accessToken, guardEnterpriseSession, rows, refresh, t }: PlanBulkEditOptions,
+  { accessToken, guardEnterpriseSession, rows, scopeKey, refresh, t }: PlanBulkEditOptions,
   runner: MutationRequestRunner,
   sentApplies: Set<string> = new Set(),
 ): PlanBulkHandlers {
@@ -76,8 +78,10 @@ export function createPlanBulkHandlers(
     ...handlers,
     apply: async (request, preview, resumedOperation) => {
       // A request sent before may have been saved even if its answer was lost, and the lines it
-      // moved may have left the plan since. Sending it again returns the stored operation.
-      const sentKey = `${preview.operationToken}\u0000${JSON.stringify(request)}`
+      // moved may have left the plan since. Sending it again from the scope it was first sent in
+      // returns the stored operation; in another scope it is held to that scope's lines, so a
+      // first send that never arrived cannot write lines outside the scope shown now.
+      const sentKey = `${scopeKey}\u0000${preview.operationToken}\u0000${JSON.stringify(request)}`
       if (!resumedOperation && !sentApplies.has(sentKey)) requireShown(request.items)
       sentApplies.add(sentKey)
       return handlers.apply(request, preview)
@@ -100,9 +104,9 @@ export function createPlanBulkHandlers(
 export function usePlanBulkEdit(options: PlanBulkEditOptions): PlanBulkHandlers {
   const [runner] = useState(() => createMutationRequestRunner())
   const [sentApplies] = useState(() => new Set<string>())
-  const { accessToken, guardEnterpriseSession, rows, refresh, t } = options
+  const { accessToken, guardEnterpriseSession, rows, scopeKey, refresh, t } = options
   return useMemo(
-    () => createPlanBulkHandlers({ accessToken, guardEnterpriseSession, rows, refresh, t }, runner, sentApplies),
-    [accessToken, guardEnterpriseSession, refresh, rows, runner, sentApplies, t],
+    () => createPlanBulkHandlers({ accessToken, guardEnterpriseSession, rows, scopeKey, refresh, t }, runner, sentApplies),
+    [accessToken, guardEnterpriseSession, refresh, rows, runner, scopeKey, sentApplies, t],
   )
 }

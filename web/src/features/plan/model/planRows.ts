@@ -41,6 +41,16 @@ export type PlanScope = PlanMineScope | PlanTeamScope | PlanProjectScope
 /** Kind of a {@link PlanScope}, which the scope switch shows as one button each. */
 export type PlanScopeKind = PlanScope['kind']
 
+/**
+ * Names a scope by what it covers, so a change made in one scope can be told apart from another.
+ *
+ * @param scope - Scope of the plan.
+ * @returns `mine`, `team:<teamId>`, or `project:<teamId>:<projectId>`.
+ */
+export function createPlanScopeKey(scope: PlanScope): string {
+  return scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
+}
+
 /** Every scope kind, in the order of the scope switch. */
 export const planScopeKinds: readonly PlanScopeKind[] = ['mine', 'team', 'project']
 

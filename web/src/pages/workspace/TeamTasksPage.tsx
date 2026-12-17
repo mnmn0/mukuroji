@@ -5,7 +5,7 @@ import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
-import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { createPlanAssigneeOptions, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
 import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
 import { usePlanTaskView } from '../../features/plan/mutations/usePlanTaskView'
@@ -94,6 +94,7 @@ export function TeamTasksPage() {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: plan.retry,
     rows: plan.rows,
+    scopeKey: createPlanScopeKey(scope),
     t,
   })
   // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.
