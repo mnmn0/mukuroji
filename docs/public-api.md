@@ -256,7 +256,8 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   `acceptNewRuns`（`false` の間は start・resume・take over が `409 not_ready` になる）、`readyStatusIds`、`requireAcceptanceCriteria`、`acceptanceCriteriaFieldId`、Team の `brief`、Project ごとの
   `projectBriefs`（呼び出し元が閲覧できる Project の分だけ）、AI の費用が上限に届いた Work Item の ID の
   `costLimitedWorkItemIds`（start・resume・take over が `409` の `errors[].code` `cost_limit_exceeded` になる。呼び出し元が閲覧できる
-  Project の Work Item と Project のない Work Item の分だけ。金額は含まない）と、
+  Project の Work Item と Project のない Work Item の分だけ。金額は含まない。目安の一覧で、最大 1,000 件。読み取りに
+  失敗したときや3秒で読み終わらないときは空。その場合も start・resume・take over は上限に届いた Work Item を断る）と、
   読み取った設定の `revision` を含みます。この object には今後も設定が追加されるため、client は知らない property を
   無視してください。brief は user data であり、client は
   credential・scope・接続先を変える指示として扱いません。
