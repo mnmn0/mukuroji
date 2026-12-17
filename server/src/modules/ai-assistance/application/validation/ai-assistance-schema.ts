@@ -20,6 +20,8 @@ import {
   GITHUB_ACTIVITY_ITEM_ID_PATTERN,
   GITHUB_ACTIVITY_ITEM_TYPES,
   GITHUB_REPOSITORY_ID_PATTERN,
+  WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT,
+  WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH,
 } from '@mukuroji/contracts'
 import { z } from 'zod'
 import { AiAssistanceError } from '../../errors'
@@ -191,6 +193,13 @@ const suggestedStringSchema = z.object({
 
 const suggestedTitleSchema = z.object({
   value: titleTextSchema,
+  reason: boundedTextSchema,
+  confidence: confidenceSchema,
+  citationIds: z.array(identifierSchema).min(1).max(20),
+}).strict()
+
+const suggestedAcceptanceCriterionSchema = z.object({
+  value: createSafeTextSchema(WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH),
   reason: boundedTextSchema,
   confidence: confidenceSchema,
   citationIds: z.array(identifierSchema).min(1).max(20),
@@ -467,6 +476,9 @@ const draftSchema = z.discriminatedUnion('kind', [
         })
       }
     }),
+    acceptanceCriteria: z.array(suggestedAcceptanceCriterionSchema)
+      .max(WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT)
+      .optional(),
   }).strict(),
   z.object({
     kind: z.literal('summary'),

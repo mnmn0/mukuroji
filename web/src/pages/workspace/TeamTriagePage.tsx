@@ -28,6 +28,7 @@ import type { TriageFormThreadState } from '../../triage/ui/TriageFormThread'
 import { TriageWorkbench } from '../../triage/ui/TriageWorkbench'
 import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
 import { useWorkItemConfiguration } from '../../work-items/queries/useWorkItemConfigurations'
+import { useTeamAgentSettings } from '../../features/agent-settings/queries/useTeamAgentSettings'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -51,6 +52,10 @@ export function TeamTriagePage() {
     workspace.accessToken,
     teamId,
     workspace.canLoadWorkspaceData && Boolean(activeTeam),
+  )
+  const agentSettingsQuery = useTeamAgentSettings(
+    workspace.canLoadWorkspaceData && activeTeam ? workspace.accessToken : undefined,
+    teamId,
   )
   const hasPersonCustomFields = workItemConfigurationQuery.data?.configuration.customFields.some(
     (definition) => definition.type === 'person',
@@ -141,6 +146,12 @@ export function TeamTriagePage() {
     teamId,
   ])
   const currentFormSubmission = formSubmission?.id === formSubmissionId ? formSubmission : undefined
+  // The form's routed status decides where the new Work Item starts, so the 起票 form waits for it.
+  const preferredWorkflowStatusState = !formEntryId || currentFormSubmission
+    ? 'loaded'
+    : formSubmissionError || selectedEntry?.entry.permission.visibility !== 'full'
+      ? 'unavailable'
+      : 'loading'
   const initialAcceptCustomFieldValues = useMemo(
     () => ({ ...currentFormSubmission?.customFieldValues }),
     [currentFormSubmission],
@@ -234,6 +245,7 @@ export function TeamTriagePage() {
         formSubmissionError,
         settings.error,
         workItemConfigurationQuery.error,
+        agentSettingsQuery.error,
         workspaceAccessError,
         mutation.error,
       ]}
@@ -244,6 +256,15 @@ export function TeamTriagePage() {
         aiAssistanceEnabled={aiEnabled}
         configuration={settings.data}
         workItemConfiguration={workItemConfigurationQuery.data?.configuration}
+        // Cached settings are not trusted after a failed refresh, so the form offers Retry instead.
+        agentSettings={agentSettingsQuery.error ? undefined : agentSettingsQuery.data}
+        isAgentSettingsLoading={agentSettingsQuery.isLoading || (Boolean(agentSettingsQuery.error) && agentSettingsQuery.isValidating)}
+        onRetryAgentDelegation={() => {
+          if (agentSettingsQuery.error || !agentSettingsQuery.data) void agentSettingsQuery.mutate()
+          if (formSubmissionError) void retryFormSubmission()
+        }}
+        preferredWorkflowStatusId={currentFormSubmission?.workflowStatusId}
+        preferredWorkflowStatusState={preferredWorkflowStatusState}
         configurationErrorMessage={configurationErrorMessage}
         customerOptions={customerDirectory.data?.customers.map((customer) => ({
           id: customer.id,
