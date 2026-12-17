@@ -493,6 +493,7 @@ function collectClaims(draft: AiAssistanceDraft): EvaluatedClaim[] {
       draft.teamId,
       draft.projectId,
       ...draft.customFields,
+      ...(draft.acceptanceCriteria ?? []),
     ].flatMap((suggestion) => suggestion === undefined
       ? []
       : [{ citationIds: suggestion.citationIds }])

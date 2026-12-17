@@ -1,4 +1,6 @@
 import {
+  WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT,
+  WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH,
   readSearchWorkItemStatusKey,
   readSearchWorkItemTypeKey,
   isWorkspaceAskExternalUrl,
@@ -262,6 +264,12 @@ function isAiAssistanceDraft(value: unknown): value is AiAssistanceDraft {
         value.customFields.length <= aiAssistanceTriageCustomFieldsMaximumCount &&
         value.customFields.every(isSuggestedCustomField) &&
         hasUniqueSuggestedCustomFieldIds(value.customFields) &&
+        (value.acceptanceCriteria === undefined || (
+          Array.isArray(value.acceptanceCriteria) &&
+          value.acceptanceCriteria.length <= WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT &&
+          value.acceptanceCriteria.every((criterion) => isSuggestedValue(criterion, (candidate) =>
+            isBoundedNonEmptyTrimmedString(candidate, WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH)))
+        )) &&
         isTriageDraftWithinBudget(value)
     case 'summary':
       if (
@@ -383,6 +391,7 @@ function hasGroundedDraftReferences(
       draft.teamId,
       draft.projectId,
       ...draft.customFields,
+      ...(draft.acceptanceCriteria ?? []),
     ].filter(isDefined)
     return suggestions.every((suggestion) =>
       hasKnownCitationIds(suggestion.citationIds, citationIds))

@@ -63,6 +63,7 @@ function parseTriageFormSubmission(value: unknown): TriageFormSubmission | undef
   const customFieldValues = readCustomFieldValues(value.customFieldValues)
   if (!answers || !attachments || !messages || !customFieldValues) return undefined
   if (value.workItemTypeId !== undefined && typeof value.workItemTypeId !== 'string') return undefined
+  if (value.workflowStatusId !== undefined && typeof value.workflowStatusId !== 'string') return undefined
   return {
     id: value.id,
     formDefaultLocale,
@@ -71,6 +72,7 @@ function parseTriageFormSubmission(value: unknown): TriageFormSubmission | undef
     messages,
     customFieldValues,
     ...(typeof value.workItemTypeId === 'string' ? { workItemTypeId: value.workItemTypeId } : {}),
+    ...(typeof value.workflowStatusId === 'string' ? { workflowStatusId: value.workflowStatusId } : {}),
   }
 }
 

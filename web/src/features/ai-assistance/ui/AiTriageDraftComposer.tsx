@@ -299,6 +299,11 @@ export function AiTriageDraftFields({ citations, draft, t }: AiTriageDraftFields
       label: t('ai.triage.field.customField').replace('{fieldId}', suggestion.fieldId),
       suggestion,
     })),
+    ...(draft.acceptanceCriteria ?? []).map((suggestion, index) => ({
+      key: `acceptance-criterion:${index + 1}`,
+      label: t('ai.triage.field.acceptanceCriterion').replace('{number}', String(index + 1)),
+      suggestion,
+    })),
   ].filter(isDefined)
 
   if (fields.length === 0) {
@@ -347,7 +352,8 @@ function getAvailableTriageDraft(
  * local adoption target.
  *
  * Request conversion accepts title, description, and supported routing fields,
- * while Team triage action forms accept only owner and Project routing fields.
+ * while Team triage action forms accept owner and Project routing fields and
+ * acceptance criteria for the 起票 form.
  * Unsupported-only drafts remain reviewable but cannot open an unrelated form.
  *
  * @param draft - Validated triage draft under review.
@@ -366,7 +372,9 @@ function hasSupportedTriageAdoption(
       draft.teamId !== undefined ||
       draft.projectId !== undefined
   }
-  return draft.assigneeUserId !== undefined || draft.projectId !== undefined
+  return draft.assigneeUserId !== undefined ||
+    draft.projectId !== undefined ||
+    (draft.acceptanceCriteria?.length ?? 0) > 0
 }
 
 /**
