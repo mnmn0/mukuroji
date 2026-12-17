@@ -69,6 +69,7 @@ import {
   type AutomationActionExecutorDependencies,
   workItemDependencies,
 } from './app-dependencies'
+import { createUnverifiedArtifactStatus } from '../../modules/agent-runs'
 import { readWorkItemArtifactStatuses } from './agent-run-artifact-status-access'
 import { toCognitoDirectoryErrorResponse } from './enterprise-access'
 import { readJson } from './http'
@@ -993,11 +994,7 @@ type WorkItemCompletionGateDependencies = Pick<WorkItemDependencies, 'fileProofi
   Partial<Pick<WorkItemDependencies, CompletionGatePullRequestStore>>
 
 /** Stores the completion Gate's pull request conditions read. */
-type CompletionGatePullRequestStore =
-  | 'agentRuns'
-  | 'agentRunArtifactStatuses'
-  | 'pullRequestStatusReader'
-  | 'pullRequestConnectorPresence'
+type CompletionGatePullRequestStore = 'agentRuns' | 'agentRunArtifactStatuses' | 'pullRequestStatusReader'
 
 /**
  * Pairs a caller's approval store with the pull request stores the same caller carries, read only
@@ -1023,9 +1020,6 @@ function withCompletionGatePullRequestStores(
     get pullRequestStatusReader() {
       return source.pullRequestStatusReader
     },
-    get pullRequestConnectorPresence() {
-      return source.pullRequestConnectorPresence
-    },
   }
 }
 
@@ -1039,7 +1033,8 @@ type CompletionGatePullRequestRead = {
 
 /**
  * Reads the pull requests agents reported on a Work Item, verified through the Workspace's
- * connector (ADR 0103, ADR 0146). An open pull request whose stored state is stale is read again.
+ * connector (ADR 0103, ADR 0146). Every reported pull request is read from the provider now, and one
+ * this read could not verify is not judged on an earlier result.
  * The Work Item's pull request report generation is read first, so a report written after the
  * reports were read fails the check returned with them.
  *
@@ -1057,26 +1052,28 @@ async function readCompletionGatePullRequests(
 ): Promise<CompletionGatePullRequestRead | undefined> {
   try {
     // Ambient stores resolve when read, so a runtime that binds none fails here and closes the Gate.
-    const { agentRuns, agentRunArtifactStatuses, pullRequestStatusReader, pullRequestConnectorPresence } = dependencies
-    if (!agentRuns || !agentRunArtifactStatuses || !pullRequestStatusReader || !pullRequestConnectorPresence) return undefined
+    const { agentRuns, agentRunArtifactStatuses, pullRequestStatusReader } = dependencies
+    if (!agentRuns || !agentRunArtifactStatuses || !pullRequestStatusReader) return undefined
     const generation = await agentRuns.getPullRequestReportGeneration(directoryId, teamId, workItemId)
     const now = new Date()
     const response = await readWorkItemArtifactStatuses(
       { directoryId, teamId, workItemId },
       { agentRuns, statuses: agentRunArtifactStatuses, reader: pullRequestStatusReader },
       now,
-      // A merged pull request is read again too, so a Workspace without a connector cannot complete
-      // on an earlier result.
-      { rereadFinal: true },
+      // Every pull request is read now, so a connector removed or narrowed after an earlier read
+      // cannot complete the Work Item on that read's result.
+      { verifyNow: true },
     )
-    // A status read shortly before the last connector was removed is still fresh, so the Gate asks
-    // whether a connector is left after reading and judges no verified pull request without one.
-    const verified = response.items.some((item) => item.verification === 'verified')
-    if (verified && !await pullRequestConnectorPresence(directoryId)) return undefined
+    // A status this read did not verify (kept through a provider outage, or left out of the time
+    // budget) is judged as unavailable, however recently it was verified before.
+    const judged = {
+      ...response,
+      items: response.items.map((item) => item.verification === 'verified' && Date.parse(item.checkedAt) < now.getTime()
+        ? createUnverifiedArtifactStatus(item, 'unavailable', now)
+        : item),
+    }
     return {
-      // A status kept through a provider outage may be out of date, so the Gate does not judge it.
-      // Freshness is judged after the read, so a status that went stale while others were read counts too.
-      pullRequests: readWorkItemCompletionGatePullRequests(response, new Date(), { finalStatusesExpire: true }),
+      pullRequests: readWorkItemCompletionGatePullRequests(judged, new Date(), { finalStatusesExpire: true }),
       reportGenerationCheck: agentRuns.createPullRequestReportGenerationCheck(directoryId, teamId, workItemId, generation),
     }
   } catch (error) {

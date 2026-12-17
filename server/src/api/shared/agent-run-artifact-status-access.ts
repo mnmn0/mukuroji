@@ -17,7 +17,6 @@ import {
   type AgentRunStore,
   type PullRequestArtifactReference,
   type PullRequestStatusReadResult,
-  type PullRequestConnectorPresence,
   type PullRequestStatusReader,
   type StoredAgentRunReport,
 } from '../../modules/agent-runs'
@@ -76,16 +75,16 @@ export type ArtifactStatusTarget = {
  * @param dependencies - Stores and reader.
  * @param now - Read time.
  * @param options - Read options.
- * @param options.rereadFinal - Reads a stale merged, passing, and approved pull request again too, as
- * the completion Gate does, so a Workspace that lost its connector cannot complete on an old result
- * (ADR 0146).
+ * @param options.verifyNow - Reads every allowed pull request from the provider in this read, however
+ * fresh or final its stored status, without waiting for the Work Item's refresh interval, as the
+ * completion Gate does so it judges only what the Workspace's connectors can read now (ADR 0146).
  * @returns One status per distinct reported pull request URL, newest report first.
  */
 export async function readWorkItemArtifactStatuses(
   target: ArtifactStatusTarget,
   dependencies: ArtifactStatusDependencies,
   now: Date = new Date(),
-  options: { rereadFinal?: boolean } = {},
+  options: { verifyNow?: boolean } = {},
 ): Promise<WorkItemArtifactStatusesResponse> {
   const { references, complete, unrecognizedCount } = await readNewestReferences(target, dependencies.agentRuns)
   // The allowlist is applied to every read, so a repository removed from it stops showing as
@@ -95,9 +94,13 @@ export async function readWorkItemArtifactStatuses(
   const stored = new Map((await dependencies.statuses.getStatuses(
     target.directoryId, target.teamId, target.workItemId, allowed.map((reference) => reference.url),
   )).map((status) => [status.url, status]))
-  const stale = allowed.filter((reference) => needsRefresh(stored.get(reference.url), now, options.rereadFinal === true))
+  const verifyNow = options.verifyNow === true
+  const stale = verifyNow ? allowed : allowed.filter((reference) => needsRefresh(stored.get(reference.url), now))
+  // A read that verifies now still claims, so the account rotation keeps moving, but does not wait.
   const refresh = stale.length > 0
-    ? await dependencies.statuses.claimRefresh(target.directoryId, target.teamId, target.workItemId, now, ARTIFACT_STATUS_REFRESH_INTERVAL_MS)
+    ? await dependencies.statuses.claimRefresh(
+      target.directoryId, target.teamId, target.workItemId, now, verifyNow ? 0 : ARTIFACT_STATUS_REFRESH_INTERVAL_MS,
+    )
     : undefined
   if (refresh !== undefined) {
     // Each stale reference leads one refresh in every round, and a leading check always starts, so
@@ -224,13 +227,11 @@ async function readNewestReferences(
  *
  * @param status - Stored status, if any.
  * @param now - Read time.
- * @param rereadFinal - Whether a final status is read again once stale too.
- * @returns True when the status is missing, or older than the stale age and not final unless
- * `rereadFinal` is set.
+ * @returns True when the status is missing, or older than the stale age and not final.
  */
-function needsRefresh(status: AgentRunArtifactStatus | undefined, now: Date, rereadFinal: boolean): boolean {
+function needsRefresh(status: AgentRunArtifactStatus | undefined, now: Date): boolean {
   if (status === undefined) return true
-  if (!rereadFinal && isFinalArtifactStatus(status)) return false
+  if (isFinalArtifactStatus(status)) return false
   return now.getTime() - Date.parse(status.checkedAt) >= ARTIFACT_STATUS_STALE_AFTER_MS
 }
 
@@ -372,27 +373,6 @@ export function createConnectorPullRequestStatusReader(
       }
     }
     return result
-  }
-}
-
-/**
- * Creates the check that the Workspace still has a connected or degraded GitHub connector, the only
- * provider the reader reads (ADR 0146).
- *
- * @param connectors - Installation list.
- * @returns The check; a failure to list the installations counts as no connector.
- */
-export function createConnectorPullRequestPresence(
-  connectors: Pick<PullRequestReaderConnectors, 'listConnectors'>,
-): PullRequestConnectorPresence {
-  return async (workspaceId) => {
-    try {
-      return (await connectors.listConnectors(workspaceId)).some((installation) => installation.provider === 'github' &&
-        (installation.status === 'connected' || installation.status === 'degraded'))
-    } catch (error) {
-      console.error(error)
-      return false
-    }
   }
 }
 
