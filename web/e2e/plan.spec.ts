@@ -900,7 +900,17 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
   await page.getByTestId('plan-row-select').check()
   await expect(toolbar.getByRole('button', { name: '変更内容を確認', exact: true })).toBeDisabled()
+  // The controls that would replace the request stay disabled too.
+  await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' })).toBeDisabled()
+  await expect(toolbar.getByRole('button', { name: '一括編集', exact: true })).toBeDisabled()
   await page.getByTestId('plan-row-select').uncheck()
+  // Opening another page asks first, as the request would be lost; staying keeps it.
+  const leaving = page.waitForEvent('dialog')
+  await page.getByTestId('plan-row').first().click()
+  const dialog = await leaving
+  expect(dialog.message()).toContain('適用結果をまだ確かめていません')
+  await dialog.dismiss()
+  await expect(page).toHaveURL(/\/teams\/core-team\/tasks/)
   await preview.getByRole('button', { name: '適用', exact: true }).click()
   await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
   await expect(page.getByTestId('bulk-unconfirmed-apply')).toHaveCount(0)
