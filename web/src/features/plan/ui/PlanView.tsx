@@ -63,6 +63,8 @@ export type PlanBulkEdit = {
   handlers: PlanBulkHandlers
   /** Projects the selected lines can be moved to; none hides the move. */
   projectOptions: readonly BulkOperationProjectOption[]
+  /** Reports whether an apply whose answer never arrived is kept, so the page can guard leaving it. */
+  onUnconfirmedApplyChange?: (unconfirmed: boolean) => void
 }
 
 /** Props of {@link PlanView}. */
@@ -461,6 +463,7 @@ export function PlanView({
           // A schedule change under review owns the Work Items' revisions until it closes, so no bulk
           // change is sent meanwhile, not even from a preview opened before the review.
           keepUnconfirmedApply
+          onUnconfirmedApplyChange={bulkEdit.onUnconfirmedApplyChange}
           onBeforeMutation={() => !reviewing}
           readOnly={reviewing}
           selectedItems={selectedBulkItems}
