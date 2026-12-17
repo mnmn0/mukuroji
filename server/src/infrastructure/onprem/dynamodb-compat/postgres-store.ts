@@ -402,7 +402,16 @@ export class PostgresItemStore {
    * @param schemas - Schemas the write was planned with.
    */
   private async assertTablesCurrent(transaction: PostgresQueryable, schemas: readonly TableSchema[]): Promise<void> {
-    const byName = new Map(schemas.map((schema) => [schema.name, schema]))
+    const byName = new Map<string, TableSchema>()
+    for (const schema of schemas) {
+      const planned = byName.get(schema.name)
+      if (planned && planned !== schema && !sameStorage(planned, schema)) {
+        // Operations planned with two definitions of one table would store items under both.
+        this.schemas.delete(schema.name)
+        throw new DynamoDbCompatError('ValidationException', `The definition of table ${schema.name} changed during the request; retry it`)
+      }
+      byName.set(schema.name, planned ?? schema)
+    }
     for (const schema of [...byName.values()].sort((left, right) => left.name.localeCompare(right.name))) {
       const [row] = await transaction.query(
         // The TTL setting does not change how items are stored, so UpdateTimeToLive does not fail writes.
@@ -611,4 +620,18 @@ function readJson(value: unknown): unknown {
  */
 function tableNotFound(tableName: string): DynamoDbCompatError {
   return new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${tableName} not found`)
+}
+
+/**
+ * Tells whether two schemas of one table store items the same way. Only the TTL setting may
+ * differ, as in the stored-definition check.
+ *
+ * @param left - One schema.
+ * @param right - The other schema.
+ * @returns Whether the definitions match apart from the TTL setting.
+ */
+function sameStorage(left: TableSchema, right: TableSchema): boolean {
+  const { TimeToLiveSpecification: _leftTtl, ...leftRest } = left.definition
+  const { TimeToLiveSpecification: _rightTtl, ...rightRest } = right.definition
+  return JSON.stringify(leftRest) === JSON.stringify(rightRest)
 }

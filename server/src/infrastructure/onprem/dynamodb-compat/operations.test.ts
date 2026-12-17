@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { PGlite } from '@electric-sql/pglite'
 import { DynamoDbCompatEngine } from './operations'
+import { PostgresItemStore } from './postgres-store'
+import { parseTableSchema } from './table-schema'
 
 /**
  * Opens an engine on an in-process database.
@@ -238,6 +240,39 @@ test('answers a retry as a replay while the first request has not set its comple
     await engine.execute('TransactWriteItems', request)
     const read = await engine.execute('GetItem', { TableName: 'ledger', Key: { id: { S: 'a' } } })
     expect(read.Item).toEqual({ id: { S: 'a' }, amount: { N: '1' } })
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('rejects a write planned with two definitions of one table', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  const store = new PostgresItemStore({
+    query: async (text, params) => (await pglite.query<Record<string, unknown>>(text, [...params])).rows,
+    transaction: (work) => pglite.transaction((transaction) => work({
+      query: async (text, params) => (await transaction.query<Record<string, unknown>>(text, [...params])).rows,
+    })),
+  })
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const stored = await store.readSchema('items')
+    // The definition an operation planned before the table was recreated with another key.
+    const replaced = parseTableSchema({
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'pk', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }],
+    })
+
+    const write = store.write([{ schema: replaced, itemKey: 'a' }, { schema: stored, itemKey: 'b' }], () => ({ writes: [], result: undefined }))
+    await expect(write).rejects.toMatchObject({ errorName: 'ValidationException' })
+    // A schema that differs only in its TTL setting still plans the same storage.
+    const withTtl = parseTableSchema({ ...stored.definition, TimeToLiveSpecification: { AttributeName: 'expiresAt', Enabled: true } })
+    await store.write([{ schema: withTtl, itemKey: 'a' }, { schema: stored, itemKey: 'b' }], () => ({ writes: [], result: undefined }))
   } finally {
     await pglite.close()
   }

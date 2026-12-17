@@ -224,11 +224,15 @@ export class DynamoDbCompatEngine {
       throw validation('Member must have length less than or equal to 100 and greater than or equal to 1: TransactItems')
     }
     const writes: PreparedWrite[] = []
+    // Every operation on one table is planned with the same definition, read once per request.
+    const schemas = new Map<string, TableSchema>()
     for (const entry of entries) {
       const [kind, ...extra] = Object.keys(typeof entry === 'object' && entry !== null ? entry : {})
       if (!kind || extra.length > 0) throw validation('Each TransactItem must have exactly one operation')
       const operation = field(entry, kind)
-      const schema = await this.store.readSchema(requiredString(operation, 'TableName'))
+      const tableName = requiredString(operation, 'TableName')
+      const schema = schemas.get(tableName) ?? await this.store.readSchema(tableName)
+      schemas.set(tableName, schema)
       if (kind === 'Put') writes.push(preparePut(schema, operation))
       else if (kind === 'Update') writes.push(prepareUpdate(schema, operation).write)
       else if (kind === 'Delete') writes.push(prepareDelete(schema, operation))
