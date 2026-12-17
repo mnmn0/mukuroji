@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { AUTOMATION_SCHEMA_VERSION, type BulkOperation, type BulkOperationPreview, type BulkOperationRequest } from '@mukuroji/contracts'
 import { planRowFixtures } from '../src/features/plan/fixtures'
-import { createPlanBulkHandlers } from '../src/features/plan/mutations/usePlanBulkEdit'
+import { createPlanBulkHandlers, createPlanBulkRequestViews } from '../src/features/plan/mutations/usePlanBulkEdit'
 import { TeamIssuesApiError } from '../src/issues/api/errors'
 import { createMutationRequestRunner } from '../src/shared/api/mutationHeaders'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -30,7 +30,7 @@ function createHandlers() {
     guardEnterpriseSession: (pending) => pending,
     refresh: async () => undefined,
     rows: [],
-    scopeKey: 'team:core-team',
+    viewKey: 'team:core-team',
     t: createTranslator('en'),
   }, createMutationRequestRunner())
 }
@@ -75,35 +75,51 @@ describe('createPlanBulkHandlers', () => {
       ...request,
       items: [{ teamId: shownRow.workItem.teamId, workItemId: shownRow.workItem.id, expectedRevision: shownRow.workItem.revision }],
     }
-    const sentApplies = new Map<string, string>()
+    const requestKey = `${preview.operationToken}\u0000${JSON.stringify(sentRequest)}`
+    const views = createPlanBulkRequestViews()
     const options = {
       accessToken: undefined,
       guardEnterpriseSession: <Result>(pending: Promise<Result>) => pending,
       refresh: async () => undefined,
-      scopeKey: 'team:core-team',
+      viewKey: 'team:core-team',
       t: createTranslator('en'),
     }
     const runner = createMutationRequestRunner()
-    // The first send passes the plan's check and fails later, as a lost answer would.
-    const first = await createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, sentApplies)
-      .apply(sentRequest, preview)
-      .then(() => undefined, (reason: unknown) => reason)
+    /**
+     * Sends the request and returns what it failed with.
+     *
+     * @param handlers - Handlers of the plan as shown.
+     * @returns The rejection reason.
+     */
+    const send = (handlers: ReturnType<typeof createPlanBulkHandlers>) =>
+      handlers.apply(sentRequest, preview).then(() => undefined, (reason: unknown) => reason)
+
+    // A request never previewed in the view shown is not sent, even for lines shown there.
+    expect(await send(createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, views))).toBeInstanceOf(TeamIssuesApiError)
+    // Once previewed there, the first send passes the plan's check and fails later, as a lost answer would.
+    views.previewed.set(requestKey, 'team:core-team')
+    const first = await send(createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, views))
     expect(first).not.toBeInstanceOf(TeamIssuesApiError)
 
-    // The plan is read again without the line, yet the same request may still be sent.
-    const reloaded = createPlanBulkHandlers({ ...options, rows: [] }, runner, sentApplies)
-    const again = await reloaded.apply(sentRequest, preview).then(() => undefined, (reason: unknown) => reason)
+    // The plan is read again without the line, yet the same request may still be sent from that view.
+    const reloaded = createPlanBulkHandlers({ ...options, rows: [] }, runner, views)
+    const again = await send(reloaded)
     expect(again).toBeInstanceOf(Error)
     expect(again).not.toBeInstanceOf(TeamIssuesApiError)
     // Another request for a line off the plan is still held back.
     await expect(reloaded.apply({ ...sentRequest, action: { type: 'archive', archived: false } }, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
-    // From any other scope the same request is refused, even where its lines are shown, as its first
-    // send may never have arrived and would then make a change that scope does not offer.
-    const elsewhere = createPlanBulkHandlers({ ...options, rows: [], scopeKey: 'mine' }, runner, sentApplies)
-    await expect(elsewhere.apply(sentRequest, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
-    const elsewhereShown = createPlanBulkHandlers({ ...options, rows: [shownRow], scopeKey: 'project:core-team:refero' }, runner, sentApplies)
-    await expect(elsewhereShown.apply(sentRequest, preview)).rejects.toBeInstanceOf(TeamIssuesApiError)
-    // A refused send from another scope does not make that scope the one it was sent from.
-    expect(sentApplies.get(`${preview.operationToken}\u0000${JSON.stringify(sentRequest)}`)).toBe('team:core-team')
+    // From another view, such as the same scope without completed lines, it is refused, even where
+    // its lines are shown, as its first send may never have arrived.
+    expect(await send(createPlanBulkHandlers({ ...options, rows: [], viewKey: 'team:core-team:open' }, runner, views))).toBeInstanceOf(TeamIssuesApiError)
+    expect(await send(createPlanBulkHandlers({ ...options, rows: [shownRow], viewKey: 'project:core-team:refero' }, runner, views))).toBeInstanceOf(TeamIssuesApiError)
+    expect(views.sent.get(requestKey)).toEqual(new Set(['team:core-team']))
+
+    // Previewed again in a view that shows its lines, the same request may be sent there too,
+    // and from the first view still.
+    views.previewed.set(requestKey, 'project:core-team:refero')
+    const reviewed = await send(createPlanBulkHandlers({ ...options, rows: [shownRow], viewKey: 'project:core-team:refero' }, runner, views))
+    expect(reviewed).not.toBeInstanceOf(TeamIssuesApiError)
+    expect(views.sent.get(requestKey)).toEqual(new Set(['team:core-team', 'project:core-team:refero']))
+    expect(await send(reloaded)).not.toBeInstanceOf(TeamIssuesApiError)
   })
 })
