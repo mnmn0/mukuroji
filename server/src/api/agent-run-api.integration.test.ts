@@ -4872,17 +4872,18 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     expect(await costLimitedWorkItemIds()).toEqual([])
     await expect(start('marked-while-unlisted')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
-    // A failure that is not retryable still fails the context.
-    const unexpected = new Error('unexpected')
+    // Any other failure, such as reading a marked Work Item's Project, only drops the early hint too,
+    // so the context still reaches held runs and other Teams' work.
     /**
      * Fails with an error that is not an Agent Run storage failure.
      *
      * @returns Never; always rejects.
      */
     store.listWorkItemCostLimits = async () => {
-      throw unexpected
+      throw new Error('unexpected')
     }
-    await expect(costLimitedWorkItemIds()).rejects.toBe(unexpected)
+    expect(await costLimitedWorkItemIds()).toEqual([])
+    await expect(start('marked-while-broken')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
     store.listWorkItemCostLimits = listWorkItemCostLimits
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
