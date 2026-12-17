@@ -117,6 +117,8 @@ export type BulkOperationToolbarProps = {
    * offered only while the selection still matches it.
    */
   keepUnconfirmedApply?: boolean
+  /** Reports whether an apply whose answer never arrived is kept, so the page can guard leaving it. */
+  onUnconfirmedApplyChange?: (unconfirmed: boolean) => void
   /** Operation 更新後に selection と親 cache を同期します。 */
   onOperationComplete?: (operation: BulkOperation) => void
   /** Returns an applied operation to the exact canonical request that opened this toolbar. */
@@ -158,6 +160,7 @@ export function BulkOperationToolbar({
   onUndo,
   onBeforeMutation,
   keepUnconfirmedApply = false,
+  onUnconfirmedApplyChange,
   onOperationComplete,
   onTaskActionOperationComplete,
   onTaskActionMutationStart,
@@ -187,7 +190,16 @@ export function BulkOperationToolbar({
   // An apply whose answer never arrived may have been saved. Where the surface keeps it, its preview
   // stays offered whatever is selected now, so the same request can be sent again and the server
   // can return the stored operation instead of the selection having to rebuild it.
-  const [unconfirmedApply, setUnconfirmedApply] = useState(false)
+  const [unconfirmedApply, setUnconfirmedApplyState] = useState(false)
+  /**
+   * Keeps or drops the unconfirmed apply and tells the page.
+   *
+   * @param unconfirmed - Whether an apply whose answer never arrived is kept.
+   */
+  const setUnconfirmedApply = useCallback((unconfirmed: boolean) => {
+    setUnconfirmedApplyState(unconfirmed)
+    onUnconfirmedApplyChange?.(unconfirmed)
+  }, [onUnconfirmedApplyChange])
   const unconfirmedNoteId = useId()
   const [busyState, setBusyState] = useState<
     'preview' | 'apply' | 'resume' | 'retry' | 'undo'
@@ -243,7 +255,7 @@ export function BulkOperationToolbar({
     setOperation(undefined)
     setErrorMessage(undefined)
     setUnconfirmedApply(false)
-  }, [])
+  }, [setUnconfirmedApply])
 
   /** Dismisses preview state and cancels an accepted action that has not applied. */
   const closeReview = useCallback(() => {
@@ -477,7 +489,7 @@ export function BulkOperationToolbar({
                 : 'border-[var(--workbench-border)] bg-surface text-[var(--workbench-text)] hover:border-[var(--workbench-primary)]'
             }`}
             disabled={
-              !mutationsAvailable || selectedItems.length === 0 || busyState !== undefined
+              !mutationsAvailable || selectedItems.length === 0 || busyState !== undefined || unconfirmedApply
             }
             key={candidate}
             onClick={() => void selectAction(candidate)}
@@ -495,7 +507,12 @@ export function BulkOperationToolbar({
       ) : selectedItems.length === 0 ? (
         <p className="mt-2 text-sm font-medium text-[var(--workbench-muted)] max-[760px]:hidden">{t('bulk.noSelection')}</p>
       ) : (
-        <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-[var(--workbench-border)] pt-3">
+        // While an apply's answer is unknown its request is the only copy, so the controls that would
+        // replace it stay disabled until it is sent again or closed.
+        <fieldset
+          className="mt-3 flex min-w-0 flex-wrap items-end gap-3 border-t border-[var(--workbench-border)] pt-3"
+          disabled={unconfirmedApply}
+        >
           {action === 'edit' ? (
             <>
               <label className="grid min-w-48 gap-1 text-xs font-semibold text-[var(--workbench-muted)]" htmlFor={fieldId}>
@@ -597,7 +614,7 @@ export function BulkOperationToolbar({
           >
             {t(busyState === 'preview' ? 'bulk.previewing' : 'bulk.preview')}
           </button>
-        </div>
+        </fieldset>
       )}
 
       {unconfirmedApply ? (

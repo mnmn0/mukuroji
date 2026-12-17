@@ -1,6 +1,6 @@
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
-import { useMemo } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { useEffect, useMemo, useState } from 'react'
+import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-router'
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
@@ -36,6 +36,16 @@ export function TeamTasksPage() {
   const navigate = useNavigate()
   const { data: currentUser } = useCurrentUser(workspace.accessToken)
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
+  // asks first; switching the scope or layout keeps the page and its toolbar.
+  const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
+  const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
+    bulkApplyUnconfirmed && currentLocation.pathname !== nextLocation.pathname)
+  useEffect(() => {
+    if (leaveBlocker.state !== 'blocked') return
+    if (globalThis.window.confirm(t('plan.bulk.leaveUnconfirmed'))) leaveBlocker.proceed()
+    else leaveBlocker.reset()
+  }, [leaveBlocker, t])
   const team = workspace.teams.find((candidate) => candidate.id === teamId)
   const projects = useMemo(
     () => (team?.projects ?? []).map((project) => ({ id: project.id, name: project.name })),
@@ -179,7 +189,7 @@ export function TeamTasksPage() {
           onOpenWorkItem={workspace.onOpenTask}
           {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
           {...(canEdit && workspace.workspaceId
-            ? { bulkEdit: { handlers: bulkHandlers, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId } }
+            ? { bulkEdit: { handlers: bulkHandlers, onUnconfirmedApplyChange: setBulkApplyUnconfirmed, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId } }
             : {})}
           layout={layout}
           onLayoutChange={changeLayout}

@@ -98,4 +98,5 @@ export const planMessages = {
   'plan.calendar.weekStartError': 'Workspace の週の始まりを読めなかったため、月曜始まりで表示しています。',
   'plan.calendar.weekStartReloadError': 'Workspace の週の始まりを読み直せなかったため、前回読み込んだ設定（{day}曜始まり）で表示しています。',
   'plan.bulk.resendOtherScope': 'この変更は別の範囲から送りました。送った範囲に戻ってから、もう一度適用してください。',
+  'plan.bulk.leaveUnconfirmed': '一括変更の適用結果をまだ確かめていません。このページを離れると、もう一度送ったり取り消したりできなくなります。移動しますか？',
 } as const
