@@ -1,4 +1,5 @@
 import { type AgentUsageBucket } from '../../domain/agent-run-usage'
+import { isLateForWorkItemAgentCostCheckpoints } from '../../domain/work-item-agent-cost-limit'
 import { agentActivityRowKey, type AgentActivityRow, type AgentSessionCursor } from '../../domain/agent-run-activity'
 import {
   agentActivityPartition,
@@ -23,16 +24,29 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
   readonly activity = new Map<string, AgentActivityRow>()
   /** Session cursors by partition and session key. */
   readonly sessionCursors = new Map<string, number>()
+  /** Late usage sequences by usage partition; absent while no late usage was stored. */
+  readonly lateUsageSequences = new Map<string, number>()
   /** Runs noted for the daily analytics export, by UTC start day. */
   readonly analyticsWatches = new Map<string, AgentAnalyticsWatch[]>()
   /** Export receipts by partition and record key. */
   readonly #receipts = new Set<string>()
 
   /** @inheritdoc */
-  async recordBatch(directoryId: string, memberKey: string, batchId: string, buckets: readonly (AgentUsageBucket | undefined)[]): Promise<'recorded' | 'duplicate'> {
+  async recordBatch(
+    directoryId: string,
+    memberKey: string,
+    batchId: string,
+    buckets: readonly (AgentUsageBucket | undefined)[],
+    now = new Date(),
+  ): Promise<'recorded' | 'duplicate'> {
     const receipt = `${directoryId}|${memberKey}|${batchId}`
     if (this.#receipts.has(receipt)) return 'duplicate'
     this.#receipts.add(receipt)
+    // Like the DynamoDB store, a batch that stores usage a checkpoint may have passed raises the sequence.
+    if (buckets.some((bucket) => bucket !== undefined && isLateForWorkItemAgentCostCheckpoints(bucket.bucketStart, now))) {
+      const partition = agentUsagePartition(directoryId, memberKey)
+      this.lateUsageSequences.set(partition, (this.lateUsageSequences.get(partition) ?? 0) + 1)
+    }
     for (const bucket of buckets) {
       if (!bucket) continue
       const key = `${agentUsagePartition(directoryId, memberKey)}|${agentUsageRecordKey(bucket)}`
@@ -51,6 +65,11 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
         : { ...bucket })
     }
     return 'recorded'
+  }
+
+  /** @inheritdoc */
+  async readLateUsageSequence(directoryId: string, memberKey: string): Promise<number> {
+    return this.lateUsageSequences.get(agentUsagePartition(directoryId, memberKey)) ?? 0
   }
 
   /** @inheritdoc */
