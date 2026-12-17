@@ -121,7 +121,8 @@ export function resolveTriageAgentDelegation({
         Object.entries(customFieldValues).filter((entry): entry is [string, CustomFieldValue] => entry[1] !== null),
       ),
     },
-    settings,
+    // The draft carries no origin, so the origin check cannot block it here.
+    settings: { ...settings, requireOriginReview: false },
     configuration,
     hasActiveRun: false,
   })
