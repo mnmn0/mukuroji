@@ -1,10 +1,14 @@
 import { randomBytes } from 'node:crypto'
-import type {
-  AiAssistanceCitation,
-  AiAssistanceDraft,
-  AiAssistanceUncertainty,
-  GenerateAiAssistanceRequest,
+import {
+  WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH,
+  type AiAssistanceCitation,
+  type AiAssistanceDraft,
+  type AiAssistanceUncertainty,
+  type GenerateAiAssistanceRequest,
 } from '@mukuroji/contracts'
+
+/** Longest suggestion rationale the stored AI draft schema accepts. */
+const SUGGESTION_REASON_MAX_LENGTH = 2_000
 
 const PRIVATE_KEY_PATTERN = /-----BEGIN [^-\r\n]*PRIVATE KEY[^-\r\n]*-----[\s\S]*?-----END [^-\r\n]*PRIVATE KEY[^-\r\n]*-----/giu
 const AUTHORIZATION_HEADER_PATTERN = /\b((?:proxy-)?authorization\s*:\s*)(?:[^\r\n]*)/giu
@@ -402,9 +406,9 @@ export function redactAiAssistanceDraft(
       })),
       ...(draft.acceptanceCriteria
         ? {
-            acceptanceCriteria: draft.acceptanceCriteria.map((criterion) =>
-              redactSuggestedText(criterion, aliases)
-            ),
+            acceptanceCriteria: draft.acceptanceCriteria
+              .map((criterion) => redactSuggestedText(criterion, aliases))
+              .filter(fitsStoredAcceptanceCriterionLimits),
           }
         : {}),
     }
@@ -549,6 +553,21 @@ function redactSuggestedText<Value extends { value: string; reason: string }>(
     value: redactAliasedAiAssistanceText(suggestion.value, aliases),
     reason: redactAliasedAiAssistanceText(suggestion.reason, aliases),
   }
+}
+
+/**
+ * Keeps an optional acceptance-criterion suggestion only when redaction left it
+ * within the stored limits, so a longer redaction marker drops that suggestion
+ * instead of failing validation for the whole triage draft.
+ *
+ * @param criterion - Redacted acceptance-criterion suggestion.
+ * @returns Whether the trimmed text and rationale still fit the stored schema.
+ */
+function fitsStoredAcceptanceCriterionLimits(
+  criterion: { value: string; reason: string },
+): boolean {
+  return criterion.value.trim().length <= WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH
+    && criterion.reason.trim().length <= SUGGESTION_REASON_MAX_LENGTH
 }
 
 /** Redacts only the generated rationale while preserving a canonical typed value. */
