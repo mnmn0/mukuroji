@@ -39,6 +39,8 @@ export type BulkOperationResultPanelProps = {
   onUndo?: () => void
   /** Review/result を閉じる callback です。 */
   onClose: () => void
+  /** Whether closing is held back, such as while an apply that must be kept is on its way. */
+  closeDisabled?: boolean
 }
 
 /**
@@ -58,6 +60,7 @@ export function BulkOperationResultPanel({
   onResume,
   onUndo,
   onClose,
+  closeDisabled = false,
 }: BulkOperationResultPanelProps) {
   const retryableItems = operation ? getRetryableBulkOperationItems(operation) : []
   const resumableItems = operation ? getResumableBulkOperationItems(operation) : []
@@ -89,6 +92,7 @@ export function BulkOperationResultPanel({
         </div>
         <button
           className="workbench-button-secondary h-8 px-3 text-xs"
+          disabled={closeDisabled}
           onClick={onClose}
           type="button"
         >

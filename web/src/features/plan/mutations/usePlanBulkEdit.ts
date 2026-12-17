@@ -18,12 +18,35 @@ export type PlanBulkEditOptions = {
   guardEnterpriseSession: <Result>(request: Promise<Result>) => Promise<Result>
   /** Plan lines shown now; a bulk change may only target these. */
   rows: readonly PlanRow[]
-  /** Key of the scope the lines were read for, from `createPlanScopeKey`. */
-  scopeKey: string
+  /**
+   * Key of what the lines show: the scope from `createPlanScopeKey` and every filter that hides
+   * lines, so two keys are equal only when the same lines would be shown.
+   */
+  viewKey: string
   /** Reads the plan again after a change; settles once it is read. */
   refresh: () => Promise<void>
   /** Translation function for the current locale. */
   t: (key: MessageKey) => string
+}
+
+/**
+ * Views each bulk request was previewed and sent in, kept across reloads of the lines. A request
+ * is named by its operation token and body, which the server keeps the same for the same change.
+ */
+export type PlanBulkRequestViews = {
+  /** View each request was last previewed in. */
+  previewed: Map<string, string>
+  /** Views each request was sent from. */
+  sent: Map<string, Set<string>>
+}
+
+/**
+ * Creates empty {@link PlanBulkRequestViews}.
+ *
+ * @returns Records with no request in them.
+ */
+export function createPlanBulkRequestViews(): PlanBulkRequestViews {
+  return { previewed: new Map(), sent: new Map() }
 }
 
 /** Bulk handlers of the plan; an apply that resumes an existing operation passes that operation. */
@@ -46,13 +69,13 @@ export type PlanBulkHandlers = Omit<BulkOperationHandlers, 'apply'> & {
  *
  * @param options - Session, session policy, lines shown, and how to read the plan again.
  * @param runner - Runner that keeps one idempotency key per repeated request.
- * @param sentApplies - Scope each apply was first sent from, by request, kept across reloads of the lines.
+ * @param views - Views each request was previewed and sent in, kept across reloads of the lines.
  * @returns Preview, apply, retry, and undo handlers for the bulk toolbar.
  */
 export function createPlanBulkHandlers(
-  { accessToken, guardEnterpriseSession, rows, scopeKey, refresh, t }: PlanBulkEditOptions,
+  { accessToken, guardEnterpriseSession, rows, viewKey, refresh, t }: PlanBulkEditOptions,
   runner: MutationRequestRunner,
-  sentApplies: Map<string, string> = new Map(),
+  views: PlanBulkRequestViews = createPlanBulkRequestViews(),
 ): PlanBulkHandlers {
   const shown = new Set(rows.map((row) => `${row.workItem.teamId}\u0000${row.workItem.id}`))
 
@@ -78,26 +101,41 @@ export function createPlanBulkHandlers(
     ...handlers,
     apply: async (request, preview, resumedOperation) => {
       // A request sent before may have been saved even if its answer was lost, and the lines it
-      // moved may have left the plan since. It may be sent again only from the scope it was first
-      // sent from, where it returns the stored operation; anywhere else a first send that never
-      // arrived could write lines, or make a move, that the scope shown now does not offer.
+      // changed may have left the plan since: from a view it was sent from, it may be sent again to
+      // return the stored operation. A first send must come from the view it was last previewed in,
+      // with every line shown there; a send from any other view could, if the first one never
+      // arrived, change lines or make a move that the view shown now does not offer.
       if (!resumedOperation) {
-        const sentKey = `${preview.operationToken}\u0000${JSON.stringify(request)}`
-        const sentFrom = sentApplies.get(sentKey)
-        if (sentFrom === undefined) {
+        const requestKey = createRequestKey(preview.operationToken, request)
+        const sentFrom = views.sent.get(requestKey)
+        if (!sentFrom?.has(viewKey)) {
+          if (views.previewed.get(requestKey) !== viewKey) {
+            throw new TeamIssuesApiError(409, t('plan.bulk.otherView'), 'TeamTaskActionAccessDenied')
+          }
           requireShown(request.items)
-          sentApplies.set(sentKey, scopeKey)
-        } else if (sentFrom !== scopeKey) {
-          throw new TeamIssuesApiError(409, t('plan.bulk.resendOtherScope'), 'TeamTaskActionAccessDenied')
+          views.sent.set(requestKey, new Set([...(sentFrom ?? []), viewKey]))
         }
       }
       return handlers.apply(request, preview)
     },
     preview: async (request) => {
       requireShown(request.items)
-      return handlers.preview(request)
+      const preview = await handlers.preview(request)
+      views.previewed.set(createRequestKey(preview.operationToken, request), viewKey)
+      return preview
     },
   }
+}
+
+/**
+ * Names one bulk request by the server's operation token and the request body.
+ *
+ * @param operationToken - Token the server gave the request's preview.
+ * @param request - Request body.
+ * @returns Key of the request.
+ */
+function createRequestKey(operationToken: string, request: BulkOperationRequest): string {
+  return `${operationToken}\u0000${JSON.stringify(request)}`
 }
 
 /**
@@ -110,10 +148,10 @@ export function createPlanBulkHandlers(
  */
 export function usePlanBulkEdit(options: PlanBulkEditOptions): PlanBulkHandlers {
   const [runner] = useState(() => createMutationRequestRunner())
-  const [sentApplies] = useState(() => new Map<string, string>())
-  const { accessToken, guardEnterpriseSession, rows, scopeKey, refresh, t } = options
+  const [views] = useState(createPlanBulkRequestViews)
+  const { accessToken, guardEnterpriseSession, rows, viewKey, refresh, t } = options
   return useMemo(
-    () => createPlanBulkHandlers({ accessToken, guardEnterpriseSession, rows, scopeKey, refresh, t }, runner, sentApplies),
-    [accessToken, guardEnterpriseSession, refresh, rows, runner, scopeKey, sentApplies, t],
+    () => createPlanBulkHandlers({ accessToken, guardEnterpriseSession, rows, viewKey, refresh, t }, runner, views),
+    [accessToken, guardEnterpriseSession, refresh, rows, runner, viewKey, views, t],
   )
 }

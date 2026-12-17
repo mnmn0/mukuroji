@@ -98,6 +98,6 @@ export const planMessages = {
   'plan.calendar.weekStartError': 'The Workspace week start could not be read, so weeks start on Monday.',
   'plan.calendar.weekStartReloadError': 'The Workspace week start could not be read again, so weeks still start on the day last read ({day}).',
   'plan.edit.staleReloadError': 'Other changes moved these dates, so this change was not applied. The plan could not be reloaded; reload it, then make the change again.',
-  'plan.bulk.resendOtherScope': 'This change was sent from another scope. Go back to that scope to apply it again.',
+  'plan.bulk.otherView': 'This change was reviewed in another scope or view. Go back to the scope and filters you reviewed it in, or review the change again here, before applying it.',
   'plan.bulk.leaveUnconfirmed': 'The result of the bulk change is not confirmed yet. If you leave this page, you cannot send it again or undo it. Leave anyway?',
 } as const satisfies Record<keyof typeof japanesePlanMessages, string>
