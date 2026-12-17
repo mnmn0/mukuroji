@@ -6009,6 +6009,73 @@ test.describe('authenticated task page', () => {
     expect(linkedIds[1]).toContain('web-item-2')
   })
 
+  test('Issue #920: エディターで作成の応答が届かず Work Item が消されていたら、新しいキーで作り直す', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // The first create's response is lost, and its Work Item is deleted before the resend.
+    const keys: string[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push((await route.request().headerValue('idempotency-key')) ?? '')
+      if (keys.length === 1) {
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        return
+      }
+      if (keys.length === 2) {
+        await route.fulfill({
+          status: 404,
+          json: { code: 'DocumentWorkItemDeleted', message: 'The Work Item this request created was deleted.' },
+        })
+        return
+      }
+      await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-2', title: 'item', priority: 'medium' }) } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fallback()
+        return
+      }
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/documents/refero-weekly')
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    const dialog = page.getByRole('dialog')
+    const create = dialog.getByRole('button', { name: '作成', exact: true })
+    await create.click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await create.click()
+    await expect.poll(() => keys.length).toBe(2)
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await create.click()
+    await expect(dialog).toBeHidden()
+    // The resend keeps the lost create's key; after the deletion is reported, a new key is used.
+    expect(keys).toHaveLength(3)
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
+  })
+
   test('Issue #871: エディターでリンクの応答が届かなくても、保存済みのリンクを確かめたらすぐ表示する', async ({ page }) => {
     const meetingNotes = {
       ...documentRecordFixture,

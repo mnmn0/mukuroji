@@ -159,6 +159,18 @@ export function useChecklistWorkItemCreation({
     // Kept before sending, so an attempt made while this one is still unanswered, even from a
     // remounted dialog, sends the same request under the same idempotency key.
     retainedRequests?.set(operationKey, sent)
+    /**
+     * Tells whether a refusal shows that the create made nothing, whether it was a first send or a
+     * retry. A retry is answered with the Work Item its first send stored before the request is
+     * checked again, so a refusal as invalid, or as a resend whose own Work Item was deleted
+     * (404 DocumentWorkItemDeleted), means nothing was made under this idempotency key.
+     *
+     * @param error - Failure of the create.
+     * @returns Whether the next attempt may start over under a new idempotency key.
+     */
+    const refusedAfterReplayCheck = (error: unknown): boolean =>
+      error instanceof TeamIssuesApiError &&
+      (error.status === 400 || error.status === 404 || error.status === 422)
     const workItemId = await mutationRunner.run(
       operationKey,
       JSON.stringify([sent.teamId, sent.request]),
@@ -174,16 +186,16 @@ export function useChecklistWorkItemCreation({
         if (!id) throw new Error(errorMessage)
         return id
       },
+      // Such a refusal drops the idempotency key too; otherwise the same request rebuilt from
+      // unchanged settings would be sent under the same key and refused the same way again.
+      // Any other failure keeps the key, since the create may have been made.
+      (error) => !refusedAfterReplayCheck(error),
     ).catch((error: unknown) => {
-      // A first attempt refused with a 4xx is known to have made nothing. A retry is answered
-      // with the Work Item its first send stored before the request is checked again, so a retry
-      // refused as invalid (such as for a Work Item Type archived meanwhile) also made nothing,
-      // and its request is dropped to be built again from the current settings. Other refusals of
-      // a retry, such as an expired sign-in, do not settle it, so its request is kept.
+      // A first attempt refused with any 4xx is known to have made nothing; a retry is settled
+      // only by a refusal after the replay check. Other refusals of a retry, such as an expired
+      // sign-in, keep its request. A dropped request is built again from the current settings.
       const refused = error instanceof TeamIssuesApiError && error.status >= 400 && error.status < 500
-      const refusedAfterReplayCheck = error instanceof TeamIssuesApiError &&
-        (error.status === 400 || error.status === 404 || error.status === 422)
-      if (retained ? refusedAfterReplayCheck : refused) retainedRequests?.delete(operationKey)
+      if (retained ? refusedAfterReplayCheck(error) : refused) retainedRequests?.delete(operationKey)
       throw error
     })
     retainedRequests?.delete(operationKey)
