@@ -839,6 +839,11 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   await expect.poll(() => applies.length).toBe(1)
   // While the request is on its way, the controls that would replace it are disabled.
   await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' })).toBeDisabled()
+  // Opening another page while it is on its way asks first too.
+  const leavingWhileSending = page.waitForEvent('dialog')
+  await page.getByTestId('plan-row').first().click()
+  await (await leavingWhileSending).dismiss()
+  await expect(page).toHaveURL(/\/teams\/core-team\/tasks/)
   firstApply.release()
 
   // The selection no longer builds the same request, but the unconfirmed one can still be sent.
