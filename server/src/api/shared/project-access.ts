@@ -806,6 +806,7 @@ const documentWorkItemConversionErrorStatuses = new Map<string, 400 | 403 | 404 
   ['DocumentViewDenied', 403],
   ['DocumentRelationTargetDenied', 403],
   ['DocumentNotFound', 404],
+  ['DocumentWorkItemDeleted', 404],
   ['InvalidDocumentRelationTarget', 409],
   ['DocumentWorkItemSourceNotFound', 409],
   ['DocumentWorkItemSourceConverted', 409],

@@ -492,6 +492,54 @@ test('converts the element again when the Work Item it named no longer exists', 
   expect(reservations[0]?.replacing).toEqual({ teamId: 'core-team', workItemId: 'web-deleted' })
 })
 
+test('refuses a same-key resend whose own Work Item was deleted instead of creating it again', async () => {
+  const sends: CreateTeamIssueRequestBody[] = []
+  configureFakeProjectClients(true, {
+    issueCreateHook(input) {
+      sends.push({ ...input })
+    },
+  })
+  const documents = {
+    async get() {
+      return minutes
+    },
+    async findWorkItemConversion() {
+      return undefined
+    },
+    async prepareWorkItemConversionTransactWrite() {
+      return { transactItems: [reservationPut] }
+    },
+  }
+  setTestAppDependencies({ documents: createDocumentFake(documents) })
+  // The first send learns the Work Item ID this key and element derive.
+  await create()
+  const ownWorkItemId = sends[0]?.idempotentIssueId
+  expect(ownWorkItemId).toBeDefined()
+
+  // That Work Item was deleted before the same request is sent again.
+  const calls = configureFakeProjectClients(true, { detailMissingIssueIds: [ownWorkItemId ?? ''] })
+  const reservations: unknown[] = []
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      ...documents,
+      async findWorkItemConversion() {
+        return { teamId: 'core-team', workItemId: ownWorkItemId ?? '' }
+      },
+      async prepareWorkItemConversionTransactWrite(request) {
+        reservations.push(request)
+        return { transactItems: [reservationPut] }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(404)
+  expect(await response.json()).toMatchObject({ code: 'DocumentWorkItemDeleted' })
+  expect(reservations).toEqual([])
+  expect(calls.issueCreates).toEqual([])
+})
+
 test('refuses a create from an element without an Idempotency-Key or with a malformed source', async () => {
   const calls = configureFakeProjectClients(true)
   setTestAppDependencies({ documents: createDocumentFake() })

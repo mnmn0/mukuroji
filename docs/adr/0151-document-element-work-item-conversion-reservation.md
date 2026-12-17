@@ -71,6 +71,10 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
      `DocumentAuthorizationChanged` にする（編集できなくなった人には、項目がどの Work Item になったかを教えない）。
 - 予約された Work Item が削除されて読めない（`TeamIssueNotFound`）ときは、その項目を変換し直せる。予約 row は、
   読んだ予約と同じ `teamId`・`workItemId` を条件に上書きする。アーカイブ済みの Work Item は残っているので、そのまま返す。
+  ただし、削除された Work Item が同じ Team・同じ Idempotency-Key・同じ項目から導いた ID のもの（その試行自身の
+  送り直し）なら、新しい変換にはせず 404 `DocumentWorkItemDeleted` を返す。同じキーは同じ試行を指し、作り直すと
+  Work Item ID も監査イベント ID も削除済みのものと重なるためである。Web は 404 で送り直し用の要求を捨てるので、
+  次の操作は新しいキーで変換し直す。
 - Web は返った Work Item を今までどおり relation でリンクする。relation ID は項目で決まり、Web はリンク前に最新の
   ドキュメントを読んで、同じ Work Item にリンク済みならリンクを送らないので、2 人目も同じリンクに落ち着く。
 

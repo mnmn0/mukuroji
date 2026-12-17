@@ -5002,6 +5002,21 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       if (conversion?.kind === 'replayed') {
         return c.json(conversion.response, 201)
       }
+      // The same Idempotency-Key names the same attempt, and that attempt's Work Item was deleted.
+      // Its resend is not a new conversion, whose Work Item ID and audit event would repeat the
+      // deleted ones; the caller converts the element again under a new key (ADR 0151).
+      if (
+        conversion?.kind === 'stale' &&
+        idempotentCreate &&
+        conversion.stale.teamId === teamId &&
+        conversion.stale.workItemId === idempotentCreate.issueId
+      ) {
+        throw new ProjectDataError(
+          404,
+          'DocumentWorkItemDeleted',
+          'The Work Item this request created was deleted. Convert the element again.',
+        )
+      }
       const normalizedBody = normalizeTeamIssueInput(
         requestBody,
         context.team,
@@ -6660,12 +6675,16 @@ async function requireDocumentConversionLinkable(
   teamId: string,
   workItemId: string,
 ) {
-  await validateDocumentRelationTargets(await toDocumentApiPrincipal(principal), [{
-    kind: 'work-item',
-    workItemId: `team/${teamId}/issue/${workItemId}`,
-  }]).catch((error: unknown) => {
+  try {
+    // Reading the Documents principal can also fail with a Documents error, such as an
+    // authorization change while it is read, so both share the conversion's error mapping.
+    await validateDocumentRelationTargets(await toDocumentApiPrincipal(principal), [{
+      kind: 'work-item',
+      workItemId: `team/${teamId}/issue/${workItemId}`,
+    }])
+  } catch (error) {
     throw toDocumentConversionProjectDataError(error)
-  })
+  }
 }
 
 /**
