@@ -1,4 +1,5 @@
 import type { CustomFieldValue } from './work-item-configuration'
+import type { WorkItemAcceptanceCriterionCreateInput } from './work-item-acceptance-criteria'
 
 /** Current persisted and public schema version for triage entries. */
 export const TRIAGE_ENTRY_SCHEMA_VERSION = 1
@@ -362,6 +363,11 @@ export type AcceptCreateTriageAction = {
   workItemTypeId?: string
   /** Explicit custom field values supplied when the entry is converted into a Work Item. */
   customFieldValues?: Record<string, CustomFieldValue | null>
+  /**
+   * Acceptance criteria the operator reviewed for the new Work Item. Omitted or empty means the
+   * Work Item starts without criteria.
+   */
+  acceptanceCriteria?: WorkItemAcceptanceCriterionCreateInput[]
 }
 
 /** Accepts an entry by linking it to an existing canonical Work Item. */
