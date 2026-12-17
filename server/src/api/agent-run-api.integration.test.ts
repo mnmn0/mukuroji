@@ -4751,29 +4751,46 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const { store } = await configureSpentWorkItem(5_000_000)
     limitTeamCost(store, 5_000_000)
     const settings = await store.getSettings(workspaceId, 'core-team')
-    for (let index = 0; index <= WORK_ITEM_COST_LIMITED_LIST_MAX_IDS; index += 1) {
+    const hidden = 100
+    for (let index = 0; index < WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + hidden + 1; index += 1) {
       await store.markWorkItemCostLimitReached(workspaceId, 'core-team', `marked-${String(index).padStart(4, '0')}`, undefined, 5_000_000, new Date())
     }
+    const checked: string[] = []
     /**
-     * Lets the caller view every marked Work Item.
+     * Hides the first marked Work Items from the caller, so the cut must follow the visibility check.
      *
-     * @returns Always true.
+     * @param workItemId - Marked Work Item.
+     * @returns Whether the caller may view it.
      */
-    const canView = async () => true
+    const canView = async (workItemId: string) => {
+      checked.push(workItemId)
+      return workItemId >= `marked-${String(hidden).padStart(4, '0')}`
+    }
     const listed = await runWithTestAppDependencies(() =>
       listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, canView))
     expect(listed).toHaveLength(WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
-    expect(listed[0]).toBe('marked-0000')
+    expect(listed[0]).toBe(`marked-${String(hidden).padStart(4, '0')}`)
+    // The checks stop once the list is full, before the last marked Work Item is read.
+    expect(checked).not.toContain(`marked-${String(WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + hidden).padStart(4, '0')}`)
 
-    // A Project check that never answers is left behind at the deadline instead of holding the context.
+    // Checks that outlast the deadline give an empty list, and no new check starts after it.
+    let started = 0
     /**
-     * Never settles, like a read that hangs.
+     * Answers each check after the deadline has passed.
      *
-     * @returns A promise that never settles.
+     * @returns True, late.
      */
-    const hang = () => new Promise<boolean>(() => undefined)
+    const slow = async () => {
+      started += 1
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      return true
+    }
     expect(await runWithTestAppDependencies(() =>
-      listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, hang, 20))).toEqual([])
+      listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, slow, 20))).toEqual([])
+    const startedAtDeadline = started
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(started).toBe(startedAtDeadline)
+    expect(startedAtDeadline).toBeLessThan(WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
   })
 
   test('lifts the mark when a manager raises the Team limit above it, and keeps it when the limit is lowered', async () => {

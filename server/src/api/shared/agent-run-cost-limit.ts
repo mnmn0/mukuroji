@@ -393,19 +393,35 @@ export async function enforceWorkItemAgentCostLimit(
  * @param teamId - Team ID.
  * @param settings - Team Agent settings read for the request.
  * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
- * @returns Work Item IDs, in sort key order, without any amount.
+ * @param signal - Stops starting new visibility checks once aborted; the checks in flight finish.
+ * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} visible Work Item IDs, in sort key order,
+ * without any amount. The cut is made after the visibility check, and the checks stop once it is reached.
  */
 async function listCostLimitedWorkItemIds(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
   canViewWorkItem: (workItemId: string) => Promise<boolean>,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
   const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
   const marked = rows.filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)))
-  const visible = await mapInOrderWithConcurrency(marked, usageReadConcurrency, (row) => canViewWorkItem(row.workItemId))
-  return marked.filter((_row, index) => visible[index]).map((row) => row.workItemId)
+  const visible: string[] = []
+  // The Work Items are checked a batch at a time, so no new check starts once enough are listed or the
+  // caller stopped waiting.
+  for (
+    let start = 0;
+    start < marked.length && visible.length < WORK_ITEM_COST_LIMITED_LIST_MAX_IDS && signal?.aborted !== true;
+    start += usageReadConcurrency
+  ) {
+    const batch = marked.slice(start, start + usageReadConcurrency)
+    const allowed = await Promise.all(batch.map((row) => canViewWorkItem(row.workItemId)))
+    batch.forEach((row, index) => {
+      if (allowed[index]) visible.push(row.workItemId)
+    })
+  }
+  return visible.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
 }
 
 /**
@@ -424,8 +440,8 @@ export const WORK_ITEM_COST_LIMITED_LIST_MAX_IDS = 1_000
  * Lists the cost-limited Work Items for the agent context, which only uses them to skip Work Items
  * early: a start, resume, or takeover still checks the Work Item's own cost. Any failure, or a read
  * that runs past the deadline, gives an empty list instead of failing the context, and the list is
- * cut at {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS}. A read past the deadline is left to finish and
- * its result is dropped.
+ * cut at {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS}. Past the deadline no new visibility check starts;
+ * the reads in flight, and a listing of the marks already under way, finish and their result is dropped.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -447,7 +463,7 @@ export async function listCostLimitedWorkItemIdsForAgents(
   const timedOut = new Promise<undefined>((resolve) => {
     deadline.addEventListener('abort', () => resolve(undefined), { once: true })
   })
-  const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewWorkItem)
+  const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewWorkItem, deadline)
     .catch((error: unknown): string[] => {
       console.warn('The cost-limited Work Items could not be listed for the agent context.', error)
       return []
@@ -457,5 +473,5 @@ export async function listCostLimitedWorkItemIdsForAgents(
     console.warn('The cost-limited Work Items for the agent context ran past their deadline.')
     return []
   }
-  return workItemIds.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
+  return workItemIds
 }
