@@ -108,6 +108,7 @@ import {
   type TeamPermissionContext,
 } from '../shared/workspace-access'
 import { readWorkspaceWorkItemCalendarPolicy } from '../shared/workspace-calendar'
+import { readNewWorkItemAcceptanceCriteria } from '../shared/work-item-acceptance-criteria'
 
 /**
  * Checks the access mode of a request link and returns the signed-in member for an
@@ -1206,6 +1207,8 @@ async function acceptTriageEntryAsNewWorkItem(
   )
   const conversionInput = {
     ...normalized,
+    // Status rules see the reviewed criteria the same way a Web create does.
+    ...(request.action.acceptanceCriteria ? { acceptanceCriteria: request.action.acceptanceCriteria } : {}),
     customFieldValues: filterRequestConversionCustomFieldValues(
       resolvedConfiguration.configuration,
       normalized.workItemTypeId,
@@ -1228,8 +1231,11 @@ async function acceptTriageEntryAsNewWorkItem(
       assignedProjectId,
       assigneeUserId,
     )
+  // Criteria are stored with new IDs, as the Web create route stores them.
+  const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(request.action.acceptanceCriteria)
   const guardedConfigured = {
     ...configured,
+    acceptanceCriteria,
     authorizationConditionChecks: [
       ...(configured.authorizationConditionChecks ?? []),
       ...acceptanceReferenceConditionChecks,
