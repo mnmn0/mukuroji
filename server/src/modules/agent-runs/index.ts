@@ -53,6 +53,7 @@ export {
   isWorkItemCostLimitReached,
   readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
+  workItemAgentCostCheckpointBound,
   type WorkItemAgentCostLimit,
   type WorkItemAgentCostRunCheckpoint,
 } from './domain/work-item-agent-cost-limit'

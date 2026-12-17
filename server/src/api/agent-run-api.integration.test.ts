@@ -25,6 +25,7 @@ import {
   type StoredAgentRun,
 } from '../modules/agent-runs'
 import { createAgentRunFenceConflictError } from '../modules/work-items/adapter-out/dynamodb/work-item-client'
+import { GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import {
   agentUsageRecordKey,
   DynamoDbAgentRunUsageStore,
@@ -4119,12 +4120,41 @@ function captureCostLimitAnnouncements(store: InMemoryAgentRunStore): Record<str
 }
 
 /**
+ * Reads a number an update of the usage store sets or adds.
+ *
+ * @param values - The update's attribute values.
+ * @param name - Value placeholder, such as `:costMicroUsd`.
+ * @returns The number.
+ */
+function updateNumber(values: Record<string, unknown>, name: string): number {
+  const value = values[name]
+  if (typeof value !== 'number') throw new Error(`The update sets no number for ${name}.`)
+  return value
+}
+
+/**
+ * Reads a string an update of the usage store sets.
+ *
+ * @param values - The update's attribute values.
+ * @param name - Value placeholder, such as `:bucketStart`.
+ * @returns The string.
+ */
+function updateString(values: Record<string, unknown>, name: string): string {
+  const value = values[name]
+  if (typeof value !== 'string') throw new Error(`The update sets no string for ${name}.`)
+  return value
+}
+
+/**
  * Serves runs' usage from the DynamoDB usage store over a fake client that answers a query like
- * DynamoDB: the rows of its key range in key order, after its start key, one row a page.
+ * DynamoDB: the rows of its key range in key order, after its start key, one row a page. It also applies
+ * the usage updates and the late usage sequence update of an export's transactions, and answers the
+ * strong read of that sequence.
  *
  * @param served - Each run with the cost of each of its pages, in key order.
- * @returns The usage queries the store sent, in order, the sort key of the row each page served, and
- * a function that stores another row, as a later export would.
+ * @returns The usage queries the store sent, in order, the sort key of the row each page served, a
+ * function that stores another row, as a later export would, the usage store, and a function that runs
+ * work once while the next page is being served.
  */
 function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: readonly number[] }[]) {
   const rows = served
@@ -4132,14 +4162,74 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
     .map((bucket) => ({ ...bucket, recordKey: agentUsageRecordKey(bucket) }))
   const queries: Record<string, unknown>[] = []
   const servedKeys: string[] = []
+  /** Runs once, after the next page is taken and before it is returned, as a racing export would. */
+  let afterPage: ((recordKey: string) => Promise<void>) | undefined
+  /** Late usage sequence rows by partition. */
+  const sequences = new Map<string, Record<string, unknown>>()
+  /**
+   * Applies one update of an export's transaction: a usage row's additions or the late usage sequence.
+   *
+   * @param partition - Partition of the updated row.
+   * @param recordKey - Sort key of the updated row.
+   * @param values - The update's attribute values.
+   */
+  const applyUpdate = (partition: string, recordKey: string, values: Record<string, unknown>) => {
+    if (values[':one'] !== undefined) {
+      const sequence = sequences.get(partition)?.lateUsageSequence
+      sequences.set(partition, {
+        entityType: values[':entityType'], workspaceId: values[':workspaceId'], memberKey: values[':memberKey'],
+        lateUsageSequence: (typeof sequence === 'number' ? sequence : 0) + updateNumber(values, ':one'),
+      })
+      return
+    }
+    const added = {
+      bucketStart: updateString(values, ':bucketStart'),
+      instanceIdHash: updateString(values, ':instanceIdHash'),
+      model: updateString(values, ':model'),
+      inputTokens: updateNumber(values, ':inputTokens'),
+      outputTokens: updateNumber(values, ':outputTokens'),
+      cacheReadTokens: updateNumber(values, ':cacheReadTokens'),
+      cacheCreationTokens: updateNumber(values, ':cacheCreationTokens'),
+      costMicroUsd: updateNumber(values, ':costMicroUsd'),
+      requestCount: updateNumber(values, ':requestCount'),
+      durationMs: updateNumber(values, ':durationMs'),
+      recordKey,
+    }
+    const saved = rows.find((row) => row.recordKey === recordKey)
+    if (saved === undefined) {
+      rows.push(added)
+      return
+    }
+    saved.inputTokens += added.inputTokens
+    saved.outputTokens += added.outputTokens
+    saved.cacheReadTokens += added.cacheReadTokens
+    saved.cacheCreationTokens += added.cacheCreationTokens
+    saved.costMicroUsd += added.costMicroUsd
+    saved.requestCount += added.requestCount
+    saved.durationMs += added.durationMs
+  }
   const client: AgentRunUsageDocumentClient = {
     /**
-     * Answers a query with the first row of its key range after its start key.
+     * Answers a query with the first row of its key range after its start key, applies a transaction's
+     * updates, and reads a late usage sequence row.
      *
      * @param command - Command the store sends.
-     * @returns The page, or an empty answer to any other command.
+     * @returns The page, the row read, or an empty answer to any other command.
      */
     async send(command) {
+      if (command instanceof TransactWriteCommand) {
+        for (const item of command.input.TransactItems ?? []) {
+          const { directoryTeamId, recordKey } = item.Update?.Key ?? {}
+          if (typeof directoryTeamId !== 'string' || typeof recordKey !== 'string') continue
+          applyUpdate(directoryTeamId, recordKey, item.Update?.ExpressionAttributeValues ?? {})
+        }
+        return {}
+      }
+      if (command instanceof GetCommand) {
+        const { directoryTeamId } = command.input.Key ?? {}
+        const item = typeof directoryTeamId === 'string' ? sequences.get(directoryTeamId) : undefined
+        return item === undefined ? {} : { Item: { ...item } }
+      }
       if (!('KeyConditionExpression' in command.input)) return {}
       queries.push({ ...command.input })
       const values: Record<string, unknown> = command.input.ExpressionAttributeValues ?? {}
@@ -4152,13 +4242,18 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
         .sort((left, right) => left.recordKey < right.recordKey ? -1 : 1)
       if (row === undefined) return { Items: [] }
       servedKeys.push(row.recordKey)
-      return {
-        Items: [row],
+      const page = {
+        Items: [{ ...row }],
         ...(rest.length > 0 ? { LastEvaluatedKey: { directoryTeamId: values[':partition'], recordKey: row.recordKey } } : {}),
       }
+      const served = afterPage
+      afterPage = undefined
+      await served?.(row.recordKey)
+      return page
     },
   }
-  setTestAppDependencies({ agentRunUsage: new DynamoDbAgentRunUsageStore(client, 'DeveloperPlatformTable') })
+  const usage = new DynamoDbAgentRunUsageStore(client, 'DeveloperPlatformTable')
+  setTestAppDependencies({ agentRunUsage: usage })
   /**
    * Stores one more usage row.
    *
@@ -4170,7 +4265,15 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
     rows.push({ ...bucket, recordKey })
     return recordKey
   }
-  return { queries, servedKeys, addRow }
+  /**
+   * Runs work once, after the next page is taken and before the store receives it.
+   *
+   * @param work - Work to run, given the sort key of the page's row.
+   */
+  const onNextPage = (work: (recordKey: string) => Promise<void>) => {
+    afterPage = work
+  }
+  return { queries, servedKeys, addRow, usage, onNextPage }
 }
 
 /**
@@ -4655,7 +4758,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // bucket of the row stamped ahead that ended the next page.
     const settledBucket = createUsageBucket(active, 0, 30).bucketStart
     expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
-      .toEqual([{ runId: active.runId, bucketStart: settledBucket, costMicroUsd: 100_000 }])
+      .toEqual([{ runId: active.runId, bucketStart: settledBucket, costMicroUsd: 100_000, lateUsageSequence: 0 }])
 
     // The run's own usage of this moment arrives after the check, below the rows stamped ahead.
     const before = queries.length
@@ -4669,12 +4772,12 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const active = seedActiveRun(store, 50)
     const { queries } = serveUsagePages([{ run: active, pageCosts: [10_000, 1_000_000, 1_000_000, 1_000_000] }])
     await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', [{
-      runId: 'run-no-longer-listed', bucketStart: createUsageBucket(active, 0, 20).bucketStart, costMicroUsd: 1,
+      runId: 'run-no-longer-listed', bucketStart: createUsageBucket(active, 0, 20).bucketStart, costMicroUsd: 1, lateUsageSequence: 0,
     }], 0)
     limitTeamCost(store, 5_000_000)
     expect(await checkCost(store)).toBe('under')
     expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs).toEqual([{
-      runId: active.runId, bucketStart: createUsageBucket(active, 0, 40).bucketStart, costMicroUsd: 1_010_000,
+      runId: active.runId, bucketStart: createUsageBucket(active, 0, 40).bucketStart, costMicroUsd: 1_010_000, lateUsageSequence: 0,
     }])
 
     // The run closes in the bucket of its second row, before its checkpoint, so only its first row is
@@ -4686,6 +4789,73 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // One query for each run, each from the start of its range.
     expect(queries.slice(before).map((query) => queryFrom(query)).sort())
       .toEqual([agentUsageRunBucketRange(earlier).from, agentUsageRunBucketRange(active).from].sort())
+  })
+
+  test('counts usage stored late into a bucket before a saved checkpoint at the next check', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    const { queries, usage } = serveUsagePages([{ run: earlier, pageCosts: [1_000_000, 1_000_000, 1_000_000, 1_000_000] }])
+    limitTeamCost(store, 5_000_000)
+    expect(await checkCost(store)).toBe('under')
+    // The run took several pages, so the check saved a checkpoint past its first two buckets.
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs).toEqual([{
+      runId: earlier.runId, bucketStart: createUsageBucket(earlier, 0, 40).bucketStart, costMicroUsd: 2_000_000, lateUsageSequence: 0,
+    }])
+
+    // An export of the run's first bucket arrives hours late, which the receiver accepts for 7 days.
+    expect(await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'late-export', [createUsageBucket(earlier, 1_000_000, 20)], new Date()))
+      .toBe('recorded')
+    const before = queries.length
+    expect(await checkCost(store)).toBe('newly-reached')
+    // The checkpoint no longer holds every row before it, so the run is read from its start.
+    expect(queryFrom(queries[before] ?? {})).toBe(agentUsageRunBucketRange(earlier).from)
+    // The checkpoint is taken again at the same bucket, now with the late usage, and saved under the new
+    // sequence; kept under the old one, every later check would drop it and read the run from its start.
+    expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')).toEqual({
+      revision: 2,
+      runs: [{
+        runId: earlier.runId, bucketStart: createUsageBucket(earlier, 0, 40).bucketStart, costMicroUsd: 3_000_000, lateUsageSequence: 1,
+      }],
+    })
+  })
+
+  test('keeps the sequence read before the pages when usage is stored late while the check reads them', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    const { usage, onNextPage } = serveUsagePages([{ run: earlier, pageCosts: [1_000_000, 1_000_000, 1_000_000, 1_000_000] }])
+    limitTeamCost(store, 5_000_000)
+    // An export lands in the run's first bucket right after the check took that bucket's page and before it
+    // reads the next one, so the check never counts it.
+    onNextPage(async () => {
+      expect(await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'racing-export', [createUsageBucket(earlier, 1_000_000, 20)], new Date()))
+        .toBe('recorded')
+    })
+    expect(await checkCost(store)).toBe('under')
+    // The checkpoint carries the sequence read before the pages, so the late write is not hidden behind it.
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toMatchObject([{ costMicroUsd: 2_000_000, lateUsageSequence: 0 }])
+    expect(await checkCost(store)).toBe('newly-reached')
+  })
+
+  test('drops a checkpoint at the next check when usage is stored late while the check that saves it reads', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    const { usage } = serveUsagePages([{ run: earlier, pageCosts: [1_000_000, 1_000_000, 1_000_000, 1_000_000] }])
+    limitTeamCost(store, 5_000_000)
+    const save = store.saveWorkItemCostReadProgress.bind(store)
+    /**
+     * Stores late usage into the run's first bucket after the check read its pages, then saves.
+     *
+     * @param args - The save's arguments.
+     * @returns Whether the save landed.
+     */
+    store.saveWorkItemCostReadProgress = async (...args: Parameters<typeof save>) => {
+      await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'racing-export', [createUsageBucket(earlier, 1_000_000, 20)], new Date())
+      return await save(...args)
+    }
+    expect(await checkCost(store)).toBe('under')
+    // The checkpoint carries the sequence read before the pages, so the late write is not hidden behind it.
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toMatchObject([{ costMicroUsd: 2_000_000, lateUsageSequence: 0 }])
+    store.saveWorkItemCostReadProgress = save
+    expect(await checkCost(store)).toBe('newly-reached')
   })
 
   /**
@@ -4803,7 +4973,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       return run
     })
     await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', newer.map((run) => ({
-      runId: run.runId, bucketStart: agentUsageRunBucketRange(run).from, costMicroUsd: 0,
+      runId: run.runId, bucketStart: agentUsageRunBucketRange(run).from, costMicroUsd: 0, lateUsageSequence: 0,
     })), 0)
     // The oldest run needs more pages past its first than two checks' budgets hold, and stays under the limit.
     const pages = 2 * WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 10
@@ -4817,6 +4987,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       runId: earlier.runId,
       bucketStart: createUsageBucket(earlier, 0, 20 + WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES * 10).bucketStart,
       costMicroUsd: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES * 1_000,
+      lateUsageSequence: 0,
     })
     expect(await checkCost(store)).toBe('counting')
     expect(await checkCost(store)).toBe('under')
@@ -4839,6 +5010,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       runId: earlier.runId,
       bucketStart: createUsageBucket(earlier, 0, 30).bucketStart,
       costMicroUsd: 10_000,
+      lateUsageSequence: 0,
     }])
     // Counting the spanning bucket's first pages again from the checkpoint would pass the limit.
     expect(await checkCost(store)).toBe('counting')

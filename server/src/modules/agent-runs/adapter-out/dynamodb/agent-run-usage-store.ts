@@ -1,5 +1,6 @@
 import {
   BatchGetCommand,
+  GetCommand,
   PutCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -7,6 +8,7 @@ import {
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb'
 import { type AgentUsageBucket } from '../../domain/agent-run-usage'
+import { isLateForWorkItemAgentCostCheckpoints } from '../../domain/work-item-agent-cost-limit'
 import {
   AGENT_ACTIVITY_MAX_WAIT_ITEMS,
   agentActivityRowKey,
@@ -33,8 +35,24 @@ export const AGENT_USAGE_BATCH_RECEIPT_DAYS = 8
 /** TTL attribute of usage rows and export receipts in the Agent Runs table. */
 export const AGENT_USAGE_TTL_ATTRIBUTE = 'usageExpiresAt'
 
-/** Bucket updates one transaction carries next to its receipt; DynamoDB allows 100 items. */
+/** Activity tool rows one transaction carries next to its receipt; DynamoDB allows 100 items. */
 const bucketsPerTransaction = 99
+
+/**
+ * Usage bucket updates one export transaction carries next to its receipt and the late usage sequence
+ * update; DynamoDB allows 100 items.
+ */
+const usageBucketsPerTransaction = 98
+
+/**
+ * Sort key of the row in a member's usage partition that holds the member's late usage sequence
+ * (ADR 0149). `#` sorts before every digit, so the key falls before every bucket start and outside every
+ * range the usage queries read, which start at a bucket start.
+ */
+const lateUsageSequenceRecordKey = '#late-usage-sequence'
+
+/** Entity type of the late usage sequence row. */
+const lateUsageSequenceEntityType = 'agent-usage-late-sequence'
 
 /** Days a session cursor is kept; a session idle for longer starts without a previous event. */
 export const AGENT_SESSION_CURSOR_DAYS = 8
@@ -50,8 +68,10 @@ const cursorReadBackoffMs = 50
 
 /** Minimal DynamoDB command boundary used by the usage store. */
 export type AgentRunUsageDocumentClient = {
-  /** Sends one query, transaction, batch read, or update. */
-  send(command: QueryCommand | TransactWriteCommand | BatchGetCommand | UpdateCommand | PutCommand): Promise<{
+  /** Sends one query, transaction, read, batch read, or update. */
+  send(command: QueryCommand | TransactWriteCommand | GetCommand | BatchGetCommand | UpdateCommand | PutCommand): Promise<{
+    /** Item a single read found. */
+    Item?: Record<string, unknown>
     /** Query page. */
     Items?: Record<string, unknown>[]
     /** Key of the last evaluated item when more items remain. */
@@ -149,7 +169,11 @@ export type AgentUsageCostPage = {
 export interface AgentRunUsageStore {
   /**
    * Adds one export's buckets to the member's totals. A retried export with the same batch ID adds
-   * nothing.
+   * nothing. Each transaction that stores a bucket that ended at least
+   * `WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES` before `now` plus the request slack
+   * `WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS` (see `isLateForWorkItemAgentCostCheckpoints`), a bucket
+   * that a Work Item AI cost checkpoint taken while the export was in flight may already have passed,
+   * also raises the member's late usage sequence (ADR 0149).
    *
    * @param directoryId - Workspace ID.
    * @param memberKey - Member that sent the export.
@@ -159,6 +183,17 @@ export interface AgentRunUsageStore {
    * @returns Whether the export was added or was already added.
    */
   recordBatch(directoryId: string, memberKey: string, batchId: string, buckets: readonly (AgentUsageBucket | undefined)[], now: Date): Promise<'recorded' | 'duplicate'>
+  /**
+   * Reads a member's late usage sequence strongly (ADR 0149): it rises with every export transaction
+   * that stored usage into a bucket a Work Item AI cost checkpoint may already have passed, so a check
+   * that reads it before its pages knows whether checkpoints saved under another value are still whole.
+   *
+   * @param directoryId - Workspace ID.
+   * @param memberKey - Member whose sequence is read.
+   * @returns The sequence; 0 while no late usage was stored.
+   * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
+   */
+  readLateUsageSequence(directoryId: string, memberKey: string): Promise<number>
   /**
    * Reads a member's buckets of one agent instance that start in a range. The member's other
    * instances share the partition, so at most {@link AGENT_USAGE_MAX_SCANNED_BUCKETS_FACTOR} times
@@ -504,8 +539,8 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
     let recorded = false
     // Each chunk has its own receipt, so a retry after a partial failure adds only the missing chunks.
     // Empty slots keep the chunk boundaries of the export; a chunk with nothing to add is skipped.
-    for (let start = 0, chunk = 0; start < buckets.length; start += bucketsPerTransaction, chunk += 1) {
-      const chunkBuckets = buckets.slice(start, start + bucketsPerTransaction)
+    for (let start = 0, chunk = 0; start < buckets.length; start += usageBucketsPerTransaction, chunk += 1) {
+      const chunkBuckets = buckets.slice(start, start + usageBucketsPerTransaction)
         .filter((bucket): bucket is AgentUsageBucket => bucket !== undefined)
       if (chunkBuckets.length === 0) continue
       const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [
@@ -569,6 +604,8 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
           },
         })),
       ]
+      // A replayed chunk fails on its receipt, so the whole transaction, this update included, adds nothing.
+      if (chunkBuckets.some((bucket) => isLateForWorkItemAgentCostCheckpoints(bucket.bucketStart, now))) items.push(this.#lateUsageSequenceUpdate(directoryId, memberKey))
       try {
         await this.#client.send(new TransactWriteCommand({ TransactItems: items }))
         recorded = true
@@ -578,6 +615,58 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
       }
     }
     return recorded ? 'recorded' : 'duplicate'
+  }
+
+  /**
+   * Builds the update that raises a member's late usage sequence by one. The row has no TTL: if it
+   * expired, the sequence would start over and could come back to a value a saved checkpoint holds.
+   *
+   * @param directoryId - Workspace ID.
+   * @param memberKey - Member that sent the export.
+   * @returns The transaction item.
+   */
+  #lateUsageSequenceUpdate(directoryId: string, memberKey: string) {
+    return {
+      Update: {
+        TableName: this.#tableName,
+        Key: { directoryTeamId: agentUsagePartition(directoryId, memberKey), recordKey: lateUsageSequenceRecordKey },
+        UpdateExpression: 'SET #entityType = :entityType, #workspaceId = :workspaceId, #memberKey = :memberKey ADD #lateUsageSequence :one',
+        ExpressionAttributeNames: {
+          '#entityType': 'entityType',
+          '#workspaceId': 'workspaceId',
+          '#memberKey': 'memberKey',
+          '#lateUsageSequence': 'lateUsageSequence',
+        },
+        ExpressionAttributeValues: {
+          ':entityType': lateUsageSequenceEntityType,
+          ':workspaceId': directoryId,
+          ':memberKey': memberKey,
+          ':one': 1,
+        },
+      },
+    }
+  }
+
+  /** @inheritdoc */
+  async readLateUsageSequence(directoryId: string, memberKey: string): Promise<number> {
+    let response: Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>
+    try {
+      response = await this.#client.send(new GetCommand({
+        TableName: this.#tableName,
+        Key: { directoryTeamId: agentUsagePartition(directoryId, memberKey), recordKey: lateUsageSequenceRecordKey },
+        // The sequence must count every late write that committed before the check reads its pages.
+        ConsistentRead: true,
+      }))
+    } catch (error) {
+      if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
+      throw error
+    }
+    const item = response.Item
+    if (item === undefined) return 0
+    if (item.entityType !== lateUsageSequenceEntityType || item.workspaceId !== directoryId || item.memberKey !== memberKey) {
+      throw createAgentRunIntegrityError()
+    }
+    return storedCounter(item, 'lateUsageSequence')
   }
 
   /** @inheritdoc */

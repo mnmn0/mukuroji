@@ -130,7 +130,7 @@ const progressRow = {
   directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-read#task-1',
   entityType: 'work-item-cost-read', schemaVersion: 1, workspaceId: 'workspace-1',
   teamId: 'core', workItemId: 'task-1', revision: 3, updatedAt: now.toISOString(),
-  runs: [{ runId: 'run_00000000-0000-4000-8000-000000000001', bucketStart: '2026-12-14T00:00:00Z', costMicroUsd: 1_500 }],
+  runs: [{ runId: 'run_00000000-0000-4000-8000-000000000001', bucketStart: '2026-12-14T00:00:00Z', costMicroUsd: 1_500, lateUsageSequence: 2 }],
 }
 
 describe('Work Item AI cost limit domain', () => {
@@ -220,8 +220,8 @@ describe('in-memory Work Item AI cost read progress store', () => {
   test('saves progress only from the revision it was read at, so a check that saved first keeps its progress', async () => {
     const store = new InMemoryAgentRunStore()
     expect(await store.getWorkItemCostReadProgress('workspace-1', 'core', 'task-1')).toBeUndefined()
-    const first = [{ runId: 'run-a', bucketStart: '2026-12-14T00:00:00Z', costMicroUsd: 10 }]
-    const second = [{ runId: 'run-a', bucketStart: '2026-12-14T00:10:00Z', costMicroUsd: 25 }]
+    const first = [{ runId: 'run-a', bucketStart: '2026-12-14T00:00:00Z', costMicroUsd: 10, lateUsageSequence: 0 }]
+    const second = [{ runId: 'run-a', bucketStart: '2026-12-14T00:10:00Z', costMicroUsd: 25, lateUsageSequence: 1 }]
     expect(await store.saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', first, 0)).toBe(true)
     // A concurrent check that also read no progress loses, and the progress saved first stays.
     expect(await store.saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', second, 0)).toBe(false)
@@ -573,11 +573,20 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       { runs: [{ ...checkpoint, costMicroUsd: -1 }] },
       { runs: [{ ...checkpoint, costMicroUsd: 1.5 }] },
       { runs: [checkpoint, checkpoint] },
+      { runs: [checkpoint, { ...checkpoint, lateUsageSequence: undefined }] },
     ]) {
       const corruptClient = createClient([{ Item: { ...progressRow, ...corrupt } }])
       await expect(new DynamoDbAgentRunStore(corruptClient.client, 'AgentRuns')
         .getWorkItemCostReadProgress('workspace-1', 'core', 'task-1'))
         .rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    }
+
+    // A checkpoint without a late usage sequence is left out, so its run is read from its start.
+    const other = { ...checkpoint, runId: 'run_00000000-0000-4000-8000-000000000002' }
+    for (const lateUsageSequence of [undefined, -1, 1.5, '2']) {
+      const unsequenced = createClient([{ Item: { ...progressRow, runs: [{ ...checkpoint, lateUsageSequence }, other] } }])
+      expect(await new DynamoDbAgentRunStore(unsequenced.client, 'AgentRuns').getWorkItemCostReadProgress('workspace-1', 'core', 'task-1'))
+        .toEqual({ revision: 3, runs: [other] })
     }
   })
 
@@ -607,11 +616,12 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     })
 
     // The checkpoints of every run a check reads fit in one row, at the longest run ID, the latest
-    // bucket start, and the largest cost.
+    // bucket start, and the largest cost and late usage sequence.
     const largest = Array.from({ length: WORK_ITEM_AGENT_COST_MAX_RUNS }, (_unused, index) => ({
       runId: `run_ffffffff-ffff-4fff-bfff-${String(index).padStart(12, '0')}`,
       bucketStart: '9999-12-31T23:59:50Z',
       costMicroUsd: Number.MAX_SAFE_INTEGER - index,
+      lateUsageSequence: Number.MAX_SAFE_INTEGER - index,
     }))
     const full = createClient([{}])
     await new DynamoDbAgentRunStore(full.client, 'AgentRuns')
