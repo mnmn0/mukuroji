@@ -11,6 +11,7 @@ import {
   triageConfigurationFixture,
   triageEntryFixtures,
 } from '../src/triage/fixtures'
+import { agentSettingsFixture } from '../src/features/agent-settings/fixtures'
 import { teamWorkItemConfigurationFixture } from '../src/work-items/fixtures'
 
 /** Authenticated browser session used by Team Triage scenarios. */
@@ -27,6 +28,8 @@ type TriageApiState = {
   entries: TriageEntry[]
   /** Number of action requests received after explicit form submission. */
   actionRequests: number
+  /** Last action received, as the browser sent it. */
+  lastAction?: TriageActionInput
   /** Current Team settings returned by the versioned settings endpoint. */
   settings: TriageConfiguration
   /** Number of settings replacement requests received. */
@@ -88,6 +91,9 @@ async function mockTriageApis(page: Page): Promise<TriageApiState> {
         },
       },
     })
+  })
+  await page.route('**/api/teams/core-team/agent-settings', async (route) => {
+    await route.fulfill({ json: { ...structuredClone(agentSettingsFixture), teamId: 'core-team', canManage: false } })
   })
   await page.route('**/api/teams/core-team/triage-settings', async (route) => {
     const request = route.request()
@@ -152,6 +158,7 @@ async function mockTriageApis(page: Page): Promise<TriageApiState> {
     }
     const input = readTriageActionInput(request.postDataJSON())
     state.actionRequests += 1
+    state.lastAction = input
     const updated = applyMockTriageAction(entry, input)
     state.entries[entryIndex] = updated
     await route.fulfill({ json: { entry: structuredClone(updated), replayed: false } })
@@ -175,6 +182,17 @@ function readTriageActionInput(value: unknown): TriageActionInput {
       expectedRevision: value.expectedRevision,
       mode: 'create',
       ...(typeof value.projectId === 'string' ? { projectId: value.projectId } : {}),
+      ...(Array.isArray(value.acceptanceCriteria)
+        ? {
+            acceptanceCriteria: value.acceptanceCriteria.map((criterion: unknown) => {
+              // A malformed criterion fails the scenario instead of vanishing from the assertion.
+              if (!isRecord(criterion) || typeof criterion.text !== 'string') {
+                throw new Error('The Triage E2E acceptance criterion is invalid.')
+              }
+              return { text: criterion.text }
+            }),
+          }
+        : {}),
     }
   }
   if (value.action === 'accept' && value.mode === 'link' && typeof value.workItemId === 'string') {
@@ -293,6 +311,12 @@ test('deep links, roving keyboard navigation, and Create confirmation survive re
     'Requests from this route have no requester-facing status.',
   )
   expect(state.actionRequests).toBe(0)
+  const draftedCriterion = page.getByTestId('triage-action-create').getByRole('textbox', { name: /criterion 1/i })
+  await expect(draftedCriterion).toHaveValue(
+    'What "Workspace provisioning blocks customer launch" asked for is done, and the requester can check it',
+  )
+  await expect(page.getByTestId('triage-agent-delegation')).toContainText('move it to "Ready"')
+  await draftedCriterion.fill('Customers can finish workspace provisioning')
   await page.getByLabel('Project ID').fill('refero')
   await page.getByRole('button', { name: 'Run', exact: true }).click()
 
@@ -304,6 +328,9 @@ test('deep links, roving keyboard navigation, and Create confirmation survive re
     /\/teams\/core-team\/issues\?issueId=triage-created-work-item/,
   )
   expect(state.actionRequests).toBe(1)
+  expect(state.lastAction).toMatchObject({
+    acceptanceCriteria: [{ text: 'Customers can finish workspace provisioning' }],
+  })
   await page.reload()
   await expect(page).toHaveURL(/entryId=triage-chat-1/)
   await expect(page.getByTestId('triage-entry-detail')).toContainText('Accepted')
