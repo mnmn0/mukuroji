@@ -109,7 +109,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    MCP の `get_next_task` はこれに入る候補を `skipped`（reason `cost_limit_exceeded`）にする。金額は返さない。
    Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていて Run がまだ `active` なら「区切りのよい
    ところで handoff を report して Run を終える」と案内する。再送された report の応答は最初の report の時点の Run を
-   持つので、MCP は Run を読み直し、終わった Run には案内しない。この案内は best-effort で、report のあとの判定が
+   持つので、MCP は Run を読み直し、終わった Run と読み直せない Run には案内しない。一覧を作れないとき（印の行や
+   Work Item の Project の読み取りの失敗）は理由を問わず空の一覧を返し、保持中の Run や別 Team の候補選定を
+   止めない。この案内は best-effort で、report のあとの判定が
    期限や予算で数え終わらなかったときや失敗したときは付かない。Public API の report 応答は閉じた schema なので
    field を足さない。
    この一覧は agent が開始の前に候補を外すためだけのもので、開始・再開・引き継ぎは自分で判定するので、印の行の

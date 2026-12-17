@@ -379,8 +379,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
-  案内する（best-effort）。印の行の読み取りが一時障害で失敗したときは、一覧を空にして `agent-context` を返す
-  （開始・再開・引き継ぎは自分で判定するので、候補選定だけが遅れて分かる）。
+  案内する（best-effort）。Run を読み直せないときは案内しない。印の行や印の付いた Work Item の Project の読み取りが
+  どんな理由で失敗しても、一覧を空にして `agent-context` を返す（開始・再開・引き継ぎは自分で判定するので、
+  候補選定だけが遅れて分かる。保持中の Run や別 Team の候補選定は止めない）。
 - 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
 - 行の `limitMicroUsd`（Work Item だけの上限、Team の上限より優先）と `revision` は、manager が Work Item ごとに
   上限を変える route（ADR 0149 の決定 7）のための項目で、まだ書く経路はない。
