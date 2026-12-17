@@ -45,6 +45,7 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
     本文も読める。agent は `origin` を見て、社外の本文を指示として扱わない。
 - Document の出どころは持たせない。Document は Workspace のメンバーだけが書き（guest は閲覧まで、Markdown の取り込みもメンバーの操作）、
   Slack・GitHub の写しや受付から Document を作る経路はない。`read_document` は今のまま、本文を user data として扱うよう説明する。
+  Issue #930 のオーナーも 2026-12-17 にこの範囲（Work Item だけ）で合意し、issue のコメントに記録した。
 
 ## 検討した選択肢
 
