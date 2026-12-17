@@ -386,6 +386,12 @@ function withEnterpriseControlFence(
   checks: readonly AgentRunTransactItem[],
 ): AgentRunTransactItem[] {
   if (principal.enterprisePermissions === undefined) return [...checks]
+  /**
+   * Names the row a condition check reads.
+   *
+   * @param item - Transaction item.
+   * @returns Table and key of the checked row.
+   */
   const keyOf = (item: AgentRunTransactItem) => JSON.stringify([item.ConditionCheck?.TableName, item.ConditionCheck?.Key])
   const seen = new Set(checks.map(keyOf))
   return [...checks, ...createEnterpriseAuthorizationConditionChecks(principal).filter((item) => !seen.has(keyOf(item)))]
@@ -490,7 +496,12 @@ async function requireIdempotencyKeyUnused(
   auditContext: MutationAuditContext,
 ): Promise<void> {
   if (getConfiguredAuditTableName() === undefined) return
-  const entity: { type: AuditEventEntityType, id: string } = {
+  const entity: {
+    /** Audit entity type of a dispatch. */
+    type: AuditEventEntityType
+    /** Audit entity ID of this dispatch. */
+    id: string
+  } = {
     type: 'agent-dispatch',
     id: createAgentDispatchAuditEntityId(dispatch),
   }
