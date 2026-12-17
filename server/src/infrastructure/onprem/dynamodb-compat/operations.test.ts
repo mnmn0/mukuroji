@@ -277,3 +277,60 @@ test('rejects a write planned with two definitions of one table', async () => {
     await pglite.close()
   }
 })
+
+test('rejects a write planned for a table that was created again with the same definition', async () => {
+  const pglite = new PGlite()
+  const other = openEngine(pglite)
+  const store = new PostgresItemStore({
+    query: async (text, params) => (await pglite.query<Record<string, unknown>>(text, [...params])).rows,
+    transaction: (work) => pglite.transaction((transaction) => work({
+      query: async (text, params) => (await transaction.query<Record<string, unknown>>(text, [...params])).rows,
+    })),
+  })
+  const definition = {
+    TableName: 'items',
+    AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+    KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+  }
+  try {
+    await other.execute('CreateTable', definition)
+    const planned = await store.readSchema('items')
+    await other.execute('DeleteTable', { TableName: 'items' })
+    await other.execute('CreateTable', definition)
+
+    const write = store.write([{ schema: planned, itemKey: 'a' }], () => ({ writes: [], result: undefined }))
+    await expect(write).rejects.toMatchObject({ errorName: 'ValidationException' })
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('answers a retried transaction as a replay after its table was deleted or created again', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  const definition = {
+    TableName: 'ledger',
+    AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+    KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+  }
+  const request = {
+    ClientRequestToken: 'lost-response',
+    TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'a' } } } }],
+  }
+  try {
+    await engine.execute('CreateTable', definition)
+    await engine.execute('TransactWriteItems', request)
+    await engine.execute('DeleteTable', { TableName: 'ledger' })
+
+    expect(await engine.execute('TransactWriteItems', request)).toEqual({})
+    await engine.execute('CreateTable', definition)
+    expect(await engine.execute('TransactWriteItems', request)).toEqual({})
+    // The replay writes nothing to the new table.
+    const output = await engine.execute('GetItem', { TableName: 'ledger', Key: { id: { S: 'a' } } })
+    expect(output.Item).toBeUndefined()
+    await expect(engine.execute('TransactWriteItems', { ...request, TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'b' } } } }] }))
+      .rejects.toMatchObject({ errorName: 'IdempotentParameterMismatchException' })
+  } finally {
+    await pglite.close()
+  }
+})

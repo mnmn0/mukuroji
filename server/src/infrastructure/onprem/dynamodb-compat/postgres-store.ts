@@ -395,6 +395,24 @@ export class PostgresItemStore {
   }
 
   /**
+   * Tells whether a request with this token was already committed. A live token of another
+   * request is rejected, as in `write`.
+   *
+   * @param requestToken - ClientRequestToken of the request.
+   * @returns Whether the same request was committed within the token window.
+   */
+  async isCommittedRequest(requestToken: RequestToken): Promise<boolean> {
+    await this.ensureReady()
+    const [stored] = await this.database.query(
+      `select fingerprint from ${TOKENS} where token = $1 and ${LIVE_TOKEN}`,
+      [requestToken.token],
+    )
+    if (!stored) return false
+    if (stored.fingerprint === requestToken.fingerprint) return true
+    throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
+  }
+
+  /**
    * Checks inside a write that each cached schema still matches the stored table, and holds
    * the definition rows until the write ends so a concurrent DeleteTable waits for it.
    *

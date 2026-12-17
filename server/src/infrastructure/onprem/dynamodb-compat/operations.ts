@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { parseItem, validation, type AttributeValue, type Item } from './attribute-value'
 import { DynamoDbCompatError, type CancellationReason } from './errors'
 import {
@@ -223,6 +223,15 @@ export class DynamoDbCompatEngine {
     if (entries.length === 0 || entries.length > 100) {
       throw validation('Member must have length less than or equal to 100 and greater than or equal to 1: TransactItems')
     }
+    const token = optionalString(input, 'ClientRequestToken')
+    const requestToken = token === undefined ? undefined : {
+      token,
+      fingerprint: createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
+      replay: () => undefined,
+    }
+    // A retry of a committed request is answered before its tables are read, so it still
+    // succeeds after a table it wrote has been deleted or created again.
+    if (requestToken && await this.store.isCommittedRequest(requestToken)) return {}
     const writes: PreparedWrite[] = []
     // Every operation on one table is planned with the same definition, read once per request.
     const schemas = new Map<string, TableSchema>()
@@ -244,12 +253,6 @@ export class DynamoDbCompatEngine {
       const id = `${write.schema.name}\u0000${write.itemKey}`
       if (seen.has(id)) throw validation('Transaction request cannot include multiple operations on one item')
       seen.add(id)
-    }
-    const token = optionalString(input, 'ClientRequestToken')
-    const requestToken = token === undefined ? undefined : {
-      token,
-      fingerprint: createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
-      replay: () => undefined,
     }
     await this.store.write(writes, (current) => {
       const itemWrites: ItemWrite[] = []
@@ -478,7 +481,9 @@ export class DynamoDbCompatEngine {
    * @returns Response body.
    */
   private async createTable(input: unknown): Promise<Record<string, unknown>> {
-    const schema = parseTableSchema(input)
+    // Like DynamoDB, each created table gets its own TableId, so a write planned for a deleted
+    // table is not applied to a table created again under the same name and definition.
+    const schema = parseTableSchema({ ...(typeof input === 'object' && input !== null ? input : {}), TableId: randomUUID() })
     await this.store.createTable(schema)
     return { TableDescription: describe(schema) }
   }
