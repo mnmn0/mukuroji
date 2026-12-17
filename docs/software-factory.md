@@ -388,8 +388,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
   案内する（best-effort）。Run を読み直せないときは案内しない。印の行や印の付いた Work Item の Project の読み取りが
-  どんな理由で失敗しても、一覧を空にして `agent-context` を返す（開始・再開・引き継ぎは自分で判定するので、
-  候補選定だけが遅れて分かる。保持中の Run や別 Team の候補選定は止めない）。
+  どんな理由で失敗しても、3秒の期限を過ぎても、一覧を空にして `agent-context` を返す（開始・再開・引き継ぎは
+  自分で判定するので、候補選定だけが遅れて分かる。保持中の Run や別 Team の候補選定は止めない）。一覧は最大
+  1,000 件で切り、MCP が読む応答の上限（2 MiB）を一覧だけで超えないようにする。
 - 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
 - 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team の上限と同じく
   1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が
