@@ -788,10 +788,10 @@ export function createAiAssistanceService(
         draft: modelResult.draft,
         uncertainty: modelResult.uncertainty,
       })
-      const aliasedDraft = redactAiAssistanceDraft(
+      const aliasedDraft = dropUncitedAcceptanceCriteria(redactAiAssistanceDraft(
         output.draft,
         privateIdentifierAliases.textAliases,
-      )
+      ), context.citations)
       const aliasedUncertainty = redactAiAssistanceUncertainty(
         output.uncertainty,
         privateIdentifierAliases.textAliases,
@@ -1809,6 +1809,30 @@ function validateDraftReferences(
     }
   }
   validateDraftAllowedValues(draft, context.allowedValues, request, context.triageSourceRouting)
+}
+
+/**
+ * Drops optional acceptance-criterion suggestions that cite a source outside
+ * the authorized context, so one bad criterion is never shown or stored but
+ * does not discard the rest of the triage draft. Every other field still
+ * fails closed on an unknown citation in {@link validateDraftReferences}.
+ *
+ * @param draft - Redacted model draft.
+ * @param citations - Citations the model was allowed to reference.
+ * @returns The draft without acceptance criteria that cite unknown sources.
+ */
+function dropUncitedAcceptanceCriteria(
+  draft: AiAssistanceDraft,
+  citations: readonly { id: string }[],
+): AiAssistanceDraft {
+  if (draft.kind !== 'triage' || !draft.acceptanceCriteria) return draft
+  const citationIds = new Set(citations.map((citation) => citation.id))
+  return {
+    ...draft,
+    acceptanceCriteria: draft.acceptanceCriteria.filter((criterion) =>
+      criterion.citationIds.every((citationId) => citationIds.has(citationId))
+    ),
+  }
 }
 
 /** Collects all model-generated citation identifiers from a task draft. */

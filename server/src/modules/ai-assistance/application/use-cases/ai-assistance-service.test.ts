@@ -2646,15 +2646,20 @@ describe('createAiAssistanceService', () => {
       outputDraft: {
         kind: 'triage',
         customFields: [],
-        acceptanceCriteria: [{ ...criterion, citationIds: ['S99'] }],
+        acceptanceCriteria: [{ ...criterion, citationIds: ['S1', 'S99'] }, criterion],
       },
     })
-    await expect(uncited.service.generate(
+    const partial = await uncited.service.generate(
       createActor(),
       request,
       uncited.authorization,
       'request-triage-criteria-uncited',
-    )).rejects.toBeInstanceOf(AiAssistanceError)
+    )
+    if (
+      partial.content.availability !== 'available' ||
+      partial.content.draft.kind !== 'triage'
+    ) throw new Error('Expected an available Triage generation.')
+    expect(partial.content.draft.acceptanceCriteria).toEqual([criterion])
   })
 
   test('rejects a triage routing tuple that mixes independently allowed values', async () => {
