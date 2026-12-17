@@ -853,6 +853,8 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   const served = structuredClone(workItems)
   await mockWorkspace(page, served)
   const applies: unknown[] = []
+  const firstApply = { release: () => {} }
+  const firstApplyHeld = new Promise<void>((resolve) => { firstApply.release = resolve })
   await page.route(/\/api\/bulk-operations\/preview$/u, (route) => route.fulfill({
     json: {
       action: { type: 'move', targetProjectId: 'refero' },
@@ -866,7 +868,7 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
     const roadmap = served.find((workItem) => workItem.id === 'roadmap')
     if (roadmap && roadmap.assignedProjectId !== 'refero') Object.assign(roadmap, { assignedProjectId: 'refero', revision: roadmap.revision + 1 })
     // The server saves the move, but the first answer never reaches the browser.
-    if (applies.length === 1) return route.abort('connectionreset')
+    if (applies.length === 1) return firstApplyHeld.then(() => route.abort('connectionreset'))
     return route.fulfill({
       json: {
         action: { type: 'move', targetProjectId: 'refero' },
@@ -892,6 +894,9 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   const preview = page.getByRole('region', { name: '一括操作の事前確認' })
   await preview.getByRole('button', { name: '適用', exact: true }).click()
   await expect.poll(() => applies.length).toBe(1)
+  // While the request is on its way, the controls that would replace it are disabled.
+  await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' })).toBeDisabled()
+  firstApply.release()
 
   // The selection no longer builds the same request, but the unconfirmed one can still be sent.
   await page.getByTestId('plan-row-select').uncheck()
