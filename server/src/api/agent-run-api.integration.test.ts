@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { AGENT_RUN_USAGE_MAX_BUCKETS_PER_RUN, classifyFactoryBoardItem, type AgentRunReportKind, type EnterpriseRoleAssignment, type TeamAgentRunBoardResponse, type TeamAgentRunHistoryResponse, type TeamFactoryAnalyticsResponse } from '@mukuroji/contracts'
+import { AGENT_RUN_USAGE_MAX_BUCKETS_PER_RUN, classifyFactoryBoardItem, type AgentContext, type AgentRunReportKind, type EnterpriseRoleAssignment, type TeamAgentRunBoardResponse, type TeamAgentRunHistoryResponse, type TeamFactoryAnalyticsResponse } from '@mukuroji/contracts'
 import { createApiTestHarness } from './test-support/api-test-harness'
 import { createCanonicalPublicAgentTelemetryService } from './routes/public-agent-telemetry-service'
 import { createCanonicalPublicAgentRunService, createCanonicalPublicWorkItemService } from './api-router'
@@ -40,6 +40,7 @@ import {
 import { resolveDeveloperCredentialPrincipal } from './shared/developer-platform-access'
 import {
   checkWorkItemAgentCostLimitAfterReport,
+  fitCostLimitedWorkItemIds,
   listCostLimitedWorkItemIdsForAgents,
   markWorkItemAgentCostLimitWhenReached,
   WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES,
@@ -4791,6 +4792,32 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     await new Promise((resolve) => setTimeout(resolve, 120))
     expect(started).toBe(startedAtDeadline)
     expect(startedAtDeadline).toBeLessThan(WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
+  })
+
+  test('fits the cost-limited list into the room the rest of the agent context leaves, counting UTF-8 bytes', () => {
+    const context: AgentContext = {
+      schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: ['todo'],
+      resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+      projectAllowedRuntimes: { refero: ['codex'] }, costLimitedWorkItemIds: [],
+    }
+    /**
+     * Measures a response body as the MCP reads it.
+     *
+     * @param value - Response body.
+     * @returns Its UTF-8 length in bytes.
+     */
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
+    const base = bytes(context)
+    // Multibyte characters and escaped quotes count as the bytes they take in the body.
+    const ids = ['課題-一', 'quote-"', '課題-二', 'last']
+    const twoFit = base + bytes(ids[0]) + 1 + bytes(ids[1])
+    const fitted = fitCostLimitedWorkItemIds(context, ids, twoFit)
+    expect(fitted.costLimitedWorkItemIds).toEqual(['課題-一', 'quote-"'])
+    expect(bytes(fitted)).toBe(twoFit)
+    expect(fitCostLimitedWorkItemIds(context, ids, twoFit - 1).costLimitedWorkItemIds).toEqual(['課題-一'])
+    // A context that only fits without the list keeps the rest of it whole.
+    expect(fitCostLimitedWorkItemIds(context, ids, base)).toEqual(context)
+    expect(fitCostLimitedWorkItemIds(context, ids).costLimitedWorkItemIds).toEqual(ids)
   })
 
   test('lifts the mark when a manager raises the Team limit above it, and keeps it when the limit is lowered', async () => {

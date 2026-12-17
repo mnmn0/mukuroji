@@ -271,7 +271,7 @@ Project の管理者は、その Project で任せてよいランタイム（Cla
 Team のエージェント設定に Work Item 1 件あたりの AI の費用の上限（USD）があると、タスクの Run の費用の合計が
 上限に届いた時点で、そのタスクでは新しい Run を始められなくなります。着手・再開・引き継ぎは `cost_limit_exceeded` で
 拒否され、`get_next_task` はそのタスクを候補から外して `skipped` に `cost_limit_exceeded` として示します。
-候補から外すのは目安です。上限に届いたタスクの一覧を読めなかったときや、該当が 1,000 件を超えたときは候補に
+候補から外すのは目安です。上限に届いたタスクの一覧を読めなかったときや、該当が多すぎて一覧に収まらないときは候補に
 残ることがありますが、着手すると `cost_limit_exceeded` で断られます。
 
 - 動いている Run は止まりません。その Run が `report_progress` を呼ぶと結果に `costLimitNotice` が付くので、agent は

@@ -8,7 +8,7 @@ import {
   type StoredAgentRun,
   type WorkItemAgentCostRunCheckpoint,
 } from '../../modules/agent-runs'
-import type { AgentSettings } from '@mukuroji/contracts'
+import type { AgentContext, AgentSettings } from '@mukuroji/contracts'
 import { mapInOrderWithConcurrency } from './agent-run-access'
 import { workItemDependencies } from './app-dependencies'
 
@@ -474,4 +474,38 @@ export async function listCostLimitedWorkItemIdsForAgents(
     return []
   }
   return workItemIds
+}
+
+/**
+ * Largest agent context response body, in bytes, that the cost-limited list may grow to: the MCP reads
+ * at most 2 MiB, and this keeps 64 KiB of that free.
+ */
+export const AGENT_CONTEXT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024 - 64 * 1024
+
+/**
+ * Puts as many cost-limited Work Item IDs into the agent context as fit in its response budget, measured
+ * as the UTF-8 bytes of the JSON body. The rest of the context is kept whole, so a context that only
+ * fits without the list still answers; the list is advisory and starts still check each Work Item.
+ *
+ * @param context - Agent context, whose own list is replaced.
+ * @param workItemIds - Cost-limited Work Item IDs, in the order to keep.
+ * @param maxBytes - Largest response body in bytes.
+ * @returns The context with the IDs that fit, in order.
+ */
+export function fitCostLimitedWorkItemIds(
+  context: AgentContext,
+  workItemIds: string[],
+  maxBytes = AGENT_CONTEXT_MAX_RESPONSE_BYTES,
+): AgentContext {
+  const encoder = new TextEncoder()
+  let bytes = encoder.encode(JSON.stringify({ ...context, costLimitedWorkItemIds: [] })).length
+  const fitted: string[] = []
+  for (const workItemId of workItemIds) {
+    // Each ID adds its JSON string and, after the first, a comma.
+    const added = encoder.encode(JSON.stringify(workItemId)).length + (fitted.length === 0 ? 0 : 1)
+    if (bytes + added > maxBytes) break
+    bytes += added
+    fitted.push(workItemId)
+  }
+  return { ...context, costLimitedWorkItemIds: fitted }
 }

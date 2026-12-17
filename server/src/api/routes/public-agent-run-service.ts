@@ -65,6 +65,7 @@ import { workItemDependencies } from '../shared/app-dependencies'
 import {
   checkWorkItemAgentCostLimitAfterReport,
   enforceWorkItemAgentCostLimit,
+  fitCostLimitedWorkItemIds,
   listCostLimitedWorkItemIdsForAgents,
 } from '../shared/agent-run-cost-limit'
 import {
@@ -1216,7 +1217,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         .filter((policy) => policy.allowedRuntimes.length > 0 &&
           canAccessAssignedProject(principal, permission, policy.projectId, 'viewer'))
         .map((policy) => [policy.projectId, policy.allowedRuntimes]))
-      return {
+      // The list may only take the room the rest of the context leaves in the MCP's response limit.
+      return fitCostLimitedWorkItemIds({
         schemaVersion: settings.schemaVersion,
         teamId: settings.teamId,
         revision: settings.revision,
@@ -1229,8 +1231,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         ...(brief === undefined ? {} : { brief }),
         projectBriefs: settings.projectBriefs,
         projectAllowedRuntimes,
-        costLimitedWorkItemIds,
-      }
+        costLimitedWorkItemIds: [],
+      }, costLimitedWorkItemIds)
     },
   }
 }
