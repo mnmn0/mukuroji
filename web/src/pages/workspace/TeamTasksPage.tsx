@@ -60,7 +60,8 @@ export function TeamTasksPage() {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: plan.retry,
     rows: plan.rows,
-    scopeKey: createPlanScopeKey(scope),
+    // Completed lines come and go with the toggle, so it is part of what the plan shows.
+    viewKey: `${createPlanScopeKey(scope)}\u0000${includeCompleted ? 'with-completed' : 'open'}`,
     t,
   })
   // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.

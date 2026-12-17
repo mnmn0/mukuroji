@@ -91,7 +91,7 @@ export const workItemsMessages = {
   'bulk.archive.description': 'Archive the selected items. You can review every target before applying.',
   'bulk.preview': 'Review changes',
   'bulk.previewing': 'Reviewing...',
-  'bulk.unconfirmedApply': 'The last apply has no confirmed result. Press Apply again to see it, or close it before reviewing a new change.',
+  'bulk.unconfirmedApply': 'The last apply has no confirmed result. Press Apply again to see it. If you close it, you can no longer send this change again to see its result or undo it.',
   'bulk.preview.title': 'Bulk operation preview',
   'bulk.preview.summary': '{valid} of {total} items can be applied.',
   'bulk.apply': 'Apply',

@@ -839,10 +839,13 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   await expect.poll(() => applies.length).toBe(1)
   // While the request is on its way, the controls that would replace it are disabled.
   await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' })).toBeDisabled()
-  // Opening another page while it is on its way asks first too.
-  const leavingWhileSending = page.waitForEvent('dialog')
+  // Closing would drop the request it may need to send again, so it waits for the answer.
+  await expect(preview.getByRole('button', { name: '閉じる', exact: true })).toBeDisabled()
+  // Opening another page while it is on its way asks first too. The dialog is dismissed as soon as
+  // it opens, since the click does not settle while it is up.
+  const leavingWhileSending = page.waitForEvent('dialog').then((dialog) => dialog.dismiss())
   await page.getByTestId('plan-row').first().click()
-  await (await leavingWhileSending).dismiss()
+  await leavingWhileSending
   await expect(page).toHaveURL(/\/teams\/core-team\/tasks/)
   firstApply.release()
 
@@ -858,11 +861,13 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   await expect(toolbar.getByRole('button', { name: '一括編集', exact: true })).toBeDisabled()
   await page.getByTestId('plan-row-select').uncheck()
   // Opening another page asks first, as the request would be lost; staying keeps it.
-  const leaving = page.waitForEvent('dialog')
+  const leaving = page.waitForEvent('dialog').then(async (dialog) => {
+    const message = dialog.message()
+    await dialog.dismiss()
+    return message
+  })
   await page.getByTestId('plan-row').first().click()
-  const dialog = await leaving
-  expect(dialog.message()).toContain('適用結果をまだ確かめていません')
-  await dialog.dismiss()
+  expect(await leaving).toContain('適用結果をまだ確かめていません')
   await expect(page).toHaveURL(/\/teams\/core-team\/tasks/)
   await preview.getByRole('button', { name: '適用', exact: true }).click()
   await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
