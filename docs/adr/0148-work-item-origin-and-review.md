@@ -40,8 +40,8 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
   - メンバーが書いた Work Item には `409 WorkItemOriginNotExternal`。すでに確かめた Work Item をもう一度確かめても、最初の記録を残す。
 - Team の Agent settings に `requireOriginReview`（既定 off）を足す。on の Team では、`origin` が社外で `review` がない Work Item を
   新しい Run を始める `start_task`・`resume_task`・期限切れ Run の引き継ぎが `409 not_ready`（pointer `/origin`）で断り、
-  `get_next_task` は新規・再開のどちらの候補からも外して `not_ready` として返す（`skipped` は既存の上限どおり最大 5 件なので、
-  それより多く外したときは全部は並ばない）。Agent context（`GET /api/v1/agent-context`）
+  `get_next_task` は新規・再開のどちらの候補からも外して `not_ready` として返す（`skipped` は既存の上限どおり `resume_unchecked` を除いて
+  最大 5 件なので、それより多く外したときは全部は並ばない）。Agent context（`GET /api/v1/agent-context`）
   にも同じ値を出す。Workspace の既定には足さない。
   - 止めるのは agent が着手することで、本文の読み取りは止めない。閲覧できる agent は `get_task` で ID を指定すれば未確認の
     本文も読める。agent は `origin` を見て、社外の本文を指示として扱わない。
