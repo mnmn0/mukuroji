@@ -115,6 +115,7 @@ export const aiAssistanceMessages = {
   'ai.triage.field.assignee': '担当者',
   'ai.triage.field.team': 'チーム',
   'ai.triage.field.project': 'プロジェクト',
+  'ai.triage.field.acceptanceCriterion': '受け入れ条件 · {number}',
   'ai.triage.field.customField': 'カスタムフィールド · {fieldId}',
   'ai.triage.field.notSet': '未設定',
   'ai.triage.empty': '適用できるフィールド提案はありません。',

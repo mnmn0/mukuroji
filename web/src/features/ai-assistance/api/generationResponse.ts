@@ -105,6 +105,7 @@ function hasKnownDraftFields(draft: AiAssistanceDraft): boolean {
         'teamId',
         'projectId',
         'customFields',
+        'acceptanceCriteria',
       ]) &&
         hasKnownOptionalSuggestedValue(draft.title) &&
         hasKnownOptionalSuggestedValue(draft.description) &&
@@ -119,7 +120,8 @@ function hasKnownDraftFields(draft: AiAssistanceDraft): boolean {
             'reason',
             'confidence',
             'citationIds',
-          ]))
+          ])) &&
+        (draft.acceptanceCriteria ?? []).every(hasKnownSuggestedValueFields)
     case 'summary':
       return hasOnlyKnownKeys(draft, ['kind', 'overview', 'decisions', 'actions', 'risks']) &&
         hasKnownBriefItemFields(draft.overview) &&
