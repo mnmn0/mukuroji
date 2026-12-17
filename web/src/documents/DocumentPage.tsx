@@ -2173,7 +2173,7 @@ export function DocumentScreen({
               Object.fromEntries(
                 Object.entries(current).filter(([entryKey]) => entryKey !== key),
               ))
-            throw new Error(t(messageKeys.linkError))
+            throw new Error(t(messageKeys.linkError), { cause: error })
           }
           failLink(
             latest,
