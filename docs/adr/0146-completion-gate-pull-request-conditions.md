@@ -34,7 +34,8 @@ agent の自己申告だけで Work Item を完了にできる。
   直前に確かめていても `unavailable` とする。
 - その場で読むのは完了の判定のときだけで、Public API の `GET .../completion-gate` と MCP の `get_task` の
   `completionGate` の表示は、Web の照会と同じく保存済みの状態を使い、1 Work Item に 1 分 1 回の claim を守る。
-  完了の権限がない人が表示を繰り返しても、Workspace の接続で provider を読む回数は増えない。接続を外した、または接続が repository を
+  表示でも、未取得または古い状態があれば claim を取ったうえで provider を読むが、表示を繰り返しても 1 Work Item に
+  1 分 1 回を超えて読むことはない。完了でその場で読むのは、接続を外した、または接続が repository を
   読めなくなった直後に、外す前の照会結果で完了できないようにするため。
 - 照会できないときは閉じる側に倒す（`reason: "unavailable"`）。対象は、未確認の pull request が 1 件でもある
   （`repository-not-allowed`、`no-connector`、`not-accessible`、`unsupported-provider`、`unavailable`）、
@@ -79,8 +80,8 @@ agent の自己申告だけで Work Item を完了にできる。
   pull request の条件が `unavailable` になり、`required` なら manager の override が要る。
 - Public API の `WorkItemCompletionGateConditionStatus.condition` の enum が広がる（説明に「条件は増える」と書いてある）。
 - `required` か `warn` の pull request 条件がある Team では、完了の更新のたびに provider を読み、その分だけ遅くなる
-  （1 回 8 秒まで、ADR 0103）。完了は Work Item を更新できる人か agent が 1 件ずつ行い、表示は claim の間隔を守るので、
-  provider の rate limit への影響は完了の回数に比例するだけにとどまる。
+  （1 回 8 秒まで、ADR 0103）。provider の rate limit への影響は、完了の回数に比例する分と、表示・Web の照会で
+  1 Work Item に 1 分 1 回までの分の和になる。完了は Work Item を更新できる人か agent が 1 件ずつ行う。
 - 完了の書き込みに載せる report generation の condition check は、親の完了で子の revision を確かめる condition check の
   上限（70 件）の外に取る。PR の条件を足しても、子の revision の照合が外れる境目は変わらない。
 - Agent Run の table に Work Item ごとの行が 1 種類増える。Workspace ID を持つので tenant の export・削除の対象になり、
