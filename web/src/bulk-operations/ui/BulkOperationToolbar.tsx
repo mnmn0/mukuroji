@@ -212,15 +212,16 @@ export function BulkOperationToolbar({
     visibleItems.every((item) => selectedKeySet.has(item.selectionKey))
   const someVisibleSelected = visibleItems.some((item) => selectedKeySet.has(item.selectionKey))
 
-  // Leaving the page would drop the only copy of a request whose answer never arrived, so the
-  // browser asks first while one is kept.
+  // Leaving the page would drop the only copy of a request that is on its way or whose answer never
+  // arrived, so the browser asks first while one is kept.
+  const guardingApply = unconfirmedApply || (keepUnconfirmedApply && busyState === 'apply')
   useEffect(() => {
-    if (!unconfirmedApply) return undefined
+    if (!guardingApply) return undefined
     /** Asks the browser to confirm leaving the page. */
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [unconfirmedApply])
+  }, [guardingApply])
 
   useEffect(() => {
     if (selectAllRef.current) {
@@ -366,6 +367,8 @@ export function BulkOperationToolbar({
     }
 
     setBusyState('apply')
+    // The page guards leaving from the moment the request is sent, as its answer may never arrive.
+    if (keepUnconfirmedApply) onUnconfirmedApplyChange?.(true)
     setErrorMessage(undefined)
     try {
       const nextOperation = await onApply(previewedRequest, activePreview)
