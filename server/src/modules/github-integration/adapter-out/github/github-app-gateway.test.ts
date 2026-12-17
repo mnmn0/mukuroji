@@ -275,7 +275,56 @@ test('revokes the installation token that can write when the read token cannot b
 
   await expect(gateway.readRepositoryName({ installationId: '7', repositoryId: '42', repository: 'acme/app' }))
     .rejects.toMatchObject({ code: 'GitHubRequestRejected' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
   expect(revoked).toEqual(['token ghs_granted'])
+})
+
+test('mints later read tokens with read permissions directly, learning them again when they stop working', async () => {
+  let now = Date.parse('2026-11-28T01:00:00Z')
+  let grantedPermissions: Record<string, string> = { contents: 'write', metadata: 'read' }
+  const minted: unknown[] = []
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) {
+      const scope: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+      minted.push(scope)
+      const asked = typeof scope === 'object' && scope !== null && 'permissions' in scope && typeof scope.permissions === 'object'
+        ? scope.permissions
+        : undefined
+      // GitHub refuses a permission the installation no longer has.
+      if (asked !== null && asked !== undefined && Object.keys(asked).some((name) => !(name in grantedPermissions))) {
+        return json(422, { message: 'The permissions requested are not granted to this installation.' })
+      }
+      return json(201, {
+        token: scope === undefined ? 'ghs_granted' : 'ghs_read',
+        expires_at: new Date(now + 60 * 60_000).toISOString(),
+        permissions: scope === undefined ? grantedPermissions : asked,
+      })
+    }
+    if (init.method === 'DELETE') return new Response(null, { status: 204 })
+    return json(200, { id: 42, full_name: 'acme/app', private: true })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => now)
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([undefined, { permissions: { contents: 'read', metadata: 'read' } }])
+
+  // Once the cached token expires, the next read token is minted with read permissions only.
+  minted.length = 0
+  now += 2 * 60 * 60_000
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([{ permissions: { contents: 'read', metadata: 'read' } }])
+
+  // After the installation gives up a permission, the permissions are learned again.
+  minted.length = 0
+  now += 2 * 60 * 60_000
+  grantedPermissions = { metadata: 'read', issues: 'write' }
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([
+    { permissions: { contents: 'read', metadata: 'read' } },
+    undefined,
+    { permissions: { metadata: 'read', issues: 'read' } },
+  ])
 })
 
 test('sends a repository dispatch to the name its repository ID has now', async () => {
