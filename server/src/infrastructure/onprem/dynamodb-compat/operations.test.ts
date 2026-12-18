@@ -450,6 +450,20 @@ test('counts an item and its local index entry together against 400 KB', async (
     // Without the local index key the item has no entry there and fits.
     const { at: _at, ...withoutIndexKey } = item
     await engine.execute('PutItem', { TableName: 'indexed', Item: withoutIndexKey })
+
+    // Two local indexes: each pair fits, but the item and both entries together do not.
+    await engine.execute('CreateTable', {
+      ...table('two-indexes', true),
+      AttributeDefinitions: [...table('two-indexes', true).AttributeDefinitions, { AttributeName: 'due', AttributeType: 'S' }],
+      LocalSecondaryIndexes: [
+        { IndexName: 'AtIndex', KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'at', KeyType: 'RANGE' }], Projection: { ProjectionType: 'ALL' } },
+        { IndexName: 'DueIndex', KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'due', KeyType: 'RANGE' }], Projection: { ProjectionType: 'ALL' } },
+      ],
+    })
+    const both = { ...item, due: { S: '2027' }, body: { S: 'x'.repeat(150 * 1024) } }
+    await expect(engine.execute('PutItem', { TableName: 'two-indexes', Item: both })).rejects.toMatchObject({ errorName: 'ValidationException' })
+    await expect(engine.execute('TransactWriteItems', { TransactItems: [{ Put: { TableName: 'two-indexes', Item: both } }] }))
+      .rejects.toMatchObject({ errorName: 'TransactionCanceledException', cancellationReasons: [{ Code: 'ValidationError' }] })
   } finally {
     await pglite.close()
   }

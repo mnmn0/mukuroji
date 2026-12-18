@@ -615,13 +615,14 @@ function toItemWrite(write: PreparedWrite, item: Item | undefined): ItemWrite {
   // An update can give an index key attribute a wrong type, so the new item is checked here,
   // where a transaction still reports it as the reason of this action.
   if (item) {
-    const size = itemSize(item)
+    // DynamoDB counts an item and all its local index entries together against 400 KB.
+    let size = itemSize(item)
     for (const index of write.schema.indexes.values()) {
       const entry = readIndexEntry(index.name, index.key, item)
-      // DynamoDB counts an item and its entry in each local index together against 400 KB.
-      if (!index.global && entry && size + itemSize(projectIndexItem(write.schema, index, item)) > MAX_ITEM_BYTES) {
-        throw validation('Item size has exceeded the maximum allowed size: the item and its local secondary index entry are larger than 400 KB')
-      }
+      if (!index.global && entry) size += itemSize(projectIndexItem(write.schema, index, item))
+    }
+    if (size > MAX_ITEM_BYTES) {
+      throw validation('Item size has exceeded the maximum allowed size: the item and its local secondary index entries are larger than 400 KB')
     }
   }
   return { schema: write.schema, itemKey: write.itemKey, item }
