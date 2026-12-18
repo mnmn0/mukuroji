@@ -79,9 +79,13 @@ agent の自己申告だけで Work Item を完了にできる。
 - Workspace に GitHub の接続がない、または Team の `artifactRepositories` の外の repository を報告した Work Item は、
   pull request の条件が `unavailable` になり、`required` なら manager の override が要る。
 - Public API の `WorkItemCompletionGateConditionStatus.condition` の enum が広がる（説明に「条件は増える」と書いてある）。
+- pull request の条件を扱わない版（#929 より前）は切り戻し先にしない。新しい条件のキーを一度保存した
+  Work Item configuration の行は、値を `off` にしてもキーが残り、その版では読めない（未 deploy なので互換は持たせない）。
 - `required` か `warn` の pull request 条件がある Team では、完了の更新のたびに provider を読み、その分だけ遅くなる
   （1 回 8 秒まで、ADR 0103）。provider の rate limit への影響は、完了の回数に比例する分と、表示・Web の照会で
   1 Work Item に 1 分 1 回までの分の和になる。完了は Work Item を更新できる人か agent が 1 件ずつ行う。
+  1 分 1 回は照会の claim の上限で、1 回の照会は報告された pull request ごとに pull request・check（status と
+  check runs）・review を別々の request で読むので、provider への request 数は claim の回数より多い。
 - 完了の書き込みに載せる report generation の condition check は、親の完了で子の revision を確かめる condition check の
   上限（70 件）の外に取る。PR の条件を足しても、子の revision の照合が外れる境目は変わらない。
 - Agent Run の table に Work Item ごとの行が 1 種類増える。Workspace ID を持つので tenant の export・削除の対象になり、
