@@ -235,7 +235,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   Run の範囲（終わった Run は開始から終了まで）に限られ、その費用は Run の一覧に Run ごとに出るので誰の Run かが分かる。
   manager は上限をその費用より上に上げるか、Team の上限を外せば Run を再び始められる（決定 7 の Work Item ごとの
   上限は後続の PR）。今の担当者が自分の Run で同じことをできるのと同じ信頼で、usage の推定表示や Project 予算の
-  閾値通知（ADR 0105・0119）も同じ申告を使うので、受け入れる。
+  閾値通知（ADR 0105・0119）も同じ送られた値を使うので、受け入れる。
 - Work Item の Run は eventual consistency の GSI で一覧する。一覧の最初の page は最新の Run を強整合の最新 Run の行
   から補うが、それより前の Run は補わない。作られた直後の Run がまだ索引にないと、その Run の保存済みの usage は
   その判定で数えない。Work Item は active な Run を1つしか持たない（claim）ので、ある Run の次の Run の開始・再開・
