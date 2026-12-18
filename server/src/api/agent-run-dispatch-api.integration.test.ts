@@ -19,6 +19,7 @@ import {
   type GitHubRepositoryLinkRecord,
 } from '../modules/github-integration'
 import { normalizeAuditEvent, type AuditEventV1 } from '../modules/audit'
+import { decideAgentDispatchSendBefore } from './routes/web-agent-run-dispatch-service'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
@@ -797,6 +798,16 @@ describe('Agent dispatch', () => {
     expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'sending' })
   })
 
+  test('decides the deadline from the time the Lambda invocation has left', () => {
+    const now = Date.parse('2026-12-18T00:00:00Z')
+    // 20 seconds left: 10 for the POST and 3 for the record leave 7 to start it.
+    expect(decideAgentDispatchSendBefore(now, 20_000).getTime()).toBe(now + 7_000)
+    // Authentication already took 6 seconds: the POST must start within 1.
+    expect(decideAgentDispatchSendBefore(now, 14_000).getTime()).toBe(now + 1_000)
+    // Outside Lambda the request counts from its start.
+    expect(decideAgentDispatchSendBefore(now, undefined).getTime()).toBe(now + 7_000)
+  })
+
   test('gives GitHub a deadline that leaves time to record the outcome', async () => {
     const { store } = configureDispatch()
     const dispatcher = getTestAppDependencies().workItems.githubIntegration.dispatcher
@@ -1034,7 +1045,7 @@ describe('Agent dispatch', () => {
     const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
     process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
     try {
-      const { store, sent } = configureDispatch()
+      const { store, sent } = configureDispatch({ links: [link('42', 'acme/app'), link('43', 'acme/lib')] })
       // Audit events as the audit table keeps them: one per event ID, written only once.
       const events = new Map<string, AuditEventV1>()
       const commit = store.commit.bind(store)
@@ -1054,6 +1065,10 @@ describe('Agent dispatch', () => {
       const expired = await postDispatch('key-1')
       expect(expired.status).toBe(409)
       expect(await expired.json()).toMatchObject({ code: 'IdempotencyKeyExpired' })
+      // The same key for another repository is another request, even after the row expired.
+      const other = await postDispatch('key-1', { repositoryId: '43' })
+      expect(other.status).toBe(409)
+      expect(await other.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
       expect(sent).toHaveLength(1)
     } finally {
       if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME

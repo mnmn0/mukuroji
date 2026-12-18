@@ -29,6 +29,7 @@ import {
 import { answerWebAgentRunReport } from './web-agent-run-answer-service'
 import {
   createWebAgentRunDispatch,
+  decideAgentDispatchSendBefore,
   getWebAgentRunDispatchOptions,
   readAgentDispatchIdempotencyKey,
 } from './web-agent-run-dispatch-service'
@@ -41,6 +42,23 @@ const defaultHistoryPageSize = 20
 
 /** Default number of reports read for a Work Item's discussion. */
 const defaultReportPageSize = 100
+
+/**
+ * Reads how long the Lambda invocation serving the request has left, from the context the Hono
+ * Lambda adapter puts in the environment. The Bun development server has none.
+ *
+ * @param env - Hono environment of the request.
+ * @returns Remaining milliseconds, or undefined outside Lambda.
+ */
+function readLambdaRemainingMilliseconds(env: unknown): number | undefined {
+  if (typeof env !== 'object' || env === null || !('lambdaContext' in env)) return undefined
+  const context: unknown = env.lambdaContext
+  if (typeof context !== 'object' || context === null || !('getRemainingTimeInMillis' in context)) return undefined
+  const read: unknown = context.getRemainingTimeInMillis
+  if (typeof read !== 'function') return undefined
+  const remaining: unknown = read.call(context)
+  return typeof remaining === 'number' && Number.isFinite(remaining) ? remaining : undefined
+}
 
 /** HTTP status of each dispatch failure; the domain error carries only the code. */
 const AGENT_DISPATCH_STATUS_BY_CODE = {
@@ -166,6 +184,8 @@ export function registerAgentRunRoutes(routeApp: Hono): void {
   })
 
   routeApp.post('/api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches', async (c) => {
+    // Measured first, so authentication and parsing count against the time left to send.
+    const sendBefore = decideAgentDispatchSendBefore(Date.now(), readLambdaRemainingMilliseconds(c.env))
     const accessToken = readBearerAccessToken(c)
     if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
     try {
@@ -179,6 +199,7 @@ export function registerAgentRunRoutes(routeApp: Hono): void {
         body,
         idempotencyKey,
         createRequestMutationContext(c, principal.directoryId, principal.actorId, principal.userKey, body, idempotencyKey),
+        sendBefore,
       ), 201)
     } catch (error) {
       return toAgentRunErrorResponse(c, error)
