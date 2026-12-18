@@ -14,7 +14,7 @@ import { useState } from 'react'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import type { AiAssistanceController } from '../../features/ai-assistance/mutations/useAiAssistanceController'
 import { aiTriageGenerationFixture } from '../../features/ai-assistance/fixtures'
-import { agentSettingsConfigurationFixture } from '../../features/agent-settings/fixtures'
+import { agentSettingsConfigurationFixture, agentSettingsFixture } from '../../features/agent-settings/fixtures'
 import { createTranslator } from '../../shared/i18n/i18n'
 import {
   triageConfigurationFixture,
@@ -87,6 +87,7 @@ const meta = {
     onViewChange: fn(),
     routeView: 'queue',
     workItemConfiguration: agentSettingsConfigurationFixture,
+    agentSettings: agentSettingsFixture,
     selectedEntry: entryViews[0],
     t: createTranslator('en'),
     teamId: 'core-team',
@@ -118,6 +119,118 @@ export const Default: Story = {
     await expect(canvas.getByTestId('triage-action-create')).toBeVisible()
     await expect(canvas.getByTestId('triage-requester-outcome')).toBeVisible()
     await expect(onAction).not.toHaveBeenCalled()
+  },
+}
+
+/**
+ * 起票 starts with acceptance criteria drafted from the request and says whether an agent can take
+ * the Work Item; the edited criteria go with the decision.
+ */
+export const CreateWithCriteriaDraft: Story = {
+  args: {
+    workItemConfiguration: {
+      ...agentSettingsConfigurationFixture,
+      workflow: {
+        ...agentSettingsConfigurationFixture.workflow,
+        transitions: [{ fromStatusId: 'backlog', toStatusId: 'ready' }],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    const criterion = form.getByRole('textbox', { name: /Criterion 1/ })
+    await expect(criterion).toHaveValue(
+      'What "Workspace provisioning blocks customer launch" asked for is done, and the requester can check it',
+    )
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('move it to "Ready"')
+    await userEvent.click(form.getByRole('button', { name: /Remove: Criterion 1/ }))
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+    await userEvent.click(form.getByRole('button', { name: 'Add criterion' }))
+    await userEvent.type(form.getByRole('textbox', { name: /Criterion 1/ }), 'Customers finish provisioning')
+    onAction.mockClear()
+    await userEvent.click(canvas.getByRole('button', { name: 'Run' }))
+    await expect(onAction).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ acceptanceCriteria: [{ text: 'Customers finish provisioning', satisfied: false }] }),
+    )
+  },
+}
+
+/** Typing into the Team's criteria field counts as criteria for the agent check. */
+export const CreateWithCriteriaField: Story = {
+  args: {
+    workItemConfiguration: {
+      ...agentSettingsConfigurationFixture,
+      workflow: {
+        ...agentSettingsConfigurationFixture.workflow,
+        transitions: [{ fromStatusId: 'backlog', toStatusId: 'ready' }],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    await userEvent.click(form.getByRole('button', { name: /Remove: Criterion 1/ }))
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+    await userEvent.type(form.getByRole('textbox', { name: /Definition of done/ }), 'Customers finish provisioning')
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('move it to "Ready"')
+    await userEvent.clear(form.getByRole('textbox', { name: /Definition of done/ }))
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+  },
+}
+
+/** A criteria field that leaves with the Type comes back empty, and the agent check follows it. */
+export const CreateWithCriteriaFieldTypeSwitch: Story = {
+  args: {
+    workItemConfiguration: {
+      ...agentSettingsConfigurationFixture,
+      workflow: {
+        ...agentSettingsConfigurationFixture.workflow,
+        transitions: [{ fromStatusId: 'backlog', toStatusId: 'ready' }],
+      },
+      workItemTypes: [
+        {
+          ...DEFAULT_WORK_ITEM_TYPE,
+          customFieldIds: ['definition-of-done'],
+          defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
+        },
+        {
+          ...DEFAULT_WORK_ITEM_TYPE,
+          customFieldIds: [],
+          defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
+          id: 'bug',
+          name: 'Bug',
+          sortOrder: 1,
+        },
+      ],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    await userEvent.click(form.getByRole('button', { name: /Remove: Criterion 1/ }))
+    await userEvent.type(form.getByRole('textbox', { name: /Definition of done/ }), 'Customers finish provisioning')
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('move it to "Ready"')
+    const typeSelect = form.getByRole('combobox', { name: 'Work Item Type' })
+    await userEvent.selectOptions(typeSelect, 'bug')
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+    await userEvent.selectOptions(typeSelect, DEFAULT_WORK_ITEM_TYPE.id)
+    await expect(form.getByRole('textbox', { name: /Definition of done/ })).toHaveValue('')
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('the draft has none')
+  },
+}
+
+/** An agent cannot take the Work Item because the Team stopped new runs. */
+export const CreateWhileRunsStopped: Story = {
+  args: { agentSettings: { ...agentSettingsFixture, acceptNewRuns: false }, explicitEntryId: 'triage-chat-1' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    await expect(canvas.getByTestId('triage-agent-delegation')).toHaveTextContent('stopped new runs')
   },
 }
 
@@ -234,7 +347,7 @@ export const CustomerRequestAssociationError: Story = {
 }
 
 const onAiTriageAction = fn(async () => triageEntryFixtures[0] ?? Promise.reject(new Error('Missing fixture')))
-const onTeamTriageAiGenerate = fn(async (input: GenerateAiAssistanceRequest) => {
+const onTeamTriageAiGenerate = fn(async (input: GenerateAiAssistanceRequest): Promise<AiAssistanceGeneration> => {
   void input
   return aiTriageGenerationFixture
 })
@@ -307,6 +420,94 @@ export const AiDraftRoutingReplacementConfirmation: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Use in Accept / Assign form' }))
     await userEvent.click(canvas.getByRole('button', { name: 'Replace with AI draft' }))
     await expect(canvas.getByRole('textbox', { name: 'Owner user ID' })).toHaveValue('member-ada')
+  },
+}
+
+/** AI-suggested acceptance criteria replace the edited 起票 criteria only after the operator confirms. */
+export const AiDraftCriteriaAdoption: Story = {
+  args: {
+    accessToken: 'storybook-access-token',
+    onAction: onAiTriageAction,
+  },
+  render: (args) => <AiTriageWorkbenchStory {...args} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    onAiTriageAction.mockClear()
+    onTeamTriageAiGenerate.mockImplementationOnce(async () => ({
+      ...aiTriageGenerationFixture,
+      content: {
+        ...aiTriageGenerationFixture.content,
+        draft: {
+          kind: 'triage',
+          customFields: [],
+          acceptanceCriteria: [{
+            value: 'Customers can finish Workspace provisioning',
+            reason: 'The source says provisioning blocks the launch.',
+            confidence: 'high',
+            citationIds: ['citation-triage-1'],
+          }],
+        },
+      },
+    }))
+
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    await userEvent.clear(form.getByRole('textbox', { name: /Criterion 1/ }))
+    await userEvent.type(form.getByRole('textbox', { name: /Criterion 1/ }), 'Typed by hand')
+    await userEvent.click(canvas.getByRole('button', { name: 'Generate draft' }))
+    await expect(canvas.getByText('Acceptance criterion · 1')).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Use in Accept / Assign form' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Replace with AI draft' }))
+    await expect(form.getByRole('textbox', { name: /Criterion 1/ }))
+      .toHaveValue('Customers can finish Workspace provisioning')
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Run' }))
+    await expect(onAiTriageAction).toHaveBeenCalledWith(
+      'triage-chat-1',
+      expect.objectContaining({
+        action: 'accept',
+        mode: 'create',
+        acceptanceCriteria: [{ text: 'Customers can finish Workspace provisioning', satisfied: false }],
+      }),
+    )
+  },
+}
+
+/** A draft with an owner opens Assign as before; its criteria wait for 起票. */
+export const AiDraftCriteriaWithOwner: Story = {
+  args: {
+    accessToken: 'storybook-access-token',
+    onAction: onAiTriageAction,
+  },
+  render: (args) => <AiTriageWorkbenchStory {...args} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const content = aiTriageGenerationFixture.content
+    onTeamTriageAiGenerate.mockImplementationOnce(async () => ({
+      ...aiTriageGenerationFixture,
+      content: {
+        ...content,
+        draft: {
+          ...content.draft,
+          acceptanceCriteria: [{
+            value: 'Customers can finish Workspace provisioning',
+            reason: 'The source says provisioning blocks the launch.',
+            confidence: 'high',
+            citationIds: ['citation-triage-1'],
+          }],
+        },
+      },
+    }))
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Generate draft' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Use in Accept / Assign form' }))
+    await expect(canvas.getByRole('textbox', { name: 'Owner user ID' })).toHaveValue('member-ada')
+    await expect(canvas.queryByTestId('triage-action-create')).toBeNull()
+
+    await userEvent.click(canvas.getByRole('button', { name: /Create/ }))
+    const form = within(canvas.getByTestId('triage-action-create'))
+    await expect(form.getByRole('textbox', { name: /Criterion 1/ }))
+      .toHaveValue('Customers can finish Workspace provisioning')
   },
 }
 

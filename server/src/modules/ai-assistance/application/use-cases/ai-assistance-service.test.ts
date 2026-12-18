@@ -2608,6 +2608,60 @@ describe('createAiAssistanceService', () => {
     expect(harness.gatewayInputs[0]?.allowedValues.assigneeUserIds).toEqual([providerAlias])
   })
 
+  test('returns suggested acceptance criteria and checks their citations', async () => {
+    const criterion = {
+      value: 'Customers can sign in again',
+      reason: 'The request asks for sign-in to work again.',
+      confidence: 'high' as const,
+      citationIds: ['S1'],
+    }
+    const request: GenerateAiAssistanceRequest = {
+      task: 'triage',
+      locale: 'en',
+      source: {
+        type: 'triage-entry',
+        teamId: 'team-1',
+        triageEntryId: 'triage-1',
+        expectedRevision: 1,
+      },
+    }
+    const harness = createHarness({
+      outputDraft: { kind: 'triage', customFields: [], acceptanceCriteria: [criterion] },
+    })
+
+    const generation = await harness.service.generate(
+      createActor(),
+      request,
+      harness.authorization,
+      'request-triage-criteria',
+    )
+
+    if (
+      generation.content.availability !== 'available' ||
+      generation.content.draft.kind !== 'triage'
+    ) throw new Error('Expected an available Triage generation.')
+    expect(generation.content.draft.acceptanceCriteria).toEqual([criterion])
+
+    const uncited = createHarness({
+      outputDraft: {
+        kind: 'triage',
+        customFields: [],
+        acceptanceCriteria: [{ ...criterion, citationIds: ['S1', 'S99'] }, criterion],
+      },
+    })
+    const partial = await uncited.service.generate(
+      createActor(),
+      request,
+      uncited.authorization,
+      'request-triage-criteria-uncited',
+    )
+    if (
+      partial.content.availability !== 'available' ||
+      partial.content.draft.kind !== 'triage'
+    ) throw new Error('Expected an available Triage generation.')
+    expect(partial.content.draft.acceptanceCriteria).toEqual([criterion])
+  })
+
   test('rejects a triage routing tuple that mixes independently allowed values', async () => {
     const harness = createHarness({
       assigneeUserIds: ['assignee@example.com'],
