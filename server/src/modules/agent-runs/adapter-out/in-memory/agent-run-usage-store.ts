@@ -11,6 +11,7 @@ import {
   agentUsagePartition,
   agentUsageRecordKey,
   AGENT_USAGE_MAX_SCANNED_BUCKETS_FACTOR,
+  compareAgentUsageRecordKeys,
   type AgentRunUsageStore,
   type AgentUsageBucketPage,
   type AgentUsageCostPage,
@@ -100,8 +101,9 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
     let costMicroUsd = 0
     for (const [key, bucket] of this.buckets) {
       if (!key.startsWith(prefix) || bucket.instanceIdHash !== instanceIdHash) continue
-      // Like a read that continues after a start key, the rows up to that key are left out.
-      if (afterRecordKey !== undefined && key.slice(prefix.length) <= afterRecordKey) continue
+      // Like a read that continues after a start key, the rows up to that key are left out, in the
+      // UTF-8 byte order DynamoDB resumes a query by.
+      if (afterRecordKey !== undefined && compareAgentUsageRecordKeys(key.slice(prefix.length), afterRecordKey) <= 0) continue
       if (bucket.bucketStart >= from && (until === undefined || bucket.bucketStart < until)) costMicroUsd += bucket.costMicroUsd
     }
     yield { costMicroUsd }

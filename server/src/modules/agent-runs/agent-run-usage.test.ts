@@ -666,18 +666,26 @@ describe('agent usage stores', () => {
     const sent = queries.length
     expect(await collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:05:00Z'))).toEqual([])
     expect(queries).toHaveLength(sent)
-    // A page that ends on a key of another partition, without a sort key, or on a key without a bucket
-    // start, cannot be read on from.
+    // A page that ends on a key of another partition, without a sort key, on a key without a bucket
+    // start, or on a bucket start off the bucket boundary, cannot be read on from: a check would save
+    // that start as its progress, which the reader of the progress row rejects (ADR 0149).
     for (const LastEvaluatedKey of [
       { directoryTeamId: 'ws#agent-usage#member#other', recordKey: firstPageEnd },
       { directoryTeamId: partition },
       { directoryTeamId: partition, recordKey: 'no-bucket' },
       { directoryTeamId: partition, recordKey: `#${other}#m` },
+      { directoryTeamId: partition, recordKey: `2026-11-22T17:05:05Z#${other}#m` },
+      { directoryTeamId: partition, recordKey: `2026-11-22T17:05:10.000Z#${other}#m` },
     ]) {
       pages = [{ Items: [], LastEvaluatedKey }]
       await expect(collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', undefined)))
         .rejects.toMatchObject({ category: 'temporarily_unavailable' })
     }
+    // A row of the instance whose own bucket start is off the boundary is not counted either: the next
+    // read would resume from a bucket start the progress row cannot hold.
+    pages = [{ Items: [item('2026-11-22T17:05:05Z', own, 5)] }]
+    await expect(collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', undefined)))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable' })
   })
 
   test('the DynamoDB store reports a cost read that may pass on retry as retryable, and passes other failures on', async () => {
@@ -728,6 +736,37 @@ describe('agent usage stores', () => {
     expect(await collectPages(store.readMemberCostPages('ws', 'other', laptop, '2026-11-22T17:05:00Z', undefined)))
       .toEqual([{ costMicroUsd: 0 }])
     expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:00Z', '2026-11-22T17:05:00Z'))).toEqual([])
+  })
+
+  test('the in-memory store continues after a sort key in the UTF-8 byte order DynamoDB resumes by', async () => {
+    const store = new InMemoryAgentRunUsageStore()
+    const laptop = hashAgentInstanceId('laptop')
+    /**
+     * Builds a bucket of one model in the one bucket the test uses.
+     *
+     * @param model - Model ID of the row.
+     * @param costMicroUsd - Estimated cost of the row.
+     * @returns The bucket.
+     */
+    const bucket = (model: string, costMicroUsd: number) => ({
+      bucketStart: '2026-11-22T17:05:00Z',
+      instanceIdHash: laptop,
+      model,
+      inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, costMicroUsd, requestCount: 1, durationMs: 0,
+    })
+    // A model name outside the basic multilingual plane sorts after one in the private use area by UTF-8
+    // bytes, and before it by the UTF-16 code units JavaScript compares strings with.
+    const privateUse = bucket('m\uE000', 100)
+    const astral = bucket('m\u{10000}', 7)
+    expect(await store.recordBatch('ws', 'member', 'both', [privateUse, astral], now)).toBe('recorded')
+    expect(astral.model < privateUse.model).toBe(true)
+    // A read that continues after the private use row still counts the row DynamoDB serves after it.
+    expect(await collectPages(store.readMemberCostPages(
+      'ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined, agentUsageRecordKey(privateUse),
+    ))).toEqual([{ costMicroUsd: 7 }])
+    expect(await collectPages(store.readMemberCostPages(
+      'ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined, agentUsageRecordKey(astral),
+    ))).toEqual([{ costMicroUsd: 0 }])
   })
 })
 
