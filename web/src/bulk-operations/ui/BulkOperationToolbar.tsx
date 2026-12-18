@@ -5,7 +5,7 @@ import type {
 } from '@mukuroji/contracts'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { MessageKey } from '../../shared/i18n/i18n'
-import { BulkOperationNotSentError } from '../api/errors'
+import { BulkOperationNotSentError, BulkOperationsApiError } from '../api/errors'
 import { BulkOperationResultPanel } from './BulkOperationResultPanel'
 import {
   bulkEditFields,
@@ -383,8 +383,11 @@ export function BulkOperationToolbar({
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
       // A request refused before it was sent has no answer to wait for, so an earlier unconfirmed
-      // apply stays as it was; any other failure may have been saved without its answer.
-      setUnconfirmedApply(error instanceof BulkOperationNotSentError ? unconfirmedApply : keepUnconfirmedApply)
+      // apply stays as it was. A refusal the server answered settles the request, as nothing was
+      // saved. Any other failure may have been saved without its answer.
+      setUnconfirmedApply(error instanceof BulkOperationNotSentError
+        ? unconfirmedApply
+        : keepUnconfirmedApply && !isAnsweredRefusal(error))
       if (activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           error,
@@ -724,6 +727,17 @@ function resolveBulkOperationActionLabel(
   if (action === 'edit') return t('bulk.action.edit')
   if (action === 'move') return t('bulk.action.move')
   return t('bulk.action.archive')
+}
+
+/**
+ * Tells whether the server answered a request with a refusal, such as a stale revision, so that
+ * nothing was saved; a server failure or a lost connection is not one.
+ *
+ * @param error - Error the request failed with.
+ * @returns Whether the server refused the request.
+ */
+function isAnsweredRefusal(error: unknown): boolean {
+  return error instanceof BulkOperationsApiError && error.status >= 400 && error.status < 500
 }
 
 function toBulkErrorMessage(error: unknown, t: (key: MessageKey) => string) {

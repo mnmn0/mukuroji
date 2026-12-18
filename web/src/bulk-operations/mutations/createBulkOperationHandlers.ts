@@ -8,6 +8,7 @@ import type { MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import {
   applyBulkOperation,
+  BulkOperationNotSentError,
   previewBulkOperation,
   retryBulkOperation,
   undoBulkOperation,
@@ -89,16 +90,34 @@ export function createBulkOperationHandlers({
     return accessToken
   }
 
+  /**
+   * Runs the checks made before an apply is sent, so that a refusal says no request went out.
+   *
+   * @param check - Checks that return the access token to send with.
+   * @returns The access token.
+   */
+  const beforeSending = async (check: () => Promise<string>) => {
+    try {
+      return await check()
+    } catch (error) {
+      if (error instanceof BulkOperationNotSentError) throw error
+      throw new BulkOperationNotSentError(error instanceof Error && error.message ? error.message : t('bulk.error'))
+    }
+  }
+
   /** Reads the caches again without failing a change that already succeeded. */
   const revalidateAfterChange = () => revalidate().catch(() => undefined)
 
   return {
     apply: async (request, preview) => {
-      const token = requireAccessToken()
-      requireWriteScopes(request.items, request.action)
-      if (confirmApply && !await confirmApply(request)) {
-        throw new Error(t('bulk.apply.cancelled'))
-      }
+      const token = await beforeSending(async () => {
+        const sessionToken = requireAccessToken()
+        requireWriteScopes(request.items, request.action)
+        if (confirmApply && !await confirmApply(request)) {
+          throw new Error(t('bulk.apply.cancelled'))
+        }
+        return sessionToken
+      })
       const operation = await guardRequest(mutationRequestRunner.run(
         'bulk:apply',
         JSON.stringify([request, preview.operationToken]),
