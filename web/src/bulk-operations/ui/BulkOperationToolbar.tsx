@@ -120,6 +120,12 @@ export type BulkOperationToolbarProps = {
   keepUnconfirmedApply?: boolean
   /** Reports whether an apply whose answer never arrived is kept, so the page can guard leaving it. */
   onUnconfirmedApplyChange?: (unconfirmed: boolean) => void
+  /**
+   * Asks before closing drops an apply whose answer never arrived; defaults to a browser dialog.
+   *
+   * @returns Whether to close anyway.
+   */
+  confirmDiscardUnconfirmedApply?: () => boolean
   /** Operation 更新後に selection と親 cache を同期します。 */
   onOperationComplete?: (operation: BulkOperation) => void
   /** Returns an applied operation to the exact canonical request that opened this toolbar. */
@@ -162,6 +168,7 @@ export function BulkOperationToolbar({
   onBeforeMutation,
   keepUnconfirmedApply = false,
   onUnconfirmedApplyChange,
+  confirmDiscardUnconfirmedApply,
   onOperationComplete,
   onTaskActionOperationComplete,
   onTaskActionMutationStart,
@@ -261,6 +268,11 @@ export function BulkOperationToolbar({
 
   /** Dismisses preview state and cancels an accepted action that has not applied. */
   const closeReview = useCallback(() => {
+    // Closing drops the only copy of an apply that may have been saved, so it is asked first.
+    if (unconfirmedApply) {
+      const discard = confirmDiscardUnconfirmedApply ?? (() => window.confirm(t('bulk.unconfirmedApply.discard')))
+      if (!discard()) return
+    }
     onTaskActionInterrupted?.({
       kind: 'cancelled',
       ...(activeTaskActionRequest
@@ -269,7 +281,7 @@ export function BulkOperationToolbar({
     })
     setActiveTaskActionRequest(undefined)
     resetReview()
-  }, [activeTaskActionRequest, onTaskActionInterrupted, resetReview])
+  }, [activeTaskActionRequest, confirmDiscardUnconfirmedApply, onTaskActionInterrupted, resetReview, t, unconfirmedApply])
 
   /** Activates one toolbar mode after its canonical entrance has been accepted. */
   const activateAction = useCallback((nextAction: BulkOperationToolbarAction) => {
@@ -739,7 +751,10 @@ function resolveBulkOperationActionLabel(
  * @returns Whether the server refused the request.
  */
 function isAnsweredRefusal(error: unknown): boolean {
-  return error instanceof BulkOperationsApiError && error.status >= 400 && error.status < 500
+  // A revision conflict can come after the operation was created, when another send of the same
+  // apply resumed it, so it does not show that nothing was saved.
+  return error instanceof BulkOperationsApiError && error.status >= 400 && error.status < 500 &&
+    error.code !== 'BulkOperationRevisionConflict'
 }
 
 function toBulkErrorMessage(error: unknown, t: (key: MessageKey) => string) {

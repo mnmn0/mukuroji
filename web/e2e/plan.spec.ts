@@ -869,6 +869,15 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   await page.getByTestId('plan-row').first().click()
   expect(await leaving).toContain('適用結果をまだ確かめていません')
   await expect(page).toHaveURL(/\/teams\/core-team\/tasks/)
+  // Closing would drop it too, so it asks first; staying keeps the request.
+  const closing = page.waitForEvent('dialog').then(async (dialog) => {
+    const message = dialog.message()
+    await dialog.dismiss()
+    return message
+  })
+  await preview.getByRole('button', { name: '閉じる', exact: true }).click()
+  expect(await closing).toContain('保存されている場合があります')
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
   await preview.getByRole('button', { name: '適用', exact: true }).click()
   await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
   await expect(page.getByTestId('bulk-unconfirmed-apply')).toHaveCount(0)
