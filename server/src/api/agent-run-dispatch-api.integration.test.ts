@@ -808,6 +808,32 @@ describe('Agent dispatch', () => {
     expect(decideAgentDispatchSendBefore(now, undefined).getTime()).toBe(now + 7_000)
   })
 
+  test('reserves nothing once authentication has used up the time to send, so the same key can be sent again', async () => {
+    const { store, sent } = configureDispatch()
+    const workspaceAccess = getTestAppDependencies().workspace.workspaceAccess
+    const getActiveMember = workspaceAccess.getActiveMember.bind(workspaceAccess)
+    workspaceAccess.getActiveMember = async (workspace, memberKey) => {
+      // Authentication is slow: it uses the 50 ms the Lambda had left to start the POST.
+      await Bun.sleep(100)
+      return getActiveMember(workspace, memberKey)
+    }
+    const lambdaEnv = { lambdaContext: { getRemainingTimeInMillis: () => 13_050 } }
+    const late = await app.request(dispatchesUrl, {
+      method: 'POST',
+      headers: { ...headers, 'Idempotency-Key': 'key-1' },
+      body: JSON.stringify({ repositoryId: '42' }),
+    }, lambdaEnv)
+    expect(late.status).toBe(503)
+    expect(await late.json()).toMatchObject({ code: 'AgentDispatchGitHubUnavailable' })
+    expect(sent).toHaveLength(0)
+    expect(store.state.dispatches.size).toBe(0)
+    expect(await readOptions()).toMatchObject({ body: { available: true } })
+
+    workspaceAccess.getActiveMember = getActiveMember
+    expect((await postDispatch('key-1')).status).toBe(201)
+    expect(sent).toHaveLength(1)
+  })
+
   test('gives GitHub a deadline that leaves time to record the outcome', async () => {
     const { store } = configureDispatch()
     const dispatcher = getTestAppDependencies().workItems.githubIntegration.dispatcher
