@@ -1,4 +1,4 @@
-import type { BulkOperation, BulkOperationPreview, BulkOperationRequest } from '@mukuroji/contracts'
+import type { BulkOperation, BulkOperationPreview, BulkOperationRequest, WorkItemConfiguration } from '@mukuroji/contracts'
 import { useMemo, useState } from 'react'
 import { BulkOperationNotSentError } from '../../../bulk-operations/api/errors'
 import {
@@ -8,6 +8,9 @@ import {
 } from '../../../bulk-operations/mutations/createBulkOperationHandlers'
 import { createMutationRequestRunner, type MutationRequestRunner } from '../../../shared/api/mutationHeaders'
 import type { MessageKey } from '../../../shared/i18n/i18n'
+import { confirmParentCompletion, confirmParentCompletionInBrowser } from '../../../issues/mutations/confirmParentCompletion'
+import { getWorkItemConfiguration } from '../../../work-items/api/configuration'
+import { resolveWorkflowStatusDefinition } from '../../../work-items/model/workItemDisplay'
 import type { PlanRow } from '../model/planRows'
 
 /** Options of {@link usePlanBulkEdit}. */
@@ -27,6 +30,28 @@ export type PlanBulkEditOptions = {
   refresh: () => Promise<void>
   /** Translation function for the current locale. */
   t: (key: MessageKey) => string
+  /** How a status change asks before completing parents with open children; defaults to the browser and the Work Item API. */
+  parentCompletion?: PlanParentCompletion
+}
+
+/** How the plan asks before a bulk status change completes parents that still have open children. */
+export type PlanParentCompletion = {
+  /**
+   * Asks whether to complete them anyway.
+   *
+   * @param openChildCount - Open children in all, or `null` when any could not be counted.
+   * @returns Whether to go ahead.
+   */
+  confirm: (openChildCount: number | null) => boolean
+  /**
+   * Reads a Team's Work Item configuration, for its statuses and parent completion policy.
+   *
+   * @param teamId - Team to read.
+   * @returns The Team's configuration.
+   */
+  loadConfiguration: (teamId: string) => Promise<WorkItemConfiguration>
+  /** Counts a Work Item's open children; defaults to the Team Work Item API. */
+  countOpenChildren?: (teamId: string, workItemId: string, accessToken: string) => Promise<number>
 }
 
 /**
@@ -75,7 +100,7 @@ export type PlanBulkHandlers = Omit<BulkOperationHandlers, 'apply'> & {
  * @returns Preview, apply, retry, and undo handlers for the bulk toolbar.
  */
 export function createPlanBulkHandlers(
-  { accessToken, guardEnterpriseSession, rows, viewKey, refresh, t }: PlanBulkEditOptions,
+  { accessToken, guardEnterpriseSession, parentCompletion, rows, viewKey, refresh, t }: PlanBulkEditOptions,
   runner: MutationRequestRunner,
   views: PlanBulkRequestViews = createPlanBulkRequestViews(),
 ): PlanBulkHandlers {
@@ -91,8 +116,72 @@ export function createPlanBulkHandlers(
     throw new BulkOperationNotSentError(t('taskViews.action.unavailable'))
   }
 
+  /**
+   * Asks, as the Team's list does, before a status change completes parents with open children.
+   *
+   * @param request - Request about to be sent.
+   * @returns Whether to send it.
+   */
+  const confirmApply = async (request: BulkOperationRequest): Promise<boolean> => {
+    const workflowStatusId = request.action.type === 'edit' ? request.action.patch.workflowStatusId : undefined
+    if (!accessToken || typeof workflowStatusId !== 'string') return true
+    const asked: PlanParentCompletion = parentCompletion ?? {
+      confirm: (openChildCount: number | null) => confirmParentCompletionInBrowser(t, openChildCount),
+      loadConfiguration: async (teamId: string) =>
+        (await getWorkItemConfiguration(accessToken, { kind: 'team', teamId })).configuration,
+    }
+    const workItems = request.items.flatMap((item) => {
+      const row = rows.find((candidate) => candidate.workItem.teamId === item.teamId && candidate.workItem.id === item.workItemId)
+      return row ? [row.workItem] : []
+    })
+    const configurations = new Map<string, Promise<WorkItemConfiguration | undefined>>()
+    /**
+     * Reads a Team's configuration once per request; a read that fails leaves it unknown.
+     *
+     * @param teamId - Team to read.
+     * @returns The configuration, or `undefined` when it could not be read.
+     */
+    const readConfiguration = (teamId: string) => {
+      const known = configurations.get(teamId)
+      if (known) return known
+      const pending = asked.loadConfiguration(teamId).catch(() => undefined)
+      configurations.set(teamId, pending)
+      return pending
+    }
+    const targets = await Promise.all(workItems.map(async (workItem) => {
+      const configuration = await readConfiguration(workItem.teamId)
+      return {
+        configuration,
+        workItem,
+        // An unread configuration cannot tell whether the status completes the Work Item, so it is
+        // treated as completing it, and the policy as the default.
+        nextStatusCategory: configuration
+          ? resolveWorkflowStatusDefinition({ ...workItem, workflowStatusId }, configuration)?.category
+          : 'completed' as const,
+      }
+    }))
+    const counts = await Promise.all(targets.map((target) => {
+      let counted: number | null | undefined
+      return confirmParentCompletion({
+        accessToken,
+        configuration: target.configuration,
+        confirm: (openChildCount) => {
+          counted = openChildCount
+          return true
+        },
+        nextStatusCategory: target.nextStatusCategory,
+        workItem: target.workItem,
+        ...(asked.countOpenChildren ? { countOpenChildren: asked.countOpenChildren } : {}),
+      }).then(() => counted)
+    }))
+    const open = counts.filter((count): count is number | null => count !== undefined)
+    if (open.length === 0) return true
+    return asked.confirm(open.reduce<number | null>((sum, count) => sum === null || count === null ? null : sum + count, 0))
+  }
+
   const handlers = createBulkOperationHandlers({
     accessToken,
+    confirmApply,
     guardRequest: guardEnterpriseSession,
     mutationRequestRunner: runner,
     requireWriteScopes: () => undefined,
