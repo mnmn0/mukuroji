@@ -417,7 +417,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report
   のあとと同じく位置を残すだけで印も通知もなく、保存は成功させて今の印のとおりに `limited` を返す。
-- `GET` は Work Item を見られる人に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
+- `GET` は Work Item を見られる人（Run の一覧と同じく Workspace の guest を含む）に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
   人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
@@ -655,7 +655,7 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   数えず、Team を記録していない古い Project の範囲は、同じ ID の Project がほかの Team にないときだけ数える
   （ADR 0028）。sign-in の group に割り当てた role はこの確認で group を
   読んで判定するので、宛先を選ぶときに role が読むだけと分からず残った manager 行の member にも届かない。manager 行の
-  ない Enterprise の manager には届く。上限の endpoint は Workspace の guest を断り、検証済みのドメインの外の member を
+  ない Enterprise の manager には届く。上限を変える `PUT` は Workspace の guest を断り、検証済みのドメインの外の member を
   外部アクセスの権限上限で絞るので、この確認では guest と、権限上限に `work-items.write` がない外部の member を、
   manager 行や role があっても外す。宛先を選ぶときは Workspace の role を読まないので、ここで外す。
   event の actor は system（`system:agent-run-cost-limit`）なので、担当者本人にも actor の例外なしで届き、

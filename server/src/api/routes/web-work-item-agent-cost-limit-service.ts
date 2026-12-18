@@ -26,7 +26,6 @@ import { createPlanningCallerAuthorizationConditionChecks } from '../shared/plan
 import {
   canWorkspaceBusinessWrite,
   hasEnterprisePermissionAtResource,
-  requireWorkspaceBusinessRead,
   requireWorkspaceBusinessWrite,
   type WorkspacePrincipal,
 } from '../shared/project-access'
@@ -151,7 +150,9 @@ async function toWorkItemAgentCostLimitResponse(
 }
 
 /**
- * Reads one Work Item's AI cost limit for anyone who can see the Work Item (ADR 0149).
+ * Reads one Work Item's AI cost limit for anyone who can see the Work Item (ADR 0149), a Workspace
+ * guest included, like the Work Item's Run history. Only Work Item access authorizes it, so a guest
+ * learns whether a limit applies and was reached, and never may change it.
  *
  * @param principal - Viewer.
  * @param teamId - Team ID.
@@ -164,7 +165,6 @@ export async function getWebWorkItemAgentCostLimit(
   teamId: string,
   workItemId: string,
 ): Promise<WorkItemAgentCostLimitResponse> {
-  requireWorkspaceBusinessRead(principal)
   const { projectId } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const store = workItemDependencies.agentRuns
   const [settings, row, costAccess] = await Promise.all([
