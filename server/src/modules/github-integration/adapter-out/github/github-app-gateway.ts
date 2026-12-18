@@ -37,7 +37,7 @@ import type {
   GitHubRepositoryDispatcher,
   GitHubRepositoryReference,
 } from '../../application/ports'
-import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX } from '../../application/ports'
+import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX, type GitHubRepositoryDispatchOptions } from '../../application/ports'
 
 /** One level of a Git tree, keyed by entry name. */
 type TreeLevel = {
@@ -442,17 +442,21 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
 
   /**
    * Sends one `repository_dispatch` event with the repository's installation token (ADR 0147). The
-   * event goes to the name the repository ID has now: after a rename, the stored name can belong
-   * to another repository.
+   * event goes to the name read for the repository ID just before: after a rename, the stored name
+   * can belong to another repository. A rename between that read and the POST can make the POST
+   * fail, which the caller records as a failed dispatch.
    *
    * @param reference - Repository ID and installation; the stored name is not used.
    * @param eventType - `event_type` the workflow filters on.
    * @param clientPayload - At most 10 string properties, none of them secret.
+   * @param options - Latest time the POST may start.
+   * @returns `owner/repo` the event went to.
    */
   async dispatchRepositoryEvent(
     reference: GitHubRepositoryReference,
     eventType: string,
     clientPayload: Readonly<Record<string, string>>,
+    options: GitHubRepositoryDispatchOptions = {},
   ): Promise<string> {
     if (Object.keys(clientPayload).length > DISPATCH_PAYLOAD_PROPERTIES_MAX) {
       throw new GitHubIntegrationError('invalid-input', 'GitHubDispatchPayloadInvalid', 'The dispatch payload has too many properties.')
@@ -470,6 +474,12 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     })
     let response: GitHubResponse
     try {
+      // Starting the POST later could leave the caller no time to record whether GitHub took it.
+      if (options.sendBefore !== undefined && this.now() > options.sendBefore.getTime()) {
+        throw new GitHubIntegrationError('unavailable', 'GitHubDispatchNotSent', 'There was no time left to send the repository dispatch.', {
+          retryable: true,
+        })
+      }
       response = await this.request(
         'POST',
         `${repositoryPath({ ...reference, repository })}/dispatches`,

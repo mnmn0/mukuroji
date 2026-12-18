@@ -56,7 +56,7 @@ import {
   type WorkspacePrincipal,
 } from '../shared/project-access'
 import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
-import { type TeamPermissionContext } from '../shared/workspace-access'
+import { projectAccessAllows, type TeamPermissionContext } from '../shared/workspace-access'
 
 /** Longest Idempotency-Key the audit trail accepts. */
 const IDEMPOTENCY_KEY_MAX_LENGTH = 256
@@ -71,6 +71,13 @@ const DISPATCH_OUTCOME_RECORD_ATTEMPTS = 3
  * request send a second event while GitHub takes the first.
  */
 const SENDING_SETTLE_AFTER_MILLISECONDS = 60_000
+
+/**
+ * Milliseconds after the request began that the POST to GitHub may still start. The API Lambda
+ * stops after 20 seconds and the POST may take 10, so this leaves 3 seconds to record whether
+ * GitHub took the event; a request slower than this sends nothing and records the dispatch failed.
+ */
+const DISPATCH_SEND_START_LIMIT_MILLISECONDS = 7_000
 
 /** Audit sequence of the failure event, which shares the dispatch's Idempotency-Key. */
 const DISPATCH_FAILURE_AUDIT_SEQUENCE = 1
@@ -175,6 +182,7 @@ export async function createWebAgentRunDispatch(
   idempotencyKey: string,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
+  const sendBefore = new Date(Date.now() + DISPATCH_SEND_START_LIMIT_MILLISECONDS)
   requireWorkspaceBusinessWrite(principal)
   const { context: permissionContext, detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
   const request = readCreateDispatchRequest(body)
@@ -220,9 +228,12 @@ export async function createWebAgentRunDispatch(
     { projectId: detail.issue.assignedProjectId },
   )
   // The caller's membership, Project access, and Enterprise grants as authorized above.
-  const authorizationConditionChecks = withEnterpriseControlFence(principal, await createCollaborationCommentAuthorizationConditionChecks(
-    principal, permissionContext, teamId, detail.issue.assignedProjectId,
-  ))
+  const authorizationConditionChecks = withEnterpriseControlFence(principal, [
+    ...await createCollaborationCommentAuthorizationConditionChecks(
+      principal, permissionContext, teamId, detail.issue.assignedProjectId,
+    ),
+    ...await createUnassignedWorkItemAccessChecks(principal, permissionContext, detail.issue.assignedProjectId),
+  ])
   try {
     await store.commit([
       ...dispatchItems,
@@ -252,7 +263,7 @@ export async function createWebAgentRunDispatch(
     if (!(error instanceof AgentRunError)) throw error
     return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId, auditContext)
   }
-  const repository = await sendAgentDispatch(dispatch, origin, auditContext)
+  const repository = await sendAgentDispatch(dispatch, origin, sendBefore, auditContext)
   return toDispatchResponse(await confirmAgentDispatchSent(dispatch, repository, auditContext))
 }
 
@@ -398,6 +409,42 @@ function withEnterpriseControlFence(
 }
 
 /**
+ * Fences the Project membership that let the caller edit a Work Item outside any Project. Such a
+ * Work Item is editable through any Project of the Team, and the shared comment fences check
+ * none, so a membership removed after the authorization above would otherwise still let the
+ * dispatch commit.
+ *
+ * @param principal - Caller.
+ * @param context - Team authorization the request was granted with.
+ * @param projectId - Project of the Work Item, if any.
+ * @returns A check on one of the caller's own Project member rows that grants `member`, or none
+ *   when the Work Item has a Project, or the grant is a system, Team, or Enterprise one that other
+ *   fences cover.
+ * @throws ProjectDataError 403 when no member row grants the access any more.
+ */
+async function createUnassignedWorkItemAccessChecks(
+  principal: WorkspacePrincipal,
+  context: TeamPermissionContext,
+  projectId: string | undefined,
+): Promise<AgentRunTransactItem[]> {
+  if (projectId !== undefined || principal.isSystemAdmin || context.directTeamGrant === true) return []
+  const projectDirectory = workspaceDependencies.projectDirectory
+  if (!projectDirectory.createProjectAccessConditionCheck) {
+    throw new ProjectDataError(503, 'ProjectAccessUnavailable', 'Project access fencing is unavailable. Retry the request.')
+  }
+  for (const access of context.projectAccesses ?? []) {
+    if (!projectAccessAllows(access, 'member')) continue
+    const check = await projectDirectory.createProjectAccessConditionCheck(
+      principal.directoryId, access.projectId, principal.userKey, 'member',
+    )
+    if (check) return [check]
+  }
+  // Without a member row the access came from Enterprise roles, which the CONTROL fence covers.
+  if (principal.enterprisePermissions !== undefined) return []
+  throw new ProjectDataError(403, 'ProjectAccessDenied', 'The caller can no longer edit the Work Item.')
+}
+
+/**
  * Reports whether an authorization failure refuses access, as opposed to failing to decide.
  *
  * @param error - Thrown value.
@@ -489,7 +536,8 @@ async function explainDispatchCommitFailure(
  *
  * @param dispatch - Dispatch that was not recorded.
  * @param auditContext - Audit context of the request.
- * @throws AgentDispatchError `IdempotencyKeyReused` when the key recorded another request.
+ * @throws AgentDispatchError `IdempotencyKeyReused` when the key recorded another request, or
+ *   `IdempotencyKeyExpired` when it recorded this one and its dispatch row has expired.
  */
 async function requireIdempotencyKeyUnused(
   dispatch: StoredAgentDispatch,
@@ -509,9 +557,16 @@ async function requireIdempotencyKeyUnused(
     dispatch.directoryId,
     createAuditEventId(auditContext, 'agent-run.dispatched', entity),
   )
-  if (event !== undefined && event.entity.id !== entity.id) {
+  if (event === undefined) return
+  if (event.entity.id !== entity.id) {
     throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for another request.')
   }
+  // The audit event outlives the dispatch row, which expires a day after it was recorded, so the
+  // same request can neither be replayed nor recorded again under this key.
+  throw new AgentDispatchError(
+    'IdempotencyKeyExpired',
+    'The dispatch recorded under this Idempotency-Key has expired. Send a new request to try again.',
+  )
 }
 
 /**
@@ -531,6 +586,7 @@ function createAgentDispatchAuditEntityId(dispatch: Pick<StoredAgentDispatch, 't
  *
  * @param dispatch - Recorded dispatch.
  * @param origin - Web application origin the workflow exchanges the dispatch at.
+ * @param sendBefore - Latest time the POST may start, so the outcome can still be recorded.
  * @param auditContext - Audit context of the request.
  * @returns `owner/repo` the event went to, which differs from the recorded name after a rename.
  * @throws AgentDispatchError when GitHub did not take the event.
@@ -538,6 +594,7 @@ function createAgentDispatchAuditEntityId(dispatch: Pick<StoredAgentDispatch, 't
 async function sendAgentDispatch(
   dispatch: StoredAgentDispatch,
   origin: string,
+  sendBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<string> {
   try {
@@ -552,6 +609,7 @@ async function sendAgentDispatch(
         ...(dispatch.workItemKey === undefined ? {} : { workItemKey: dispatch.workItemKey }),
         dispatchId: dispatch.dispatchId,
       },
+      { sendBefore },
     )
   } catch (error) {
     await recordAgentDispatchFailure(dispatch, auditContext)
@@ -570,7 +628,9 @@ async function sendAgentDispatch(
  * @param auditContext - Audit context of the request.
  * @returns The dispatch as confirmed.
  * @throws AgentDispatchError `AgentDispatchFailed` when a replay marked the dispatch failed first,
- *   or the confirmation could not be written; the workflow then cannot exchange it.
+ *   or the confirmation could not be written; the workflow then cannot exchange it. A retryable
+ *   `AgentDispatchConflict` when neither the confirmation nor the failure could be recorded and the
+ *   row cannot show which happened.
  */
 async function confirmAgentDispatchSent(
   dispatch: StoredAgentDispatch,
@@ -596,11 +656,37 @@ async function confirmAgentDispatchSent(
   }
   // Release the claim when the dispatch is still `sending`; otherwise a replay settled it, or an
   // attempt whose answer was lost confirmed it.
-  if (await recordAgentDispatchFailure(dispatch, auditContext) === 'settled') {
-    const current = await store.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
-    if (current && (current.state === 'dispatched' || current.state === 'exchanged')) return current
+  const outcome = await recordAgentDispatchFailure(dispatch, auditContext)
+  if (outcome === 'recorded') throw createAgentDispatchFailedError()
+  // A confirmation whose answer was lost may have been written; read the row before calling it failed.
+  let current: StoredAgentDispatch | undefined
+  try {
+    current = await store.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+  } catch (error) {
+    console.error('Reading an unconfirmed agent dispatch failed.', {
+      correlationId: auditContext.correlationId,
+      dispatchId: dispatch.dispatchId,
+      error: error instanceof Error ? error.name : 'unknown',
+    })
+    if (outcome === 'settled') throw createAgentDispatchFailedError()
+    throw createAgentDispatchUnsettledError()
   }
+  if (current && (current.state === 'dispatched' || current.state === 'exchanged')) return current
+  if (outcome === 'unrecorded' && current?.state === 'sending') throw createAgentDispatchUnsettledError()
   throw createAgentDispatchFailedError()
+}
+
+/**
+ * Answers a dispatch whose outcome neither this request nor a read could settle: it may have been
+ * confirmed, so it is not called failed, and a replay with the same key settles it.
+ *
+ * @returns The error.
+ */
+function createAgentDispatchUnsettledError(): AgentDispatchError {
+  return new AgentDispatchError(
+    'AgentDispatchConflict',
+    'The outcome of this dispatch is not recorded yet. Retry the request with the same Idempotency-Key in a minute.',
+  )
 }
 
 /**

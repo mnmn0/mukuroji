@@ -752,6 +752,69 @@ describe('Agent dispatch', () => {
     expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeDefined()
   })
 
+  test('answers sent when a lost confirmation is found after its failure cannot be recorded', async () => {
+    const { store } = configureDispatch()
+    const commit = store.commit.bind(store)
+    const getDispatchClaim = store.getDispatchClaim.bind(store)
+    let confirming = false
+    store.commit = async (items, fenceItemCount) => {
+      await commit(items, fenceItemCount)
+      if (items.some((item) => item.Update?.ExpressionAttributeValues?.[':dispatched'] === 'dispatched')) {
+        confirming = true
+        throw new Error('The connection was reset')
+      }
+    }
+    // Once the confirmations fail, the claim cannot be read to record a failure either.
+    store.getDispatchClaim = async (...args) => {
+      if (confirming) throw new Error('DynamoDB is unavailable')
+      return getDispatchClaim(...args)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject({ dispatch: { state: 'dispatched' } })
+  })
+
+  test('asks for a replay with the same key when neither outcome of a dispatch can be recorded', async () => {
+    const { store } = configureDispatch()
+    const commit = store.commit.bind(store)
+    const getDispatchClaim = store.getDispatchClaim.bind(store)
+    let confirming = false
+    store.commit = async (items, fenceItemCount) => {
+      if (items.some((item) => item.Update?.ExpressionAttributeValues?.[':dispatched'] === 'dispatched')) {
+        confirming = true
+        throw new Error('DynamoDB is unavailable')
+      }
+      return commit(items, fenceItemCount)
+    }
+    // Once the confirmations fail, the claim cannot be read to record a failure either.
+    store.getDispatchClaim = async (...args) => {
+      if (confirming) throw new Error('DynamoDB is unavailable')
+      return getDispatchClaim(...args)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'sending' })
+  })
+
+  test('gives GitHub a deadline that leaves time to record the outcome', async () => {
+    const { store } = configureDispatch()
+    const dispatcher = getTestAppDependencies().workItems.githubIntegration.dispatcher
+    const send = dispatcher.dispatchRepositoryEvent.bind(dispatcher)
+    let sendBefore: Date | undefined
+    dispatcher.dispatchRepositoryEvent = async (reference, eventType, payload, options) => {
+      sendBefore = options?.sendBefore
+      return send(reference, eventType, payload, options)
+    }
+    const startedAt = Date.now()
+    expect((await postDispatch('key-1')).status).toBe(201)
+    expect(sendBefore).toBeDefined()
+    // The 20-second API Lambda keeps 10 seconds for the POST and 3 for recording it.
+    expect(sendBefore!.getTime() - startedAt).toBeLessThanOrEqual(7_000 + 1_000)
+    expect(sendBefore!.getTime()).toBeGreaterThan(Date.now())
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'dispatched' })
+  })
+
   test('leaves a dispatch still being sent to the first request, which confirms it', async () => {
     let replay: Response | undefined
     const { store, sent } = configureDispatch({
@@ -944,6 +1007,57 @@ describe('Agent dispatch', () => {
       if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
       else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
     }
+  })
+
+  test('refuses the same request once its dispatch has expired, as the key can no longer be replayed', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      const { store, sent } = configureDispatch()
+      // Audit events as the audit table keeps them: one per event ID, written only once.
+      const events = new Map<string, AuditEventV1>()
+      const commit = store.commit.bind(store)
+      store.commit = async (items, fenceItemCount) => {
+        const puts = items.flatMap((item) => item.Put?.TableName === 'AuditEvents' ? [normalizeAuditEvent(item.Put.Item)] : [])
+        if (puts.some((event) => events.has(event.eventId))) throw createAgentRunCommitConflictError()
+        await commit(items, fenceItemCount)
+        for (const event of puts) events.set(event.eventId, event)
+      }
+      const auditEvents = getTestAppDependencies().workspace.auditEvents
+      auditEvents.getEvent = async (_workspaceId, eventId) => events.get(eventId)
+
+      expect((await postDispatch('key-1')).status).toBe(201)
+      // A day later the dispatch row has expired, and the claim long before it; the audit event stays.
+      store.state.dispatches.clear()
+      store.state.dispatchClaims.clear()
+      const expired = await postDispatch('key-1')
+      expect(expired.status).toBe(409)
+      expect(await expired.json()).toMatchObject({ code: 'IdempotencyKeyExpired' })
+      expect(sent).toHaveLength(1)
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
+  })
+
+  test('fences the Project membership that lets the caller edit a Work Item outside any Project', async () => {
+    const { store, sent } = configureDispatch({ unassigned: true })
+    const commit = store.commit.bind(store)
+    const fencedKeys: unknown[] = []
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      for (const item of items) fencedKeys.push(item.ConditionCheck?.Key?.['entryKey'])
+      // DynamoDB cancels the transaction when the member row was removed after the authorization.
+      if (fencedKeys.some((entryKey) => typeof entryKey === 'string' && entryKey.startsWith('PROJECT_MEMBER#'))) {
+        throw createAgentRunCommitConflictError()
+      }
+      return commit(items, fenceItemCount)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(fencedKeys).toContain('PROJECT_MEMBER#refero#demo@example.com')
+    expect(sent).toHaveLength(0)
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
   test('answers 404 for a Work Item the caller cannot see', async () => {

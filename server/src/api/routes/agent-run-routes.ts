@@ -47,6 +47,7 @@ const AGENT_DISPATCH_STATUS_BY_CODE = {
   InvalidAgentDispatch: 400,
   IdempotencyKeyRequired: 400,
   IdempotencyKeyReused: 409,
+  IdempotencyKeyExpired: 409,
   AgentDispatchBlocked: 409,
   AgentDispatchRepositoryNotLinked: 409,
   AgentDispatchFailed: 409,
