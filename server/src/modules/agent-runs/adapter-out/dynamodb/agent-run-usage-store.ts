@@ -7,7 +7,7 @@ import {
   UpdateCommand,
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb'
-import { type AgentUsageBucket } from '../../domain/agent-run-usage'
+import { isUsageBucketStart, type AgentUsageBucket } from '../../domain/agent-run-usage'
 import { isLateForWorkItemAgentCostCheckpoints } from '../../domain/work-item-agent-cost-limit'
 import {
   AGENT_ACTIVITY_MAX_WAIT_ITEMS,
@@ -323,13 +323,17 @@ export function agentUsagePartition(directoryId: string, memberKey: string): str
  * @param lastEvaluatedKey - Key DynamoDB returned with the page.
  * @param partition - Partition the query read.
  * @returns The row's sort key (`bucketStart#instanceIdHash#model`) and its bucket start.
- * @throws AgentRunError `temporarily_unavailable` when the key names another partition or no usage row.
+ * @throws AgentRunError `temporarily_unavailable` when the key names another partition or no usage row,
+ * or when its bucket start is not on a bucket boundary: a cost check would save that start as its
+ * progress, and the reader of the progress row rejects it, which would leave every later check failing.
  */
 function readLastRecordKey(lastEvaluatedKey: Record<string, unknown>, partition: string): { recordKey: string; bucketStart: string } {
   const { directoryTeamId, recordKey } = lastEvaluatedKey
   const separator = typeof recordKey === 'string' ? recordKey.indexOf('#') : -1
   if (directoryTeamId !== partition || typeof recordKey !== 'string' || separator < 1) throw createAgentRunIntegrityError()
-  return { recordKey, bucketStart: recordKey.slice(0, separator) }
+  const bucketStart = recordKey.slice(0, separator)
+  if (!isUsageBucketStart(bucketStart)) throw createAgentRunIntegrityError()
+  return { recordKey, bucketStart }
 }
 
 /**
@@ -394,6 +398,34 @@ export function isAgentUsagePartition(partition: string): boolean {
 export function agentUsageRecordKey(bucket: Pick<AgentUsageBucket, 'bucketStart' | 'instanceIdHash' | 'model'>): string {
   return `${bucket.bucketStart}#${bucket.instanceIdHash}#${bucket.model}`
 }
+
+/**
+ * Compares two usage sort keys the way DynamoDB orders them: by their UTF-8 bytes. JavaScript compares
+ * strings by UTF-16 code units instead, which puts a model name with a character outside the basic
+ * multilingual plane, stored as a surrogate pair, before one with a character in the private use area,
+ * while their UTF-8 bytes order them the other way. Readers that stand in for a query, such as the
+ * in-memory store, must order and resume rows as DynamoDB does.
+ *
+ * @param left - First sort key.
+ * @param right - Second sort key.
+ * @returns A negative number when `left` sorts first, a positive one when `right` does, and zero when
+ * the keys are equal.
+ */
+export function compareAgentUsageRecordKeys(left: string, right: string): number {
+  if (left === right) return 0
+  const leftBytes = usageKeyEncoder.encode(left)
+  const rightBytes = usageKeyEncoder.encode(right)
+  const shared = Math.min(leftBytes.length, rightBytes.length)
+  for (let index = 0; index < shared; index += 1) {
+    const difference = leftBytes[index] - rightBytes[index]
+    if (difference !== 0) return difference
+  }
+  // One key is a prefix of the other, and the shorter prefix sorts first.
+  return leftBytes.length - rightBytes.length
+}
+
+/** Encoder of {@link compareAgentUsageRecordKeys}, kept so a comparison allocates no encoder. */
+const usageKeyEncoder = new TextEncoder()
 
 /**
  * Converts a time to the TTL epoch seconds a number of days later.
@@ -748,6 +780,10 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         const bucket = parseAgentUsageBucket(item)
         if (until !== undefined && bucket.bucketStart >= until) continue
         if (bucket.instanceIdHash !== instanceIdHash) continue
+        // A row that is counted may also be the one a checkpoint resumes from or stops before, and the
+        // saved progress holds bucket starts on a bucket boundary alone, so a row on any other start
+        // fails the read instead of being counted or passed over.
+        if (!isUsageBucketStart(bucket.bucketStart)) throw createAgentRunIntegrityError()
         costMicroUsd += bucket.costMicroUsd
         if (last !== undefined && bucket.bucketStart < last.bucketStart) costBeforeMicroUsd += bucket.costMicroUsd
       }

@@ -346,10 +346,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   いちばん新しい位置を残す。それより新しい行は毎回読み直す。新しい行には同じ bucket への足し込みや遅れた export がまだ届き、時計が進んだ他の instance は
   最大 5 分先の行を書くため（最後の page が1行のことや、後ろに行がなくても `LastEvaluatedKey` が返ることがあるので、
   page の数では幅にならない）。読み直す行は instance と model の組1つで約 120 行なので、20 page の予算を使い切る
-  ことはない。1 page に収まる Run と新しい行しかない Run は残さないので、そうした Work Item では行を書かない。
+  ことはない。新しい行しかない Run と、1 page に収まり範囲が境目より前に収まらない（終わっていないか終わって間もない）
+  Run は残さないので、そうした Run だけの Work Item では行を書かない。
   行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
-  二重には数えない。位置の bucket が Run の範囲の外（Run を閉じた時刻の bucket 以後）になった Run は、最初から
-  読み直す。usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。
+  二重には数えない。位置の bucket が Run の範囲の外（開始の bucket より前か、計算した範囲の終わり（exclusive）
+  以後）になった Run は、最初から読み直す。usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。
 - page の最後の行の bucket が 15 分前の境目「より前」に始まっていれば、位置にその行の sort key を持たせ、次の判定は
   `ExclusiveStartKey` でその key の次から読む（読んだ行は読み直さない）。bucket の途中に位置を置けるのは、その
   bucket への後からの保存が遅れた usage の通し番号を上げ、番号の違う位置が捨てられるからである。境目の bucket
@@ -359,6 +360,12 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   160 byte（`WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES`）までとし、超える行で切れた bucket では位置を
   bucket の開始に置く。位置1件は Run ID、bucket 開始、費用、遅れた usage の通し番号、sort key で最大約 300 byte
   なので、新しい 1,000 件すべての位置が約 301 KB の1行に収まる。行の保存に失敗しても判定の結果はそのまま使う。
+- 終わった Run の範囲（終わりは exclusive）がまるごと 15 分前の境目より前にあり、その範囲を最後まで読み切ったら、
+  位置をその範囲の終わりに sort key なしで置き、費用をその Run の全額にする。範囲のどの bucket も境目より前なので、
+  後からその範囲に入る usage はすべて member の通し番号を上げる。範囲の終わりと一致し sort key を持たない位置だけが
+  この「読み切った」位置で、次の判定はその Run の page を1つも読まずに位置の費用を足す。これで usage が 1 page に
+  収まる Run ばかりの Work Item も、判定のたびに同じ最初の page を読み直さない。範囲の終わりが動いた Run では
+  読み切った位置ではなくなり、その bucket から続きを読むか、位置が範囲の外に出ていれば最初から読み直す。
 - 受信側は、受信時刻に 1 分（受信中に始まった判定の分の余裕）を足した時刻の 15 分前までに終わった bucket（処理中の判定も含め、位置が先へ進んでいるかもしれない bucket）に usage を保存する
   transaction で、member の usage partition の `#late-usage-sequence` 行の `lateUsageSequence`（遅れた usage の
   通し番号）に 1 を足す。export receipt と同じ transaction なので、再送された export は番号を上げない（usage の
@@ -366,6 +373,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   持たない（数え直しで保存済みの番号に戻らないように）。判定は page を読む前に、読む Run の member ごとに番号を
   強整合で読み（行がなければ 0）、位置にそのとき読んだ番号を持たせる。保存済みの位置の番号が今の番号と違えば
   （番号のない位置も）、位置を捨てて Run を最初から読むので、遅れて保存された usage も次の判定で数える。
+  期限を過ぎた判定は番号も新しく読まず、番号を読めなかった member の Run は位置も usage も使わずに数えている途中とする
+  （番号を 0 とみなして位置を信じない）。
 - 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
   `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
   直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。sort key が
@@ -381,10 +390,19 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
   （印と位置の行の読み取り、印の行の Project の書き直し、usage と Work Item の Run 一覧の読み取りでは
   `503 temporarily_unavailable`）。位置の行の保存の失敗は判定の結果を変えない。費用が上限に届いたあとの印と通知の
-  書き込みの失敗は、「担当者への通知」のとおり判定を「届いた」として断る。
+  書き込みの失敗は、「担当者への通知」のとおり判定を「届いた」として断る。bucket の開始が 10 秒の境目にない
+  usage 行は、位置に残しても次の判定が読めない壊れた行なので、読み飛ばさず同じ 503 で fail-closed にする。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
-  Team の上限は設定 row の revision の ConditionCheck で守られる。
+  Team の上限は設定 row の revision の ConditionCheck で守られる。判定全体は 10 秒
+  （`WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS`）で区切る。20 page の予算は各 Run の最初の page と Run の一覧を
+  含まず、Run が 1,000 件あるとその最初の page だけで 5〜10 秒（推定）かかるので、Lambda の 20 秒の timeout で
+  何も答えず位置も残さないより、期限で 503 を返して読んだ分の位置を残す。1 page に収まる Run も、終わっていて
+  範囲が境目より前なら読み切った位置を残すので、再試行のたびに読む Run が減り、数回で判定が出る。
+  数えた Run より後に Run が作られていないことは commit まで確かめる。start は Work Item の revision、take over は
+  停滞した Run の claim が条件なので別の Run を挟めない。resume は Work Item の revision を上げないので、費用を
+  数える前に最新 Run の行を読み、commit をその Run で条件づけて、判定のあとに始まって終わった Run を最新として
+  受け入れない（`409 conflict`「request 中に別の Run が始まった」）。
 - Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。

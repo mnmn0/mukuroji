@@ -1061,7 +1061,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
       // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
-      await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+      const admission = await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
         workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
       }, settings, new Date())
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
@@ -1071,6 +1071,14 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // link names the run that really came last. A Work Item whose runs all predate that record falls back
       // to the history index, which is settled for runs that old.
       const latestRunId = await store.getLatestRunId(principal.directoryId, teamId, workItemId)
+      // A resume leaves the Work Item's revision alone, so only this record fences the run history the
+      // cost check counted: a run that started and closed while the cost was counted spent an amount no
+      // page of that check read, and this resume must not adopt it as the run it follows (ADR 0149). A
+      // start is fenced by the Work Item's revision instead, and a take over by the claim of the stalled
+      // run it supersedes, so neither can have a run slipped in after its own check.
+      if (admission.counted && admission.latestRunId !== latestRunId) {
+        throw new AgentRunError('conflict', 'Another run started on the Work Item during the request. Reload the task and retry.')
+      }
       const previous = latestRunId === undefined
         ? (await store.listWorkItemRuns(principal.directoryId, teamId, workItemId, undefined, 1)).runs[0]
         : await store.getRun(principal.directoryId, teamId, latestRunId)
