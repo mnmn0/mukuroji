@@ -659,6 +659,47 @@ test('replays a committed request in the lock before checking its tables', async
   }
 })
 
+test('starts the window of a committed token row a mismatched request finds inside its lock', async () => {
+  const pglite = new PGlite()
+  const database = openDatabase(pglite)
+  let hideTokenOnce = false
+  // The mismatched request checks the token before the first request commits.
+  const engine = new DynamoDbCompatEngine({
+    ...database,
+    query: async (text, params) => {
+      if (hideTokenOnce && text.includes('mukuroji_ddb_request_tokens where token')) {
+        hideTokenOnce = false
+        return []
+      }
+      return await database.query(text, params)
+    },
+  })
+  const request = (id: string) => ({
+    ClientRequestToken: 'raced',
+    TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: id } } } }],
+  })
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await engine.execute('TransactWriteItems', request('a'))
+    // The first request's process stopped after the commit, before it set the completion time.
+    await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = null`)
+
+    hideTokenOnce = true
+    await expect(engine.execute('TransactWriteItems', request('b'))).rejects.toMatchObject({ errorName: 'IdempotentParameterMismatchException' })
+    expect(hideTokenOnce).toBe(false)
+    const [row] = (await pglite.query<{ completed: boolean }>(`select completed_at is not null as completed from mukuroji_ddb_request_tokens`)).rows
+    expect(row?.completed).toBe(true)
+    const read = await engine.execute('GetItem', { TableName: 'ledger', Key: { id: { S: 'b' } } })
+    expect(read.Item).toBeUndefined()
+  } finally {
+    await pglite.close()
+  }
+})
+
 test('replays a retry whose planning failed after the first request committed', async () => {
   const pglite = new PGlite()
   const database = openDatabase(pglite)

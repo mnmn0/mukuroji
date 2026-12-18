@@ -353,7 +353,7 @@ export class PostgresItemStore {
     await this.ensureReady()
     let committedToken = false
     const generation = randomUUID()
-    const result = await this.database.transaction(async (transaction) => {
+    const outcome = await this.database.transaction(async (transaction): Promise<{ result: T } | { mismatch: true }> => {
       const lockKeys = [...new Set([
         ...keys.map((key) => JSON.stringify([key.schema.name, key.itemKey])),
         ...(requestToken ? [JSON.stringify(['request-token', requestToken.token])] : []),
@@ -370,10 +370,12 @@ export class PostgresItemStore {
         )
         if (stored && stored.fingerprint === requestToken.fingerprint) {
           await stampCompletion(transaction, requestToken.token, String(stored.generation))
-          return requestToken.replay()
+          return { result: requestToken.replay() }
         }
         if (stored) {
-          throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
+          // The transaction commits so the stamp on the committed row stays; the error follows.
+          await stampCompletion(transaction, requestToken.token, String(stored.generation))
+          return { mismatch: true }
         }
       }
       await this.assertTablesCurrent(transaction, keys.map((key) => key.schema))
@@ -409,8 +411,11 @@ export class PostgresItemStore {
         )
         committedToken = true
       }
-      return result
+      return { result }
     })
+    if ('mismatch' in outcome) {
+      throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
+    }
     if (requestToken && committedToken) {
       // DynamoDB counts the 10 minutes from the end of the request, so they start here, after the
       // commit. The row written inside the transaction already makes a retry a replay. A time set
@@ -420,7 +425,7 @@ export class PostgresItemStore {
         [requestToken.token, generation],
       )
     }
-    return result
+    return outcome.result
   }
 
   /**
