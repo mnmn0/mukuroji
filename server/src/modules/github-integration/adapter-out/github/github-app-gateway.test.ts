@@ -438,6 +438,13 @@ test('mints later read tokens with read permissions directly, learning them agai
     undefined,
     { permissions: { metadata: 'read', issues: 'read' } },
   ])
+
+  // `workflows` has no read level, so the read token leaves it out rather than fail to be minted.
+  minted.length = 0
+  now += 7 * 60 * 60_000
+  grantedPermissions = { contents: 'write', metadata: 'read', workflows: 'write' }
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([undefined, { permissions: { contents: 'read', metadata: 'read' } }])
 })
 
 test('sends a repository dispatch to the name its repository ID has now', async () => {
