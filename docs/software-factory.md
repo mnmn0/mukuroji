@@ -526,8 +526,8 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
 
 ## GitHub Actions の agent への受け渡し
 
-Work Item の assignee は、Work Item を GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）に
-渡せる（ADR 0147、#931）。今は API（`dispatch-options` と `dispatches`）までで、Web の操作は後続の変更で追加する。mukuroji は GitHub App で `repository_dispatch` を送るだけで、agent はほかの agent と同じ MCP で
+Work Item の assignee は Web から、Work Item を GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）に
+渡せる（ADR 0147、#931）。mukuroji は GitHub App で `repository_dispatch` を送るだけで、agent はほかの agent と同じ MCP で
 Run を始めて閉じる。
 
 1. Web が `dispatch-options` で渡せるかと候補の repository を読む。候補は Work Item の Team に Project なしで link された
