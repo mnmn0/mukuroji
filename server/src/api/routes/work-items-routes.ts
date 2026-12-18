@@ -6695,14 +6695,17 @@ async function requireDocumentConversionLinkable(
  * @throws ProjectDataError 403 `DocumentEditDenied`, or 404 when the Document cannot be read.
  */
 async function requireDocumentWorkItemConversionEditor(principal: WorkspacePrincipal, documentId: string) {
-  const { documentAccess } = await createWorkspaceSearchContext(principal)
-  const document = await workItemDependencies.documents.get({
-    workspaceId: principal.directoryId,
-    documentId,
-    access: documentAccess,
-  }).catch((error: unknown) => {
-    throw toDocumentConversionProjectDataError(error)
-  })
+  // Reading the creator's access can fail with a Documents error too, such as an authorization
+  // change while it is read, so it shares the conversion's error mapping with the Document read.
+  const document = await createWorkspaceSearchContext(principal)
+    .then(({ documentAccess }) => workItemDependencies.documents.get({
+      workspaceId: principal.directoryId,
+      documentId,
+      access: documentAccess,
+    }))
+    .catch((error: unknown) => {
+      throw toDocumentConversionProjectDataError(error)
+    })
   if (!document.capabilities.canEdit) {
     throw new ProjectDataError(403, 'DocumentEditDenied', 'Document edit access is denied.')
   }

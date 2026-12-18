@@ -179,6 +179,38 @@ test('returns the Work Item another member already made from the element without
   expect(calls.issueCreates).toEqual([])
 })
 
+test('reports an authorization change while the editor check reads access as a conflict', async () => {
+  const calls = configureFakeProjectClients(true)
+  const { planning } = getTestAppDependencies().workItems
+  let reservationLookedUp = false
+  let bump = 0
+  setTestAppDependencies({
+    planning: {
+      ...planning,
+      // After the reservation lookup, Planning keeps changing while access is read.
+      async getAuthorizationRevision(...args: Parameters<typeof planning.getAuthorizationRevision>) {
+        if (reservationLookedUp) bump += 1
+        return (await planning.getAuthorizationRevision(...args)) + bump
+      },
+    },
+    documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
+      async findWorkItemConversion() {
+        reservationLookedUp = true
+        return { teamId: 'core-team', workItemId: 'web-first' }
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'DocumentAuthorizationChanged' })
+  expect(calls.issueCreates).toEqual([])
+})
+
 test('refuses to hand back a Work Item the Document would not accept as the element\'s link', async () => {
   // The reservation names a Work Item the creator can read, but the Documents relation check,
   // which the caller's link must pass next, refuses it. Here the ID is not a linkable target.
