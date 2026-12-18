@@ -133,7 +133,7 @@ function configureUnstartedAssignedWorkItem(overrides: {
   /** Team role of the caller. */
   role?: 'member' | 'manager' | 'viewer'
   /** Workspace role of the caller. */
-  workspaceRole?: 'member' | 'admin'
+  workspaceRole?: 'member' | 'admin' | 'guest'
   /** Runs just before the fenced update applies its Agent Run items, to simulate a concurrent write. */
   beforeCommit?: () => void
 } = {}) {
@@ -5471,10 +5471,15 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
    *
    * @param spentMicroUsd - Estimated cost of the earlier run.
    * @param teamLimitMicroUsd - Team limit, or undefined for none.
+   * @param workspaceRole - Workspace role of the caller; a member when omitted.
    * @returns The store, the earlier run, and the fake directory options.
    */
-  async function configureLimitedWorkItem(spentMicroUsd: number, teamLimitMicroUsd: number | undefined) {
-    const { store, projectOptions } = configureUnstartedAssignedWorkItem()
+  async function configureLimitedWorkItem(
+    spentMicroUsd: number,
+    teamLimitMicroUsd: number | undefined,
+    workspaceRole?: 'member' | 'guest',
+  ) {
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem(workspaceRole === undefined ? {} : { workspaceRole })
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage })
     const started = createActiveAgentRun({
@@ -5540,6 +5545,22 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     projectOptions.projectAccesses = [{ projectId: 'secret', role: 'manager' }]
     expect((await app.request(url, { headers })).status).toBe(404)
     expect((await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'hidden')).status).toBe(404)
+  })
+
+  test('shows a Workspace guest who views the Work Item whether the limit was reached, like its Run history, and never lets them change it', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(5_000_000, 5_000_000, 'guest')
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', 'refero', 5_000_000, new Date())
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
+
+    const runs = await app.request('http://localhost/api/teams/core-team/work-items/task-1/agent-runs', { headers })
+    expect(runs.status).toBe(200)
+    const viewed = await app.request(url, { headers })
+    expect(viewed.status).toBe(200)
+    expect(await viewed.json()).toEqual({ workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: false })
+
+    const refused = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'guest')
+    expect(refused.status).toBe(403)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).not.toHaveProperty('limitMicroUsd')
   })
 
   test('marks the Work Item at once when a manager lowers its limit to the cost already spent', async () => {
