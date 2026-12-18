@@ -1,4 +1,5 @@
 import {
+  coversWorkItemAgentCostRunRange,
   createAgentRunCostLimitExceededError,
   createAgentRunCostStillCountingError,
   fitsWorkItemAgentCostCheckpointRecordKey,
@@ -47,8 +48,9 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * concurrency of ten, which at an estimated 50 to 100 ms a query take 5 to 10 seconds, plus about a
  * second to list the runs. Past this the run is refused as still counting, with the progress of the
  * runs read saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing
- * and save nothing. Ten seconds also leave the MCP, which gives up on a request after 15, time to
- * receive that answer and retry it.
+ * and save nothing. Each finished run the check read to its end is saved as read, so the next check
+ * sends no query for it and the retries reach a verdict. Ten seconds also leave the MCP, which gives up
+ * on a request after 15, time to receive that answer and retry it.
  */
 export const WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS = 10_000
 
@@ -109,8 +111,8 @@ async function listCostedWorkItemRuns(
  * only adds cost.
  *
  * Saved progress stays consistent with a range that later ended: a checkpoint holds only the cost of
- * the rows it covers, and one whose bucket falls outside the run's range is dropped, so the run is read
- * from its start.
+ * the rows it covers, and one whose bucket falls outside the run's range, a checkpoint that covered a
+ * range ending elsewhere included, is dropped, so the run is read from its start.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -172,11 +174,17 @@ function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]):
  * Each run's read starts where the saved progress of earlier checks left it, and the run's checkpoint
  * moves to the last row of each page once every bucket before it ended
  * `WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES` before the check, so a check that the budget
- * stopped leaves the next one less to read. Before any page, the check reads the late usage sequence of
- * each member of the runs; a saved checkpoint taken under another sequence may have missed usage stored
- * late into a bucket before it, so it is dropped and its run is read from its start. Checkpoints this
- * check keeps carry the sequence it read first, so a late write that lands while it reads drops them
- * next time. Newer rows are read again at every check, since telemetry within the margin still arrives
+ * stopped leaves the next one less to read. A finished run read to the end of a range whose buckets all
+ * ended before that margin leaves its checkpoint at the range's exclusive end, holding the run's whole
+ * cost, and the next check counts that cost without reading a page of the run: a Work Item with more
+ * runs than one check can read, whose runs each fit in one page, still reaches a verdict over its
+ * retries.
+ *
+ * Before any page, the check reads the late usage sequence of each member of the runs; a saved
+ * checkpoint taken under another sequence may have missed usage stored late into a bucket before it, so
+ * it is dropped and its run is read from its start. Checkpoints this check keeps carry the sequence it
+ * read first, so a late write that lands while it reads drops them next time. Newer rows are read again
+ * at every check, since telemetry within the margin still arrives
  * there and other instances with fast clocks write ahead. A signal that aborts stops the sequence reads
  * like the page reads, and the runs of a member whose sequence was not read are left unread, which
  * leaves the check counting.
@@ -187,9 +195,9 @@ function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]):
  * checkpoint passed, is stored late and raises the member's sequence, which drops the checkpoint. The
  * checkpoint falls back to the bucket's own start, whose rows are read again, for the bucket at the bound
  * itself and for a sort key too long to keep the progress row within DynamoDB's item limit. A check that
- * moved a checkpoint saves the progress of every run in one row, which the bounded size of a checkpoint
- * keeps within that limit. The progress only saves reading, so a save that fails is logged and the
- * check's result stands.
+ * moved a checkpoint, a check the signal cut short included, saves the progress of every run in one row,
+ * which the bounded size of a checkpoint keeps within that limit. The progress only saves reading, so a
+ * save that fails is logged and the check's result stands.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -251,19 +259,29 @@ async function addUpWorkItemAgentCost(
     }
     const range = workItemAgentCostRunBucketRange(run)
     // A run closed after it was read may end before its checkpoint, and usage stored late may lie before
-    // it; then it is read from the start.
+    // it; then it is read from the start. A checkpoint at the range's own end holds the whole run, so it
+    // is kept only while the run still ends there.
     let checkpoint = previous !== undefined && previous.lateUsageSequence === lateUsageSequence &&
-      previous.bucketStart >= range.from && (range.until === undefined || previous.bucketStart < range.until)
+      previous.bucketStart >= range.from &&
+      (range.until === undefined || previous.bucketStart < range.until || coversWorkItemAgentCostRunRange(previous, range))
       ? previous
       : undefined
     if (costMicroUsd >= limitMicroUsd) return checkpoint
     let runCostMicroUsd = checkpoint?.costMicroUsd ?? 0
     costMicroUsd += runCostMicroUsd
     if (costMicroUsd >= limitMicroUsd) return checkpoint
+    // A finished run that an earlier check read to the end of its range is counted from its checkpoint
+    // alone, so a Work Item whose runs are read one after another leaves each check less to read, the
+    // runs that fit in one page included.
+    if (checkpoint !== undefined && coversWorkItemAgentCostRunRange(checkpoint, range)) return checkpoint
     if (aborted()) {
       stoppedBeforeEnd = true
       return checkpoint
     }
+    // The range of a finished run whose buckets have all ended before the bound is settled, so a check
+    // that reads it to its end may keep its whole cost: a later write into it raises the member's late
+    // usage sequence, which drops the checkpoint.
+    const settledRangeEnd = range.until !== undefined && range.until <= settledBefore ? range.until : undefined
     const pages = workItemDependencies.agentRunUsage.readMemberCostPages(
       directoryId, run.assigneeUserId, run.instanceIdHash, checkpoint?.bucketStart ?? range.from, range.until, checkpoint?.recordKey,
     )
@@ -291,7 +309,14 @@ async function addUpWorkItemAgentCost(
       }
       costMicroUsd += page.costMicroUsd
       runCostMicroUsd += page.costMicroUsd
-      if (resumeFrom === undefined) break
+      if (resumeFrom === undefined) {
+        // Every row of the range was read, so a settled range leaves a checkpoint at its exclusive end
+        // that holds the run's whole cost and no sort key: the next check reads no page of this run.
+        if (settledRangeEnd !== undefined) {
+          checkpoint = { runId: run.runId, bucketStart: settledRangeEnd, costMicroUsd: runCostMicroUsd, lateUsageSequence }
+        }
+        break
+      }
       if (costMicroUsd >= limitMicroUsd) break
       if (budget.followUpPagesLeft === 0 || aborted()) {
         stoppedBeforeEnd = true
@@ -302,9 +327,9 @@ async function addUpWorkItemAgentCost(
     return checkpoint
   })
   const kept = checkpoints.filter((checkpoint): checkpoint is WorkItemAgentCostRunCheckpoint => checkpoint !== undefined)
-  // A Work Item whose runs each fit in one page never has a checkpoint, so its checks write nothing. A
-  // checkpoint taken again at the same bucket under a new sequence is saved too, or it would be dropped
-  // and read from the start at every check.
+  // A check that moved no checkpoint, such as one whose runs were all read to their end before, writes
+  // nothing. A checkpoint taken again at the same bucket under a new sequence is saved too, or it would
+  // be dropped and read from the start at every check.
   if (kept.some((checkpoint) => {
     const previous = saved.get(checkpoint.runId)
     return previous?.bucketStart !== checkpoint.bucketStart || previous.recordKey !== checkpoint.recordKey ||
@@ -434,7 +459,7 @@ export type WorkItemAgentCostAdmission =
  * on a partial cost; it fails as retryable, and each retry reads on from where it stopped. The whole
  * check is bounded by {@link WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS}, since a Work Item with many
  * runs reads one page per run outside the page budget; past it the run fails the same retryable way,
- * with the progress of the runs read saved.
+ * with the progress of the runs read saved, so each retry reads the runs the one before it left over.
  *
  * The Work Item's newest run is read before the count and returned, so that a caller whose commit
  * adopts the newest run can refuse a run created while the cost was counted, whose own cost no page of
@@ -447,7 +472,7 @@ export type WorkItemAgentCostAdmission =
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
  * @param timeoutMs - Milliseconds the check may take.
- * @returns What the caller's commit must still find; nothing when no limit applies.
+ * @returns What the caller's commit must still find, or that nothing was counted when no limit applies.
  * @throws AgentRunError conflict with reason `cost_limit_exceeded` when the cost reached the limit, and
  * retryable `temporarily_unavailable` while the cost is still being counted.
  */

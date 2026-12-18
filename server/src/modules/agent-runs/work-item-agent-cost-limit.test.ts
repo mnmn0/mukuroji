@@ -9,6 +9,7 @@ import {
 import { InMemoryAgentRunStore } from './adapter-out/in-memory/agent-run-store'
 import { agentUsageRunBucketRange } from './domain/agent-run-usage'
 import {
+  coversWorkItemAgentCostRunRange,
   fitsWorkItemAgentCostCheckpointRecordKey,
   isWorkItemCostLimitReached,
   resolveWorkItemCostLimit,
@@ -133,6 +134,23 @@ describe('Work Item AI cost limit domain', () => {
     const longer = { ...run, finishedAt: '2026-12-14T00:00:25.000Z' }
     expect(workItemAgentCostRunBucketRange(longer)).toEqual(agentUsageRunBucketRange(longer))
     expect(workItemAgentCostRunBucketRange(run)).toEqual({ from: '2026-12-14T00:00:00Z' })
+  })
+
+  test('reads a run as held whole only by a checkpoint at the exclusive end of the range it has now', () => {
+    const range = workItemAgentCostRunBucketRange({
+      instanceIdHash: 'hash', startedAt: '2026-12-14T00:00:03.000Z', finishedAt: '2026-12-14T00:10:03.000Z',
+    })
+    const until = range.until ?? ''
+    expect(until).toBe('2026-12-14T00:10:00Z')
+    expect(coversWorkItemAgentCostRunRange({ bucketStart: until }, range)).toBe(true)
+    // A checkpoint inside the range leaves rows to read, and a sort key at the range's end would have
+    // counted rows of a bucket the range does not hold.
+    expect(coversWorkItemAgentCostRunRange({ bucketStart: '2026-12-14T00:05:00Z' }, range)).toBe(false)
+    expect(coversWorkItemAgentCostRunRange({ bucketStart: until, recordKey: `${until}#hash#model` }, range)).toBe(false)
+    // A range that ends elsewhere now, later or earlier, or no longer ends at all, is read again.
+    expect(coversWorkItemAgentCostRunRange({ bucketStart: until }, { from: range.from, until: '2026-12-14T00:20:00Z' })).toBe(false)
+    expect(coversWorkItemAgentCostRunRange({ bucketStart: until }, { from: range.from, until: '2026-12-14T00:05:00Z' })).toBe(false)
+    expect(coversWorkItemAgentCostRunRange({ bucketStart: until }, { from: range.from })).toBe(false)
   })
 
   test('keeps a checkpoint sort key only within the bound that holds the progress row under the item limit', () => {
