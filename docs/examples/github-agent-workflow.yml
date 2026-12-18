@@ -114,9 +114,10 @@ jobs:
           allowed_bots: ${{ env.MUKUROJI_GITHUB_APP_BOT }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # Claude の subscription を使うなら、代わりに claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # claude_args は shell と同じく空白で区切られるので、空白を含む Bash(...) の並びは --allowedTools の値全体を引用符で囲む。
           claude_args: |
             --mcp-config ${{ runner.temp }}/mukuroji-mcp.json
-            --allowedTools mcp__mukuroji__get_configuration,mcp__mukuroji__get_task,mcp__mukuroji__list_progress,mcp__mukuroji__list_task_questions,mcp__mukuroji__list_task_documents,mcp__mukuroji__read_document,mcp__mukuroji__start_task,mcp__mukuroji__heartbeat,mcp__mukuroji__report_progress,mcp__mukuroji__update_task,mcp__mukuroji__move_task,mcp__mukuroji__complete_task,mcp__mukuroji__finish_run,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),${{ env.MUKUROJI_CHECK_TOOLS }}
+            --allowedTools "mcp__mukuroji__get_configuration,mcp__mukuroji__get_task,mcp__mukuroji__list_progress,mcp__mukuroji__list_task_questions,mcp__mukuroji__list_task_documents,mcp__mukuroji__read_document,mcp__mukuroji__start_task,mcp__mukuroji__heartbeat,mcp__mukuroji__report_progress,mcp__mukuroji__update_task,mcp__mukuroji__move_task,mcp__mukuroji__complete_task,mcp__mukuroji__finish_run,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),${{ env.MUKUROJI_CHECK_TOOLS }}"
           prompt: |
             You are working on the Mukuroji Work Item ${{ env.MUKUROJI_WORK_ITEM_KEY }} with the mukuroji MCP server.
             Its ID is ${{ env.MUKUROJI_WORK_ITEM_ID }}: pass the ID, not the key, as taskId to the mukuroji tools.
