@@ -101,6 +101,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    `failed` になった dispatch を最初の要求が `dispatched` にすることはない。送信の応答を失って GitHub が受け取ったか
    分からない場合も同じで、`dispatched` にならない限り workflow は credential を得られず、再送が成功と答えることもない。
    commit と同時に書く `agent-run.dispatched` は送信前の予約（`sending`）の記録で、GitHub に届いたことは示さない。
+   GitHub が受け取って `dispatched` にした更新と同じ transaction で `agent-run.dispatch-confirmed` を書くので、audit だけで
+   受け取りを確定した受け渡しと、予約のまま止まったものを見分けられる。
    再送で repository の今の名前を記録し直すときは、読んだ名前のままであることを条件に書き、別の再送が先に新しい名前を
    書いていればそちらを読み直して答える。
 7. `client_payload` は `origin`（アプリの正規 origin）・`teamId`・`workItemId`・`workItemKey`・`dispatchId` だけにする
