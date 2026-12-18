@@ -92,6 +92,7 @@ export const workItemsMessages = {
   'bulk.preview': 'Review changes',
   'bulk.previewing': 'Reviewing...',
   'bulk.unconfirmedApply': 'The last apply has no confirmed result. Press Apply again to see it. If you close it, you can no longer send this change again to see its result or undo it.',
+  'bulk.unconfirmedApply.discard': 'The last apply has no confirmed result and may have been saved. Close it anyway? You can no longer send it again to see its result or undo it.',
   'bulk.preview.title': 'Bulk operation preview',
   'bulk.preview.summary': '{valid} of {total} items can be applied.',
   'bulk.apply': 'Apply',

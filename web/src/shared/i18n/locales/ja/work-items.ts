@@ -92,6 +92,7 @@ export const workItemsMessages = {
   'bulk.preview': '変更内容を確認',
   'bulk.previewing': '確認中...',
   'bulk.unconfirmedApply': '前回の適用は結果を確かめられていません。もう一度「適用」を押して結果を確かめてください。閉じると、この変更を送り直して結果を確かめたり取り消したりできなくなります。',
+  'bulk.unconfirmedApply.discard': '前回の適用は結果を確かめられておらず、保存されている場合があります。閉じますか？閉じると、送り直して結果を確かめたり取り消したりできなくなります。',
   'bulk.preview.title': '一括操作の事前確認',
   'bulk.preview.summary': '{total}件中{valid}件を適用できます。',
   'bulk.apply': '適用',

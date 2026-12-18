@@ -215,6 +215,29 @@ export const MixedAccessCalendar: Story = {
   },
 }
 
+/** The viewer lost the right to edit while an apply's answer was unknown: the toolbar stays, read-only, without checkboxes. */
+export const BulkEditKeptReadOnly: Story = {
+  args: {
+    bulkEdit: {
+      handlers: {
+        apply: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+        preview: fn((): Promise<BulkOperationPreview> => new Promise(() => undefined)),
+        retry: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+        undo: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+      },
+      projectOptions: [],
+      workspaceId: 'workspace-demo',
+      writable: false,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryAllByTestId('plan-row-select')).toHaveLength(0)
+    await expect(canvas.getByTestId('plan-bulk-toolbar')).not.toHaveClass('hidden')
+    await expect(canvas.getByText('このプロジェクトでは一括操作を実行する権限がありません。')).toBeInTheDocument()
+  },
+}
+
 /** A preview still being worked out by the server. */
 export const EditablePreviewLoading: Story = {
   args: {
