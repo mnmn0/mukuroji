@@ -92,7 +92,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    同じ key を別の Work Item などほかの要求に使ったときは `409 IdempotencyKeyReused`（audit event の ID が key から決まるので、
    予約の transaction が audit の put で失敗したら、その ID の event が別の entity のものかを読んで見分ける）。event が同じ
    dispatch のもので dispatch row がないときは、row が TTL で消えた後の再送なので `409 IdempotencyKeyExpired` で答え、
-   利用者は新しい key で送り直す。dispatch ID は repository を含まないので、event の metadata の `repositoryId` が違えば
+   利用者は新しい key で送り直す。この区別は audit event が残っている間だけ保証する（`AUDIT_RETENTION_DAYS`、既定 2,555 日、
+   1 日以上）。保存期間を過ぎて event も消えた key は新しい要求として扱い、受け渡しをもう一度送る。dispatch row の
+   1 日の TTL と合わせて保存期間を 1 日にした環境では、消えた後の再送が二重起動になりうるので、それを受け入れる場合だけ短くする。
+   dispatch ID は repository を含まないので、event の metadata の `repositoryId` が違えば
    `IdempotencyKeyReused` にする。GitHub が受け取らなかった dispatch は `failed` にして claim を外し、audit event
    `agent-run.dispatch-failed` を書く。応答は拒否なら `502 AgentDispatchGitHubRejected`、到達できなければ
    `503 AgentDispatchGitHubUnavailable`。同じ key の再送は `409 AgentDispatchFailed` にし、利用者は新しい key で送り直す。
@@ -113,7 +116,11 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    GitHub が受け取って `dispatched` にした更新と同じ transaction で `agent-run.dispatch-confirmed` を書くので、audit だけで
    受け取りを確定した受け渡しと、予約のまま止まったものを見分けられる。
    再送で repository の今の名前を記録し直すときは、読んだ名前のままであることを条件に書き、別の再送が先に新しい名前を
-   書いていればそちらを読み直して答える。
+   書いていればそちらを読み直して答える。名前を読み直すのは、同じ installation の link が今も dispatch の Team（Project なし）か
+   Work Item の Project にあるときだけで、管理者が link を外したり移したりした後の再送は記録した名前のまま答え、GitHub を読まない。
+   予約の transaction が `AgentRunError` 以外（接続が切れたなど）で失敗したときは、書けたかどうかを dispatch row で読み直す。
+   row があるか読めなければ送らずに `409 AgentDispatchConflict` で同じ key の再送を求め、再送が上の手順で確定させる。
+   row がなければ予約は書かれていないので元の失敗を返し、同じ key ですぐ送り直せる。
 7. `client_payload` は `origin`（アプリの正規 origin）・`teamId`・`workItemId`・`workItemKey`・`dispatchId` だけにする
    （GitHub の上限 10 property の内）。credential や本文は入れない。`dispatchId` だけでは何もできず、その repository の
    workflow だけが得られる OIDC token と組にしたときだけ、1 回、30 分以内に引き換えられる。
