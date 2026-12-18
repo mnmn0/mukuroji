@@ -7,7 +7,14 @@ import {
   type AgentRunDocumentClient,
 } from './adapter-out/dynamodb/agent-run-store'
 import { InMemoryAgentRunStore } from './adapter-out/in-memory/agent-run-store'
-import { isWorkItemCostLimitReached, resolveWorkItemCostLimit } from './domain/work-item-agent-cost-limit'
+import { agentUsageRunBucketRange } from './domain/agent-run-usage'
+import {
+  fitsWorkItemAgentCostCheckpointRecordKey,
+  isWorkItemCostLimitReached,
+  resolveWorkItemCostLimit,
+  WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES,
+  workItemAgentCostRunBucketRange,
+} from './domain/work-item-agent-cost-limit'
 import { WORK_ITEM_AGENT_COST_MAX_RUNS } from '../../api/shared/agent-run-cost-limit'
 import { calculateDynamoDbItemSize, DYNAMODB_MAX_ITEM_SIZE_BYTES } from '../../infrastructure/aws/dynamodb-attribute-codec'
 
@@ -101,7 +108,10 @@ const progressRow = {
   directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-read#task-1',
   entityType: 'work-item-cost-read', schemaVersion: 1, workspaceId: 'workspace-1',
   teamId: 'core', workItemId: 'task-1', revision: 3, updatedAt: now.toISOString(),
-  runs: [{ runId: 'run_00000000-0000-4000-8000-000000000001', bucketStart: '2026-12-14T00:00:00Z', costMicroUsd: 1_500, lateUsageSequence: 2 }],
+  runs: [{
+    runId: 'run_00000000-0000-4000-8000-000000000001', bucketStart: '2026-12-14T00:00:00Z',
+    recordKey: '2026-12-14T00:00:00Z#hash#claude-sonnet-5-5', costMicroUsd: 1_500, lateUsageSequence: 2,
+  }],
 }
 
 describe('Work Item AI cost limit domain', () => {
@@ -110,6 +120,29 @@ describe('Work Item AI cost limit domain', () => {
     expect(resolveWorkItemCostLimit({ workItemCostLimitMicroUsd: 5_000_000 }, { limitMicroUsd: 9_000_000 })).toBe(9_000_000)
     expect(resolveWorkItemCostLimit({ workItemCostLimitMicroUsd: 5_000_000 }, {})).toBe(5_000_000)
     expect(resolveWorkItemCostLimit({}, undefined)).toBeUndefined()
+  })
+
+  test('always reads the bucket a run started in, unlike the range of the run list', () => {
+    const startedAt = '2026-12-14T00:00:03.000Z'
+    const run = { instanceIdHash: 'hash', startedAt }
+    // A run of a few seconds starts and finishes in one bucket, so the run list reads an empty range.
+    const brief = { ...run, finishedAt: '2026-12-14T00:00:08.000Z' }
+    expect(agentUsageRunBucketRange(brief)).toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:00:00Z' })
+    expect(workItemAgentCostRunBucketRange(brief)).toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:00:10Z' })
+    // A run over more than one bucket keeps the range of the run list, and an active run has no end.
+    const longer = { ...run, finishedAt: '2026-12-14T00:00:25.000Z' }
+    expect(workItemAgentCostRunBucketRange(longer)).toEqual(agentUsageRunBucketRange(longer))
+    expect(workItemAgentCostRunBucketRange(run)).toEqual({ from: '2026-12-14T00:00:00Z' })
+  })
+
+  test('keeps a checkpoint sort key only within the bound that holds the progress row under the item limit', () => {
+    expect(fitsWorkItemAgentCostCheckpointRecordKey(`2026-12-14T00:00:00Z#${'a'.repeat(64)}#claude-sonnet-5-5`)).toBe(true)
+    expect(fitsWorkItemAgentCostCheckpointRecordKey('x'.repeat(WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES))).toBe(true)
+    expect(fitsWorkItemAgentCostCheckpointRecordKey('x'.repeat(WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES + 1))).toBe(false)
+    // A model name of multibyte characters counts as the bytes DynamoDB stores, not as its characters.
+    const multibyte = 'あ'.repeat(Math.floor(WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES / 3))
+    expect(fitsWorkItemAgentCostCheckpointRecordKey(multibyte)).toBe(true)
+    expect(fitsWorkItemAgentCostCheckpointRecordKey(`${multibyte}あ`)).toBe(false)
   })
 
   test('keeps the mark in effect only while the effective limit is not above the marked one', () => {
@@ -383,6 +416,12 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       { runs: [{ ...checkpoint, bucketStart: 'not a time' }] },
       { runs: [{ ...checkpoint, costMicroUsd: -1 }] },
       { runs: [{ ...checkpoint, costMicroUsd: 1.5 }] },
+      // Only a sort key of the checkpoint's own bucket, within the length the row keeps.
+      { runs: [{ ...checkpoint, recordKey: '2026-12-14T00:00:10Z#hash#claude-sonnet-5-5' }] },
+      { runs: [{ ...checkpoint, recordKey: '2026-12-14T00:00:00Z' }] },
+      { runs: [{ ...checkpoint, recordKey: 'hash#claude-sonnet-5-5' }] },
+      { runs: [{ ...checkpoint, recordKey: 7 }] },
+      { runs: [{ ...checkpoint, recordKey: `2026-12-14T00:00:00Z#${'x'.repeat(WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES)}` }] },
       { runs: [checkpoint, checkpoint] },
       { runs: [checkpoint, { ...checkpoint, lateUsageSequence: undefined }] },
     ]) {
@@ -427,10 +466,11 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     })
 
     // The checkpoints of every run a check reads fit in one row, at the longest run ID, the latest
-    // bucket start, and the largest cost and late usage sequence.
+    // bucket start, a sort key of the longest length kept, and the largest cost and late usage sequence.
     const largest = Array.from({ length: WORK_ITEM_AGENT_COST_MAX_RUNS }, (_unused, index) => ({
       runId: `run_ffffffff-ffff-4fff-bfff-${String(index).padStart(12, '0')}`,
       bucketStart: '9999-12-31T23:59:50Z',
+      recordKey: `9999-12-31T23:59:50Z#${'f'.repeat(WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES - 21)}`,
       costMicroUsd: Number.MAX_SAFE_INTEGER - index,
       lateUsageSequence: Number.MAX_SAFE_INTEGER - index,
     }))
@@ -441,7 +481,8 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     if (!(fullSave instanceof UpdateCommand)) throw new Error('The progress must be a conditional update.')
     const values = fullSave.input.ExpressionAttributeValues ?? {}
     expect(values[':runs']).toEqual(largest)
-    expect(calculateDynamoDbItemSize(storedProgressItem(values))).toBeLessThan(DYNAMODB_MAX_ITEM_SIZE_BYTES / 2)
+    expect(largest[0]?.recordKey).toHaveLength(WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES)
+    expect(calculateDynamoDbItemSize(storedProgressItem(values))).toBeLessThan(DYNAMODB_MAX_ITEM_SIZE_BYTES * 4 / 5)
 
     // A concurrent check saved first, so this save writes nothing and reports so without an error.
     const raced = createClient([() => {

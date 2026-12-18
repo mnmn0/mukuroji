@@ -47,6 +47,7 @@ import {
 import { isAgentRunQuestionReport, readAgentRunReportDetails, type AgentRunReportDetails, type StoredAgentRunReport } from '../../domain/agent-run-report'
 import { formatUsageBucketStart } from '../../domain/agent-run-usage'
 import {
+  fitsWorkItemAgentCostCheckpointRecordKey,
   WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
   WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION,
   type WorkItemAgentCostLimit,
@@ -1055,14 +1056,32 @@ function readStoredWorkItemCostReadProgress(
   storedTimestamp(item, 'updatedAt')
   const entries = item.runs.map((entry: unknown): { runId: string; checkpoint?: WorkItemAgentCostRunCheckpoint } => {
     if (!isRecord(entry) || typeof entry.runId !== 'string' || !isAgentRunId(entry.runId)) throw createAgentRunIntegrityError()
-    const { runId, bucketStart, lateUsageSequence } = entry
+    const { runId, bucketStart, recordKey, lateUsageSequence } = entry
     if (!isUsageBucketStart(bucketStart)) throw createAgentRunIntegrityError()
+    if (recordKey !== undefined && !isCheckpointRecordKey(recordKey, bucketStart)) throw createAgentRunIntegrityError()
     const costMicroUsd = storedInteger(entry, 'costMicroUsd')
     if (typeof lateUsageSequence !== 'number' || !Number.isSafeInteger(lateUsageSequence) || lateUsageSequence < 0) return { runId }
-    return { runId, checkpoint: { runId, bucketStart, costMicroUsd, lateUsageSequence } }
+    return {
+      runId,
+      checkpoint: {
+        runId, bucketStart, ...(typeof recordKey === 'string' ? { recordKey } : {}), costMicroUsd, lateUsageSequence,
+      },
+    }
   })
   if (revision < 1 || new Set(entries.map((entry) => entry.runId)).size !== entries.length) throw createAgentRunIntegrityError()
   return { revision, runs: entries.flatMap((entry) => entry.checkpoint ?? []) }
+}
+
+/**
+ * Checks that a stored value is the usage sort key a checkpoint resumes its bucket after: a key of
+ * that bucket, within the length the progress row keeps (ADR 0149).
+ *
+ * @param value - Untrusted value.
+ * @param bucketStart - Bucket start of the checkpoint.
+ * @returns True for a sort key of the bucket within the bound.
+ */
+function isCheckpointRecordKey(value: unknown, bucketStart: string): value is string {
+  return typeof value === 'string' && value.startsWith(`${bucketStart}#`) && fitsWorkItemAgentCostCheckpointRecordKey(value)
 }
 
 /**
@@ -2272,7 +2291,9 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           ':teamId': teamId,
           ':workItemId': workItemId,
           ':revision': expectedRevision + 1,
-          ':runs': runs.map(({ runId, bucketStart, costMicroUsd, lateUsageSequence }) => ({ runId, bucketStart, costMicroUsd, lateUsageSequence })),
+          ':runs': runs.map(({ runId, bucketStart, recordKey, costMicroUsd, lateUsageSequence }) => ({
+            runId, bucketStart, ...(recordKey === undefined ? {} : { recordKey }), costMicroUsd, lateUsageSequence,
+          })),
           ':updatedAt': now.toISOString(),
           ...(expectedRevision === 0 ? {} : { ':expectedRevision': expectedRevision }),
         },

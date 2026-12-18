@@ -1,5 +1,10 @@
 import type { AgentSettings } from '@mukuroji/contracts'
-import { formatUsageBucketStart } from './agent-run-usage'
+import {
+  AGENT_USAGE_BUCKET_SECONDS,
+  agentUsageRunBucketRange,
+  formatUsageBucketStart,
+  type AgentUsageRunWindow,
+} from './agent-run-usage'
 
 /** Schema version of the stored per-Work-Item AI cost limit row (ADR 0149). */
 export const WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION = 1
@@ -34,12 +39,33 @@ export type WorkItemAgentCostLimit = {
 }
 
 /**
+ * Usage bucket range read for one run when a Work Item's AI cost is compared with its limit (ADR 0149).
+ * It is the range of {@link agentUsageRunBucketRange}, which the run list and the analytics use, widened
+ * so that it always holds the bucket the run started in: that range ends before the bucket of the run's
+ * finish, so a run that started and finished inside one bucket would have an empty range and its stored
+ * cost would never count toward the limit, however many such runs a Work Item has. The end stays
+ * exclusive and moves to one bucket past the start, so the only cost counted twice is that of the
+ * bucket the run ends in, shared with the next run of the same instance; for a limit that is the safe
+ * side. The run list and the analytics keep the unwidened range, so what each run is shown to have
+ * spent does not change.
+ *
+ * @param run - Run window.
+ * @returns First bucket start and the exclusive end bucket start, when the run finished.
+ */
+export function workItemAgentCostRunBucketRange(run: AgentUsageRunWindow): { from: string; until?: string } {
+  const range = agentUsageRunBucketRange(run)
+  if (range.until === undefined || range.until > range.from) return range
+  return { from: range.from, until: formatUsageBucketStart(Date.parse(range.from) + AGENT_USAGE_BUCKET_SECONDS * 1_000) }
+}
+
+/**
  * Minutes before a check by which a usage bucket must have ended for the check to save a checkpoint
  * past it (ADR 0149). Usage is stamped by the agent's clock: the receiver accepts clocks up to 5 minutes
  * ahead, the same skew is allowed behind, and 10 more minutes cover an export interval of up to a minute
  * and the exporter's retries, so usage normally arrives before a checkpoint can pass its bucket.
  *
- * Later checks do not read the buckets before a checkpoint again, so usage stored into them afterwards,
+ * Later checks do not read the buckets before a checkpoint again, nor the rows of its own bucket up to
+ * its {@link WorkItemAgentCostRunCheckpoint.recordKey}, so usage stored into them afterwards,
  * which the receiver accepts for 7 days, would be missed. The receiver therefore raises the member's late
  * usage sequence in the same transaction that stores usage into a bucket that ended at least this margin
  * before the receive time plus {@link WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS}, which covers the time
@@ -55,7 +81,10 @@ export const WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES = 15
 /**
  * Bucket start up to which a check at the given time may move a checkpoint (ADR 0149): every bucket
  * that starts before it ended at least {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES} before
- * that time.
+ * that time. A checkpoint stands at this bucket's own start, since the bucket's rows are read again;
+ * one that keeps a {@link WorkItemAgentCostRunCheckpoint.recordKey} and so passes rows of its bucket
+ * needs a bucket that starts before the bound, so that a write into it which the check could still miss
+ * is stored at least a bucket past the bound of its own receive time and raises the late usage sequence.
  *
  * @param now - Time of the check.
  * @returns The bound as a usage bucket start.
@@ -91,28 +120,62 @@ export function isLateForWorkItemAgentCostCheckpoints(bucketStart: string, recei
 export const WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION = 1
 
 /**
+ * Largest sort key, in bytes as DynamoDB counts a string, that a checkpoint keeps to resume inside a
+ * usage bucket (ADR 0149). A usage sort key is a bucket start of 20 characters, an instance hash of 64,
+ * and a model name of up to 128 characters, which take up to 384 bytes in UTF-8, so a key can reach
+ * about 470 bytes. The checkpoints of 1,000 runs, each with a key of this bound, measure about 301 KB,
+ * under DynamoDB's 400 KB item limit, while keys of the worst-case length would need about 611 KB. A
+ * longer key is left out and the checkpoint stays at its bucket's start, which every model name of a
+ * normal length clears.
+ */
+export const WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES = 160
+
+/**
+ * Tells whether a page's last sort key is short enough to keep in a checkpoint.
+ *
+ * @param recordKey - Sort key of the last row a page evaluated.
+ * @returns True when its UTF-8 length is within
+ * {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES}.
+ */
+export function fitsWorkItemAgentCostCheckpointRecordKey(recordKey: string): boolean {
+  return new TextEncoder().encode(recordKey).length <= WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES
+}
+
+/**
  * How far one run's usage was read for its Work Item's AI cost (ADR 0149). The member's usage rows
  * are read in sort key order, which begins with the bucket start, so the cost covers every row of the
- * run's range in the buckets before {@link WorkItemAgentCostRunCheckpoint.bucketStart}, as stored when
- * the member's late usage sequence was {@link WorkItemAgentCostRunCheckpoint.lateUsageSequence}. Every
- * field has a bounded length, so the checkpoints of all the runs a check reads fit in one row: a run ID
- * of 40 characters, a bucket start of 20, and a cost and a sequence of at most 16 digits each take at
- * most 130 bytes as DynamoDB counts them with their attribute names, about 130 KB for 1,000 runs, well
- * under its 400 KB item limit.
+ * run's range in the buckets before {@link WorkItemAgentCostRunCheckpoint.bucketStart}, and the rows of
+ * that bucket up to and including {@link WorkItemAgentCostRunCheckpoint.recordKey} when it is kept, as
+ * stored when the member's late usage sequence was
+ * {@link WorkItemAgentCostRunCheckpoint.lateUsageSequence}. Every field has a bounded length, so the
+ * checkpoints of all the runs a check reads fit in one row: a run ID of 40 characters, a bucket start of
+ * 20, a cost and a sequence of at most 16 digits each, and a sort key of at most
+ * {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES} bytes take at most about 300 bytes as
+ * DynamoDB counts them with their attribute names, about 301 KB for 1,000 runs, under its 400 KB item limit.
  */
 export type WorkItemAgentCostRunCheckpoint = {
   /** Run whose usage was read. */
   runId: string
   /**
-   * Start of the usage bucket the next read of the run starts at, inclusive, so the rows of this
-   * bucket are read again. It is the bucket of the last row, of any instance, of a page that had more
-   * rows after it, and it started no later than the margin before the check that saved it, so every
-   * earlier bucket ended long enough before that check that usage stored into it later raises the
-   * member's late usage sequence. A single bucket with more rows than one page holds keeps the
-   * checkpoint at its start.
+   * Start of the usage bucket the next read of the run starts at, inclusive. It is the bucket of the
+   * last row, of any instance, of a page that had more rows after it. Without a `recordKey` the rows of
+   * this bucket are read again, and the bucket started no later than the margin before the check that
+   * saved it, so every earlier bucket ended long enough before that check that usage stored into it
+   * later raises the member's late usage sequence.
    */
   bucketStart: string
-  /** Estimated cost in millionths of US dollars of the run's instance in the rows before the bucket. */
+  /**
+   * Sort key of the last row, of any instance, the page evaluated inside `bucketStart`, so the next read
+   * of the run starts after it and reads no row of that bucket again. It is kept only when the bucket
+   * started before the margin bound of the check that saved it, a bucket older by one more bucket than
+   * `bucketStart` alone needs: usage stored into this bucket afterwards, which would change a row at or
+   * before the key, raises the member's late usage sequence and the checkpoint is dropped. It is also
+   * left out for a key past {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES}, which keeps
+   * the row within DynamoDB's item limit. A bucket with more rows than one check reads is only passed
+   * with this key.
+   */
+  recordKey?: string
+  /** Estimated cost in millionths of US dollars of the run's instance in the rows the checkpoint covers. */
   costMicroUsd: number
   /**
    * The member's late usage sequence, read before the check that saved the checkpoint read any page.
