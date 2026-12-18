@@ -149,6 +149,21 @@ export const CloseHeldWhileApplying: Story = {
   },
 }
 
+/** Holds Apply while the viewer cannot edit; the review stays so it can be sent once they can. */
+export const ActionsHeldWhileReadOnly: Story = {
+  args: {
+    actionsDisabled: true,
+    onApply: () => undefined,
+    preview,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    await expect(canvas.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeEnabled()
+  },
+}
+
 /** Running operation では未完了 item の resume だけを許可します。 */
 export const Running: Story = {
   args: {
