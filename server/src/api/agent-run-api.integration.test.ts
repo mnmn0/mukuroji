@@ -4954,11 +4954,12 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
    * Serves a run whose second bucket holds more rows than one check reads, each row its own page.
    *
    * @param run - Run the usage belongs to.
+   * @param wideBucketRows - Rows of the wide bucket; more than one check's pages by default.
    * @returns What {@link serveUsagePages} returns, and the sort keys of the wide bucket's rows in key order.
    */
-  function serveBucketWiderThanOneCheck(run: StoredAgentRun) {
+  function serveBucketWiderThanOneCheck(run: StoredAgentRun, wideBucketRows = WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 5) {
     const served = serveUsagePages([{ run, pageCosts: [10_000] }])
-    const spanning = Array.from({ length: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 5 }, (_unused, index) =>
+    const spanning = Array.from({ length: wideBucketRows }, (_unused, index) =>
       served.addRow({ ...createUsageBucket(run, 100_000, 30), model: `model-${String(index).padStart(2, '0')}` }))
     served.addRow(createUsageBucket(run, 10_000, 40))
     return { ...served, spanning }
@@ -4987,6 +4988,41 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const before = queries.length
     expect(await checkCost(store)).toBe('under')
     expect(queryStartKey(queries[before] ?? {})).toBe(spanning[WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES - 1])
+  })
+
+  test('saves a checkpoint that moved on inside the same bucket, so a bucket wider than two checks still reaches a verdict', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    // The bucket needs a third check, so the second check only moves its checkpoint on within that bucket.
+    const { spanning } = serveBucketWiderThanOneCheck(earlier, 2 * WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 5)
+    // The whole cost, 4,520,000, stays under the limit.
+    limitTeamCost(store, 5_000_000)
+
+    expect(await checkCost(store)).toBe('counting')
+    const first = (await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs
+    expect(first).toEqual([{
+      runId: earlier.runId,
+      bucketStart: createUsageBucket(earlier, 0, 30).bucketStart,
+      recordKey: spanning[WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES - 1],
+      costMicroUsd: 10_000 + WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES * 100_000,
+      lateUsageSequence: 0,
+    }])
+
+    // The second check stops inside the same bucket, on a newer row of it, and its progress is saved
+    // even though the bucket and the late usage sequence are the ones already saved.
+    expect(await checkCost(store)).toBe('counting')
+    const second = (await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs
+    expect(second).toEqual([{
+      runId: earlier.runId,
+      bucketStart: createUsageBucket(earlier, 0, 30).bucketStart,
+      recordKey: spanning[2 * WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES],
+      costMicroUsd: 10_000 + (2 * WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 1) * 100_000,
+      lateUsageSequence: 0,
+    }])
+    expect(second?.[0]?.bucketStart).toBe(first?.[0]?.bucketStart ?? '')
+    expect((second?.[0]?.recordKey ?? '') > (first?.[0]?.recordKey ?? '')).toBe(true)
+
+    // Without that saved move the third check would read the second check's rows again and keep counting.
+    expect(await checkCost(store)).toBe('under')
   })
 
   test('drops the checkpoint inside a wide bucket once usage is stored late into that bucket', async () => {
