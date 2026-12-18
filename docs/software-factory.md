@@ -566,9 +566,11 @@ GitHub が受け取らなかった受け渡しは `failed` にして claim を�
 最初の要求に応答がなかったとき）は、新しい key の要求が `dispatch-pending` で断られる。その場合は 1 分たってから同じ key で再送すると、`failed` にして claim を外し
 `409 AgentDispatchFailed` を返すので、そのあと新しい key で送り直せる（再送しなくても 30 分で claim が切れる）。
 記録から 1 分未満の `sending` への再送と、記録が書けなかった再送は `409 AgentDispatchConflict` で、同じ key のまま少し
-待って再送する。送るには GitHub App に Contents の Read and write 権限が要る。
+待って再送する。GitHub が受け取ったか書けず `failed` も書けなかった最初の要求も、同じ `409 AgentDispatchConflict` を返す。
+要求の開始から 7 秒たっても GitHub に送り始められなければ、送らずに `failed` にして `503 AgentDispatchGitHubUnavailable` を返す。送るには GitHub App に Contents の Read and write 権限が要る。
 可否の `GET` は、Work Item や Team がないときも見られないときも同じ `404` を返す。同じ key を別の Work Item に使うと
-`409 IdempotencyKeyReused` になる。
+`409 IdempotencyKeyReused` になる。記録から 1 日たって dispatch が消えた後に同じ key で再送すると `409 IdempotencyKeyExpired`
+になるので、新しい key で送り直す。
 
 ## Public API
 

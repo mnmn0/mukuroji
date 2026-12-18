@@ -173,6 +173,13 @@ test('sends a repository dispatch with its own scoped token and classifies GitHu
   const requests: { method: string | undefined, url: string, authorization: string | null, body: unknown }[] = []
   const minted: unknown[] = []
   const revoked: (string | null)[] = []
+  /**
+   * Answers the token, repository, revocation, and dispatch requests of one dispatch, recording each.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
   const fetchImplementation: GitHubFetch = async (url, init) => {
     if (url.endsWith('/access_tokens')) {
       const scope: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
@@ -245,6 +252,13 @@ test('sends a repository dispatch with its own scoped token and classifies GitHu
 })
 
 test('returns a dispatch GitHub took without waiting for the token to be revoked', async () => {
+  /**
+   * Answers a dispatch whose token revocation never completes.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
   const fetchImplementation: GitHubFetch = async (url, init) => {
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
     // GitHub never answers the revocation.
@@ -258,8 +272,50 @@ test('returns a dispatch GitHub took without waiting for the token to be revoked
   expect(await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' })).toBe('acme/app')
 })
 
+test('sends no dispatch once the time to start it has passed, and revokes the token that could', async () => {
+  const posted: string[] = []
+  const revoked: (string | null)[] = []
+  /**
+   * Answers the reads of a dispatch, recording POSTs and revocations.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    if (init.method === 'DELETE') {
+      revoked.push(new Headers(init.headers).get('Authorization'))
+      return new Response(null, { status: 204 })
+    }
+    if (new URL(url).pathname === '/repositories/42') return json(200, { id: 42, full_name: 'acme/app', private: true })
+    posted.push(url)
+    return new Response(null, { status: 204 })
+  }
+  const now = Date.parse('2026-11-28T01:00:00Z')
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => now)
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' }, { sendBefore: new Date(now - 1) }))
+    .rejects.toMatchObject({ code: 'GitHubDispatchNotSent', retryable: true })
+  expect(posted).toEqual([])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(revoked).toContain('token ghs_installation')
+
+  expect(await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_2' }, { sendBefore: new Date(now) }))
+    .toBe('acme/app')
+  expect(posted).toEqual(['https://api.github.com/repos/acme/app/dispatches'])
+})
+
 test('revokes the installation token that can write when the read token cannot be minted', async () => {
   const revoked: (string | null)[] = []
+  /**
+   * Answers a scoped read token mint with a 502, recording revocations.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
   const fetchImplementation: GitHubFetch = async (url, init) => {
     if (url.endsWith('/access_tokens')) {
       if (typeof init.body === 'string') return json(502, {})
@@ -283,6 +339,13 @@ test('mints later read tokens with read permissions directly, learning them agai
   let now = Date.parse('2026-11-28T01:00:00Z')
   let grantedPermissions: Record<string, string> = { contents: 'write', metadata: 'read' }
   const minted: unknown[] = []
+  /**
+   * Answers token mints with the permissions granted at the current time, recording each mint.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
   const fetchImplementation: GitHubFetch = async (url, init) => {
     if (url.endsWith('/access_tokens')) {
       const scope: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
@@ -336,6 +399,13 @@ test('mints later read tokens with read permissions directly, learning them agai
 test('sends a repository dispatch to the name its repository ID has now', async () => {
   let identity: Response = json(200, { id: 42, full_name: 'acme/app', private: true })
   const posted: string[] = []
+  /**
+   * Answers a dispatch through a repository renamed since it was linked.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
   const fetchImplementation: GitHubFetch = async (url, init) => {
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
     const { pathname } = new URL(url)

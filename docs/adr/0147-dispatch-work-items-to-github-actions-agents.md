@@ -29,7 +29,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 1. 渡し方は 3 段にし、PR を 3 つに分ける。
    1. **dispatch（PR 1）**: member が Web で Work Item と repository を選ぶ。server は dispatch row と claim row を記録し、
       GitHub App の installation token で `POST /repos/{owner}/{repo}/dispatches`（`event_type` は `mukuroji-agent-run`）を送る。
-      送り先の `owner/repo` は link が持つ名前ではなく、repository ID を `GET /repositories/{id}` で読んだ今の名前にする。
+      送り先の `owner/repo` は link が持つ名前ではなく、送る直前に repository ID を `GET /repositories/{id}` で読んだ名前にする。
+      POST は要求の開始から 7 秒以内にしか始めない（API の Lambda は 20 秒で打ち切られ、POST に最大 10 秒かかるので、
+      結果を書く時間を 3 秒残す）。それより遅れた要求は送らずに `failed` にして claim を外し、`503 AgentDispatchGitHubUnavailable` で答える。
       dispatch row は `sending` で記録し、GitHub が受け取ったら `sending` を条件に `dispatched` にする。名前が link と
       違えば同じ更新で `repository` をその名前に書き換え、応答と再送の応答の Actions の URL もそれを指す。
    2. **token 交換（PR 2）**: workflow は Actions の OIDC token（`iss` は `https://token.actions.githubusercontent.com`、
@@ -72,22 +74,26 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
      `{ available, blockedReason?, repositories[] }` を返す。Work Item や Team がないときも、Team や Project を見られないときも
      同じ `404`（`Issue was not found.`）にして、見られない Work Item があることを答えない。Enterprise の呼び出し元の `no-edit-access` は、POST の route が
      `work-items.write` から導く Project の member 権限（Project の Work Item はその Project、Project のない Work Item は Team の
-     `teams.write` か Team のどれかの Project）と同じ条件で判定する。
+     `teams.write` か Team のどれかの Project）と同じ条件で判定する。予約の transaction は、Project のない Work Item でも
+     認可に使った Project の member 行（Enterprise の権限なら CONTROL の版）を条件に入れ、commit 前に外された権限では送らない。
    - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId }`、`Idempotency-Key` 必須。
      Work Item の member 権限を求め、同じ判定で断る（`409 AgentDispatchBlocked` と `blockedReason`）。応答は `201`
      `{ dispatch: { dispatchId, repository, state, createdAt }, actionsUrl }`。
    Enterprise の権限は `work-items.read` / `work-items.write`。Software factory を外した deploy では既存の gate が `503` で断る。
 6. 同じ Idempotency-Key の再送は記録済みの dispatch を返し、GitHub に送り直さない。別の repository への再送と、
    同じ key を別の Work Item などほかの要求に使ったときは `409 IdempotencyKeyReused`（audit event の ID が key から決まるので、
-   予約の transaction が audit の put で失敗したら、その ID の event が別の entity のものかを読んで見分ける）。GitHub が受け取らなかった dispatch は `failed` にして claim を外し、audit event
+   予約の transaction が audit の put で失敗したら、その ID の event が別の entity のものかを読んで見分ける）。event が同じ
+   dispatch のもので dispatch row がないときは、row が TTL で消えた後の再送なので `409 IdempotencyKeyExpired` で答え、
+   利用者は新しい key で送り直す。GitHub が受け取らなかった dispatch は `failed` にして claim を外し、audit event
    `agent-run.dispatch-failed` を書く。応答は拒否なら `502 AgentDispatchGitHubRejected`、到達できなければ
    `503 AgentDispatchGitHubUnavailable`。同じ key の再送は `409 AgentDispatchFailed` にし、利用者は新しい key で送り直す。
    audit event の ID は key から決まるので、同じ key で記録し直すと audit の put が衝突するためである。GitHub が実は受け取って
    いても、交換は `dispatched` の dispatch だけを受け付けるので、`failed` の dispatch の workflow は credential を得られない。
    GitHub が受け取ったあと `dispatched` への更新を 3 回試しても書けなければ、`failed` にして claim を外し
    `409 AgentDispatchFailed` で答える（応答と audit は「受け渡しを確定できなかった」とし、GitHub の拒否とは言わない）。
-   `failed` の記録も 3 回とも書けなければ dispatch は `sending` のまま残り、交換は断られ、
-   claim は期限で切れる。同じ key の再送が記録から 1 分以上たった `sending` の dispatch を見つけたら、`sending` を条件に
+   `failed` の記録も 3 回とも書けなければ dispatch row を強整合で読み直し、応答を失っただけで `dispatched` が書けていれば
+   成功として答え、`sending` のままか読めなければ失敗と断定せずに `409 AgentDispatchConflict` で同じ key での再送を求める。
+   dispatch は `sending` のまま残り、交換は断られ、claim は期限で切れる。同じ key の再送が記録から 1 分以上たった `sending` の dispatch を見つけたら、`sending` を条件に
    `failed` にして claim を外し `409 AgentDispatchFailed` で答える。1 分未満なら最初の要求がまだ送っているかもしれない
    （API の Lambda は 20 秒で打ち切られる）ので触れずに `409 AgentDispatchConflict` で答える。ここで `failed` にして claim を
    外すと、新しい key の要求が 2 つ目のイベントを送れてしまうためである。claim は直前に読んでその dispatch を指すときだけ外し、期限切れの後に別の dispatch が
@@ -150,8 +156,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   `repository_dispatch` に重複を除く仕組みがないため、この頻度の低い二重起動は受け入れる。
 - workflow が GitHub の応答より先に交換を試すと、まだ `sending` なので断られる。workflow の起動には通常数秒以上かかり、
   `dispatched` への更新は応答の直後に書くため、頻度は低いと見て受け入れる。
-- repository の名前を変えても、dispatch は repository ID の今の名前に届く。古い名前を別の repository が使っていても、そちらには
-  送らない。installation が repository ID を読めなければ送らずに `502 AgentDispatchGitHubRejected` で断る。
+- repository の名前を変えても、dispatch は送る直前に repository ID で読んだ名前に送る。古い名前を別の repository が使って
+  いても、そちらには送らない。名前を読んでから POST までの間に改名されると POST は失敗することがあり、その dispatch は `failed` になる。
+  installation が repository ID を読めなければ送らずに `502 AgentDispatchGitHubRejected` で断る。
 - PR 1 は Public API と MCP の tool を変えないので `CHANGELOG.md` は更新しない。PR 2 の交換 endpoint は `/api/v1` の外に置き、
   OIDC token で認証する。PR 3 で利用者ガイドを更新する。
 - 更新した文書: `docs/software-factory.md`、`docs/github-integration.md`、`docs/architecture.md`。

@@ -234,6 +234,7 @@ export type AgentDispatchErrorCode =
   | 'InvalidAgentDispatch'
   | 'IdempotencyKeyRequired'
   | 'IdempotencyKeyReused'
+  | 'IdempotencyKeyExpired'
   | 'AgentDispatchBlocked'
   | 'AgentDispatchRepositoryNotLinked'
   | 'AgentDispatchFailed'
