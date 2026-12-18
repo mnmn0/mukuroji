@@ -307,6 +307,52 @@ test('sends no dispatch once the time to start it has passed, and revokes the to
   expect(posted).toEqual(['https://api.github.com/repos/acme/app/dispatches'])
 })
 
+test('stops waiting for the steps before a dispatch at its deadline, and revokes a token minted too late', async () => {
+  const posted: string[] = []
+  const revoked: (string | null)[] = []
+  let hangRead = true
+  /**
+   * Answers a dispatch whose name read hangs, or whose scoped token arrives late.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) {
+      if (typeof init.body === 'string' && init.body.includes('repository_ids')) {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        return json(201, { token: 'ghs_late', expires_at: '2026-11-28T02:00:00Z' })
+      }
+      return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    }
+    if (init.method === 'DELETE') {
+      revoked.push(new Headers(init.headers).get('Authorization'))
+      return new Response(null, { status: 204 })
+    }
+    if (new URL(url).pathname === '/repositories/42') {
+      if (hangRead) return await new Promise<Response>(() => undefined)
+      return json(200, { id: 42, full_name: 'acme/app', private: true })
+    }
+    posted.push(url)
+    return new Response(null, { status: 204 })
+  }
+  const now = Date.parse('2026-11-28T01:00:00Z')
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => now)
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+
+  // The name read never answers.
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' }, { sendBefore: new Date(now + 20) }))
+    .rejects.toMatchObject({ code: 'GitHubDispatchNotSent', retryable: true })
+  // The token that could send arrives after the deadline.
+  hangRead = false
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_2' }, { sendBefore: new Date(now + 20) }))
+    .rejects.toMatchObject({ code: 'GitHubDispatchNotSent', retryable: true })
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  expect(posted).toEqual([])
+  expect(revoked).toContain('token ghs_late')
+})
+
 test('revokes the installation token that can write when the read token cannot be minted', async () => {
   const revoked: (string | null)[] = []
   /**

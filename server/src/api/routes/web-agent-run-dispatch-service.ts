@@ -72,12 +72,33 @@ const DISPATCH_OUTCOME_RECORD_ATTEMPTS = 3
  */
 const SENDING_SETTLE_AFTER_MILLISECONDS = 60_000
 
+/** Milliseconds the POST to GitHub may take (the gateway's request timeout). */
+const DISPATCH_POST_MILLISECONDS = 10_000
+
+/** Milliseconds kept after the POST to record whether GitHub took the event. */
+const DISPATCH_OUTCOME_RECORD_MILLISECONDS = 3_000
+
 /**
- * Milliseconds after the request began that the POST to GitHub may still start. The API Lambda
- * stops after 20 seconds and the POST may take 10, so this leaves 3 seconds to record whether
- * GitHub took the event; a request slower than this sends nothing and records the dispatch failed.
+ * Milliseconds after the request began that the POST may still start when the invocation's
+ * remaining time is unknown: the API Lambda stops after 20 seconds.
  */
-const DISPATCH_SEND_START_LIMIT_MILLISECONDS = 7_000
+const DISPATCH_SEND_START_LIMIT_MILLISECONDS = 20_000 - DISPATCH_POST_MILLISECONDS - DISPATCH_OUTCOME_RECORD_MILLISECONDS
+
+/**
+ * Decides the latest time a dispatch may start its POST to GitHub, so that the POST and the record
+ * of its outcome still fit in the invocation. A request slower than this sends nothing and records
+ * the dispatch failed.
+ *
+ * @param now - Time the request began, in epoch milliseconds.
+ * @param remainingMilliseconds - Time the Lambda invocation has left, when known.
+ * @returns The latest time the POST may start.
+ */
+export function decideAgentDispatchSendBefore(now: number, remainingMilliseconds: number | undefined): Date {
+  const budget = remainingMilliseconds === undefined
+    ? DISPATCH_SEND_START_LIMIT_MILLISECONDS
+    : remainingMilliseconds - DISPATCH_POST_MILLISECONDS - DISPATCH_OUTCOME_RECORD_MILLISECONDS
+  return new Date(now + budget)
+}
 
 /** Audit sequence of the failure event, which shares the dispatch's Idempotency-Key. */
 const DISPATCH_FAILURE_AUDIT_SEQUENCE = 1
@@ -175,6 +196,7 @@ async function loadViewableTeamIssue(principal: WorkspacePrincipal, teamId: stri
  * @param body - Untrusted request body.
  * @param idempotencyKey - Validated Idempotency-Key.
  * @param auditContext - Audit context of the request, keyed by the same Idempotency-Key.
+ * @param sendBefore - Latest time the POST to GitHub may start (see {@link decideAgentDispatchSendBefore}).
  * @returns The dispatch and the repository's GitHub Actions page.
  */
 export async function createWebAgentRunDispatch(
@@ -184,8 +206,8 @@ export async function createWebAgentRunDispatch(
   body: unknown,
   idempotencyKey: string,
   auditContext: MutationAuditContext,
+  sendBefore: Date,
 ): Promise<CreateAgentRunDispatchResponse> {
-  const sendBefore = new Date(Date.now() + DISPATCH_SEND_START_LIMIT_MILLISECONDS)
   requireWorkspaceBusinessWrite(principal)
   const { context: permissionContext, detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
   const request = readCreateDispatchRequest(body)
@@ -539,8 +561,9 @@ async function explainDispatchCommitFailure(
  *
  * @param dispatch - Dispatch that was not recorded.
  * @param auditContext - Audit context of the request.
- * @throws AgentDispatchError `IdempotencyKeyReused` when the key recorded another request, or
- *   `IdempotencyKeyExpired` when it recorded this one and its dispatch row has expired.
+ * @throws AgentDispatchError `IdempotencyKeyReused` when the key recorded another request (another
+ *   Work Item or repository), or `IdempotencyKeyExpired` when it recorded this one and its dispatch
+ *   row has expired.
  */
 async function requireIdempotencyKeyUnused(
   dispatch: StoredAgentDispatch,
@@ -561,7 +584,9 @@ async function requireIdempotencyKeyUnused(
     createAuditEventId(auditContext, 'agent-run.dispatched', entity),
   )
   if (event === undefined) return
-  if (event.entity.id !== entity.id) {
+  // The dispatch ID comes from the Work Item and the key, not the repository, so the event's
+  // repository tells whether the expired dispatch was the same request.
+  if (event.entity.id !== entity.id || event.metadata?.['repositoryId'] !== dispatch.repositoryId) {
     throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for another request.')
   }
   // The audit event outlives the dispatch row, which expires a day after it was recorded, so the
@@ -681,7 +706,6 @@ async function confirmAgentDispatchSent(
       dispatchId: dispatch.dispatchId,
       error: error instanceof Error ? error.name : 'unknown',
     })
-    if (outcome === 'settled') throw createAgentDispatchFailedError()
     throw createAgentDispatchUnsettledError()
   }
   if (current && (current.state === 'dispatched' || current.state === 'exchanged')) return current
@@ -990,6 +1014,8 @@ function createAgentDispatchAuditPut(
       deepLink: createTeamIssueDeepLink(dispatch.teamId, dispatch.workItemId),
       dispatchId: dispatch.dispatchId,
       repository: dispatch.repository,
+      // Tells a request resent after the dispatch row expired from one that names another repository.
+      repositoryId: dispatch.repositoryId,
       runtime: AGENT_DISPATCH_RUNTIME,
       state: dispatch.state,
       ...(projectScope === undefined

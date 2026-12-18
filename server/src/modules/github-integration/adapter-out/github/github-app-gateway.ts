@@ -54,6 +54,17 @@ type TreeLevel = {
  */
 const GITHUB_TREE_LEVEL_READS_MAX = 5
 
+/**
+ * Creates the error for a dispatch that ran out of time before its POST and sent nothing.
+ *
+ * @returns The retryable error.
+ */
+function createDispatchNotSentError(): GitHubIntegrationError {
+  return new GitHubIntegrationError('unavailable', 'GitHubDispatchNotSent', 'There was no time left to send the repository dispatch.', {
+    retryable: true,
+  })
+}
+
 /** The only host the gateway calls. */
 const GITHUB_API_ORIGIN = 'https://api.github.com'
 
@@ -461,25 +472,28 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (Object.keys(clientPayload).length > DISPATCH_PAYLOAD_PROPERTIES_MAX) {
       throw new GitHubIntegrationError('invalid-input', 'GitHubDispatchPayloadInvalid', 'The dispatch payload has too many properties.')
     }
-    const repository = await this.readRepositoryName(reference)
+    // Each step before the POST stops waiting at the deadline, so a slow read cannot use up the
+    // time the caller keeps to record the outcome.
+    const repository = await this.beforeSendDeadline(this.readRepositoryName(reference), options.sendBefore)
     if (repository === null) {
       throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', 'The installation cannot read the repository to dispatch to.', {
         retryable: false,
       })
     }
     // The only token that can write: this repository, Contents write, and nothing else.
-    const token = await this.mintInstallationToken(reference.installationId, {
-      repository_ids: [Number(reference.repositoryId)],
-      permissions: { contents: 'write', metadata: 'read' },
-    })
+    const token = await this.beforeSendDeadline(
+      this.mintInstallationToken(reference.installationId, {
+        repository_ids: [Number(reference.repositoryId)],
+        permissions: { contents: 'write', metadata: 'read' },
+      }),
+      options.sendBefore,
+      // A token minted after the deadline is revoked without being used.
+      (late) => { void this.revokeInstallationToken(late.token) },
+    )
     let response: GitHubResponse
     try {
       // Starting the POST later could leave the caller no time to record whether GitHub took it.
-      if (options.sendBefore !== undefined && this.now() > options.sendBefore.getTime()) {
-        throw new GitHubIntegrationError('unavailable', 'GitHubDispatchNotSent', 'There was no time left to send the repository dispatch.', {
-          retryable: true,
-        })
-      }
+      if (options.sendBefore !== undefined && this.now() > options.sendBefore.getTime()) throw createDispatchNotSentError()
       response = await this.request(
         'POST',
         `${repositoryPath({ ...reference, repository })}/dispatches`,
@@ -499,6 +513,37 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     }
     if (response.status !== 204) throw unexpected('repository dispatch response')
     return repository
+  }
+
+  /**
+   * Waits for one step before a dispatch's POST, but no later than the time the POST may start.
+   *
+   * @param step - Step in flight.
+   * @param sendBefore - Latest time the POST may start, if any.
+   * @param discard - Releases what the step yields when it finishes after the deadline.
+   * @returns What the step yields.
+   * @throws GitHubIntegrationError `GitHubDispatchNotSent` once the deadline passes first.
+   */
+  private async beforeSendDeadline<T>(
+    step: Promise<T>,
+    sendBefore: Date | undefined,
+    discard?: (late: T) => void,
+  ): Promise<T> {
+    if (sendBefore === undefined) return await step
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(createDispatchNotSentError()), Math.max(0, sendBefore.getTime() - this.now()))
+    })
+    try {
+      return await Promise.race([step, deadline])
+    } catch (error) {
+      if (error instanceof GitHubIntegrationError && error.code === 'GitHubDispatchNotSent') {
+        void step.then((late) => discard?.(late), () => undefined)
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /**
