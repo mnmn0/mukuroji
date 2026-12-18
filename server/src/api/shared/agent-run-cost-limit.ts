@@ -48,9 +48,10 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * concurrency of ten, which at an estimated 50 to 100 ms a query take 5 to 10 seconds, plus about a
  * second to list the runs. Past this the run is refused as still counting, with the progress of the
  * runs read saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing
- * and save nothing. Each finished run the check read to its end is saved as read, so the next check
- * sends no query for it and the retries reach a verdict. Ten seconds also leave the MCP, which gives up
- * on a request after 15, time to receive that answer and retry it.
+ * and save nothing. Each finished run whose range ended before the margin bound, and which the check
+ * read to that end, is saved as read, so the next check sends no query for it and the retries reach a
+ * verdict. Ten seconds also leave the MCP, which gives up on a request after 15, time to receive that
+ * answer and retry it.
  */
 export const WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS = 10_000
 

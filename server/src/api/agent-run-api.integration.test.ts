@@ -4822,6 +4822,35 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       .toEqual([readToEndCheckpoint(shortened, 1_000_000)])
   })
 
+  test('saves no checkpoint for a run whose range ends after the margin bound, so usage that arrives into it is counted', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    // A run of five minutes that has just finished: its range ends after the bound, so every bucket of
+    // it may still receive usage without the receiver calling that usage late.
+    const finished = finishAgentRun(seedActiveRun(store, 5), 'completed', 'agent', new Date())
+    store.seed(finished)
+    const { queries, usage } = serveUsagePages([{ run: finished, pageCosts: [100_000] }])
+    limitTeamCost(store, 1_000_000)
+    expect(await checkCost(store)).toBe('under')
+    // The check read that run to the end of its range, but only the earlier run, which finished an hour
+    // ago, has a settled range and left a checkpoint.
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toEqual([readToEndCheckpoint(earlier, 0)])
+
+    // An export lands in a bucket of the finished run's range right after the check, soon enough that
+    // the receiver stores it without raising the member's late usage sequence.
+    expect(await usage.recordBatch(workspaceId, finished.assigneeUserId, 'export', [createUsageBucket(finished, 2_000_000, 60)], new Date()))
+      .toBe('recorded')
+    expect(await usage.readLateUsageSequence(workspaceId, finished.assigneeUserId)).toBe(0)
+
+    const before = queries.length
+    // Nothing holds the run's cost, so it is read from the start of its range again and the new row
+    // counts; a checkpoint over its whole range would have hidden that row behind it and kept the
+    // Work Item under the limit.
+    expect(await checkCost(store)).toBe('newly-reached')
+    expect(queryFrom(queries[before] ?? {})).toBe(workItemAgentCostRunBucketRange(finished).from)
+    expect(queryStartKey(queries[before] ?? {})).toBeUndefined()
+  })
+
   test('keeps the sequence read before the pages when usage is stored late while the check reads them', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     const { usage, onNextPage } = serveUsagePages([{ run: earlier, pageCosts: [1_000_000, 1_000_000, 1_000_000, 1_000_000] }])
