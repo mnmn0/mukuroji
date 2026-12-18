@@ -66,6 +66,12 @@ export type PlanBulkEdit = {
   projectOptions: readonly BulkOperationProjectOption[]
   /** Reports whether an apply whose answer never arrived is kept, so the page can guard leaving it. */
   onUnconfirmedApplyChange?: (unconfirmed: boolean) => void
+  /**
+   * Whether the viewer may change Work Items now; defaults to `true`. A page keeps the bulk edit
+   * with `false` while an apply's answer is unknown and the viewer has lost the right to edit, so
+   * the request is still there to send again once the right comes back.
+   */
+  writable?: boolean
 }
 
 /** Props of {@link PlanView}. */
@@ -204,7 +210,8 @@ export function PlanView({
     return selectedItems.filter((item) => shown.has(item.selectionKey))
   }, [selectedItems, visibleBulkItems])
   const selectedKeys = useMemo(() => new Set(selectedItems.map((item) => item.selectionKey)), [selectedItems])
-  const bulkSelectable = Boolean(bulkEdit) && layout === 'timeline'
+  const bulkWritable = bulkEdit?.writable ?? true
+  const bulkSelectable = Boolean(bulkEdit) && bulkWritable && layout === 'timeline'
 
   /**
    * Selects or clears lines for a bulk change.
@@ -452,7 +459,7 @@ export function PlanView({
         scope starts with no lines selected and only lines on the plan are sent.
       */}
       {bulkEdit ? (
-        <div className={bulkSelectable ? undefined : 'hidden'} data-print-hidden="" data-testid="plan-bulk-toolbar">
+        <div className={layout === 'timeline' ? undefined : 'hidden'} data-print-hidden="" data-testid="plan-bulk-toolbar">
         <BulkOperationToolbar
           onApply={bulkEdit.handlers.apply}
           // Apply, retry, resume and undo all report here. The visit is the one this toolbar was
@@ -472,8 +479,8 @@ export function PlanView({
           // change is sent meanwhile, not even from a preview opened before the review.
           keepUnconfirmedApply
           onUnconfirmedApplyChange={bulkEdit.onUnconfirmedApplyChange}
-          onBeforeMutation={() => !reviewing}
-          readOnly={reviewing}
+          onBeforeMutation={() => !reviewing && bulkWritable}
+          readOnly={reviewing || !bulkWritable}
           selectedItems={selectedBulkItems}
           t={t}
           visibleItems={visibleBulkItems}

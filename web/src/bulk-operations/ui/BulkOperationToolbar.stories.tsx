@@ -292,6 +292,41 @@ export const ResendRefusedStaysUnconfirmed: Story = {
   },
 }
 
+/** A revision conflict may come after the operation was saved, so even a first send stays unconfirmed. */
+export const FirstApplyConflictStaysUnconfirmed: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn(async () => {
+      throw new BulkOperationsApiError(409, 'A Work Item changed while it was applied.', 'BulkOperationRevisionConflict')
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByText('A Work Item changed while it was applied.')).toBeInTheDocument()
+    await expect(canvas.getByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+  },
+}
+
+/** Closing asks before it drops an unconfirmed apply; declining keeps it. */
+export const CloseAsksBeforeDroppingUnconfirmedApply: Story = {
+  args: {
+    confirmDiscardUnconfirmedApply: fn(() => false),
+    keepUnconfirmedApply: true,
+    onApply: fn(async () => {
+      throw new Error('The connection was lost.')
+    }),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole('button', { name: 'Close' }))
+    expect(args.confirmDiscardUnconfirmedApply).toHaveBeenCalledTimes(1)
+    await expect(canvas.getByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+  },
+}
+
 /** An apply the page refused before sending it leaves nothing to wait for. */
 export const ApplyRefusedBeforeSending: Story = {
   args: {
