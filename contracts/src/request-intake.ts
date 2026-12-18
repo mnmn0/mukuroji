@@ -547,6 +547,11 @@ export type TriageFormSubmission = {
   customFieldValues: Record<string, CustomFieldValue>
   /** Work Item type the form routed this request to; absent means the built-in type. */
   workItemTypeId?: string
+  /**
+   * Workflow status the form routed this request to. A Work Item created from it starts there
+   * when the chosen type's workflow has that status, and in the type's initial status otherwise.
+   */
+  workflowStatusId?: string
 }
 
 /** Request submission に対する append-only activity です。 */
