@@ -3,9 +3,12 @@ import { Hono } from 'hono'
 import { resolveTrustedClientAddress } from '../../../../infrastructure/http/trusted-request-source'
 import {
   TRIAGE_BULK_ACTION_LIMIT,
+  WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT,
+  WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH,
   type CreateManualTriageEntryInput,
   type CustomFieldValue,
   type TriageActionInput,
+  type WorkItemAcceptanceCriterionCreateInput,
   type TriageBulkActionInput,
   type TriageBulkActionResult,
   type TriageBulkOperation,
@@ -893,7 +896,7 @@ function readAction(value: unknown): TriageActionInput {
   if (record.action === 'accept' && record.mode === 'create') {
     requireOnlyKeys(
       record,
-      ['action', 'mode', 'expectedRevision', 'projectId', 'workItemTypeId', 'customFieldValues'],
+      ['action', 'mode', 'expectedRevision', 'projectId', 'workItemTypeId', 'customFieldValues', 'acceptanceCriteria'],
       'Accept-create action',
     )
     return {
@@ -909,6 +912,9 @@ function readAction(value: unknown): TriageActionInput {
       ...(record.customFieldValues === undefined
         ? {}
         : { customFieldValues: readCustomFieldValues(record.customFieldValues) }),
+      ...(record.acceptanceCriteria === undefined
+        ? {}
+        : { acceptanceCriteria: readAcceptanceCriteria(record.acceptanceCriteria) }),
     }
   }
   if (record.action === 'accept' && record.mode === 'link') {
@@ -1308,6 +1314,30 @@ function readText(
     throw invalidInput(`${label} is invalid.`)
   }
   return normalized
+}
+
+/**
+ * Reads the acceptance criteria an operator reviewed for a Work Item created from an entry.
+ *
+ * @param value - Untrusted `acceptanceCriteria` value.
+ * @returns Criteria in the order sent, each text trimmed and non-empty.
+ * @throws TriageError (400) when the list is not an array of `{ text, satisfied? }` within the Work Item limits.
+ */
+function readAcceptanceCriteria(value: unknown): WorkItemAcceptanceCriterionCreateInput[] {
+  if (!Array.isArray(value) || value.length > WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT) {
+    throw invalidInput(`Acceptance criteria must be a list of at most ${WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT} entries.`)
+  }
+  return value.map((criterion: unknown) => {
+    const record = readObject(criterion, 'Acceptance criterion')
+    requireOnlyKeys(record, ['text', 'satisfied'], 'Acceptance criterion')
+    if (record.satisfied !== undefined && typeof record.satisfied !== 'boolean') {
+      throw invalidInput('Acceptance criterion satisfied must be a boolean.')
+    }
+    return {
+      text: readText(record.text, 'Acceptance criterion text', WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH),
+      ...(record.satisfied === undefined ? {} : { satisfied: record.satisfied }),
+    }
+  })
 }
 
 /** Reads the bounded typed custom-field override map accepted by Triage conversions. */
