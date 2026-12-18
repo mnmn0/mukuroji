@@ -298,6 +298,7 @@ import {
   filterRequestConversionCustomFieldValues,
   getWorkItemConfigurationTableName,
   prepareConfiguredCreateWorkItem,
+  workspacePrincipalAcceptanceCriterionMarker,
   type WorkflowRulePrincipal,
 } from '../shared/work-item-configuration'
 import {
@@ -5009,7 +5010,10 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         resolvedConfiguration,
         [],
       )
-      const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
+      const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(
+        configuredBody.acceptanceCriteria,
+        workspacePrincipalAcceptanceCriterionMarker(principal),
+      )
       const created = await workItemDependencies.teamIssues.createTeamIssue(
         principal.directoryId,
         teamId,
@@ -5564,7 +5568,12 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         resolvedConfiguration,
         detail.issue.contributorAssignments ?? [],
       )
-      const acceptanceCriteria = readAcceptanceCriteriaChange(configuredBody, detail.issue.acceptanceCriteria ?? [], false)
+      const acceptanceCriteria = readAcceptanceCriteriaChange(
+        configuredBody,
+        detail.issue.acceptanceCriteria ?? [],
+        false,
+        workspacePrincipalAcceptanceCriterionMarker(principal),
+      )
       const effortChange = readWorkItemEffortChange(configuredBody)
 
       const response = await hydrateUpdateTeamIssueResponse(

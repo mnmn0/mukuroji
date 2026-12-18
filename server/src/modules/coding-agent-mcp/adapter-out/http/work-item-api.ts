@@ -76,6 +76,8 @@ const acceptanceCriteriaSchema = z.object({
     id: z.string().regex(/^[0-9a-f]{32}$/u),
     text: z.string().min(1).max(WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH),
     satisfied: z.boolean(),
+    // Who marked a met criterion (ADR 0146); servers older than the marker omit it.
+    satisfiedBy: z.enum(['person', 'agent', 'automation']).optional(),
   })).max(WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT),
 })
 const hierarchySchema = z.object({

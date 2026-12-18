@@ -25,6 +25,7 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 ### Added
 
 - `get_task` の `completionGate` と Public API の `GET /api/v1/work-items/{workItemId}/completion-gate` に、報告した pull request の条件 `pull-requests-merged`・`pull-request-checks`・`pull-request-reviews` が出るようになりました。`required` の Team では、条件を満たさないと `complete_task` が `gate_not_satisfied` で拒否されます。connector で確かめられない pull request があると `unavailable` です。`get_task` の pull request の結果は前に読んだもので古いことがあり、`complete_task` は完了のときに pull request を読み直して判定し、Gate で拒否したときはエラーに満たしていない条件の ID を出します（#929、ADR 0146）。
+- Public API の受け入れ条件（`GET /api/v1/work-items/{workItemId}/acceptance-criteria`）に、満たした印を付けた主体 `satisfiedBy`（`person`・`agent`・`automation`）が出るようになり、MCP の `get_task` の `acceptanceCriteria` にも同じ `satisfiedBy` が出ます。完了 Gate に条件 `acceptance-criteria-by-person` を足しました。MCP や Public API で付けた印は `agent` です。Public API の更新の受け入れ条件の一覧は `reconfirm: true` を受け付け、文言を変えた条件は呼び出し元の印になります（#929、ADR 0146）。
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を
   呼ぶと `runtime_not_allowed` で失敗します（#872、ADR 0137）。
