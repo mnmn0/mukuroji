@@ -2,6 +2,7 @@ import { AUTOMATION_SCHEMA_VERSION } from '@mukuroji/contracts'
 import type { BulkOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createTranslator } from '../../shared/i18n/i18n'
+import { BulkOperationNotSentError } from '../api/errors'
 import { BulkOperationToolbar, type BulkOperationSelection } from './BulkOperationToolbar'
 import { expect, fn, userEvent, within } from 'storybook/test'
 
@@ -206,5 +207,67 @@ export const ResumeRespectsDraftGuard: Story = {
     expect(args.onBeforeMutation).toHaveBeenCalledWith(expect.objectContaining({ kind: 'resume' }))
     expect(args.onApply).toHaveBeenCalledTimes(1)
     expect(canvas.getByTestId('bulk-operation-review')).toBeInTheDocument()
+  },
+}
+
+/**
+ * Reviews a change and presses Apply.
+ *
+ * @param canvas - Canvas of the story.
+ */
+async function reviewAndApply(canvas: ReturnType<typeof within>) {
+  await userEvent.type(canvas.getByRole('textbox'), 'review')
+  await userEvent.click(canvas.getByRole('button', { name: 'Review changes' }))
+  await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
+}
+
+/** While a kept apply waits for its answer, the review cannot be closed. */
+export const KeptApplyOnItsWay: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: () => new Promise<BulkOperation>(() => undefined),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(canvas.getByRole('button', { name: 'Applying...' })).toBeDisabled()
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeDisabled()
+  },
+}
+
+/** An apply whose answer never came stays, and the same request can be sent again. */
+export const UnconfirmedApplySentAgain: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn<(...args: unknown[]) => Promise<BulkOperation>>()
+      .mockRejectedValueOnce(new Error('The connection was lost.'))
+      .mockResolvedValue(partialOperation),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+    await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
+    await expect(await canvas.findByRole('region', { name: 'Bulk operation result' })).toBeInTheDocument()
+    await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    expect(args.onApply).toHaveBeenCalledTimes(2)
+  },
+}
+
+/** An apply the page refused before sending it leaves nothing to wait for. */
+export const ApplyRefusedBeforeSending: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn(async () => {
+      throw new BulkOperationNotSentError('Review the change again here.')
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByText('Review the change again here.')).toBeInTheDocument()
+    await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeEnabled()
   },
 }

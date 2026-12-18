@@ -5,6 +5,7 @@ import type {
 } from '@mukuroji/contracts'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { MessageKey } from '../../shared/i18n/i18n'
+import { BulkOperationNotSentError } from '../api/errors'
 import { BulkOperationResultPanel } from './BulkOperationResultPanel'
 import {
   bulkEditFields,
@@ -381,7 +382,9 @@ export function BulkOperationToolbar({
       onOperationComplete?.(nextOperation)
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
-      setUnconfirmedApply(keepUnconfirmedApply)
+      // A request refused before it was sent has no answer to wait for, so an earlier unconfirmed
+      // apply stays as it was; any other failure may have been saved without its answer.
+      setUnconfirmedApply(error instanceof BulkOperationNotSentError ? unconfirmedApply : keepUnconfirmedApply)
       if (activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           error,
