@@ -259,6 +259,9 @@ export async function createWebAgentRunDispatch(
     ),
     ...await createUnassignedWorkItemAccessChecks(principal, permissionContext, detail.issue.assignedProjectId),
   ])
+  // Authentication and the reads above may have used up the time to send. A reservation made now
+  // could outlive the invocation before its failure is recorded, so nothing is reserved.
+  if (Date.now() >= sendBefore.getTime()) throw createAgentDispatchOutOfTimeError()
   try {
     await store.commit([
       ...dispatchItems,
@@ -711,6 +714,19 @@ async function confirmAgentDispatchSent(
   if (current && (current.state === 'dispatched' || current.state === 'exchanged')) return current
   if (outcome === 'unrecorded' && current?.state === 'sending') throw createAgentDispatchUnsettledError()
   throw createAgentDispatchFailedError()
+}
+
+/**
+ * Refuses a dispatch the request has no time left to send, before anything is reserved, so the
+ * same Idempotency-Key can be sent again at once.
+ *
+ * @returns Retryable `AgentDispatchGitHubUnavailable` error the HTTP adapter maps to 503.
+ */
+function createAgentDispatchOutOfTimeError(): AgentDispatchError {
+  return new AgentDispatchError(
+    'AgentDispatchGitHubUnavailable',
+    'The request ran out of time before the dispatch could be sent. Nothing was sent; try again.',
+  )
 }
 
 /**

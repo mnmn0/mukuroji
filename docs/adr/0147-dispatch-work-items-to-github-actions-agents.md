@@ -32,7 +32,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       送り先の `owner/repo` は link が持つ名前ではなく、送る直前に repository ID を `GET /repositories/{id}` で読んだ名前にする。
       POST は、Lambda の呼び出しの残り時間から POST の最大 10 秒と結果を書く 3 秒を引いた時刻までにしか始めない（残り時間を
       読めない Bun の開発サーバーでは要求の開始から 7 秒）。名前の読み取りと送信用 token の発行もその時刻で待つのをやめ、遅れて
-      発行された token は失効させる。間に合わない要求は送らずに `failed` にして claim を外し、`503 AgentDispatchGitHubUnavailable` で答える。
+      発行された token は失効させる。認証や読み取りでその時刻を過ぎた要求は、dispatch row も claim も書かずに
+      `503 AgentDispatchGitHubUnavailable` で答え、同じ key ですぐ送り直せる。記録の後で間に合わなくなった要求は送らずに
+      `failed` にして claim を外し、同じ 503 で答える。記録の書き込み自体が遅れて Lambda が先に終わった場合は `sending` が残るが、
+      1 分後の同じ key の再送が `failed` にして claim を外す（再送がなくても claim は 30 分で切れる）。
       dispatch row は `sending` で記録し、GitHub が受け取ったら `sending` を条件に `dispatched` にする。名前が link と
       違えば同じ更新で `repository` をその名前に書き換え、応答と再送の応答の Actions の URL もそれを指す。
    2. **token 交換（PR 2）**: workflow は Actions の OIDC token（`iss` は `https://token.actions.githubusercontent.com`、
