@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { parseItem, type Item } from './attribute-value'
 import { DynamoDbCompatError } from './errors'
 import {
@@ -65,9 +66,11 @@ const REQUEST_TOKEN_MINUTES = 10
 
 /** SQL condition for a token row that still makes a retry a replay. */
 // A row without a completion time does not expire, so a slow commit is never cut short. Other
-// transactions only see the row once it is committed, so whoever sees it may set the time: a
-// replay of the row and the cleanup in every tokened write do, which starts the window for a row
-// left behind when the process stopped between the commit and setting the time.
+// transactions only see the row once it is committed, so whoever sees it may set the time: the
+// next request with the token (a replay or not) and the cleanup in every tokened write do, which
+// starts the window for a row left behind when the process stopped between the commit and setting
+// the time. Each write of a token row gets a new generation, and a stamp names the generation it
+// saw, so it never starts the window of a later request that reused the token.
 const LIVE_TOKEN = `(completed_at is null or completed_at > clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES}))`
 
 /** Which page of an index a Query or Scan reads. */
@@ -176,7 +179,8 @@ export class PostgresItemStore {
         token text primary key,
         fingerprint text not null,
         written_at timestamptz not null,
-        completed_at timestamptz
+        completed_at timestamptz,
+        generation text not null
       )`, [])
       await transaction.query(`create index if not exists ${TOKENS}_completed_at on ${TOKENS} (completed_at)`, [])
     }).catch((error: unknown) => {
@@ -348,6 +352,7 @@ export class PostgresItemStore {
   ): Promise<T> {
     await this.ensureReady()
     let committedToken = false
+    const generation = randomUUID()
     const result = await this.database.transaction(async (transaction) => {
       const lockKeys = [...new Set([
         ...keys.map((key) => JSON.stringify([key.schema.name, key.itemKey])),
@@ -360,11 +365,11 @@ export class PostgresItemStore {
       // when a table it wrote was deleted after the first request.
       if (requestToken) {
         const [stored] = await transaction.query(
-          `select fingerprint from ${TOKENS} where token = $1 and ${LIVE_TOKEN}`,
+          `select fingerprint, generation from ${TOKENS} where token = $1 and ${LIVE_TOKEN}`,
           [requestToken.token],
         )
         if (stored && stored.fingerprint === requestToken.fingerprint) {
-          await stampCompletion(transaction, requestToken.token)
+          await stampCompletion(transaction, requestToken.token, String(stored.generation))
           return requestToken.replay()
         }
         if (stored) {
@@ -398,9 +403,9 @@ export class PostgresItemStore {
         // The row has no completion time until the commit is done, so it cannot expire while a
         // slow commit is still holding the request open.
         await transaction.query(
-          `insert into ${TOKENS} (token, fingerprint, written_at, completed_at) values ($1, $2, clock_timestamp(), null)
-           on conflict (token) do update set fingerprint = excluded.fingerprint, written_at = excluded.written_at, completed_at = null`,
-          [requestToken.token, requestToken.fingerprint],
+          `insert into ${TOKENS} (token, fingerprint, written_at, completed_at, generation) values ($1, $2, clock_timestamp(), null, $3)
+           on conflict (token) do update set fingerprint = excluded.fingerprint, written_at = excluded.written_at, completed_at = null, generation = excluded.generation`,
+          [requestToken.token, requestToken.fingerprint, generation],
         )
         committedToken = true
       }
@@ -408,10 +413,11 @@ export class PostgresItemStore {
     })
     if (requestToken && committedToken) {
       // DynamoDB counts the 10 minutes from the end of the request, so they start here, after the
-      // commit. The row written inside the transaction already makes a retry a replay.
+      // commit. The row written inside the transaction already makes a retry a replay. A time set
+      // earlier by another request that saw the committed row is moved to this end.
       await this.database.query(
-        `update ${TOKENS} set completed_at = clock_timestamp() where token = $1 and fingerprint = $2 and completed_at is null`,
-        [requestToken.token, requestToken.fingerprint],
+        `update ${TOKENS} set completed_at = clock_timestamp() where token = $1 and generation = $2`,
+        [requestToken.token, generation],
       )
     }
     return result
@@ -427,14 +433,13 @@ export class PostgresItemStore {
   async isCommittedRequest(requestToken: RequestToken): Promise<boolean> {
     await this.ensureReady()
     const [stored] = await this.database.query(
-      `select fingerprint from ${TOKENS} where token = $1 and ${LIVE_TOKEN}`,
+      `select fingerprint, generation from ${TOKENS} where token = $1 and ${LIVE_TOKEN}`,
       [requestToken.token],
     )
     if (!stored) return false
-    if (stored.fingerprint === requestToken.fingerprint) {
-      await stampCompletion(this.database, requestToken.token)
-      return true
-    }
+    // The row is committed, so its window starts now if its process stopped before starting it.
+    await stampCompletion(this.database, requestToken.token, String(stored.generation))
+    if (stored.fingerprint === requestToken.fingerprint) return true
     throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
   }
 
@@ -682,9 +687,13 @@ function tableNotFound(tableName: string): DynamoDbCompatError {
  *
  * @param queryable - Connection or transaction that saw the row.
  * @param token - ClientRequestToken of the row.
+ * @param generation - Generation of the row that was seen, so a later reuse of the token is left alone.
  */
-async function stampCompletion(queryable: PostgresQueryable, token: string): Promise<void> {
-  await queryable.query(`update ${TOKENS} set completed_at = clock_timestamp() where token = $1 and completed_at is null`, [token])
+async function stampCompletion(queryable: PostgresQueryable, token: string, generation: string): Promise<void> {
+  await queryable.query(
+    `update ${TOKENS} set completed_at = clock_timestamp() where token = $1 and generation = $2 and completed_at is null`,
+    [token, generation],
+  )
 }
 
 /**

@@ -299,6 +299,103 @@ test('starts the window of a token row left without a completion time at the nex
   }
 })
 
+test('starts the window of a token row left without a completion time when another request reuses the token', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const request = (id: string) => ({
+      ClientRequestToken: 'orphan',
+      TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: id } } } }],
+    })
+    await engine.execute('TransactWriteItems', request('a'))
+    // The process stopped after the commit, before it set the completion time.
+    await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = null`)
+    await expect(engine.execute('TransactWriteItems', request('b'))).rejects.toMatchObject({ errorName: 'IdempotentParameterMismatchException' })
+    const [row] = (await pglite.query<{ completed: boolean }>(`select completed_at is not null as completed from mukuroji_ddb_request_tokens`)).rows
+    expect(row?.completed).toBe(true)
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('starts only the window of the token row generation a replay saw', async () => {
+  const pglite = new PGlite()
+  const database = openDatabase(pglite)
+  let reuseAfterRead = false
+  const engine = new DynamoDbCompatEngine({
+    ...database,
+    query: async (text, params) => {
+      const rows = await database.query(text, params)
+      if (reuseAfterRead && text.startsWith('select fingerprint, generation from mukuroji_ddb_request_tokens')) {
+        reuseAfterRead = false
+        // Another request reused the token between this read and the stamp.
+        await pglite.query(`update mukuroji_ddb_request_tokens set generation = 'later', completed_at = null`)
+      }
+      return rows
+    },
+  })
+  const request = {
+    ClientRequestToken: 'reused',
+    TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'a' } } } }],
+  }
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await engine.execute('TransactWriteItems', request)
+    await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = null`)
+    reuseAfterRead = true
+    expect(await engine.execute('TransactWriteItems', request)).toEqual({})
+    expect(reuseAfterRead).toBe(false)
+    const [row] = (await pglite.query<{ completed: boolean }>(`select completed_at is not null as completed from mukuroji_ddb_request_tokens`)).rows
+    expect(row?.completed).toBe(false)
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('moves a completion time set by another request to the end of the request itself', async () => {
+  const pglite = new PGlite()
+  const database = openDatabase(pglite)
+  let stampEarly = true
+  const engine = new DynamoDbCompatEngine({
+    ...database,
+    query: async (text, params) => {
+      // The request's own completion update, after its commit.
+      if (stampEarly && text.includes('where token = $1 and generation = $2') && !text.includes('completed_at is null')) {
+        stampEarly = false
+        // Another request saw the committed row 20 minutes before this request ended.
+        await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = now() - interval '20 minutes'`)
+      }
+      return await database.query(text, params)
+    },
+  })
+  const request = {
+    ClientRequestToken: 'stamped-early',
+    TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'a' } } } }],
+  }
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await engine.execute('TransactWriteItems', request)
+    expect(stampEarly).toBe(false)
+    const [row] = (await pglite.query<{ live: boolean }>(`select completed_at > now() - interval '1 minute' as live from mukuroji_ddb_request_tokens`)).rows
+    expect(row?.live).toBe(true)
+  } finally {
+    await pglite.close()
+  }
+})
+
 test('rejects a write planned with two definitions of one table', async () => {
   const pglite = new PGlite()
   const engine = openEngine(pglite)

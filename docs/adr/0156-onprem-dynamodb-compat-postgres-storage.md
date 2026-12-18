@@ -33,7 +33,8 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
   同じ table への操作は1つの request の中で1つの定義で組み立て、書く前に lock の中で保存された定義と照らす。
   1つの書き込みに同じ table の違う定義（TTL の設定だけの違いは除く）が混ざれば、途中で table が作り直されたとして ValidationException にする。
   CreateTable は DynamoDB と同じく table ごとに `TableId` を振って定義に入れるので、同じ名前・同じ定義で作り直した table も別の定義として扱い、消えた table 向けに組み立てた書き込みを後の table に入れない。
-- TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で完了時刻なしで記録し、commit の後に完了時刻を付けて、DynamoDB と同じく完了から10分残す。完了時刻のない行は期限切れにならないので、commit がどれだけ遅れても再送は replay になる。行は commit の後にしか他の transaction から見えないので、見えた行は commit 済みとして扱える。commit と完了時刻の記録の間でプロセスが止まった行は、その token の再送（replay として答える）か、token 付きの次の書き込みの掃除で完了時刻を付け、そこから10分で期限切れにする。こうして同じ token を後で別の request に使っても、いつまでも拒否されることはない。
+- TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で完了時刻なしで記録し、commit の後に完了時刻を付けて、DynamoDB と同じく完了から10分残す。完了時刻のない行は期限切れにならないので、commit がどれだけ遅れても再送は replay になる。行は commit の後にしか他の transaction から見えないので、見えた行は commit 済みとして扱える。commit と完了時刻の記録の間でプロセスが止まった行には、その token を使った次の request（同じ request の再送は replay として答え、別の request は `IdempotentParameterMismatchException` にする）か、token 付きの次の書き込み（別の token でもよい）の掃除で完了時刻を付け、そこから10分で期限切れにする。そのため、同じ token を後で別の request に使っても、拒否されるのは最初に拒否されてから10分のあいだだけになる。
+  token の行は書くたびに新しい世代の ID を持つ。完了時刻を付けるときは、読んだときの世代を条件にする。そのため、読んでから付けるまでのあいだに同じ token が別の request に使われても、その request の期限を始めてしまうことはない。request 自身の commit 後の記録は、ほかの request が先に付けた時刻も自分の完了時刻で上書きする。
   応答が失われた後の再送は書き込みも条件の評価もせずに成功を返し、同じ token の別の request は `IdempotentParameterMismatchException` にする。
   再送かどうかは table の定義を読む前に token の表で確かめ、lock の中でも定義の照合より先に確かめ、定義の読み取りや組み立てで失敗したときにも確かめ直すので、書いた table がその後に消えたり作り直されたりしても、commit 済みの request の再送は成功を返す（新しい table には書かない）。
 - GetItem・BatchGetItem・Query・Scan は item を読んだ後に table の定義をもう一度照らし、読む前に同じ名前で作り直された table の item を古い定義で答えない（変わっていれば ValidationException）。
@@ -58,6 +59,7 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
 
 - 実サーバーの e2e（`playwright.real-server.config.ts` の9件）が、DynamoDB を全部互換層に向けても Floci と同じく通った（2026-12-15）。
 - Streams、TTL での削除、`UpdateTable`（GSI の追加）、`TransactGetItems` はまだない。#947 で足す。
+  Streams がないので、stream で動く処理（テナントの閉鎖・エクスポート、監査ログから始まる通知・検索・Webhook・Automation など）は onprem ではまだ動かない。onprem API は受け付けた操作の記録を残すだけになる。#947 の outbox は、それまでに残った未完了の記録も拾う。onprem を利用者に出す前（#949）に、これらが動くことを確かめる。
   それまで DescribeTimeToLive は設定を受け付けた印として `ENABLED` を返すが、期限切れの item は消えない。
   onprem を利用者に出す前（#949）に、TTL での削除がそろっていることを確かめる。
 - 文字列に NUL 文字は保存できない（PostgreSQL の `text` と `jsonb` が受け付けない）。互換層は ValidationException で拒否する。
