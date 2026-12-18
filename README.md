@@ -191,7 +191,8 @@ bun run web:dev
 - DynamoDB Admin: http://localhost:8001 （`DYNAMODB_ADMIN_PORT` で変更可）。
   テーブルの閲覧・編集ができるため、host の loopback だけに公開します。
 - Floci: http://localhost:4566 （`FLOCI_PORT` で変更可）。認証のない AWS emulator のため
-  host の loopback だけに公開し、image は digest で固定します。Docker socket は
+  host の loopback だけに公開し、image は digest で固定します。Floci と DynamoDB Admin の image は
+  Docker Hub ではなく ghcr.io に写したものを取ります（[docs/container-images.md](docs/container-images.md)）。Docker socket は
   Lambda を実行する `floci:up:lambda` のときだけ渡します。
 - DynamoDB: ready hook が作る table の key・GSI・TTL は、CDK の
   `cdk/lib/subsystems/data-stores.ts` から生成した `floci/init/dynamodb/tables.json` を使います。

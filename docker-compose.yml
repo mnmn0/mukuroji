@@ -1,6 +1,8 @@
+# image は Docker Hub の pull 制限を避けるため ghcr.io に写したものを digest で取ります。
+# 写し方と更新の手順は docs/container-images.md を参照してください。
 services:
   dynamodb-admin:
-    image: aaronshaf/dynamodb-admin:5.3.4@sha256:ac41724cd99706256d405a14a5fb96f51f18c41a630c84fa3357f900cbd16d2e
+    image: ghcr.io/mnmn0/mukuroji/dynamodb-admin:5.3.4@sha256:ac41724cd99706256d405a14a5fb96f51f18c41a630c84fa3357f900cbd16d2e
     ports:
       - "127.0.0.1:${DYNAMODB_ADMIN_PORT:-8001}:8001"
     environment:
@@ -12,7 +14,7 @@ services:
     depends_on:
       - floci
   floci:
-    image: "${FLOCI_IMAGE:-floci/floci:1.5.33-compat@sha256:2303afd62d098444ac037486dd2f4fabcf794153dc11b0355224416d06dbe751}"
+    image: ghcr.io/mnmn0/mukuroji/floci:1.5.33-compat@sha256:2303afd62d098444ac037486dd2f4fabcf794153dc11b0355224416d06dbe751
     ports:
       # 認証のない emulator なので host の loopback だけに公開します。
       - "127.0.0.1:${FLOCI_PORT:-4566}:4566"
