@@ -28,7 +28,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.loadError': 'The AI cost limit could not be loaded.',
   'agentSettings.workItemCostLimit.retry': 'Load the AI cost limit again',
   'agentSettings.workItemCostLimit.limited': 'The AI cost reached its limit, so agents cannot start, resume, or take over this Work Item.',
-  'agentSettings.workItemCostLimit.limitedManageHint': 'Raise the limit above the current cost to let agents start again.',
+  'agentSettings.workItemCostLimit.limitedManageHint': 'Save a higher limit to compare the cost again. If the limit is above the cost, agents can start again.',
   'agentSettings.workItemCostLimit.spent': 'Cost {spent} / limit {limit}',
   'agentSettings.workItemCostLimit.spentAtLeast': 'Cost at least {spent} / limit {limit}',
   'agentSettings.workItemCostLimit.sourceTeam': 'This is the Team’s limit.',

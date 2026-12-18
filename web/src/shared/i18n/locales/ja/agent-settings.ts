@@ -28,7 +28,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.loadError': 'AI 費用の上限を読み込めませんでした。',
   'agentSettings.workItemCostLimit.retry': 'AI 費用の上限を再読み込み',
   'agentSettings.workItemCostLimit.limited': 'AI 費用が上限に届いたため、agent はこの Work Item に着手・再開・引き継ぎできません。',
-  'agentSettings.workItemCostLimit.limitedManageHint': '上限を今の費用より上げると、agent はまた着手できます。',
+  'agentSettings.workItemCostLimit.limitedManageHint': '上限を上げて保存すると費用を比べ直し、上限のほうが大きければ agent はまた着手できます。',
   'agentSettings.workItemCostLimit.spent': '費用 {spent} / 上限 {limit}',
   'agentSettings.workItemCostLimit.spentAtLeast': '費用 {spent} 以上 / 上限 {limit}',
   'agentSettings.workItemCostLimit.sourceTeam': 'Team の上限です。',
