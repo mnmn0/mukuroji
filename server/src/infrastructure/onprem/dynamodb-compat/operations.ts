@@ -448,7 +448,8 @@ export class DynamoDbCompatEngine {
     keyCondition: { hash: AttributeValue, range: RangeCondition | undefined } | undefined,
   ): Promise<Record<string, unknown>> {
     const filterText = optionalString(input, 'FilterExpression')
-    const filter = filterText ? parseCondition(filterText, placeholders) : undefined
+    if (filterText === '') throw validation('Invalid FilterExpression: The expression can not be empty;')
+    const filter = filterText === undefined ? undefined : parseCondition(filterText, placeholders)
     const projection = readProjection(input, placeholders)
     placeholders.assertAllUsed()
     const select = optionalString(input, 'Select') ?? (projection ? 'SPECIFIC_ATTRIBUTES' : index ? 'ALL_PROJECTED_ATTRIBUTES' : 'ALL_ATTRIBUTES')
@@ -668,7 +669,8 @@ function readConditionExpression(input: unknown, placeholders: ExpressionPlaceho
  */
 function readProjection(input: unknown, placeholders: ExpressionPlaceholders): DocumentPath[] | undefined {
   const text = optionalString(input, 'ProjectionExpression')
-  return text ? parseProjection(text, placeholders) : undefined
+  if (text === '') throw validation('Invalid ProjectionExpression: The expression can not be empty;')
+  return text === undefined ? undefined : parseProjection(text, placeholders)
 }
 
 /**

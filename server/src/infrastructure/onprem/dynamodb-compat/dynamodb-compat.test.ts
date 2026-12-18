@@ -669,6 +669,23 @@ test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects an 
 })
 
 // Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects an empty FilterExpression instead of returning every item', async () => {
+  const query = backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :pk',
+    ExpressionAttributeValues: { ':pk': 'customer#empty-filter' },
+    FilterExpression: '',
+  }))
+  expect((await failure(query)).name).toBe('ValidationException')
+})
+
+// Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects an empty ProjectionExpression instead of returning whole items', async () => {
+  const get = backend.documentClient.send(new GetCommand({ TableName: ledgerTable, Key: { id: 'empty-projection' }, ProjectionExpression: '' }))
+  expect((await failure(get)).name).toBe('ValidationException')
+})
+
+// Floci accepts this request; DynamoDB rejects it.
 test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects a ProjectionExpression with a Select other than SPECIFIC_ATTRIBUTES', async () => {
   const query = backend.documentClient.send(new QueryCommand({
     TableName: ordersTable,

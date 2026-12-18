@@ -261,6 +261,39 @@ test('answers a retry as a replay while the first request has not set its comple
     await engine.execute('TransactWriteItems', request)
     const read = await engine.execute('GetItem', { TableName: 'ledger', Key: { id: { S: 'a' } } })
     expect(read.Item).toEqual({ id: { S: 'a' }, amount: { N: '1' } })
+    // The replay saw the committed row, so its window has started.
+    const [row] = (await pglite.query<{ completed: boolean }>(`select completed_at is not null as completed from mukuroji_ddb_request_tokens where token = 'pending'`)).rows
+    expect(row?.completed).toBe(true)
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('starts the window of a token row left without a completion time at the next tokened write', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const request = (token: string, id: string) => ({
+      ClientRequestToken: token,
+      TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: id } } } }],
+    })
+    await engine.execute('TransactWriteItems', request('orphan', 'a'))
+    // The process stopped after the commit, before it set the completion time.
+    await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = null where token = 'orphan'`)
+    await engine.execute('TransactWriteItems', request('other', 'b'))
+    const [row] = (await pglite.query<{ completed: boolean }>(`select completed_at is not null as completed from mukuroji_ddb_request_tokens where token = 'orphan'`)).rows
+    expect(row?.completed).toBe(true)
+
+    // Once the window has passed, the token can be used for another request.
+    await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = now() - interval '11 minutes' where token = 'orphan'`)
+    await engine.execute('TransactWriteItems', request('orphan', 'c'))
+    const read = await engine.execute('GetItem', { TableName: 'ledger', Key: { id: { S: 'c' } } })
+    expect(read.Item).toEqual({ id: { S: 'c' } })
   } finally {
     await pglite.close()
   }
@@ -376,12 +409,14 @@ test('keeps a table named __proto__ in BatchGetItem responses and unprocessed ke
       KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
     })
     // 41 items of about 400 KB pass the 16 MB response limit, so some keys stay unprocessed.
+    // The request has no projection, so the test does not depend on whether DynamoDB measures the
+    // limit before or after projecting.
     const filler = 'x'.repeat(400 * 1024 - 100)
     const keys = Array.from({ length: 41 }, (_, position) => ({ id: { S: `item-${String(position).padStart(2, '0')}` } }))
     for (const key of keys) await engine.execute('PutItem', { TableName: '__proto__', Item: { ...key, filler: { S: filler } } })
 
     // A computed key makes __proto__ an own property, as JSON.parse of a request body does.
-    const output = await engine.execute('BatchGetItem', { RequestItems: { ['__proto__']: { Keys: keys, ProjectionExpression: 'id' } } })
+    const output = await engine.execute('BatchGetItem', { RequestItems: { ['__proto__']: { Keys: keys } } })
     const responses: unknown = output.Responses
     const unprocessed: unknown = output.UnprocessedKeys
     const returned: unknown = typeof responses === 'object' && responses !== null && Object.hasOwn(responses, '__proto__') ? Reflect.get(responses, '__proto__') : undefined

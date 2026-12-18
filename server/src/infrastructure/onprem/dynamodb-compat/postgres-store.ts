@@ -64,9 +64,10 @@ export type RequestToken = {
 const REQUEST_TOKEN_MINUTES = 10
 
 /** SQL condition for a token row that still makes a retry a replay. */
-// A row without a completion time never expires: its commit may still be running. Such a row is
-// left behind only when the process stops between the commit and setting the time, and a retry
-// with that token is then correctly answered as a replay of the committed request.
+// A row without a completion time does not expire, so a slow commit is never cut short. Other
+// transactions only see the row once it is committed, so whoever sees it may set the time: a
+// replay of the row and the cleanup in every tokened write do, which starts the window for a row
+// left behind when the process stopped between the commit and setting the time.
 const LIVE_TOKEN = `(completed_at is null or completed_at > clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES}))`
 
 /** Which page of an index a Query or Scan reads. */
@@ -362,7 +363,10 @@ export class PostgresItemStore {
           `select fingerprint from ${TOKENS} where token = $1 and ${LIVE_TOKEN}`,
           [requestToken.token],
         )
-        if (stored && stored.fingerprint === requestToken.fingerprint) return requestToken.replay()
+        if (stored && stored.fingerprint === requestToken.fingerprint) {
+          await stampCompletion(transaction, requestToken.token)
+          return requestToken.replay()
+        }
         if (stored) {
           throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
         }
@@ -381,6 +385,12 @@ export class PostgresItemStore {
       const { writes, result } = decide((schema, itemKey) => current.get(schema.name)?.get(itemKey))
       for (const write of writes) await applyWrite(transaction, write)
       if (requestToken) {
+        // Rows of other requests without a completion time are committed, since this transaction
+        // sees them, so their window starts now even if their process stopped before setting it.
+        await transaction.query(
+          `update ${TOKENS} set completed_at = clock_timestamp() where completed_at is null and token <> $1`,
+          [requestToken.token],
+        )
         await transaction.query(
           `delete from ${TOKENS} where not ${LIVE_TOKEN}`,
           [],
@@ -421,7 +431,10 @@ export class PostgresItemStore {
       [requestToken.token],
     )
     if (!stored) return false
-    if (stored.fingerprint === requestToken.fingerprint) return true
+    if (stored.fingerprint === requestToken.fingerprint) {
+      await stampCompletion(this.database, requestToken.token)
+      return true
+    }
     throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
   }
 
@@ -661,6 +674,17 @@ function readJson(value: unknown): unknown {
  */
 function tableNotFound(tableName: string): DynamoDbCompatError {
   return new DynamoDbCompatError('ResourceNotFoundException', `Requested resource not found: Table: ${tableName} not found`)
+}
+
+/**
+ * Starts the window of a committed token row that has no completion time yet. The row is only
+ * visible after its commit, so the request it records has completed.
+ *
+ * @param queryable - Connection or transaction that saw the row.
+ * @param token - ClientRequestToken of the row.
+ */
+async function stampCompletion(queryable: PostgresQueryable, token: string): Promise<void> {
+  await queryable.query(`update ${TOKENS} set completed_at = clock_timestamp() where token = $1 and completed_at is null`, [token])
 }
 
 /**
