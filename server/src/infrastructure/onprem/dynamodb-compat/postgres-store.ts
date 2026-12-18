@@ -254,14 +254,21 @@ export class PostgresItemStore {
   }
 
   /**
-   * Lists the stored table names.
+   * Lists one page of stored table names.
    *
-   * @returns Table names in order.
+   * @param after - Name the page starts after, if any.
+   * @param limit - Most names to return.
+   * @returns Table names in order, and whether more remain.
    */
-  async listTables(): Promise<string[]> {
+  async listTables(after: string | undefined, limit: number): Promise<{ names: string[], more: boolean }> {
     await this.ensureReady()
-    const rows = await this.database.query(`select table_name from ${TABLES} order by table_name`, [])
-    return rows.map((row) => String(row.table_name))
+    const rows = await this.database.query(
+      `select table_name from ${TABLES} where $1::text is null or table_name collate "C" > $1::text collate "C"
+       order by table_name collate "C" limit $2`,
+      [after ?? null, limit + 1],
+    )
+    const names = rows.map((row) => String(row.table_name))
+    return { names: names.slice(0, limit), more: names.length > limit }
   }
 
   /**
@@ -295,7 +302,10 @@ export class PostgresItemStore {
    * @returns The items that exist, by item key.
    */
   async getItems(schema: TableSchema, itemKeys: readonly string[]): Promise<Map<string, Item>> {
-    return await loadItems(this.database, schema.name, itemKeys)
+    const items = await loadItems(this.database, schema.name, itemKeys)
+    // Items of a table created again under the same name are not answered with the old definition.
+    await this.assertDefinition(this.database, schema, false)
+    return items
   }
 
   /**
@@ -314,6 +324,7 @@ export class PostgresItemStore {
       [schema.name, JSON.stringify(itemKeys)],
     )
     for (const row of rows) sizes.set(String(row.item_key), Number(row.item_size))
+    await this.assertDefinition(this.database, schema, false)
     return sizes
   }
 
@@ -344,7 +355,8 @@ export class PostgresItemStore {
       for (const lockKey of lockKeys) {
         await transaction.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey])
       }
-      await this.assertTablesCurrent(transaction, keys.map((key) => key.schema))
+      // A committed request is replayed before its tables are checked, so a retry succeeds even
+      // when a table it wrote was deleted after the first request.
       if (requestToken) {
         const [stored] = await transaction.query(
           `select fingerprint from ${TOKENS} where token = $1 and ${LIVE_TOKEN}`,
@@ -355,6 +367,7 @@ export class PostgresItemStore {
           throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
         }
       }
+      await this.assertTablesCurrent(transaction, keys.map((key) => key.schema))
       const byTable = new Map<string, Set<string>>()
       for (const key of keys) {
         const tableKeys = byTable.get(key.schema.name) ?? new Set<string>()
@@ -431,19 +444,28 @@ export class PostgresItemStore {
       byName.set(schema.name, planned ?? schema)
     }
     for (const schema of [...byName.values()].sort((left, right) => left.name.localeCompare(right.name))) {
-      const [row] = await transaction.query(
-        // The TTL setting does not change how items are stored, so UpdateTimeToLive does not fail writes.
-        `select definition - 'TimeToLiveSpecification' = $2::text::jsonb - 'TimeToLiveSpecification' as current
-         from ${TABLES} where table_name = $1 for share`,
-        [schema.name, JSON.stringify(schema.definition)],
-      )
-      if (row?.current === true) continue
-      this.schemas.delete(schema.name)
-      if (!row) {
-        throw tableNotFound(schema.name)
-      }
-      throw new DynamoDbCompatError('ValidationException', `The definition of table ${schema.name} changed during the request; retry it`)
+      await this.assertDefinition(transaction, schema, true)
     }
+  }
+
+  /**
+   * Checks that a table still has the definition a request was planned with. Only the TTL
+   * setting may differ, because it does not change how items are stored.
+   *
+   * @param queryable - Database or open transaction.
+   * @param schema - Schema the request was planned with.
+   * @param hold - Whether to hold the definition row until the transaction ends.
+   */
+  private async assertDefinition(queryable: PostgresQueryable, schema: TableSchema, hold: boolean): Promise<void> {
+    const [row] = await queryable.query(
+      `select definition - 'TimeToLiveSpecification' = $2::text::jsonb - 'TimeToLiveSpecification' as current
+       from ${TABLES} where table_name = $1${hold ? ' for share' : ''}`,
+      [schema.name, JSON.stringify(schema.definition)],
+    )
+    if (row?.current === true) return
+    this.schemas.delete(schema.name)
+    if (!row) throw tableNotFound(schema.name)
+    throw new DynamoDbCompatError('ValidationException', `The definition of table ${schema.name} changed during the request; retry it`)
   }
 
   /**
@@ -517,6 +539,7 @@ export class PostgresItemStore {
       if (row.item === null || row.item === undefined) break
       items.push({ itemKey: String(row.item_key), item: parseItem(readJson(row.item)) })
     }
+    await this.assertDefinition(this.database, read.schema, false)
     return { items, more: rows.length === read.limit || items.length < rows.length }
   }
 }

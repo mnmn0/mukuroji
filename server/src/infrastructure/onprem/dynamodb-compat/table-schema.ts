@@ -334,14 +334,26 @@ export function readAllIndexEntries(schema: TableSchema, item: Item): IndexEntry
  */
 export function projectIndexItem(schema: TableSchema, index: IndexSchema | undefined, item: Item): Item {
   if (!index || index.projection.type === 'ALL') return item
-  const names = new Set([
+  const names = indexAttributeNames(schema, index)
+  return Object.fromEntries(Object.entries(item).filter(([name]) => names.has(name)))
+}
+
+/**
+ * Lists the top-level attributes an index that does not project ALL holds: the table and index
+ * keys, and the INCLUDE attributes.
+ *
+ * @param schema - Table schema.
+ * @param index - Index.
+ * @returns The attribute names.
+ */
+export function indexAttributeNames(schema: TableSchema, index: IndexSchema): Set<string> {
+  return new Set([
     schema.key.hash.name,
     ...(schema.key.range ? [schema.key.range.name] : []),
     index.key.hash.name,
     ...(index.key.range ? [index.key.range.name] : []),
     ...(index.projection.type === 'INCLUDE' ? index.projection.attributes : []),
   ])
-  return Object.fromEntries(Object.entries(item).filter(([name]) => names.has(name)))
 }
 
 /**

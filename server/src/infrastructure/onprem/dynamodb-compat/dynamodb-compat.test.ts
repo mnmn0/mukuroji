@@ -654,3 +654,38 @@ test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects ALL
   }))
   expect((await failure(query)).name).toBe('ValidationException')
 })
+
+// Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects an empty ConditionExpression instead of writing without a condition', async () => {
+  await backend.documentClient.send(new PutCommand({ TableName: ledgerTable, Item: { id: 'empty-condition', note: 'first' } }))
+  const put = backend.documentClient.send(new PutCommand({
+    TableName: ledgerTable,
+    Item: { id: 'empty-condition', note: 'second' },
+    ConditionExpression: '',
+  }))
+  expect((await failure(put)).name).toBe('ValidationException')
+  const stored = await backend.documentClient.send(new GetCommand({ TableName: ledgerTable, Key: { id: 'empty-condition' } }))
+  expect(stored.Item).toEqual({ id: 'empty-condition', note: 'first' })
+})
+
+// Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects a ProjectionExpression with a Select other than SPECIFIC_ATTRIBUTES', async () => {
+  const query = backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :pk',
+    ExpressionAttributeValues: { ':pk': 'customer#select' },
+    ProjectionExpression: 'sk',
+    Select: 'COUNT',
+  }))
+  expect((await failure(query)).name).toBe('ValidationException')
+})
+
+// Floci accepts this request; DynamoDB rejects it.
+test.skipIf(process.env.MUKUROJI_DYNAMODB_TEST_BACKEND === 'floci')('rejects a key condition with two partition key conditions', async () => {
+  const query = backend.documentClient.send(new QueryCommand({
+    TableName: ordersTable,
+    KeyConditionExpression: 'pk = :a AND pk = :b',
+    ExpressionAttributeValues: { ':a': 'customer#a', ':b': 'customer#b' },
+  }))
+  expect((await failure(query)).name).toBe('ValidationException')
+})

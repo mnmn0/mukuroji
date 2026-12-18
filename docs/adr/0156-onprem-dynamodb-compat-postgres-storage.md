@@ -21,7 +21,8 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
     item と partition key は型つきの値の SHA-256 で表す（DynamoDB の上限 2,048 バイトの key でも PostgreSQL の B-tree の1行の上限を超えないため）。
     sort key は型ごとの列（`text collate "C"`、`numeric`、`bytea`）に入れ、
     DynamoDB と同じ順（文字列は UTF-8 のバイト順、数値は10進の値順）で並べて範囲を読む。GSI の key がない item は行を作らない（sparse index）。
-- table は互換層への CreateTable で作る。local の bootstrap（`ensureLocal*`）は API のプロセスの中から呼ぶのでそのまま使える。
+- table は互換層への CreateTable で作る。local の bootstrap（`ensureLocal*`）は API のプロセスの中から呼ぶので、新しく table を作るときと、既存の table に索引がそろっているときはそのまま使える。
+  既存の table に GSI を足す bootstrap（Workspace Search の title 索引など）は `UpdateTable` を使うので onprem では失敗する。それまでは索引のない table を作り直す（`UpdateTable` は #947）。
   CDK から作った `floci/init/dynamodb/tables.json` は定義として使えるが、Floci の初期化は AWS CLI で外の endpoint を呼ぶので、
   onprem の PostgreSQL には届かない。onprem で全 table を作り、起動時に揃っているか確かめる処理は #947 で足す。
 - DeleteTable は定義の行を読んで消すまでを1つの transaction にする。`DeletionProtectionEnabled` を付けて作った table は消さずに
@@ -34,10 +35,12 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
   CreateTable は DynamoDB と同じく table ごとに `TableId` を振って定義に入れるので、同じ名前・同じ定義で作り直した table も別の定義として扱い、消えた table 向けに組み立てた書き込みを後の table に入れない。
 - TransactWriteItems の `ClientRequestToken` は4つ目の表 `mukuroji_ddb_request_tokens` に、request の digest と一緒に同じ transaction で完了時刻なしで記録し、commit の後に完了時刻を付けて、DynamoDB と同じく完了から10分残す。完了時刻のない行は期限切れにならないので、commit がどれだけ遅れても再送は replay になる（commit と完了時刻の記録の間でプロセスが止まった行は残り続けるが、その token の再送は commit 済みの request の replay として正しく答える）。
   応答が失われた後の再送は書き込みも条件の評価もせずに成功を返し、同じ token の別の request は `IdempotentParameterMismatchException` にする。
-  再送かどうかは table の定義を読む前に token の表で確かめるので、書いた table がその後に消えたり作り直されたりしても、commit 済みの request の再送は成功を返す（新しい table には書かない）。
-- 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新、範囲外の数値（38桁超、1E-130 未満、1E+126 以上）は DynamoDB と同じく拒否する。
+  再送かどうかは table の定義を読む前に token の表で確かめ、lock の中でも定義の照合より先に確かめ、定義の読み取りや組み立てで失敗したときにも確かめ直すので、書いた table がその後に消えたり作り直されたりしても、commit 済みの request の再送は成功を返す（新しい table には書かない）。
+- GetItem・BatchGetItem・Query・Scan は item を読んだ後に table の定義をもう一度照らし、読む前に同じ名前で作り直された table の item を古い定義で答えない（変わっていれば ValidationException）。
+- 条件式・更新式・key 条件・projection は互換層の TypeScript で解析・評価する。予約語、使われない placeholder、key 属性の更新、範囲外の数値（38桁超、1E-130 未満、1E+126 以上）、空の `ConditionExpression`、partition key の条件の重複、`ProjectionExpression` と `SPECIFIC_ATTRIBUTES` 以外の `Select` の組み合わせ、GSI が射影しない属性の `ProjectionExpression` は DynamoDB と同じく拒否する。
+  local secondary index がある table では、item と各 LSI の entry の大きさの合計も 400 KB までにする。
   projection と UpdateItem の `UPDATED_OLD`・`UPDATED_NEW` は、map の要素と list の index をたどった文書の path ごとに切り出す。
-  `Expected` などの古い引数は受け付けない。Query の `Limit` は filter の前に数え、最大 1,000 件、または item の大きさの合計が 1 MB 以下に収まる所までで（超える item は次のページに回して）ページを切って `LastEvaluatedKey` を返す。
+  `Expected` などの古い引数は受け付けない。ListTables は1ページ最大100件で `LastEvaluatedTableName` を返す。Query の `Limit` は filter の前に数え、最大 1,000 件、または item の大きさの合計が 1 MB 以下に収まる所までで（超える item は次のページに回して）ページを切って `LastEvaluatedKey` を返す。
   大きさは PostgreSQL の中で足すので、1 MB を超えた先の item は API のプロセスに読み込まない。key の大きさの上限（partition 2,048、sort 1,024 バイト）も DynamoDB と同じく拒否する。
 - onprem の API は `server/src/handlers/onprem-api.ts` から起動し、`MUKUROJI_POSTGRES_URL` の PostgreSQL に Bun の組み込み client でつなぐ。
 - 互換層のテストは同じテストを3つの相手に流す。既定は PGlite（PostgreSQL を同じプロセスで動かす devDependency。CI に PostgreSQL がなくても動く）、

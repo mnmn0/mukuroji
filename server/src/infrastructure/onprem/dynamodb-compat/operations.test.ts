@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto'
 import { expect, test } from 'bun:test'
 import { PGlite } from '@electric-sql/pglite'
 import { DynamoDbCompatEngine } from './operations'
-import { PostgresItemStore } from './postgres-store'
-import { parseTableSchema } from './table-schema'
+import { PostgresItemStore, type PostgresDatabase } from './postgres-store'
+import { parseTableSchema, readPrimaryKey } from './table-schema'
 
 /**
  * Opens an engine on an in-process database.
@@ -11,12 +12,32 @@ import { parseTableSchema } from './table-schema'
  * @returns A compat engine.
  */
 function openEngine(pglite: PGlite): DynamoDbCompatEngine {
-  return new DynamoDbCompatEngine({
+  return new DynamoDbCompatEngine(openDatabase(pglite))
+}
+
+/**
+ * Opens an item store on an in-process database, to plan writes and reads directly.
+ *
+ * @param pglite - Database shared by the engines of one test.
+ * @returns An item store.
+ */
+function openStore(pglite: PGlite): PostgresItemStore {
+  return new PostgresItemStore(openDatabase(pglite))
+}
+
+/**
+ * Adapts PGlite to the compat layer's database interface.
+ *
+ * @param pglite - Database.
+ * @returns The database interface.
+ */
+function openDatabase(pglite: PGlite): PostgresDatabase {
+  return {
     query: async (text, params) => (await pglite.query<Record<string, unknown>>(text, [...params])).rows,
     transaction: (work) => pglite.transaction((transaction) => work({
       query: async (text, params) => (await transaction.query<Record<string, unknown>>(text, [...params])).rows,
     })),
-  })
+  }
 }
 
 // The AWS SDK drops a `__proto__` attribute while it parses a response, so this checks the
@@ -248,12 +269,7 @@ test('answers a retry as a replay while the first request has not set its comple
 test('rejects a write planned with two definitions of one table', async () => {
   const pglite = new PGlite()
   const engine = openEngine(pglite)
-  const store = new PostgresItemStore({
-    query: async (text, params) => (await pglite.query<Record<string, unknown>>(text, [...params])).rows,
-    transaction: (work) => pglite.transaction((transaction) => work({
-      query: async (text, params) => (await transaction.query<Record<string, unknown>>(text, [...params])).rows,
-    })),
-  })
+  const store = openStore(pglite)
   try {
     await engine.execute('CreateTable', {
       TableName: 'items',
@@ -268,7 +284,7 @@ test('rejects a write planned with two definitions of one table', async () => {
       KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }],
     })
 
-    const write = store.write([{ schema: replaced, itemKey: 'a' }, { schema: stored, itemKey: 'b' }], () => ({ writes: [], result: undefined }))
+    const write = store.write([{ schema: stored, itemKey: 'a' }, { schema: replaced, itemKey: 'b' }], () => ({ writes: [], result: undefined }))
     await expect(write).rejects.toMatchObject({ errorName: 'ValidationException' })
     // A schema that differs only in its TTL setting still plans the same storage.
     const withTtl = parseTableSchema({ ...stored.definition, TimeToLiveSpecification: { AttributeName: 'expiresAt', Enabled: true } })
@@ -281,12 +297,7 @@ test('rejects a write planned with two definitions of one table', async () => {
 test('rejects a write planned for a table that was created again with the same definition', async () => {
   const pglite = new PGlite()
   const other = openEngine(pglite)
-  const store = new PostgresItemStore({
-    query: async (text, params) => (await pglite.query<Record<string, unknown>>(text, [...params])).rows,
-    transaction: (work) => pglite.transaction((transaction) => work({
-      query: async (text, params) => (await transaction.query<Record<string, unknown>>(text, [...params])).rows,
-    })),
-  })
+  const store = openStore(pglite)
   const definition = {
     TableName: 'items',
     AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
@@ -330,6 +341,209 @@ test('answers a retried transaction as a replay after its table was deleted or c
     expect(output.Item).toBeUndefined()
     await expect(engine.execute('TransactWriteItems', { ...request, TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'b' } } } }] }))
       .rejects.toMatchObject({ errorName: 'IdempotentParameterMismatchException' })
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('answers ListTables in pages with LastEvaluatedTableName', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    for (const name of ['a-table', 'b-table', 'c-table']) {
+      await engine.execute('CreateTable', {
+        TableName: name,
+        AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+        KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+      })
+    }
+    expect(await engine.execute('ListTables', { Limit: 2 })).toEqual({ TableNames: ['a-table', 'b-table'], LastEvaluatedTableName: 'b-table' })
+    expect(await engine.execute('ListTables', { Limit: 2, ExclusiveStartTableName: 'b-table' })).toEqual({ TableNames: ['c-table'] })
+    expect(await engine.execute('ListTables', {})).toEqual({ TableNames: ['a-table', 'b-table', 'c-table'] })
+    await expect(engine.execute('ListTables', { Limit: 101 })).rejects.toMatchObject({ errorName: 'ValidationException' })
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('keeps a table named __proto__ in BatchGetItem responses and unprocessed keys', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: '__proto__',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    // 41 items of about 400 KB pass the 16 MB response limit, so some keys stay unprocessed.
+    const filler = 'x'.repeat(400 * 1024 - 100)
+    const keys = Array.from({ length: 41 }, (_, position) => ({ id: { S: `item-${String(position).padStart(2, '0')}` } }))
+    for (const key of keys) await engine.execute('PutItem', { TableName: '__proto__', Item: { ...key, filler: { S: filler } } })
+
+    // A computed key makes __proto__ an own property, as JSON.parse of a request body does.
+    const output = await engine.execute('BatchGetItem', { RequestItems: { ['__proto__']: { Keys: keys, ProjectionExpression: 'id' } } })
+    const responses: unknown = output.Responses
+    const unprocessed: unknown = output.UnprocessedKeys
+    const returned: unknown = typeof responses === 'object' && responses !== null && Object.hasOwn(responses, '__proto__') ? Reflect.get(responses, '__proto__') : undefined
+    const left: unknown = typeof unprocessed === 'object' && unprocessed !== null && Object.hasOwn(unprocessed, '__proto__') ? Reflect.get(unprocessed, '__proto__') : undefined
+    expect(Array.isArray(returned) && returned.length > 0).toBe(true)
+    const leftKeys: unknown = typeof left === 'object' && left !== null ? Reflect.get(left, 'Keys') : undefined
+    expect(Array.isArray(returned) && Array.isArray(leftKeys) && returned.length + leftKeys.length).toBe(keys.length)
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('rejects a projection of attributes a global index does not project', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }, { AttributeName: 'status', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+      GlobalSecondaryIndexes: [{
+        IndexName: 'StatusIndex',
+        KeySchema: [{ AttributeName: 'status', KeyType: 'HASH' }],
+        Projection: { ProjectionType: 'INCLUDE', NonKeyAttributes: ['title'] },
+      }],
+    })
+    await engine.execute('PutItem', { TableName: 'items', Item: { id: { S: 'a' }, status: { S: 'open' }, title: { S: 't' }, memo: { S: 'm' } } })
+    const query = (projection: string) => engine.execute('Query', {
+      TableName: 'items',
+      IndexName: 'StatusIndex',
+      KeyConditionExpression: '#status = :status',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':status': { S: 'open' } },
+      ProjectionExpression: projection,
+    })
+
+    await expect(query('memo')).rejects.toMatchObject({ errorName: 'ValidationException' })
+    expect((await query('id, title')).Items).toEqual([{ id: { S: 'a' }, title: { S: 't' } }])
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('counts an item and its local index entry together against 400 KB', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  const table = (name: string, local: boolean) => ({
+    TableName: name,
+    AttributeDefinitions: [{ AttributeName: 'pk', AttributeType: 'S' }, { AttributeName: 'sk', AttributeType: 'S' }, { AttributeName: 'at', AttributeType: 'S' }],
+    KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'sk', KeyType: 'RANGE' }],
+    ...(local ? {
+      LocalSecondaryIndexes: [{
+        IndexName: 'AtIndex',
+        KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'at', KeyType: 'RANGE' }],
+        Projection: { ProjectionType: 'ALL' },
+      }],
+    } : {}),
+  })
+  const item = { pk: { S: 'p' }, sk: { S: 's' }, at: { S: '2026' }, body: { S: 'x'.repeat(250 * 1024) } }
+  try {
+    await engine.execute('CreateTable', table('plain', false))
+    await engine.execute('CreateTable', table('indexed', true))
+
+    await engine.execute('PutItem', { TableName: 'plain', Item: item })
+    await expect(engine.execute('PutItem', { TableName: 'indexed', Item: item })).rejects.toMatchObject({ errorName: 'ValidationException' })
+    // Without the local index key the item has no entry there and fits.
+    const { at: _at, ...withoutIndexKey } = item
+    await engine.execute('PutItem', { TableName: 'indexed', Item: withoutIndexKey })
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('does not answer a read planned with a table definition that was replaced', async () => {
+  const pglite = new PGlite()
+  const other = openEngine(pglite)
+  const store = openStore(pglite)
+  try {
+    await other.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const planned = await store.readSchema('items')
+    await other.execute('DeleteTable', { TableName: 'items' })
+    await other.execute('CreateTable', {
+      TableName: 'items',
+      AttributeDefinitions: [{ AttributeName: 'code', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'code', KeyType: 'HASH' }],
+    })
+    await other.execute('PutItem', { TableName: 'items', Item: { code: { S: 'x' } } })
+
+    const itemKey = readPrimaryKey(planned, { id: { S: 'x' } }, true).itemKey
+    await expect(store.getItems(planned, [itemKey])).rejects.toMatchObject({ errorName: 'ValidationException' })
+    await expect(store.getItemSizes(planned, [itemKey])).rejects.toMatchObject({ errorName: 'ValidationException' })
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('replays a committed request in the lock before checking its tables', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  const store = openStore(pglite)
+  const request = {
+    ClientRequestToken: 'checked-in-lock',
+    TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'a' } } } }],
+  }
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const planned = await store.readSchema('ledger')
+    await engine.execute('TransactWriteItems', request)
+    await engine.execute('DeleteTable', { TableName: 'ledger' })
+
+    // A retry planned before the table was deleted reaches the lock afterwards.
+    const fingerprint = createHash('sha256').update(JSON.stringify(request.TransactItems)).digest('hex')
+    const result = await store.write(
+      [{ schema: planned, itemKey: readPrimaryKey(planned, { id: { S: 'a' } }, true).itemKey }],
+      () => ({ writes: [], result: 'written' }),
+      { token: request.ClientRequestToken, fingerprint, replay: () => 'replayed' },
+    )
+    expect(result).toBe('replayed')
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('replays a retry whose planning failed after the first request committed', async () => {
+  const pglite = new PGlite()
+  const database = openDatabase(pglite)
+  let hideTokenOnce = false
+  // The first token check of the retry runs before the first request commits.
+  const engine = new DynamoDbCompatEngine({
+    ...database,
+    query: async (text, params) => {
+      if (hideTokenOnce && text.includes('mukuroji_ddb_request_tokens where token')) {
+        hideTokenOnce = false
+        return []
+      }
+      return await database.query(text, params)
+    },
+  })
+  const request = {
+    ClientRequestToken: 'planned-late',
+    TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'a' } } } }],
+  }
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await engine.execute('TransactWriteItems', request)
+    await engine.execute('DeleteTable', { TableName: 'ledger' })
+
+    hideTokenOnce = true
+    expect(await engine.execute('TransactWriteItems', request)).toEqual({})
+    expect(hideTokenOnce).toBe(false)
   } finally {
     await pglite.close()
   }

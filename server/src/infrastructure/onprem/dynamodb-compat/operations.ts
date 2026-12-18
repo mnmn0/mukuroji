@@ -23,6 +23,7 @@ import {
   optionalArray,
   optionalString,
   parseTableSchema,
+  indexAttributeNames,
   projectIndexItem,
   readIndexEntry,
   readPrimaryKey,
@@ -53,6 +54,9 @@ const MAX_BATCH_GET_BYTES = 16 * 1024 * 1024
 
 /** Item bytes a Query or Scan page reads before it stops, like DynamoDB's 1 MB. */
 const MAX_PAGE_BYTES = 1024 * 1024
+
+/** Most table names one ListTables page returns, like DynamoDB. */
+const MAX_LIST_TABLES = 100
 const LEGACY_PARAMETERS = ['Expected', 'AttributeUpdates', 'KeyConditions', 'QueryFilter', 'ScanFilter', 'AttributesToGet', 'ConditionalOperator']
 
 /** One write of a single-item call or a transaction, prepared before the store reads the item. */
@@ -107,7 +111,7 @@ export class DynamoDbCompatEngine {
       case 'CreateTable': return await this.createTable(input)
       case 'DescribeTable': return { Table: describe(await this.store.readSchema(requiredString(input, 'TableName'))) }
       case 'DeleteTable': return { TableDescription: describe(await this.store.deleteTable(requiredString(input, 'TableName'))) }
-      case 'ListTables': return { TableNames: await this.store.listTables() }
+      case 'ListTables': return await this.listTables(input)
       case 'UpdateTimeToLive': return await this.updateTimeToLive(input)
       case 'DescribeTimeToLive': return await this.describeTimeToLive(input)
       default:
@@ -232,21 +236,14 @@ export class DynamoDbCompatEngine {
     // A retry of a committed request is answered before its tables are read, so it still
     // succeeds after a table it wrote has been deleted or created again.
     if (requestToken && await this.store.isCommittedRequest(requestToken)) return {}
-    const writes: PreparedWrite[] = []
-    // Every operation on one table is planned with the same definition, read once per request.
-    const schemas = new Map<string, TableSchema>()
-    for (const entry of entries) {
-      const [kind, ...extra] = Object.keys(typeof entry === 'object' && entry !== null ? entry : {})
-      if (!kind || extra.length > 0) throw validation('Each TransactItem must have exactly one operation')
-      const operation = field(entry, kind)
-      const tableName = requiredString(operation, 'TableName')
-      const schema = schemas.get(tableName) ?? await this.store.readSchema(tableName)
-      schemas.set(tableName, schema)
-      if (kind === 'Put') writes.push(preparePut(schema, operation))
-      else if (kind === 'Update') writes.push(prepareUpdate(schema, operation).write)
-      else if (kind === 'Delete') writes.push(prepareDelete(schema, operation))
-      else if (kind === 'ConditionCheck') writes.push(prepareConditionCheck(schema, operation))
-      else throw validation(`Unknown TransactItem operation ${kind}`)
+    let writes: PreparedWrite[]
+    try {
+      writes = await this.planTransaction(entries)
+    } catch (error: unknown) {
+      // The first request may have committed after the check above; its retry is then a replay,
+      // not a failure of the current tables.
+      if (requestToken && await this.store.isCommittedRequest(requestToken)) return {}
+      throw error
     }
     const seen = new Set<string>()
     for (const write of writes) {
@@ -290,6 +287,32 @@ export class DynamoDbCompatEngine {
       return { writes: itemWrites, result: undefined }
     }, requestToken)
     return {}
+  }
+
+  /**
+   * Plans the writes of a TransactWriteItems request. Every operation on one table is planned
+   * with the same definition, read once per request.
+   *
+   * @param entries - TransactItems of the request.
+   * @returns The prepared writes, in request order.
+   */
+  private async planTransaction(entries: readonly unknown[]): Promise<PreparedWrite[]> {
+    const writes: PreparedWrite[] = []
+    const schemas = new Map<string, TableSchema>()
+    for (const entry of entries) {
+      const [kind, ...extra] = Object.keys(typeof entry === 'object' && entry !== null ? entry : {})
+      if (!kind || extra.length > 0) throw validation('Each TransactItem must have exactly one operation')
+      const operation = field(entry, kind)
+      const tableName = requiredString(operation, 'TableName')
+      const schema = schemas.get(tableName) ?? await this.store.readSchema(tableName)
+      schemas.set(tableName, schema)
+      if (kind === 'Put') writes.push(preparePut(schema, operation))
+      else if (kind === 'Update') writes.push(prepareUpdate(schema, operation).write)
+      else if (kind === 'Delete') writes.push(prepareDelete(schema, operation))
+      else if (kind === 'ConditionCheck') writes.push(prepareConditionCheck(schema, operation))
+      else throw validation(`Unknown TransactItem operation ${kind}`)
+    }
+    return writes
   }
 
   /**
@@ -349,8 +372,9 @@ export class DynamoDbCompatEngine {
       }))
     const total = tables.reduce((sum, table) => sum + table.keys.length, 0)
     if (total === 0 || total > MAX_BATCH_GET_KEYS) throw validation('Too many items requested for the BatchGetItem call')
-    const responses: Record<string, Item[]> = {}
-    const unprocessed: Record<string, unknown> = {}
+    // Maps keep a table named __proto__ as data; Object.fromEntries below makes own properties.
+    const responses = new Map<string, Item[]>()
+    const unprocessed = new Map<string, unknown>()
     const budget: ResponseBudget = { remaining: MAX_BATCH_GET_BYTES, readAny: false, full: false }
     for (const table of tables) {
       // The stored sizes choose what to load; the loaded items are measured again, because an
@@ -370,11 +394,11 @@ export class DynamoDbCompatEngine {
         }
         if (item) returned.push(table.projection ? projectItem(item, table.projection) : item)
       }
-      responses[table.tableName] = returned
+      responses.set(table.tableName, returned)
       const request = typeof table.request === 'object' && table.request !== null ? table.request : {}
-      if (left.length > 0) unprocessed[table.tableName] = { ...request, Keys: left }
+      if (left.length > 0) unprocessed.set(table.tableName, { ...request, Keys: left })
     }
-    return { Responses: responses, UnprocessedKeys: unprocessed }
+    return { Responses: Object.fromEntries(responses), UnprocessedKeys: Object.fromEntries(unprocessed) }
   }
 
   /**
@@ -431,6 +455,19 @@ export class DynamoDbCompatEngine {
     if (select !== 'ALL_ATTRIBUTES' && select !== 'COUNT' && select !== 'SPECIFIC_ATTRIBUTES' && select !== 'ALL_PROJECTED_ATTRIBUTES') {
       throw validation('Invalid Select')
     }
+    if (projection && select !== 'SPECIFIC_ATTRIBUTES') {
+      throw validation(`One or more parameter values were invalid: Cannot specify the ProjectionExpression when choosing to get ${select}`)
+    }
+    if (projection && index?.global && index.projection.type !== 'ALL') {
+      // A global index answers only from what it projects, so DynamoDB refuses other attributes.
+      const projected = indexAttributeNames(schema, index)
+      for (const path of projection) {
+        const [first] = path
+        if (first?.kind === 'name' && !projected.has(first.name)) {
+          throw validation(`One or more parameter values were invalid: Global secondary index ${index.name} does not project ${first.name}`)
+        }
+      }
+    }
     if (!index && select === 'ALL_PROJECTED_ATTRIBUTES') {
       throw validation('One or more parameter values were invalid: Select type ALL_PROJECTED_ATTRIBUTES is supported only for a secondary index')
     }
@@ -472,6 +509,24 @@ export class DynamoDbCompatEngine {
       ...(select === 'COUNT' ? {} : { Items: projection ? matched.map((item) => projectItem(item, projection)) : matched }),
       ...(page.more && last ? { LastEvaluatedKey: buildLastEvaluatedKey(schema, index, last.item) } : {}),
     }
+  }
+
+  /**
+   * Answers ListTables one page at a time, like DynamoDB: at most 100 names, with
+   * LastEvaluatedTableName when more remain.
+   *
+   * @param input - Request body.
+   * @returns Response body.
+   */
+  private async listTables(input: unknown): Promise<Record<string, unknown>> {
+    const limitValue = field(input, 'Limit')
+    if (limitValue !== undefined && (typeof limitValue !== 'number' || !Number.isInteger(limitValue) || limitValue < 1 || limitValue > MAX_LIST_TABLES)) {
+      throw validation(`Limit must be an integer from 1 to ${MAX_LIST_TABLES}`)
+    }
+    const limit = typeof limitValue === 'number' ? limitValue : MAX_LIST_TABLES
+    const { names, more } = await this.store.listTables(optionalString(input, 'ExclusiveStartTableName'), limit)
+    const last = names.at(-1)
+    return { TableNames: names, ...(more && last !== undefined ? { LastEvaluatedTableName: last } : {}) }
   }
 
   /**
@@ -559,7 +614,16 @@ function toItemWrite(write: PreparedWrite, item: Item | undefined): ItemWrite {
   if (item && itemSize(item) > MAX_ITEM_BYTES) throw validation('Item size has exceeded the maximum allowed size')
   // An update can give an index key attribute a wrong type, so the new item is checked here,
   // where a transaction still reports it as the reason of this action.
-  if (item) for (const index of write.schema.indexes.values()) readIndexEntry(index.name, index.key, item)
+  if (item) {
+    const size = itemSize(item)
+    for (const index of write.schema.indexes.values()) {
+      const entry = readIndexEntry(index.name, index.key, item)
+      // DynamoDB counts an item and its entry in each local index together against 400 KB.
+      if (!index.global && entry && size + itemSize(projectIndexItem(write.schema, index, item)) > MAX_ITEM_BYTES) {
+        throw validation('Item size has exceeded the maximum allowed size: the item and its local secondary index entry are larger than 400 KB')
+      }
+    }
+  }
   return { schema: write.schema, itemKey: write.itemKey, item }
 }
 
@@ -589,7 +653,9 @@ function readPlaceholders(input: unknown): ExpressionPlaceholders {
  */
 function readConditionExpression(input: unknown, placeholders: ExpressionPlaceholders): Condition | undefined {
   const text = optionalString(input, 'ConditionExpression')
-  return text ? parseCondition(text, placeholders) : undefined
+  if (text === undefined) return undefined
+  if (text.length === 0) throw validation('Invalid ConditionExpression: The expression can not be empty;')
+  return parseCondition(text, placeholders)
 }
 
 /**
@@ -774,6 +840,7 @@ function readKeyCondition(keyDefinition: KeyDefinition, condition: Condition): {
   let range: RangeCondition | undefined
   for (const part of parts) {
     if (part.kind === 'compare' && part.operator === '=' && isPath(part.left, keyDefinition.hash.name)) {
+      if (hash) throw validation('Invalid KeyConditionExpression: only one partition key condition is allowed')
       hash = valueOf(part.right)
       continue
     }
