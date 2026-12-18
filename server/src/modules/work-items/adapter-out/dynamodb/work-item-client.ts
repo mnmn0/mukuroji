@@ -1132,6 +1132,11 @@ export type CreateTeamIssueRequestBody = PublicCreateTeamIssueRequestBody & {
   idempotentIssueId?: string
   /** 既存 row と同一 request か検証する SHA-256 digest です。 */
   idempotentRequestDigest?: string
+  /**
+   * External origin an import row carried over from another Team's export, stored without a check
+   * because the importing credential cannot check text for a person (ADR 0148).
+   */
+  importedOrigin?: ExternalWorkItemOrigin
 }
 
 /** Creates a revision fence for an existing canonical Work Item reference.
@@ -2931,7 +2936,11 @@ export class DynamoDbTeamIssuesClient {
         ...(sourceRequestId ? { sourceRequestId } : {}),
         ...(sourceRequestId && sourceRequester ? { sourceRequester } : {}),
         ...(sourceTriageEntryId ? { sourceTriageEntryId } : {}),
-        ...(triageAcceptance && triageAcceptance.origin.kind !== 'member' ? { origin: triageAcceptance.origin } : {}),
+        ...(triageAcceptance && triageAcceptance.origin.kind !== 'member'
+          ? { origin: triageAcceptance.origin }
+          : input.importedOrigin
+            ? { origin: { kind: input.importedOrigin.kind, channel: input.importedOrigin.channel } }
+            : {}),
         workflowSchemaVersion,
         workflowStatusId,
         statusCategory,

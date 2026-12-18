@@ -1849,6 +1849,52 @@ test('DynamoDB Work Item creation commits a deterministic Triage acceptance cont
   expect(replay.issue.key).toBe('CT-1')
 })
 
+test('DynamoDB Work Item creation stores an imported external origin without its check', async () => {
+  let persistedItem: Record<string, unknown> | undefined
+  const documentClient = {
+    async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
+      if (command.constructor.name === 'QueryCommand') return { Items: [] }
+      if (command.constructor.name === 'GetCommand') return { Item: undefined }
+      if (command.constructor.name === 'TransactWriteCommand') {
+        persistedItem = readTransactionPutItem(command.input, 'WorkItemsTable')
+      }
+      return {}
+    },
+  } as unknown as DynamoDBDocumentClient
+  const client = new DynamoDbTeamIssuesClient(
+    'WorkItemsTable',
+    'IssueEventsTable',
+    withWorkItemKeyCounter(documentClient),
+    {} as DynamoDBClient,
+    false,
+  )
+  const reviewedOrigin = {
+    kind: 'imported',
+    channel: 'chat',
+    review: { reviewedBy: 'lead@example.com', reviewedAt: '2026-08-01T00:00:00.000Z' },
+  } as const
+
+  const response = await client.createTeamIssue(
+    'workspace-1',
+    'core-team',
+    {
+      title: 'Moved from another Team',
+      assigneeUserId: 'demo@example.com',
+      workflowSchemaVersion: 1,
+      workflowStatusId: 'todo',
+      statusCategory: 'unstarted',
+      customFieldValues: {},
+      schedule: createDueDateSchedule('2026-08-14'),
+      priority: 'high',
+      importedOrigin: reviewedOrigin,
+    },
+    'demo@example.com',
+  )
+
+  expect(persistedItem?.origin).toEqual({ kind: 'imported', channel: 'chat' })
+  expect(response.issue.origin).toEqual({ kind: 'imported', channel: 'chat' })
+})
+
 /**
  * Creates a DynamoDB Work Item client whose first create persists and whose later creates
  * fail the deterministic-ID condition, so retries exercise the idempotent replay path.

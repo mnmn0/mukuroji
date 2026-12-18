@@ -41,7 +41,10 @@ export type WorkItemOrigin =
     }
 
 /** Origin of text written outside the Workspace, the only kind a Work Item row stores. */
-export type ExternalWorkItemOrigin = Exclude<WorkItemOrigin, { kind: 'member' }>
+export type ExternalWorkItemOrigin = Exclude<WorkItemOrigin, {
+  /** A Workspace member wrote the text, the kind a Work Item row never stores. */
+  kind: 'member'
+}>
 
 /** Origin of every Work Item that a member wrote, also used when a stored Work Item has no origin. */
 export const MEMBER_WORK_ITEM_ORIGIN: WorkItemOrigin = { kind: 'member' }

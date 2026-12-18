@@ -12,6 +12,7 @@ import {
   type AutomationValue,
   type CreatePublicWorkItemRequest,
   type CreateWorkItemInput,
+  type ExternalWorkItemOrigin,
   type CustomFieldValue,
   type PublicWorkItemTemplate,
   type PublicWorkItemTypeCatalog,
@@ -934,6 +935,7 @@ function keepSharedCalendarSource<TSchedule extends { calendarPolicy: WorkItemSc
  * @param authorizationSnapshot - Authorization the create is fenced on.
  * @param keepScheduleCalendar - Whether a given schedule keeps its calendar instead of taking the
  *   target's shared calendar.
+ * @param importedOrigin - External origin an import row carried over; only the import worker passes it.
  * @returns The created Work Item.
  */
 async function createCanonicalPublicWorkItem(
@@ -945,6 +947,7 @@ async function createCanonicalPublicWorkItem(
   idempotentCreate?: IdempotentWorkItemCreate,
   authorizationSnapshot?: WorkItemAuthorizationSnapshot,
   keepScheduleCalendar = false,
+  importedOrigin?: ExternalWorkItemOrigin,
 ) {
   rejectInternalPublicCreateWorkItemFields(input)
   requireWorkspaceBusinessWrite(principal)
@@ -1000,6 +1003,7 @@ async function createCanonicalPublicWorkItem(
         : {}),
       authorizationSnapshot,
       ...newWorkItemProjectFence,
+      ...(importedOrigin ? { importedOrigin } : {}),
     },
     principal.userKey,
     createPublicMutationAuditContext(principal, context, {
@@ -3412,7 +3416,7 @@ async function validatePublicImport(
     preview.rows.map((row) => [row.row, [...row.errors]]),
   )
   const mappedByRow = new Map<number, Record<string, unknown>>()
-  const validInputs: Array<{ row: number; input: CreateWorkItemInput }> = []
+  const validInputs: Array<{ row: number; input: CreateWorkItemInput; origin?: ExternalWorkItemOrigin }> = []
   const linkRows = new Map<number, WorkItemImportLinkRow>()
   const assigneeValidations = new Map<
     string,
@@ -3478,7 +3482,7 @@ async function validatePublicImport(
           : {}),
         schedule: candidate.schedule,
       })
-      validInputs.push({ row: row.row, input: candidate })
+      validInputs.push({ row: row.row, input: candidate, ...(row.origin ? { origin: row.origin } : {}) })
     } catch (error) {
       const rowError = toImportRowError(error, row.row)
       if (!rowError) throw error
@@ -3837,6 +3841,7 @@ export function createWorkItemImportWorkerDependencies(): WorkItemImportWorkerDe
           authorization.authorizationSnapshot,
           // Rows keep the Team calendar pinned when the job was staged (ADR 0058).
           true,
+          request.origin,
         )
       } catch (error) {
         throw toWorkItemImportWorkerError(error)

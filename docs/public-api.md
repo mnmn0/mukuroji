@@ -449,6 +449,7 @@ Mapping の `targetField` には Work Item の項目に加えて、行どうし�
 | `relations` | `blocks:2, related:3` または `[{ "type", "key" }]` | 親子以外の relation。種類は `blocks`・`blockedBy`・`related`・`duplicate`。1 行 100 件まで（Work Item が持てる relation の数）。両方の行に書いた同じ relation は 1 つにまとめる。 |
 | `contributors` | `member:<userId> effort:2h; role:<jobRoleId>` または `contributorAssignments` と同じ JSON 配列 | Contributor。`;` か改行で区切り、`member:`・`role:`・`effort:`（分、または `2h`・`30m`）・`status:` を空白で並べる。接頭辞のない値は member。member の後の接頭辞のない語は名前の続きとして読む（`member:Yamada Hanako effort:2h`）。1 つの Contributor に member を 2 つ書くと error。 |
 | `acceptanceCriteria` | 1 行 1 条件、または `[{ "text", "satisfied" }]` | 受け入れ条件。行頭の `[x]` は達成済み、`[ ]` と `- ` は取り除く。20 件まで。 |
+| `origin.kind`・`origin.channel` | `member`・`external-request`・`imported` と、その channel（`form`・`email`・`connector` など） | 本文の出どころ（ADR 0148）。developer export の `origin` を割り当てると、社外の出どころを移せる。確かめた印（`review`）は移さず、移動先で人が確かめ直す。import する credential は人の代わりに確かめられないため。省略と `member` はメンバーが書いた扱い。社外の種類に知らない channel を書くと `InvalidWorkItemOrigin` の row error。 |
 
 参照は同じ file の行だけを指し、`importKey` を先に、見つからなければ `wbsNumber` を探す。Dry-run は次を row error として返し、1 行でも error があれば import を開始できない。
 

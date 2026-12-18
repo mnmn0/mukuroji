@@ -203,6 +203,7 @@ export function rejectInternalWorkItemCreateFields(
     'idempotencyResourceId',
     'idempotentIssueId',
     'idempotentRequestDigest',
+    'importedOrigin',
     'newWorkItemProjectConditionCheck',
     'statusCategory',
     'workflowSchemaVersion',

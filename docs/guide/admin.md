@@ -227,6 +227,8 @@ Team の作成・アーカイブもできます。初期 owner は deploy 時に
   元のプロジェクトに Planning の計画や、Work Item のリンク・依存関係が残っているとアーカイブできません。
   アーカイブの確認画面に出る件数を見て、新しいプロジェクトで張り直してから元のほうを解除してください。
   コメントと変更履歴は移らないので、元のプロジェクトはアーカイブのまま残しておけば参照できます。
+  社外から届いた文面の出どころは、CSV・JSON・Excel の export の **出どころ** と **出どころの経路** の列を mapping すれば移ります
+  （file を選ぶと mapping を提案します）。移した Work Item は「確かめた」印を持たないので、エージェントに渡す前に移動先で確かめ直してください。
 - **設定** → **チーム** の **チームの設定**（owner / admin のみ。Enterprise のロールでは Workspace 全体の `teams.manage` と `members.read` が必要）で、チームを選んで次の操作ができます。
   - **説明** と **リーダー**: 説明は 2000 文字まで（改行可）、リーダーは有効な Workspace メンバーから選びます。
     リーダーがあとで Workspace から外れても設定は残るので、別の人を選び直してください。
@@ -496,7 +498,8 @@ Team の管理者です。届いた依頼の一覧と判断は各 Team の **受
   終わるまで画面を開いておく必要はありません。大きな import は 10 分ごとに区切って続きを処理し、途中で止まっても続きから再開します。
   Project manager が自分の Project の表から書き出すときは、表示中の view の **CSV で書き出す / Excel で書き出す** を使います
   （[PM ガイド](pm.md)）。ここの export は取り込み直せる形式（親子・依存・Contributor・受け入れ条件つき）です。
-  export には親子・WBS 番号・依存・relation・Contributor・受け入れ条件が入り、そのまま import し直せます。
+  export には親子・WBS 番号・依存・relation・Contributor・受け入れ条件と本文の出どころ（MS Project XML を除く）が入り、そのまま import し直せます。
+  社外から届いた出どころは import し直しても残りますが、「確かめた」印は移りません。
   ただし MS Project XML には依存の日付制約（「この日より後に終える」など）を書けないため、制約のある依存を
   MS Project XML で import し直すと制約はなくなります。制約を残すときは CSV・JSON・Excel を使ってください。
   親子でも依存でもない relation と受け入れ条件は、MS Project XML でも Task のテキスト項目に残り、import し直せます。
