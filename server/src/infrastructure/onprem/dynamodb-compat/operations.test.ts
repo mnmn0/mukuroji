@@ -361,6 +361,43 @@ test('starts only the window of the token row generation a replay saw', async ()
   }
 })
 
+test('keeps a row another request reclaimed live while its owner is still finishing', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const request = {
+      ClientRequestToken: 'slow-owner',
+      TransactItems: [{
+        Update: {
+          TableName: 'ledger',
+          Key: { id: { S: 'a' } },
+          UpdateExpression: 'ADD amount :one',
+          ExpressionAttributeValues: { ':one': { N: '1' } },
+        },
+      }],
+    }
+    await engine.execute('TransactWriteItems', request)
+    // The owner committed but has not set its completion time yet.
+    await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = null`)
+    await engine.execute('TransactWriteItems', {
+      ClientRequestToken: 'other',
+      TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'b' } } } }],
+    })
+    // 15 minutes later the owner is still finishing, and the caller retries.
+    await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = completed_at - interval '15 minutes' where token = 'slow-owner'`)
+    expect(await engine.execute('TransactWriteItems', request)).toEqual({})
+    const read = await engine.execute('GetItem', { TableName: 'ledger', Key: { id: { S: 'a' } } })
+    expect(read.Item).toEqual({ id: { S: 'a' }, amount: { N: '1' } })
+  } finally {
+    await pglite.close()
+  }
+})
+
 test('moves a completion time set by another request to the end of the request itself', async () => {
   const pglite = new PGlite()
   const database = openDatabase(pglite)

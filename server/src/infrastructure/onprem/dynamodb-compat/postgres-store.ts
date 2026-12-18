@@ -64,12 +64,23 @@ export type RequestToken = {
 /** How long a ClientRequestToken is remembered after the request completes, like DynamoDB's 10 minutes. */
 const REQUEST_TOKEN_MINUTES = 10
 
+/**
+ * How long after another request sees a committed token row without a completion time the row is
+ * treated as completed. The owner sets its own time right after its commit, so a row still without
+ * one this long after it was seen belongs to a process that stopped.
+ */
+const RECLAIM_AFTER_MINUTES = 60
+
+/** SQL value of the completion time another request gives a committed row it sees without one. */
+const RECLAIMED_COMPLETION = `clock_timestamp() + make_interval(mins => ${RECLAIM_AFTER_MINUTES - REQUEST_TOKEN_MINUTES})`
+
 /** SQL condition for a token row that still makes a retry a replay. */
 // A row without a completion time does not expire, so a slow commit is never cut short. Other
 // transactions only see the row once it is committed, so whoever sees it may set the time: the
 // next request with the token (a replay or not) and the cleanup in every tokened write do, which
 // starts the window for a row left behind when the process stopped between the commit and setting
-// the time. Each write of a token row gets a new generation, and a stamp names the generation it
+// the time. That time is set in the future, so the row expires an hour after it was seen and a
+// slow owner still has its own 10 minutes after it finishes. Each write of a token row gets a new generation, and a stamp names the generation it
 // saw, so it never starts the window of a later request that reused the token.
 const LIVE_TOKEN = `(completed_at is null or completed_at > clock_timestamp() - make_interval(mins => ${REQUEST_TOKEN_MINUTES}))`
 
@@ -393,9 +404,9 @@ export class PostgresItemStore {
       for (const write of writes) await applyWrite(transaction, write)
       if (requestToken) {
         // Rows of other requests without a completion time are committed, since this transaction
-        // sees them, so their window starts now even if their process stopped before setting it.
+        // sees them, so they expire even if their process stopped before setting the time.
         await transaction.query(
-          `update ${TOKENS} set completed_at = clock_timestamp() where completed_at is null and token <> $1`,
+          `update ${TOKENS} set completed_at = ${RECLAIMED_COMPLETION} where completed_at is null and token <> $1`,
           [requestToken.token],
         )
         await transaction.query(
@@ -687,8 +698,9 @@ function tableNotFound(tableName: string): DynamoDbCompatError {
 }
 
 /**
- * Starts the window of a committed token row that has no completion time yet. The row is only
- * visible after its commit, so the request it records has completed.
+ * Gives a committed token row that has no completion time yet the time after which it is reclaimed.
+ * The row is only visible after its commit, so the request it records has committed; its owner may
+ * still be finishing, so the row stays live for an hour from now unless the owner sets its own time.
  *
  * @param queryable - Connection or transaction that saw the row.
  * @param token - ClientRequestToken of the row.
@@ -696,7 +708,7 @@ function tableNotFound(tableName: string): DynamoDbCompatError {
  */
 async function stampCompletion(queryable: PostgresQueryable, token: string, generation: string): Promise<void> {
   await queryable.query(
-    `update ${TOKENS} set completed_at = clock_timestamp() where token = $1 and generation = $2 and completed_at is null`,
+    `update ${TOKENS} set completed_at = ${RECLAIMED_COMPLETION} where token = $1 and generation = $2 and completed_at is null`,
     [token, generation],
   )
 }
