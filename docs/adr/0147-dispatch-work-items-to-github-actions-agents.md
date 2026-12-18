@@ -30,8 +30,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    1. **dispatch（PR 1）**: member が Web で Work Item と repository を選ぶ。server は dispatch row と claim row を記録し、
       GitHub App の installation token で `POST /repos/{owner}/{repo}/dispatches`（`event_type` は `mukuroji-agent-run`）を送る。
       送り先の `owner/repo` は link が持つ名前ではなく、送る直前に repository ID を `GET /repositories/{id}` で読んだ名前にする。
-      POST は要求の開始から 7 秒以内にしか始めない（API の Lambda は 20 秒で打ち切られ、POST に最大 10 秒かかるので、
-      結果を書く時間を 3 秒残す）。それより遅れた要求は送らずに `failed` にして claim を外し、`503 AgentDispatchGitHubUnavailable` で答える。
+      POST は、Lambda の呼び出しの残り時間から POST の最大 10 秒と結果を書く 3 秒を引いた時刻までにしか始めない（残り時間を
+      読めない Bun の開発サーバーでは要求の開始から 7 秒）。名前の読み取りと送信用 token の発行もその時刻で待つのをやめ、遅れて
+      発行された token は失効させる。間に合わない要求は送らずに `failed` にして claim を外し、`503 AgentDispatchGitHubUnavailable` で答える。
       dispatch row は `sending` で記録し、GitHub が受け取ったら `sending` を条件に `dispatched` にする。名前が link と
       違えば同じ更新で `repository` をその名前に書き換え、応答と再送の応答の Actions の URL もそれを指す。
    2. **token 交換（PR 2）**: workflow は Actions の OIDC token（`iss` は `https://token.actions.githubusercontent.com`、
@@ -84,7 +85,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    同じ key を別の Work Item などほかの要求に使ったときは `409 IdempotencyKeyReused`（audit event の ID が key から決まるので、
    予約の transaction が audit の put で失敗したら、その ID の event が別の entity のものかを読んで見分ける）。event が同じ
    dispatch のもので dispatch row がないときは、row が TTL で消えた後の再送なので `409 IdempotencyKeyExpired` で答え、
-   利用者は新しい key で送り直す。GitHub が受け取らなかった dispatch は `failed` にして claim を外し、audit event
+   利用者は新しい key で送り直す。dispatch ID は repository を含まないので、event の metadata の `repositoryId` が違えば
+   `IdempotencyKeyReused` にする。GitHub が受け取らなかった dispatch は `failed` にして claim を外し、audit event
    `agent-run.dispatch-failed` を書く。応答は拒否なら `502 AgentDispatchGitHubRejected`、到達できなければ
    `503 AgentDispatchGitHubUnavailable`。同じ key の再送は `409 AgentDispatchFailed` にし、利用者は新しい key で送り直す。
    audit event の ID は key から決まるので、同じ key で記録し直すと audit の put が衝突するためである。GitHub が実は受け取って
