@@ -141,4 +141,5 @@ jobs:
             7. Follow the Team's workflow: move_task to the review status if it has one, or complete_task when
                the acceptance criteria are met. If a person must decide something, report_progress with kind
                "blocker" and finish_run with outcome "paused".
-            8. Call finish_run with outcome "completed" when done, or "failed" if you could not finish.
+            8. Call finish_run with outcome "completed" after complete_task, "paused" after moving the task to
+               review, or "failed" if you could not finish.
