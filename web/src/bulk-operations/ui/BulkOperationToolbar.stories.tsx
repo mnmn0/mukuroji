@@ -255,22 +255,39 @@ export const UnconfirmedApplySentAgain: Story = {
   },
 }
 
-/** A send the server answered with a refusal, such as a changed Work Item, settles the earlier unconfirmed apply. */
-export const UnconfirmedApplySettledByRefusal: Story = {
+/** A first send the server refused, such as for a changed Work Item, was not saved, so nothing waits for it. */
+export const FirstApplyRefused: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn(async () => {
+      throw new BulkOperationsApiError(409, 'A Work Item changed after the review.', 'BulkPreviewRejected')
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByText('A Work Item changed after the review.')).toBeInTheDocument()
+    await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeEnabled()
+  },
+}
+
+/** A refused re-send keeps the earlier unconfirmed apply, as the first send may have been saved. */
+export const ResendRefusedStaysUnconfirmed: Story = {
   args: {
     keepUnconfirmedApply: true,
     onApply: fn<(...args: unknown[]) => Promise<BulkOperation>>()
       .mockRejectedValueOnce(new Error('The connection was lost.'))
-      .mockRejectedValue(new BulkOperationsApiError(409, 'A Work Item changed after the review.', 'BulkPreviewRejected')),
+      .mockRejectedValue(new BulkOperationsApiError(403, 'You cannot change these Work Items.')),
   },
   play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement)
     await reviewAndApply(canvas)
     await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
     await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
-    await expect(await canvas.findByText('A Work Item changed after the review.')).toBeInTheDocument()
-    await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
-    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeEnabled()
+    await expect(await canvas.findByText('You cannot change these Work Items.')).toBeInTheDocument()
+    await expect(canvas.getByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeDisabled()
     expect(args.onApply).toHaveBeenCalledTimes(2)
   },
 }

@@ -383,11 +383,13 @@ export function BulkOperationToolbar({
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
       // A request refused before it was sent has no answer to wait for, so an earlier unconfirmed
-      // apply stays as it was. A refusal the server answered settles the request, as nothing was
-      // saved. Any other failure may have been saved without its answer.
+      // apply stays as it was. A first send the server refused was not saved. A re-send stays
+      // unconfirmed even when refused, as the server checks the session and permissions before it
+      // looks for a saved operation, so the first send may still have been saved. Any other
+      // failure may have been saved without its answer.
       setUnconfirmedApply(error instanceof BulkOperationNotSentError
         ? unconfirmedApply
-        : keepUnconfirmedApply && !isAnsweredRefusal(error))
+        : keepUnconfirmedApply && (unconfirmedApply || !isAnsweredRefusal(error)))
       if (activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           error,
@@ -731,7 +733,7 @@ function resolveBulkOperationActionLabel(
 
 /**
  * Tells whether the server answered a request with a refusal, such as a stale revision, so that
- * nothing was saved; a server failure or a lost connection is not one.
+ * the request was not saved; a server failure or a lost connection is not one.
  *
  * @param error - Error the request failed with.
  * @returns Whether the server refused the request.
