@@ -220,7 +220,7 @@ export async function createWebAgentRunDispatch(
     idempotencyKey,
   })
   const recorded = await store.getDispatch(principal.directoryId, teamId, dispatchId)
-  if (recorded) return await replayAgentDispatch(recorded, request.repositoryId, auditContext)
+  if (recorded) return await replayAgentDispatch(recorded, request.repositoryId, detail.issue.assignedProjectId, auditContext)
 
   const now = new Date()
   // The request is already authorized to edit the Work Item.
@@ -288,8 +288,11 @@ export async function createWebAgentRunDispatch(
       ...(auditPut ? [auditPut] : []),
     ], dispatchItems.length)
   } catch (error) {
-    if (!(error instanceof AgentRunError)) throw error
-    return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId, auditContext)
+    if (error instanceof AgentRunError) {
+      return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId, auditContext)
+    }
+    await requireReservationNotRecorded(dispatch)
+    throw error
   }
   const repository = await sendAgentDispatch(dispatch, origin, sendBefore, auditContext)
   return toDispatchResponse(await confirmAgentDispatchSent(dispatch, repository, auditContext))
@@ -315,14 +318,17 @@ function readCreateDispatchRequest(body: unknown) {
  *
  * @param dispatch - Recorded dispatch.
  * @param repositoryId - Repository the resent request names.
+ * @param projectId - Project of the Work Item now, if any.
  * @param auditContext - Audit context of the resent request.
- * @returns The recorded dispatch, with the repository's current name.
+ * @returns The recorded dispatch, with the repository's current name while its link still serves
+ *   the Work Item, or the recorded name otherwise.
  * @throws AgentDispatchError when the key was used for another repository, or the dispatch failed
  *   or was never confirmed.
  */
 async function replayAgentDispatch(
   dispatch: StoredAgentDispatch,
   repositoryId: string,
+  projectId: string | undefined,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   if (dispatch.repositoryId !== repositoryId) {
@@ -332,9 +338,12 @@ async function replayAgentDispatch(
     if (Date.now() - Date.parse(dispatch.createdAt) < SENDING_SETTLE_AFTER_MILLISECONDS) {
       throw new AgentDispatchError('AgentDispatchConflict', 'This dispatch is still being sent. Retry the request in a minute.')
     }
-    return await settleUnconfirmedDispatch(dispatch, repositoryId, auditContext)
+    return await settleUnconfirmedDispatch(dispatch, repositoryId, projectId, auditContext)
   }
   if (dispatch.state === 'failed') throw createAgentDispatchFailedError()
+  // A replay reads GitHub only while the link still lets the Work Item use the repository; once an
+  // administrator removed or moved it, the answer keeps what was recorded.
+  if (!await isDispatchLinkCurrent(dispatch, projectId)) return toDispatchResponse(dispatch)
   // The first answer may not have recorded a rename; read the name again without sending anything.
   const repository = await readCurrentRepositoryName(dispatch, auditContext)
   return toDispatchResponse(repository === undefined
@@ -350,6 +359,7 @@ async function replayAgentDispatch(
  *
  * @param dispatch - Recorded dispatch in the `sending` state.
  * @param repositoryId - Repository the resent request names.
+ * @param projectId - Project of the Work Item now, if any.
  * @param auditContext - Audit context of the resent request.
  * @returns The dispatch when the first request confirmed it meanwhile.
  * @throws AgentDispatchError `AgentDispatchFailed` once the dispatch is failed, or a retryable conflict.
@@ -357,6 +367,7 @@ async function replayAgentDispatch(
 async function settleUnconfirmedDispatch(
   dispatch: StoredAgentDispatch,
   repositoryId: string,
+  projectId: string | undefined,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   const outcome = await recordAgentDispatchFailure(dispatch, auditContext)
@@ -368,7 +379,7 @@ async function settleUnconfirmedDispatch(
   if (!current || current.state === 'sending') {
     throw new AgentDispatchError('AgentDispatchConflict', 'The outcome of this dispatch could not be recorded. Retry the request.')
   }
-  return await replayAgentDispatch(current, repositoryId, auditContext)
+  return await replayAgentDispatch(current, repositoryId, projectId, auditContext)
 }
 
 /**
@@ -383,6 +394,28 @@ function createAgentDispatchFailedError(): AgentDispatchError {
     'AgentDispatchFailed',
     'The hand-off of this Work Item could not be confirmed. Send a new request to try again.',
   )
+}
+
+/**
+ * Reports whether a dispatch's repository is still linked so that the Work Item can use it: to the
+ * dispatch's Team without a Project, or to the Work Item's Project, by the same installation.
+ *
+ * @param dispatch - Recorded dispatch.
+ * @param projectId - Project of the Work Item now, if any.
+ * @returns Whether the link still serves the Work Item; false when the links cannot be read.
+ */
+async function isDispatchLinkCurrent(dispatch: StoredAgentDispatch, projectId: string | undefined): Promise<boolean> {
+  try {
+    const links = await workItemDependencies.githubIntegration.store.listRepositoryLinks(dispatch.directoryId)
+    return links.some((link) =>
+      link.repositoryId === dispatch.repositoryId &&
+      link.installationId === dispatch.installationId &&
+      link.teamId === dispatch.teamId &&
+      (link.projectId === undefined || link.projectId === projectId)
+    )
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -547,6 +580,25 @@ function getPlanningTableName(): string {
 }
 
 /**
+ * Checks, after the reservation failed without an answer, that it was not written anyway. A row
+ * that exists may be this request's or a concurrent one's with the same key; sending it now could
+ * send a second event, so the caller is asked to resend the same key, which settles it.
+ *
+ * @param dispatch - Dispatch whose reservation failed.
+ * @throws AgentDispatchError retryable `AgentDispatchConflict` when the reservation was written, or
+ *   when that cannot be read.
+ */
+async function requireReservationNotRecorded(dispatch: StoredAgentDispatch): Promise<void> {
+  let recorded: StoredAgentDispatch | undefined
+  try {
+    recorded = await workItemDependencies.agentRuns.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+  } catch {
+    throw createAgentDispatchUnsettledError()
+  }
+  if (recorded) throw createAgentDispatchUnsettledError()
+}
+
+/**
  * Explains a dispatch transaction that did not commit: a concurrent request with the same key
  * recorded it, something the decision read changed, or the write raced another one.
  *
@@ -572,7 +624,7 @@ async function explainDispatchCommitFailure(
 ): Promise<CreateAgentRunDispatchResponse> {
   const store = workItemDependencies.agentRuns
   const recorded = await store.getDispatch(principal.directoryId, teamId, dispatch.dispatchId)
-  if (recorded) return await replayAgentDispatch(recorded, repositoryId, auditContext)
+  if (recorded) return await replayAgentDispatch(recorded, repositoryId, issue.assignedProjectId, auditContext)
   await requireIdempotencyKeyUnused(dispatch, auditContext)
   const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issue.id, 'member')
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date(), true)

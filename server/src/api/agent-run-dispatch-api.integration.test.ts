@@ -568,6 +568,22 @@ describe('Agent dispatch', () => {
     expect(sent).toHaveLength(1)
   })
 
+  test('keeps the recorded name on a replay once the link no longer serves the Work Item', async () => {
+    const fixture: { currentName?: string } = {}
+    const { store, links, sent } = configureDispatch(fixture)
+    const first = await postDispatch('key-1')
+    expect(await first.json()).toMatchObject({ actionsUrl: 'https://github.com/acme/app/actions' })
+    const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
+
+    links.links.delete(linkKey('42'))
+    fixture.currentName = 'acme/renamed-app'
+    const again = await postDispatch('key-1')
+    expect(again.status).toBe(201)
+    expect(await again.json()).toMatchObject({ actionsUrl: 'https://github.com/acme/app/actions' })
+    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/app')
+    expect(sent).toHaveLength(1)
+  })
+
   test('keeps the name a concurrent replay recorded instead of an older observation', async () => {
     const fixture: { currentName?: string } = {}
     const { store } = configureDispatch(fixture)
@@ -800,6 +816,44 @@ describe('Agent dispatch', () => {
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
     expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'sending' })
+  })
+
+  test('asks for a replay with the same key when the reservation was written but its answer was lost', async () => {
+    const { store, sent } = configureDispatch()
+    const commit = store.commit.bind(store)
+    let loseAnswer = true
+    store.commit = async (items, fenceItemCount) => {
+      await commit(items, fenceItemCount)
+      if (loseAnswer) {
+        loseAnswer = false
+        throw new Error('The connection was reset')
+      }
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect(sent).toHaveLength(0)
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'sending' })
+  })
+
+  test('keeps the error of a reservation that was not written, so the same key can be sent again', async () => {
+    const { store, sent } = configureDispatch()
+    const commit = store.commit.bind(store)
+    let fail = true
+    store.commit = async (items, fenceItemCount) => {
+      if (fail) {
+        fail = false
+        throw new Error('DynamoDB is unavailable')
+      }
+      return commit(items, fenceItemCount)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(502)
+    expect(store.state.dispatches.size).toBe(0)
+    expect(sent).toHaveLength(0)
+
+    expect((await postDispatch('key-1')).status).toBe(201)
+    expect(sent).toHaveLength(1)
   })
 
   test('decides the deadline from the time the Lambda invocation has left', () => {
