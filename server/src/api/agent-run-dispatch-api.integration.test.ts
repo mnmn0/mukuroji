@@ -19,6 +19,7 @@ import {
   type GitHubRepositoryLinkRecord,
 } from '../modules/github-integration'
 import { normalizeAuditEvent, type AuditEventV1 } from '../modules/audit'
+import { ProjectDataError } from '../modules/directory'
 import { decideAgentDispatchSendBefore } from './routes/web-agent-run-dispatch-service'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
@@ -660,7 +661,10 @@ describe('Agent dispatch', () => {
       if (marksFailed && failWrites) throw new Error('DynamoDB is unavailable')
       return commit(items, fenceItemCount)
     }
-    expect((await postDispatch('key-1')).status).toBe(502)
+    // The claim stays, so the answer asks for the same key, not a new one the claim would refuse.
+    const first = await postDispatch('key-1')
+    expect(first.status).toBe(409)
+    expect(await first.json()).toMatchObject({ code: 'AgentDispatchConflict' })
     // Never `dispatched`, so the workflow cannot exchange it even if GitHub took the event.
     const [unconfirmed] = [...store.state.dispatches.values()]
     expect(unconfirmed).toMatchObject({ state: 'sending' })
@@ -699,7 +703,7 @@ describe('Agent dispatch', () => {
         if (marksFailed && failWrites) throw new Error('DynamoDB is unavailable')
         return commit(items, fenceItemCount)
       }
-      expect((await postDispatch('key-1')).status).toBe(502)
+      expect((await postDispatch('key-1')).status).toBe(409)
       failWrites = false
       // The claim expired; another dispatch took it, or nothing holds it now.
       const [claimKey, claim] = [...store.state.dispatchClaims.entries()][0] ?? []
@@ -806,6 +810,23 @@ describe('Agent dispatch', () => {
     expect(decideAgentDispatchSendBefore(now, 14_000).getTime()).toBe(now + 1_000)
     // Outside Lambda the request counts from its start.
     expect(decideAgentDispatchSendBefore(now, undefined).getTime()).toBe(now + 7_000)
+  })
+
+  test('answers a reserved dispatch the request had no time left to send as failed, to be sent with a new key', async () => {
+    const { store, sent } = configureDispatch({
+      /** The gateway refuses to start the POST after its deadline. */
+      async send() {
+        throw new GitHubIntegrationError('unavailable', 'GitHubDispatchNotSent', 'The dispatch was not sent before its deadline.', {
+          retryable: true,
+        })
+      },
+    })
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchFailed' })
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'failed' })
+    expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    expect(sent).toHaveLength(1)
   })
 
   test('reserves nothing once authentication has used up the time to send, so the same key can be sent again', async () => {
@@ -1050,17 +1071,29 @@ describe('Agent dispatch', () => {
     const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
     process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
     try {
-      const { store } = configureDispatch()
-      const eventTypes: string[] = []
+      const { store } = configureDispatch({
+        /** GitHub answers a little after the reservation. */
+        async send() {
+          await Bun.sleep(5)
+        },
+      })
+      const commits: Array<{ confirms: boolean, events: AuditEventV1[] }> = []
       const commit = store.commit.bind(store)
       store.commit = async (items, fenceItemCount) => {
         await commit(items, fenceItemCount)
-        for (const item of items) {
-          if (item.Put?.TableName === 'AuditEvents') eventTypes.push(normalizeAuditEvent(item.Put.Item).eventType)
-        }
+        commits.push({
+          confirms: items.some((item) => item.Update?.ExpressionAttributeValues?.[':dispatched'] === 'dispatched'),
+          events: items.flatMap((item) => item.Put?.TableName === 'AuditEvents' ? [normalizeAuditEvent(item.Put.Item)] : []),
+        })
       }
       expect((await postDispatch('key-1')).status).toBe(201)
-      expect(eventTypes).toEqual(['agent-run.dispatched', 'agent-run.dispatch-confirmed'])
+      const [reservation, confirmation] = commits
+      expect(reservation?.events.map((event) => event.eventType)).toEqual(['agent-run.dispatched'])
+      // The confirmation event is written with the state update, dated when GitHub answered.
+      expect(confirmation?.confirms).toBe(true)
+      expect(confirmation?.events.map((event) => event.eventType)).toEqual(['agent-run.dispatch-confirmed'])
+      expect(Date.parse(confirmation?.events[0]?.occurredAt ?? ''))
+        .toBeGreaterThan(Date.parse(reservation?.events[0]?.occurredAt ?? ''))
     } finally {
       if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
       else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
@@ -1120,6 +1153,39 @@ describe('Agent dispatch', () => {
     expect(fencedKeys).toContain('PROJECT_MEMBER#refero#demo@example.com')
     expect(sent).toHaveLength(0)
     expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('fences that the Project granting the edit of a Work Item outside any Project is still active in the Team', async () => {
+    const { store, sent } = configureDispatch({ unassigned: true })
+    const commit = store.commit.bind(store)
+    const fencedKeys: unknown[] = []
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      for (const item of items) fencedKeys.push(item.ConditionCheck?.Key?.['entryKey'])
+      return commit(items, fenceItemCount)
+    }
+    expect((await postDispatch('key-1')).status).toBe(201)
+    expect(fencedKeys).toContain('PROJECT_MEMBER#refero#demo@example.com')
+    // The Project row, checked active in the Team; the Team row is fenced once.
+    expect(fencedKeys).toContain('PROJECT#refero')
+    expect(fencedKeys.filter((entryKey) => entryKey === 'TEAM#core-team')).toHaveLength(1)
+    expect(sent).toHaveLength(1)
+  })
+
+  test('refuses a Work Item outside any Project once no active Project grants its edit', async () => {
+    const { store, sent } = configureDispatch({ unassigned: true })
+    const directory = getTestAppDependencies().workspace.projectDirectory
+    const createChecks = directory.createActiveReferenceConditionChecks?.bind(directory)
+    directory.createActiveReferenceConditionChecks = async (workspace, teamId, projectId) => {
+      // The Project was archived after the authorization above.
+      if (projectId !== undefined) throw new ProjectDataError(404, 'ProjectNotFound', 'The Project was not found.')
+      if (!createChecks) throw new Error('The directory has no active reference checks.')
+      return createChecks(workspace, teamId, projectId)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(403)
+    expect(sent).toHaveLength(0)
+    expect(store.state.dispatches.size).toBe(0)
   })
 
   test('answers 404 for a Work Item the caller cannot see', async () => {

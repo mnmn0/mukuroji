@@ -474,7 +474,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     }
     // Each step before the POST stops waiting at the deadline, so a slow read cannot use up the
     // time the caller keeps to record the outcome.
-    const repository = await this.beforeSendDeadline(this.readRepositoryName(reference), options.sendBefore)
+    const repository = await this.beforeSendDeadline(() => this.readRepositoryName(reference), options.sendBefore)
     if (repository === null) {
       throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', 'The installation cannot read the repository to dispatch to.', {
         retryable: false,
@@ -482,7 +482,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     }
     // The only token that can write: this repository, Contents write, and nothing else.
     const token = await this.beforeSendDeadline(
-      this.mintInstallationToken(reference.installationId, {
+      () => this.mintInstallationToken(reference.installationId, {
         repository_ids: [Number(reference.repositoryId)],
         permissions: { contents: 'write', metadata: 'read' },
       }),
@@ -516,20 +516,24 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   }
 
   /**
-   * Waits for one step before a dispatch's POST, but no later than the time the POST may start.
+   * Runs one step before a dispatch's POST, but does not start it once the time the POST may
+   * start has passed, and stops waiting for it at that time.
    *
-   * @param step - Step in flight.
+   * @param start - Starts the step.
    * @param sendBefore - Latest time the POST may start, if any.
    * @param discard - Releases what the step yields when it finishes after the deadline.
    * @returns What the step yields.
    * @throws GitHubIntegrationError `GitHubDispatchNotSent` once the deadline passes first.
    */
   private async beforeSendDeadline<T>(
-    step: Promise<T>,
+    start: () => Promise<T>,
     sendBefore: Date | undefined,
     discard?: (late: T) => void,
   ): Promise<T> {
-    if (sendBefore === undefined) return await step
+    if (sendBefore === undefined) return await start()
+    // A step started after the deadline could only mint a token that is never used.
+    if (this.now() > sendBefore.getTime()) throw createDispatchNotSentError()
+    const step = start()
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(createDispatchNotSentError()), Math.max(0, sendBefore.getTime() - this.now()))

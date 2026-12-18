@@ -56,7 +56,7 @@ import {
   type WorkspacePrincipal,
 } from '../shared/project-access'
 import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
-import { projectAccessAllows, type TeamPermissionContext } from '../shared/workspace-access'
+import { projectAccessAllows, projectAccessAppliesToTeam, type TeamPermissionContext } from '../shared/workspace-access'
 
 /** Longest Idempotency-Key the audit trail accepts. */
 const IDEMPOTENCY_KEY_MAX_LENGTH = 256
@@ -257,7 +257,7 @@ export async function createWebAgentRunDispatch(
     ...await createCollaborationCommentAuthorizationConditionChecks(
       principal, permissionContext, teamId, detail.issue.assignedProjectId,
     ),
-    ...await createUnassignedWorkItemAccessChecks(principal, permissionContext, detail.issue.assignedProjectId),
+    ...await createUnassignedWorkItemAccessChecks(principal, permissionContext, teamId, detail.issue.assignedProjectId),
   ])
   // Authentication and the reads above may have used up the time to send. A reservation made now
   // could outlive the invocation before its failure is recorded, so nothing is reserved.
@@ -437,39 +437,65 @@ function withEnterpriseControlFence(
 }
 
 /**
- * Fences the Project membership that let the caller edit a Work Item outside any Project. Such a
- * Work Item is editable through any Project of the Team, and the shared comment fences check
- * none, so a membership removed after the authorization above would otherwise still let the
- * dispatch commit.
+ * Fences the Project grant that let the caller edit a Work Item outside any Project. Such a Work
+ * Item is editable through any Project of the Team, and the shared comment fences check none, so a
+ * membership removed, or a Project archived or moved, after the authorization above would
+ * otherwise still let the dispatch commit.
  *
  * @param principal - Caller.
  * @param context - Team authorization the request was granted with.
+ * @param teamId - Team that owns the Work Item.
  * @param projectId - Project of the Work Item, if any.
- * @returns A check on one of the caller's own Project member rows that grants `member`, or none
- *   when the Work Item has a Project, or the grant is a system, Team, or Enterprise one that other
- *   fences cover.
- * @throws ProjectDataError 403 when no member row grants the access any more.
+ * @returns Checks that the granting Project is still active in the Team and, for a membership, that
+ *   the caller's member row still grants `member`; none when the Work Item has a Project, or the
+ *   grant is a system or Team one that other fences cover.
+ * @throws ProjectDataError 403 when no active Project of the Team grants the access any more.
  */
 async function createUnassignedWorkItemAccessChecks(
   principal: WorkspacePrincipal,
   context: TeamPermissionContext,
+  teamId: string,
   projectId: string | undefined,
 ): Promise<AgentRunTransactItem[]> {
   if (projectId !== undefined || principal.isSystemAdmin || context.directTeamGrant === true) return []
   const projectDirectory = workspaceDependencies.projectDirectory
-  if (!projectDirectory.createProjectAccessConditionCheck) {
+  if (!projectDirectory.createProjectAccessConditionCheck || !projectDirectory.createActiveReferenceConditionChecks) {
     throw new ProjectDataError(503, 'ProjectAccessUnavailable', 'Project access fencing is unavailable. Retry the request.')
   }
   for (const access of context.projectAccesses ?? []) {
     if (!projectAccessAllows(access, 'member')) continue
-    const check = await projectDirectory.createProjectAccessConditionCheck(
+    const memberCheck = await projectDirectory.createProjectAccessConditionCheck(
       principal.directoryId, access.projectId, principal.userKey, 'member',
     )
-    if (check) return [check]
+    // Without a member row only an Enterprise role on the Project, which the CONTROL fence covers, grants it.
+    if (!memberCheck && !hasEnterpriseProjectMemberGrant(principal, teamId, access.projectId)) continue
+    let projectChecks: AgentRunTransactItem[]
+    try {
+      projectChecks = await projectDirectory.createActiveReferenceConditionChecks(
+        principal.directoryId, teamId, access.projectId,
+      )
+    } catch (error) {
+      if (error instanceof ProjectDataError && error.code === 'ProjectNotFound') continue
+      throw error
+    }
+    // The first check is the Team's, which the comment fences already hold.
+    return [...(memberCheck ? [memberCheck] : []), ...projectChecks.slice(1)]
   }
-  // Without a member row the access came from Enterprise roles, which the CONTROL fence covers.
-  if (principal.enterprisePermissions !== undefined) return []
   throw new ProjectDataError(403, 'ProjectAccessDenied', 'The caller can no longer edit the Work Item.')
+}
+
+/**
+ * Reports whether an Enterprise role, not a membership, grants the caller `member` on a Project.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project ID.
+ * @returns Whether an Enterprise Project grant applies.
+ */
+function hasEnterpriseProjectMemberGrant(principal: WorkspacePrincipal, teamId: string, projectId: string): boolean {
+  return (principal.enterpriseProjectAccesses ?? []).some((access) =>
+    access.projectId === projectId && projectAccessAppliesToTeam(access, teamId) && projectAccessAllows(access, 'member')
+  )
 }
 
 /**
@@ -620,7 +646,9 @@ function createAgentDispatchAuditEntityId(dispatch: Pick<StoredAgentDispatch, 't
  * @param sendBefore - Latest time the POST may start, so the outcome can still be recorded.
  * @param auditContext - Audit context of the request.
  * @returns `owner/repo` the event went to, which differs from the recorded name after a rename.
- * @throws AgentDispatchError when GitHub did not take the event.
+ * @throws AgentDispatchError when GitHub did not take the event: `AgentDispatchFailed` when the
+ *   request ran out of time to send it, the GitHub error otherwise, or a retryable
+ *   `AgentDispatchConflict` when the failure could not be recorded and the claim stays.
  */
 async function sendAgentDispatch(
   dispatch: StoredAgentDispatch,
@@ -643,7 +671,13 @@ async function sendAgentDispatch(
       { sendBefore },
     )
   } catch (error) {
-    await recordAgentDispatchFailure(dispatch, auditContext)
+    // The claim stays until the failure is recorded: then only the same key can settle it.
+    if (await recordAgentDispatchFailure(dispatch, auditContext) === 'unrecorded') {
+      throw createAgentDispatchUnsettledError()
+    }
+    if (error instanceof GitHubIntegrationError && error.code === 'GitHubDispatchNotSent') {
+      throw createAgentDispatchNotSentError(error)
+    }
     throw toDispatchSendError(error)
   }
 }
@@ -671,7 +705,8 @@ async function confirmAgentDispatchSent(
   const store = workItemDependencies.agentRuns
   const sentItems = store.createDispatchSentItems(dispatch, repository)
   const auditPut = createAgentDispatchAuditPut(
-    auditContext,
+    // Dated when GitHub answered, not when the request began, so the trail shows when it was taken.
+    { ...auditContext, occurredAt: new Date().toISOString() },
     { ...dispatch, state: 'dispatched', repository },
     'dispatch-confirmed',
     'GitHub took the hand-off of the Work Item to a coding agent on GitHub Actions.',
@@ -714,6 +749,21 @@ async function confirmAgentDispatchSent(
   if (current && (current.state === 'dispatched' || current.state === 'exchanged')) return current
   if (outcome === 'unrecorded' && current?.state === 'sending') throw createAgentDispatchUnsettledError()
   throw createAgentDispatchFailedError()
+}
+
+/**
+ * Explains a reserved dispatch the request ran out of time to send, once it is recorded as failed.
+ * Unlike the refusal before the reservation, the key now names a failed dispatch.
+ *
+ * @param cause - Gateway refusal to start the POST.
+ * @returns `AgentDispatchFailed`, which asks for a new Idempotency-Key.
+ */
+function createAgentDispatchNotSentError(cause: unknown): AgentDispatchError {
+  return new AgentDispatchError(
+    'AgentDispatchFailed',
+    'The request ran out of time before the dispatch was sent to GitHub. Nothing was sent; send a new request to try again.',
+    { cause },
+  )
 }
 
 /**
@@ -804,7 +854,8 @@ async function recordAgentDispatchFailure(
 ): Promise<'recorded' | 'settled' | 'unrecorded'> {
   const store = workItemDependencies.agentRuns
   const auditPut = createAgentDispatchAuditPut(
-    auditContext,
+    // Dated when the failure is recorded, after the reservation.
+    { ...auditContext, occurredAt: new Date().toISOString() },
     { ...dispatch, state: 'failed' },
     'dispatch-failed',
     'The hand-off of the Work Item to a coding agent could not be confirmed.',
