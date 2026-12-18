@@ -1,10 +1,45 @@
 import { describe, expect, test } from 'bun:test'
 import { AUTOMATION_SCHEMA_VERSION, type BulkOperation, type BulkOperationPreview, type BulkOperationRequest } from '@mukuroji/contracts'
+import { agentSettingsConfigurationFixture } from '../src/features/agent-settings/fixtures'
 import { planRowFixtures } from '../src/features/plan/fixtures'
 import { createPlanBulkHandlers, createPlanBulkRequestViews } from '../src/features/plan/mutations/usePlanBulkEdit'
 import { BulkOperationNotSentError } from '../src/bulk-operations/api/errors'
 import { createMutationRequestRunner } from '../src/shared/api/mutationHeaders'
 import { createTranslator } from '../src/shared/i18n/i18n'
+
+const translate = createTranslator('en')
+/** What a request that passed the plan's own check fails with, as the tests have no session. */
+const missingSession = translate('bulk.error')
+
+/**
+ * Tells whether a request was held back by the plan's own check rather than by the missing session.
+ *
+ * @param error - What the request failed with.
+ * @returns Whether the plan refused it before sending.
+ */
+function heldByPlan(error: unknown): boolean {
+  return error instanceof BulkOperationNotSentError && error.message !== missingSession
+}
+
+/**
+ * Tells whether a request passed the plan's own check and failed only on the missing session.
+ *
+ * @param error - What the request failed with.
+ * @returns Whether only the session stopped it.
+ */
+function passedPlan(error: unknown): boolean {
+  return error instanceof Error && error.message === missingSession
+}
+
+/**
+ * Returns what a pending request failed with.
+ *
+ * @param pending - Request in flight.
+ * @returns The rejection reason, or `undefined` when it succeeded.
+ */
+function failure(pending: Promise<unknown>): Promise<unknown> {
+  return pending.then(() => undefined, (reason: unknown) => reason)
+}
 
 const request: BulkOperationRequest = {
   action: { type: 'archive', archived: true },
@@ -38,8 +73,8 @@ function createHandlers(views = createPlanBulkRequestViews()) {
 describe('createPlanBulkHandlers', () => {
   test('holds a new preview or apply to the lines on the plan', async () => {
     const handlers = createHandlers()
-    await expect(handlers.preview(request)).rejects.toBeInstanceOf(BulkOperationNotSentError)
-    await expect(handlers.apply(request, preview)).rejects.toBeInstanceOf(BulkOperationNotSentError)
+    expect(heldByPlan(await failure(handlers.preview(request)))).toBe(true)
+    expect(heldByPlan(await failure(handlers.apply(request, preview)))).toBe(true)
   })
 
   test('lets resume, retry, and undo reach the server after their Work Items left the plan', async () => {
@@ -58,7 +93,7 @@ describe('createPlanBulkHandlers', () => {
       workspaceId: 'workspace-demo',
     }
     // A resume for an operation that did not answer this request is held to the checks of a first send.
-    await expect(handlers.apply(request, preview, operation)).rejects.toBeInstanceOf(BulkOperationNotSentError)
+    expect(heldByPlan(await failure(handlers.apply(request, preview, operation)))).toBe(true)
     views.operations.set(`${preview.operationToken}\u0000${JSON.stringify(request)}`, operation.id)
     // Each fails only on the missing session, past the plan's own check.
     for (const pending of [
@@ -66,9 +101,7 @@ describe('createPlanBulkHandlers', () => {
       handlers.retry('bulk-operation-1', operation),
       handlers.undo('bulk-operation-1', operation),
     ]) {
-      const error = await pending.then(() => undefined, (reason: unknown) => reason)
-      expect(error).toBeInstanceOf(Error)
-      expect(error).not.toBeInstanceOf(BulkOperationNotSentError)
+      expect(passedPlan(await failure(pending))).toBe(true)
     }
   })
 
@@ -96,34 +129,88 @@ describe('createPlanBulkHandlers', () => {
      * @returns The rejection reason.
      */
     const send = (handlers: ReturnType<typeof createPlanBulkHandlers>) =>
-      handlers.apply(sentRequest, preview).then(() => undefined, (reason: unknown) => reason)
+      failure(handlers.apply(sentRequest, preview))
 
     // A request never previewed in the view shown is not sent, even for lines shown there.
-    expect(await send(createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, views))).toBeInstanceOf(BulkOperationNotSentError)
+    expect(heldByPlan(await send(createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, views)))).toBe(true)
     // Once previewed there, the first send passes the plan's check and fails later, as a lost answer would.
     views.previewed.set(requestKey, 'team:core-team')
     const first = await send(createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, views))
-    expect(first).not.toBeInstanceOf(BulkOperationNotSentError)
+    expect(passedPlan(first)).toBe(true)
 
     // The plan is read again without the line, yet the same request may still be sent from that view.
     const reloaded = createPlanBulkHandlers({ ...options, rows: [] }, runner, views)
     const again = await send(reloaded)
-    expect(again).toBeInstanceOf(Error)
-    expect(again).not.toBeInstanceOf(BulkOperationNotSentError)
+    expect(passedPlan(again)).toBe(true)
     // Another request for a line off the plan is still held back.
-    await expect(reloaded.apply({ ...sentRequest, action: { type: 'archive', archived: false } }, preview)).rejects.toBeInstanceOf(BulkOperationNotSentError)
+    expect(heldByPlan(await failure(reloaded.apply({ ...sentRequest, action: { type: 'archive', archived: false } }, preview)))).toBe(true)
     // From another view, such as the same scope without completed lines, it is refused, even where
     // its lines are shown, as its first send may never have arrived.
-    expect(await send(createPlanBulkHandlers({ ...options, rows: [], viewKey: 'team:core-team:open' }, runner, views))).toBeInstanceOf(BulkOperationNotSentError)
-    expect(await send(createPlanBulkHandlers({ ...options, rows: [shownRow], viewKey: 'project:core-team:refero' }, runner, views))).toBeInstanceOf(BulkOperationNotSentError)
+    expect(heldByPlan(await send(createPlanBulkHandlers({ ...options, rows: [], viewKey: 'team:core-team:open' }, runner, views)))).toBe(true)
+    expect(heldByPlan(await send(createPlanBulkHandlers({ ...options, rows: [shownRow], viewKey: 'project:core-team:refero' }, runner, views)))).toBe(true)
     expect(views.sent.get(requestKey)).toEqual(new Set(['team:core-team']))
 
     // Previewed again in a view that shows its lines, the same request may be sent there too,
     // and from the first view still.
     views.previewed.set(requestKey, 'project:core-team:refero')
     const reviewed = await send(createPlanBulkHandlers({ ...options, rows: [shownRow], viewKey: 'project:core-team:refero' }, runner, views))
-    expect(reviewed).not.toBeInstanceOf(BulkOperationNotSentError)
+    expect(passedPlan(reviewed)).toBe(true)
     expect(views.sent.get(requestKey)).toEqual(new Set(['team:core-team', 'project:core-team:refero']))
-    expect(await send(reloaded)).not.toBeInstanceOf(BulkOperationNotSentError)
+    expect(passedPlan(await send(reloaded))).toBe(true)
+  })
+
+  test('asks, as the Team list does, before a status change completes parents with open children', async () => {
+    const shownRow = planRowFixtures.find((row) => row.workItem.statusCategory !== 'completed')
+    if (!shownRow) throw new Error('The plan fixtures have no open line.')
+    /**
+     * Builds a status change to the given status for the shown line, previewed in the view shown.
+     *
+     * @param workflowStatusId - Status to move to.
+     * @returns The request and the views it was previewed in.
+     */
+    const statusChange = (workflowStatusId: string) => {
+      const changeRequest: BulkOperationRequest = {
+        action: { type: 'edit', patch: { workflowStatusId } },
+        items: [{ teamId: shownRow.workItem.teamId, workItemId: shownRow.workItem.id, expectedRevision: shownRow.workItem.revision }],
+        workspaceId: 'workspace-demo',
+      }
+      const views = createPlanBulkRequestViews()
+      views.previewed.set(`${preview.operationToken}\u0000${JSON.stringify(changeRequest)}`, 'team:core-team')
+      return { changeRequest, views }
+    }
+    const asked: Array<number | null> = []
+    const loaded: string[] = []
+    /**
+     * Creates handlers that ask through the test instead of a browser dialog.
+     *
+     * @param views - Views the request was previewed in.
+     * @returns The plan's bulk handlers.
+     */
+    const createAsking = (views: ReturnType<typeof createPlanBulkRequestViews>) => createPlanBulkHandlers({
+      accessToken: 'access-token',
+      guardEnterpriseSession: (pending) => pending,
+      parentCompletion: {
+        confirm: (openChildCount) => {
+          asked.push(openChildCount)
+          return false
+        },
+        countOpenChildren: async () => 2,
+        loadConfiguration: async (teamId) => {
+          loaded.push(teamId)
+          return { ...agentSettingsConfigurationFixture, parentCompletionPolicy: 'warn' }
+        },
+      },
+      refresh: async () => undefined,
+      rows: [shownRow],
+      t: translate,
+      viewKey: 'team:core-team',
+    }, createMutationRequestRunner(), views)
+
+    const completing = statusChange('done')
+    const declined = await failure(createAsking(completing.views).apply(completing.changeRequest, preview))
+    expect(declined).toBeInstanceOf(BulkOperationNotSentError)
+    expect(declined).toHaveProperty('message', translate('bulk.apply.cancelled'))
+    expect(asked).toEqual([2])
+    expect(loaded).toEqual([shownRow.workItem.teamId])
   })
 })

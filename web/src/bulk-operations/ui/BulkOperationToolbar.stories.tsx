@@ -2,7 +2,7 @@ import { AUTOMATION_SCHEMA_VERSION } from '@mukuroji/contracts'
 import type { BulkOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createTranslator } from '../../shared/i18n/i18n'
-import { BulkOperationNotSentError } from '../api/errors'
+import { BulkOperationNotSentError, BulkOperationsApiError } from '../api/errors'
 import { BulkOperationToolbar, type BulkOperationSelection } from './BulkOperationToolbar'
 import { expect, fn, userEvent, within } from 'storybook/test'
 
@@ -251,6 +251,26 @@ export const UnconfirmedApplySentAgain: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
     await expect(await canvas.findByRole('region', { name: 'Bulk operation result' })).toBeInTheDocument()
     await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    expect(args.onApply).toHaveBeenCalledTimes(2)
+  },
+}
+
+/** A send the server answered with a refusal, such as a changed Work Item, settles the earlier unconfirmed apply. */
+export const UnconfirmedApplySettledByRefusal: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn<(...args: unknown[]) => Promise<BulkOperation>>()
+      .mockRejectedValueOnce(new Error('The connection was lost.'))
+      .mockRejectedValue(new BulkOperationsApiError(409, 'A Work Item changed after the review.', 'BulkPreviewRejected')),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
+    await expect(await canvas.findByText('A Work Item changed after the review.')).toBeInTheDocument()
+    await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeEnabled()
     expect(args.onApply).toHaveBeenCalledTimes(2)
   },
 }
