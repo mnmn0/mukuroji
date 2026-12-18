@@ -526,8 +526,8 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
 
 ## GitHub Actions の agent への受け渡し
 
-Work Item の assignee は Web から、Work Item を GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）に
-渡せる（ADR 0147、#931）。mukuroji は GitHub App で `repository_dispatch` を送るだけで、agent はほかの agent と同じ MCP で
+Work Item の assignee は、Work Item を GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）に
+渡せる（ADR 0147、#931）。今は API（`dispatch-options` と `dispatches`）までで、Web の操作は後続の変更で追加する。mukuroji は GitHub App で `repository_dispatch` を送るだけで、agent はほかの agent と同じ MCP で
 Run を始めて閉じる。
 
 1. Web が `dispatch-options` で渡せるかと候補の repository を読む。候補は Work Item の Team に Project なしで link された
@@ -561,7 +561,8 @@ Run を始めて閉じる。
 | `dispatch-pending` | 30 分以内に渡した受け渡しがまだ有効である |
 
 GitHub が受け取らなかった受け渡しは `failed` にして claim を外し、`502 AgentDispatchGitHubRejected`（拒否）または
-`503 AgentDispatchGitHubUnavailable`（到達できない）を返す。GitHub が受け取ったあと `dispatched` を書けなかった場合も
+`503 AgentDispatchGitHubUnavailable`（到達できない）を返す。`failed` を書けなかったときは claim が残るので、代わりに
+`409 AgentDispatchConflict` を返す（下の「結果を確定できずに」の手順で回復する）。GitHub が受け取ったあと `dispatched` を書けなかった場合も
 `failed` にして claim を外し、`409 AgentDispatchFailed`（受け渡しを確定できなかった）を返す。どちらも `failed` の dispatch
 と同じ `Idempotency-Key` の再送は `409 AgentDispatchFailed` になるので、Web は新しい key で送り直す。
 
@@ -570,9 +571,9 @@ GitHub が受け取らなかった受け渡しは `failed` にして claim を�
 `409 AgentDispatchFailed` を返すので、そのあと新しい key で送り直せる（再送しなくても 30 分で claim が切れる）。
 記録から 1 分未満の `sending` への再送と、記録が書けなかった再送は `409 AgentDispatchConflict` で、同じ key のまま少し
 待って再送する。GitHub が受け取ったか書けず `failed` も書けなかった最初の要求も、同じ `409 AgentDispatchConflict` を返す。
-Lambda の残り時間が POST と結果の記録に足りなくなるまでに GitHub に送り始められなければ、送らずに
-`503 AgentDispatchGitHubUnavailable` を返す。認証や読み取りで時間を使い切った要求は何も記録しないので同じ key ですぐ送り直せ、
-記録の後で間に合わなかった要求は `failed` にして claim を外す。送るには GitHub App に Contents の Read and write 権限が要る。
+Lambda の残り時間が POST と結果の記録に足りなくなるまでに GitHub に送り始められなければ、送らない。認証や読み取りで
+時間を使い切った要求は何も記録せずに `503 AgentDispatchGitHubUnavailable` を返すので、同じ key ですぐ送り直せる。記録の後で
+間に合わなかった要求は `failed` にして claim を外し、`409 AgentDispatchFailed` を返すので、新しい key で送り直す。送るには GitHub App に Contents の Read and write 権限が要る。
 可否の `GET` は、Work Item や Team がないときも見られないときも同じ `404` を返す。同じ key を別の Work Item に使うと
 `409 IdempotencyKeyReused` になる。記録から 1 日たって dispatch が消えた後に同じ key で再送すると `409 IdempotencyKeyExpired`
 になるので、新しい key で送り直す。
