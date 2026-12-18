@@ -71,7 +71,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      なら約 384 byte）からなり、最大で約 470 byte になる。1,000 件すべてがその長さだと行は約 611 KB になり
      DynamoDB の 1 item 400 KB を超えるので、位置に持たせる sort key は 160 byte
      （`WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES`）までとする。これを超える key の行で page が切れた
-     bucket では、key を持たせずに位置をその bucket の開始に置く（ふつうの model 名は 160 byte に収まる）。
+     bucket では、key を持たせずに位置をその bucket の開始に置く（Bedrock の inference profile の ARN のような
+     長い model 名の行はこの開始に戻る）。
    - 1つの bucket の行が多すぎて位置が進まない場合は残る。判定の 15 分前の境目より後の bucket（位置を残せない）と
      境目の bucket（開始にしか位置を置けない）に、1回の判定が1 Run に読める約 35,000 行（最初の page と続きの
      20 page）より多くの行があると、時間がたってその bucket が境目より前になるまで、判定は数えている途中（503）の

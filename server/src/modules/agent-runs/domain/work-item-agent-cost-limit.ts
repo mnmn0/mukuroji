@@ -125,8 +125,8 @@ export const WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION = 1
  * and a model name of up to 128 characters, which take up to 384 bytes in UTF-8, so a key can reach
  * about 470 bytes. The checkpoints of 1,000 runs, each with a key of this bound, measure about 301 KB,
  * under DynamoDB's 400 KB item limit, while keys of the worst-case length would need about 611 KB. A
- * longer key is left out and the checkpoint stays at its bucket's start, which every model name of a
- * normal length clears.
+ * longer key is left out and the checkpoint stays at its bucket's start; a long model name, such as a
+ * Bedrock inference-profile ARN, falls back that way.
  */
 export const WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES = 160
 

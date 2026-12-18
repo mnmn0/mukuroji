@@ -18,10 +18,12 @@ import {
   AGENT_USAGE_BUCKET_SECONDS,
   agentUsageRunBucketRange,
   finishAgentRun,
+  fitsWorkItemAgentCostCheckpointRecordKey,
   formatUsageBucketStart,
   hashAgentInstanceId,
   readReportAgentRunRequest,
   readStartAgentRunRequest,
+  workItemAgentCostCheckpointBound,
   type StoredAgentRun,
 } from '../modules/agent-runs'
 import { createAgentRunFenceConflictError } from '../modules/work-items/adapter-out/dynamodb/work-item-client'
@@ -4051,6 +4053,30 @@ function usageRowKey(run: StoredAgentRun, offsetSeconds: number, model?: string)
 }
 
 /**
+ * Builds a usage bucket of a run's instance at a given bucket start, for rows placed by a check's margin
+ * bound instead of by the run's start.
+ *
+ * @param run - Run the usage belongs to.
+ * @param bucketStart - Start of the usage bucket, as {@link formatUsageBucketStart} writes it.
+ * @param costMicroUsd - Estimated cost of the bucket.
+ * @param model - Model of the row; the model of {@link createUsageBucket} by default.
+ * @returns The bucket.
+ */
+function usageBucketAt(run: StoredAgentRun, bucketStart: string, costMicroUsd: number, model?: string) {
+  const bucket = createUsageBucket(run, costMicroUsd)
+  return { ...bucket, bucketStart, ...(model === undefined ? {} : { model }) }
+}
+
+/**
+ * A Bedrock inference-profile ARN, as a model ID long enough that a usage sort key with it is past the
+ * length a checkpoint keeps.
+ */
+const arnModel = 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0'
+
+/** A Bedrock model ID that sorts before {@link arnModel} within one bucket and fits a checkpoint. */
+const bedrockModel = 'anthropic.claude-sonnet-5-5'
+
+/**
  * Saves Team Agent settings with an AI cost limit per Work Item directly in the store.
  *
  * @param store - Store that holds the settings.
@@ -4353,12 +4379,13 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
    * Checks the Work Item's AI cost against the Team limit now, as after a report.
    *
    * @param store - Store that holds the Team settings.
+   * @param now - Time of the check; the margin bound is taken from it. Now by default.
    * @returns How the cost compares with the limit.
    */
-  async function checkCost(store: InMemoryAgentRunStore) {
+  async function checkCost(store: InMemoryAgentRunStore, now = new Date()) {
     const settings = await store.getSettings(workspaceId, 'core-team')
     return runWithTestAppDependencies(() =>
-      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', 'refero', settings, new Date()))
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', 'refero', settings, now))
   }
 
   test('refuses a start once the cost reached the Team limit, names no amount, and lists the Work Item in the agent context', async () => {
@@ -4977,6 +5004,84 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // The checkpoint no longer holds every row up to its key, so the run is read from its start.
     expect(queryFrom(queries[before] ?? {})).toBe(agentUsageRunBucketRange(earlier).from)
     expect(queryStartKey(queries[before] ?? {})).toBeUndefined()
+  })
+
+  test('keeps no sort key in a checkpoint at the bucket on the margin bound, and reads that bucket again', async () => {
+    const { store } = await configureSpentWorkItem(0)
+    const active = seedActiveRun(store, 20)
+    // Every row is placed by the bound of this check, so the served pages bring none of their own.
+    const { queries, addRow } = serveUsagePages([])
+    const now = new Date()
+    const bound = workItemAgentCostCheckpointBound(now)
+    const bucketMs = AGENT_USAGE_BUCKET_SECONDS * 1_000
+    addRow(usageBucketAt(active, formatUsageBucketStart(Date.parse(bound) - bucketMs), 100_000))
+    const boundKey = addRow(usageBucketAt(active, bound, 100_000))
+    addRow(usageBucketAt(active, formatUsageBucketStart(Date.parse(bound) + bucketMs), 100_000))
+    limitTeamCost(store, 5_000_000)
+
+    // The page that ends in the bound bucket leaves the checkpoint at that bucket's own start: a write
+    // into it that this check could miss is not yet stored late, so no sort key of it may be passed.
+    expect(await checkCost(store, now)).toBe('under')
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs).toEqual([{
+      runId: active.runId, bucketStart: bound, costMicroUsd: 100_000, lateUsageSequence: 0,
+    }])
+
+    // The next check reads that bucket again from its start, so a row stored into it in the meantime,
+    // which raises no late usage sequence yet, is still counted.
+    const before = queries.length
+    expect(await checkCost(store, now)).toBe('under')
+    expect(queries.slice(before).filter((query) => queryFrom(query) === bound).map((query) => queryStartKey(query)))
+      .toEqual([undefined, boundKey])
+  })
+
+  test('leaves a checkpoint at its bucket start when a page ends on a sort key too long to keep', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    const { queries, addRow } = serveUsagePages([{ run: earlier, pageCosts: [1_000_000] }])
+    // A long model name, such as an ARN, makes a sort key the progress row cannot keep.
+    const longKey = addRow({ ...createUsageBucket(earlier, 1_000_000, 30), model: arnModel })
+    expect(fitsWorkItemAgentCostCheckpointRecordKey(longKey)).toBe(false)
+    addRow(createUsageBucket(earlier, 1_000_000, 40))
+    limitTeamCost(store, 5_000_000)
+
+    // The checkpoint falls back to the bucket's start, so the progress row keeps no key past its bound
+    // and the next check can read it.
+    expect(await checkCost(store)).toBe('under')
+    const bucketStart = createUsageBucket(earlier, 0, 30).bucketStart
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs).toEqual([{
+      runId: earlier.runId, bucketStart, costMicroUsd: 1_000_000, lateUsageSequence: 0,
+    }])
+
+    // That bucket's rows are read again, and the cost the checkpoint carries covers only the buckets
+    // before it, so the whole cost is counted once.
+    const before = queries.length
+    expect(await checkCost(store)).toBe('under')
+    const resumed = queries.slice(before).filter((query) => queryFrom(query) === bucketStart)
+    expect(resumed.map((query) => queryStartKey(query))).toEqual([undefined, longKey])
+  })
+
+  test('keeps a checkpoint inside a bucket when a later page of that bucket ends on a sort key too long to keep', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    const { queries, addRow } = serveUsagePages([{ run: earlier, pageCosts: [1_000_000] }])
+    // One bucket holds two rows: the first fits a checkpoint, the second, an ARN model, does not.
+    const keptKey = addRow({ ...createUsageBucket(earlier, 1_000_000, 30), model: bedrockModel })
+    const longKey = addRow({ ...createUsageBucket(earlier, 1_000_000, 30), model: arnModel })
+    expect(keptKey < longKey).toBe(true)
+    addRow(createUsageBucket(earlier, 1_000_000, 40))
+    limitTeamCost(store, 5_000_000)
+
+    // The page that ends on the long key leaves the checkpoint where it was, inside the bucket: the
+    // bucket's start would read the rows up to that key again, whose cost the checkpoint already carries.
+    expect(await checkCost(store)).toBe('under')
+    const bucketStart = createUsageBucket(earlier, 0, 30).bucketStart
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs).toEqual([{
+      runId: earlier.runId, bucketStart, recordKey: keptKey, costMicroUsd: 2_000_000, lateUsageSequence: 0,
+    }])
+
+    // Four rows of $1 stay under $5 only while the rows up to the checkpoint's key are read once.
+    const before = queries.length
+    expect(await checkCost(store)).toBe('under')
+    expect(queryStartKey(queries[before] ?? {})).toBe(keptKey)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
   test('keeps a check\'s result when its progress cannot be saved', async () => {
