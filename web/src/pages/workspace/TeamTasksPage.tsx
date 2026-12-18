@@ -190,8 +190,10 @@ export function TeamTasksPage() {
           )}
           onOpenWorkItem={workspace.onOpenTask}
           {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
-          {...(canEdit && workspace.workspaceId
-            ? { bulkEdit: { handlers: bulkHandlers, onUnconfirmedApplyChange: setBulkApplyUnconfirmed, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId } }
+          // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
+          // viewer loses the right to edit, so it can be sent again once the right comes back.
+          {...((canEdit || bulkApplyUnconfirmed) && workspace.workspaceId
+            ? { bulkEdit: { handlers: bulkHandlers, onUnconfirmedApplyChange: setBulkApplyUnconfirmed, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId, writable: canEdit } }
             : {})}
           layout={layout}
           onLayoutChange={changeLayout}
