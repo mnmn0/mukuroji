@@ -135,7 +135,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      Work Item を判定したとき（開始・再開・引き継ぎ・report）に Project が変わっていれば、その Project に書き直す。
    - `revision`: manager の上限変更の CAS。
    超過の印は、断ったときと、動いている Run の report のあとに費用が上限に届いていたときに付ける。
-   印は「いまの実効上限 ≤ 印の上限」のあいだだけ効くので、manager が上限を上げる（Team でも Work Item でも）と
+   印は「いまの実効上限 ≤ 印の上限」のあいだだけ効くので、manager が実効上限を上げる（Work Item の上限があればそれ、なければ Team の上限）と
    行を消さなくても外れる。
 5. `GET /api/v1/agent-context` に `costLimitedWorkItemIds`（Team のうち超過の印が効いている Work Item の ID）を足し、
    MCP の `get_next_task` はこれに入る候補を `skipped`（reason `cost_limit_exceeded`）にする。金額は返さない。
@@ -254,8 +254,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   自分の過去の Run の範囲の時刻で usage を送れるので、もう担当していない Work Item にも印を付けられる。担当を外しても
   資格情報を失効させても、付いた印は消えない。書けるのは自分の partition だけなので、数えられるのは自分が動かした
   Run の範囲（終わった Run は開始から終了まで）に限られ、その費用は Run の一覧に Run ごとに出るので誰の Run かが分かる。
-  manager は上限をその費用より上に上げるか、Team の上限を外せば Run を再び始められる（決定 7 の Work Item ごとの
-  上限は後続の PR）。今の担当者が自分の Run で同じことをできるのと同じ信頼で、usage の推定表示や Project 予算の
+  manager は実効上限（Work Item に manager が決めた上限があればその上限（決定 7）、なければ Team の上限）を
+  その費用より上に上げるか、Team の上限を外せば Run を再び始められる。今の担当者が自分の Run で同じことをできるのと同じ信頼で、usage の推定表示や Project 予算の
   閾値通知（ADR 0105・0119）も同じ送られた値を使うので、受け入れる。
 - Work Item の Run は eventual consistency の GSI で一覧する。一覧の最初の page は最新の Run を強整合の最新 Run の行
   から補うが、それより前の Run は補わない。作られた直後の Run がまだ索引にないと、その Run の保存済みの usage は
