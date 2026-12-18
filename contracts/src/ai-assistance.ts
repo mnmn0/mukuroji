@@ -251,6 +251,12 @@ export type AiTriageDraft = {
   projectId?: AiSuggestedValue<string>
   /** Suggested values for visible custom fields. */
   customFields: AiSuggestedCustomField[]
+  /**
+   * Suggested acceptance criteria for the new Work Item, one checkable statement each.
+   * At most `WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT` entries of at most
+   * `WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH` characters; omitted when the source gives none.
+   */
+  acceptanceCriteria?: AiSuggestedValue<string>[]
 }
 
 /** One grounded statement in an AI-generated brief. */

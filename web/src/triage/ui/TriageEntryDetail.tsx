@@ -1,4 +1,5 @@
 import type {
+  AgentSettings,
   AiTriageDraft,
   CreateCustomerRequestFromTriageInput,
   Customer,
@@ -8,9 +9,11 @@ import type {
   TriageActionInput,
   TriageEntry,
   TriageEntryState,
+  WorkItemAcceptanceCriterionCreateInput,
   WorkItemConfiguration,
 } from '@mukuroji/contracts'
 import {
+  useId,
   useMemo,
   useRef,
   useState,
@@ -40,6 +43,7 @@ import {
 import type { TriageEntryView } from '../model/triageView'
 import { TriageSourceIcon } from './TriageSourceIcon'
 import {
+  createCustomFieldFormName,
   createDefaultCustomFieldValues,
   isCustomFieldApplicable,
   parseCustomFieldFormData,
@@ -54,6 +58,16 @@ import {
 } from '../../work-items/model/workItemDisplay'
 import { WorkItemFieldsEditor, type WorkItemPersonOption } from '../../work-items/ui/WorkItemFieldsEditor'
 import { WorkItemTypeIcon } from '../../work-items/ui/WorkItemTypeIcon'
+import { readAcceptanceCriteriaDraftSubmission } from '../../work-items/model/acceptanceCriteria'
+import { WorkItemAcceptanceCriteriaEditor } from '../../work-items/ui/WorkItemAcceptanceCriteriaEditor'
+import {
+  createNewWorkItemAcceptanceCriteriaDraft,
+  keepInheritedAcceptanceCriteria,
+  type AcceptanceCriteriaDraft,
+} from '../../work-items/ui/useAcceptanceCriteriaDraft'
+import { draftTriageAcceptanceCriteria } from '../model/acceptanceCriteriaDraft'
+import { resolveTriageAgentDelegation } from '../model/agentDelegation'
+import { TriageAgentDelegationNotice, type TriageAgentDelegationState } from './TriageAgentDelegation'
 
 /** Props accepted by the permission-aware triage entry detail pane, including source context and action state. */
 export type TriageEntryDetailProps = {
@@ -87,6 +101,19 @@ export type TriageEntryDetailProps = {
   readonly view?: TriageEntryView
   /** Work Item configuration used to label an accepted canonical Work Item. */
   readonly workItemConfiguration?: WorkItemConfiguration
+  /** Team Agent settings that decide whether a new Work Item can go to an agent. */
+  readonly agentSettings?: AgentSettings
+  /** Whether the Team Agent settings are still loading. */
+  readonly isAgentSettingsLoading?: boolean
+  /** Reads the Team Agent settings, and the form's routed status, again after a failed read. */
+  readonly onRetryAgentDelegation?: () => void
+  /** Workflow status the form routed the request to, if any. */
+  readonly preferredWorkflowStatusId?: string
+  /**
+   * Whether {@link preferredWorkflowStatusId} is settled: `loading` while the form submission that
+   * holds it is being read, `unavailable` when that read failed. Defaults to `loaded`.
+   */
+  readonly preferredWorkflowStatusState?: 'loaded' | 'loading' | 'unavailable'
   /** Current locale used for dates. */
   readonly locale: 'ja' | 'en'
   /** Whether the selected entry detail is loading. */
@@ -182,6 +209,11 @@ export function TriageEntryDetail({
   eligibleAssigneeIdsByProject,
   visibleProjectIds = [],
   workItemConfiguration,
+  agentSettings,
+  isAgentSettingsLoading = false,
+  onRetryAgentDelegation,
+  preferredWorkflowStatusId,
+  preferredWorkflowStatusState = 'loaded',
   workItemPersonOptions = [],
   initialAcceptCustomFieldValues,
   preferredWorkItemTypeId,
@@ -204,6 +236,24 @@ export function TriageEntryDetail({
     preferredWorkItemTypeId,
   )
   const [acceptFieldErrors, setAcceptFieldErrors] = useState<Readonly<Record<string, string | undefined>>>({})
+  const [criteria, setCriteria] = useState<{
+    /** Criterion texts drafted from the request when the 起票 form opened. */
+    readonly drafted: readonly string[]
+    /** Rows the operator is editing. */
+    readonly draft: AcceptanceCriteriaDraft
+  }>({ drafted: [], draft: { nextRowNumber: 1 } })
+  /**
+   * Whether the operator changed the criteria since the 起票 form last drafted them. A ref, so AI adoption
+   * callbacks that run after an awaited approval see edits made while the approval was in flight.
+   */
+  const criteriaEditedRef = useRef(false)
+  /** Acceptance criteria from an adopted AI draft, used instead of the template when 起票 opens for that entry. */
+  const aiSuggestedCriteriaRef = useRef<{
+    /** Triage entry the AI draft was made for. */
+    readonly entryId: string
+    /** Suggested criterion texts. */
+    readonly texts: readonly string[]
+  } | undefined>(undefined)
   const [actionError, setActionError] = useState(false)
   const [actionAnnouncement, setActionAnnouncement] = useState('')
   const [customerRequestError, setCustomerRequestError] = useState(false)
@@ -224,6 +274,7 @@ export function TriageEntryDetail({
     project: false,
   })
   const actionTrigger = useRef<HTMLButtonElement | null>(null)
+  const createFormId = `triage-action-form-${useId().replaceAll(':', '')}`
   const [isActionMutationPending, setIsActionMutationPending] = useState(false)
   const isActionMutationPendingRef = useRef(false)
   const actionIsPending = isPending || isActionMutationPending || isAiOperationPending
@@ -254,6 +305,52 @@ export function TriageEntryDetail({
     }),
     [acceptDefaultCustomFieldValues, createInitialCustomFieldValues],
   )
+  const acceptFieldsEditorKey = `${view?.entry.revision}:${JSON.stringify(createInitialCustomFieldValues)}`
+  /**
+   * Custom field values as the operator last edited them in the open 起票 form. The field editor is
+   * uncontrolled, so the delegation check reads them from the form on each change; they apply only
+   * while the editor they were read from is still mounted.
+   */
+  const [editedAcceptCustomFields, setEditedAcceptCustomFields] = useState<{
+    /** Editor mount the values were read from. */
+    readonly key: string
+    /** Parsed value per applicable field, null when the operator left it empty. */
+    readonly values: Readonly<Record<string, CustomFieldValue | null>>
+  }>()
+  // Each change re-reads every field shown at that moment, so a field shared by two Work Item Types
+  // keeps its edit when the Type changes, and a field that unmounts drops out and comes back with its
+  // initial value, as the editor recreates it. Keyed by the editor mount only.
+  const editedAcceptCustomFieldsKey = acceptFieldsEditorKey
+  // Only fields of the selected Type that apply to the current Project reach the new Work Item, so
+  // only those count for the delegation check.
+  const delegationCustomFieldValues: Readonly<Record<string, CustomFieldValue | null>> = Object.fromEntries(
+    Object.entries(
+      editedAcceptCustomFields?.key === editedAcceptCustomFieldsKey
+        ? { ...acceptCustomFieldValues, ...editedAcceptCustomFields.values }
+        : acceptCustomFieldValues,
+    ).filter(([fieldId]) => acceptCustomFieldDefinitions.some((definition) =>
+      definition.id === fieldId && isCustomFieldApplicable(definition, projectId || undefined))),
+  )
+
+  /**
+   * Re-reads the custom field values from the 起票 form after the operator changes any control.
+   *
+   * @param form - The 起票 action form.
+   */
+  const readEditedAcceptCustomFields = (form: HTMLFormElement) => {
+    if (actionMode !== 'create') return
+    const formData = new FormData(form)
+    const fieldProjectId = readFormValue(formData, 'projectId') || undefined
+    const parsed = parseCustomFieldFormData(formData, acceptCustomFieldDefinitions, { projectId: fieldProjectId })
+    const values: Record<string, CustomFieldValue | null> = {}
+    for (const definition of acceptCustomFieldDefinitions) {
+      if (definition.type === 'formula' || !isCustomFieldApplicable(definition, fieldProjectId)) continue
+      // A control that mounts only after this change (a Project made it apply) keeps its initial value.
+      if (form.elements.namedItem(createCustomFieldFormName(definition.id)) === null) continue
+      values[definition.id] = parsed.values[definition.id] ?? null
+    }
+    setEditedAcceptCustomFields({ key: editedAcceptCustomFieldsKey, values })
+  }
   const hasAcceptCustomFields = acceptCustomFieldDefinitions.some((definition) =>
     isCustomFieldApplicable(definition, projectId || undefined),
   )
@@ -292,10 +389,21 @@ export function TriageEntryDetail({
       setSelectedWorkItemTypeId(selectedWorkItemType.id)
     }
     setPinnedAcceptValues({ values: initialAcceptCustomFieldValues })
+    setEditedAcceptCustomFields(undefined)
+    const aiSuggested = aiSuggestedCriteriaRef.current
+    const drafted = !view
+      ? []
+      : aiSuggested?.entryId === view.entry.id
+        ? aiSuggested.texts
+        : draftTriageAcceptanceCriteria(view.entry, t)
+    criteriaEditedRef.current = false
+    setCriteria({ drafted, draft: createNewWorkItemAcceptanceCriteriaDraft(drafted) })
   }
   const closeAction = () => {
     setActionMode(undefined)
     setPinnedAcceptValues(undefined)
+    setEditedAcceptCustomFields(undefined)
+    criteriaEditedRef.current = false
     setActionError(false)
     setAcceptFieldErrors({})
     actionTrigger.current?.focus()
@@ -316,6 +424,8 @@ export function TriageEntryDetail({
     const cleanState = { owner: false, project: false }
     routingDirtyRef.current = cleanState
     setRoutingDirty(cleanState)
+    // Leaving 起票 drops its rows, since opening it again drafts them anew.
+    if (mode !== 'create') criteriaEditedRef.current = false
     if (mode === 'create') pinCreateForm()
     else setPinnedAcceptValues(undefined)
     setActionMode(mode)
@@ -324,7 +434,8 @@ export function TriageEntryDetail({
     if (!view || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Escape' && actionMode) {
       event.preventDefault()
-      closeAction()
+      // As with Cancel, the form stays open while the action is sent, so a failure keeps what was typed.
+      if (!actionIsPending) closeAction()
       return
     }
     if (event.altKey || event.ctrlKey || event.metaKey || actionIsPending) return
@@ -374,6 +485,29 @@ export function TriageEntryDetail({
 
   const entry = view.entry
   const canCreateWorkItemFromTriage = entry.capabilities.canAcceptCreate && hasCreatableWorkItemType
+  // The server starts a form request in its routed status, with its due date, only when it converts the form.
+  const usesRoutedStatus = entry.source.kind === 'form' && entry.retention.redactedAt === undefined
+  const routedStatusState = usesRoutedStatus ? preferredWorkflowStatusState : 'loaded'
+  const agentDelegation: TriageAgentDelegationState = !workItemConfiguration || !selectedWorkItemType
+    ? { kind: hasLoadedWorkItemConfiguration ? 'unavailable' : 'loading' }
+    : routedStatusState !== 'loaded'
+      ? { kind: routedStatusState }
+    : agentSettings
+      ? {
+          kind: 'resolved',
+          delegation: resolveTriageAgentDelegation({
+            settings: agentSettings,
+            configuration: workItemConfiguration,
+            workItemTypeId: selectedWorkItemType.id,
+            ...(usesRoutedStatus && preferredWorkflowStatusId ? { routedWorkflowStatusId: preferredWorkflowStatusId } : {}),
+            // Converting a form request also gives the Work Item the form's due date.
+            hasDueDate: usesRoutedStatus,
+            ...(projectId ? { projectId } : {}),
+            acceptanceCriteria: (criteria.draft.rows ?? []).map((row) => row.text.trim()).filter(Boolean),
+            customFieldValues: delegationCustomFieldValues,
+          }),
+        }
+      : { kind: isAgentSettingsLoading ? 'loading' : 'unavailable' }
   const canonicalPath = entry.canonicalWorkItem
     ? createTeamIssuesPath(
         entry.canonicalWorkItem.teamId,
@@ -381,13 +515,15 @@ export function TriageEntryDetail({
       )
     : undefined
 
-  /** Returns whether this AI draft would replace a locally edited routing field. */
+
+  /** Returns whether this AI draft would replace a locally edited routing field or criteria list. */
   const shouldConfirmTriageAdoption = (draft: AiTriageDraft) => (
     (draft.assigneeUserId !== undefined && routingDirtyRef.current.owner) ||
-    (draft.projectId !== undefined && routingDirtyRef.current.project)
+    (draft.projectId !== undefined && routingDirtyRef.current.project) ||
+    ((draft.acceptanceCriteria?.length ?? 0) > 0 && canCreateWorkItemFromTriage && criteriaEditedRef.current)
   )
 
-  /** Copies only owner and Project fields supported by the existing triage action contracts. */
+  /** Copies owner, Project, and acceptance-criteria suggestions supported by the triage action contracts. */
   const adoptTriageDraft = (draft: AiTriageDraft, replacementConfirmed = false) => {
     if (actionIsPending || isActionMutationPendingRef.current) return
     if (shouldConfirmTriageAdoption(draft) && !replacementConfirmed) return
@@ -400,10 +536,33 @@ export function TriageEntryDetail({
       setRoutingDirty(nextDirtyState)
     }
     if (draft.projectId !== undefined) {
+      const nextProjectId = draft.projectId.value || undefined
       setProjectId(draft.projectId.value)
+      // No form change follows this Project change, so drop edits of fields the new Project hides;
+      // those controls unmount and come back with their initial value.
+      setEditedAcceptCustomFields((current) => current && {
+        ...current,
+        values: Object.fromEntries(Object.entries(current.values).filter(([fieldId]) =>
+          acceptCustomFieldDefinitions.some((definition) =>
+            definition.id === fieldId && isCustomFieldApplicable(definition, nextProjectId)))),
+      })
       const nextDirtyState = { ...routingDirtyRef.current, project: false }
       routingDirtyRef.current = nextDirtyState
       setRoutingDirty(nextDirtyState)
+    }
+    const suggestedCriteria = canCreateWorkItemFromTriage
+      ? (draft.acceptanceCriteria ?? []).map((criterion) => criterion.value)
+      : []
+    if (suggestedCriteria.length > 0) {
+      // The suggested criteria replace the template draft whenever 起票 opens for this entry, and become
+      // what canceling an edit restores. An open 起票 form takes them at once.
+      aiSuggestedCriteriaRef.current = { entryId: entry.id, texts: suggestedCriteria }
+      // Replacing the rows while 起票 is closed is harmless: opening it drafts from the same suggestion.
+      criteriaEditedRef.current = false
+      setCriteria({
+        drafted: suggestedCriteria,
+        draft: createNewWorkItemAcceptanceCriteriaDraft(suggestedCriteria),
+      })
     }
     if (draft.assigneeUserId && entry.capabilities.canAssign) {
       setActionMode('assign')
@@ -423,6 +582,25 @@ export function TriageEntryDetail({
     if (actionMode === 'create' && !canCreateWorkItemFromTriage) return
     const formData = new FormData(event.currentTarget)
     let customFieldValues: Record<string, CustomFieldValue | null> | undefined
+    let acceptanceCriteria: WorkItemAcceptanceCriterionCreateInput[] | undefined
+    if (actionMode === 'create') {
+      const submittedCriteria = readAcceptanceCriteriaDraftSubmission(formData)
+      if (submittedCriteria && 'error' in submittedCriteria) {
+        setCriteria((current) => ({
+          ...current,
+          draft: {
+            ...current.draft,
+            submitError: {
+              error: submittedCriteria.error,
+              ...(submittedCriteria.rowKey ? { rowKey: submittedCriteria.rowKey } : {}),
+            },
+          },
+        }))
+        setActionError(false)
+        return
+      }
+      acceptanceCriteria = submittedCriteria?.criteria.map(({ text, satisfied }) => ({ text, satisfied }))
+    }
     if (actionMode === 'create' && entry.capabilities.canAcceptCreate) {
       const parsedCustomFields = parseCustomFieldFormData(
         formData,
@@ -462,7 +640,7 @@ export function TriageEntryDetail({
     } else {
       setAcceptFieldErrors({})
     }
-    const input = createActionInput(entry, actionMode, formData, customFieldValues)
+    const input = createActionInput(entry, actionMode, formData, customFieldValues, acceptanceCriteria)
     if (!input) {
       setActionError(true)
       return
@@ -581,6 +759,8 @@ export function TriageEntryDetail({
           <form
             className="grid gap-4 border-l-2 border-[var(--workbench-primary)] bg-[var(--workbench-surface-muted)] p-4"
             data-testid={`triage-action-${actionMode}`}
+            id={createFormId}
+            onChange={(event) => readEditedAcceptCustomFields(event.currentTarget)}
             onSubmit={(event) => void submitAction(event)}
           >
             <h3 className="text-base font-semibold text-[var(--workbench-text)]">
@@ -678,7 +858,7 @@ export function TriageEntryDetail({
                       disabled={actionIsPending}
                       errors={acceptFieldErrors}
                       // Keep uncontrolled shared fields mounted while scope applicability changes.
-                      key={`${entry.revision}:${JSON.stringify(createInitialCustomFieldValues)}`}
+                      key={acceptFieldsEditorKey}
                       locale={locale}
                       personOptions={workItemPersonOptions}
                       projectId={projectId || undefined}
@@ -687,6 +867,32 @@ export function TriageEntryDetail({
                     />
                   </div>
                 ) : null}
+                {/* While the request is sent the rows stay as submitted; a failure leaves them to edit again. */}
+                <fieldset className="grid min-w-0 gap-2" disabled={actionIsPending}>
+                  <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]">
+                    {t('triage.criteria.description')}
+                  </p>
+                  <WorkItemAcceptanceCriteriaEditor
+                    criteria={undefined}
+                    draftState={{
+                      draft: criteria.draft,
+                      // Canceling an edit restores the drafted criteria instead of dropping them.
+                      setDraft: (update) => {
+                        criteriaEditedRef.current = true
+                        setCriteria((current) => ({
+                        ...current,
+                        draft: keepInheritedAcceptanceCriteria(
+                            typeof update === 'function' ? update(current.draft) : update,
+                            current.drafted,
+                          ),
+                        }))
+                      },
+                    }}
+                    formId={createFormId}
+                    locale={locale}
+                  />
+                </fieldset>
+                <TriageAgentDelegationNotice onRetry={onRetryAgentDelegation} state={agentDelegation} t={t} />
               </>
             ) : actionMode === 'link' ? (
               <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
@@ -764,10 +970,12 @@ export function TriageEntryDetail({
                     draft.projectId !== undefined &&
                     !hasInvalidProject &&
                     (entry.capabilities.canAssign || entry.capabilities.canAcceptCreate)
+                  const hasSupportedCriteria =
+                    (draft.acceptanceCriteria?.length ?? 0) > 0 && canCreateWorkItemFromTriage
                   return !hasInvalidProject &&
                     !hasUnsupportedAssignee &&
                     !hasInvalidAssignee &&
-                    (hasSupportedAssignee || hasSupportedProject)
+                    (hasSupportedAssignee || hasSupportedProject || hasSupportedCriteria)
                 }}
                 // AI requests must be allowed to start; only domain mutations
                 // disable the composer itself. The combined action state still
@@ -1107,12 +1315,22 @@ function DetailSkeleton({ label }: { label: string }) {
   )
 }
 
-/** Builds a revision-fenced action from a reviewed detail form. */
+/**
+ * Builds a revision-fenced action from a reviewed detail form.
+ *
+ * @param entry - Entry the action applies to.
+ * @param actionMode - Open action form.
+ * @param formData - Submitted form fields.
+ * @param customFieldValues - Custom field values for a new Work Item.
+ * @param acceptanceCriteria - Reviewed acceptance criteria for a new Work Item.
+ * @returns The action, or undefined when a required field is empty.
+ */
 function createActionInput(
   entry: TriageEntry,
   actionMode: TriageActionMode,
   formData: FormData,
   customFieldValues?: Record<string, CustomFieldValue | null>,
+  acceptanceCriteria?: WorkItemAcceptanceCriterionCreateInput[],
 ): TriageActionInput | undefined {
   const expectedRevision = entry.revision
   if (actionMode === 'assign') {
@@ -1137,6 +1355,7 @@ function createActionInput(
       ...(customFieldValues && Object.keys(customFieldValues).length > 0
         ? { customFieldValues }
         : {}),
+      ...(acceptanceCriteria && acceptanceCriteria.length > 0 ? { acceptanceCriteria } : {}),
     }
   }
   if (actionMode === 'link') {
