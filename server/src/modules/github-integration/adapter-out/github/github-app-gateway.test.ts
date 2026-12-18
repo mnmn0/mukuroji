@@ -272,22 +272,20 @@ test('returns a dispatch GitHub took without waiting for the token to be revoked
   expect(await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' })).toBe('acme/app')
 })
 
-test('sends no dispatch once the time to start it has passed, and revokes the token that could', async () => {
+test('starts no step of a dispatch once the time to start it has passed', async () => {
   const posted: string[] = []
-  const revoked: (string | null)[] = []
+  const requested: string[] = []
   /**
-   * Answers the reads of a dispatch, recording POSTs and revocations.
+   * Answers the reads of a dispatch, recording every request and the POSTs.
    *
    * @param url - Requested URL.
    * @param init - Request options.
    * @returns The fake GitHub response.
    */
   const fetchImplementation: GitHubFetch = async (url, init) => {
+    requested.push(`${init.method ?? 'GET'} ${new URL(url).pathname}`)
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
-    if (init.method === 'DELETE') {
-      revoked.push(new Headers(init.headers).get('Authorization'))
-      return new Response(null, { status: 204 })
-    }
+    if (init.method === 'DELETE') return new Response(null, { status: 204 })
     if (new URL(url).pathname === '/repositories/42') return json(200, { id: 42, full_name: 'acme/app', private: true })
     posted.push(url)
     return new Response(null, { status: 204 })
@@ -298,9 +296,9 @@ test('sends no dispatch once the time to start it has passed, and revokes the to
 
   await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' }, { sendBefore: new Date(now - 1) }))
     .rejects.toMatchObject({ code: 'GitHubDispatchNotSent', retryable: true })
-  expect(posted).toEqual([])
+  // Neither the name is read nor a token minted, so there is nothing to revoke.
   await new Promise((resolve) => setTimeout(resolve, 0))
-  expect(revoked).toContain('token ghs_installation')
+  expect(requested).toEqual([])
 
   expect(await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_2' }, { sendBefore: new Date(now) }))
     .toBe('acme/app')
