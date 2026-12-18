@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import type { AiAssistanceDraft } from '@mukuroji/contracts'
+import type { AiAssistanceDraft, AiSuggestedValue } from '@mukuroji/contracts'
 import {
   aliasAiAssistanceTextIdentifiers,
   classifyAiAssistanceSensitivePromptField,
@@ -10,6 +10,30 @@ import {
 } from './ai-assistance-redaction'
 
 describe('AI assistance redaction', () => {
+  test('drops only acceptance-criterion suggestions that redaction pushes past the stored limit', () => {
+    const suggestion = (value: string): AiSuggestedValue<string> => ({
+      value,
+      reason: 'From the request.',
+      confidence: 'medium',
+      citationIds: ['S1'],
+    })
+    const expandedValue = `${'a'.repeat(1_017)} a@b.co`
+    const draft: AiAssistanceDraft = {
+      kind: 'triage',
+      title: suggestion('Fix export'),
+      customFields: [],
+      acceptanceCriteria: [suggestion(expandedValue), suggestion('Export works on Safari')],
+    }
+
+    expect(expandedValue).toHaveLength(1_024)
+    const redacted = redactAiAssistanceDraft(draft)
+
+    expect(redacted.kind === 'triage' ? redacted.title?.value : undefined).toBe('Fix export')
+    expect(redacted.kind === 'triage' ? redacted.acceptanceCriteria : undefined).toEqual([
+      suggestion('Export works on Safari'),
+    ])
+  })
+
   test('creates provider aliases that redaction never rewrites', () => {
     // These bytes encode in hex as U_08038868168e47db…, which contains a Japanese mobile number.
     const phoneLikeBytes = Uint8Array.from([
