@@ -1228,8 +1228,12 @@ type MintedInstallationToken = {
   permissions: Readonly<Record<string, unknown>>
 }
 
+/** Permissions a token can only hold at `write`, which the installation-token API refuses to mint at `read`. */
+const WRITE_ONLY_APP_PERMISSIONS: ReadonlySet<string> = new Set(['workflows', 'profile'])
+
 /**
- * Lowers every permission an installation token was granted to `read`.
+ * Lowers every permission an installation token was granted to `read`, leaving out those that
+ * have no read level, so a read token holds none of them.
  *
  * @param permissions - Permissions of the token, as GitHub answered them.
  * @returns The read-only permissions, or undefined when none of them can write.
@@ -1237,7 +1241,7 @@ type MintedInstallationToken = {
 function toReadOnlyPermissions(permissions: Readonly<Record<string, unknown>>): Record<string, string> | undefined {
   const entries = Object.entries(permissions)
   if (!entries.some(([, level]) => level === 'write' || level === 'admin')) return undefined
-  return Object.fromEntries(entries.map(([name]) => [name, 'read']))
+  return Object.fromEntries(entries.flatMap(([name]) => WRITE_ONLY_APP_PERMISSIONS.has(name) ? [] : [[name, 'read']]))
 }
 
 /**

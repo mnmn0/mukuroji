@@ -122,6 +122,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    書ける token は dispatch のたびにその repository だけ（`repository_ids`）・Contents write と Metadata read だけで発行し、
    送ったら失効させる。失効は待たずに結果を返し、GitHub が受け取った dispatch の確定を失効の遅れで止めない（失効しそこねた
    token も 1 時間で切れる）。同期や読み取りに使い回す installation token は、installation の権限をすべて `read` に下げて発行し直し
+   （`workflows` のように `read` のない権限は外す）
    （下げる前の token は、下げた token を発行できなかったときも待たずに失効させる）、Contents write を持たない。下げた権限は
    installation ごとに 6 時間覚え、その間は最初から `read` だけで発行する（GitHub が断ったら権限が変わったとみて覚え直す。
    足された権限は覚え直すまで読めない）ので、
