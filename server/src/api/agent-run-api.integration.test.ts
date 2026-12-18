@@ -4464,6 +4464,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       throw new Error('A Team without a limit must not read usage.')
     }
     usage.listMemberBuckets = failRead
+    usage.readLateUsageSequence = failRead
     /**
      * Fails the test if any usage cost is read.
      *

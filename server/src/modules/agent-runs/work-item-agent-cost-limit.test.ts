@@ -68,15 +68,24 @@ function storedProgressItem(values: Record<string, unknown>) {
     workItemId: text(':workItemId'),
     revision: { N: String(values[':revision']) },
     updatedAt: text(':updatedAt'),
-    runs: {
-      L: runs.map((entry: unknown) => {
-        if (typeof entry !== 'object' || entry === null || !('runId' in entry) || !('bucketStart' in entry) || !('costMicroUsd' in entry)) {
-          throw new Error('A checkpoint is malformed.')
-        }
-        return { M: { runId: { S: String(entry.runId) }, bucketStart: { S: String(entry.bucketStart) }, costMicroUsd: { N: String(entry.costMicroUsd) } } }
-      }),
-    },
+    runs: { L: runs.map((entry: unknown) => ({ M: storedCheckpointAttributes(entry) })) },
   }
+}
+
+/**
+ * Converts every attribute of one saved checkpoint, as DynamoDB stores it, so the measured row holds
+ * whatever the save writes.
+ *
+ * @param entry - One checkpoint of the save's `:runs` value.
+ * @returns The checkpoint's attributes as DynamoDB attribute values.
+ */
+function storedCheckpointAttributes(entry: unknown) {
+  if (typeof entry !== 'object' || entry === null) throw new Error('A checkpoint is malformed.')
+  return Object.fromEntries(Object.entries(entry).map(([name, value]) => {
+    if (typeof value === 'string') return [name, { S: value }]
+    if (typeof value === 'number') return [name, { N: String(value) }]
+    throw new Error(`The checkpoint attribute ${name} is neither a string nor a number.`)
+  }))
 }
 
 /** Stored row of a Work Item that was only marked. */

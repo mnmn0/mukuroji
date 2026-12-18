@@ -363,6 +363,12 @@ describe('agent usage stores', () => {
     const late = new Date('2026-11-22T17:19:30.000Z')
     const sent: unknown[] = []
     const client: AgentRunUsageDocumentClient = {
+      /**
+       * Records the command and answers with an empty response.
+       *
+       * @param command - Command the store sends.
+       * @returns An empty response.
+       */
       async send(command) {
         sent.push(command.input)
         return {}
@@ -414,6 +420,12 @@ describe('agent usage stores', () => {
     expect(many).toHaveLength(100)
     const sent: unknown[] = []
     const client: AgentRunUsageDocumentClient = {
+      /**
+       * Records the command and answers with an empty response.
+       *
+       * @param command - Command the store sends.
+       * @returns An empty response.
+       */
       async send(command) {
         sent.push(command.input)
         return {}
@@ -450,6 +462,12 @@ describe('agent usage stores', () => {
     let item: Record<string, unknown> | undefined
     const sent: unknown[] = []
     const client: AgentRunUsageDocumentClient = {
+      /**
+       * Records the command and answers with the current row.
+       *
+       * @param command - Command the store sends.
+       * @returns The row as `Item`, or an empty response while there is no row.
+       */
       async send(command) {
         sent.push(command.input)
         return item === undefined ? {} : { Item: item }
