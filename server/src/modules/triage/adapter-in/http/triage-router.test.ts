@@ -337,6 +337,7 @@ describe('triage HTTP router', () => {
         mode: 'create',
         expectedRevision: 1,
         customFieldValues: { 'request-kind': 'incident' },
+        acceptanceCriteria: [{ text: ' Sign-in works again ' }],
       }),
     })
 
@@ -352,6 +353,7 @@ describe('triage HTTP router', () => {
         mode: 'create',
         expectedRevision: 1,
         customFieldValues: { 'request-kind': 'incident' },
+        acceptanceCriteria: [{ text: 'Sign-in works again' }],
       },
     })
     expect(actions[0]?.context.req.path).toBe(
@@ -367,6 +369,25 @@ describe('triage HTTP router', () => {
         route: '/api/teams/support/triage-entries/triage-1/actions',
       },
     })
+  })
+
+  test.each([
+    { name: 'a non-list', acceptanceCriteria: 'Sign-in works' },
+    { name: 'an empty text', acceptanceCriteria: [{ text: '  ' }] },
+    { name: 'a non-boolean satisfied flag', acceptanceCriteria: [{ text: 'Sign-in works', satisfied: 'yes' }] },
+    { name: 'an unknown field', acceptanceCriteria: [{ text: 'Sign-in works', id: 'criterion-1' }] },
+    { name: 'too many entries', acceptanceCriteria: Array.from({ length: 21 }, (_, index) => ({ text: `Criterion ${index}` })) },
+    { name: 'a text over the limit', acceptanceCriteria: [{ text: 'x'.repeat(1025) }] },
+  ])('rejects accept-create acceptance criteria with $name', async ({ acceptanceCriteria }) => {
+    const { actions, router } = createDependencies(createEntry())
+    const response = await router.request('/api/teams/support/triage-entries/triage-1/actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'accept-invalid-criteria' },
+      body: JSON.stringify({ action: 'accept', mode: 'create', expectedRevision: 1, acceptanceCriteria }),
+    })
+
+    expect(response.status).toBe(400)
+    expect(actions).toHaveLength(0)
   })
 
   test('preserves service and break-glass audit identity from authorization', async () => {
