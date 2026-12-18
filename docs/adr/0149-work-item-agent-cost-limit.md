@@ -114,8 +114,15 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      保存済みの行は変わらないので、次の判定はその位置から読み直す。
    - 位置を進めた判定だけが、読んだときの `revision` を条件にした更新で行を書き換える。並んだ判定の片方は書けずに
      終わるが、各 Run の費用はその位置までの合計なので、残るのは古い位置だけで、同じ行を二重には数えない。
-     位置の bucket が Run の範囲の外（Run を閉じた時刻の bucket 以後）になった Run はその位置を使わず最初から
-     読み直し、新しい 1,000 件から外れた Run の位置は次に書くときに落とす。位置は費用の合計で上限と比べていないので、上限を変えても使える。
+     位置の bucket が Run の範囲の外（開始の bucket より前か、計算した範囲の終わり（exclusive）以後）になった
+     Run はその位置を使わず最初から読み直し、新しい 1,000 件から外れた Run の位置は次に書くときに落とす。位置は費用の合計で上限と比べていないので、上限を変えても使える。
+   - 開始・再開・引き継ぎの判定は、page の予算に加えて全体を 10 秒（`WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS`）で
+     区切る。予算は各 Run の最初の page と Run の一覧を含まないので、Run が 1,000 件あるとその最初の page だけで
+     並列 10・1 page 50〜100 ms として 5〜10 秒、Run の一覧にさらに約 1 秒かかり、API の Lambda の 20 秒の timeout に
+     届きうる。timeout では応答も位置も残らないので、10 秒で区切って新しい page も Run の一覧の次の page も読まず、
+     読んだ分の位置を残して下の 503 で答える。MCP は 1 request を 15 秒で打ち切るので、10 秒なら agent がその答えを
+     受け取って再試行できる。1 回で読み切れない Work Item は、位置が進むか古い Run が新しい 1,000 件から外れるまで
+     503 が続く。report のあとの判定は 5 秒で区切る（下の項目）。
    - 予算を使い切っても上限に届かなければ、上限未満とは決めない。開始・再開・引き継ぎは `503 temporarily_unavailable`
      （retryable。message は「費用を数えている途中」で、金額を含まない）で失敗する。再試行のたびに 20 page ずつ
      読み進むので、たいていは数回で判定が出る。ただし位置は 15 分前までに終わった bucket にしか残せないので、
@@ -183,6 +190,11 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 8. 判定は fence しない。費用は telemetry が遅れて届くので、判定の瞬間の値もそもそも目安でしかない。Team の上限は
    Agent settings の revision の ConditionCheck（既存）で守られる。Work Item の上限を request 中に下げた場合だけ古い
    判定で1回 Run が始まりうるが、次の Run から断る。
+   ただし「数えた Run より後に Run が作られていないこと」は commit まで確かめる。開始は Work Item の revision、
+   引き継ぎは停滞した Run が claim を持ち続けることが条件なので、判定のあとに別の Run を挟めない。再開は Work Item の
+   revision を上げず、最新 Run の行だけが動くので、費用を数える前にその行を読み、commit がその Run を条件にする。
+   `expectedPreviousRunId` を送らない caller でも、判定のあとに始まって終わった（usage を残した）Run を最新として
+   受け入れず、既存の「request 中に別の Run が始まった」conflict で断る。
 9. Agent Run の整合性検査は、この行を `work-item-cost-limit`、決定 2 の読んだ位置の行を `work-item-cost-read`
    として見分け、Team の Agent settings と同じ「数えるが検査しない」扱いにする。
 
@@ -231,8 +243,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 ## 結果
 
 - 上限を決めた Team では、費用が上限に届いた Work Item で新しい Run が始まらず、MCP が理由を返す。
-- 上限がある Team では、開始・再開・引き継ぎと report のたびに Work Item の印の行を1件読む。印が効いていれば
-  それで判定し、Run と usage は読み直さない（Work Item の Project が変わっていれば印の行の Project を書き直すだけ）。
+- 上限がある Team では、開始・再開・引き継ぎと report のたびに Work Item の印の行を1件読む。開始・再開・引き継ぎは
+  数えた Run を commit まで縛るため、最新 Run の行も1件読む。印が効いていればそれで判定し、Run と usage は
+  読み直さない（Work Item の Project が変わっていれば印の行の Project を書き直すだけ）。
   印が効いていなければ Work Item の Run（最大 1,000 件）と読んだ位置の行を読み、各 Run の usage をその位置から読む。
   usage は Run ごとに1 query と、全 Run を合わせて最大 20 page の続きを読み、費用が上限に届いたところで止める。
   usage の Query は強整合なので、1 page の読み取り容量は結果整合の2倍になる。
@@ -247,6 +260,10 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   進む。数え終わらないままになるのは、判定の 15 分前の境目より後の bucket だけで予算を超えるとき（時間がたてば
   境目が動いて進む）、遅れた usage が続いて位置が毎回捨てられるとき、そして sort key が 160 byte を超える行で
   page が切れる大きな bucket を1回の判定で読み切れないときに限られる。
+  Run が 1,000 件近くある Work Item では、各 Run の最初の page だけで開始・再開・引き継ぎの 10 秒の期限に届きうる。
+  その場合も期限で 503 を返して読んだ分の位置を残すので、Lambda の timeout で何も答えないよりは進む。1 page に
+  収まる Run は位置を残さないため、そうした Run ばかりの Work Item は古い Run が新しい 1,000 件から外れるまで
+  503 が続く。
 - 費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。位置より前の bucket は判定の 15 分前までに
   終わったものに限るので、event の時刻（agent の時計）から 14 分以内（受信側の 1 分の余裕を引いた分）に受信された
   usage は位置を捨てずに数える。
@@ -283,8 +300,11 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 - Public API の error reason が1つ増え、開始・再開・引き継ぎは費用を数えている途中に `503` を返すことがある。
   `agent-context` は追加 field なので古い MCP は無視する。
 - この ADR より前の版へ戻す運用は支えない。前の版は遅れた usage の通し番号を上げないので、この版が残した位置より
-  前（位置が読み終えた bucket と key までの行）に usage を保存でき、また進めたあとの判定はその分を数え落とす。どうしても戻すなら、また進めたあとで受付を
-  再開する前に Team partition の `work-item-cost-read#` 行（位置）を消し、すべての Run を最初から読ませる。
+  前（位置が読み終えた bucket と key までの行）に usage を保存でき、また進めたあとの判定はその分を数え落とす。
+  前の版は上限そのものを判定しないので戻しているあいだ Run は上限に関わらず始まり、前の版が Agent settings を保存すると
+  全体の置き換えで `workItemCostLimitMicroUsd` が消える。どうしても戻すなら、切り替える前に Team の `acceptNewRuns` を
+  切って受付を止め、また進めたあとで受付を再開する前に Team partition の `work-item-cost-read#` 行（位置）を消して
+  すべての Run を最初から読ませ、Team の上限が残っているか確かめて、消えていれば入れ直す。
   receipt の `<export ID>#<区切りの番号>` も、区切りが 99 bucket から 98 bucket に変わって意味が変わるので、
   receipt の TTL（8 日）のあいだに版をまたいで再送された export は、同じ bucket を二重に足すか飛ばすことがある。
   まだどこにも deploy していないので保存済みの receipt はなく、今これは起きない。

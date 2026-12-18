@@ -45,7 +45,7 @@ import {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from '../../domain/agent-run'
 import { isAgentRunQuestionReport, readAgentRunReportDetails, type AgentRunReportDetails, type StoredAgentRunReport } from '../../domain/agent-run-report'
-import { formatUsageBucketStart } from '../../domain/agent-run-usage'
+import { isUsageBucketStart } from '../../domain/agent-run-usage'
 import {
   fitsWorkItemAgentCostCheckpointRecordKey,
   WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
@@ -1082,18 +1082,6 @@ function readStoredWorkItemCostReadProgress(
  */
 function isCheckpointRecordKey(value: unknown, bucketStart: string): value is string {
   return typeof value === 'string' && value.startsWith(`${bucketStart}#`) && fitsWorkItemAgentCostCheckpointRecordKey(value)
-}
-
-/**
- * Checks that a stored value is a usage bucket start, as {@link formatUsageBucketStart} writes it.
- *
- * @param value - Untrusted value.
- * @returns True for the start of a usage bucket.
- */
-function isUsageBucketStart(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  const epochMs = Date.parse(value)
-  return Number.isFinite(epochMs) && formatUsageBucketStart(epochMs) === value
 }
 
 /**

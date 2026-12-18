@@ -30,6 +30,7 @@ import { createAgentRunFenceConflictError } from '../modules/work-items/adapter-
 import { GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import {
   agentUsageRecordKey,
+  compareAgentUsageRecordKeys,
   DynamoDbAgentRunUsageStore,
   type AgentRunUsageDocumentClient,
 } from '../modules/agent-runs/adapter-out/dynamodb/agent-run-usage-store'
@@ -44,6 +45,7 @@ import {
 import { resolveDeveloperCredentialPrincipal } from './shared/developer-platform-access'
 import {
   checkWorkItemAgentCostLimitAfterReport,
+  enforceWorkItemAgentCostLimit,
   fitCostLimitedWorkItemIds,
   listCostLimitedWorkItemIdsForAgents,
   markWorkItemAgentCostLimitWhenReached,
@@ -4213,9 +4215,13 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
       const { ':from': from, ':until': until } = values
       if (typeof from !== 'string' || typeof until !== 'string') throw new Error('The query names no key range.')
       const after = typeof startKey.recordKey === 'string' ? startKey.recordKey : undefined
+      // DynamoDB orders and resumes by the UTF-8 bytes of the sort key, which a model name with a
+      // character outside the basic multilingual plane orders differently from JavaScript's own order.
       const [row, ...rest] = rows
-        .filter((candidate) => candidate.recordKey >= from && candidate.recordKey <= until && (after === undefined || candidate.recordKey > after))
-        .sort((left, right) => left.recordKey < right.recordKey ? -1 : 1)
+        .filter((candidate) => compareAgentUsageRecordKeys(candidate.recordKey, from) >= 0 &&
+          compareAgentUsageRecordKeys(candidate.recordKey, until) <= 0 &&
+          (after === undefined || compareAgentUsageRecordKeys(candidate.recordKey, after) > 0))
+        .sort((left, right) => compareAgentUsageRecordKeys(left.recordKey, right.recordKey))
       if (row === undefined) return { Items: [] }
       servedKeys.push(row.recordKey)
       const page = {
@@ -5290,5 +5296,164 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       { credentialId: 'agent-key', idempotencyKey: 'take-over', requestFingerprint: 'fp', reservationId: 'reservation' },
     ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
     expect(takeOverStore.state.claims.get(`${workspaceId}|core-team|task-1`)).toMatchObject({ runId: stalled.runId })
+  })
+
+  test('refuses a resume when another run came and went while the Work Item\'s cost was counted (ADR 0149)', async () => {
+    const service = createCanonicalPublicAgentRunService()
+    const { store, usage } = await configureSpentWorkItem(3_000_000, 'started')
+    limitTeamCost(store, 5_000_000)
+    const getClaim = store.getClaim.bind(store)
+    let raced = false
+    /**
+     * Resumes and pauses another run of the Work Item, with usage of its own, once the cost check has
+     * read the run history and before the resume reads the newest run.
+     *
+     * @param args - Scope of the claim read.
+     * @returns The claim, when one holds the Work Item.
+     */
+    store.getClaim = async (...args: Parameters<typeof getClaim>) => {
+      if (!raced) {
+        raced = true
+        const paused = finishAgentRun(createActiveAgentRun({
+          directoryId: workspaceId,
+          teamId: 'core-team',
+          workItemId: 'task-1',
+          assigneeUserId: 'demo@example.com',
+          start: readStartAgentRunRequest({
+            expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-3',
+          }),
+          credentialId: 'agent-key',
+          startRevision: 2,
+          leaseMinutes: 30,
+          now: new Date(Date.now() - 5 * 60_000),
+        }), 'paused', 'agent', new Date())
+        store.seed(paused)
+        await usage.recordBatch(workspaceId, paused.assigneeUserId, 'raced', [createUsageBucket(paused, 3_000_000)])
+      }
+      return getClaim(...args)
+    }
+    /**
+     * Resumes the Work Item from another instance.
+     *
+     * @param key - Idempotency key.
+     * @returns The resume response.
+     */
+    const resume = (key: string) => runWithTestAppDependencies(() => service.resume(
+      credential, 'core-team', 'task-1',
+      { expectedRevision: 1, runtime: 'codex', agentName: 'Codex', instanceIdHash: hashAgentInstanceId('laptop-2') },
+      { requestId: key, idempotencyKey: key },
+      { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+    // The resume must not follow a run whose own cost no page of its check read.
+    const conflict = await resume('resume-raced').catch((error: unknown) => error)
+    expect(conflict).toMatchObject({ category: 'conflict', status: 409 })
+    expect(conflict instanceof Error ? conflict.message : '').toMatch(/Another run started on the Work Item/)
+    expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)).toBeUndefined()
+
+    // The retry counts that run too and finds the Work Item over its limit.
+    await expect(resume('resume-retry')).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)).toBeUndefined()
+  })
+
+  test('asks for no late usage sequence past the deadline and counts no run whose sequence it missed (ADR 0149)', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0, 'started')
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    // One run per member, as many as the sequence reads a check keeps in flight, so the run of the
+    // earlier member, which the check reads last, needs a read of its own.
+    for (const [index, member] of Array.from({ length: 10 }, (_, at) => `member-${at}@example.com`).entries()) {
+      const run = createActiveAgentRun({
+        directoryId: workspaceId,
+        teamId: 'core-team',
+        workItemId: 'task-1',
+        assigneeUserId: member,
+        start: readStartAgentRunRequest({
+          expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: `laptop-${index}`,
+        }),
+        credentialId: 'agent-key',
+        startRevision: 2,
+        leaseMinutes: 30,
+        now: new Date(Date.now() - (index + 2) * 60_000),
+      })
+      store.seed(finishAgentRun(run, 'paused', 'agent', new Date(Date.now() - (index + 1) * 60_000)))
+    }
+    const asked: string[] = []
+    /**
+     * Answers a sequence read after the deadline of the check has passed.
+     *
+     * @param directoryId - Workspace ID.
+     * @param memberKey - Member whose sequence is read.
+     * @returns No late usage.
+     */
+    usage.readLateUsageSequence = async (directoryId: string, memberKey: string) => {
+      asked.push(memberKey)
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      return 0
+    }
+    // The saved progress of the earlier run would carry the Work Item over the limit, but only a check
+    // that read its member's sequence may trust it.
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', [{
+      runId: earlier.runId, bucketStart: formatUsageBucketStart(Date.parse(earlier.startedAt)), costMicroUsd: 5_000_000, lateUsageSequence: 0,
+    }], 0)
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(
+      workspaceId, 'core-team', 'task-1', 'refero', settings, new Date(), AbortSignal.timeout(20),
+    ))).toBe('counting')
+    expect(asked).toHaveLength(10)
+    expect(asked).not.toContain(earlier.assigneeUserId)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('bounds the cost check of a start, resume, or take over and answers it as retryable (ADR 0149)', async () => {
+    const { store } = await configureSpentWorkItem(0, 'started')
+    const usage = new InMemoryAgentRunUsageStore()
+    let pagesAsked = 0
+    /**
+     * Serves pages that each leave more to read, every page after the first answering only after the
+     * deadline, like a slow usage read.
+     *
+     * @yields Pages of a small cost.
+     */
+    usage.readMemberCostPages = async function* () {
+      const bucketStart = formatUsageBucketStart(Date.now() - 3_600_000)
+      for (;;) {
+        pagesAsked += 1
+        if (pagesAsked > 1) await new Promise((resolve) => setTimeout(resolve, 100))
+        yield { costMicroUsd: 1, resumeFrom: { bucketStart, costBeforeMicroUsd: 0, recordKey: `${bucketStart}#hash#model` } }
+      }
+    }
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    /**
+     * Decides whether a new run may start on the Work Item, within the given deadline.
+     *
+     * @param timeoutMs - Milliseconds the check may take.
+     * @returns What the caller's commit must still find.
+     */
+    const enforce = (timeoutMs: number) => runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', 'refero', settings, new Date(), timeoutMs,
+    ))
+    const counting = await enforce(20).catch((error: unknown) => error)
+    expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    expect(counting instanceof Error ? counting.message : '').toMatch(/still being counted/)
+    expect(pagesAsked).toBe(2)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // A run listing the deadline stops answers the same way, instead of failing the request with the
+    // deadline's own error.
+    const listWorkItemRuns = store.listWorkItemRuns.bind(store)
+    /**
+     * Lists one slow page of runs and reports more to come, like the history of a Work Item with many runs.
+     *
+     * @param args - Scope, cursor, and page size of the listing.
+     * @returns The page, with a cursor the next page would continue from.
+     */
+    store.listWorkItemRuns = async (...args: Parameters<typeof listWorkItemRuns>) => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      return { ...await listWorkItemRuns(...args), nextCursor: 'more' }
+    }
+    await expect(enforce(20)).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
   })
 })

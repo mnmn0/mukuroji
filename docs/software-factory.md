@@ -347,8 +347,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   page の数では幅にならない）。読み直す行は instance と model の組1つで約 120 行なので、20 page の予算を使い切る
   ことはない。1 page に収まる Run と新しい行しかない Run は残さないので、そうした Work Item では行を書かない。
   行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
-  二重には数えない。位置の bucket が Run の範囲の外（Run を閉じた時刻の bucket 以後）になった Run は、最初から
-  読み直す。usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。
+  二重には数えない。位置の bucket が Run の範囲の外（開始の bucket より前か、計算した範囲の終わり（exclusive）
+  以後）になった Run は、最初から読み直す。usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。
 - page の最後の行の bucket が 15 分前の境目「より前」に始まっていれば、位置にその行の sort key を持たせ、次の判定は
   `ExclusiveStartKey` でその key の次から読む（読んだ行は読み直さない）。bucket の途中に位置を置けるのは、その
   bucket への後からの保存が遅れた usage の通し番号を上げ、番号の違う位置が捨てられるからである。境目の bucket
@@ -365,6 +365,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   持たない（数え直しで保存済みの番号に戻らないように）。判定は page を読む前に、読む Run の member ごとに番号を
   強整合で読み（行がなければ 0）、位置にそのとき読んだ番号を持たせる。保存済みの位置の番号が今の番号と違えば
   （番号のない位置も）、位置を捨てて Run を最初から読むので、遅れて保存された usage も次の判定で数える。
+  期限を過ぎた判定は番号も新しく読まず、番号を読めなかった member の Run は位置も usage も使わずに数えている途中とする
+  （番号を 0 とみなして位置を信じない）。
 - 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
   `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
   直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。sort key が
@@ -379,9 +381,18 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   member の Run は毎回最初から読むので、20 page を超える Run があると数え終わるまで 503 が続く。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
   （印と位置の行の読み書き、usage と Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
+  bucket の開始が 10 秒の境目にない usage 行は、位置に残しても次の判定が読めない壊れた行なので、読み飛ばさず
+  同じ 503 で fail-closed にする。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
-  Team の上限は設定 row の revision の ConditionCheck で守られる。
+  Team の上限は設定 row の revision の ConditionCheck で守られる。判定全体は 10 秒
+  （`WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS`）で区切る。20 page の予算は各 Run の最初の page と Run の一覧を
+  含まず、Run が 1,000 件あるとその最初の page だけで 5〜10 秒（推定）かかるので、Lambda の 20 秒の timeout で
+  何も答えず位置も残さないより、期限で 503 を返して読んだ分の位置を残す。
+  数えた Run より後に Run が作られていないことは commit まで確かめる。start は Work Item の revision、take over は
+  停滞した Run の claim が条件なので別の Run を挟めない。resume は Work Item の revision を上げないので、費用を
+  数える前に最新 Run の行を読み、commit をその Run で条件づけて、判定のあとに始まって終わった Run を最新として
+  受け入れない（`409 conflict`「request 中に別の Run が始まった」）。
 - Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
