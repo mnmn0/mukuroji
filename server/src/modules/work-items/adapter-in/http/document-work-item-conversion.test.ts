@@ -540,6 +540,31 @@ test('refuses a same-key resend whose own Work Item was deleted instead of creat
   expect(calls.issueCreates).toEqual([])
 })
 
+test('refuses a resend whose deleted Work Item the reservation no longer names', async () => {
+  // The reservation moved to another Work Item, which was deleted too; Documents still knows
+  // this request's own Work Item ID was deleted.
+  const calls = configureFakeProjectClients(true, { detailMissingIssueIds: ['web-replacement'] })
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      async get() {
+        return minutes
+      },
+      async findWorkItemConversion() {
+        return { teamId: 'core-team', workItemId: 'web-replacement' }
+      },
+      async prepareWorkItemConversionTransactWrite() {
+        throw new DocumentError(404, 'DocumentWorkItemDeleted', 'The Work Item this request created was deleted.')
+      },
+    }),
+  })
+
+  const response = await create()
+
+  expect(response.status).toBe(404)
+  expect(await response.json()).toMatchObject({ code: 'DocumentWorkItemDeleted' })
+  expect(calls.issueCreates).toEqual([])
+})
+
 test('refuses a create from an element without an Idempotency-Key or with a malformed source', async () => {
   const calls = configureFakeProjectClients(true)
   setTestAppDependencies({ documents: createDocumentFake() })

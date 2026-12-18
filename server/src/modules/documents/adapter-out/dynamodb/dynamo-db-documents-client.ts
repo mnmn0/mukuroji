@@ -3012,6 +3012,19 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
         'The checklist item or Whiteboard note no longer exists.',
       )
     }
+    // A Work Item ID is deterministic per member, Idempotency-Key, and element (ADR 0142), so a
+    // resend can name a Work Item deleted after the reservation moved on. Its deletion left a
+    // Documents tombstone that refuses every later link, so it is not created again; the caller
+    // converts the element under a new key instead.
+    const canonicalWorkItemId = `team/${input.teamId}/issue/${input.workItemId}`
+    const targetFence = await this.getWorkItemBacklinkTargetFence(input.workspaceId, canonicalWorkItemId)
+    if (targetFence?.deletedAt !== undefined) {
+      throw new DocumentError(
+        404,
+        'DocumentWorkItemDeleted',
+        'The Work Item this request created was deleted. Convert the element again.',
+      )
+    }
     // Only the Document and ancestor rows are fenced here. The caller fences the member's
     // authorization generations through the Work Item create, which already writes the Planning
     // revision row, since DynamoDB refuses two operations on one item in a transaction.
@@ -3047,6 +3060,17 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
           },
         },
         ...authorizationGuardConditionChecks(guards),
+        // Keeps a deletion committed after the read above from being undone by this create.
+        {
+          ConditionCheck: {
+            TableName: this.tableName,
+            Key: {
+              workspaceId: input.workspaceId,
+              recordKey: workItemBacklinkTargetFenceKey(canonicalWorkItemId),
+            },
+            ConditionExpression: 'attribute_not_exists(deletedAt)',
+          },
+        },
       ],
     }
   }

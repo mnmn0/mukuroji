@@ -2126,6 +2126,16 @@ test('reserves each checklist item for one Work Item, and only an editor while t
   await reserve('web-third', ownerAccess, { teamId: 'core-team', workItemId: 'web-first' })
   expect(await client.findWorkItemConversion('workspace-1', source))
     .toEqual({ teamId: 'core-team', workItemId: 'web-third' })
+  // A deleted Work Item is not created again under its ID, even after the reservation moved on.
+  const deletion = await client.prepareWorkItemDeletionFenceTransactWrite({
+    workspaceId: 'workspace-1',
+    workItemId: 'team/core-team/issue/web-first',
+  })
+  await memory.client.send(new TransactWriteCommand({ TransactItems: [deletion.transactWriteItem] }))
+  await expect(reserve('web-first', ownerAccess, { teamId: 'core-team', workItemId: 'web-third' }))
+    .rejects.toMatchObject({ status: 404, code: 'DocumentWorkItemDeleted' })
+  expect(await client.findWorkItemConversion('workspace-1', source))
+    .toEqual({ teamId: 'core-team', workItemId: 'web-third' })
   // A reservation in a schema this server does not know is not read as one.
   const reservationKey = { workspaceId: 'workspace-1', recordKey: contribution.transactItems[0]?.Put?.Item?.recordKey }
   const stored = await memory.client.send(new GetCommand({ TableName: 'documents-table', Key: reservationKey }))
@@ -9573,6 +9583,7 @@ function matchesCondition(
     return current === undefined
   }
   if (condition === 'attribute_not_exists(revokedAt)') return current?.revokedAt === undefined
+  if (condition === 'attribute_not_exists(deletedAt)') return current?.deletedAt === undefined
   if (condition === 'attribute_not_exists(userId) OR userId = :userId') {
     const values = operation.ExpressionAttributeValues as Record<string, unknown>
     return current?.userId === undefined || current.userId === values[':userId']
