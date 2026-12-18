@@ -2074,7 +2074,7 @@ test('reserves each checklist item for one Work Item, and only an editor while t
     access: DocumentAccessContext = ownerAccess,
     replacing?: { teamId: string, workItemId: string },
   ) => {
-    const { transactItems } = await client.prepareWorkItemConversionTransactWrite({
+    const { transactItems, deletedWorkItemGuard } = await client.prepareWorkItemConversionTransactWrite({
       workspaceId: 'workspace-1',
       source,
       access,
@@ -2083,7 +2083,7 @@ test('reserves each checklist item for one Work Item, and only an editor while t
       createdAt: '2026-07-18T00:00:00.000Z',
       ...(replacing ? { replacing } : {}),
     })
-    await memory.client.send(new TransactWriteCommand({ TransactItems: transactItems }))
+    await memory.client.send(new TransactWriteCommand({ TransactItems: [...transactItems, deletedWorkItemGuard] }))
   }
 
   expect(await client.findWorkItemConversion('workspace-1', source)).toBeUndefined()
@@ -2102,6 +2102,12 @@ test('reserves each checklist item for one Work Item, and only an editor while t
   })
   expect(contribution.transactItems.map((item) => item.Put?.TableName ?? item.ConditionCheck?.TableName))
     .toEqual(contribution.transactItems.map(() => 'documents-table'))
+  // The deleted-Work-Item guard checks the Work Item's own deletion tombstone.
+  expect(contribution.deletedWorkItemGuard.ConditionCheck).toMatchObject({
+    TableName: 'documents-table',
+    Key: { workspaceId: 'workspace-1', recordKey: expect.stringContaining('BACKLINK_TARGET_FENCE#work-item#') },
+    ConditionExpression: 'attribute_not_exists(deletedAt)',
+  })
   await expect(reserve('web-viewer', { memberKey: 'viewer@example.com', workspaceRole: 'guest' }))
     .rejects.toMatchObject({ status: 403 })
   await expect(client.prepareWorkItemConversionTransactWrite({

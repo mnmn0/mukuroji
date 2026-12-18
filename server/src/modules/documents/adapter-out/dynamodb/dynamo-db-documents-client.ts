@@ -978,6 +978,11 @@ export type DocumentWorkItemConversionTransactWrite = {
    * put fails its condition when the element was converted meanwhile.
    */
   transactItems: NonNullable<TransactWriteCommandInput['TransactItems']>
+  /**
+   * Condition check that the Work Item being created was never deleted under its ID. Kept apart
+   * from the access guards, so its failure is reported as `DocumentWorkItemDeleted`.
+   */
+  deletedWorkItemGuard: NonNullable<TransactWriteCommandInput['TransactItems']>[number]
 }
 
 /** DynamoDB transaction contribution used to fence Work Item deletion. */
@@ -3060,18 +3065,18 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
           },
         },
         ...authorizationGuardConditionChecks(guards),
-        // Keeps a deletion committed after the read above from being undone by this create.
-        {
-          ConditionCheck: {
-            TableName: this.tableName,
-            Key: {
-              workspaceId: input.workspaceId,
-              recordKey: workItemBacklinkTargetFenceKey(canonicalWorkItemId),
-            },
-            ConditionExpression: 'attribute_not_exists(deletedAt)',
-          },
-        },
       ],
+      // Keeps a deletion committed after the read above from being undone by this create.
+      deletedWorkItemGuard: {
+        ConditionCheck: {
+          TableName: this.tableName,
+          Key: {
+            workspaceId: input.workspaceId,
+            recordKey: workItemBacklinkTargetFenceKey(canonicalWorkItemId),
+          },
+          ConditionExpression: 'attribute_not_exists(deletedAt)',
+        },
+      },
     }
   }
 

@@ -1131,6 +1131,11 @@ export type CreateTeamIssueRequestBody = PublicCreateTeamIssueRequestBody & {
    * `DocumentWorkItemSourceConverted` so the caller can return the Work Item reserved first.
    */
   documentConversionTransactItems?: NonNullable<TransactWriteCommandInput['TransactItems']>
+  /**
+   * Condition check, written right after the Document element reservation items, that this Work
+   * Item ID was never deleted. Its failure is reported as 404 `DocumentWorkItemDeleted`.
+   */
+  documentConversionDeletedWorkItemGuard?: NonNullable<TransactWriteCommandInput['TransactItems']>[number]
 }
 
 /** Creates a revision fence for an existing canonical Work Item reference.
@@ -2878,6 +2883,7 @@ export class DynamoDbTeamIssuesClient {
     )
     let requestConversionItemCount = 0
     const documentConversionTransactItems = input.documentConversionTransactItems ?? []
+    const documentConversionDeletedWorkItemGuard = input.documentConversionDeletedWorkItemGuard
     let documentConversionStartIndex = -1
 
     try {
@@ -3074,6 +3080,7 @@ export class DynamoDbTeamIssuesClient {
             ...(planningRevisionMutation ? [planningRevisionMutation] : []),
             ...(triageAcceptance?.transactItems ?? []),
             ...documentConversionTransactItems,
+            ...(documentConversionDeletedWorkItemGuard ? [documentConversionDeletedWorkItemGuard] : []),
             // Last, so the indexes callers use to classify cancellations stay unchanged.
             ...(key
               ? [createWorkItemKeyReservationPut(
@@ -3120,6 +3127,27 @@ export class DynamoDbTeamIssuesClient {
       // create fences, so a taken reservation wins over that Planning failure: the caller returns
       // the Work Item reserved first after checking access again. A failed membership, Enterprise,
       // or OrgUnit fence still means this member's access changed, so it is reported first.
+      // The Work Item ID was deleted after the reservation step read it; whatever else failed with
+      // it, this attempt is over and the caller converts the element again under a new key. A
+      // changed membership or Enterprise access is still reported first.
+      if (
+        documentConversionDeletedWorkItemGuard &&
+        isTransactionConditionalFailureAt(
+          error,
+          documentConversionStartIndex + documentConversionTransactItems.length,
+        )
+      ) {
+        throwAuthorizationConditionFailureIfPresent(
+          error,
+          authorizationConditionStartIndex,
+          authorizationConditionEntries,
+        )
+        throw new ProjectDataError(
+          404,
+          'DocumentWorkItemDeleted',
+          'The Work Item this request created was deleted. Convert the element again.',
+        )
+      }
       if (
         documentConversionTransactItems.length > 0 &&
         isTransactionConditionalFailureAt(error, documentConversionStartIndex)

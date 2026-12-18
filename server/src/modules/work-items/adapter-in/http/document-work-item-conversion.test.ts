@@ -62,6 +62,15 @@ const reservationPut = {
   Put: { TableName: 'DocumentsTable', Item: { recordKey: 'DOCUMENT_WORK_ITEM#minutes#item:actions:item-1' } },
 }
 
+/** Fake condition check that the new Work Item ID was never deleted. */
+const deletedWorkItemGuard = {
+  ConditionCheck: {
+    TableName: 'DocumentsTable',
+    Key: { recordKey: 'BACKLINK_TARGET_FENCE#work-item#new' },
+    ConditionExpression: 'attribute_not_exists(deletedAt)',
+  },
+}
+
 /**
  * Sends a Web create for the checklist item.
  *
@@ -109,7 +118,7 @@ test('reserves the element in the same transaction as the Work Item it creates',
       },
       async prepareWorkItemConversionTransactWrite(request) {
         reservations.push(request)
-        return { transactItems: [reservationPut] }
+        return { transactItems: [reservationPut], deletedWorkItemGuard }
       },
     }),
   })
@@ -143,7 +152,7 @@ test('gives one Idempotency-Key used for two elements two creates', async () => 
         return undefined
       },
       async prepareWorkItemConversionTransactWrite() {
-        return { transactItems: [reservationPut] }
+        return { transactItems: [reservationPut], deletedWorkItemGuard }
       },
     }),
   })
@@ -233,7 +242,7 @@ test('refuses to hand back a Work Item the Document would not accept as the elem
   expect(calls.issueCreates).toEqual([])
 })
 
-test('does not create a Work Item the Document could not link to the element', async () => {
+test('does not reserve the element for a Work Item the creator can no longer create in its Team', async () => {
   const calls = configureFakeProjectClients(true)
   const directory = getTestAppDependencies().workspace.projectDirectory
   let reservationLookedUp = false
@@ -241,8 +250,9 @@ test('does not create a Work Item the Document could not link to the element', a
   setTestAppDependencies({
     projectDirectory: {
       ...directory,
-      // Once the create is authorized, the Team disappears from the directory, so the Documents
-      // relation check that the caller's link must pass would refuse the new Work Item.
+      // Once the create is first authorized, the creator loses the Team. The reservation step
+      // checks the create permission again from the generation it fences, before the Documents
+      // relation check.
       async getProjectDirectory(...args: Parameters<typeof directory.getProjectDirectory>) {
         const read = await directory.getProjectDirectory(...args)
         return reservationLookedUp
@@ -260,15 +270,15 @@ test('does not create a Work Item the Document could not link to the element', a
       },
       async prepareWorkItemConversionTransactWrite(request) {
         reservations.push(request)
-        return { transactItems: [reservationPut] }
+        return { transactItems: [reservationPut], deletedWorkItemGuard }
       },
     }),
   })
 
   const response = await create()
 
-  expect(response.status).toBe(409)
-  expect(await response.json()).toMatchObject({ code: 'InvalidDocumentRelationTarget' })
+  expect(response.status).toBe(404)
+  expect(await response.json()).toMatchObject({ message: 'Team was not found.' })
   expect(reservations).toEqual([])
   expect(calls.issueCreates).toEqual([])
 })
@@ -306,7 +316,7 @@ test('reports a Planning change between the target check and the reservation ins
       },
       async prepareWorkItemConversionTransactWrite(request) {
         reservations.push(request)
-        return { transactItems: [reservationPut] }
+        return { transactItems: [reservationPut], deletedWorkItemGuard }
       },
     }),
   })
@@ -458,7 +468,7 @@ test('reports a Planning conflict of a conversion without retrying it', async ()
         return undefined
       },
       async prepareWorkItemConversionTransactWrite() {
-        return { transactItems: [reservationPut] }
+        return { transactItems: [reservationPut], deletedWorkItemGuard }
       },
     }),
   })
@@ -488,7 +498,7 @@ test('returns the racing member\'s Work Item when the reservation is taken durin
         return reserved
       },
       async prepareWorkItemConversionTransactWrite() {
-        return { transactItems: [reservationPut] }
+        return { transactItems: [reservationPut], deletedWorkItemGuard }
       },
     }),
   })
@@ -512,7 +522,7 @@ test('converts the element again when the Work Item it named no longer exists', 
       },
       async prepareWorkItemConversionTransactWrite(request) {
         reservations.push(request)
-        return { transactItems: [reservationPut] }
+        return { transactItems: [reservationPut], deletedWorkItemGuard }
       },
     }),
   })
@@ -539,7 +549,7 @@ test('refuses a same-key resend whose own Work Item was deleted instead of creat
       return undefined
     },
     async prepareWorkItemConversionTransactWrite() {
-      return { transactItems: [reservationPut] }
+      return { transactItems: [reservationPut], deletedWorkItemGuard }
     },
   }
   setTestAppDependencies({ documents: createDocumentFake(documents) })
@@ -559,7 +569,7 @@ test('refuses a same-key resend whose own Work Item was deleted instead of creat
       },
       async prepareWorkItemConversionTransactWrite(request) {
         reservations.push(request)
-        return { transactItems: [reservationPut] }
+        return { transactItems: [reservationPut], deletedWorkItemGuard }
       },
     }),
   })

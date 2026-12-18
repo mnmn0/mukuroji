@@ -5098,6 +5098,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             ...(documentConversion
               ? {
                   documentConversionTransactItems: documentConversion.transactItems,
+                  documentConversionDeletedWorkItemGuard: documentConversion.deletedWorkItemGuard,
                   authorizationSnapshot: documentConversion.authorizationSnapshot,
                 }
               : {}),
@@ -6740,10 +6741,16 @@ async function prepareDocumentWorkItemConversion(
     // The caller links the new Work Item to the element next, and the reservation keeps the
     // element on it, so a Work Item the Document could not link is never created.
     const documentPrincipal = await toDocumentApiPrincipal(principal)
+    // The reservation fixes every later conversion of the element on this Work Item, so the
+    // creator's own right to create it in the Team and Project is checked again here, from the
+    // same Planning generation the create fences.
+    const teamAccess = await requireTeamPermission(principal, reservation.teamId, 'member')
+    requireAssignedProjectPermission(principal, teamAccess, assignedProjectId, 'member')
     await requireDocumentWorkItemTargetLinkable(documentPrincipal, reservation.teamId, assignedProjectId)
     const { documentAccess, planningRevision } = await createWorkspaceSearchContext(principal)
-    // The create fences one Planning generation, so the target check and the Document access must
-    // both come from it; a change in between is reported rather than fenced past.
+    // The create fences one Planning generation, so the create permission, the target check, and
+    // the Document access must all come from it; a change in between is reported rather than
+    // fenced past.
     if ((documentPrincipal.authorizationSnapshots ?? []).some((snapshot) =>
       snapshot.planningRevision !== undefined && snapshot.planningRevision !== planningRevision
     )) {
@@ -6761,6 +6768,7 @@ async function prepareDocumentWorkItemConversion(
     })
     return {
       transactItems: contribution.transactItems,
+      deletedWorkItemGuard: contribution.deletedWorkItemGuard,
       // The Work Item adapter folds the Planning generation into its own Planning increment.
       authorizationSnapshot: createWorkItemAuthorizationSnapshot(principal, planningRevision),
     }

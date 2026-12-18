@@ -2943,6 +2943,13 @@ test('DynamoDB Work Item client reports a taken Document element reservation apa
       }
       return undefined
     }
+    const documentConversionDeletedWorkItemGuard = {
+      ConditionCheck: {
+        TableName: 'DocumentsTable',
+        Key: { workspaceId: 'workspace-1', recordKey: 'BACKLINK_TARGET_FENCE#work-item#new' },
+        ConditionExpression: 'attribute_not_exists(deletedAt)',
+      },
+    }
     const reservation = documentConversionTransactItems[0]
     const documentGuard = documentConversionTransactItems[1]
     // A racing conversion also bumps the Planning revision, and the taken reservation still
@@ -2960,6 +2967,19 @@ test('DynamoDB Work Item client reports a taken Document element reservation apa
       ],
       // A Document guard failing with the reservation means the creator's Document access changed.
       [(item: unknown) => item === reservation || item === documentGuard, 'DocumentAuthorizationChanged'],
+      // The Work Item ID was deleted after the reservation step read it: converted again under a
+      // new key, also when the reservation or an access guard failed with it.
+      [(item: unknown) => item === documentConversionDeletedWorkItemGuard, 'DocumentWorkItemDeleted'],
+      [
+        (item: unknown) =>
+          item === documentConversionDeletedWorkItemGuard || item === reservation || item === documentGuard,
+        'DocumentWorkItemDeleted',
+      ],
+      [
+        (item: unknown) =>
+          item === documentConversionDeletedWorkItemGuard || tableOf(item) === 'WorkspaceAccessTable',
+        'WorkItemAuthorizationChanged',
+      ],
     ] as const) {
       let committedItems: unknown[] = []
       const documentClient = {
@@ -3005,6 +3025,7 @@ test('DynamoDB Work Item client reports a taken Document element reservation apa
           idempotentIssueId: `web-${'a'.repeat(48)}`,
           idempotentRequestDigest: 'b'.repeat(64),
           documentConversionTransactItems,
+          documentConversionDeletedWorkItemGuard,
           // The creator's Planning fence is the Planning revision increment a racing conversion bumps.
           authorizationSnapshot: {
             workspaceId: 'workspace-1',
@@ -3022,8 +3043,11 @@ test('DynamoDB Work Item client reports a taken Document element reservation apa
           request: { method: 'POST', path: '/api/teams/core-team/issues' },
           source: { kind: 'api', requestId: 'document-conversion' },
         }),
-      )).rejects.toMatchObject({ status: 409, code })
-      expect(committedItems).toEqual(expect.arrayContaining(documentConversionTransactItems))
+      )).rejects.toMatchObject({ status: code === 'DocumentWorkItemDeleted' ? 404 : 409, code })
+      expect(committedItems).toEqual(expect.arrayContaining([
+        ...documentConversionTransactItems,
+        documentConversionDeletedWorkItemGuard,
+      ]))
     }
   })
 })

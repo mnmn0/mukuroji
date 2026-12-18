@@ -59,9 +59,10 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
      応答は 201 で、作成者がほかの人でも、別の Team でも同じ。
   3. なければ、編集権限と項目の存在に加えて、作る Work Item の Team と Project が 2 と同じ Documents のリンク先の条件を
      満たすことを確かめて（満たさなければ作らずに 403 `DocumentRelationTargetDenied`）、予約 row を含めて作成する。
-     リンクできない Work Item に項目を予約したまま残さないためである。この確認とドキュメントの権限は同じ Planning
-     revision から読み、作成はその revision を fence する（読むあいだに revision が変われば 409
-     `DocumentAuthorizationChanged`）。
+     リンクできない Work Item に項目を予約したまま残さないためである。予約はその後の変換先も決めるので、作成者が
+     その Team と Project に Work Item を作れること（member 以上）もここで確かめ直す。この作成権限・リンク先の確認と
+     ドキュメントの権限は同じ Planning revision から読み、作成はその revision を fence する（読むあいだに revision が
+     変われば 409 `DocumentAuthorizationChanged`）。
   4. 作成の transaction が予約の条件で失敗した（ほかの人が先に確定した）ときは、adapter が 409
      `DocumentWorkItemSourceConverted` を返し、route は予約 row を読み直してその Work Item を返す。
      認可 guard の失敗は 409 `DocumentAuthorizationChanged` で区別する。
@@ -76,7 +77,8 @@ Work Item は Team ごとの partition に保存され、2 人が別の Team を
   Work Item ID も監査イベント ID も削除済みのものと重なるためである。予約が別の Work Item に移ったあとでも同じで、
   予約の書き込みは作る Work Item ID に Documents の削除印（Work Item 削除時に backlink の target fence へ残す
   `deletedAt`）がないことを読み、同じ transaction の condition check でも確かめる。削除印があれば 404
-  `DocumentWorkItemDeleted` にする。Web は 404 で送り直し用の要求と Idempotency-Key を捨てるので、
+  `DocumentWorkItemDeleted` にする。この condition check は認可 guard と分けて渡し、commit 時に失敗したときも
+  （作成者のメンバー行・Enterprise・OrgUnit の fence が失敗していなければ）404 `DocumentWorkItemDeleted` にする。Web は 404 で送り直し用の要求と Idempotency-Key を捨てるので、
   次の操作は新しいキーで変換し直す。
 - Web は返った Work Item を今までどおり relation でリンクする。relation ID は項目で決まり、Web はリンク前に最新の
   ドキュメントを読んで、同じ Work Item にリンク済みならリンクを送らないので、2 人目も同じリンクに落ち着く。
