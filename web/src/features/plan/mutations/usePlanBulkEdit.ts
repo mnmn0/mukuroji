@@ -1,6 +1,6 @@
 import type { BulkOperation, BulkOperationPreview, BulkOperationRequest } from '@mukuroji/contracts'
 import { useMemo, useState } from 'react'
-import { TeamIssuesApiError } from '../../../issues/api/errors'
+import { BulkOperationNotSentError } from '../../../bulk-operations/api/errors'
 import {
   createBulkOperationHandlers,
   type BulkOperationHandlers,
@@ -38,6 +38,8 @@ export type PlanBulkRequestViews = {
   previewed: Map<string, string>
   /** Views each request was sent from. */
   sent: Map<string, Set<string>>
+  /** Operation each request was answered with, so a resume is let through only for its own request. */
+  operations: Map<string, string>
 }
 
 /**
@@ -46,7 +48,7 @@ export type PlanBulkRequestViews = {
  * @returns Records with no request in them.
  */
 export function createPlanBulkRequestViews(): PlanBulkRequestViews {
-  return { previewed: new Map(), sent: new Map() }
+  return { operations: new Map(), previewed: new Map(), sent: new Map() }
 }
 
 /** Bulk handlers of the plan; an apply that resumes an existing operation passes that operation. */
@@ -86,7 +88,7 @@ export function createPlanBulkHandlers(
    */
   const requireShown = (items: readonly BulkOperationTarget[]) => {
     if (items.every((item) => shown.has(`${item.teamId}\u0000${item.workItemId}`))) return
-    throw new TeamIssuesApiError(403, t('taskViews.action.unavailable'), 'TeamTaskActionAccessDenied')
+    throw new BulkOperationNotSentError(t('taskViews.action.unavailable'))
   }
 
   const handlers = createBulkOperationHandlers({
@@ -105,18 +107,21 @@ export function createPlanBulkHandlers(
       // return the stored operation. A first send must come from the view it was last previewed in,
       // with every line shown there; a send from any other view could, if the first one never
       // arrived, change lines or make a move that the view shown now does not offer.
-      if (!resumedOperation) {
-        const requestKey = createRequestKey(preview.operationToken, request)
+      // A resume skips these checks only when the operation answered this very request.
+      const requestKey = createRequestKey(preview.operationToken, request)
+      if (!resumedOperation || views.operations.get(requestKey) !== resumedOperation.id) {
         const sentFrom = views.sent.get(requestKey)
         if (!sentFrom?.has(viewKey)) {
           if (views.previewed.get(requestKey) !== viewKey) {
-            throw new TeamIssuesApiError(409, t('plan.bulk.otherView'), 'TeamTaskActionAccessDenied')
+            throw new BulkOperationNotSentError(t('plan.bulk.otherView'))
           }
           requireShown(request.items)
           views.sent.set(requestKey, new Set([...(sentFrom ?? []), viewKey]))
         }
       }
-      return handlers.apply(request, preview)
+      const operation = await handlers.apply(request, preview)
+      views.operations.set(requestKey, operation.id)
+      return operation
     },
     preview: async (request) => {
       requireShown(request.items)

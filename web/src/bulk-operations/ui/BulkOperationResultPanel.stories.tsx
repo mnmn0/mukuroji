@@ -134,6 +134,21 @@ export const Preview: Story = {
   },
 }
 
+/** Holds Close while an apply that must be kept is on its way. */
+export const CloseHeldWhileApplying: Story = {
+  args: {
+    closeDisabled: true,
+    isApplying: true,
+    onApply: () => undefined,
+    preview,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeDisabled()
+  },
+}
+
 /** Running operation では未完了 item の resume だけを許可します。 */
 export const Running: Story = {
   args: {
