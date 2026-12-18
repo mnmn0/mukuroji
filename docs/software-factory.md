@@ -332,25 +332,33 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めないので、長い Run の
   新しい usage も数える。1 Run の範囲は開始から終了まで（`active` と停滞の Run は終わりがない）で、member の
   partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
+  範囲の終わり（exclusive）は「終了の bucket」と「開始の bucket の次」の大きい方にして、開始と終了が同じ 10 秒の
+  bucket に入る短い Run も数える（ADR 0061 の範囲だと空になり、短い Run をいくら重ねても数えない）。多く数えるのは
+  終了の bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
   （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
-- 判定は Run ごとに、次に読み始める bucket の開始と、それより前の bucket にある Run の費用を
-  `work-item-cost-read#<workItemId>` 行に残し、次の判定はその bucket を含めてそこから読み進める。位置は、後ろに
-  まだ行がある page の最後の行（どの instance の行でもよい）の bucket に置く。sort key は bucket 開始で始まるので、
-  それより前の bucket の行はすべて読んでおり、その bucket の行だけを読み直す。残せるのは、それより前の bucket が
-  すべて判定の 15 分前までに終わった位置だけで（`WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES`）、それを満たす
+- 判定は Run ごとに、次に読み始める bucket の開始、その bucket の途中から読み始めるときは直前まで読んだ行の
+  sort key、そこまでに数えた Run の費用を `work-item-cost-read#<workItemId>` 行に残し、次の判定はそこから
+  読み進める。位置は、後ろにまだ行がある page の最後の行（どの instance の行でもよい）に置く。sort key は
+  bucket 開始で始まるので、その行までと、その bucket より前の bucket の行はすべて読んでいる。残せるのは判定の
+  15 分前までに終わった bucket までで（`WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES`）、それを満たす
   いちばん新しい位置を残す。それより新しい行は毎回読み直す。新しい行には同じ bucket への足し込みや遅れた export がまだ届き、時計が進んだ他の instance は
   最大 5 分先の行を書くため（最後の page が1行のことや、後ろに行がなくても `LastEvaluatedKey` が返ることがあるので、
   page の数では幅にならない）。読み直す行は instance と model の組1つで約 120 行なので、20 page の予算を使い切る
   ことはない。1 page に収まる Run と新しい行しかない Run は残さないので、そうした Work Item では行を書かない。
   行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
-  二重には数えない。Run を閉じた時刻の bucket が残した bucket 以前なら、その Run は最初から読み直す。
-  usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。位置1件は Run ID、
-  bucket 開始、費用、遅れた usage の通し番号だけで最大 130 byte なので、新しい 1,000 件すべての位置が約 130 KB の1行に収まる。1 page より
-  多くの行を持つ bucket の途中で止まると、位置はその bucket の開始に留まり（読んだ行は次も読み直すので二重には
-  数えない）、その bucket を1回で読み切るまで先へ進まない。行の保存に失敗しても判定の結果は
-  そのまま使う。
+  二重には数えない。位置の bucket が Run の範囲の外（Run を閉じた時刻の bucket 以後）になった Run は、最初から
+  読み直す。usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。
+- page の最後の行の bucket が 15 分前の境目「より前」に始まっていれば、位置にその行の sort key を持たせ、次の判定は
+  `ExclusiveStartKey` でその key の次から読む（読んだ行は読み直さない）。bucket の途中に位置を置けるのは、その
+  bucket への後からの保存が遅れた usage の通し番号を上げ、番号の違う位置が捨てられるからである。境目の bucket
+  そのものには key を持たせず、位置をその bucket の開始に置いて読み直す（判定が page を読む最大 1 分前に受信時刻を
+  取った export は、その bucket に保存しても番号を上げないため）。これで 1 page より多くの行を持つ bucket も
+  1 回の判定が 1 page ずつ進む。sort key は model 名を含んで最大約 470 byte になるので、位置に持たせるのは
+  160 byte（`WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES`）までとし、超える行で切れた bucket では位置を
+  bucket の開始に置く。位置1件は Run ID、bucket 開始、費用、遅れた usage の通し番号、sort key で最大約 300 byte
+  なので、新しい 1,000 件すべての位置が約 301 KB の1行に収まる。行の保存に失敗しても判定の結果はそのまま使う。
 - 受信側は、受信時刻に 1 分（受信中に始まった判定の分の余裕）を足した時刻の 15 分前までに終わった bucket（処理中の判定も含め、位置が先へ進んでいるかもしれない bucket）に usage を保存する
   transaction で、member の usage partition の `#late-usage-sequence` 行の `lateUsageSequence`（遅れた usage の
   通し番号）に 1 を足す。export receipt と同じ transaction なので、再送された export は番号を上げない（usage の
@@ -360,7 +368,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （番号のない位置も）、位置を捨てて Run を最初から読むので、遅れて保存された usage も次の判定で数える。
 - 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
   `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
-  直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。
+  直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。sort key が
+  160 byte を超える行で page が切れる大きな bucket も、1回の判定で読み切れない限り 503 が続く。
   report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
 - 上限に届いた判定で、終わりのない範囲で読んだ Run があれば、印を付ける前に Run を一覧し直す。その Run が終わって
   いたか範囲が変わっていれば（同じ instance の他の Work Item の次の Run の usage まで読んだおそれがある）、新しい範囲で
