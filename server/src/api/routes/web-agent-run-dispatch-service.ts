@@ -82,6 +82,9 @@ const DISPATCH_SEND_START_LIMIT_MILLISECONDS = 7_000
 /** Audit sequence of the failure event, which shares the dispatch's Idempotency-Key. */
 const DISPATCH_FAILURE_AUDIT_SEQUENCE = 1
 
+/** Audit sequence of the event recording that GitHub took the dispatch. */
+const DISPATCH_CONFIRMATION_AUDIT_SEQUENCE = 2
+
 /** What the server read to decide a dispatch, with what the dispatch transaction fences. */
 type AgentDispatchContext = {
   /** Facts the decision is made from. */
@@ -638,10 +641,20 @@ async function confirmAgentDispatchSent(
   auditContext: MutationAuditContext,
 ): Promise<StoredAgentDispatch> {
   const store = workItemDependencies.agentRuns
-  const items = store.createDispatchSentItems(dispatch, repository)
+  const sentItems = store.createDispatchSentItems(dispatch, repository)
+  const auditPut = createAgentDispatchAuditPut(
+    auditContext,
+    { ...dispatch, state: 'dispatched', repository },
+    'dispatch-confirmed',
+    'GitHub took the hand-off of the Work Item to a coding agent on GitHub Actions.',
+    undefined,
+    DISPATCH_CONFIRMATION_AUDIT_SEQUENCE,
+  )
+  // Only the state update decides `agent_run_not_active`; the audit event is written with it.
+  const items = [...sentItems, ...(auditPut ? [auditPut] : [])]
   for (let attempt = 1; attempt <= DISPATCH_OUTCOME_RECORD_ATTEMPTS; attempt += 1) {
     try {
-      await store.commit(items, items.length)
+      await store.commit(items, sentItems.length)
       return { ...dispatch, state: 'dispatched', repository }
     } catch (error) {
       console.error('Confirming a sent agent dispatch failed.', {
@@ -952,7 +965,7 @@ async function isGitHubAppConfiguredFor(directoryId: string): Promise<boolean> {
 function createAgentDispatchAuditPut(
   auditContext: MutationAuditContext,
   dispatch: StoredAgentDispatch,
-  action: 'dispatched' | 'dispatch-failed',
+  action: 'dispatched' | 'dispatch-confirmed' | 'dispatch-failed',
   summary: string,
   projectScope: {
     /** Project the Work Item is assigned to, if any. */

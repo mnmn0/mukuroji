@@ -1009,6 +1009,27 @@ describe('Agent dispatch', () => {
     }
   })
 
+  test('records in the audit trail both the reservation and that GitHub took the dispatch', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      const { store } = configureDispatch()
+      const eventTypes: string[] = []
+      const commit = store.commit.bind(store)
+      store.commit = async (items, fenceItemCount) => {
+        await commit(items, fenceItemCount)
+        for (const item of items) {
+          if (item.Put?.TableName === 'AuditEvents') eventTypes.push(normalizeAuditEvent(item.Put.Item).eventType)
+        }
+      }
+      expect((await postDispatch('key-1')).status).toBe(201)
+      expect(eventTypes).toEqual(['agent-run.dispatched', 'agent-run.dispatch-confirmed'])
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
+  })
+
   test('refuses the same request once its dispatch has expired, as the key can no longer be replayed', async () => {
     const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
     process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'

@@ -706,8 +706,10 @@ tool は次のとおり変更・追加する。
   member ごとの activity 行に足し、読み取り時に同じ規則で Run に割り当てる。Factory analytics はこれを使って、
   時間のかかった tool と、同じ種類・規模のタスク同士の比較を返す（[ADR 0117](adr/0117-agent-run-time-breakdown-and-peer-comparison.md)）。
   prompt と生成内容は引き続き保存しない。
-- GitHub Actions への受け渡しは entity type `agent-dispatch` の `agent-run.dispatched`（受け渡しの記録と同じ transaction）と
-  `agent-run.dispatch-failed`（GitHub が受け取らなかったとき）を記録する。actor は渡した member で、`metadata` に
+- GitHub Actions への受け渡しは entity type `agent-dispatch` の `agent-run.dispatched`（送信前の予約。受け渡しの記録と同じ
+  transaction）、`agent-run.dispatch-confirmed`（GitHub が受け取り `dispatched` にしたとき。同じ transaction）、
+  `agent-run.dispatch-failed`（GitHub が受け取らなかったか、受け取ったかを確定できなかったとき）を記録する。予約だけが残り
+  ほかの 2 つがない受け渡しは、結果を確定する前に止まったものである。actor は渡した member で、`metadata` に
   `dispatchId`、`repository`、`runtime` を持つ。Webhook には配信しない。
 - 外部 chat sync や Update Feed への Run event の配信は行わない。comment は従来どおり既存経路で
   配信され、判断待ちの Run は「担当者への通知」で担当者に届く。
