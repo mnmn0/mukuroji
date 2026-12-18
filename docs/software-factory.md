@@ -576,7 +576,10 @@ Lambda の残り時間が POST と結果の記録に足りなくなるまでに 
 間に合わなかった要求は `failed` にして claim を外し、`409 AgentDispatchFailed` を返すので、新しい key で送り直す。送るには GitHub App に Contents の Read and write 権限が要る。
 可否の `GET` は、Work Item や Team がないときも見られないときも同じ `404` を返す。同じ key を別の Work Item に使うと
 `409 IdempotencyKeyReused` になる。記録から 1 日たって dispatch が消えた後に同じ key で再送すると `409 IdempotencyKeyExpired`
-になるので、新しい key で送り直す。
+になるので、新しい key で送り直す。この区別は audit event の保存期間（`AUDIT_RETENTION_DAYS`、既定 2,555 日）の間だけで、
+それを過ぎた key は新しい要求として扱う。予約を書いたかどうか分からない失敗（接続が切れたなど）では、予約が残っていれば
+送らずに `409 AgentDispatchConflict` を返すので同じ key で再送し、残っていなければ元の失敗を返すので同じ key ですぐ送り直せる。
+再送の応答は repository の今の名前を読み直すが、link が外れたり Work Item に使えない Team・Project へ移ったりした後は記録した名前を返す。
 
 交換の応答は次のとおりである（contract の `ExchangeAgentRunDispatchResponse`、`Cache-Control: no-store`）。
 
