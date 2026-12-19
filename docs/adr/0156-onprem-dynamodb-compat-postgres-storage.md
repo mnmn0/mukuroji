@@ -22,7 +22,7 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
     sort key は型ごとの列（`text collate "C"`、`numeric`、`bytea`）に入れ、
     DynamoDB と同じ順（文字列は UTF-8 のバイト順、数値は10進の値順）で並べて範囲を読む。GSI の key がない item は行を作らない（sparse index）。
 - table は互換層への CreateTable で作る。local の bootstrap（`ensureLocal*`）は API のプロセスの中から呼ぶので、新しく table を作るときと、既存の table に索引がそろっているときはそのまま使える。
-  既存の table に GSI を足す bootstrap（Workspace Search の title 索引など）は `UpdateTable` を使うので onprem では失敗する。それまでは索引のない table を作り直す（`UpdateTable` は #947）。
+  既存の table に GSI を足す bootstrap（Workspace Search の title 索引など）は `UpdateTable` を使うので onprem では失敗する。互換層の DeleteTable は table の全 item を消し、bootstrap は消えた item を戻さない。そのため、item の入った table は作り直さず、索引の追加は #947 の `UpdateTable` を待つ。作り直してよいのは空の table だけにする。
   CDK から作った `floci/init/dynamodb/tables.json` は定義として使えるが、Floci の初期化は AWS CLI で外の endpoint を呼ぶので、
   onprem の PostgreSQL には届かない。onprem で全 table を作り、起動時に揃っているか確かめる処理は #947 で足す。
 - DeleteTable は定義の行を読んで消すまでを1つの transaction にする。`DeletionProtectionEnabled` を付けて作った table は消さずに
@@ -59,7 +59,7 @@ table の持ち方、条件式と transaction の写し方、テストの流し�
 
 - 実サーバーの e2e（`playwright.real-server.config.ts` の9件）が、DynamoDB を全部互換層に向けても Floci と同じく通った（2026-12-15）。
 - Streams、TTL での削除、`UpdateTable`（GSI の追加）、`TransactGetItems` はまだない。#947 で足す。
-  Streams がないので、stream で動く処理（テナントの閉鎖・エクスポート、監査ログから始まる通知・検索・Webhook・Automation など）は onprem ではまだ動かない。onprem API は受け付けた操作の記録を残すだけになる。#947 の outbox は、それまでに残った未完了の記録も拾う。onprem を利用者に出す前（#949）に、これらが動くことを確かめる。
+  Streams がないので、stream で動く処理（テナントの閉鎖・エクスポート、監査ログから始まる通知・検索・Webhook・Automation など）は onprem ではまだ動かない。閉鎖を受け付けると Workspace の通常のアクセスが止まるのに、閉鎖を終わらせる処理も、失敗として戻す処理も動かない。そのため onprem の API 入口は `TENANT_LIFECYCLE_OPERATIONS` を `disabled` にして、閉鎖・エクスポートの受付を閉じる（AWS で worker を置かない stack と同じ扱い）。#947 の outbox ができたら開ける。onprem を利用者に出す前（#949）に、これらが動くことを確かめる。
   それまで DescribeTimeToLive は設定を受け付けた印として `ENABLED` を返すが、期限切れの item は消えない。
   onprem を利用者に出す前（#949）に、TTL での削除がそろっていることを確かめる。
 - 文字列に NUL 文字は保存できない（PostgreSQL の `text` と `jsonb` が受け付けない）。互換層は ValidationException で拒否する。

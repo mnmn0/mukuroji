@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { parseItem, type Item } from './attribute-value'
-import { DynamoDbCompatError } from './errors'
+import { describeFailure, DynamoDbCompatError } from './errors'
 import {
   itemSize,
   parseTableSchema,
@@ -193,6 +193,8 @@ export class PostgresItemStore {
         completed_at timestamptz,
         generation text not null
       )`, [])
+      // A table created before the generation column existed gets it with an empty generation.
+      await transaction.query(`alter table ${TOKENS} add column if not exists generation text not null default ''`, [])
       await transaction.query(`create index if not exists ${TOKENS}_completed_at on ${TOKENS} (completed_at)`, [])
     }).catch((error: unknown) => {
       this.ready = undefined
@@ -364,7 +366,7 @@ export class PostgresItemStore {
     await this.ensureReady()
     let committedToken = false
     const generation = randomUUID()
-    const outcome = await this.database.transaction(async (transaction): Promise<{ result: T } | { mismatch: true }> => {
+    const outcome = await this.database.transaction(async (transaction): Promise<{ result: T } | { mismatch: string }> => {
       const lockKeys = [...new Set([
         ...keys.map((key) => JSON.stringify([key.schema.name, key.itemKey])),
         ...(requestToken ? [JSON.stringify(['request-token', requestToken.token])] : []),
@@ -383,11 +385,8 @@ export class PostgresItemStore {
           await stampCompletion(transaction, requestToken.token, String(stored.generation))
           return { result: requestToken.replay() }
         }
-        if (stored) {
-          // The transaction commits so the stamp on the committed row stays; the error follows.
-          await stampCompletion(transaction, requestToken.token, String(stored.generation))
-          return { mismatch: true }
-        }
+        // The committed row is stamped after this transaction, so a failed stamp cannot replace the error.
+        if (stored) return { mismatch: String(stored.generation) }
       }
       await this.assertTablesCurrent(transaction, keys.map((key) => key.schema))
       const byTable = new Map<string, Set<string>>()
@@ -425,6 +424,7 @@ export class PostgresItemStore {
       return { result }
     })
     if ('mismatch' in outcome) {
+      await this.tryStampCompletion(requestToken?.token ?? '', outcome.mismatch)
       throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
     }
     if (requestToken && committedToken) {
@@ -453,10 +453,25 @@ export class PostgresItemStore {
       [requestToken.token],
     )
     if (!stored) return false
-    // The row is committed, so its window starts now if its process stopped before starting it.
-    await stampCompletion(this.database, requestToken.token, String(stored.generation))
+    // The row is committed, so it is reclaimed later if its process stopped before setting its time.
+    await this.tryStampCompletion(requestToken.token, String(stored.generation))
     if (stored.fingerprint === requestToken.fingerprint) return true
     throw new DynamoDbCompatError('IdempotentParameterMismatchException', 'The request uses the same client token as a previous, but non-identical request.')
+  }
+
+  /**
+   * Stamps a committed token row outside a transaction. Failing to stamp only delays reclaiming
+   * the row, so the failure is logged and the caller's answer stands.
+   *
+   * @param token - ClientRequestToken of the row.
+   * @param generation - Generation of the row that was seen.
+   */
+  private async tryStampCompletion(token: string, generation: string): Promise<void> {
+    try {
+      await stampCompletion(this.database, token, generation)
+    } catch (error) {
+      console.warn('DynamoDB compat layer could not stamp a request token row', describeFailure(error))
+    }
   }
 
   /**

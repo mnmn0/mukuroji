@@ -737,6 +737,61 @@ test('starts the window of a committed token row a mismatched request finds insi
   }
 })
 
+test('answers a mismatched token with the mismatch error even when stamping the committed row fails', async () => {
+  const pglite = new PGlite()
+  const database = openDatabase(pglite)
+  const engine = new DynamoDbCompatEngine({
+    ...database,
+    query: async (text, params) => {
+      if (text.includes('where token = $1 and generation = $2 and completed_at is null')) throw new Error('stamp failed')
+      return await database.query(text, params)
+    },
+  })
+  const request = (id: string) => ({
+    ClientRequestToken: 'unstamped',
+    TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: id } } } }],
+  })
+  try {
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    await engine.execute('TransactWriteItems', request('a'))
+    await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = null`)
+    await expect(engine.execute('TransactWriteItems', request('b'))).rejects.toMatchObject({ errorName: 'IdempotentParameterMismatchException' })
+  } finally {
+    await pglite.close()
+  }
+})
+
+test('adds the generation column to a token table created without it', async () => {
+  const pglite = new PGlite()
+  const engine = openEngine(pglite)
+  try {
+    // The token table as an earlier version of the compat layer created it.
+    await pglite.query(`create table mukuroji_ddb_request_tokens (
+      token text primary key,
+      fingerprint text not null,
+      written_at timestamptz not null,
+      completed_at timestamptz
+    )`)
+    await engine.execute('CreateTable', {
+      TableName: 'ledger',
+      AttributeDefinitions: [{ AttributeName: 'id', AttributeType: 'S' }],
+      KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    })
+    const request = {
+      ClientRequestToken: 'migrated',
+      TransactItems: [{ Put: { TableName: 'ledger', Item: { id: { S: 'a' } } } }],
+    }
+    await engine.execute('TransactWriteItems', request)
+    expect(await engine.execute('TransactWriteItems', request)).toEqual({})
+  } finally {
+    await pglite.close()
+  }
+})
+
 test('replays a retry whose planning failed after the first request committed', async () => {
   const pglite = new PGlite()
   const database = openDatabase(pglite)

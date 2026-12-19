@@ -1,4 +1,4 @@
-import { DynamoDbCompatError } from './errors'
+import { describeFailure, DynamoDbCompatError } from './errors'
 import { DynamoDbCompatEngine } from './operations'
 import type { PostgresDatabase } from './postgres-store'
 
@@ -140,20 +140,6 @@ function abortError(): Error {
   const error = new Error('Request aborted')
   error.name = 'AbortError'
   return error
-}
-
-/**
- * Reads the parts of an unexpected error that are safe to log.
- *
- * @param error - Thrown value.
- * @returns The error class name and its driver or SQLSTATE code.
- */
-function describeFailure(error: unknown): { name: string, code?: string } {
-  if (!(error instanceof Error)) return { name: typeof error }
-  const code: unknown = Reflect.get(error, 'errno') ?? Reflect.get(error, 'code')
-  return typeof code === 'string' || typeof code === 'number'
-    ? { name: error.name, code: String(code) }
-    : { name: error.name }
 }
 
 /**

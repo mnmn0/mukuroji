@@ -63,3 +63,17 @@ export class DynamoDbCompatError extends Error {
     }
   }
 }
+
+/**
+ * Reads the parts of an unexpected error that are safe to log.
+ *
+ * @param error - Thrown value.
+ * @returns The error class name and its driver or SQLSTATE code.
+ */
+export function describeFailure(error: unknown): { name: string, code?: string } {
+  if (!(error instanceof Error)) return { name: typeof error }
+  const code: unknown = Reflect.get(error, 'errno') ?? Reflect.get(error, 'code')
+  return typeof code === 'string' || typeof code === 'number'
+    ? { name: error.name, code: String(code) }
+    : { name: error.name }
+}
