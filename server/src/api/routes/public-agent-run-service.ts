@@ -556,6 +556,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
               // The Work Item's AI cost limit is decided here for every transport too (ADR 0149).
               await enforceWorkItemAgentCostLimit(
                 principal.directoryId, teamId, workItemId, readWorkItemGeneration(current), current.assignedProjectId, settings, now,
+                undefined, undefined, context.correlationId,
               )
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
@@ -786,7 +787,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
      * requires the Work Item to be assigned to. A former assignee of a reassigned Work Item still
      * receives the response of the report they did send, and places no mark with it.
      */
-    async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId) {
+    async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId, correlationId) {
       const principal = await resolveWriter(credential, teamId)
       const { run, workItemAssigneeUserId, workItemProjectId, workItemGeneration } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
@@ -794,6 +795,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       await checkWorkItemAgentCostLimitAfterReport(
         principal.directoryId, teamId, run.workItemId, workItemGeneration, workItemProjectId,
         async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
+        undefined, undefined, correlationId,
       )
     },
 
@@ -921,6 +923,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       await checkWorkItemAgentCostLimitAfterReport(
         principal.directoryId, teamId, run.workItemId, readWorkItemGeneration(detail.issue), detail.issue.assignedProjectId,
         async () => settings,
+        undefined, undefined, context.correlationId,
       )
       return response
     },
@@ -955,6 +958,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // A take over starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
       await enforceWorkItemAgentCostLimit(
         principal.directoryId, teamId, workItemId, readWorkItemGeneration(detail.issue), detail.issue.assignedProjectId, settings, new Date(),
+        undefined, undefined, context.correlationId,
       )
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
@@ -1106,6 +1110,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
       const admission = await enforceWorkItemAgentCostLimit(
         principal.directoryId, teamId, workItemId, readWorkItemGeneration(detail.issue), detail.issue.assignedProjectId, settings, new Date(),
+        undefined, undefined, context.correlationId,
       )
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
@@ -1260,7 +1265,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
     },
 
     /** Reads the Ready statuses, briefs, Project runtime policies, and cost-limited Work Items for a Team the caller can see. */
-    async getContext(credential, teamId) {
+    async getContext(credential, teamId, correlationId) {
       const principal = await resolveReader(credential, teamId)
       const permission = await requireTeamPermission(principal, teamId, 'viewer')
       const [resolved, policies] = await Promise.all([
@@ -1280,6 +1285,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
           return workItem !== null && isSameWorkItemGeneration(workItem.generation, generation) &&
             canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer')
         },
+        undefined, correlationId,
       )
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows
       // every runtime is left out, so the map stays the list of Projects that narrow their runtimes.

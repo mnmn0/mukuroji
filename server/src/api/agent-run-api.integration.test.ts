@@ -6348,7 +6348,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(saves).toBe(1)
   })
 
-  test('refuses a start as reached when its mark never finishes writing, within the wait for that write (ADR 0149)', async () => {
+  test('refuses a start as reached whether its mark never finishes writing or fails (ADR 0149)', async () => {
     const { store } = await configureSpentWorkItem(5_000_000, 'started')
     limitTeamCost(store, 5_000_000)
     const settings = await store.getSettings(workspaceId, 'core-team')
@@ -6372,8 +6372,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(Date.now() - askedAt).toBeLessThan(1_000)
     expect(marks).toBe(1)
 
-    // A mark that fails before the wait runs out still reaches the caller, so bounding the wait does
-    // not swallow the failure of a write that answered.
+    // A mark that fails inside the wait leaves the refusal as it was decided: the cost reached the limit
+    // whichever way the write ended, so a throttled mark must not turn the 409 into a retryable 503.
     /**
      * Fails like throttled storage.
      *
@@ -6384,7 +6384,18 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
       workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), 10_000, 30,
-    ))).rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+
+    // The same holds for the Project a mark already in effect records: the mark itself decides, so a
+    // failed record is logged and the next check writes it again.
+    store.markWorkItemCostLimitReached = async () => 'written'
+    expect(await checkCost(store)).toBe('newly-reached')
+    store.recordWorkItemCostLimitProject = async () => {
+      throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+    }
+    await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'another-project', settings, new Date(), 10_000, 30,
+    ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
   })
 
   test('keeps a start whose reads used up the deadline within one total budget for its writes (ADR 0149)', async () => {
