@@ -202,6 +202,19 @@ describe('in-memory dispatch store', () => {
     expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toMatchObject({ dispatchId: dispatch.dispatchId })
     expect(() => store.applyTransactItems([store.createDispatchExchangeItem(dispatch, exchangedAt)])).toThrow(InMemoryTransactionCanceledError)
   })
+
+  test('leaves a later reservation with the same ID to the request that made it', async () => {
+    const store = new InMemoryAgentRunStore()
+    const earlier = dispatchAt()
+    // The earlier reservation and its claim expired; a request with the same key reserved again.
+    const later = dispatchAt({}, new Date('2026-12-16T09:01:00.000Z'))
+    store.applyTransactItems(store.createDispatchItems(later))
+    expect(() => store.applyTransactItems(store.createDispatchFailureItems(earlier, true))).toThrow(InMemoryTransactionCanceledError)
+    expect(() => store.applyTransactItems(store.createDispatchSentItems(earlier, 'org/repo'))).toThrow(InMemoryTransactionCanceledError)
+    expect(() => store.applyTransactItems(store.createDispatchRepositoryItems(earlier, 'org/renamed'))).toThrow(InMemoryTransactionCanceledError)
+    expect(await store.getDispatch('workspace-1', 'core', later.dispatchId)).toEqual(later)
+    expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toMatchObject({ expiresAt: later.exchangeDeadline })
+  })
 })
 
 /**
@@ -328,30 +341,33 @@ describe('DynamoDB dispatch store', () => {
     await expect(store.getDispatchClaim('workspace-1', 'core', 'task-1')).rejects.toMatchObject({ status: 503 })
   })
 
-  test('confirms a dispatch only from sending, with the name the event went to', () => {
+  test('confirms a dispatch only from sending this reservation, with the name the event went to', () => {
     const store = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
     const dispatch = dispatchAt()
     const [update] = store.createDispatchSentItems(dispatch, 'acme/renamed')
     expect(update?.Update).toMatchObject({
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: `agent-dispatch#${dispatch.dispatchId}` },
       UpdateExpression: 'SET #state = :dispatched, #repository = :repository',
-      ConditionExpression: '#state = :sending',
-      ExpressionAttributeValues: { ':dispatched': 'dispatched', ':sending': 'sending', ':repository': 'acme/renamed' },
+      ConditionExpression: '#state = :sending AND #createdAt = :createdAt',
+      ExpressionAttributeValues: {
+        ':dispatched': 'dispatched', ':sending': 'sending', ':repository': 'acme/renamed', ':createdAt': dispatch.createdAt,
+      },
     })
   })
 
-  test('marks a dispatch failed only from sending and deletes the claim only while it names the dispatch', () => {
+  test('marks a dispatch failed only from sending this reservation and deletes only the claim it took', () => {
     const store = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
     const dispatch = dispatchAt()
     const [update, remove] = store.createDispatchFailureItems(dispatch, true)
     expect(update?.Update).toMatchObject({
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: `agent-dispatch#${dispatch.dispatchId}` },
       UpdateExpression: 'SET #state = :failed',
-      ConditionExpression: '#state = :sending',
+      ConditionExpression: '#state = :sending AND #createdAt = :createdAt',
+      ExpressionAttributeValues: { ':createdAt': dispatch.createdAt },
     })
     expect(remove?.Delete).toMatchObject({
-      ConditionExpression: '#dispatchId = :dispatchId',
-      ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId },
+      ConditionExpression: '#dispatchId = :dispatchId AND #expiresAt = :expiresAt',
+      ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId, ':expiresAt': dispatch.exchangeDeadline },
     })
   })
 })

@@ -659,14 +659,17 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const claimKey = key(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
     return [
       this.#register(stateUpdate, {
-        check: (state) => state.dispatches.get(dispatchKey)?.state === 'sending',
+        check: (state) => isSendingReservation(state.dispatches.get(dispatchKey), dispatch),
         apply: (state) => {
           const current = state.dispatches.get(dispatchKey)
           if (current) state.dispatches.set(dispatchKey, { ...current, state: 'failed' })
         },
       }),
       ...(claimDelete === undefined ? [] : [this.#register(claimDelete, {
-        check: (state) => state.dispatchClaims.get(claimKey)?.dispatchId === dispatch.dispatchId,
+        check: (state) => {
+          const claim = state.dispatchClaims.get(claimKey)
+          return claim?.dispatchId === dispatch.dispatchId && claim.expiresAt === dispatch.exchangeDeadline
+        },
         apply: (state) => { state.dispatchClaims.delete(claimKey) },
       })]),
     ]
@@ -692,7 +695,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   createDispatchSentItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
     const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
     return this.#builder.createDispatchSentItems(dispatch, repository).map((item) => this.#register(item, {
-      check: (state) => state.dispatches.get(dispatchKey)?.state === 'sending',
+      check: (state) => isSendingReservation(state.dispatches.get(dispatchKey), dispatch),
       apply: (state) => {
         const current = state.dispatches.get(dispatchKey)
         if (current) state.dispatches.set(dispatchKey, { ...current, state: 'dispatched', repository })
@@ -704,7 +707,10 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   createDispatchRepositoryItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
     const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
     return this.#builder.createDispatchRepositoryItems(dispatch, repository).map((item) => this.#register(item, {
-      check: (state) => state.dispatches.get(dispatchKey)?.repository === dispatch.repository,
+      check: (state) => {
+        const current = state.dispatches.get(dispatchKey)
+        return current?.repository === dispatch.repository && current.createdAt === dispatch.createdAt
+      },
       apply: (state) => {
         const current = state.dispatches.get(dispatchKey)
         if (current) state.dispatches.set(dispatchKey, { ...current, repository })
@@ -1005,4 +1011,16 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
       ...(offset + limit < runs.length ? { nextCursor: String(offset + limit) } : {}),
     }
   }
+}
+
+/**
+ * Reports whether a stored dispatch is the given reservation and still `sending`, as the DynamoDB
+ * conditions on `state` and `createdAt` decide.
+ *
+ * @param stored - Dispatch row as stored, if any.
+ * @param dispatch - Reservation the write was built for.
+ * @returns Whether the write's condition holds.
+ */
+function isSendingReservation(stored: StoredAgentDispatch | undefined, dispatch: StoredAgentDispatch): boolean {
+  return stored?.state === 'sending' && stored.createdAt === dispatch.createdAt
 }
