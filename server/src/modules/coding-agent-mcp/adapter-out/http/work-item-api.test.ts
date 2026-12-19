@@ -508,6 +508,48 @@ test('maps Agent Run problem reasons to stable codes without forwarding remote d
   await expect(scoped.getRun(validRun.runId)).rejects.toMatchObject({ code: 'invalid_response' })
 })
 
+/**
+ * Builds a 409 problem response whose body never finishes, so only the request's own deadline ends the
+ * read of it.
+ *
+ * @param signal - Deadline the request was sent under; the body fails once it aborts.
+ * @returns The response.
+ */
+function problemResponseReadUntilAborted(signal: AbortSignal | null | undefined): Response {
+  const body = new ReadableStream<Uint8Array>({
+    /**
+     * Fails the body once the request's deadline aborts, as a given-up HTTP read does.
+     *
+     * @param controller - Controller of the stream being read.
+     */
+    start(controller) {
+      /** Errors the stream, which rejects the read in flight. */
+      const giveUp = () => { controller.error(new Error('The request was given up.')) }
+      if (signal?.aborted === true) giveUp()
+      else signal?.addEventListener('abort', giveUp, { once: true })
+    },
+  })
+  return new Response(body, { status: 409, headers: { 'Content-Type': 'application/problem+json' } })
+}
+
+test('reports a problem body the request deadline gave up as retryable transport, not as a decided conflict', async () => {
+  // The caller's own bound aborts while the 409 problem body is being read. Without this the problem
+  // reads as empty and the bare 409 would answer as a final, non-retryable conflict.
+  const bound = new AbortController()
+  const abortedByCaller = createAgentWorkItemApi(config, async (_url, init) => {
+    bound.abort()
+    return problemResponseReadUntilAborted(init.signal)
+  })
+  await expect(abortedByCaller.getRun(validRun.runId, bound.signal))
+    .rejects.toMatchObject({ code: 'transport', retryable: true })
+
+  // A timeout takes the same branch: the caller's bound and the request's own 15 second timeout are one
+  // combined signal, and the classification reads only whether that signal aborted.
+  const timedOut = createAgentWorkItemApi(config, async (_url, init) => problemResponseReadUntilAborted(init.signal))
+  await expect(timedOut.getRun(validRun.runId, AbortSignal.timeout(5)))
+    .rejects.toMatchObject({ code: 'transport', retryable: true })
+})
+
 test('explains workflow rule rejections with only validated field pointers', async () => {
   const reject = (status: number, errors: unknown[]) => createAgentWorkItemApi(config, async () => Response.json({
     status, code: status === 403 ? 'forbidden' : 'conflict', retryable: false, detail: 'secret-test-token', errors,

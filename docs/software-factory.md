@@ -335,6 +335,16 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   範囲の終わり（exclusive）は「終了の bucket」と「開始の bucket の次」の大きい方にして、開始と終了が同じ 10 秒の
   bucket に入る短い Run も数える（ADR 0061 の範囲だと空になり、短い Run をいくら重ねても数えない）。多く数えるのは
   終了の bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
+- 数えるのはその Work Item 自身の Run だけで、Work Item の `createdAt` より前に始まった Run は数えない。Work Item の
+  ID は使い回せるためである。Public API の削除は canonical row をそのまま消し、作成はどの経路でも caller の冪等キーか
+  Triage Entry から ID を決める（`web-`・`api-`・`import-`・`triage-`）ので、削除のあとに同じ冪等キーで作り直すと
+  同じ ID の別の Work Item ができ、消えた Work Item の Run はその Run 一覧に残る。Run は開始の新しい順に並ぶので、
+  `createdAt` より前に始まった Run が出た時点で一覧をやめる。どちらの時刻も server が付けた UTC の instant なので
+  文字列の順序が時刻の順序になる。超過の印と位置の行もこの `createdAt` を世代として持ち、世代の違う行は効かない
+  （印の条件付き更新は判定が読んだ世代に対する CAS で、読んだときに印がなければ「印がない」、読んだ世代が自分の
+  世代なら「同じ世代で上限が低い」、違う世代なら「世代が読んだままである」を条件にする。作成時刻の前後は条件に
+  しないので、作り直しをまたいで時計が戻っても後継は印を置き換えられる）。前の Work Item の
+  Run は Run 一覧・分析・Project 予算では今までどおり見える。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
   （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
@@ -408,10 +418,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   みなされ、打ち切った読み取りごとに 3 attempt まで再試行されて、container 共有の再試行 quota 500 を 20 ずつ減らす
   （並列 10 の判定 3 回で 0 になる）。位置の保存と印の書き込みには期限を渡さず（送信中に打ち切ると書けたかどうかが
   分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
-  合計予算（最初の読み取りから「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
+  合計予算（予算を始めた時点から「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
   残りのうち短い方だけ待つ。新しく印を付けるときの通知の宛先の読み取りも期限の外だが、印の書き込みと同じ 1 つの
   待ちの中で待つ。1 回の判定の書き込みは最大 3 件（位置の保存 2 件と、宛先の読み取りを含む印 1 件）だが、
-  合計予算により判定が期限に足すのは 1 件分だけになる。この 12 秒は判定だけの上限で、判定の前の認可と
+  合計予算により判定が期限に足すのは 1 件分だけになる。start・resume・take over は期限を自分のすべての読み取りに
+  渡すので、判定そのものが最初の読み取りから 12 秒で終わる。この 12 秒は判定だけの上限で、判定の前の認可と
   Work Item・settings の読み取りも、判定の後の Run の読み取りと commit も含まないので、request 全体が MCP の
   15 秒（Lambda は 20 秒）に収まる保証ではない。判定の前後の処理が速い request なら、判定が予算を使い切っても
   MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
@@ -435,16 +446,21 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   report の応答がこの判定を書き込みも含めて待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
   判定は次の page を新しく読みにいかず、費用を数える送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
   印を付けない（通知もしない。打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた
-  費用が上限に届いていれば、印とその通知、位置が応答のあとに書かれることがある。
+  費用が上限に届いていれば、印とその通知、位置が応答のあとに書かれることがある。合計予算の 7 秒が区切るのは
+  この書き込みの待ちだけで、判定全体ではない。
   同じキーの report の再送は、Run がまだ `active` で、caller が今その Run に新しい report を送れる
   （Work Item の今の担当者である）なら同じ判定（印と通知を含む）をやり直す。担当を外れた元担当者は保存済みの
   応答だけを受け取り、再送で印を付けることも通知することもできない。やり直す再送は上限のない Team でも
-  Agent settings を1件読む（上限の有無はそれでしか分からない）が、この読み取りも 5 秒の区切りの中にある。
-- 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Work Item に上限がなければ Team manager が Team の上限を
-  上げると、Work Item に上限があれば manager がその上限を上げると、行を消さなくても外れる。印が効いている Work Item は
-  Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直す。
-  この書き直しは「印の上限が読んだときのまま」かつ「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」
-  を条件にする。書き込みには期限がなく、判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
+  Agent settings を1件読む（上限の有無はそれでしか分からない）。この読み取りは期限を張ってから始めるが、
+  読み取り自体に期限は渡っていない（`getSettings` は `abortSignal` を取らない）ので、遅ければ判定は 5 秒の期限も
+  7 秒の合計予算も過ぎてから、打ち切られた期限の下で何も読まずに終わる。応答が待つのは 5 秒までで変わらない。
+- 印は「いまの実効上限 ≤ 印の上限」かつ「印の `workItemCreatedAt` = いまの Work Item の `createdAt`」のあいだだけ
+  効く。Work Item に上限がなければ Team manager が Team の上限を上げると、Work Item に上限があれば manager が
+  その上限を上げると、行を消さなくても外れる。Work Item を同じ ID で作り直したときも外れる。
+  印が効いている Work Item は Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直す。
+  この書き直しは「印の上限が読んだときのまま」「`workItemCreatedAt` が読んだときのまま」かつ
+  「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」を条件にする。書き込みには期限がなく、
+  判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
   Project を持つ遅れた書き込みが、後の判定が書いた移動後の Project を上書きしうるためである。条件で弾かれた
   書き込みは何も書かず、判定は印のとおり `409` で断る（error にはしない）。
 - 印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager に
@@ -455,6 +471,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
+  同じ読み直しで `createdAt` も見て、印の `workItemCreatedAt` と一致する Work Item だけを返す（一致しなければ、
+  印は同じ ID を取る前に削除された Work Item のものなので返さない）。
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
   案内する（best-effort）。Run を読み直せないときは案内しない。MCP 側のこの読み取り（一覧と Run の読み直しの
@@ -482,6 +500,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report
   のあとと同じく位置を残すだけで印も通知もなく、保存は成功させて今の印のとおりに `limited` を返す。
+  判定はすでに読んでいる Work Item の `createdAt` を世代として使うので、印は同じ ID の前任の印を上へ動かさずに
+  置き換え、費用もこの Work Item 自身の Run と位置だけを数える。`limitMicroUsd` は世代を持たないので、
+  Work Item を同じ ID で作り直しても残る。
 - `GET` は Work Item を見られる人（Run の一覧と同じく Workspace の guest を含む）に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
   人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
@@ -492,7 +513,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   判定はそこから読み進める。表示は判定ではないので、予算を使い切っても `503` にせず、そこまでの費用を返す。
   新しい 1,000 件より古い Run があるときか、page の予算を使い切って読み終えていないときは、`spentIsLowerBound` を
   `true` にして費用が下限であることを返す。表示は印を付けず、通知もしない。`PUT` の応答の費用も同じ読み方で、
-  保存のあとの判定が残した位置から読む。
+  保存のあとの判定が残した位置から読む。`limited` も費用も Work Item の `createdAt` の世代だけで決まるので、
+  同じ ID で作り直した Work Item に前任の印も前任の Run の費用も出ない。
 
 ### Definition of Ready
 

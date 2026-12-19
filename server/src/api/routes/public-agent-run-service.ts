@@ -176,6 +176,8 @@ async function requireOwnRun(
   workItemProjectId: string | undefined
   /** Revision of the run's Work Item that was read. */
   workItemRevision: number
+  /** `createdAt` of the run's Work Item, its creation generation for the AI cost check (ADR 0149). */
+  workItemCreatedAt: string
 }> {
   const run = await requireRun(principal, teamId, runId)
   if (run.assigneeUserId !== principal.userKey) throw createAgentRunForbiddenError()
@@ -190,6 +192,7 @@ async function requireOwnRun(
     workItemAssigneeUserId: detail.issue.assigneeUserId,
     workItemProjectId: detail.issue.assignedProjectId,
     workItemRevision: detail.issue.revision,
+    workItemCreatedAt: detail.issue.createdAt,
   }
 }
 
@@ -392,19 +395,26 @@ function resumeStartedAt(previous: StoredAgentRun | undefined, now: Date): strin
 const listReadConcurrency = 10
 
 /**
- * Reads the Project a Work Item is assigned to from the committed Work Item, so a move to another
- * Project or a deletion takes effect immediately.
+ * Reads, from the committed Work Item, the Project that decides who may see its runs and the time it
+ * was created, so a move to another Project and a deletion take effect immediately, and so a Work Item
+ * created under the ID of a deleted one is told apart from it (ADR 0149).
  *
  * @param principal - Authorized reader.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @returns The assigned Project, undefined when unassigned, or null when the Work Item was deleted.
+ * @returns The assigned Project, undefined when unassigned, with the Work Item's creation time; null
+ * when no Work Item holds the ID.
  */
-async function readAssignedProjectId(
+async function readWorkItemProjectAndCreatedAt(
   principal: WorkspacePrincipal,
   teamId: string,
   workItemId: string,
-): Promise<string | undefined | null> {
+): Promise<{
+  /** Project the Work Item is assigned to, or undefined when it has none. */
+  assignedProjectId: string | undefined
+  /** `createdAt` of the Work Item, its creation generation. */
+  createdAt: string
+} | null> {
   try {
     const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
       principal.directoryId,
@@ -412,7 +422,7 @@ async function readAssignedProjectId(
       workItemId,
       { consistentIssueRead: true, includeEvents: false },
     )
-    return detail.issue.assignedProjectId
+    return { assignedProjectId: detail.issue.assignedProjectId, createdAt: detail.issue.createdAt }
   } catch (error) {
     // A deleted Work Item's runs are no longer visible to anyone.
     if (error instanceof ProjectDataError && error.status === 404) return null
@@ -542,7 +552,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
               )
               // The Work Item's AI cost limit is decided here for every transport too (ADR 0149).
               await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
-                workItemId, projectId: current.assignedProjectId, assigneeUserId: current.assigneeUserId,
+                workItemId, workItemCreatedAt: current.createdAt, projectId: current.assignedProjectId,
+                assigneeUserId: current.assigneeUserId,
               }, settings, now)
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
@@ -640,8 +651,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const now = new Date()
       if (filters.workItemId !== undefined) {
         // The claim row is read strongly, so a run started moments ago is found before the index has it.
-        const assignedProjectId = await readAssignedProjectId(principal, teamId, filters.workItemId)
-        if (assignedProjectId === null || !canAccessAssignedProject(principal, permission, assignedProjectId, 'viewer')) {
+        const workItem = await readWorkItemProjectAndCreatedAt(principal, teamId, filters.workItemId)
+        if (workItem === null || !canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer')) {
           return { items: [], hasMore: false }
         }
         const run = await readClaimedRun(principal, teamId, filters.workItemId)
@@ -658,12 +669,12 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         (filters.assigneeUserId === undefined || run.assigneeUserId === filters.assigneeUserId))
       const visible = await mapInOrderWithConcurrency(candidates, listReadConcurrency, async (indexed) => {
         // The indexes can still show a run's state from before it closed, so the run is read again.
-        const [run, assignedProjectId] = await Promise.all([
+        const [run, workItem] = await Promise.all([
           store.getRun(principal.directoryId, teamId, indexed.runId),
-          readAssignedProjectId(principal, teamId, indexed.workItemId),
+          readWorkItemProjectAndCreatedAt(principal, teamId, indexed.workItemId),
         ])
-        if (!run || run.state !== filters.state || assignedProjectId === null) return undefined
-        return canAccessAssignedProject(principal, permission, assignedProjectId, 'viewer') ? run : undefined
+        if (!run || run.state !== filters.state || workItem === null) return undefined
+        return canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer') ? run : undefined
       })
       const items: AgentRun[] = visible.flatMap((run) => run ? [toAgentRun(run, now)] : [])
       return {
@@ -768,11 +779,11 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
      */
     async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId) {
       const principal = await resolveWriter(credential, teamId)
-      const { run, workItemAssigneeUserId, workItemProjectId } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
+      const { run, workItemAssigneeUserId, workItemProjectId, workItemCreatedAt } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
       if (run.state !== 'active' || workItemAssigneeUserId !== principal.userKey) return
       await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
-        workItemId: run.workItemId, projectId: workItemProjectId, assigneeUserId: workItemAssigneeUserId,
+        workItemId: run.workItemId, workItemCreatedAt, projectId: workItemProjectId, assigneeUserId: workItemAssigneeUserId,
       }, async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId))
     },
 
@@ -898,7 +909,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // so agents learn of it from the agent context (ADR 0149). A check still counting only saves how far
       // it read. The report has committed, so the check neither fails it nor holds its response long.
       await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
-        workItemId: run.workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+        workItemId: run.workItemId, workItemCreatedAt: detail.issue.createdAt, projectId: detail.issue.assignedProjectId,
+        assigneeUserId: detail.issue.assigneeUserId,
       }, async () => settings)
       return response
     },
@@ -932,7 +944,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       )
       // A take over starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
       await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
-        workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+        workItemId, workItemCreatedAt: detail.issue.createdAt, projectId: detail.issue.assignedProjectId,
+        assigneeUserId: detail.issue.assigneeUserId,
       }, settings, new Date())
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
@@ -1068,7 +1081,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       )
       // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
       const admission = await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
-        workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+        workItemId, workItemCreatedAt: detail.issue.createdAt, projectId: detail.issue.assignedProjectId,
+        assigneeUserId: detail.issue.assigneeUserId,
       }, settings, new Date())
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
@@ -1221,9 +1235,12 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // Project it is assigned to now; one without a Project is listed for every Team viewer.
       const costLimitedWorkItemIds = await listCostLimitedWorkItemIdsForAgents(
         principal.directoryId, teamId, settings,
-        async (workItemId) => {
-          const assignedProjectId = await readAssignedProjectId(principal, teamId, workItemId)
-          return assignedProjectId !== null && canAccessAssignedProject(principal, permission, assignedProjectId, 'viewer')
+        async (workItemId, workItemCreatedAt) => {
+          const workItem = await readWorkItemProjectAndCreatedAt(principal, teamId, workItemId)
+          // A Work Item created after the marked one was deleted holds its ID but none of its runs, so
+          // its predecessor's mark is not reported for it.
+          return workItem !== null && workItem.createdAt === workItemCreatedAt &&
+            canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer')
         },
       )
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows

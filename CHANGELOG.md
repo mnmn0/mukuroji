@@ -198,6 +198,10 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Fixed
 
+- MCP: `400`・`403`・`409` の problem body の読み取りを request の期限（15 秒、caller がより短い期限を渡したときはそれ）が
+  打ち切ったとき、status だけを根拠に再試行できない `invalid_request`・`forbidden`・`conflict` として返していました。
+  打ち切られた request と同じ再試行できる `transport` で失敗するようになり、agent は status を server の判断と
+  取り違えずに再試行します（#935）。
 - server API: Workspace ID に `#` を含む環境（deploy の既定値 `workspace#production`、Floci の
   `workspace#mukuroji-local`）で、**agent を接続** の表示と自分用 token の発行・認証が 400 で失敗していました。
 
