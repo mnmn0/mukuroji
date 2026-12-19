@@ -85,6 +85,7 @@ function configure() {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId,
+      workItemCreatedAt: '2026-06-08T00:00:00.000Z',
       assigneeUserId: memberKey,
       start: readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop' }),
       credentialId: 'agent-key',

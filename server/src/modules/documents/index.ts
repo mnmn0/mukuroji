@@ -13,6 +13,7 @@ export {
   validateDocumentPayload,
 } from './domain/document-content'
 export * from './domain/document-limits'
+export { readDocumentWorkItemSource } from './domain/work-item-conversion'
 export {
   convertMarkdownToPageBlocks,
   MARKDOWN_PAGE_IMPORT_MAX_LENGTH,

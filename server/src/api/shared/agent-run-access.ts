@@ -60,6 +60,12 @@ export type PreparedPublicWorkItemUpdateExtension = {
   /** Writes committed atomically with the Work Item update. */
   transactItems: AgentRunTransactItem[]
   /**
+   * `createdAt` of the Work Item the extension read, added to the canonical row's condition so that a
+   * Work Item deleted and created again under the same ID cannot take this update. A recreated Work
+   * Item starts at revision 1, so the revision the update fences cannot tell it apart (ADR 0149).
+   */
+  expectedCreatedAt?: string
+  /**
    * Builds the replay receipt from the public Work Item receipt.
    * @param workItem - Allowlisted public Work Item receipt.
    * @returns Exact status and body to replay.

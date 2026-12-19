@@ -335,15 +335,20 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   範囲の終わり（exclusive）は「終了の bucket」と「開始の bucket の次」の大きい方にして、開始と終了が同じ 10 秒の
   bucket に入る短い Run も数える（ADR 0061 の範囲だと空になり、短い Run をいくら重ねても数えない）。多く数えるのは
   終了の bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
-- 数えるのはその Work Item 自身の Run だけで、Work Item の `createdAt` より前に始まった Run は数えない。Work Item の
-  ID は使い回せるためである。Public API の削除は canonical row をそのまま消し、作成はどの経路でも caller の冪等キーか
-  Triage Entry から ID を決める（`web-`・`api-`・`import-`・`triage-`）ので、削除のあとに同じ冪等キーで作り直すと
-  同じ ID の別の Work Item ができ、消えた Work Item の Run はその Run 一覧に残る。Run は開始の新しい順に並ぶので、
-  `createdAt` より前に始まった Run が出た時点で一覧をやめる。どちらの時刻も server が付けた UTC の instant なので
-  文字列の順序が時刻の順序になる。超過の印と位置の行もこの `createdAt` を世代として持ち、世代の違う行は効かない
-  （印の条件付き更新は判定が読んだ世代に対する CAS で、読んだときに印がなければ「印がない」、読んだ世代が自分の
-  世代なら「同じ世代で上限が低い」、違う世代なら「世代が読んだままである」を条件にする。作成時刻の前後は条件に
-  しないので、作り直しをまたいで時計が戻っても後継は印を置き換えられる）。前の Work Item の
+- 数えるのはその Work Item 自身の Run だけである。どの Work Item の Run かは Run 行の `workItemCreatedAt`
+  （Run を作るときに強整合で読んだ Work Item の `createdAt`）で決め、いまの Work Item の `createdAt` と一致する Run
+  だけを数える。Work Item の ID は使い回せるためである。Public API の削除は canonical row をそのまま消し、作成は
+  どの経路でも caller の冪等キーか Triage Entry から ID を決める（`web-`・`api-`・`import-`・`triage-`）ので、
+  削除のあとに同じ冪等キーで作り直すと同じ ID の別の Work Item ができ、消えた Work Item の Run はその Run 一覧に残る。
+  作成と開始は別の Lambda が時刻を付けるので、時刻の前後では世代を決めない（時計がずれると、後継の Run を
+  数え落とすか、前任の費用を後継に数える）。一覧も `createdAt` より前に始まった Run で止めず、読む Run の数
+  （1,000 件）だけで区切る。ID を使い回した Work Item ではその 1,000 件を消えた Work Item の Run と分け合うので、
+  前任の Run が多いと後継の費用はその分の下限になる。超過の印と位置の行もこの `createdAt` を世代として持ち、
+  世代の違う行は効かない（印の条件付き更新は判定が読んだ世代に対する CAS で、読んだときに印がないか自分の世代なら
+  「印がない、または同じ世代で上限が低い」、違う世代なら「世代が読んだままである」を条件にする。作成時刻の前後は
+  条件にしないので、作り直しをまたいで時計が戻っても後継は印を置き換えられる。世代の違う印と位置を置き換える
+  書き込みは、直前に Work Item を強整合で読み直して世代が一致するときだけ送るので、判定の最中に作り直された
+  Work Item の印と位置を前任の判定が消すことはない）。前の Work Item の
   Run は Run 一覧・分析・Project 予算では今までどおり見える。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
@@ -420,12 +425,15 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
   合計予算（予算を始めた時点から「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
   残りのうち短い方だけ待つ。新しく印を付けるときの通知の宛先の読み取りも期限の外だが、印の書き込みと同じ 1 つの
-  待ちの中で待つ。1 回の判定の書き込みは最大 3 件（位置の保存 2 件と、宛先の読み取りを含む印 1 件）だが、
-  合計予算により判定が期限に足すのは 1 件分だけになる。start・resume・take over は期限を自分のすべての読み取りに
-  渡すので、判定そのものが最初の読み取りから 12 秒で終わる。この 12 秒は判定だけの上限で、判定の前の認可と
-  Work Item・settings の読み取りも、判定の後の Run の読み取りと commit も含まないので、request 全体が MCP の
-  15 秒（Lambda は 20 秒）に収まる保証ではない。判定の前後の処理が速い request なら、判定が予算を使い切っても
-  MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
+  待ちの中で待つ。世代の違う行へ書く前の Work Item の読み直しにも期限を渡さず（書き込みを送る時点では
+  期限が切れていることがあり、その下では必ず失敗して使い回した ID の位置を保存できなくなるため）、同じ待ち方で
+  同じ予算から引き、答えないときは世代を確かめられなかったものとして書き込みも通知も送らない。1 回の判定の
+  書き込みは最大 3 件（位置の保存 2 件と、宛先の読み取りを含む印 1 件）だが、合計予算により判定が期限に足すのは
+  1 件分だけになる。start・resume・take over は期限を自分のすべての読み取りに渡し、読み直しも書き込みも同じ
+  予算の終わりを共有するので、判定そのものが最初の読み取りから 12 秒で終わる。この 12 秒は判定だけの上限で、
+  判定の前の認可と Work Item・settings の読み取りも、判定の後の Run の読み取りと commit も含まないので、
+  request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証ではない。判定の前後の処理が速い request なら、
+  判定が予算を使い切っても MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
   数えている途中なら 503。書けていなければ次の判定が同じところから読み直す）、印を
   待ちきれなければ費用は上限に届いたままなので `409` で断る（確かめられた書き込みだけを「新しく付いた印」とする）。
   待つのをやめた書き込みは送られたままで、どれも条件付きなので後から届いても同じ行に収束する。印と通知は
@@ -451,7 +459,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   同じキーの report の再送は、Run がまだ `active` で、caller が今その Run に新しい report を送れる
   （Work Item の今の担当者である）なら同じ判定（印と通知を含む）をやり直す。担当を外れた元担当者は保存済みの
   応答だけを受け取り、再送で印を付けることも通知することもできない。やり直す再送は上限のない Team でも
-  Agent settings を1件読む（上限の有無はそれでしか分からない）。この読み取りは期限を張ってから始めるが、
+  Agent settings を読む（上限の有無はそれでしか分からない）。`getSettings` は Team の設定行と Workspace 既定の行を
+  並列に強整合で読むので、読み取りは1件ではなく2件である。この読み取りは期限を張ってから始めるが、
   読み取り自体に期限は渡っていない（`getSettings` は `abortSignal` を取らない）ので、遅ければ判定は 5 秒の期限も
   7 秒の合計予算も過ぎてから、打ち切られた期限の下で何も読まずに終わる。応答が待つのは 5 秒までで変わらない。
 - 印は「いまの実効上限 ≤ 印の上限」かつ「印の `workItemCreatedAt` = いまの Work Item の `createdAt`」のあいだだけ
@@ -1212,7 +1221,7 @@ AWS の error 本文も出力せず、error 名と `correlationId` だけを返�
 | `AGENT_RUN_LATEST_RUN_INVALID` | `agent-run-latest` row は同じ Work Item の Run を指し、`active` Run があればそれを指す |
 | `AGENT_RUN_WATERMARK_INVALID` | 停滞走査の watermark / resume は `<leaseExpiresAt>#<runId>` で、partition の Run を指し、その Run の lease より後ろにない |
 | `AGENT_RUN_ROW_MALFORMED` / `AGENT_RUN_ROW_UNRECOGNIZED` / `AGENT_RUN_PARTITION_UNRESOLVED` | row が strict reader と同じ形で読め、既知の種類で、partition key が `<workspaceId>#team#<teamId>` |
-| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` | （`--work-items-table` 指定時）`active` Run の Work Item が存在する。削除後に同じ ID で作り直された Work Item に古い Run が残る場合は検出できない（Run と Work Item の世代を結ぶ値がなく、`createdAt` と `startedAt` は別の server の時計なので前後で判定しない） |
+| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` | （`--work-items-table` 指定時）`active` Run の Work Item が存在し、その `createdAt` が Run 行の `workItemCreatedAt`（ADR 0149）と一致する。削除後に同じ ID で作り直された Work Item に古い Run が残る場合も、世代が違うので「削除済み」として検出する（`createdAt` と `startedAt` の前後では判定しない）。Work Item 行に `createdAt` がなければ `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` にする |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | （`--work-items-table` 指定時）`active` Run の Work Item は archive されていない |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | （`--work-items-table` 指定時）Work Item の row の `issueId` が Run と一致し、`archivedAt` があれば時刻として読める |
 
@@ -1234,7 +1243,7 @@ report row と Agent settings の row は件数だけを数え、内容は検査
 | `AGENT_RUN_LATEST_RUN_INVALID` | `active` Run があればその Run、なければ `WorkItemRunIndex` で最も新しい Run を指すよう、`runId = <読んだ値>` 条件で書き直す |
 | `AGENT_RUN_WATERMARK_INVALID` | watermark row を削除する。次の停滞走査は先頭から読み直し、起票済みの Run は Triage の source claim で重複しない |
 | `AGENT_RUN_ROW_MALFORMED` / `AGENT_RUN_ROW_UNRECOGNIZED` / `AGENT_RUN_PARTITION_UNRESOLVED` | 自動の手順はない。書き込んだ経路を特定し、PITR の時点と比べてから個別に直す |
-| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` / `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | Work Item が削除・archive 済みであることを強整合で読み直してから、`AGENT_RUN_ACTIVE_RUN_UNCLAIMED` と同じ 1 つの transaction で Run を `released` として閉じ、revocation row を put し、claim row があれば `runId = <サンプルの runId>` 条件で削除する。Work Item の削除・archive 時と同じ結果になる。解放しなかった削除・archive の経路も特定する |
+| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` / `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | Work Item が削除・archive 済み（または同じ ID の別の世代に替わっていること）を強整合で読み直してから、`AGENT_RUN_ACTIVE_RUN_UNCLAIMED` と同じ 1 つの transaction で Run を `released` として閉じ、revocation row を put し、claim row があれば `runId = <サンプルの runId>` 条件で削除する。Work Item の削除・archive 時と同じ結果になる。解放しなかった削除・archive の経路も特定する |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | 自動の手順はない。Work Items 側の検査（`work-items:integrity`）で row を確かめてから個別に直す |
 
 ## 後続 Phase
