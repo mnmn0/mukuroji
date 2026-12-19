@@ -27,6 +27,7 @@ import {
 import {
   createAuditEventId,
   createMutationAuditEventPut,
+  deriveMutationAuditPartContext,
   getConfiguredAuditTableName,
   type AuditEventEntityType,
   type MutationAuditContext,
@@ -105,6 +106,24 @@ const DISPATCH_FAILURE_AUDIT_SEQUENCE = 1
 
 /** Audit sequence of the event recording that GitHub took the dispatch. */
 const DISPATCH_CONFIRMATION_AUDIT_SEQUENCE = 2
+
+/**
+ * Derives the audit identity of a dispatch's outcome events from its reservation. The reservation
+ * event keeps the Idempotency-Key's own ID, which is what refuses a reused key; the outcome events
+ * are bound to the dispatch that was reserved, so an outcome event of an earlier dispatch with the
+ * same key, kept after its row and reservation event expired, never blocks the outcome of a new one.
+ * Every request that records an outcome of the same dispatch derives the same IDs.
+ *
+ * @param auditContext - Audit context of the request recording the outcome.
+ * @param dispatch - Dispatch whose outcome is recorded.
+ * @returns The audit context of the outcome events.
+ */
+function deriveDispatchOutcomeAuditContext(
+  auditContext: MutationAuditContext,
+  dispatch: StoredAgentDispatch,
+): MutationAuditContext {
+  return deriveMutationAuditPartContext(auditContext, `agent-dispatch-outcome\0${dispatch.dispatchId}\0${dispatch.createdAt}`)
+}
 
 /** What the server read to decide a dispatch, with what the dispatch transaction fences. */
 type AgentDispatchContext = {
@@ -623,7 +642,13 @@ async function explainDispatchCommitFailure(
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   const store = workItemDependencies.agentRuns
-  const recorded = await store.getDispatch(principal.directoryId, teamId, dispatch.dispatchId)
+  let recorded: StoredAgentDispatch | undefined
+  try {
+    recorded = await store.getDispatch(principal.directoryId, teamId, dispatch.dispatchId)
+  } catch {
+    // The reservation may have been written by a concurrent request with the same key.
+    throw createAgentDispatchUnsettledError()
+  }
   if (recorded) return await replayAgentDispatch(recorded, repositoryId, issue.assignedProjectId, auditContext)
   await requireIdempotencyKeyUnused(dispatch, auditContext)
   const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issue.id, 'member')
@@ -758,7 +783,7 @@ async function confirmAgentDispatchSent(
   const sentItems = store.createDispatchSentItems(dispatch, repository)
   const auditPut = createAgentDispatchAuditPut(
     // Dated when GitHub answered, not when the request began, so the trail shows when it was taken.
-    { ...auditContext, occurredAt: new Date().toISOString() },
+    { ...deriveDispatchOutcomeAuditContext(auditContext, dispatch), occurredAt: new Date().toISOString() },
     { ...dispatch, state: 'dispatched', repository },
     'dispatch-confirmed',
     'GitHub took the hand-off of the Work Item to a coding agent on GitHub Actions.',
@@ -907,7 +932,7 @@ async function recordAgentDispatchFailure(
   const store = workItemDependencies.agentRuns
   const auditPut = createAgentDispatchAuditPut(
     // Dated when the failure is recorded, after the reservation.
-    { ...auditContext, occurredAt: new Date().toISOString() },
+    { ...deriveDispatchOutcomeAuditContext(auditContext, dispatch), occurredAt: new Date().toISOString() },
     { ...dispatch, state: 'failed' },
     'dispatch-failed',
     'The hand-off of the Work Item to a coding agent could not be confirmed.',
