@@ -1,0 +1,60 @@
+import type { Meta, StoryObj } from '@storybook/react-vite'
+import { expect, within } from 'storybook/test'
+import { createTranslator } from '../../../shared/i18n/i18n'
+import { planRowFixtures } from '../fixtures'
+import { PlanOutputButtons } from './PlanOutputButtons'
+
+/** Storybook metadata for the plan's export and print buttons. */
+const meta = {
+  args: {
+    printRootRef: { current: null },
+    rows: planRowFixtures,
+    t: createTranslator('ja'),
+    timeline: { startDate: '2026-07-01', endDate: '2026-08-31' },
+    today: '2026-07-22',
+  },
+  component: PlanOutputButtons,
+  decorators: [
+    (Story) => (
+      <main className="bg-[var(--workbench-canvas)] p-6">
+        <Story />
+      </main>
+    ),
+  ],
+  title: 'Application/Plan/PlanOutputButtons',
+} satisfies Meta<typeof PlanOutputButtons>
+
+export default meta
+
+type Story = StoryObj<typeof meta>
+
+/** Table, print, and image buttons for a plan with dated lines. */
+export const WithTimeline: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('plan-export-table-csv')).toBeVisible()
+    await expect(canvas.getByTestId('plan-print-a3')).toBeVisible()
+    await expect(canvas.getByTestId('plan-export-png')).toBeVisible()
+  },
+}
+
+/** Without dated lines there is no timeline, so only the table and print buttons show. */
+export const WithoutTimeline: Story = {
+  args: { timeline: undefined },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('plan-print-a4')).toBeVisible()
+    await expect(canvas.queryByTestId('plan-export-svg')).toBeNull()
+  },
+}
+
+/** While a schedule change is under review, printing waits and says why. */
+export const WhileChanging: Story = {
+  args: { changing: true },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('plan-print-a4')).toBeDisabled()
+    await expect(canvas.getByTestId('plan-print-waiting')).toBeVisible()
+    await expect(canvas.getByTestId('plan-export-table-csv')).toBeEnabled()
+  },
+}

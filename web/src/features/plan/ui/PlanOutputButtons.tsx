@@ -1,0 +1,131 @@
+import { useId, useState, type RefObject } from 'react'
+import type { MessageKey } from '../../../shared/i18n/i18n'
+import { printTaskView, taskViewPrintPapers, type TaskViewPrintPaper } from '../../../shared/ui/viewPrint'
+import { TaskViewExportButtons } from '../../../tasks/ui/TaskViewExportButtons'
+import {
+  downloadTaskGanttImage,
+  TaskGanttImageTooLargeError,
+  type TaskGanttImageFormat,
+} from '../../../tasks/ui/taskGanttImageExport'
+import { createPlanExportTable, createPlanGanttImage } from '../model/planExport'
+import type { PlanDateRange, PlanRow } from '../model/planRows'
+
+/** Props of {@link PlanOutputButtons}. */
+export type PlanOutputButtonsProps = {
+  /** Plan lines in display order, as they are printed and exported. */
+  rows: readonly PlanRow[]
+  /** Dates the timeline covers, when some line has a date. */
+  timeline?: PlanDateRange
+  /** Today as `YYYY-MM-DD`, for the image title and the file names. */
+  today: string
+  /** Root of the plan, which carries `data-print-root="plan"`. */
+  printRootRef: RefObject<HTMLElement | null>
+  /** Translation function for the current locale. */
+  t: (key: MessageKey) => string
+  /**
+   * Whether a schedule change is being made on the timeline. Printing then waits, so the paper
+   * never mixes the proposed dates with the saved plan.
+   */
+  changing?: boolean
+}
+
+const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
+
+/**
+ * Renders the plan's output buttons: the table as CSV or Excel, the plan printed on landscape A3
+ * or A4, and the timeline as a PNG or SVG image. None of them show on paper.
+ *
+ * @param props - Plan lines, timeline, and the print root.
+ * @returns The output buttons.
+ */
+export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false }: PlanOutputButtonsProps) {
+  const [exportingImage, setExportingImage] = useState(false)
+  const [imageError, setImageError] = useState<MessageKey>()
+  const printWaitId = useId()
+  const buttonClass = 'min-h-[36px] rounded-md border border-[var(--workbench-border)] bg-surface px-2.5 text-xs font-semibold text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-60'
+
+  /**
+   * Prints only the plan, zoomed down to the paper width when it is wider. The timeline scrolls
+   * inside its panel on screen and spreads out on paper, so its full width counts too.
+   */
+  const print = (paper: TaskViewPrintPaper) => {
+    const root = printRootRef.current
+    if (!root || changing) return
+    const overflowWidths = [...root.querySelectorAll<HTMLElement>('[data-print-overflow]')].map((element) => element.scrollWidth)
+    printTaskView({ contentWidth: Math.max(root.scrollWidth, ...overflowWidths), paper, root, target: 'plan' })
+  }
+
+  /** Draws the timeline and starts the image download. */
+  const exportImage = async (format: TaskGanttImageFormat) => {
+    if (!timeline) return
+    setExportingImage(true)
+    setImageError(undefined)
+    try {
+      const image = createPlanGanttImage(rows, timeline, today, {
+        title: t('plan.export.imageTitle')
+          .replace('{start}', timeline.startDate)
+          .replace('{end}', timeline.endDate)
+          .replace('{date}', today),
+        labelHeader: t('plan.column.title'),
+      })
+      await downloadTaskGanttImage(image, format, `plan-${today}`)
+    } catch (error) {
+      setImageError(error instanceof TaskGanttImageTooLargeError ? 'plan.export.imageTooLarge' : 'tasks.gantt.exportImageFailed')
+    } finally {
+      setExportingImage(false)
+    }
+  }
+
+  return (
+    <div className="grid gap-1" data-print-hidden="" data-testid="plan-output">
+      <div aria-label={t('plan.export.label')} className="flex flex-wrap items-center gap-2" role="group">
+        <TaskViewExportButtons
+          createTable={() => createPlanExportTable(rows, {
+            wbs: t('plan.column.wbs'),
+            key: t('plan.export.key'),
+            title: t('plan.column.title'),
+            assignee: t('plan.column.assignee'),
+            start: t('plan.export.start'),
+            end: t('plan.export.end'),
+            baselineStart: t('plan.export.baselineStart'),
+            baselineEnd: t('plan.export.baselineEnd'),
+            baselineDelay: t('plan.export.baselineDelay'),
+            pending: t('plan.legend.pending'),
+            pendingMove: t('plan.pending.move'),
+            pendingResize: t('plan.pending.resize'),
+          })}
+          fileBaseName="plan"
+          t={t}
+          testId="plan-export-table"
+        />
+        {taskViewPrintPapers.map((paper) => (
+          <button
+            aria-describedby={changing ? printWaitId : undefined}
+            className={buttonClass}
+            data-testid={`plan-print-${paper}`}
+            disabled={changing}
+            key={paper}
+            onClick={() => print(paper)}
+            type="button"
+          >
+            {t(paper === 'a3' ? 'tasks.gantt.printA3' : 'tasks.gantt.printA4')}
+          </button>
+        ))}
+        {timeline ? imageFormats.map((format) => (
+          <button
+            className={buttonClass}
+            data-testid={`plan-export-${format}`}
+            disabled={exportingImage}
+            key={format}
+            onClick={() => void exportImage(format)}
+            type="button"
+          >
+            {t(format === 'png' ? 'tasks.gantt.exportPng' : 'tasks.gantt.exportSvg')}
+          </button>
+        )) : null}
+      </div>
+      {changing ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-print-waiting" id={printWaitId}>{t('plan.export.printWaiting')}</p> : null}
+      {imageError ? <p className="text-app-meta text-[var(--workbench-danger)]" data-testid="plan-export-image-error" role="alert">{t(imageError)}</p> : null}
+    </div>
+  )
+}
