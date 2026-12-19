@@ -150,11 +150,13 @@ type CostCheckWriteWait = () => number
  * at most one full write wait past its deadline instead of one per write. A start, resume, or take over
  * therefore answers within 12 seconds of its first read, and a check after a report within 7.
  *
- * This bounds the check alone. The request around it, which authorizes the caller and reads the Work
- * Item and the settings before it, and reads the run and commits after it, is not bounded by it, so a
- * request whose work around the check was slow can still outlast the MCP's 15 second request timeout.
- * The budget only keeps the check itself from being the reason: a start that spends all 12 seconds
- * leaves about 3 of those 15 for that work and the response, so the agent can tell a retryable 503 from a 409 instead of losing the answer.
+ * This bounds the check alone, not the request around it. A start, resume, or take over authorizes the
+ * caller and reads the Work Item and the settings before the check, and reads the run and commits after
+ * it; a report authorizes, reads its run, and commits before the check. That work is not bounded here,
+ * so a request whose work around the check was slow can still outlast the MCP's 15 second request
+ * timeout. The budget only keeps the check itself from being the reason: a start that spends all 12
+ * seconds leaves about 3 of those 15 for that work and the response, so the agent can tell a retryable
+ * 503 from a 409 instead of losing the answer.
  *
  * @param timeoutMs - Milliseconds the check's reads may take, the deadline started with them.
  * @param writeTimeoutMs - Milliseconds one write may be waited for while the budget allows it.
