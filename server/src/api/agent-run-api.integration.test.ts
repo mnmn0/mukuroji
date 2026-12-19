@@ -5086,7 +5086,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage, transactions })
     // The mark and the progress this check reads are its own generation's, and this deploy has no audit
-    // table, so the mark announces nothing and neither write needs a transaction with the canonical Work
+    // table (as when nobody is to be told), so the mark announces nothing and neither write needs a transaction with the canonical Work
     // Item row: a mark of another generation that lands on a successor's row limits nobody.
     const own = seedActiveRun(store, 10)
     await usage.recordBatch(workspaceId, own.assigneeUserId, 'own', [createUsageBucket(own, 5_000_000)])
