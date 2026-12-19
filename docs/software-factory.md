@@ -160,6 +160,8 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `agent-settings-mutation#<key hash>` | Agent settings の保存ごとの receipt。同じ key の再送を判定する |
 | table | `directoryTeamId` | `project-agent-policy#<projectId>` | Project ごとに任せてよい agent runtime（ADR 0137）。`revision` の CAS で保存する |
 | table | `directoryTeamId` | `project-agent-policy-mutation#<key hash>` | Project agent policy の保存ごとの receipt。同じ key の再送を判定する |
+| table | `directoryTeamId` | `work-item-cost-limit#<workItemId>` | Work Item ごとの AI 費用上限と超過の印（ADR 0149）。印は条件付き更新で上にだけ動く |
+| table | `directoryTeamId` | `work-item-cost-read#<workItemId>` | Work Item の AI 費用の判定が Run ごとにどこまで usage を読んだか（ADR 0149）。`revision` の条件付き更新で書く |
 | table | `<directoryId>#workspace` | `agent-defaults` | Workspace の Agent 既定値（ADR 0099）。Team 設定の読み取り時に重ねる |
 | table | `<directoryId>#workspace` | `agent-defaults-mutation#<key hash>` | Workspace の Agent 既定値の保存ごとの receipt |
 | `WorkItemRunIndex` | `directoryTeamId#<workItemId>` | `<startedAt>#<runId>` | Work Item 詳細の Run 履歴 |
@@ -287,6 +289,7 @@ Team ごとの設定を Work Item configuration とは別の `agent-settings` co
 | `leaseMinutes` | `30` | 新しい Run の lease。 |
 | `allowTakeoverAfterLeaseExpiry` | `false` | `true` なら停滞 Run を同じ assignee の別 instance が `take_over_task` で引き継げる。 |
 | `resumableStatusIds[]` | `[]` | `active` Run のない Work Item を resume してよい `started` category の status ID（最大 50 件）。`get_next_task` はこの status の Work Item だけを再開候補として示す。空の場合は明示的な resume がどの `started` status でもでき、`get_next_task` は再開候補を示さない。 |
+| `workItemCostLimitMicroUsd` | なし | Work Item 1 件あたりの AI 費用の上限（micro USD、1 セント = 10,000 の倍数、0.01〜1,000,000 USD、ADR 0149）。なしは上限なし。Web の読み取りでは設定を保存できる人（`canManage`）にだけ返す。保存で省略すると保存済みの値を残し、`null` で消す。 |
 | `brief` | なし | Team の agent brief。Markdown、最大 16 KiB。 |
 | `projectBriefs{}` | `{}` | Project ID ごとの brief。Team brief の後に連結して返す。 |
 | `acceptanceCriteriaFieldId` | なし | 受け入れ条件の代替 custom field。 |
@@ -317,6 +320,140 @@ Agent Run の開始・再開・引き継ぎは Public API の application 層 1 
 
 許可の一覧は `GET /v1/agent-context` の `projectAllowedRuntimes`（caller が見られる Project のうち、runtime を絞って
 いる Project だけ）として返し、MCP は `get_configuration` の `agentSettings.projectAllowedRuntimes` に出す。
+
+### Work Item ごとの AI 費用上限
+
+Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で新しい Run を始めない（ADR 0149、#935）。
+上限は Team の Agent settings の `workItemCostLimitMicroUsd` に USD のまま持つ（ADR 0119）。上限のない Team では
+以下の読み取りを何もしない。
+
+- 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage（ADR 0061 と同じ割り当て）の
+  推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めないので、長い Run の
+  新しい usage も数える。1 Run の範囲は開始から終了まで（`active` と停滞の Run は終わりがない）で、member の
+  partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
+  範囲の終わり（exclusive）は「終了の bucket」と「開始の bucket の次」の大きい方にして、開始と終了が同じ 10 秒の
+  bucket に入る短い Run も数える（ADR 0061 の範囲だと空になり、短い Run をいくら重ねても数えない）。多く数えるのは
+  終了の bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
+- 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
+  読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
+  （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
+- 判定は Run ごとに、次に読み始める bucket の開始、その bucket の途中から読み始めるときは直前まで読んだ行の
+  sort key、そこまでに数えた Run の費用を `work-item-cost-read#<workItemId>` 行に残し、次の判定はそこから
+  読み進める。位置は、後ろにまだ行がある page の最後の行（どの instance の行でもよい）に置く。sort key は
+  bucket 開始で始まるので、その行までと、その bucket より前の bucket の行はすべて読んでいる。残せるのは判定の
+  15 分前までに終わった bucket までで（`WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES`）、それを満たす
+  いちばん新しい位置を残す。それより新しい行は毎回読み直す。新しい行には同じ bucket への足し込みや遅れた export がまだ届き、時計が進んだ他の instance は
+  最大 5 分先の行を書くため（最後の page が1行のことや、後ろに行がなくても `LastEvaluatedKey` が返ることがあるので、
+  page の数では幅にならない）。読み直す行は instance と model の組1つで約 120 行なので、20 page の予算を使い切る
+  ことはない。新しい行しかない Run と、1 page に収まり範囲が境目より前に収まらない（終わっていないか終わって間もない）
+  Run は残さないので、そうした Run だけの Work Item では行を書かない。
+  行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
+  二重には数えない。位置の bucket が Run の範囲の外（開始の bucket より前か、計算した範囲の終わり（exclusive）
+  以後）になった Run は、最初から読み直す。usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。
+- page の最後の行の bucket が 15 分前の境目「より前」に始まっていれば、位置にその行の sort key を持たせ、次の判定は
+  `ExclusiveStartKey` でその key の次から読む（読んだ行は読み直さない）。bucket の途中に位置を置けるのは、その
+  bucket への後からの保存が遅れた usage の通し番号を上げ、番号の違う位置が捨てられるからである。境目の bucket
+  そのものには key を持たせず、位置をその bucket の開始に置いて読み直す（判定が page を読む最大 1 分前に受信時刻を
+  取った export は、その bucket に保存しても番号を上げないため）。これで 1 page より多くの行を持つ bucket も
+  1 回の判定が 1 page ずつ進む。sort key は model 名を含んで最大約 470 byte になるので、位置に持たせるのは
+  160 byte（`WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES`）までとし、超える行で切れた bucket では位置を
+  bucket の開始に置く。位置1件は Run ID、bucket 開始、費用、遅れた usage の通し番号、sort key で最大約 300 byte
+  なので、新しい 1,000 件すべての位置が約 301 KB の1行に収まる。行の保存に失敗しても判定の結果はそのまま使う。
+- 終わった Run の範囲（終わりは exclusive）がまるごと 15 分前の境目より前にあり、その範囲を最後まで読み切ったら、
+  位置をその範囲の終わりに sort key なしで置き、費用をその Run の全額にする。範囲のどの bucket も境目より前なので、
+  後からその範囲に入る usage はすべて member の通し番号を上げる。範囲の終わりと一致し sort key を持たない位置だけが
+  この「読み切った」位置で、次の判定はその Run の page を1つも読まずに位置の費用を足す。これで usage が 1 page に
+  収まる Run ばかりの Work Item も、判定のたびに同じ最初の page を読み直さない。範囲の終わりが動いた Run では
+  読み切った位置ではなくなり、その bucket から続きを読むか、位置が範囲の外に出ていれば最初から読み直す。
+- 受信側は、受信時刻に 1 分（受信中に始まった判定の分の余裕）を足した時刻の 15 分前までに終わった bucket（処理中の判定も含め、位置が先へ進んでいるかもしれない bucket）に usage を保存する
+  transaction で、member の usage partition の `#late-usage-sequence` 行の `lateUsageSequence`（遅れた usage の
+  通し番号）に 1 を足す。export receipt と同じ transaction なので、再送された export は番号を上げない（usage の
+  bucket は1 transaction に 98 件まで）。`#` は数字より前に並ぶので、usage の範囲の Query には入らない。行は TTL を
+  持たない（数え直しで保存済みの番号に戻らないように）。判定は page を読む前に、読む Run の member ごとに番号を
+  強整合で読み（行がなければ 0）、位置にそのとき読んだ番号を持たせる。保存済みの位置の番号が今の番号と違えば
+  （番号のない位置も）、位置を捨てて Run を最初から読むので、遅れて保存された usage も次の判定で数える。
+  期限を過ぎた判定は番号も新しく読まず、送信中の番号の読み取りも打ち切る。番号を読めなかった member の Run は位置も
+  usage も使わずに数えている途中とする（番号を 0 とみなして位置を信じない）。
+- 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
+  `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
+  直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。sort key が
+  160 byte を超える行で page が切れる大きな bucket も、1回の判定で読み切れない限り 503 が続く。
+  report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
+- 上限に届いた判定で、終わりのない範囲で読んだ Run があれば、印を付ける前に Run を一覧し直す。その Run が終わって
+  いたか範囲が変わっていれば（同じ instance の他の Work Item の次の Run の usage まで読んだおそれがある）、新しい範囲で
+  1回だけ足し直し、また変わったら数えている途中として扱う（印を付けず、start・resume・take over は 503）。
+- 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
+  届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。15 分より遅れて保存された
+  usage（受信側は 7 日前まで受け付ける）は member の通し番号を上げるので、次の判定で数える。遅れた usage を出し続ける
+  member の Run は毎回最初から読むので、20 page を超える Run があると数え終わるまで 503 が続く。
+- 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
+  （印と位置の行の読み書き、usage・最新 Run の行・Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
+  bucket の開始が 10 秒の境目にない usage 行は、位置に残しても次の判定が読めない壊れた行なので、読み飛ばさず
+  同じ 503 で fail-closed にする。
+- start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
+  `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
+  Team の上限は設定 row の revision の ConditionCheck で守られる。判定の読み取りは 10 秒
+  （`WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS`）で区切る。20 page の予算は各 Run の最初の page と Run の一覧を
+  含まず、Run が 1,000 件あるとその最初の page だけで 5〜10 秒（推定）かかるので、Lambda の 20 秒の timeout で
+  何も答えず位置も残さないより、期限で 503 を返して読んだ分の位置を残す。1 page に収まる Run も、終わっていて
+  範囲が境目より前なら読み切った位置を残すので、再試行のたびに読む Run が減り、数回で判定が出る。
+  期限は最初の読み取り（最新 Run の行）より前に始め、判定が送るすべての読み取り（最新 Run の行、Run の一覧の
+  索引 Query と各 page の Run の強整合の `BatchGetItem`、位置の行、member の通し番号、usage の page）に渡して、
+  AWS SDK の `abortSignal` で送信中の request も打ち切る。打ち切られた読み取りは期限の reason を投げ、判定は 500 ではなく
+  数えている途中として 503 にする（打ち切りは一時障害の判定より先に見る）。期限は reason を付けずに `abort()` する
+  `AbortController` で作る。`AbortSignal.timeout` の `TimeoutError` は SDK の中断 error の `cause` として一時障害と
+  みなされ、打ち切った読み取りごとに 3 attempt まで再試行されて、container 共有の再試行 quota 500 を 20 ずつ減らす
+  （並列 10 の判定 3 回で 0 になる）。位置の保存と印の書き込みには期限を渡さず（送信中に打ち切ると書けたかどうかが
+  分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
+  合計予算（最初の読み取りから「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
+  残りのうち短い方だけ待つ。1 回の判定の書き込みは最大 3 件（位置の保存 2 件と印 1 件）だが、合計予算により
+  判定が期限に足すのは 1 件分だけになる。この 12 秒は判定だけの上限で、判定の前の認可と Work Item・settings の読み取りも、
+  判定の後の Run の読み取りと commit も含まないので、request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証では
+  ない。判定の前後の処理が速い request なら、判定が予算を使い切っても MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
+  数えている途中なら 503。書けていなければ次の判定が同じところから読み直す）、印を
+  待ちきれなければ費用は上限に届いたままなので `409` で断る（確かめられた書き込みだけを「新しく付いた印」とする）。
+  待つのをやめた書き込みは送られたままで、どれも条件付きなので後から届いても同じ行に収束する。
+  Run の一覧自体は索引の page 10 回と
+  page ごとに 1 回の `BatchGetItem`（100 件の key、`ConsistentRead`）10 回、最初の page の最新 Run の読み取り 2 回の
+  合計 22 request で 1〜2 秒（推定）なので期限に収まる。1 件ずつ並列 10 で読み直すと 100 回の往復で 5〜11 秒（推定）に
+  なり、上限に近い Work Item は一覧だけで期限を使い切る。一覧できた Run だけ読んで位置を残す案は
+  採らない（費用は全 Run の合計なので、全部を一覧できない判定は上限未満と決められず、次の判定も最新の Run から
+  一覧し直す）。
+  数えた Run より後に Run が作られていないことは commit まで確かめる。start は Work Item の revision、take over は
+  停滞した Run の claim が条件なので別の Run を挟めない。resume は Work Item の revision を上げないので、費用を
+  数える前に最新 Run の行を読み、commit をその Run で条件づけて、判定のあとに始まって終わった Run を最新として
+  受け入れない（`409 conflict`「request 中に別の Run が始まった」）。
+- Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
+  届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
+  新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
+  report の応答がこの判定を書き込みも含めて待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
+  判定は次の page を新しく読みにいかず、送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
+  印を付けない（打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた費用が上限に
+  届いていれば、印と位置が応答のあとに書かれることがある。同じキーの report の再送は、Run がまだ `active` で、
+  caller が今その Run に新しい report を送れる（Work Item の今の担当者である）なら判定をやり直す。担当を外れた
+  元担当者は保存済みの応答だけを受け取り、再送で印を付けることはできない。やり直す再送は上限のない Team でも
+  Agent settings を1件読む（上限の有無はそれでしか分からない）が、この読み取りも 5 秒の区切りの中にある。
+- 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が上限を上げると、行を消さなくても外れる。
+  印が効いている Work Item は Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直す。
+  この書き直しは「印の上限が読んだときのまま」かつ「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」
+  を条件にする。書き込みには期限がなく、判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
+  Project を持つ遅れた書き込みが、後の判定が書いた移動後の Project を上書きしうるためである。条件で弾かれた
+  書き込みは何も書かず、判定は印のとおり `409` で断る（error にはしない）。
+- `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
+  一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
+  Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
+  MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
+  自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
+  案内する（best-effort）。Run を読み直せないときは案内しない。MCP 側のこの読み取り（一覧と Run の読み直しの
+  両方を合わせて）は 3 秒で区切り、超えたら送信中の request も打ち切って案内なしで report の結果を返す
+  （report は保存済みなので、上限のない Team や古い server でも保存の確認を待たせない）。印の行や印の付いた Work Item の Project の読み取りが
+  どんな理由で失敗しても、3秒の期限を過ぎても、一覧を空にして `agent-context` を返す（開始・再開・引き継ぎは
+  自分で判定するので、候補選定だけが遅れて分かる。保持中の Run や別 Team の候補選定は止めない）。一覧は最大
+  1,000 件で切り、さらに応答全体（UTF-8 の JSON）が MCP が読む上限（2 MiB）から 64 KiB を残した大きさに収まる分だけを
+  載せる（一覧以外の部分は削らない）。
+- 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
+- 行の `limitMicroUsd`（Work Item だけの上限、Team の上限より優先）と `revision` は、manager が Work Item ごとに
+  上限を変える route（ADR 0149 の決定 7）のための項目で、まだ書く経路はない。
 
 ### Definition of Ready
 
@@ -532,7 +669,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /v1/agent-runs/{runId}` | Run 1 件。 |
 | `GET /v1/agent-runs?teamId=&state=&instanceId=&assigneeUserId=&workItemId=` | Team の Run 一覧。`state` は `active`（既定、lease の早い順）または `finished`。`instanceId` は hash 前の値を送り、server が hash して照合する。`workItemId` を指定すると index ではなく claim row を強整合で読み、その Work Item を claim している Run だけを返す（`state=active` のみ）。閲覧できない Work Item の Run は返さない。 |
 | `GET /v1/agent-settings?teamId=` | Team の Agent settings（lease と take over）。MCP の `get_configuration` が使う。 |
-| `GET /v1/agent-context?teamId=` | Ready status、agent brief、Project ごとに許された runtime（`projectAllowedRuntimes`、ADR 0137）。閉じた `AgentSettings` schema を広げないための別 path。MCP の `get_configuration` と `get_next_task` が使う。 |
+| `GET /v1/agent-context?teamId=` | Ready status、agent brief、Project ごとに許された runtime（`projectAllowedRuntimes`、ADR 0137）、AI 費用が上限に届いた Work Item（`costLimitedWorkItemIds`、ADR 0149）。閉じた `AgentSettings` schema を広げないための別 path。MCP の `get_configuration` と `get_next_task` が使う。 |
 | `GET /v1/work-items/{workItemId}/key?teamId=` | Work Item の `ABC-123` 形式の key。閉じた `WorkItem` schema を広げないための別 path。MCP の `get_task` が使い、この path がない古い server や key のない Work Item では key なしとして動く。応答の `createdAt` が取得したタスクと違えば（間に削除と同じ ID での作成があった）、retryable な `conflict` を返す。 |
 | `POST /v1/agent-runs/{runId}/heartbeat` | lease 延長。body は Run 開始時と同じ `instanceId`。 |
 | `POST /v1/agent-runs/{runId}/reports` | 構造化 report と comment の保存。 |
@@ -566,6 +703,7 @@ Run 固有の理由は既存の `conflict` / `forbidden` に対応する problem
 | `409` | `conflict` | `invalid_transition` | start 対象が `backlog` / `unstarted` でない、遷移先が `started` でない、または resume 対象が `started` でない |
 | `409` | `conflict` | `not_ready` | start 対象が Agent settings の Ready 条件を満たさない（Slice 3） |
 | `409` | `conflict` | `not_resumable` | resume 対象の status が Agent settings の `resumableStatusIds` に含まれない |
+| `409` | `conflict` | `cost_limit_exceeded` | start・resume・take over 対象の Work Item の AI 費用が上限に届いている（ADR 0149） |
 | `400` | `validation_failed` | `invalid_artifact_url` | report の URL が許可形式でない |
 
 Run と claim の行が食い違う場合は修復せず `503 temporarily_unavailable` とする。

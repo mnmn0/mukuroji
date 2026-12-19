@@ -5,6 +5,8 @@ export {
   createAgentRunForbiddenError,
   createAgentRunTakeoverDisabledError,
   createAgentRunRuntimeNotAllowedError,
+  createAgentRunCostLimitExceededError,
+  createAgentRunCostStillCountingError,
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
   createAgentUsageUnavailableError,
@@ -47,6 +49,16 @@ export {
   type ResolvedAgentSettings,
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from './domain/agent-run'
+export {
+  coversWorkItemAgentCostRunRange,
+  fitsWorkItemAgentCostCheckpointRecordKey,
+  isWorkItemCostLimitReached,
+  resolveWorkItemCostLimit,
+  workItemAgentCostCheckpointBound,
+  workItemAgentCostRunBucketRange,
+  type WorkItemAgentCostLimit,
+  type WorkItemAgentCostRunCheckpoint,
+} from './domain/work-item-agent-cost-limit'
 export {
   calculateFactoryAnalytics,
   classifyAgentRunOutcomes,

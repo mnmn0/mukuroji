@@ -142,7 +142,7 @@ test('reads Ready statuses and briefs from agent-context alongside the run setti
       return Response.json({
         schemaVersion: 1, teamId: 'team', revision: 4, readyStatusIds: ['ready'], requireAcceptanceCriteria: true,
         acceptanceCriteriaFieldId: 'criteria', brief: 'Run tests.', projectBriefs: { web: 'Use Storybook.' },
-        projectAllowedRuntimes: { web: ['codex'] },
+        projectAllowedRuntimes: { web: ['codex'] }, costLimitedWorkItemIds: ['task-9'],
       })
     }
     return Response.json({ status: 500, code: 'internal_error', retryable: false }, { status: 500 })
@@ -151,11 +151,49 @@ test('reads Ready statuses and briefs from agent-context alongside the run setti
     schemaVersion: 1, teamId: 'team', revision: 4, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, acceptNewRuns: true,
     readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'criteria',
     brief: 'Run tests.', projectBriefs: { web: 'Use Storybook.' }, projectAllowedRuntimes: { web: ['codex'] },
+    costLimitedWorkItemIds: ['task-9'],
   })
   const mismatched = createAgentWorkItemApi(config, async (url) => Response.json(url.pathname === '/api/v1/agent-settings'
     ? { schemaVersion: 1, teamId: 'team', revision: 4, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true }
     : { schemaVersion: 1, teamId: 'other', revision: 4, readyStatusIds: [], projectBriefs: {} }))
   await expect(mismatched.agentSettings()).rejects.toMatchObject({ code: 'invalid_response' })
+})
+
+test('reads the cost-limited tasks from agent-context alone, and none from an older server', async () => {
+  const paths: string[] = []
+  const api = createAgentWorkItemApi(config, async (url) => {
+    paths.push(url.pathname)
+    return Response.json({
+      schemaVersion: 1, teamId: 'team', revision: 4, readyStatusIds: [], projectBriefs: {}, costLimitedWorkItemIds: ['task-9'],
+    })
+  })
+  expect(await api.costLimitedWorkItemIds()).toEqual(['task-9'])
+  expect(paths).toEqual(['/api/v1/agent-context'])
+  const mismatched = createAgentWorkItemApi(config, async () => Response.json({
+    schemaVersion: 1, teamId: 'other', revision: 4, readyStatusIds: [], projectBriefs: {}, costLimitedWorkItemIds: ['task-9'],
+  }))
+  await expect(mismatched.costLimitedWorkItemIds()).rejects.toMatchObject({ code: 'invalid_response' })
+  const older = createAgentWorkItemApi(config, async () => Response.json(
+    { status: 404, code: 'not_found', retryable: false }, { status: 404 },
+  ))
+  expect(await older.costLimitedWorkItemIds()).toEqual([])
+
+  // A caller that bounds its own wait, such as a report building the cost limit notice, hands the read a
+  // signal; it reaches the request, so the read is given up and fails as retryable instead of holding the
+  // caller until the request's own 15 second timeout.
+  const bounded = createAgentWorkItemApi(config, async (_url, init) => {
+    const signal = init.signal ?? undefined
+    if (signal === undefined) throw new Error('The request carries no signal.')
+    if (signal.aborted) throw signal.reason
+    return await new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  })
+  const lookup = new AbortController()
+  setTimeout(() => lookup.abort(), 10)
+  await expect(bounded.costLimitedWorkItemIds(lookup.signal)).rejects.toMatchObject({ code: 'transport', retryable: true })
+  // The run the notice reads next carries the same bound, which is already spent here.
+  await expect(bounded.getRun('run-1', lookup.signal)).rejects.toMatchObject({ code: 'transport', retryable: true })
 })
 
 test('reads acceptance criteria from their endpoint and treats an older server as having none', async () => {

@@ -55,7 +55,7 @@ import {
   type PublicDirectoryService,
   type PublicWorkItemService,
 } from './public-api'
-import { AgentRunError, createAgentRunConflictError, hashAgentInstanceId } from '../agent-runs'
+import { AgentRunError, createAgentRunConflictError, createAgentRunCostStillCountingError, hashAgentInstanceId } from '../agent-runs'
 
 const NOW = new Date('2026-07-18T00:00:00.000Z')
 /** API key expiry one year after the real clock, because key creation rejects an expiry in the past. */
@@ -4381,12 +4381,14 @@ describe('public Agent Run routes', () => {
   test('starts idempotently, hashes the instance ID, and reports a held claim with a stable reason', async () => {
     let starts = 0
     let conflict = false
+    let counting = false
     const { platform, router } = createTestRouter({ agentRuns: createAgentRunService({
       async start(_credential, teamId, workItemId, input) {
         expect([teamId, workItemId]).toEqual(['team-1', 'work-item-1'])
         expect(input.instanceIdHash).toBe(hashAgentInstanceId('laptop-1'))
         expect(JSON.stringify(input)).not.toContain('laptop-1')
         if (conflict) throw createAgentRunConflictError()
+        if (counting) throw createAgentRunCostStillCountingError()
         starts += 1
         return { run: agentRunFixture, workItem: createWorkItem('work-item-1') }
       },
@@ -4409,6 +4411,15 @@ describe('public Agent Run routes', () => {
     expect(await created.json()).toMatchObject({ run: { runId: agentRunFixture.runId } })
     expect((await send('start-1')).headers.get('Idempotency-Replayed')).toBe('true')
     expect(starts).toBe(1)
+    // A start whose Work Item AI cost is still being counted can be retried with the same key.
+    counting = true
+    const stillCounting = await send('start-counting')
+    expect(stillCounting.status).toBe(503)
+    expect(stillCounting.headers.get('Retry-After')).toBe('5')
+    expect(await stillCounting.json()).toMatchObject({ code: 'temporarily_unavailable', retryable: true })
+    counting = false
+    expect((await send('start-counting')).status).toBe(201)
+    expect(starts).toBe(2)
     conflict = true
     const held = await send('start-2')
     expect(held.status).toBe(409)

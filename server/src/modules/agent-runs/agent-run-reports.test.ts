@@ -7,7 +7,7 @@ import {
   PUBLIC_API_OPENAPI_DOCUMENT,
   isAgentRunArtifactUrl,
 } from '@mukuroji/contracts'
-import { GetCommand, QueryCommand, TransactWriteCommand, type UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDbAgentRunStore, type AgentRunDocumentClient } from './adapter-out/dynamodb/agent-run-store'
 import { InMemoryAgentRunStore } from './adapter-out/in-memory/agent-run-store'
 import { createActiveAgentRun, readStartAgentRunRequest, type StoredAgentRun } from './domain/agent-run'
@@ -87,7 +87,7 @@ function createReport(run: StoredAgentRun, overrides: Partial<StoredAgentRunRepo
  * @returns Fake client and the captured commands.
  */
 function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient['send']>>> = []) {
-  const commands: Array<GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand> = []
+  const commands: Parameters<AgentRunDocumentClient['send']>[0][] = []
   const client: AgentRunDocumentClient = {
     async send(command) {
       commands.push(command)

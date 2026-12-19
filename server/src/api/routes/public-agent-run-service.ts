@@ -63,6 +63,12 @@ import {
 } from '../shared/agent-run-access'
 import { workItemDependencies } from '../shared/app-dependencies'
 import {
+  checkWorkItemAgentCostLimitAfterReport,
+  enforceWorkItemAgentCostLimit,
+  fitCostLimitedWorkItemIds,
+  listCostLimitedWorkItemIdsForAgents,
+} from '../shared/agent-run-cost-limit'
+import {
   createCollaborationCommentAuthorizationConditionChecks,
   createTeamIssueAutomaticWatcherCandidates,
 } from '../shared/collaboration-access'
@@ -534,6 +540,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
               const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
                 principal.directoryId, teamId, current.assignedProjectId, input.runtime,
               )
+              // The Work Item's AI cost limit is decided here for every transport too (ADR 0149).
+              await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, workItemId, current.assignedProjectId, settings, now)
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
               // fails this start if another run starts meanwhile.
@@ -745,11 +753,25 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       })
     },
 
-    /** Rechecks ownership and the requested Project before a report receipt replays. */
+    /**
+     * Rechecks ownership and the requested Project before a report receipt replays. While the run is
+     * still active, the AI cost check that follows a report runs again (ADR 0149), so a mark the first
+     * check could not place is placed once the retry of the report finds the cost at the limit.
+     *
+     * Reading the stored response back and changing the Work Item's admission state are kept apart: the
+     * check only runs for a caller who could send a new report for this run now, which a report also
+     * requires the Work Item to be assigned to. A former assignee of a reassigned Work Item still
+     * receives the response of the report they did send, and places no mark with it.
+     */
     async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId) {
       const principal = await resolveWriter(credential, teamId)
-      const { workItemProjectId } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
+      const { run, workItemAssigneeUserId, workItemProjectId } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
+      if (run.state !== 'active' || workItemAssigneeUserId !== principal.userKey) return
+      await checkWorkItemAgentCostLimitAfterReport(
+        principal.directoryId, teamId, run.workItemId, workItemProjectId,
+        async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
+      )
     },
 
     /** Saves a structured report, its comment, and the run's renewed lease in one transaction. */
@@ -829,9 +851,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         comment: { id: commentId, actorUserId: principal.userKey, body, createdAt },
         run: toAgentRun(reported, now),
       }
-      const notification = selectAgentRunReportNotification(
-        await store.getSettings(principal.directoryId, teamId), report.kind, detail.issue.assignedProjectId,
-      )
+      const settings = await store.getSettings(principal.directoryId, teamId)
+      const notification = selectAgentRunReportNotification(settings, report.kind, detail.issue.assignedProjectId)
       // The comment write conditions on the Work Item's current Project.
       const auditPut = createAgentRunAuditPut(
         auditContext, reported, 'reported', `Agent Run saved a ${report.kind} report.`,
@@ -871,6 +892,12 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       await projectWorkspaceSearchDocumentBestEffort(() => createCommentSearchDocument(
         principal.directoryId, teamId, detail.issue, comment,
       ), 'Agent Run report comment creation')
+      // The run keeps going, but once its Work Item's AI cost reached the limit the Work Item is marked,
+      // so agents learn of it from the agent context (ADR 0149). A check still counting only saves how far
+      // it read. The report has committed, so the check neither fails it nor holds its response long.
+      await checkWorkItemAgentCostLimitAfterReport(
+        principal.directoryId, teamId, run.workItemId, detail.issue.assignedProjectId, async () => settings,
+      )
       return response
     },
 
@@ -900,6 +927,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // A take over starts a run of the caller's runtime, so the Project's allowlist applies (ADR 0137).
       const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
+      )
+      // A take over starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
+      await enforceWorkItemAgentCostLimit(
+        principal.directoryId, teamId, workItemId, detail.issue.assignedProjectId, settings, new Date(),
       )
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
@@ -1033,6 +1064,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
+      // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
+      const admission = await enforceWorkItemAgentCostLimit(
+        principal.directoryId, teamId, workItemId, detail.issue.assignedProjectId, settings, new Date(),
+      )
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
       if (holder) throw createAgentRunConflictError(describeHoldingRun(holder, new Date()), '/instanceId')
@@ -1040,6 +1075,14 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // link names the run that really came last. A Work Item whose runs all predate that record falls back
       // to the history index, which is settled for runs that old.
       const latestRunId = await store.getLatestRunId(principal.directoryId, teamId, workItemId)
+      // A resume leaves the Work Item's revision alone, so only this record fences the run history the
+      // cost check counted: a run that started and closed while the cost was counted spent an amount no
+      // page of that check read, and this resume must not adopt it as the run it follows (ADR 0149). A
+      // start is fenced by the Work Item's revision instead, and a take over by the claim of the stalled
+      // run it supersedes, so neither can have a run slipped in after its own check.
+      if (admission.counted && admission.latestRunId !== latestRunId) {
+        throw new AgentRunError('conflict', 'Another run started on the Work Item during the request. Reload the task and retry.')
+      }
       const previous = latestRunId === undefined
         ? (await store.listWorkItemRuns(principal.directoryId, teamId, workItemId, undefined, 1)).runs[0]
         : await store.getRun(principal.directoryId, teamId, latestRunId)
@@ -1162,7 +1205,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       }
     },
 
-    /** Reads the Ready statuses, briefs, and Project runtime policies for a Team the caller can see. */
+    /** Reads the Ready statuses, briefs, Project runtime policies, and cost-limited Work Items for a Team the caller can see. */
     async getContext(credential, teamId) {
       const principal = await resolveReader(credential, teamId)
       const permission = await requireTeamPermission(principal, teamId, 'viewer')
@@ -1172,13 +1215,23 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       ])
       const settings = withVisibleProjectBriefs(principal, permission, resolved)
       const brief = resolveTeamAgentBrief(settings)
+      // Like the run listings, a cost-limited Work Item is listed only when the caller can view the
+      // Project it is assigned to now; one without a Project is listed for every Team viewer.
+      const costLimitedWorkItemIds = await listCostLimitedWorkItemIdsForAgents(
+        principal.directoryId, teamId, settings,
+        async (workItemId) => {
+          const assignedProjectId = await readAssignedProjectId(principal, teamId, workItemId)
+          return assignedProjectId !== null && canAccessAssignedProject(principal, permission, assignedProjectId, 'viewer')
+        },
+      )
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows
       // every runtime is left out, so the map stays the list of Projects that narrow their runtimes.
       const projectAllowedRuntimes = Object.fromEntries(policies
         .filter((policy) => policy.allowedRuntimes.length > 0 &&
           canAccessAssignedProject(principal, permission, policy.projectId, 'viewer'))
         .map((policy) => [policy.projectId, policy.allowedRuntimes]))
-      return {
+      // The list may only take the room the rest of the context leaves in the MCP's response limit.
+      return fitCostLimitedWorkItemIds({
         schemaVersion: settings.schemaVersion,
         teamId: settings.teamId,
         revision: settings.revision,
@@ -1191,7 +1244,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         ...(brief === undefined ? {} : { brief }),
         projectBriefs: settings.projectBriefs,
         projectAllowedRuntimes,
-      }
+        costLimitedWorkItemIds: [],
+      }, costLimitedWorkItemIds)
     },
   }
 }

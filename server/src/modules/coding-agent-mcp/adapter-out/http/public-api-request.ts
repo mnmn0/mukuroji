@@ -39,6 +39,7 @@ const reasonMessages: Record<(typeof AGENT_RUN_PROBLEM_REASONS)[number], string>
   invalid_artifact_url: 'An artifact url is not an https URL without credentials. Nothing was saved; fix the link and report again with a new idempotencyKey.',
   not_resumable: 'This task is not in a status the Team allows agents to resume from (agentSettings.resumableStatusIds in get_configuration). Do not continue it; ask the user.',
   runtime_not_allowed: 'The task\'s Project does not allow your runtime to run agents (projectAllowedRuntimes in get_configuration lists the runtimes it allows). Do not retry and do not change MUKUROJI_MCP_AGENT_RUNTIME; tell the user, who can change the Project\'s agent policy.',
+  cost_limit_exceeded: 'This task reached its AI cost limit, so no new Agent Run can start on it. Do not retry; tell the user, because a manager can raise the limit. Pick another task with get_next_task.',
   not_ready: 'This task is not ready for agents: the Team has stopped accepting new Agent Runs (agentSettings.acceptNewRuns is false in get_configuration), it is not in a Ready status, or the Team requires acceptance criteria and the task has none (check get_task and the agentSettings acceptance criteria field in get_configuration). Do not start it; pick another task with get_next_task or ask the user.',
 }
 
@@ -119,6 +120,8 @@ export type PublicApiConnection = {
  * - `key`: `Idempotency-Key` header value, required by the API for mutations.
  * - `query`: query parameters; `undefined` values are left out.
  * - `maxResponseBytes`: largest response body to read, 2 MiB when omitted.
+ * - `signal`: gives the request up before its own 15 second timeout, for a read whose caller bounds it
+ *   more tightly; a request it stops fails as retryable `transport`, like a timed-out one.
  * Returns the parsed response body, typed by `schema`.
  */
 export type PublicApiRequest = <T>(
@@ -129,6 +132,7 @@ export type PublicApiRequest = <T>(
   key?: string,
   query?: Record<string, string | number | undefined>,
   maxResponseBytes?: number,
+  signal?: AbortSignal,
 ) => Promise<T>
 
 /** Largest successful response body the requester reads by default. */
@@ -155,7 +159,7 @@ export function createPublicApiRequest(
   }
 
   /** Sends a bounded public API request without following credential-bearing redirects. */
-  return async function request<T>(path: string, schema: z.ZodType<T>, method = 'GET', body?: unknown, key?: string, query: Record<string, string | number | undefined> = {}, maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES): Promise<T> {
+  return async function request<T>(path: string, schema: z.ZodType<T>, method = 'GET', body?: unknown, key?: string, query: Record<string, string | number | undefined> = {}, maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES, signal?: AbortSignal): Promise<T> {
     const url = new URL(`/api/v1/${path}`, origin)
     if (config.teamId !== undefined) url.searchParams.set('teamId', config.teamId)
     for (const [name, value] of Object.entries(query)) {
@@ -163,7 +167,9 @@ export function createPublicApiRequest(
     }
     try {
       const response = await fetcher(url, {
-        method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+        // The caller's own bound only shortens the request's timeout; it never lengthens it.
+        method, redirect: 'error',
+        signal: signal === undefined ? AbortSignal.timeout(15_000) : AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         headers: {
           Authorization: `Bearer ${config.token}`, Accept: 'application/json',
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),

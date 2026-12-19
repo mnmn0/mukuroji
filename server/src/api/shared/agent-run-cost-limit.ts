@@ -1,0 +1,915 @@
+import {
+  coversWorkItemAgentCostRunRange,
+  createAgentRunCostLimitExceededError,
+  createAgentRunCostStillCountingError,
+  fitsWorkItemAgentCostCheckpointRecordKey,
+  isWorkItemCostLimitReached,
+  resolveWorkItemCostLimit,
+  type StoredAgentRun,
+  workItemAgentCostCheckpointBound,
+  workItemAgentCostRunBucketRange,
+  type WorkItemAgentCostRunCheckpoint,
+} from '../../modules/agent-runs'
+import type { AgentContext, AgentSettings } from '@mukuroji/contracts'
+import { mapInOrderWithConcurrency } from './agent-run-access'
+import { workItemDependencies } from './app-dependencies'
+
+/**
+ * Largest number of a Work Item's runs, newest first, whose cost counts toward its AI cost limit
+ * (ADR 0149). Older runs are not read, so the cost is a lower bound past this many runs.
+ */
+export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
+
+/**
+ * Usage pages past each run's first page that one check reads, across all of the Work Item's runs
+ * (ADR 0149). The run cap bounds the queries, one per run. The pages past a run's first grow with the
+ * length of its time range and with the member's other instances, whose rows share the range, so this
+ * budget bounds them. A full page is 1 MB: about 1,700 usage rows of about 600 bytes, or 4.7 hours of
+ * one instance and model at one row per 10 seconds. Twenty pages cover about 4 more days of one
+ * instance and model, or a day of four. At an estimated 50 to 100 ms a page on the 512 MB API Lambda,
+ * reading all of them one after another takes 1 to 2 seconds, well under the Lambda's 20 second
+ * timeout. A check that spends the budget under the limit saves how far it read, and the next check
+ * reads on from there.
+ */
+export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
+
+/**
+ * Milliseconds a run's report waits for the AI cost check that follows it, its writes included (ADR
+ * 0149). The report has already committed, so past this the response goes out without the check, which
+ * asks for no further page and gives up the reads in flight, well before the API Lambda's 20 second
+ * timeout. Writes the check sends near this deadline may still run after the response; the check's own
+ * total budget stops it waiting for them within 7 seconds of its first read. The report's own work
+ * before the check lies outside both.
+ */
+export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
+
+/**
+ * Milliseconds a start, resume, or take over waits for its AI cost check (ADR 0149). Unlike the page
+ * budget, which only bounds the pages past each run's first, this bounds the whole check: the run
+ * listing and one page per run lie outside that budget, so a Work Item at the cap of
+ * {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs sends 1,000 first-page queries, 100 after another at a
+ * concurrency of ten, which at an estimated 50 to 100 ms a query take 5 to 10 seconds, plus 1 to 2
+ * seconds to list the runs. It bounds the reads in flight as well, which is why it starts before the
+ * first of them: a query the check is waiting on is given up here, so one slow read cannot push the
+ * answer past it. Past this the run is refused as still counting, with the progress of the runs read
+ * saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing and save
+ * nothing. The writes lie outside the deadline, and {@link startCostCheckWriteWait} bounds them with it
+ * in one total budget of 12 seconds, so they add at most one write wait rather than one per write. Each
+ * finished run whose range ended before the margin bound, and which the check read to that end, is saved
+ * as read, so the next check sends no query for it and the retries reach a verdict.
+ *
+ * The listing of the runs, which every retry repeats from the newest run, fits well inside this: a Work
+ * Item at the run cap reads ten index pages of 100 runs one after another, and re-reads each page's runs
+ * strongly with one `BatchGetItem` request of that page's 100 keys, so the whole listing sends 22
+ * requests (ten index queries, ten batch reads, and the two reads of the newest run on the first page),
+ * which at the same estimate take about 1 to 2 seconds. Re-read one run at a time, ten in flight, the
+ * same 1,000 runs would take 100 rounds of reads on top of the index pages, about 5 to 11 seconds, and a
+ * Work Item near the run cap could spend its whole deadline listing without ever reaching a verdict.
+ * A listing that alone outlasted the deadline could not be helped by reading the runs it did list:
+ * the cost is the sum over every run, so a check that cannot list them all can never answer `under`, and
+ * the next listing starts from the newest run again.
+ */
+export const WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS = 10_000
+
+/**
+ * Milliseconds the AI cost check waits for one of its writes: the saved reading progress, the Project
+ * recorded with a mark already in effect, and a new mark (ADR 0149). The reads are bounded by the
+ * check's own deadline, which the writes do not carry, so without this a write that never answers would
+ * hold back the 503 of a start, resume, or take over until the API Lambda's 20 second timeout, which
+ * answers nothing at all. One check sends at most three writes, since the confirmation round saves the
+ * progress a second time, and {@link startCostCheckWriteWait} narrows each wait to what is left of the
+ * check's total budget, so the three add at most this one wait to the check's deadline rather than three.
+ * It is a wait, not a deadline: the write is given no signal, so one this check stopped waiting for may
+ * still land, which is safe because every one of them is conditional and holds only what was read. Two
+ * seconds leave the document client room for its own retries of a throttled write, which a shorter wait
+ * would abandon.
+ */
+export const WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS = 2_000
+
+/** Runs read in one page of a Work Item's run history. */
+const runPageSize = 100
+
+/** Concurrent usage reads while a Work Item's cost is added up. */
+const usageReadConcurrency = 10
+
+/**
+ * Tells whether a read of the check failed because the check's own deadline stopped it. Every store
+ * read the check passes the signal to reports a stopped read as the signal's own reason, so a stop is
+ * told apart from a failure of the read itself by identity, not by the name of an SDK error.
+ *
+ * @param error - Value the read threw.
+ * @param signal - Deadline the read was given, if any.
+ * @returns True when the deadline stopped the read.
+ */
+function isStoppedByDeadline(error: unknown, signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true && error === signal.reason
+}
+
+/**
+ * Waits a bounded time for one write of a cost check. The write carries no signal of its own, so a write
+ * this wait gave up on may still land later; every write of the check is conditional and holds only what
+ * the check read, so a late one converges on the same row (ADR 0149).
+ *
+ * @param write - The write in flight.
+ * @param timeoutMs - Milliseconds to wait for it.
+ * @returns The write's result once it answered in time, or that it did not.
+ * @throws Whatever the write rejected with, when it failed before the wait ran out.
+ */
+async function waitForCostCheckWrite<T>(
+  write: Promise<T>,
+  timeoutMs: number,
+): Promise<{ written: true; value: T } | { written: false }> {
+  // The wait is given up before the write is, so a failure that arrives after it would otherwise be an
+  // unhandled rejection. The race still reports a failure that arrives before the wait ran out.
+  void write.catch((): undefined => undefined)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      write.then((value): { written: true; value: T } => ({ written: true, value })),
+      new Promise<{ written: false }>((resolve) => {
+        timer = setTimeout(() => resolve({ written: false }), timeoutMs)
+      }),
+    ])
+  } finally {
+    // The wait ended, so no timer outlives the request.
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * How long a check's next write may be waited for, read anew before each write, since the time left in
+ * the check's total budget shrinks as the writes are sent.
+ */
+type CostCheckWriteWait = () => number
+
+/**
+ * Starts the total budget of one AI cost check, its reads and its writes together, and returns how long
+ * each write may be waited for under it (ADR 0149). The budget is the check's read deadline plus one
+ * write wait, measured from here, which is the moment the deadline starts: the reads end at the deadline
+ * at the latest, and the writes that follow are waited for only while the budget lasts, so a check sends
+ * at most one full write wait past its deadline instead of one per write. A start, resume, or take over
+ * therefore answers within 12 seconds of its first read, and a check after a report within 7.
+ *
+ * This bounds the check alone, not the request around it. A start, resume, or take over authorizes the
+ * caller and reads the Work Item and the settings before the check, and reads the run and commits after
+ * it; a report authorizes, reads its run, and commits before the check. That work is not bounded here,
+ * so a request whose work around the check was slow can still outlast the MCP's 15 second request
+ * timeout. The budget only keeps the check itself from being the reason: a start that spends all 12
+ * seconds leaves about 3 of those 15 for that work and the response, so the agent can tell a retryable
+ * 503 from a 409 instead of losing the answer.
+ *
+ * @param timeoutMs - Milliseconds the check's reads may take, the deadline started with them.
+ * @param writeTimeoutMs - Milliseconds one write may be waited for while the budget allows it.
+ * @returns How long the next write may be waited for: the per-write wait, what is left of the budget, or
+ * zero once it is spent, whichever is least.
+ */
+function startCostCheckWriteWait(timeoutMs: number, writeTimeoutMs: number): CostCheckWriteWait {
+  const endsAt = Date.now() + timeoutMs + writeTimeoutMs
+  return () => Math.max(0, Math.min(writeTimeoutMs, endsAt - Date.now()))
+}
+
+/** Deadline a check runs under: the signal its reads carry and the timer that fires it. */
+type CostCheckDeadline = {
+  /** Aborted once the deadline passes, with a reason the AWS SDK does not retry. */
+  signal: AbortSignal
+  /** Stops the timer once the work under the deadline ended, so no timer outlives the request. */
+  clear: () => void
+}
+
+/**
+ * Starts a check's deadline, aborted with a reason the AWS SDK treats as final rather than transient.
+ *
+ * `AbortSignal.timeout` aborts with a `TimeoutError`, which the SDK's abort error carries as its
+ * `cause` and the retry classification reads through the cause chain as a transient failure. Each read
+ * the deadline gave up was then retried to the SDK's three attempts: the retries reach no server, since
+ * the request handler refuses a request whose signal is already aborted, but they add their backoff to
+ * the answer and take 20 of the 500 units of the retry quota that the document client shares across the
+ * Lambda container. A check that gave up ten reads at once, its read concurrency, took 200 of them, so a
+ * third stopped check left the container with no retries for any request until later reads earned the
+ * quota back. An `AbortController` aborted with no reason gives an `AbortError` with no transient cause,
+ * which the SDK gives up on after its first attempt without touching the quota. The reason still
+ * identifies the stop: every read reports it unchanged, so {@link isStoppedByDeadline} tells a stop from
+ * a failure of the read itself.
+ *
+ * @param timeoutMs - Milliseconds the work under the deadline may take.
+ * @returns The signal the reads carry and the clear of the timer behind it.
+ */
+function startCostCheckDeadline(timeoutMs: number): CostCheckDeadline {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  return { signal: controller.signal, clear: () => clearTimeout(timer) }
+}
+
+/**
+ * Comparison of a Work Item's AI cost with its limit: no limit applies or the cost is under it, the
+ * cost reached it and this check placed a new mark, the cost reached it and the mark was already
+ * there, or the cost is not settled yet (`counting`): the cost read so far is under the limit but the
+ * page budget stopped the read before every run was read to its end, or the cost reached the limit but
+ * the ranges of open runs kept changing while it was being confirmed. A check that is still counting
+ * saved how far it read, so the next check reads on from there.
+ */
+export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached' | 'counting'
+
+/**
+ * Lists a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param signal - Stops the listing before its next page once aborted, and the page in flight with it.
+ * @returns The runs, newest first.
+ * @throws The signal's reason once it is aborted, since a partial listing would drop the progress of
+ * the runs it left out.
+ */
+async function listCostedWorkItemRuns(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  signal: AbortSignal | undefined,
+): Promise<StoredAgentRun[]> {
+  const runs: StoredAgentRun[] = []
+  let cursor: string | undefined
+  do {
+    signal?.throwIfAborted()
+    const page = await workItemDependencies.agentRuns.listWorkItemRuns(
+      directoryId, teamId, workItemId, cursor, Math.min(runPageSize, WORK_ITEM_AGENT_COST_MAX_RUNS - runs.length), signal,
+    )
+    runs.push(...page.runs)
+    cursor = page.nextCursor
+  } while (cursor !== undefined && runs.length < WORK_ITEM_AGENT_COST_MAX_RUNS)
+  return runs
+}
+
+/**
+ * Compares the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs with
+ * a limit, and confirms a cost that reached it. An active or stalled run's range has no end, so a run
+ * that ended after it was listed may have been read past its end, into the usage of its member's next
+ * run of the same instance, which may be on another Work Item. When the cost reached the limit, the
+ * runs are listed again; if a run that had no end then has one, or its range changed, the cost is added
+ * up once more from the new ranges. If the ranges changed again, the reading is not trusted and the
+ * check is still counting. A cost under the limit needs no confirmation, since a range read too long
+ * only adds cost.
+ *
+ * Saved progress stays consistent with a range that later ended: a checkpoint holds only the cost of
+ * the rows it covers, and one whose bucket falls outside the run's range, a checkpoint that covered a
+ * range ending elsewhere included, is dropped, so the run is read from its start.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
+ * @param now - Time of the check, recorded with the saved progress.
+ * @param signal - Once aborted, no further page is read, as when the page budget is spent.
+ * @param writeWait - How long each addition waits for its saved progress, under the check's total budget.
+ * @returns `reached` once the cost reached the limit with confirmed ranges, `under` when every run was
+ * read to its end under it, and `counting` when the page budget or the signal stopped the read under it
+ * or the ranges kept changing.
+ */
+async function compareWorkItemAgentCost(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  limitMicroUsd: number,
+  now: Date,
+  signal: AbortSignal | undefined,
+  writeWait: CostCheckWriteWait,
+): Promise<'under' | 'reached' | 'counting'> {
+  let runs = await listCostedWorkItemRuns(directoryId, teamId, workItemId, signal)
+  // Both additions share one page budget, so a confirmed check reads no more pages than any other.
+  const budget = { followUpPagesLeft: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES }
+  for (let confirmations = 0; ; confirmations += 1) {
+    const comparison = await addUpWorkItemAgentCost(directoryId, teamId, workItemId, runs, limitMicroUsd, now, budget, signal, writeWait)
+    if (comparison !== 'reached' || !runs.some((run) => run.finishedAt === undefined)) return comparison
+    if (signal?.aborted === true) return 'counting'
+    const listed = await listCostedWorkItemRuns(directoryId, teamId, workItemId, signal)
+    if (!hasOpenRangeChanged(runs, listed)) return 'reached'
+    if (confirmations > 0) return 'counting'
+    runs = listed
+  }
+}
+
+/**
+ * Tells whether a run that had no end when it was listed has ended or changed its range since.
+ *
+ * @param before - Runs as the cost was added up from them.
+ * @param after - The same Work Item's runs listed again.
+ * @returns True when a run listed without an end is missing from the new listing or has another range.
+ */
+function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]): boolean {
+  const ranges = new Map(after.map((run) => [run.runId, workItemAgentCostRunBucketRange(run)]))
+  return before.some((run) => {
+    if (run.finishedAt !== undefined) return false
+    const range = ranges.get(run.runId)
+    return range === undefined || range.until !== undefined || range.from !== workItemAgentCostRunBucketRange(run).from
+  })
+}
+
+/**
+ * Adds up the estimated AI cost of a Work Item's listed runs and compares it with a limit. Each run's
+ * usage is attributed like the Work Item's run list (ADR 0061), but over
+ * {@link workItemAgentCostRunBucketRange}, which always holds the run's first bucket, and not stopped at
+ * the run list's bucket bound, which would leave out the newest usage of a long or resumed run. A run's
+ * range holds the rows of all of its member's instances, and an active or stalled run's range has no
+ * end, so the reads stop once the cost reaches the limit or once
+ * {@link WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES} pages past the runs' first pages were read.
+ *
+ * Each run's read starts where the saved progress of earlier checks left it, and the run's checkpoint
+ * moves to the last row of each page once every bucket before it ended
+ * `WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES` before the check, so a check that the budget
+ * stopped leaves the next one less to read. A finished run read to the end of a range whose buckets all
+ * ended before that margin leaves its checkpoint at the range's exclusive end, holding the run's whole
+ * cost, and the next check counts that cost without reading a page of the run: a Work Item with more
+ * runs than one check can read, whose runs each fit in one page, still reaches a verdict over its
+ * retries.
+ *
+ * Before any page, the check reads the late usage sequence of each member of the runs; a saved
+ * checkpoint taken under another sequence may have missed usage stored late into a bucket before it, so
+ * it is dropped and its run is read from its start. Checkpoints this check keeps carry the sequence it
+ * read first, so a late write that lands while it reads drops them next time. Newer rows are read again
+ * at every check, since telemetry within the margin still arrives
+ * there and other instances with fast clocks write ahead. A signal that aborts stops the sequence reads
+ * like the page reads, and the runs of a member whose sequence was not read are left unread, which
+ * leaves the check counting.
+ *
+ * A page's last row ends inside its bucket, and the checkpoint keeps that row's sort key when the bucket
+ * started before the margin bound, so the next read starts after it and a bucket with more rows than one
+ * check reads is passed a page at a time. A write into such a bucket, which could change a row the
+ * checkpoint passed, is stored late and raises the member's sequence, which drops the checkpoint. The
+ * checkpoint falls back to the bucket's own start, whose rows are read again, for the bucket at the bound
+ * itself and for a sort key too long to keep the progress row within DynamoDB's item limit. A check that
+ * moved a checkpoint, a check the signal cut short included, saves the progress of every run in one row,
+ * which the bounded size of a checkpoint keeps within that limit. The progress only saves reading, so a
+ * save that fails is logged and the check's result stands. The save is given no deadline of its own,
+ * since a write given up in flight leaves it unclear whether it landed, but the check waits only
+ * {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} for it, and no longer than the check's total budget
+ * leaves, and then answers without it, so a save that never answers cannot hold the check past that
+ * budget. A save this check stopped waiting for may still land, with the same checkpoints it was given.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param runs - The Work Item's newest runs, newest first.
+ * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
+ * @param now - Time of the check, recorded with the saved progress.
+ * @param budget - Pages past the runs' first pages the check may still read, used up as they are read.
+ * @param signal - Once aborted, no further page and no further late usage sequence is read, as when the
+ * page budget is spent, and the reads in flight are given up as well, so the check does not wait for a
+ * slow query before it saves its progress and answers.
+ * @param writeWait - How long the check waits for the saved progress, under its total budget, before it
+ * answers without it.
+ * @returns `reached` once the cost reached the limit, `under` when every run was read to its end under
+ * it, and `counting` when the page budget or the signal stopped the read under it.
+ */
+async function addUpWorkItemAgentCost(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  runs: StoredAgentRun[],
+  limitMicroUsd: number,
+  now: Date,
+  budget: { followUpPagesLeft: number },
+  signal: AbortSignal | undefined,
+  writeWait: CostCheckWriteWait,
+): Promise<'under' | 'reached' | 'counting'> {
+  const store = workItemDependencies.agentRuns
+  const progress = await store.getWorkItemCostReadProgress(directoryId, teamId, workItemId, signal)
+  const saved = new Map(progress?.runs.map((checkpoint) => [checkpoint.runId, checkpoint]))
+  /**
+   * Tells whether the signal stopped the check, read anew before each read since it aborts while the
+   * reads are made.
+   *
+   * @returns True once the signal is aborted.
+   */
+  const aborted = (): boolean => signal?.aborted === true
+  // Read before any page, so usage stored late while the pages are read raises the sequence past the
+  // one the new checkpoints carry. Past the deadline no sequence is asked for either, and a run whose
+  // member's sequence is missing is left unread: a checkpoint cannot be judged without it, and a
+  // sequence taken for zero would keep checkpoints the next check must drop.
+  const members = [...new Set(runs.map((run) => run.assigneeUserId))]
+  const memberSequences = await mapInOrderWithConcurrency(members, usageReadConcurrency, async (memberKey) => {
+    if (aborted()) return undefined
+    // The deadline also gives up the read in flight, which leaves the member's runs unread like one
+    // whose sequence was never asked for, instead of holding the answer back until the read ends.
+    return await workItemDependencies.agentRunUsage.readLateUsageSequence(directoryId, memberKey, signal)
+      .catch((error: unknown): undefined => {
+        if (isStoppedByDeadline(error, signal)) return undefined
+        throw error
+      })
+  })
+  const lateUsageSequences = new Map(members.flatMap((memberKey, index) => {
+    const sequence = memberSequences[index]
+    return sequence === undefined ? [] : [[memberKey, sequence] as const]
+  }))
+  // Every bucket that starts before this one ended at least the margin before the check, so a
+  // checkpoint may move to a bucket up to this one.
+  const settledBefore = workItemAgentCostCheckpointBound(now)
+  // Shared by the concurrent run reads; each looks at them before it asks for another page.
+  let costMicroUsd = 0
+  let stoppedBeforeEnd = false
+  const checkpoints = await mapInOrderWithConcurrency(runs, usageReadConcurrency, async (run) => {
+    const previous = saved.get(run.runId)
+    const lateUsageSequence = lateUsageSequences.get(run.assigneeUserId)
+    if (lateUsageSequence === undefined) {
+      // The deadline passed before this member's sequence was read, so no row of the run is counted
+      // and its saved checkpoint is kept as it stands.
+      stoppedBeforeEnd = true
+      return previous
+    }
+    const range = workItemAgentCostRunBucketRange(run)
+    // A run closed after it was read may end before its checkpoint, and usage stored late may lie before
+    // it; then it is read from the start. A checkpoint at the range's own end holds the whole run, so it
+    // is kept only while the run still ends there.
+    let checkpoint = previous !== undefined && previous.lateUsageSequence === lateUsageSequence &&
+      previous.bucketStart >= range.from &&
+      (range.until === undefined || previous.bucketStart < range.until || coversWorkItemAgentCostRunRange(previous, range))
+      ? previous
+      : undefined
+    if (costMicroUsd >= limitMicroUsd) return checkpoint
+    let runCostMicroUsd = checkpoint?.costMicroUsd ?? 0
+    costMicroUsd += runCostMicroUsd
+    if (costMicroUsd >= limitMicroUsd) return checkpoint
+    // A finished run that an earlier check read to the end of its range is counted from its checkpoint
+    // alone, so a Work Item whose runs are read one after another leaves each check less to read, the
+    // runs that fit in one page included.
+    if (checkpoint !== undefined && coversWorkItemAgentCostRunRange(checkpoint, range)) return checkpoint
+    if (aborted()) {
+      stoppedBeforeEnd = true
+      return checkpoint
+    }
+    // The range of a finished run whose buckets have all ended before the bound is settled, so a check
+    // that reads it to its end may keep its whole cost: a later write into it raises the member's late
+    // usage sequence, which drops the checkpoint.
+    const settledRangeEnd = range.until !== undefined && range.until <= settledBefore ? range.until : undefined
+    const pages = workItemDependencies.agentRunUsage.readMemberCostPages(
+      directoryId, run.assigneeUserId, run.instanceIdHash, checkpoint?.bucketStart ?? range.from, range.until, checkpoint?.recordKey, signal,
+    )
+    try {
+      for await (const page of pages) {
+        const { resumeFrom } = page
+        // Pages come in key order, so the checkpoint stays at the newest position old enough to keep.
+        if (resumeFrom !== undefined && resumeFrom.bucketStart < settledBefore && fitsWorkItemAgentCostCheckpointRecordKey(resumeFrom.recordKey)) {
+          // The bucket started a bucket before the bound, so a write into it that this check could miss is
+          // stored late and drops the checkpoint. The rows up to this key are not read again, and the
+          // page's whole cost is the cost of the run's rows up to it.
+          checkpoint = {
+            runId: run.runId, bucketStart: resumeFrom.bucketStart, recordKey: resumeFrom.recordKey,
+            costMicroUsd: runCostMicroUsd + page.costMicroUsd, lateUsageSequence,
+          }
+        } else if (
+          resumeFrom !== undefined && resumeFrom.bucketStart <= settledBefore &&
+          (checkpoint === undefined || resumeFrom.bucketStart > checkpoint.bucketStart)
+        ) {
+          // The bucket at the bound itself, or a sort key too long to keep, leaves the checkpoint at the
+          // bucket's start, whose rows the next read reads again. It moves only forward: a checkpoint
+          // inside an earlier bucket already counted rows the bucket's start would read again.
+          checkpoint = {
+            runId: run.runId, bucketStart: resumeFrom.bucketStart, costMicroUsd: runCostMicroUsd + resumeFrom.costBeforeMicroUsd, lateUsageSequence,
+          }
+        }
+        costMicroUsd += page.costMicroUsd
+        runCostMicroUsd += page.costMicroUsd
+        if (resumeFrom === undefined) {
+          // Every row of the range was read, so a settled range leaves a checkpoint at its exclusive end
+          // that holds the run's whole cost and no sort key: the next check reads no page of this run.
+          if (settledRangeEnd !== undefined) {
+            checkpoint = { runId: run.runId, bucketStart: settledRangeEnd, costMicroUsd: runCostMicroUsd, lateUsageSequence }
+          }
+          break
+        }
+        if (costMicroUsd >= limitMicroUsd) break
+        if (budget.followUpPagesLeft === 0 || aborted()) {
+          stoppedBeforeEnd = true
+          break
+        }
+        budget.followUpPagesLeft -= 1
+      }
+    } catch (error) {
+      // The deadline gave up the query in flight, so the run stays read to its last whole page: the
+      // checkpoint of the pages before it stands and the check is still counting. Any other failure
+      // fails the check, as a failed read of a page always has.
+      if (!isStoppedByDeadline(error, signal)) throw error
+      stoppedBeforeEnd = true
+    }
+    return checkpoint
+  })
+  const kept = checkpoints.filter((checkpoint): checkpoint is WorkItemAgentCostRunCheckpoint => checkpoint !== undefined)
+  // A check that moved no checkpoint, such as one whose runs were all read to their end before, writes
+  // nothing. A checkpoint taken again at the same bucket under a new sequence is saved too, or it would
+  // be dropped and read from the start at every check.
+  if (kept.some((checkpoint) => {
+    const previous = saved.get(checkpoint.runId)
+    return previous?.bucketStart !== checkpoint.bucketStart || previous.recordKey !== checkpoint.recordKey ||
+      previous.lateUsageSequence !== checkpoint.lateUsageSequence
+  })) {
+    // A save that loses to a concurrent check leaves that check's progress, which only means more to
+    // read next time: each checkpoint holds the cost of the rows it covers, so nothing is counted twice.
+    // A save that fails leaves the saved progress as it was, so the cost read here still decides. A save
+    // that does not answer within the wait is left to land on its own, for the same reason.
+    const saved = await waitForCostCheckWrite(
+      store.saveWorkItemCostReadProgress(directoryId, teamId, workItemId, kept, progress?.revision ?? 0, now)
+        .catch((error: unknown): undefined => {
+          console.warn('The progress of a Work Item AI cost check could not be saved.', error instanceof Error ? error.name : 'unknown')
+          return undefined
+        }),
+      writeWait(),
+    )
+    if (!saved.written) {
+      console.warn('The progress of a Work Item AI cost check did not finish saving within its wait.')
+    }
+  }
+  if (costMicroUsd >= limitMicroUsd) return 'reached'
+  return stoppedBeforeEnd ? 'counting' : 'under'
+}
+
+/**
+ * Compares a Work Item's AI cost with the limit that applies to it, and marks the Work Item when the
+ * cost reached the limit, without refusing anything. After a run reports, this lets agents and people
+ * learn of the limit before the next run is refused; the active run is not stopped. A Team without a
+ * limit reads nothing: a Work Item's own limit only adjusts the Team limit (ADR 0149). A mark already
+ * in effect is trusted without reading the runs again; only the Project it recorded is brought up to date.
+ * A check that is still counting places no mark; it only saved how far it read.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
+ * @param settings - Team Agent settings read for the request.
+ * @param now - Time of the check.
+ * @param signal - Bounds every read of the check: past it no new page is asked for, the reads in flight
+ *   are given up, and no mark is placed from a cost still under the limit. A read the signal stopped
+ *   leaves the check `counting`, never a failure, so the caller answers the same way as for a check the
+ *   page budget stopped. The writes carry no signal, so a cost that reached the limit before it and the
+ *   progress read by then may still be written after it, and after the wait of `writeWait` as well.
+ * @param writeWait - How long the check waits for each of its writes before it answers without it, so no
+ *   write can hold the answer past the check's total budget. A caller that starts no budget of its own
+ *   waits {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} for each write.
+ * @returns How the cost compares with the limit.
+ */
+export async function markWorkItemAgentCostLimitWhenReached(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  projectId: string | undefined,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  now: Date,
+  signal?: AbortSignal,
+  writeWait: CostCheckWriteWait = () => WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS,
+): Promise<WorkItemAgentCostLimitCheck> {
+  if (settings.workItemCostLimitMicroUsd === undefined) return 'under'
+  try {
+    return await compareAndMarkWorkItemAgentCost(directoryId, teamId, workItemId, projectId, settings, now, signal, writeWait)
+  } catch (error) {
+    // Every read of the check reports a stop as the deadline's own reason: the run listing, which stops
+    // by throwing because a partial listing would drop the progress of the runs it left out, and any
+    // read the deadline gave up in flight. None of them is a failure of the check.
+    if (!isStoppedByDeadline(error, signal)) throw error
+    return 'counting'
+  }
+}
+
+/**
+ * Compares a Work Item's AI cost with its limit and marks it when the cost reached it, for
+ * {@link markWorkItemAgentCostLimitWhenReached}, which answers for a read its deadline stopped.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
+ * @param settings - Team Agent settings read for the request.
+ * @param now - Time of the check.
+ * @param signal - Deadline of the check, carried to every read it makes.
+ * @param writeWait - How long the check waits for each of its writes, under its total budget.
+ * @returns How the cost compares with the limit.
+ * @throws The signal's reason once the deadline stopped one of the reads.
+ */
+async function compareAndMarkWorkItemAgentCost(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  projectId: string | undefined,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  now: Date,
+  signal: AbortSignal | undefined,
+  writeWait: CostCheckWriteWait,
+): Promise<WorkItemAgentCostLimitCheck> {
+  const store = workItemDependencies.agentRuns
+  const row = await store.getWorkItemCostLimit(directoryId, teamId, workItemId, signal)
+  const limit = resolveWorkItemCostLimit(settings, row)
+  if (limit === undefined) return 'under'
+  if (isWorkItemCostLimitReached(row, limit)) {
+    // Keep the recorded Project current for a Work Item that moved; who sees the mark is decided from the Work Item itself.
+    if (row?.reachedLimitMicroUsd !== undefined && row.projectId !== projectId) {
+      // The mark itself already decides the answer, so a record this check stopped waiting for is left
+      // to land on its own, and the next check of the Work Item writes it again if it did not. It is
+      // conditional on the Project this check read, so one that lands late, after another check recorded
+      // a further move, writes nothing instead of recording the Project the Work Item has left.
+      const recorded = await waitForCostCheckWrite(
+        store.recordWorkItemCostLimitProject(directoryId, teamId, workItemId, row.reachedLimitMicroUsd, row.projectId, projectId),
+        writeWait(),
+      )
+      if (!recorded.written) {
+        console.warn('The Project of a Work Item AI cost limit mark did not finish recording within its wait.')
+      }
+    }
+    return 'reached'
+  }
+  const comparison = await compareWorkItemAgentCost(directoryId, teamId, workItemId, limit, now, signal, writeWait)
+  if (comparison !== 'reached') return comparison
+  const marked = await waitForCostCheckWrite(
+    store.markWorkItemCostLimitReached(directoryId, teamId, workItemId, projectId, limit, now),
+    writeWait(),
+  )
+  // The cost reached the limit whether or not the mark was written, so the run is refused all the same;
+  // a mark this check stopped waiting for may still land, and the next check places it otherwise. It is
+  // reported as an existing mark rather than a new one, since only a write known to have placed the mark
+  // may announce it.
+  if (!marked.written) {
+    console.warn('The AI cost limit mark of a Work Item did not finish writing within its wait.')
+    return 'reached'
+  }
+  return marked.value ? 'newly-reached' : 'reached'
+}
+
+/**
+ * Checks a Work Item's AI cost after a run's report, or before a report receipt replays, and marks
+ * the Work Item when the cost reached its limit (ADR 0149). The report has committed, so the check
+ * never fails it: a failure is only logged, without any amount, and the wait is bounded by
+ * {@link WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS}, after which the report answers without it. Past
+ * that deadline the check asks for no new page, gives up the reads in flight, and places no mark from a
+ * cost still under the limit; the next check reads on. A read the deadline stopped is not logged as a
+ * failure, since the same deadline is logged for the wait itself, and the mark and the saved progress of
+ * a cost that reached the limit before it may be written after the response. The writes that follow the
+ * reads are waited for only while the check's total budget of {@link startCostCheckWriteWait} lasts, so
+ * the check itself ends within one write wait of its deadline rather than one per write.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item of the run.
+ * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
+ * @param readSettings - Reads the Team Agent settings, inside the same bound.
+ * @param timeoutMs - Milliseconds the report waits for the whole check, which also bounds its reads.
+ * @param writeTimeoutMs - Milliseconds the check waits for one of its writes, within its total budget.
+ * @returns A promise that resolves once the check ended or the wait timed out.
+ */
+export async function checkWorkItemAgentCostLimitAfterReport(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  projectId: string | undefined,
+  readSettings: () => Promise<Pick<AgentSettings, 'workItemCostLimitMicroUsd'>>,
+  timeoutMs = WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS,
+  writeTimeoutMs = WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS,
+): Promise<void> {
+  const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
+  // Started with the deadline, so the writes are bounded with the reads from the check's first read on.
+  const writeWait = startCostCheckWriteWait(timeoutMs, writeTimeoutMs)
+  try {
+    const timedOut = new Promise<void>((resolve) => {
+      deadline.addEventListener('abort', () => resolve(), { once: true })
+    })
+    // The settings read is made inside the chain, so a reader that throws at once, before it ever
+    // returns a promise, takes the same warning path as one that rejects and never fails the report.
+    const checked = Promise.resolve()
+      .then(readSettings)
+      .then(async (settings) => await markWorkItemAgentCostLimitWhenReached(
+        directoryId, teamId, workItemId, projectId, settings, new Date(), deadline, writeWait,
+      ))
+      .then((): 'checked' => 'checked', (error: unknown): 'failed' => {
+        console.warn('The Work Item AI cost limit could not be checked after an Agent Run report.', error instanceof Error ? error.name : 'unknown')
+        return 'failed'
+      })
+    await Promise.race([checked, timedOut])
+    // The check ends at the deadline itself, since it gives up the reads in flight, so the deadline is
+    // logged from the signal rather than from which of the two settled first.
+    if (deadline.aborted) {
+      console.warn('The Work Item AI cost limit check after an Agent Run report ran past its deadline.')
+    }
+  } finally {
+    // The wait ended, so the timer is cleared whether the check answered first or the deadline fired.
+    clearDeadline()
+  }
+}
+
+/**
+ * What a start, resume, or take over whose AI cost check let it through must still find at its commit
+ * (ADR 0149). The check counts the runs the Work Item had when it listed them, so a run created after
+ * that is not counted; a caller whose commit would adopt the Work Item's newest run must refuse one
+ * that is not the run the check saw.
+ */
+export type WorkItemAgentCostAdmission =
+  | {
+      /** No limit applies to the Team, so no run was read and nothing binds the commit. */
+      counted: false
+    }
+  | {
+      /** The Work Item's runs were counted, and the commit must still find the same newest run. */
+      counted: true
+      /** Newest run of the Work Item when the count began, or undefined when it had no run then. */
+      latestRunId: string | undefined
+    }
+
+/**
+ * Refuses a new run on a Work Item whose AI cost reached its limit (ADR 0149). The check is not
+ * fenced: the cost is an estimate that arrives late, and the Team limit is fenced by the settings
+ * revision check of the run's transaction. A check that is still counting does not let the run start
+ * on a partial cost; it fails as retryable, and each retry reads on from where it stopped. The reads are
+ * bounded by {@link WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS}, since a Work Item with many
+ * runs reads one page per run outside the page budget; past it the run fails the same retryable way,
+ * with the progress of the runs read saved, so each retry reads the runs the one before it left over.
+ * The deadline starts before the first read and is carried to every one of them, the reads in flight
+ * included, so no slow read can push the answer past it. The writes carry no deadline, but each is waited
+ * for at most {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} and only while the total budget of
+ * {@link startCostCheckWriteWait} lasts, so a write that never answers cannot hold back the refusal
+ * either: a progress save given up this way only leaves more to read next time, and a mark given up this
+ * way still refuses the run, since the cost reached the limit.
+ *
+ * The check as a whole therefore answers within 12 seconds of its first read. That bounds the check, not
+ * the request: the caller authorizes the credential and reads the Work Item and the settings before it,
+ * and reads the run and commits after it, and that work is outside the budget, so a request whose own
+ * reads were slow can still outlast the MCP's 15 second request timeout and leave the agent with no
+ * answer to retry on.
+ *
+ * The Work Item's newest run is read before the count and returned, so that a caller whose commit
+ * adopts the newest run can refuse a run created while the cost was counted, whose own cost no page of
+ * this check covered.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item the run would claim.
+ * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
+ * @param settings - Team Agent settings read for the request.
+ * @param now - Time of the check.
+ * @param timeoutMs - Milliseconds the check's reads may take.
+ * @param writeTimeoutMs - Milliseconds the check waits for one of its writes, within its total budget.
+ * @returns What the caller's commit must still find, or that nothing was counted when no limit applies.
+ * @throws AgentRunError conflict with reason `cost_limit_exceeded` when the cost reached the limit, and
+ * retryable `temporarily_unavailable` while the cost is still being counted.
+ */
+export async function enforceWorkItemAgentCostLimit(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  projectId: string | undefined,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  now: Date,
+  timeoutMs = WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS,
+  writeTimeoutMs = WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS,
+): Promise<WorkItemAgentCostAdmission> {
+  // A Team without a limit reads nothing, the newest run included.
+  if (settings.workItemCostLimitMicroUsd === undefined) return { counted: false }
+  // Started before the newest run is read, so the deadline bounds that read too: it is the first of the
+  // check's reads, and a slow one would otherwise push the whole answer past the deadline.
+  const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
+  // Started with the deadline, so the reads and the writes that follow them share one total budget.
+  const writeWait = startCostCheckWriteWait(timeoutMs, writeTimeoutMs)
+  let latestRunId: string | undefined
+  let check: WorkItemAgentCostLimitCheck
+  try {
+    // Read before the runs are listed, so every run the count could miss came after it.
+    latestRunId = await workItemDependencies.agentRuns.getLatestRunId(directoryId, teamId, workItemId, deadline)
+    check = await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItemId, projectId, settings, now, deadline, writeWait)
+  } catch (error) {
+    // The newest run's read reports a stop as the deadline's own reason, like the reads of the check
+    // itself. The run is refused as still counting, like a check the page budget stopped.
+    if (!isStoppedByDeadline(error, deadline)) throw error
+    check = 'counting'
+  } finally {
+    // Every read of the check has answered or been given up here, so the timer is cleared.
+    clearDeadline()
+  }
+  if (check === 'counting') throw createAgentRunCostStillCountingError()
+  if (check !== 'under') throw createAgentRunCostLimitExceededError()
+  return { counted: true, latestRunId }
+}
+
+/**
+ * Lists the Work Items of a Team whose reached mark is in effect, so agents can skip them before a
+ * start is refused (ADR 0149). Like the check, a Team without a limit reads nothing. Each marked Work
+ * Item is authorized against its current state, not the Project recorded with its mark, so a Work
+ * Item that moved into a Project the caller cannot view is left out at once.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param settings - Team Agent settings read for the request.
+ * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
+ * @param signal - Stops starting new visibility checks once aborted; the checks in flight finish.
+ * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} visible Work Item IDs, in sort key order,
+ * without any amount. The cut is made after the visibility check, and the checks stop once it is reached.
+ */
+async function listCostLimitedWorkItemIds(
+  directoryId: string,
+  teamId: string,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  canViewWorkItem: (workItemId: string) => Promise<boolean>,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  if (settings.workItemCostLimitMicroUsd === undefined) return []
+  const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
+  const marked = rows.filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)))
+  const visible: string[] = []
+  // The Work Items are checked a batch at a time, so no new check starts once enough are listed or the
+  // caller stopped waiting.
+  for (
+    let start = 0;
+    start < marked.length && visible.length < WORK_ITEM_COST_LIMITED_LIST_MAX_IDS && signal?.aborted !== true;
+    start += usageReadConcurrency
+  ) {
+    const batch = marked.slice(start, start + usageReadConcurrency)
+    const allowed = await Promise.all(batch.map((row) => canViewWorkItem(row.workItemId)))
+    batch.forEach((row, index) => {
+      if (allowed[index]) visible.push(row.workItemId)
+    })
+  }
+  return visible.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
+}
+
+/**
+ * Milliseconds the agent context waits for its cost-limited list, well under the MCP request timeout,
+ * so a slow read of the marks cannot hold back held runs or other Teams' work (ADR 0149).
+ */
+export const WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS = 3_000
+
+/**
+ * Most Work Item IDs the agent context lists as cost-limited, so the list stays a small part of the
+ * response the MCP reads (2 MiB). Work Items past it are still refused when a run would start.
+ */
+export const WORK_ITEM_COST_LIMITED_LIST_MAX_IDS = 1_000
+
+/**
+ * Lists the cost-limited Work Items for the agent context, which only uses them to skip Work Items
+ * early: a start, resume, or takeover still checks the Work Item's own cost. Any failure, or a read
+ * that runs past the deadline, gives an empty list instead of failing the context, and the list is
+ * cut at {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS}. Past the deadline no new visibility check starts;
+ * the reads in flight, and a listing of the marks already under way, finish and their result is dropped.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param settings - Team Agent settings read for the request.
+ * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
+ * @param timeoutMs - Milliseconds to wait for the list.
+ * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} Work Item IDs, in sort key order; empty
+ * when they could not be listed in time.
+ */
+export async function listCostLimitedWorkItemIdsForAgents(
+  directoryId: string,
+  teamId: string,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  canViewWorkItem: (workItemId: string) => Promise<boolean>,
+  timeoutMs = WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS,
+): Promise<string[]> {
+  if (settings.workItemCostLimitMicroUsd === undefined) return []
+  const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
+  try {
+    const timedOut = new Promise<undefined>((resolve) => {
+      deadline.addEventListener('abort', () => resolve(undefined), { once: true })
+    })
+    const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewWorkItem, deadline)
+      .catch((error: unknown): string[] => {
+        console.warn('The cost-limited Work Items could not be listed for the agent context.', error)
+        return []
+      })
+    const workItemIds = await Promise.race([listed, timedOut])
+    if (workItemIds === undefined) {
+      console.warn('The cost-limited Work Items for the agent context ran past their deadline.')
+      return []
+    }
+    return workItemIds
+  } finally {
+    // The wait ended, so the timer is cleared whether the list arrived first or the deadline fired.
+    clearDeadline()
+  }
+}
+
+/**
+ * Largest agent context response body, in bytes, that the cost-limited list may grow to: the MCP reads
+ * at most 2 MiB, and this keeps 64 KiB of that free.
+ */
+export const AGENT_CONTEXT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024 - 64 * 1024
+
+/**
+ * Puts as many cost-limited Work Item IDs into the agent context as fit in its response budget, measured
+ * as the UTF-8 bytes of the JSON body. The rest of the context is kept whole, so a context that only
+ * fits without the list still answers; the list is advisory and starts still check each Work Item.
+ *
+ * @param context - Agent context, whose own list is replaced.
+ * @param workItemIds - Cost-limited Work Item IDs, in the order to keep.
+ * @param maxBytes - Largest response body in bytes.
+ * @returns The context with the IDs that fit, in order.
+ */
+export function fitCostLimitedWorkItemIds(
+  context: AgentContext,
+  workItemIds: string[],
+  maxBytes = AGENT_CONTEXT_MAX_RESPONSE_BYTES,
+): AgentContext {
+  const encoder = new TextEncoder()
+  let bytes = encoder.encode(JSON.stringify({ ...context, costLimitedWorkItemIds: [] })).length
+  const fitted: string[] = []
+  for (const workItemId of workItemIds) {
+    // Each ID adds its JSON string and, after the first, a comma.
+    const added = encoder.encode(JSON.stringify(workItemId)).length + (fitted.length === 0 ? 0 : 1)
+    if (bytes + added > maxBytes) break
+    bytes += added
+    fitted.push(workItemId)
+  }
+  return { ...context, costLimitedWorkItemIds: fitted }
+}
