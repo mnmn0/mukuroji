@@ -567,8 +567,8 @@ async function createWorkItemCostLimitNotificationPut(
  * generation's mark: a check of a Work Item deleted and created again under the same ID reads the
  * successor's row, and when that row carries no mark, or the check's own generation, the mark's own
  * condition holds on it, so without the check the announcement would reach the successor's assignee and
- * managers (ADR 0149, decisions 4 and 6). A mark that announces nothing, which is only a deploy without
- * an audit table, stays the single conditional update it was: it can land on a successor's row only as a
+ * managers (ADR 0149, decisions 4 and 6). A mark that announces nothing, in a deploy without an audit
+ * table or when nobody is to be told, stays the single conditional update it was: it can land on a successor's row only as a
  * mark of another generation, which limits nobody, is left out of `costLimitedWorkItemIds`, and the
  * successor's own check replaces.
  *

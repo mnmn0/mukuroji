@@ -356,7 +356,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   消すことも、その通知が後継の担当者と manager に届くこともない。位置の保存で transaction になるのは
   世代をまたぐ書き込みだけで、自分の世代へ書くふつうの道は条件付き更新 1 件のままである。印は通知を伴うので
   「印の更新・Work Item の ConditionCheck・通知」の 3 item で送り、通知のない印（audit table を設定しない
-  deploy）だけが条件付き更新 1 件になる）。前の Work Item の
+  deploy か、知らせる相手がいないとき）だけが条件付き更新 1 件になる）。前の Work Item の
   Run は Run 一覧・分析・Project 予算では今までどおり見える。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
