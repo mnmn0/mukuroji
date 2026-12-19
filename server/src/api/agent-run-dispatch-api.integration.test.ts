@@ -663,6 +663,54 @@ describe('Agent dispatch', () => {
     expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'dispatched' })
   })
 
+  test('does not answer a later reservation with the same ID as the outcome of a settled replay', async () => {
+    const { store, sent } = configureDispatch()
+    expect((await postDispatch('key-1')).status).toBe(201)
+    ageDispatches(store)
+    const getDispatch = store.getDispatch.bind(store)
+    let reads = 0
+    // The replay reads the dispatch while it is still `sending`; before it records the failure the
+    // row is replaced by a later reservation with the same ID.
+    store.getDispatch = async (...args) => {
+      reads += 1
+      const current = await getDispatch(...args)
+      if (reads > 1 || !current) return current
+      const key = `${workspaceId}|core-team|${current.dispatchId}`
+      store.state.dispatches.set(key, { ...current, createdAt: new Date().toISOString() })
+      return { ...current, state: 'sending' }
+    }
+    const replay = await postDispatch('key-1')
+    expect(replay.status).toBe(409)
+    expect(await replay.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect(sent).toHaveLength(1)
+  })
+
+  test('stops repairing the name once a later reservation took the dispatch ID', async () => {
+    const fixture: { currentName?: string } = {}
+    const { store } = configureDispatch(fixture)
+    expect((await postDispatch('key-1')).status).toBe(201)
+    const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
+
+    fixture.currentName = 'acme/renamed-b'
+    const commit = store.commit.bind(store)
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      // A later reservation with the same ID replaces the row before the rename is recorded.
+      const key = `${workspaceId}|core-team|${dispatchId}`
+      const current = store.state.dispatches.get(key)
+      if (current) {
+        store.state.dispatches.set(key, {
+          ...current, repository: 'acme/later', createdAt: new Date(Date.now() + 1_000).toISOString(),
+        })
+      }
+      return commit(items, fenceItemCount)
+    }
+    const replay = await postDispatch('key-1')
+    expect(replay.status).toBe(201)
+    expect(await replay.json()).toMatchObject({ dispatch: { repository: 'acme/app', state: 'dispatched' } })
+    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/later')
+  })
+
   test('answers with GitHub\'s current name when a replay that read an older name recorded it first', async () => {
     const fixture: { currentName?: string } = {}
     const { store } = configureDispatch(fixture)
