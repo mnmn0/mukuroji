@@ -105,7 +105,7 @@ function isStoppedByDeadline(error: unknown, signal: AbortSignal | undefined): b
   return signal?.aborted === true && error === signal.reason
 }
 
-/** Deadline a check runs under: the signal its reads carry and the timer that fires it. */
+/** Deadline a check counts under: the signal its count's reads carry and the timer that fires it. */
 type CostCheckDeadline = {
   /** Aborted once the deadline passes, with a reason the AWS SDK does not retry. */
   signal: AbortSignal
@@ -700,7 +700,7 @@ async function addUpWorkItemAgentCost(
  * @param signal - Bounds every read of the count: past it no new page is asked for, the reads in flight
  *   are given up, and no mark is placed from a cost still under the limit. A read the signal stopped
  *   leaves the check `counting`, never a failure, so the caller answers the same way as for a check the
- *   page budget stopped. The writes carry no signal, so when the cost counted before it reached the limit
+ *   page budget stopped. Reading who a new mark tells and the writes carry no signal, so when the cost counted before it reached the limit
  *   and no run read without an end is left to confirm, the mark with its notification and the progress
  *   read by then may still be written after it.
  * @returns How the cost compares with the limit.
@@ -717,7 +717,7 @@ export async function markWorkItemAgentCostLimitWhenReached(
   try {
     return await compareAndMarkWorkItemAgentCost(directoryId, teamId, workItem, settings, now, signal)
   } catch (error) {
-    // Every read of the check reports a stop as the deadline's own reason: the run listing, which stops
+    // Every read of the count reports a stop as the deadline's own reason: the run listing, which stops
     // by throwing because a partial listing would drop the progress of the runs it left out, and any
     // read the deadline gave up in flight. None of them is a failure of the check.
     if (!isStoppedByDeadline(error, signal)) throw error
@@ -842,7 +842,7 @@ export type WorkItemAgentCostAdmission =
  * fenced: the cost is an estimate that arrives late, and the Team limit is fenced by the settings
  * revision check of the run's transaction. A check that is still counting does not let the run start
  * on a partial cost; it fails as retryable, and each retry reads on from where it stopped. The whole
- * check is bounded by {@link WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS}, since a Work Item with many
+ * count is bounded by {@link WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS}, since a Work Item with many
  * runs reads one page per run outside the page budget; past it the run fails the same retryable way,
  * with the progress of the runs read saved, so each retry reads the runs the one before it left over.
  * The deadline starts before the first read of the count and is carried to every one of them, the
@@ -886,7 +886,7 @@ export async function enforceWorkItemAgentCostLimit(
     latestRunId = await workItemDependencies.agentRuns.getLatestRunId(directoryId, teamId, workItem.workItemId, deadline)
     check = await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItem, settings, now, deadline)
   } catch (error) {
-    // The newest run's read reports a stop as the deadline's own reason, like the reads of the check
+    // The newest run's read reports a stop as the deadline's own reason, like the reads of the count
     // itself. The run is refused as still counting, like a check the page budget stopped.
     if (!isStoppedByDeadline(error, deadline)) throw error
     check = 'counting'
