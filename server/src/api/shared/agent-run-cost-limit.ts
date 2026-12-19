@@ -54,9 +54,8 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing and save
  * nothing. The writes lie outside the deadline, and {@link startCostCheckWriteWait} bounds them with it
  * in one total budget of 12 seconds, so they add at most one write wait rather than one per write. Each
- * finished run whose range ended before
- * the margin bound, and which the check read to that end, is saved as read, so the next check sends no
- * query for it and the retries reach a verdict.
+ * finished run whose range ended before the margin bound, and which the check read to that end, is saved
+ * as read, so the next check sends no query for it and the retries reach a verdict.
  *
  * The listing of the runs, which every retry repeats from the newest run, fits well inside this: a Work
  * Item at the run cap reads ten index pages of 100 runs one after another, and re-reads each page's runs
@@ -79,10 +78,10 @@ export const WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS = 10_000
  * answers nothing at all. One check sends at most three writes, since the confirmation round saves the
  * progress a second time, and {@link startCostCheckWriteWait} narrows each wait to what is left of the
  * check's total budget, so the three add at most this one wait to the check's deadline rather than three.
- * It is a wait,
- * not a deadline: the write is given no signal, so one this check stopped waiting for may still land,
- * which is safe because every one of them is conditional and holds only what was read. Two seconds leave
- * the document client room for its own retries of a throttled write, which a shorter wait would abandon.
+ * It is a wait, not a deadline: the write is given no signal, so one this check stopped waiting for may
+ * still land, which is safe because every one of them is conditional and holds only what was read. Two
+ * seconds leave the document client room for its own retries of a throttled write, which a shorter wait
+ * would abandon.
  */
 export const WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS = 2_000
 
