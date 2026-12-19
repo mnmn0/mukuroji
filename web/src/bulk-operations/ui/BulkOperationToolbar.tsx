@@ -326,7 +326,7 @@ export function BulkOperationToolbar({
   }
 
   const handlePreview = async () => {
-    if (!request || !requestReady || !onPreview) {
+    if (busyState !== undefined || !request || !requestReady || !onPreview) {
       return
     }
 
@@ -365,7 +365,7 @@ export function BulkOperationToolbar({
 
   /** Applies the preview after the owning surface approves the exact targets. */
   const handleApply = async () => {
-    if (!previewedRequest || !activePreview || !onApply) {
+    if (busyState !== undefined || !previewedRequest || !activePreview || !onApply) {
       return
     }
     if (onBeforeMutation && !onBeforeMutation({ kind: 'apply', request: previewedRequest })) return
@@ -420,7 +420,7 @@ export function BulkOperationToolbar({
 
   /** Retries only the durable operation items approved by the owning surface. */
   const handleRetry = async () => {
-    if (!operation || !onRetry) {
+    if (busyState !== undefined || !operation || !onRetry) {
       return
     }
 
@@ -441,7 +441,7 @@ export function BulkOperationToolbar({
 
   /** Resumes the current durable operation after the owning surface approves it. */
   const handleResume = async () => {
-    if (!operation || !previewedRequest || !preview || !onApply) {
+    if (busyState !== undefined || !operation || !previewedRequest || !preview || !onApply) {
       return
     }
 
@@ -463,7 +463,7 @@ export function BulkOperationToolbar({
 
   /** Undoes the current durable operation after the owning surface approves it. */
   const handleUndo = async () => {
-    if (!operation || !onUndo) {
+    if (busyState !== undefined || !operation || !onUndo) {
       return
     }
     const undoToken = resolveBulkOperationTaskActionUndoToken(operation)
@@ -664,8 +664,9 @@ export function BulkOperationToolbar({
           // While a kept apply or its re-send is on its way, closing would drop the request it may
           // need to send again, and a running answer arriving after it would be left with no way back.
           closeDisabled={keepUnconfirmedApply && (busyState === 'apply' || busyState === 'resume')}
-          // A read-only toolbar keeps its result to show, but sends nothing from it.
-          actionsDisabled={readOnly}
+          // A read-only toolbar keeps its result to show, but sends nothing from it. One request is
+          // sent at a time, so a preview's answer cannot settle or replace an apply still on its way.
+          actionsDisabled={readOnly || busyState !== undefined}
           onClose={closeReview}
           onResume={operation && previewedRequest && preview && onApply
             ? () => void handleResume()
