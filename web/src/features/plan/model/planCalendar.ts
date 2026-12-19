@@ -181,17 +181,17 @@ export type PlanLayout = 'timeline' | 'calendar'
 export const planLayouts: readonly PlanLayout[] = ['timeline', 'calendar']
 
 /**
- * Reads the plan layout from the URL's `view` parameter.
+ * Reads the plan layout from the URL's `layout` parameter.
  *
  * @param searchParams - Current search parameters.
  * @returns `calendar` when the URL asks for it, otherwise `timeline`.
  */
 export function readPlanLayout(searchParams: URLSearchParams): PlanLayout {
-  return searchParams.get('view') === 'calendar' ? 'calendar' : 'timeline'
+  return searchParams.get('layout') === 'calendar' ? 'calendar' : 'timeline'
 }
 
 /**
- * Writes the plan layout into the URL's `view` parameter, leaving it out for the timeline.
+ * Writes the plan layout into the URL's `layout` parameter, leaving it out for the timeline.
  *
  * @param searchParams - Current search parameters, left unchanged.
  * @param layout - Layout to show.
@@ -199,7 +199,7 @@ export function readPlanLayout(searchParams: URLSearchParams): PlanLayout {
  */
 export function writePlanLayout(searchParams: URLSearchParams, layout: PlanLayout): URLSearchParams {
   const next = new URLSearchParams(searchParams)
-  if (layout === 'calendar') next.set('view', 'calendar')
-  else next.delete('view')
+  if (layout === 'calendar') next.set('layout', 'calendar')
+  else next.delete('layout')
   return next
 }

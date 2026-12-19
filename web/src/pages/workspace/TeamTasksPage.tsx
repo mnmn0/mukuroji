@@ -6,12 +6,19 @@ import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { createPlanAssigneeOptions, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
 import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
+import { usePlanTaskView } from '../../features/plan/mutations/usePlanTaskView'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
+import { PlanTaskViewControls } from '../../features/plan/ui/PlanTaskViewControls'
 import { PlanView } from '../../features/plan/ui/PlanView'
 import { createTranslator } from '../../shared/i18n/i18n'
+import { filterTaskViewAudienceTeams } from '../../task-views/model/taskViewSurfaceState'
 import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
+import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
+import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
+import { WorkspaceAccessApiError } from '../../workspace/api/errors'
 import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -27,7 +34,6 @@ export function TeamTasksPage() {
   const { teamId = '' } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
-  const [includeCompleted, setIncludeCompleted] = useState(false)
   const { data: currentUser } = useCurrentUser(workspace.accessToken)
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
@@ -49,7 +55,46 @@ export function TeamTasksPage() {
     () => readPlanScope(searchParams, teamId, projects.map((project) => project.id)),
     [projects, searchParams, teamId],
   )
-  const plan = usePlanRows(workspace.accessToken, scope, includeCompleted, workspace.canLoadWorkspaceData && Boolean(team))
+  const canLoad = workspace.canLoadWorkspaceData && Boolean(team)
+  const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canLoad)
+  const workspaceMembers = workspaceAccess.data?.members
+  // A member who may not list the Workspace gets 403 and simply filters without names; any other
+  // failure is shown with a retry.
+  const membersUnavailable = workspaceAccess.error !== undefined &&
+    !(workspaceAccess.error instanceof WorkspaceAccessApiError && workspaceAccess.error.status === 403)
+  const personOptions = useMemo(() => resolveWorkItemPersonOptions(workspaceMembers ?? []), [workspaceMembers])
+  const personLabels = useMemo(
+    () => Object.fromEntries((workspaceMembers ?? []).map((member) => [member.email, member.name ?? member.email])),
+    [workspaceMembers],
+  )
+  const taskView = usePlanTaskView({
+    accessToken: workspace.accessToken,
+    enabled: canLoad,
+    locale: workspace.locale,
+    onSearchParamsChange: (next) => setSearchParams(next, { replace: true }),
+    personLabels,
+    scope,
+    searchParams,
+    t,
+    ...(team ? { team } : {}),
+  })
+  // The plan waits for the view, so it reads closed Work Items only when the view keeps or asks for them.
+  const planQuery = usePlanRows(workspace.accessToken, scope, taskView.includeClosed, canLoad && taskView.ready, {
+    includeArchived: taskView.includeArchived,
+    selectWorkItems: taskView.selectWorkItems,
+  })
+  // The Work Items are not read until the saved view is known, so the plan shows that wait as loading
+  // instead of an empty plan.
+  const plan = canLoad && !taskView.ready ? { ...planQuery, isLoading: true } : planQuery
+  const assigneeOptions = useMemo(() => createPlanAssigneeOptions(plan.sourceWorkItems), [plan.sourceWorkItems])
+  const { writableTeamIds } = taskView.controller
+  const viewTeams = useMemo(() => {
+    const writable = new Set(writableTeamIds)
+    return filterTaskViewAudienceTeams(
+      workspace.teams.map((candidate) => ({ id: candidate.id, name: candidate.name })),
+      resolvePlanTaskViewTarget(scope).scope,
+    ).filter((candidate) => writable.has(candidate.id))
+  }, [scope, workspace.teams, writableTeamIds])
   const scheduleChange = usePlanScheduleChange({
     accessToken: workspace.accessToken,
     guardEnterpriseSession: workspace.guardEnterpriseSession,
@@ -60,8 +105,9 @@ export function TeamTasksPage() {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: plan.retry,
     rows: plan.rows,
-    // Completed lines come and go with the toggle, so it is part of what the plan shows.
-    viewKey: `${createPlanScopeKey(scope)}\u0000${includeCompleted ? 'with-completed' : 'open'}`,
+    // The view's filters, "Include completed" among them, decide which lines show, so they are part
+    // of what the plan shows.
+    viewKey: `${createPlanScopeKey(scope)}\u0000${JSON.stringify(taskView.definition)}`,
     t,
   })
   // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.
@@ -87,9 +133,9 @@ export function TeamTasksPage() {
     return [owner?.name, project?.name].filter(Boolean).join(' · ') || undefined
   }
 
-  /** Writes a new scope into the URL. */
+  /** Writes a new scope into the URL; a saved view belongs to one scope, so its selection is dropped. */
   const changeScope = (next: PlanScope) => {
-    setSearchParams(writePlanScope(searchParams, next))
+    setSearchParams(writePlanScope(removePlanTaskViewParams(searchParams), next))
   }
 
   /** Writes a new layout into the URL. */
@@ -124,8 +170,28 @@ export function TeamTasksPage() {
         ) : null}
         <PlanView
           describeWorkItem={describeWorkItem}
-          includeCompleted={includeCompleted}
-          onIncludeCompletedChange={setIncludeCompleted}
+          includeCompleted={taskView.includeCompleted}
+          onIncludeCompletedChange={taskView.changeIncludeCompleted}
+          {...(taskView.filtered ? { onClearFilters: taskView.clearFilters } : {})}
+          viewControls={(
+            <PlanTaskViewControls
+              assigneeOptions={assigneeOptions}
+              configurationUnavailable={taskView.configurationUnavailable}
+              onRetryConfiguration={taskView.retryConfiguration}
+              membersUnavailable={membersUnavailable}
+              onRetryMembers={() => void workspaceAccess.mutate()}
+              personOptions={personOptions}
+              {...(taskView.configuration ? { configuration: taskView.configuration } : {})}
+              controller={taskView.controller}
+              definition={taskView.definition}
+              locale={workspace.locale}
+              onClearFilters={taskView.clearFilters}
+              onDefinitionChange={taskView.changeDefinition}
+              {...(taskView.teamId ? { teamId: taskView.teamId } : {})}
+              t={t}
+              teams={viewTeams}
+            />
+          )}
           onOpenWorkItem={workspace.onOpenTask}
           {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
           // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the

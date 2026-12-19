@@ -5,7 +5,9 @@ import {
   createDefaultUnscheduledWorkItemSchedule,
   type CanonicalWorkItem,
   type PreviewWorkItemScheduleInput,
+  type CreateSavedTaskViewInput,
   type ProjectRaidEntry,
+  type SavedTaskView,
   type WorkItemScheduleChangePreview,
 } from '@mukuroji/contracts'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
@@ -70,6 +72,7 @@ async function mockWorkspace(page: Page, served: CanonicalWorkItem[] = workItems
   await page.route('**/api/projects/quick-access', (route) => route.fulfill({ json: { items: [], revision: 0 } }))
   await page.route('**/api/notifications/unread-count', (route) => route.fulfill({ json: { unreadCount: 0 } }))
   await page.route('**/api/workspace/access', (route) => route.fulfill({ status: 403, json: { message: 'Forbidden' } }))
+  await mockTaskViews(page)
   await page.route('**/api/teams/*/work-item-configuration', (route) => route.fulfill({
     json: { configuration: structuredClone(teamWorkItemConfigurationFixture) },
   }))
@@ -115,6 +118,54 @@ async function mockWorkspace(page: Page, served: CanonicalWorkItem[] = workItems
     })
   })
   return listQueries
+}
+
+/**
+ * Serves saved task views and keeps the ones the page saves, so a test can open them again.
+ *
+ * @param page - Browser page whose API requests are intercepted.
+ * @param savedViews - Views the list starts with; saved views are added to it.
+ * @returns Bodies of every view creation and the query of every view list request.
+ */
+async function mockTaskViews(page: Page, savedViews: SavedTaskView[] = []) {
+  const created: CreateSavedTaskViewInput[] = []
+  const listQueries: URLSearchParams[] = []
+  await page.route((url) => url.pathname === '/api/task-views', async (route) => {
+    if (route.request().method() === 'POST') {
+      const input: CreateSavedTaskViewInput = route.request().postDataJSON()
+      created.push(input)
+      const view: SavedTaskView = {
+        schemaVersion: 1,
+        id: `view-${created.length}`,
+        name: input.name,
+        visibility: input.visibility,
+        ownerUserId: 'demo@example.com',
+        ...(input.teamId ? { teamId: input.teamId } : {}),
+        definition: input.definition,
+        revision: 1,
+        canEdit: true,
+        preference: { favorite: false, pinned: false, isDefault: false, isPersonalDefault: false, isTeamDefault: false, isProjectDefault: false },
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      }
+      savedViews.push(view)
+      return route.fulfill({ status: 201, json: view })
+    }
+    const query = new URL(route.request().url()).searchParams
+    listQueries.push(query)
+    return route.fulfill({ json: {
+      views: savedViews.filter((view) => view.definition.surface === query.get('surface')),
+      capabilities: {
+        canWrite: true,
+        canManageSharedViews: false,
+        canSetTeamDefault: false,
+        canSetProjectDefault: false,
+        writableTeamIds: ['core-team'],
+        writableProjectScopes: [],
+      },
+    } })
+  })
+  return { created, listQueries }
 }
 
 test('Issue #866: shows the WBS, baseline, and changes awaiting approval on one line and switches the scope', async ({ page }) => {
@@ -362,7 +413,7 @@ test('Issue #866: shows the plan on a month calendar and moves a card to another
   await page.goto('/teams/core-team/tasks')
 
   await page.getByTestId('plan-layout-calendar').click()
-  await expect(page).toHaveURL('/teams/core-team/tasks?view=calendar')
+  await expect(page).toHaveURL('/teams/core-team/tasks?layout=calendar')
   const calendar = page.getByTestId('plan-calendar')
   await expect(calendar.getByTestId('plan-calendar-month')).toHaveText('2026年12月')
   /**
@@ -448,7 +499,7 @@ test('Issue #866: lists only the days that hold tasks on the calendar at phone w
   await page.setViewportSize({ width: 390, height: 844 })
   await mockWorkspace(page)
   await page.route(/\/api\/workspace\/calendar-settings$/, (route) => route.fulfill({ status: 500, json: { message: 'Unavailable' } }))
-  await page.goto('/teams/core-team/tasks?view=calendar')
+  await page.goto('/teams/core-team/tasks?layout=calendar')
   // Without the Workspace week start the calendar starts weeks on Monday and says so.
   await expect(page.getByTestId('plan-calendar-settings-error')).toBeVisible()
 
@@ -550,7 +601,7 @@ test('Issue #866: gives a card with no dates a date and clears dates from the ke
   await mockWorkspace(page, served)
   const changes = await mockScheduleChanges(page, served)
   await page.route(/\/api\/workspace\/calendar-settings$/, (route) => route.fulfill({ status: 500, json: { message: 'Unavailable' } }))
-  await page.goto('/teams/core-team/tasks?view=calendar')
+  await page.goto('/teams/core-team/tasks?layout=calendar')
 
   const calendar = page.getByTestId('plan-calendar')
   /**
@@ -660,7 +711,7 @@ test('Issue #866: drops a calendar move when a reload brings another version of 
       : workItems.map((workItem) => workItem.id === 'roadmap' ? { ...workItem, revision: workItem.revision + 1, schedule: createDefaultDueDateWorkItemSchedule('2026-12-29') } : workItem)
     return route.fulfill({ json: { workItems: served } })
   })
-  await page.goto('/teams/core-team/tasks?view=calendar')
+  await page.goto('/teams/core-team/tasks?layout=calendar')
 
   const calendar = page.getByTestId('plan-calendar')
   const month = calendar.getByTestId('plan-calendar-month')
@@ -950,4 +1001,216 @@ test('Issue #866: keeps the bulk result and its undo when the change empties the
   await expect(toolbar.getByRole('button', { name: '一括編集', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await result.getByRole('button', { name: '成功分を取り消す' }).click()
   await expect.poll(() => undone).toEqual(['bulk-operation-1'])
+})
+
+test('Issue #866: filters the plan, saves the filters as a view, and opens the view again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const views = await mockTaskViews(page)
+  await page.goto('/teams/core-team/tasks')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(rows).toHaveCount(3)
+  await page.getByTestId('plan-filter-assignee').selectOption('sato@example.com')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('Build the plan screen')
+  await expect(page.getByTestId('task-view-dirty-state')).toHaveText('一時的な変更あり')
+
+  await page.getByRole('button', { name: '新しいビューとして保存' }).click()
+  await page.getByLabel('View 名').fill('Sato の作業')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect.poll(() => views.created.length).toBe(1)
+  expect(views.created[0]).toMatchObject({
+    name: 'Sato の作業',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { assigneeUserIds: ['sato@example.com'] },
+      layout: { displayOptions: { showCompleted: false } },
+    },
+  })
+  const toolbar = page.getByTestId('task-view-toolbar')
+  await expect(toolbar.getByRole('button', { name: 'Sato の作業' })).toBeVisible()
+
+  await page.getByTestId('plan-filter-clear').click()
+  await expect(rows).toHaveCount(3)
+  // Typed key by key, the space between words stays in the box and both words are searched.
+  await page.getByTestId('plan-filter-keyword').pressSequentially('build plan')
+  await expect(page.getByTestId('plan-filter-keyword')).toHaveValue('build plan')
+  await expect(rows).toHaveCount(1)
+  // A keyword also matches what the lists show, such as the priority name, as on the Project list.
+  await page.getByTestId('plan-filter-keyword').fill('高')
+  await expect(rows).toHaveCount(3)
+  // On the Team scope it also matches the Project's name, as on the Team list.
+  await page.getByTestId('plan-filter-keyword').fill('ロードマップ')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('Update the roadmap')
+  await page.getByTestId('plan-filter-keyword').fill('nothing matches this')
+  await expect(page.getByTestId('plan-empty')).toContainText('絞り込みに合うタスクはありません。')
+  await page.getByTestId('plan-empty-clear-filters').click()
+  await expect(rows).toHaveCount(3)
+
+  // The cleared filters are a temporary change of the saved view, kept in the URL across a reload.
+  await page.reload()
+  await expect(rows).toHaveCount(3)
+  await toolbar.getByRole('button', { name: '変更をリセット' }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(page.getByTestId('plan-filter-assignee')).toHaveValue('sato@example.com')
+  await toolbar.getByRole('button', { name: /Sato の作業/ }).click()
+  await page.getByRole('menu', { name: 'Saved views' }).getByText('標準の計画').click()
+  await expect(rows).toHaveCount(3)
+  await expect(page.getByTestId('plan-filter-assignee')).toHaveValue('all')
+
+  // A view belongs to one scope, so the Project scope opens without it and reads its own views.
+  await page.getByTestId('plan-scope-project').click()
+  await expect(page).toHaveURL('/teams/core-team/tasks?scope=project&projectId=refero')
+  await expect(rows).toHaveCount(2)
+  await expect.poll(() => views.listQueries.at(-1)?.get('surface')).toBe('project')
+})
+
+test('Issue #866: opens a view saved on the old Team list with its filters and completed setting', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  await mockTaskViews(page, [{
+    schemaVersion: 1,
+    id: 'old-list-view',
+    name: 'ロードマップ',
+    visibility: 'team',
+    teamId: 'core-team',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'roadmap', priorities: ['medium', 'high'], includeArchived: true },
+      layout: {
+        mode: 'table',
+        sort: [{ field: 'actualEndDate', direction: 'asc' }],
+        columns: [{ field: 'title' }, { field: 'status' }, { field: 'completionDelayDays' }],
+        density: 'comfortable',
+        displayOptions: { showCompleted: true, showArchived: true },
+      },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: true, isPersonalDefault: true, isTeamDefault: false, isProjectDefault: false, defaultSource: 'personal' },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }])
+  // While the Team settings and the view are still on their way, the plan says it is loading.
+  let releaseConfiguration = () => {}
+  const configurationHeld = new Promise<void>((resolve) => { releaseConfiguration = resolve })
+  await page.route('**/api/teams/*/work-item-configuration', async (route) => {
+    await configurationHeld
+    await route.fulfill({ json: { configuration: structuredClone(teamWorkItemConfigurationFixture) } })
+  })
+  await page.goto('/teams/core-team/tasks')
+
+  await expect(page.getByTestId('plan-loading')).toBeVisible()
+  await expect(page.getByTestId('plan-empty')).toHaveCount(0)
+  releaseConfiguration()
+  const rows = page.getByTestId('plan-row')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('Update the roadmap')
+  await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: 'ロードマップ' })).toBeVisible()
+  await expect(page.getByTestId('plan-filter-keyword')).toHaveValue('roadmap')
+  await expect(page.getByTestId('plan-include-completed')).toBeChecked()
+  // The plan waits for the view, so it never read the open Work Items only, and it reads the
+  // archived ones the view shows.
+  expect(listQueries.every((query) => query.get('open') === null)).toBe(true)
+  expect(listQueries.every((query) => query.get('includeArchived') === 'true')).toBe(true)
+  // A view saved as a table keeps its layout instead of being reset with a warning.
+  await expect(page.getByTestId('task-view-toolbar').locator('.bg-amber-50')).toHaveCount(0)
+})
+
+test('Issue #866: says when the Workspace members cannot be read and reads them again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  let membersFail = true
+  await page.route('**/api/workspace/access', (route) => membersFail
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fulfill({ status: 403, json: { message: 'Forbidden' } }))
+  await page.goto('/teams/core-team/tasks')
+
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  const notice = page.getByTestId('plan-views-members-error')
+  await expect(notice).toContainText('メンバーを読めなかった')
+  membersFail = false
+  await notice.getByRole('button', { name: '再読み込み' }).click()
+  // A member who may not list the Workspace is not told about it.
+  await expect(notice).toHaveCount(0)
+})
+
+test('Issue #866: shows the standard plan while saved views cannot be read, and opens them after a retry', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const savedViews: SavedTaskView[] = [{
+    schemaVersion: 1,
+    id: 'status-view',
+    name: '進行中',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'build' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: true, isPersonalDefault: true, isTeamDefault: false, isProjectDefault: false, defaultSource: 'personal' },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }]
+  await mockTaskViews(page, savedViews)
+  let viewsFail = true
+  await page.route((url) => url.pathname === '/api/task-views', (route) => viewsFail
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fallback())
+  await page.goto('/teams/core-team/tasks')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(page.getByTestId('plan-views-load-error')).toContainText('保存ビューを読めなかった')
+  await expect(rows).toHaveCount(3)
+  viewsFail = false
+  await page.getByTestId('plan-views-load-error').getByRole('button', { name: '再読み込み' }).click()
+  await expect(page.getByTestId('plan-views-load-error')).toHaveCount(0)
+  await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: /進行中/ })).toBeVisible()
+  await expect(rows).toHaveCount(1)
+})
+
+test('Issue #866: keeps saved views closed while the Team settings cannot be read, and opens them after a retry', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await mockTaskViews(page, [{
+    schemaVersion: 1,
+    id: 'status-view',
+    name: '進行中',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'build' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: true, isPersonalDefault: true, isTeamDefault: false, isProjectDefault: false, defaultSource: 'personal' },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }])
+  let configurationFails = true
+  await page.route('**/api/teams/*/work-item-configuration', (route) => configurationFails
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fulfill({ json: { configuration: structuredClone(teamWorkItemConfigurationFixture) } }))
+  await page.goto('/teams/core-team/tasks')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(page.getByTestId('plan-views-configuration-error')).toContainText('保存ビューを開けません')
+  await expect(rows).toHaveCount(3)
+  configurationFails = false
+  await page.getByTestId('plan-views-configuration-error').getByRole('button', { name: '再読み込み' }).click()
+  await expect(page.getByTestId('plan-views-configuration-error')).toHaveCount(0)
+  await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: /進行中/ })).toBeVisible()
+  await expect(rows).toHaveCount(1)
 })
