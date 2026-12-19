@@ -36,6 +36,7 @@ import {
   type WorkItemKeyLookupResponse,
   type WorkItemKeyPrefixesResponse,
   type WorkItemOpenChildCountResponse,
+  deriveTriageWorkItemOrigin,
 } from '@mukuroji/contracts'
 import type { Hono } from 'hono'
 import type { Context } from 'hono'
@@ -312,6 +313,7 @@ import {
   requireWorkItemActualDateCorrectionPermission,
 } from '../shared/work-item-actual-dates'
 import { readWorkItemCompletionGateOverride } from '../shared/work-item-completion-gate-override'
+import { readWorkItemOriginReviewRequest } from '../shared/work-item-origin-review'
 import { requireWorkItemManagerPermission } from '../shared/work-item-manager-access'
 import {
   projectAccessAllows,
@@ -4130,6 +4132,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           entryId: triageAcceptance.entry.id,
           occurredAt: triageOccurredAt,
           transactItems: triageAcceptance.transactItems,
+          origin: deriveTriageWorkItemOrigin(triageEntry.source.kind, triageEntry.requester.guest),
         },
       )
       const created = await hydrateCreateTeamIssueResponse(stored, principal.directoryId)
@@ -5431,9 +5434,10 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
       requireWorkspaceBusinessWrite(principal)
       const context = await requireTeamPermission(principal, teamId, 'member')
+      const originReviewRequest = readWorkItemOriginReviewRequest(await readJson<unknown>(c.req) ?? {})
       // Built from public fields only; the raw body never reaches the adapter input.
       const overrideRequest = readWorkItemCompletionGateOverride(
-        readPublicWorkItemUpdateBody(await readJson<unknown>(c.req) ?? {}),
+        readPublicWorkItemUpdateBody(originReviewRequest.body),
       )
       const actualDateRequest = readWorkItemActualDateCorrection(overrideRequest.body)
       const body = normalizeTeamIssueInput(
@@ -5463,6 +5467,17 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         )
         if (detail.issue.revision !== expectedRevision) {
           // A correction is judged against the dates the manager saw, so a stale request conflicts.
+          throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'Work Item revision does not match the expected revision.')
+        }
+      }
+
+      if (originReviewRequest.reviewed) {
+        // Agents act through service accounts or the Public API; only a person vouches for the text.
+        if (principal.principalKind === 'service-account') {
+          throw new ProjectDataError(403, 'ProjectAccessDenied', 'Only a person can check a Work Item\'s text.')
+        }
+        if (detail.issue.revision !== expectedRevision) {
+          // The check vouches for the text the person read, so a stale request conflicts.
           throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'Work Item revision does not match the expected revision.')
         }
       }
@@ -5579,6 +5594,11 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             ...(actualDateRequest.correction
               ? { actualDateCorrection: actualDateRequest.correction }
               : {}),
+            ...(originReviewRequest.reviewed
+              ? { originReview: { reviewedBy: principal.userKey, reviewedAt: new Date().toISOString() } }
+              : {}),
+            // A service account cannot check text for a person, so its edit of checked text drops the check.
+            ...(principal.principalKind === 'service-account' ? { textSource: 'credential' } : {}),
             ...effortChange,
             expectedRevision,
             ...(authorizationSnapshot ? { authorizationSnapshot } : {}),
@@ -5589,6 +5609,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             issueId,
             ...configuredBody,
             ...actualDateRequest.correction,
+            ...(originReviewRequest.reviewed ? { originReviewed: true } : {}),
             expectedRevision,
           }),
         ), principal.directoryId,

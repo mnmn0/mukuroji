@@ -166,6 +166,38 @@ describe('Work Item import dry-run', () => {
     expect(preview.errors).toEqual([expect.objectContaining({ row: 2, field: 'title', code: 'WorkItemTitleTooLong' })])
   })
 
+  test('keeps an exported external origin without its check and reads other rows as member-written', () => {
+    const rows = [
+      {
+        Name: 'From form',
+        Owner: 'sato',
+        Schedule: dueDateSchedule,
+        origin: {
+          kind: 'external-request',
+          channel: 'form',
+          review: { reviewedBy: 'lead@example.com', reviewedAt: '2026-08-01T00:00:00.000Z' },
+        },
+      },
+      { Name: 'Member', Owner: 'sato', Schedule: dueDateSchedule, origin: { kind: 'member' } },
+      { Name: 'No origin', Owner: 'sato', Schedule: dueDateSchedule },
+      { Name: 'Unknown channel', Owner: 'sato', Schedule: dueDateSchedule, origin: { kind: 'imported', channel: 'fax' } },
+      { Name: 'No channel', Owner: 'sato', Schedule: dueDateSchedule, origin: { kind: 'imported' } },
+    ]
+    const preview = previewWorkItemImport('json', JSON.stringify(rows), [
+      ...mapping.slice(0, 3),
+      { sourceField: 'origin.kind', targetField: 'origin.kind' },
+      { sourceField: 'origin.channel', targetField: 'origin.channel' },
+    ])
+
+    expect(preview.rows[0]?.origin).toEqual({ kind: 'external-request', channel: 'form' })
+    expect(preview.rows[1]).not.toHaveProperty('origin')
+    expect(preview.rows[1]?.input).toBeDefined()
+    expect(preview.rows[2]).not.toHaveProperty('origin')
+    expect(preview.rows[2]?.input).toBeDefined()
+    expect(preview.rows[3]?.errors.map((error) => error.code)).toEqual(['InvalidWorkItemOrigin'])
+    expect(preview.rows[4]?.errors.map((error) => error.code)).toEqual(['InvalidWorkItemOrigin'])
+  })
+
   test('必須 mapping の欠落を stable error にする', () => {
     expect(() => previewWorkItemImport('csv', 'Name\nTask\n', [
       { sourceField: 'Name', targetField: 'title' },

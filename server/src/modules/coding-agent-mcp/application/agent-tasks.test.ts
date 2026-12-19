@@ -270,7 +270,7 @@ function fixture(initial: AgentTask[] = [task()], overrides: Partial<AgentWorkIt
       return api.getRun(runId)
     },
     async agentSettings() {
-      return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {} }
+      return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, projectAllowedRuntimes: {} }
     },
     async acceptanceCriteria() { return [] },
     async effort() { return undefined },
@@ -304,7 +304,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {},
           projectAllowedRuntimes: { locked: ['codex'] },
         }
       },
@@ -326,7 +326,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {},
           projectAllowedRuntimes: { locked: ['codex'] },
         }
       },
@@ -344,7 +344,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, projectAllowedRuntimes: {},
         }
       },
     })
@@ -408,7 +408,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, projectAllowedRuntimes: {},
         }
       },
     })
@@ -459,7 +459,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, projectAllowedRuntimes: {},
         }
       },
     })
@@ -515,7 +515,7 @@ describe('agent task lifecycle', () => {
   test('offers only tasks in a ready status and returns the Team and Project briefs', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, brief: 'Run bun test.', projectBriefs: { web: 'Add a story.' }, projectAllowedRuntimes: {},
+      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, brief: 'Run bun test.', projectBriefs: { web: 'Add a story.' }, projectAllowedRuntimes: {},
     }
     const rows = [task('todo-first', { priority: 'high' }), task('ready-later', { workflowStatusId: 'ready', priority: 'low' })]
     const { api, service } = fixture(rows, { async agentSettings() { return settings } })
@@ -567,10 +567,51 @@ describe('agent task lifecycle', () => {
       .rejects.toMatchObject({ code: 'unavailable' })
   })
 
+  test('skips external tasks nobody checked when the Team requires a check', async () => {
+    const settings = {
+      schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
+      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: true, projectBriefs: {}, projectAllowedRuntimes: {},
+    }
+    const rows = [
+      task('anonymous', { priority: 'high', origin: { kind: 'external-request', channel: 'form' } }),
+      task('webhook', { priority: 'high', origin: { kind: 'imported', channel: 'webhook' } }),
+      task('checked', {
+        priority: 'medium',
+        origin: { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' } },
+      }),
+    ]
+    const { service } = fixture(rows, { async agentSettings() { return settings } })
+    expect(await service.next({})).toMatchObject({
+      action: 'start',
+      task: { id: 'checked' },
+      skipped: [{ taskId: 'anonymous', reason: 'not_ready' }, { taskId: 'webhook', reason: 'not_ready' }],
+    })
+    expect(await service.configuration()).toMatchObject({ agentSettings: { requireOriginReview: true } })
+    // Without the setting the external tasks are offered, and their origin tells the agent the text is untrusted.
+    const open = fixture(rows, { async agentSettings() { return { ...settings, requireOriginReview: false } } })
+    expect(await open.service.next({})).toMatchObject({ action: 'start', task: { id: 'anonymous', origin: { kind: 'external-request' } } })
+  })
+
+  test('does not offer a paused external task nobody checked for resume when the Team requires a check', async () => {
+    const settings = {
+      schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
+      readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: true, projectBriefs: {}, projectAllowedRuntimes: {},
+    }
+    const rows = [task('paused', { priority: 'high', statusCategory: 'started', workflowStatusId: 'coding', origin: { kind: 'imported', channel: 'connector' } })]
+    let runReads = 0
+    const { service } = fixture(rows, {
+      async agentSettings() { return settings },
+      async latestRun() { runReads += 1; return undefined },
+    })
+    expect(await service.next({})).toMatchObject({ skipped: [{ taskId: 'paused', reason: 'not_ready' }] })
+    // The check costs no run read.
+    expect(runReads).toBe(0)
+  })
+
   test('skips tasks without acceptance criteria when the Team requires them and marks criteria by ID', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'acceptance', projectBriefs: {}, projectAllowedRuntimes: {},
+      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: true, requireOriginReview: false, acceptanceCriteriaFieldId: 'acceptance', projectBriefs: {}, projectAllowedRuntimes: {},
     }
     const criteria = [
       { id: 'a'.repeat(32), text: 'Tests pass', satisfied: false },

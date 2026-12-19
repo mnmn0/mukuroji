@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
   PUBLIC_API_OPENAPI_DOCUMENT,
+  MEMBER_WORK_ITEM_ORIGIN,
   DEFAULT_WORK_ITEM_TYPE,
   DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
   DEFAULT_WORK_ITEM_TYPE_ID,
@@ -11,6 +12,7 @@ import {
   type AutomationValue,
   type CreatePublicWorkItemRequest,
   type CreateWorkItemInput,
+  type ExternalWorkItemOrigin,
   type CustomFieldValue,
   type PublicWorkItemTemplate,
   type PublicWorkItemTypeCatalog,
@@ -416,7 +418,11 @@ async function readAccessibleWorkItemExportPage(
     // contributors and acceptance criteria for a re-import; the original export keeps its closed
     // Work Item schema. Remaining effort and progress have their own endpoints and stay out of both.
     items: page.issues.map((issue) => {
-      const exported = omitWorkItemExportExcludedFields(issue)
+      // A row stores only external origins; every export row names its origin (ADR 0148).
+      const exported = {
+        ...omitWorkItemExportExcludedFields(issue),
+        origin: structuredClone(issue.origin ?? MEMBER_WORK_ITEM_ORIGIN),
+      }
       return includeStructure ? exported : omitWorkItemStructureFields(exported)
     }),
     hasMore: nextContinuation !== undefined,
@@ -666,6 +672,7 @@ const PUBLIC_WORK_ITEM_RESPONSE_FIELDS = [
   'createdAt',
   'updatedAt',
   'source',
+  'origin',
 ] satisfies readonly (keyof PublicWorkItem)[]
 
 /**
@@ -703,6 +710,7 @@ export function projectPublicWorkItem(workItem: CanonicalWorkItem): PublicWorkIt
     createdAt: workItem.createdAt,
     updatedAt: workItem.updatedAt,
     source: workItem.source,
+    origin: structuredClone(workItem.origin ?? MEMBER_WORK_ITEM_ORIGIN),
   }
 }
 
@@ -775,6 +783,8 @@ function projectPublicWorkItemReceiptBody(value: unknown): Record<string, unknow
     if (field === 'schedule') continue
     if (value[field] !== undefined) projected[field] = structuredClone(value[field])
   }
+  // A canonical row stores only external origins, so a replay supplies the member default (ADR 0148).
+  if (projected.origin === undefined) projected.origin = structuredClone(MEMBER_WORK_ITEM_ORIGIN)
   if (value.schedule !== undefined) {
     try {
       projected.schedule = projectPublicWorkItemSchedule(
@@ -925,6 +935,7 @@ function keepSharedCalendarSource<TSchedule extends { calendarPolicy: WorkItemSc
  * @param authorizationSnapshot - Authorization the create is fenced on.
  * @param keepScheduleCalendar - Whether a given schedule keeps its calendar instead of taking the
  *   target's shared calendar.
+ * @param importedOrigin - External origin an import row carried over; only the import worker passes it.
  * @returns The created Work Item.
  */
 async function createCanonicalPublicWorkItem(
@@ -936,6 +947,7 @@ async function createCanonicalPublicWorkItem(
   idempotentCreate?: IdempotentWorkItemCreate,
   authorizationSnapshot?: WorkItemAuthorizationSnapshot,
   keepScheduleCalendar = false,
+  importedOrigin?: ExternalWorkItemOrigin,
 ) {
   rejectInternalPublicCreateWorkItemFields(input)
   requireWorkspaceBusinessWrite(principal)
@@ -991,6 +1003,7 @@ async function createCanonicalPublicWorkItem(
         : {}),
       authorizationSnapshot,
       ...newWorkItemProjectFence,
+      ...(importedOrigin ? { importedOrigin } : {}),
     },
     principal.userKey,
     createPublicMutationAuditContext(principal, context, {
@@ -1454,6 +1467,7 @@ export async function updateCanonicalPublicWorkItem(
         ...writableBody,
         ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
         ...effortChange,
+        textSource: 'credential',
         expectedRevision,
         authorizationSnapshot,
         ...(prepared && prepared.transactItems.length > 0
@@ -2815,7 +2829,8 @@ export function createCanonicalConnectorWorkItemGateway(): ConnectorWorkItemGate
           input.workspaceId,
           input.teamId,
           input.workItemId,
-          { ...configuredBody, authorizationSnapshot },
+          // The linked resource is written outside the Workspace, so new text needs a check (ADR 0148).
+          { ...configuredBody, authorizationSnapshot, textSource: 'connector' },
           principal.userKey,
           createMutationAuditContext({
             workspaceId: input.workspaceId,
@@ -3401,7 +3416,7 @@ async function validatePublicImport(
     preview.rows.map((row) => [row.row, [...row.errors]]),
   )
   const mappedByRow = new Map<number, Record<string, unknown>>()
-  const validInputs: Array<{ row: number; input: CreateWorkItemInput }> = []
+  const validInputs: Array<{ row: number; input: CreateWorkItemInput; origin?: ExternalWorkItemOrigin }> = []
   const linkRows = new Map<number, WorkItemImportLinkRow>()
   const assigneeValidations = new Map<
     string,
@@ -3467,7 +3482,7 @@ async function validatePublicImport(
           : {}),
         schedule: candidate.schedule,
       })
-      validInputs.push({ row: row.row, input: candidate })
+      validInputs.push({ row: row.row, input: candidate, ...(row.origin ? { origin: row.origin } : {}) })
     } catch (error) {
       const rowError = toImportRowError(error, row.row)
       if (!rowError) throw error
@@ -3826,6 +3841,7 @@ export function createWorkItemImportWorkerDependencies(): WorkItemImportWorkerDe
           authorization.authorizationSnapshot,
           // Rows keep the Team calendar pinned when the job was staged (ADR 0058).
           true,
+          request.origin,
         )
       } catch (error) {
         throw toWorkItemImportWorkerError(error)

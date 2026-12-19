@@ -32,6 +32,7 @@ const defaultSettings: AgentSettings = {
   readyStatusIds: [],
   resumableStatusIds: [],
   requireAcceptanceCriteria: false,
+  requireOriginReview: false,
   projectBriefs: {},
   fileFailedRunsToTriage: false,
   fileStalledRunsToTriage: false,

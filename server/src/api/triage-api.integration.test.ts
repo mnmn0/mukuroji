@@ -1132,6 +1132,8 @@ describe('Team Triage API composition', () => {
           triageAcceptance,
         ) {
           expect(triageAcceptance?.entryId).toBe(pendingEntry.id)
+          // A Slack copy is imported text, so agents get it marked untrusted (ADR 0148).
+          expect(triageAcceptance?.origin).toEqual({ kind: 'imported', channel: 'chat' })
           expect(triageAcceptance?.transactItems.length).toBeGreaterThanOrEqual(3)
           expect(input.authorizationConditionChecks?.some((item) =>
             item.ConditionCheck?.TableName === 'DirectoryTable'

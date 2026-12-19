@@ -4388,7 +4388,7 @@ describe('public Agent Run routes', () => {
         expect(JSON.stringify(input)).not.toContain('laptop-1')
         if (conflict) throw createAgentRunConflictError()
         starts += 1
-        return { run: agentRunFixture, workItem: createWorkItem('work-item-1') }
+        return { run: agentRunFixture, workItem: { ...createWorkItem('work-item-1'), origin: { kind: 'member' } } }
       },
       async authorizeStart() {},
     }) })

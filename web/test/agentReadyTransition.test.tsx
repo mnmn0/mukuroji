@@ -15,7 +15,7 @@ const backlogTask = {
   acceptanceCriteria: [{ id: 'c1', text: 'Works on mobile', satisfied: false }],
   relationIds: [],
 }
-const settings: AgentReadySettings = { readyStatusIds: ['ready'], requireAcceptanceCriteria: true }
+const settings: AgentReadySettings = { readyStatusIds: ['ready'], requireAcceptanceCriteria: true, requireOriginReview: false }
 const configuration = teamWorkItemConfigurationFixture
 
 describe('agent ready transition', () => {
@@ -32,7 +32,7 @@ describe('agent ready transition', () => {
   test('treats any backlog or unstarted status as a candidate when no Ready status is chosen', () => {
     const result = resolveAgentReadyTransition({
       task: backlogTask,
-      settings: { readyStatusIds: [], requireAcceptanceCriteria: false },
+      settings: { readyStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false },
       configuration,
       hasActiveRun: false,
     })
@@ -58,6 +58,16 @@ describe('agent ready transition', () => {
       hasActiveRun: false,
     })
     expect(result.kind).toBe('canMove')
+  })
+
+  test('keeps external text from agents until a person checks it when the Team requires it', () => {
+    const external = { ...backlogTask, origin: { kind: 'external-request' as const, channel: 'form' as const } }
+    const strict = { ...settings, requireOriginReview: true }
+    expect(resolveAgentReadyTransition({ task: external, settings: strict, configuration, hasActiveRun: false }))
+      .toEqual({ kind: 'blocked', reasons: ['originUnreviewed'] })
+    const checked = { ...external, origin: { ...external.origin, review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' } } }
+    expect(resolveAgentReadyTransition({ task: checked, settings: strict, configuration, hasActiveRun: false }).kind).toBe('canMove')
+    expect(resolveAgentReadyTransition({ task: external, settings, configuration, hasActiveRun: false }).kind).toBe('canMove')
   })
 
   test('explains when no workflow transition reaches a Ready status', () => {

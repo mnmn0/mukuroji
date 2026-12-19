@@ -836,6 +836,7 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
       'InvalidWorkItemActualDates',
       'InvalidWorkItemCompletionGateOverride',
       'InvalidWorkItemEffort',
+      'InvalidWorkItemOriginReview',
       'InvalidWorkItemProgress',
     ].includes(error.code)
   ) {
@@ -934,7 +935,7 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
     }, 409)
   }
 
-  if (error.code === 'PlanningRevisionConflict') {
+  if (error.code === 'PlanningRevisionConflict' || error.code === 'WorkItemOriginNotExternal') {
     return c.json({ code: error.code, message: error.message }, 409)
   }
 

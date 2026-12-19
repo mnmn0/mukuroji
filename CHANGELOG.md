@@ -24,6 +24,17 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Added
 
+- `get_task`・`get_next_task` のタスクに `origin`（本文の出どころ。`member`、社外の依頼の `external-request`、ほかの仕組みからの写しの
+  `imported`。社外の 2 種類は受付の channel か連携先の `connector` を `channel` に、人が確かめた記録を `review` に持つ）を追加しました。
+  `get_configuration` の `agentSettings` に `requireOriginReview` を追加し、on の Team では人が確かめていない社外由来のタスクを
+  `get_next_task` が新規・再開の候補から外して `skipped` に `not_ready` として返します（#930、ADR 0148）。
+- server API: Public API の Work Item に必須の `origin` を、`GET /api/v1/agent-context` に `requireOriginReview` を追加しました。
+  `requireOriginReview` が on の Team では Run の開始・再開・引き継ぎが、確かめていない社外由来の Work Item を
+  `409` の reason `not_ready`（pointer `/origin`）で拒みます。developer export の行にも `origin` を出します。連携先の同期で
+  タイトルか説明が変わると確かめた記録が外れ、`member` の Work Item は `imported`（`connector`）になります（社外由来の
+  `kind`・`channel` はそのまま）。`PATCH /api/v1/work-items/{workItemId}` がタイトルか説明を変えたときも確かめた記録が外れます
+  （出どころは変えません）。`PATCH /api/v1/work-items/{workItemId}` は `origin`・`originReviewed` を `400` で拒みます
+  （#930、ADR 0148）。
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を
   呼ぶと `runtime_not_allowed` で失敗します（#872、ADR 0137）。
@@ -172,6 +183,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
   `list_attachments`・`save_attachment`・`delete_attachment` は使えません。`query` を知らない server は語を無視して全件を返すためです（#705）。
 - MCP API revision を 9 に上げました。server は revision 1〜9 を受け付けます。revision 8 以前の server に接続した新しい MCP は
   server が古いと警告し、`search_sources` は使えません（#829）。
+- MCP API revision を 10 に上げました。server は revision 1〜10 を受け付けます。revision 9 以前の server に接続した新しい MCP は
+  server が古いと警告し、タスクは `origin` なしで返り、`requireOriginReview` による着手の制限もありません（#930）。
 - server API: Software factory が off の deploy でも、本人用 token の確認・発行・再発行
   （`/api/developer/me/agent-connection`、`POST /api/developer/me/api-keys`、`.../rotate`）と、管理者による本人用 token の
   rotate を `503` で断らないようにしました。Web の「agent を接続」は off では Workspace profile の設定例を出します。

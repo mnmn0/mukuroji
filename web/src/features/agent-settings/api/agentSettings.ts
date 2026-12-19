@@ -85,6 +85,7 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     notifyAssigneeOfRunEvents,
     readyStatusIds,
     requireAcceptanceCriteria,
+    requireOriginReview,
     resumableStatusIds,
     revision,
     teamId,
@@ -103,6 +104,7 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     // Servers older than resuming omit the list, which then reads as any started status.
     (resumableStatusIds !== undefined && (!Array.isArray(resumableStatusIds) || !resumableStatusIds.every(isNonEmptyString))) ||
     typeof requireAcceptanceCriteria !== 'boolean' ||
+    typeof requireOriginReview !== 'boolean' ||
     // Servers older than Triage filing omit the flags, which then read as off.
     (fileFailedRunsToTriage !== undefined && typeof fileFailedRunsToTriage !== 'boolean') ||
     (fileStalledRunsToTriage !== undefined && typeof fileStalledRunsToTriage !== 'boolean') ||
@@ -134,6 +136,7 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     resumableStatusIds: Array.isArray(resumableStatusIds) ? resumableStatusIds.filter(isNonEmptyString) : [],
     requireAcceptanceCriteria,
     ...(acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId }),
+    requireOriginReview,
     ...(brief === undefined ? {} : { brief }),
     projectBriefs,
     ...(workspaceBrief === undefined ? {} : { workspaceBrief }),

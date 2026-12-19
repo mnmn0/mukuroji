@@ -97,7 +97,7 @@ function teamApi(teamId: string, tasks: AgentTask[], runs: AgentRunRecord[] = []
       const projectBriefs: Record<string, string> = teamId === 'team-b' ? { project: 'Project brief' } : {}
       return {
         schemaVersion: 1, teamId, revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
-        readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, acceptNewRuns: true,
+        readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, acceptNewRuns: true,
         brief: `${teamId} brief`, projectBriefs, projectAllowedRuntimes: {},
       }
     },

@@ -75,7 +75,7 @@ describe('triage acceptance criteria draft', () => {
 const configuration = teamWorkItemConfigurationFixture
 const workItemTypeId = resolveWorkItemTypes(configuration)[0]?.id ?? ''
 const base: TriageAgentDelegationInput = {
-  settings: { acceptNewRuns: true, readyStatusIds: [], requireAcceptanceCriteria: false },
+  settings: { acceptNewRuns: true, readyStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false },
   configuration,
   workItemTypeId,
   acceptanceCriteria: [],
@@ -93,7 +93,9 @@ describe('triage agent delegation', () => {
   })
 
   test('lists every reason, and counts drafted or field criteria', () => {
-    const settings = { acceptNewRuns: false, readyStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'customer-impact' }
+    const settings = {
+      acceptNewRuns: false, readyStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'customer-impact', requireOriginReview: false,
+    }
     expect(resolveTriageAgentDelegation({ ...base, settings })).toMatchObject({
       kind: 'blocked',
       reasons: ['notAcceptingRuns', 'noAcceptanceCriteria'],
@@ -102,6 +104,17 @@ describe('triage agent delegation', () => {
     expect(resolveTriageAgentDelegation({ ...base, settings: enabled, acceptanceCriteria: ['Export finishes'] }).kind).toBe('ready')
     expect(resolveTriageAgentDelegation({ ...base, settings: enabled, customFieldValues: { 'customer-impact': 'Done' } }).kind).toBe('ready')
     expect(resolveTriageAgentDelegation({ ...base, settings: enabled, customFieldValues: { 'customer-impact': null } }).kind).toBe('blocked')
+  })
+
+  test('names the unchecked external request when the Team requires a check of its text', () => {
+    const settings = { ...base.settings, requireOriginReview: true }
+    const external = { kind: 'external-request', channel: 'form' } as const
+    expect(resolveTriageAgentDelegation({ ...base, settings, origin: external }))
+      .toMatchObject({ kind: 'blocked', reasons: ['originUnreviewed'] })
+    // A member's request, or a Team that does not require the check, can go to an agent.
+    expect(resolveTriageAgentDelegation({ ...base, settings, origin: { kind: 'member' } }).kind).toBe('ready')
+    expect(resolveTriageAgentDelegation({ ...base, settings }).kind).toBe('ready')
+    expect(resolveTriageAgentDelegation({ ...base, origin: external }).kind).toBe('ready')
   })
 
   test('stops at a Ready status that requires a field the new Work Item leaves empty', () => {

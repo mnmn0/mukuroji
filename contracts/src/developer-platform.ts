@@ -7,6 +7,7 @@ import {
   type WorkItemSchedule,
 } from './work-items'
 import type { WorkItemAcceptanceCriterionMark } from './work-item-acceptance-criteria'
+import type { WorkItemOrigin } from './work-item-origin'
 import type {
   CustomFieldDefinition,
   WorkflowDefinition,
@@ -1762,8 +1763,11 @@ export type DeletePublicWorkItemRequest = {
  */
 export type PublicWorkItem = Omit<
   CanonicalWorkItem,
-  'contributorAssignments' | 'acceptanceCriteria' | 'remainingEffortMinutes' | 'progressPercent'
->
+  'contributorAssignments' | 'acceptanceCriteria' | 'remainingEffortMinutes' | 'progressPercent' | 'origin'
+> & {
+  /** Where the title and description came from; always present, `member` when a member wrote them. */
+  origin: WorkItemOrigin
+}
 
 /**
  * Public Work Item list endpoint の cursor page です。
