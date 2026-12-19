@@ -573,7 +573,8 @@ GitHub が受け取らなかった受け渡しは `failed` にして claim を�
 待って再送する。GitHub が受け取ったか書けず `failed` も書けなかった最初の要求も、同じ `409 AgentDispatchConflict` を返す。
 Lambda の残り時間が POST と結果の記録に足りなくなるまでに GitHub に送り始められなければ、送らない。認証や読み取りで
 時間を使い切った要求は何も記録せずに `503 AgentDispatchGitHubUnavailable` を返すので、同じ key ですぐ送り直せる（予約前の
-audit の読み取りにも失敗していた要求は、何も記録せずにその読み取りの失敗を返す）。記録の後で
+audit の読み取りにも失敗していた要求は、何も記録せずにその読み取りの失敗を返す。どちらの場合も、同じ key の並行要求が先に
+予約していれば、その dispatch を再送として返す）。記録の後で
 間に合わなかった要求は `failed` にして claim を外し、`409 AgentDispatchFailed` を返すので、新しい key で送り直す。送るには GitHub App に Contents の Read and write 権限が要る。
 可否の `GET` は、Work Item や Team がないときも見られないときも同じ `404` を返す。同じ key を別の Work Item に使うと
 `409 IdempotencyKeyReused` になる。記録から 1 日たって dispatch が消えた後に同じ key で再送すると `409 IdempotencyKeyExpired`
