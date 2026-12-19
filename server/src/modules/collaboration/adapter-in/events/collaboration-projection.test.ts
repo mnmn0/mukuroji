@@ -17,6 +17,7 @@ import {
   type EnterprisePermissionId,
   type EnterpriseRoleAssignment,
   type EnterpriseSecurityPolicy,
+  type OrgStructure,
 } from '@mukuroji/contracts'
 import {
   cleanupDeletedFileProjection,
@@ -3712,13 +3713,18 @@ describe('collaboration projection pure helpers', () => {
       { entryType: 'team', teamId: 'ops' },
       { entryType: 'project', teamId: 'core', projectId: 'platform' },
     ]
-    let orgStructureItem: Record<string, unknown> | undefined = {
-      directoryId: 'ORG_STRUCTURE#workspace-1', entryKey: 'STRUCTURE', entryType: 'org-structure',
-      workspaceId: 'workspace-1',
+    // The injected reader stands in for the directory client the composition root wires in.
+    const savedOrgStructure: OrgStructure = {
       orgUnits: [{ id: 'japan', name: 'Japan' }, { id: 'sales', name: 'Sales', parentId: 'japan' }, { id: 'ops', name: 'Ops' }],
       teamAssignments: [{ orgUnitId: 'sales', teamId: 'core' }, { orgUnitId: 'ops', teamId: 'ops' }],
       revision: 1, updatedAt: '2026-12-01T00:00:00.000Z',
     }
+    let readOrgStructure: (workspaceId: string, consistentRead?: boolean) => Promise<OrgStructure> =
+      async (workspaceId, consistentRead) => {
+        // The notice is authorized against the structure the limit endpoint would read.
+        expect([workspaceId, consistentRead]).toEqual(['workspace-1', true])
+        return savedOrgStructure
+      }
     const send = spyOn(DynamoDBDocumentClient.prototype, 'send').mockImplementation(async (command) => {
       if (command instanceof GetCommand) {
         if (command.input.TableName === 'WORKSPACE_ACCESS_TABLE_NAME') {
@@ -3726,9 +3732,6 @@ describe('collaboration projection pure helpers', () => {
           return { Item: { entryType: 'workspace-member', memberKey, role: 'member', status: 'active' }, $metadata: {} }
         }
         if (command.input.TableName === 'WORK_ITEMS_TABLE_NAME') return { Item: workItem, $metadata: {} }
-        if (command.input.TableName === 'PROJECT_DIRECTORY_TABLE_NAME' && command.input.Key?.entryKey === 'STRUCTURE') {
-          return { ...(orgStructureItem === undefined ? {} : { Item: orgStructureItem }), $metadata: {} }
-        }
         return { $metadata: {} }
       }
       if (command instanceof QueryCommand) {
@@ -3770,6 +3773,7 @@ describe('collaboration projection pure helpers', () => {
       deletedFileCleanup: { readFile: async () => undefined, queryRows: async () => [], tagDeletedObjectVersion: async () => {}, expireMetadata: async () => {} },
       curatedContextSearch: { upsertCurrent: async () => {}, deleteCurrent: async () => {} }, realtime: { publish: async () => {} },
       enterpriseIdentity: { getSnapshot: async () => snapshot },
+      orgStructure: { getOrgStructure: async (workspaceId: string, consistentRead?: boolean) => readOrgStructure(workspaceId, consistentRead) },
     }
     const recipients = ['assignee@example.com', 'dept-manager@example.com', 'division-manager@example.com',
       'other-dept@example.com', 'unknown-dept@example.com']
@@ -3812,8 +3816,21 @@ describe('collaboration projection pure helpers', () => {
 
       // Without a saved structure an OrgUnit role reaches no Team, so only the assignee's read remains,
       // and their own OrgUnit viewer role no longer grants it either.
-      orgStructureItem = undefined
+      readOrgStructure = async () => ({ orgUnits: [], teamAssignments: [], revision: 0 })
       expect(await project('no-structure')).toEqual([])
+
+      // A failed structure read leaves the record retryable rather than dropping an OrgUnit manager.
+      readOrgStructure = async () => { throw new Error('OrgStructureUnavailable') }
+      expect(await processCollaborationProjectionBatch({ Records: [record('unavailable-structure')] }, dependencies))
+        .toEqual({ batchItemFailures: [{ itemIdentifier: 'unavailable-structure' }] })
+      expect(notifications.filter((item) => item.eventId === 'unavailable-structure')).toEqual([])
+
+      // A deployment without the reader keeps the unresolved snapshot, in which an OrgUnit scope
+      // authorizes nothing, so the notice reaches fewer recipients and never more (ADR 0149).
+      const { orgStructure: _absent, ...withoutReader } = dependencies
+      expect(await processCollaborationProjectionBatch({ Records: [record('no-reader')] }, withoutReader))
+        .toEqual({ batchItemFailures: [] })
+      expect(notifications.filter((item) => item.eventId === 'no-reader')).toEqual([])
     } finally {
       send.mockRestore()
       groups.mockRestore()
