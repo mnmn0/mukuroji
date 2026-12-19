@@ -587,8 +587,10 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     })
     const expression = row?.Update?.UpdateExpression ?? ''
     expect(expression).toContain('#limit = :limit')
-    // The mark's fields are never written by a save.
+    // The mark's fields are never written by a save, the generation among them: a row that named a
+    // generation without a mark, or a mark without one, would fail the row's integrity check on read.
     expect(expression).not.toContain('reached')
+    expect(expression).not.toContain('workItemCreatedAt')
     expect(expression).not.toContain('projectId')
     expect(receipt?.Put).toMatchObject({
       Item: {

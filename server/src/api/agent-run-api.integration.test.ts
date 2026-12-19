@@ -86,6 +86,11 @@ const workspaceId = 'user#demo@example.com'
  */
 const workItemCreatedAt = '2026-06-08T00:00:00.000Z'
 
+/**
+ * `createdAt` of a Work Item that held the same ID before it was deleted, so a mark saved under it
+ * belongs to a Work Item nobody can read any more (ADR 0149).
+ */
+const predecessorWorkItemCreatedAt = '2026-06-01T00:00:00.000Z'
 const credential: AuthenticatedDeveloperCredential = {
   kind: 'api-key',
   workspaceId,
@@ -6806,6 +6811,49 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     })
   })
 
+  test('shows a Work Item created under a marked, deleted ID as unlimited, and marks it with its own generation when a manager lowers the limit', async () => {
+    await withAuditTable(async () => {
+      const { store, projectOptions } = await configureLimitedWorkItem(4_000_000, 5_000_000)
+      setTestAppDependencies({
+        transactions: {
+          /**
+           * Returns a receipt write for the transaction.
+           *
+           * @returns The receipt write.
+           */
+          async prepareIdempotencyCompletionTransactWrite() {
+            return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+          },
+        },
+      })
+      // The mark was placed on the Work Item that held this ID before it was deleted, at a limit this
+      // Work Item never reached, so only its generation keeps it out of the display and the list.
+      await store.markWorkItemCostLimitReached(
+        workspaceId, 'core-team', 'task-1', predecessorWorkItemCreatedAt, undefined, 'refero', 9_000_000, new Date(),
+      )
+      const announcements = captureCostLimitAnnouncements(store)
+      projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+
+      // The amount shown counts only this Work Item's own runs, and the predecessor's mark never shows it
+      // as limited, however high that mark's limit was.
+      expect(await (await app.request(url, { headers })).json()).toMatchObject({
+        limited: false,
+        amounts: { effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 4_000_000, spentIsLowerBound: false },
+      })
+      expect(await costLimitedWorkItemIds()).toEqual([])
+
+      // The save's own check marks this Work Item under its generation, which replaces the predecessor's
+      // mark instead of moving it up, and announces it like any other new mark.
+      const lowered = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lower-after-recreate')
+      expect(lowered.status).toBe(200)
+      expect(await lowered.json()).toMatchObject({ limited: true, amounts: { workItemLimitMicroUsd: 3_000_000 } })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+        .toMatchObject({ reachedLimitMicroUsd: 3_000_000, workItemCreatedAt, limitMicroUsd: 3_000_000 })
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ eventType: 'agent-run.cost-limit-reached', metadata: { issueId: 'task-1' } })
+      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+    })
+  })
 
   test('saves a lowered limit while the cost is still being counted, without a mark or an announcement', async () => {
     await withAuditTable(async () => {
