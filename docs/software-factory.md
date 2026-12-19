@@ -425,7 +425,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   report の応答がこの判定を待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
   判定は次の page を新しく読みにいかず、送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
   印を付けない（打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた費用が上限に
-  届いていれば、印と位置が応答のあとに書かれることがある。同じキーの report の再送は、Run がまだ `active` なら判定をやり直す。
+  届いていれば、印と位置が応答のあとに書かれることがある。同じキーの report の再送は、Run がまだ `active` で、
+  caller が今その Run に新しい report を送れる（Work Item の今の担当者である）なら判定をやり直す。担当を外れた
+  元担当者は保存済みの応答だけを受け取り、再送で印を付けることはできない。
 - 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が上限を上げると、行を消さなくても外れる。
   印が効いている Work Item は Run を読み直さずに断る。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。

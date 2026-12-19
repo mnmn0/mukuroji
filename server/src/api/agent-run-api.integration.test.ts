@@ -2208,6 +2208,26 @@ describe('Agent Run reports', () => {
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
   })
 
+  test('replays a report for a caller who could not send a new one, and marks nothing with it (ADR 0149)', async () => {
+    const { store, held, service, projectOptions } = configureReport()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage })
+    await usage.recordBatch(workspaceId, held.assigneeUserId, 'spent', [createUsageBucket(held, 5_000_000)])
+    limitTeamCost(store, 5_000_000)
+
+    // The Work Item was reassigned while the run stayed active, so a new report of it is refused. The
+    // stored response of the report that was sent is still replayed, and changes nothing.
+    projectOptions.detailAssigneeUserId = 'other@example.com'
+    await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // Once the Work Item is the caller's again, a new report would be taken, so the same replay checks
+    // the cost and places the mark.
+    projectOptions.detailAssigneeUserId = held.assigneeUserId
+    await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+  })
+
   test('stops waiting for a report\'s cost check at its deadline and reads no page after it (ADR 0149)', async () => {
     const { store, held } = configureReport()
     const usage = new InMemoryAgentRunUsageStore()
