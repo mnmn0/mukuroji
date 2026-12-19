@@ -14,10 +14,6 @@ import {
   type EnterpriseIdentityReadCapability,
 } from '../modules/enterprise-identity'
 import {
-  DynamoDbProjectDirectoryClient,
-  type ProjectDirectoryClient,
-} from '../modules/directory'
-import {
   listScopeConnections,
   postRealtimeMessage,
 } from '../modules/realtime/adapter-in/events/realtime'
@@ -31,6 +27,7 @@ import { createConfiguredWeeklyReportReminderRevalidator } from '../app/composit
 import { createConfiguredPlanningMilestoneNotificationRevalidator } from '../app/composition/planning-milestone-notifications'
 import { createConfiguredGitHubPullRequestNotificationRevalidator } from '../app/composition/github-pull-request-notifications'
 import { createConfiguredChannelPostEnqueueDependencies } from '../app/composition/channel-post-enqueue'
+import { createConfiguredOrgStructureReader } from '../app/composition/org-structure-reader'
 
 const deletedFileCleanup = createDefaultDeletedFileCleanupDependencies()
 const workspaceSearchTableName = readOptionalEnvironment('WORKSPACE_SEARCH_TABLE_NAME')
@@ -45,11 +42,7 @@ const enterpriseIdentity: Pick<EnterpriseIdentityReadCapability, 'getSnapshot'> 
   enterpriseIdentityTableName
     ? new DynamoDbEnterpriseIdentityReadClient(enterpriseIdentityTableName)
     : undefined
-const projectDirectoryTableName = readOptionalEnvironment('PROJECT_DIRECTORY_TABLE_NAME')
-const orgStructure: Pick<ProjectDirectoryClient, 'getOrgStructure'> | undefined =
-  projectDirectoryTableName
-    ? new DynamoDbProjectDirectoryClient(projectDirectoryTableName)
-    : undefined
+const orgStructure = createConfiguredOrgStructureReader(readOptionalEnvironment('PROJECT_DIRECTORY_TABLE_NAME'))
 
 const timesheetReminders = createConfiguredTimesheetReminderRevalidator(
   readOptionalEnvironment('ANALYTICS_TABLE_NAME'),
