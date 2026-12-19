@@ -116,6 +116,10 @@ export function TeamTasksPage() {
     [projects, scope.kind],
   )
   const canEdit = Boolean(team) && canMutateWorkspaceContent(currentUser)
+  // Once offered, the bulk toolbar stays for this page even if editing is lost, read-only, so a
+  // result it shows, and its undo once editing is back, are not dropped with it.
+  const [bulkOffered, setBulkOffered] = useState(canEdit)
+  if (canEdit && !bulkOffered) setBulkOffered(true)
   const layout = readPlanLayout(searchParams)
   const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData && layout === 'calendar')
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
@@ -192,7 +196,7 @@ export function TeamTasksPage() {
           {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
           // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
           // viewer loses the right to edit, so it can be sent again once the right comes back.
-          {...((canEdit || bulkApplyUnconfirmed) && workspace.workspaceId
+          {...((canEdit || bulkApplyUnconfirmed || bulkOffered) && workspace.workspaceId
             ? { bulkEdit: { handlers: bulkHandlers, onUnconfirmedApplyChange: setBulkApplyUnconfirmed, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId, writable: canEdit } }
             : {})}
           layout={layout}

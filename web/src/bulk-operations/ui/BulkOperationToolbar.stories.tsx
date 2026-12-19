@@ -235,6 +235,25 @@ export const KeptApplyOnItsWay: Story = {
   },
 }
 
+/** While a new preview is on its way, the shown preview cannot be applied, so only one request is sent at a time. */
+export const ApplyHeldWhilePreviewing: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onPreview: fn(meta.args.onPreview)
+      .mockImplementationOnce(meta.args.onPreview)
+      .mockImplementation(() => new Promise<Awaited<ReturnType<typeof meta.args.onPreview>>>(() => undefined)),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.type(canvas.getByRole('textbox'), 'review')
+    await userEvent.click(canvas.getByRole('button', { name: 'Review changes' }))
+    await expect(await canvas.findByRole('button', { name: 'Apply' })).toBeEnabled()
+    await userEvent.click(canvas.getByRole('button', { name: 'Review changes' }))
+    await waitFor(() => expect(args.onPreview).toHaveBeenCalledTimes(2))
+    await expect(canvas.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  },
+}
+
 /** An apply whose answer never came stays, and the same request can be sent again. */
 export const UnconfirmedApplySentAgain: Story = {
   args: {
