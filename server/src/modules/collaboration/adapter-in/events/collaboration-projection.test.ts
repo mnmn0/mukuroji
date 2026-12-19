@@ -15,6 +15,7 @@ import {
   createDefaultDueDateWorkItemSchedule,
   type EnterpriseIdentitySnapshot,
   type EnterprisePermissionId,
+  type EnterpriseRoleAssignment,
   type EnterpriseSecurityPolicy,
 } from '@mukuroji/contracts'
 import {
@@ -3684,6 +3685,135 @@ describe('collaboration projection pure helpers', () => {
       // Once another Team has a Project with the same ID, the manager row no longer names this Team's Project.
       directory.push({ entryType: 'project', teamId: 'other', projectId: 'platform' })
       expect(await project('duplicate-project')).toEqual(['row-member@example.com', 'team-lead@example.com'])
+    } finally {
+      send.mockRestore()
+      groups.mockRestore()
+      keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index] })
+    }
+  })
+
+  test('projects a Work Item cost limit notice to the managers an OrgUnit role gives the Team (ADR 0097, ADR 0149)', async () => {
+    const keys = [
+      'PROCESSED_AUDIT_EVENTS_TABLE_NAME', 'WORKSPACE_ACCESS_TABLE_NAME', 'NOTIFICATIONS_TABLE_NAME',
+      'WORK_ITEMS_TABLE_NAME', 'COLLABORATION_TABLE_NAME', 'PROJECT_DIRECTORY_TABLE_NAME',
+      'PLANNING_TABLE_NAME', 'SYSTEM_ADMIN_GROUPS', 'COGNITO_USER_POOL_ID',
+    ]
+    const previous = keys.map((key) => process.env[key])
+    keys.forEach((key) => { process.env[key] = key })
+    const notifications: Array<Record<string, unknown>> = []
+    const groups = spyOn(CognitoIdentityProviderClient.prototype, 'send').mockImplementation(async (command) => {
+      if (!(command instanceof AdminListGroupsForUserCommand)) throw new Error('Unexpected Cognito command')
+      return { Groups: [], $metadata: {} }
+    })
+    const workItem = createRealtimeWorkItem({ issueId: 'task-1', assigneeUserId: 'assignee@example.com' })
+    // Only the OrgUnit roles decide here: nobody has a Project manager row.
+    const directory = [
+      { entryType: 'team', teamId: 'core' },
+      { entryType: 'team', teamId: 'ops' },
+      { entryType: 'project', teamId: 'core', projectId: 'platform' },
+    ]
+    let orgStructureItem: Record<string, unknown> | undefined = {
+      directoryId: 'ORG_STRUCTURE#workspace-1', entryKey: 'STRUCTURE', entryType: 'org-structure',
+      workspaceId: 'workspace-1',
+      orgUnits: [{ id: 'japan', name: 'Japan' }, { id: 'sales', name: 'Sales', parentId: 'japan' }, { id: 'ops', name: 'Ops' }],
+      teamAssignments: [{ orgUnitId: 'sales', teamId: 'core' }, { orgUnitId: 'ops', teamId: 'ops' }],
+      revision: 1, updatedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const send = spyOn(DynamoDBDocumentClient.prototype, 'send').mockImplementation(async (command) => {
+      if (command instanceof GetCommand) {
+        if (command.input.TableName === 'WORKSPACE_ACCESS_TABLE_NAME') {
+          const memberKey = String(command.input.Key?.recordKey).slice('MEMBER#'.length)
+          return { Item: { entryType: 'workspace-member', memberKey, role: 'member', status: 'active' }, $metadata: {} }
+        }
+        if (command.input.TableName === 'WORK_ITEMS_TABLE_NAME') return { Item: workItem, $metadata: {} }
+        if (command.input.TableName === 'PROJECT_DIRECTORY_TABLE_NAME' && command.input.Key?.entryKey === 'STRUCTURE') {
+          return { ...(orgStructureItem === undefined ? {} : { Item: orgStructureItem }), $metadata: {} }
+        }
+        return { $metadata: {} }
+      }
+      if (command instanceof QueryCommand) {
+        if (command.input.TableName === 'COLLABORATION_TABLE_NAME') return { Items: [], $metadata: {} }
+        if (command.input.TableName === 'PROJECT_DIRECTORY_TABLE_NAME') return { Items: directory, $metadata: {} }
+      }
+      if (command instanceof TransactWriteCommand) {
+        for (const item of command.input.TransactItems ?? []) {
+          if (item.Put?.TableName === 'NOTIFICATIONS_TABLE_NAME' && item.Put.Item) notifications.push(item.Put.Item)
+        }
+        return { $metadata: {} }
+      }
+      if (command instanceof PutCommand) return { $metadata: {} }
+      throw new Error('Unexpected projection command')
+    })
+    /**
+     * Builds a direct OrgUnit-scoped role assignment of a member.
+     *
+     * @param principalId - Member key.
+     * @param orgUnitId - OrgUnit the role applies to, Teams below it included.
+     * @returns The assignment.
+     */
+    const assignOrgUnit = (principalId: string, orgUnitId: string): EnterpriseRoleAssignment => ({
+      workspaceId: 'workspace-1', assignmentId: principalId, principalKind: 'member', principalId,
+      roleId: 'org-unit:manager', source: 'direct',
+      scope: { workspaceId: 'workspace-1', kind: 'org-unit', targetId: orgUnitId },
+    })
+    const snapshot = createRealtimeEnterpriseSnapshot({
+      roleAssignments: [
+        assignOrgUnit('dept-manager@example.com', 'sales'),
+        assignOrgUnit('division-manager@example.com', 'japan'),
+        assignOrgUnit('other-dept@example.com', 'ops'),
+        assignOrgUnit('unknown-dept@example.com', 'gone'),
+        // The assignee only reads the Work Item, which an OrgUnit viewer role grants.
+        { ...assignOrgUnit('assignee@example.com', 'sales'), roleId: 'org-unit:viewer' },
+      ],
+    })
+    const dependencies = {
+      deletedFileCleanup: { readFile: async () => undefined, queryRows: async () => [], tagDeletedObjectVersion: async () => {}, expireMetadata: async () => {} },
+      curatedContextSearch: { upsertCurrent: async () => {}, deleteCurrent: async () => {} }, realtime: { publish: async () => {} },
+      enterpriseIdentity: { getSnapshot: async () => snapshot },
+    }
+    const recipients = ['assignee@example.com', 'dept-manager@example.com', 'division-manager@example.com',
+      'other-dept@example.com', 'unknown-dept@example.com']
+    /**
+     * Builds the stream record of a cost limit notice of the Work Item to every candidate recipient.
+     *
+     * @param eventId - Event ID.
+     * @returns The record.
+     */
+    const record = (eventId: string) => ({
+      eventName: 'INSERT', dynamodb: { SequenceNumber: eventId, NewImage: {
+        eventId: { S: eventId }, eventType: { S: 'agent-run.cost-limit-reached' }, workspaceId: { S: 'workspace-1' },
+        entityType: { S: 'work-item-cost-limit' }, entityId: { S: 'team/core/work-item-cost-limit/task-1' },
+        occurredAt: { S: '2026-12-01T00:00:00.000Z' }, outboxStatus: { S: 'pending' },
+        metadata: { M: {
+          actorMemberKey: { S: 'system:agent-run-cost-limit' }, teamId: { S: 'core' }, issueId: { S: 'task-1' },
+          deepLink: { S: '/teams/core/issues/task-1' }, notificationTitle: { S: 'Agent cost limit reached' },
+          notificationCandidates: { L: recipients.map((memberKey) => ({
+            M: { memberKey: { S: memberKey }, reason: { S: 'agent-run-cost-limit' } },
+          })) },
+        } },
+      } },
+    })
+    /**
+     * Projects a notice and lists whom it reached.
+     *
+     * @param eventId - Event ID.
+     * @returns The recipients, sorted.
+     */
+    const project = async (eventId: string) => {
+      expect(await processCollaborationProjectionBatch({ Records: [record(eventId)] }, dependencies))
+        .toEqual({ batchItemFailures: [] })
+      return notifications.filter((item) => item.eventId === eventId).map((item) => String(item.recipientMemberKey)).sort()
+    }
+    try {
+      // An OrgUnit role reaches every Team of its subtree, so both department managers may raise the
+      // limit; a role over another branch, or over an OrgUnit the structure no longer has, reaches none.
+      expect(await project('org-unit-managers'))
+        .toEqual(['assignee@example.com', 'dept-manager@example.com', 'division-manager@example.com'])
+
+      // Without a saved structure an OrgUnit role reaches no Team, so only the assignee's read remains,
+      // and their own OrgUnit viewer role no longer grants it either.
+      orgStructureItem = undefined
+      expect(await project('no-structure')).toEqual([])
     } finally {
       send.mockRestore()
       groups.mockRestore()

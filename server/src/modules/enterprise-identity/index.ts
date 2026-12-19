@@ -12,6 +12,7 @@ export {
 export {
   canAssignEnterpriseRole,
   evaluateEnterpriseAccess,
+  expandEnterpriseOrgUnitScopes,
   ipMatchesCidr,
   isEnterpriseRoleCompatibleWithScope,
   isEnterpriseRoleGuestAssignable,

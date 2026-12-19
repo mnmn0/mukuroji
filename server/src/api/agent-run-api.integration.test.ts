@@ -5816,6 +5816,75 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
+  test('tells the members who manage the Team through an OrgUnit role, and nobody whose OrgUnit leaves the Team out', async () => {
+    await withAuditTable(async () => {
+      /**
+       * Builds a direct OrgUnit-scoped role assignment of a member.
+       *
+       * @param principalId - Member key.
+       * @param orgUnitId - OrgUnit the role applies to, Teams below it included.
+       * @returns The assignment.
+       */
+      const assignOrgUnit = (principalId: string, orgUnitId: string): EnterpriseRoleAssignment => ({
+        workspaceId, assignmentId: principalId, principalKind: 'member', principalId, roleId: 'org-unit:manager',
+        scope: { workspaceId, kind: 'org-unit', targetId: orgUnitId }, source: 'direct',
+      })
+      const identity = new InMemoryEnterpriseIdentityClient()
+      const readSnapshot = identity.getSnapshot.bind(identity)
+      identity.getSnapshot = async (requestedWorkspaceId) => ({
+        ...await readSnapshot(requestedWorkspaceId),
+        roleAssignments: [
+          // Manages `core-team` through the OrgUnit above it, with no Project manager row at all.
+          assignOrgUnit('dept-manager@example.com', 'sales'),
+          // Manages the OrgUnit that owns `core-team`'s parent, so the Team is below it as well.
+          assignOrgUnit('division-manager@example.com', 'japan'),
+          // Manages another branch of the tree, which does not reach `core-team`.
+          assignOrgUnit('other-dept@example.com', 'ops'),
+          // Names an OrgUnit the structure does not have, so it reaches no Team.
+          assignOrgUnit('unknown-dept@example.com', 'gone'),
+        ],
+      })
+      /**
+       * Places a new mark on the Work Item and reads whom its announcement tells.
+       *
+       * @param projectId - Project of the Work Item, or undefined for none.
+       * @returns The member keys told, sorted.
+       */
+      async function tellThroughOrgUnit(projectId: string | undefined): Promise<string[]> {
+        const { store, projectOptions } = await configureSpentWorkItem(5_000_000)
+        projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+        projectOptions.additionalTeams = [{ id: 'ops-team', name: 'Ops', projects: [] }]
+        projectOptions.orgStructure = {
+          orgUnits: [
+            { id: 'japan', name: 'Japan' },
+            { id: 'sales', name: 'Sales', parentId: 'japan' },
+            { id: 'ops', name: 'Ops' },
+          ],
+          teamAssignments: [{ orgUnitId: 'sales', teamId: 'core-team' }, { orgUnitId: 'ops', teamId: 'ops-team' }],
+          revision: 1,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        }
+        configureFakeProjectClients(true, projectOptions)
+        setTestAppDependencies({ enterpriseIdentity: identity })
+        limitTeamCost(store, 5_000_000)
+        const announcements = captureCostLimitAnnouncements(store)
+        const settings = await store.getSettings(workspaceId, 'core-team')
+        expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
+          workItemId: 'task-1', projectId, assigneeUserId: 'demo@example.com',
+        }, settings, new Date()))).toBe('newly-reached')
+        const metadata = announcements[0]?.metadata
+        const candidates: unknown[] = isRecord(metadata) && Array.isArray(metadata.notificationCandidates) ? metadata.notificationCandidates : []
+        return candidates.flatMap((candidate) => isRecord(candidate) && typeof candidate.memberKey === 'string' ? [candidate.memberKey] : []).sort()
+      }
+      // `org-unit:manager` manages and writes every Team of its subtree, so the limit endpoint accepts it
+      // for a Work Item with and without a Project.
+      expect(await tellThroughOrgUnit('refero'))
+        .toEqual(['demo@example.com', 'dept-manager@example.com', 'division-manager@example.com'])
+      expect(await tellThroughOrgUnit(undefined))
+        .toEqual(['demo@example.com', 'dept-manager@example.com', 'division-manager@example.com'])
+    })
+  })
+
   test('keeps refusing when the announcement cannot be written, and announces with the next check', async () => {
     await withAuditTable(async () => {
       const { store } = await configureSpentWorkItem(5_000_000)

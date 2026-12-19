@@ -221,8 +221,12 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    （Run の一覧と同じ）。印に記録した Project は移動のあと次の判定まで古いので、絞り込みには使わない。
    Project のない Work Item は Team を見られる caller に返す。読み直しは印が効いている Work Item の数だけ増える。
 6. 印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager（Team manager、
-   その Work Item の Project の manager）に `agent-run-cost-limit` の通知を送る。通知の event は印と同じ
-   transaction で書くので、印 1 つにつき 1 回だけ届く。宛先の読み取りか書き込みが失敗したときは印も付けず、
+   その Work Item の Project の manager）に `agent-run-cost-limit` の通知を送る。宛先は「上限の endpoint が通す人」と
+   同じにする（少ないのは可、多いのは不可）ので、Enterprise の role の scope は endpoint の request と同じ形に
+   直してから選ぶ: 所有 Team が一意に決まる古い Project scope は Team で補い、OrgUnit scope はその配下の活きている
+   Team の scope に開く（ADR 0097）。OrgUnit の role で Team を管理している member も宛先に入れる。宛先の読み取りは
+   印と同じく決定 2 の期限の外で行うので、期限の signal は渡さない。投影と配信の確認（docs/notifications.md）でも
+   同じ形に直す。通知の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ届く。宛先の読み取りか書き込みが失敗したときは印も付けず、
    判定は「届いた」とし（開始・再開・引き継ぎは断る）、次の判定で印と通知をやり直す。数えている途中の判定
    （決定 2 の予算を使い切って上限に届かない判定と、上限に届いても終わりのない範囲で読んだ Run の範囲を確かめ
    きれない判定）は印を付けないので、通知も送らない。読み進めた判定が上限に

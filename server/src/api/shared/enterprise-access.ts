@@ -4,7 +4,6 @@ import {
   type EnterpriseIdentitySnapshot,
   type EnterprisePermissionId,
   type EnterpriseRoleScope,
-  listOrgUnitTeamIds,
   type OrgStructure,
 } from '@mukuroji/contracts'
 import type { Context } from 'hono'
@@ -31,6 +30,7 @@ import {
   type EnterpriseAuthorizationResource,
   type EnterpriseCognitoFederationBinding,
   type EnterprisePrincipalContext,
+  expandEnterpriseOrgUnitScopes,
 } from '../../modules/enterprise-identity'
 import {
   createEnterpriseCognitoInspectionCache,
@@ -624,19 +624,11 @@ export function resolveEnterpriseDirectoryScopes<T extends { scope: EnterpriseRo
   entries: readonly T[],
   directory: EnterpriseScopeDirectory,
 ): T[] {
-  const activeTeamIds = new Set(directory.teams.map((team) => team.id))
-  return qualifyEnterpriseProjectScopes(entries, directory).flatMap((entry) => {
-    if (entry.scope.kind !== 'org-unit') return [entry]
-    const orgUnitId = entry.scope.targetId
-    if (!directory.orgStructure || orgUnitId === undefined) return [entry]
-    const expanded = listOrgUnitTeamIds(directory.orgStructure, orgUnitId)
-      .filter((teamId) => activeTeamIds.has(teamId))
-      .map((teamId) => ({
-        ...entry,
-        scope: { workspaceId: entry.scope.workspaceId, kind: 'team' as const, targetId: teamId },
-      }))
-    return expanded.length > 0 ? expanded : [entry]
-  })
+  return expandEnterpriseOrgUnitScopes(
+    qualifyEnterpriseProjectScopes(entries, directory),
+    directory.orgStructure,
+    new Set(directory.teams.map((team) => team.id)),
+  )
 }
 
 function readAuthenticationMethods(claims: CognitoAccessTokenClaims | undefined) {
