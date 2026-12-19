@@ -2,8 +2,9 @@ import { AUTOMATION_SCHEMA_VERSION } from '@mukuroji/contracts'
 import type { BulkOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createTranslator } from '../../shared/i18n/i18n'
+import { BulkOperationNotSentError, BulkOperationsApiError } from '../api/errors'
 import { BulkOperationToolbar, type BulkOperationSelection } from './BulkOperationToolbar'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 
 const selectedItems: BulkOperationSelection[] = [
   {
@@ -206,5 +207,184 @@ export const ResumeRespectsDraftGuard: Story = {
     expect(args.onBeforeMutation).toHaveBeenCalledWith(expect.objectContaining({ kind: 'resume' }))
     expect(args.onApply).toHaveBeenCalledTimes(1)
     expect(canvas.getByTestId('bulk-operation-review')).toBeInTheDocument()
+  },
+}
+
+/**
+ * Reviews a change and presses Apply.
+ *
+ * @param canvas - Canvas of the story.
+ */
+async function reviewAndApply(canvas: ReturnType<typeof within>) {
+  await userEvent.type(canvas.getByRole('textbox'), 'review')
+  await userEvent.click(canvas.getByRole('button', { name: 'Review changes' }))
+  await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
+}
+
+/** While a kept apply waits for its answer, the review cannot be closed. */
+export const KeptApplyOnItsWay: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: () => new Promise<BulkOperation>(() => undefined),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(canvas.getByRole('button', { name: 'Applying...' })).toBeDisabled()
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeDisabled()
+  },
+}
+
+/** While a new preview is on its way, the shown preview cannot be applied, so only one request is sent at a time. */
+export const ApplyHeldWhilePreviewing: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onPreview: fn(meta.args.onPreview)
+      .mockImplementationOnce(meta.args.onPreview)
+      .mockImplementation(() => new Promise<Awaited<ReturnType<typeof meta.args.onPreview>>>(() => undefined)),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.type(canvas.getByRole('textbox'), 'review')
+    await userEvent.click(canvas.getByRole('button', { name: 'Review changes' }))
+    await expect(await canvas.findByRole('button', { name: 'Apply' })).toBeEnabled()
+    await userEvent.click(canvas.getByRole('button', { name: 'Review changes' }))
+    await waitFor(() => expect(args.onPreview).toHaveBeenCalledTimes(2))
+    await expect(canvas.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  },
+}
+
+/** An apply whose answer never came stays, and the same request can be sent again. */
+export const UnconfirmedApplySentAgain: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn<(...args: unknown[]) => Promise<BulkOperation>>()
+      .mockRejectedValueOnce(new Error('The connection was lost.'))
+      .mockResolvedValue(partialOperation),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+    await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
+    await expect(await canvas.findByRole('region', { name: 'Bulk operation result' })).toBeInTheDocument()
+    await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    expect(args.onApply).toHaveBeenCalledTimes(2)
+  },
+}
+
+/**
+ * A running answer with every item done, such as one read from a concurrent send of the same request,
+ * stays unconfirmed until the same request, sent again, comes back settled.
+ */
+export const RunningAnswerStaysUnconfirmed: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn<(...args: unknown[]) => Promise<BulkOperation>>()
+      .mockResolvedValueOnce({ ...succeededOperation, status: 'running' })
+      .mockImplementation(() => new Promise<BulkOperation>((resolve) => {
+        setTimeout(() => resolve(succeededOperation), 100)
+      })),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toHaveTextContent('still running')
+    await expect(canvas.queryByRole('button', { name: /Undo/ })).not.toBeInTheDocument()
+    await userEvent.click(canvas.getByRole('button', { name: 'Check the result again' }))
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeDisabled()
+    await waitFor(() => expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument())
+    await expect(canvas.queryByTestId('bulk-confirm-running')).not.toBeInTheDocument()
+    expect(args.onApply).toHaveBeenCalledTimes(2)
+  },
+}
+
+/** A first send the server refused, such as for a changed Work Item, was not saved, so nothing waits for it. */
+export const FirstApplyRefused: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn(async () => {
+      throw new BulkOperationsApiError(409, 'A Work Item changed after the review.', 'BulkPreviewRejected')
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByText('A Work Item changed after the review.')).toBeInTheDocument()
+    await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeEnabled()
+  },
+}
+
+/** A refused re-send keeps the earlier unconfirmed apply, as the first send may have been saved. */
+export const ResendRefusedStaysUnconfirmed: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn<(...args: unknown[]) => Promise<BulkOperation>>()
+      .mockRejectedValueOnce(new Error('The connection was lost.'))
+      .mockRejectedValue(new BulkOperationsApiError(403, 'You cannot change these Work Items.')),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
+    await expect(await canvas.findByText('You cannot change these Work Items.')).toBeInTheDocument()
+    await expect(canvas.getByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+    expect(args.onApply).toHaveBeenCalledTimes(2)
+  },
+}
+
+/** A revision conflict may come after the operation was saved, so even a first send stays unconfirmed. */
+export const FirstApplyConflictStaysUnconfirmed: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn(async () => {
+      throw new BulkOperationsApiError(409, 'A Work Item changed while it was applied.', 'BulkOperationRevisionConflict')
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByText('A Work Item changed while it was applied.')).toBeInTheDocument()
+    await expect(canvas.getByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+  },
+}
+
+/** Closing asks before it drops an unconfirmed apply; declining keeps it. */
+export const CloseAsksBeforeDroppingUnconfirmedApply: Story = {
+  args: {
+    confirmDiscardUnconfirmedApply: fn(() => false),
+    keepUnconfirmedApply: true,
+    onApply: fn(async () => {
+      throw new Error('The connection was lost.')
+    }),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+    await userEvent.click(canvas.getByRole('button', { name: 'Close' }))
+    expect(args.confirmDiscardUnconfirmedApply).toHaveBeenCalledTimes(1)
+    await expect(canvas.getByTestId('bulk-unconfirmed-apply')).toBeInTheDocument()
+  },
+}
+
+/** An apply the page refused before sending it leaves nothing to wait for. */
+export const ApplyRefusedBeforeSending: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn(async () => {
+      throw new BulkOperationNotSentError('Review the change again here.')
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByText('Review the change again here.')).toBeInTheDocument()
+    await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeEnabled()
   },
 }
