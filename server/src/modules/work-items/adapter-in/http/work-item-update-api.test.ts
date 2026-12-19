@@ -1115,7 +1115,7 @@ test('rejects internal adapter fields at the Work Item update boundary', async (
     ['authorizationConditionChecks', []],
     ['authorizationSnapshot', { planningRevision: 0 }],
     ['configurationConditionChecks', []],
-    ['expectedCreatedAt', '2026-07-16T00:00:00.000Z'],
+    ['expectedGeneration', { createdAt: '2026-07-16T00:00:00.000Z', key: 'CORE-1' }],
     ['planningRevisionFence', { expectedRevision: 0 }],
     ['statusCategory', 'completed'],
     ['workflowSchemaVersion', 99],

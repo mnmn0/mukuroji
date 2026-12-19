@@ -27,7 +27,7 @@ function finishedRun(workItemId: string, startHoursAgo: number, finishHoursAgo: 
     directoryId: 'workspace',
     teamId: 'team',
     workItemId,
-    workItemCreatedAt: '2026-06-08T00:00:00.000Z',
+    workItemGeneration: { createdAt: '2026-06-08T00:00:00.000Z' },
     assigneeUserId: 'member',
     start: readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop' }),
     credentialId: 'key',

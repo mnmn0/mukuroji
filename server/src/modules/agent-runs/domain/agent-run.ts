@@ -31,6 +31,7 @@ import {
   type WorkspaceAgentDefaults,
 } from '@mukuroji/contracts'
 import { AgentRunError } from './agent-run-error'
+import type { WorkItemGeneration } from './work-item-generation'
 
 /** Persisted Agent Run, including audit-only fields that responses never expose. */
 export type StoredAgentRun = {
@@ -45,12 +46,12 @@ export type StoredAgentRun = {
   /** Claimed Work Item ID. */
   workItemId: string
   /**
-   * `createdAt` of the Work Item the run claimed, its creation generation (ADR 0149). A Work Item ID is
-   * reusable, so this is what says which Work Item under the ID the run's cost belongs to; the AI cost
-   * limit counts only the runs whose generation is the Work Item's own, instead of comparing start and
-   * creation times stamped by two clocks.
+   * Creation generation of the Work Item the run claimed (ADR 0149). A Work Item ID is reusable, so this
+   * is what says which Work Item under the ID the run's cost belongs to; the AI cost limit counts only
+   * the runs whose generation is the Work Item's own, instead of comparing start and creation times
+   * stamped by two clocks.
    */
-  workItemCreatedAt: string
+  workItemGeneration: WorkItemGeneration
   /** Member responsible for the Work Item when the run started. */
   assigneeUserId: string
   /** Client runtime. */
@@ -492,8 +493,8 @@ export function createActiveAgentRun(input: {
   teamId: string
   /** Work Item ID. */
   workItemId: string
-  /** `createdAt` of the Work Item as the start read it, the run's creation generation (ADR 0149). */
-  workItemCreatedAt: string
+  /** Creation generation of the Work Item as the start read it (ADR 0149). */
+  workItemGeneration: WorkItemGeneration
   /** Responsible member. */
   assigneeUserId: string
   /** Runtime, agent name, and instance hash of the agent that starts or takes over the run. */
@@ -520,7 +521,7 @@ export function createActiveAgentRun(input: {
     directoryId: input.directoryId,
     teamId: input.teamId,
     workItemId: input.workItemId,
-    workItemCreatedAt: input.workItemCreatedAt,
+    workItemGeneration: input.workItemGeneration,
     assigneeUserId: input.assigneeUserId,
     runtime: input.start.runtime,
     agentName: input.start.agentName,

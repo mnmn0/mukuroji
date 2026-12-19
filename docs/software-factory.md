@@ -335,20 +335,25 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   範囲の終わり（exclusive）は「終了の bucket」と「開始の bucket の次」の大きい方にして、開始と終了が同じ 10 秒の
   bucket に入る短い Run も数える（ADR 0061 の範囲だと空になり、短い Run をいくら重ねても数えない）。多く数えるのは
   終了の bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
-- 数えるのはその Work Item 自身の Run だけである。どの Work Item の Run かは Run 行の `workItemCreatedAt`
-  （Run を作るときに強整合で読んだ Work Item の `createdAt`）で決め、いまの Work Item の `createdAt` と一致する Run
-  だけを数える。Work Item の ID は使い回せるためである。Public API の削除は canonical row をそのまま消し、作成は
+- 数えるのはその Work Item 自身の Run だけである。どの Work Item の Run かは Run 行が持つ作成世代
+  （Run を作るときに強整合で読んだ Work Item の `createdAt` と key。行では `workItemCreatedAt` と `workItemKey`）で決め、
+  いまの Work Item の世代と一致する Run だけを数える。Work Item の ID は使い回せるためである。
+  世代を `createdAt` だけにしないのは、削除と作成が同じ millisecond に入ると両方の世代が同じ時刻になるためで、
+  key だけにしないのは、key ができる前に作られた Work Item が key を持たないためである。key は作成のたびに
+  割り当てて使い回さないので、組にすれば同じ millisecond の作り直しも区別でき、key のない Work Item では
+  `createdAt` だけで比べる挙動になる。Public API の削除は canonical row をそのまま消し、作成は
   どの経路でも caller の冪等キーか Triage Entry から ID を決める（`web-`・`api-`・`import-`・`triage-`）ので、
   削除のあとに同じ冪等キーで作り直すと同じ ID の別の Work Item ができ、消えた Work Item の Run はその Run 一覧に残る。
   作成と開始は別の Lambda が時刻を付けるので、時刻の前後では世代を決めない（時計がずれると、後継の Run を
   数え落とすか、前任の費用を後継に数える）。一覧も `createdAt` より前に始まった Run で止めず、読む Run の数
   （1,000 件）だけで区切る。ID を使い回した Work Item ではその 1,000 件を消えた Work Item の Run と分け合うので、
-  前任の Run が多いと後継の費用はその分の下限になる。超過の印と位置の行もこの `createdAt` を世代として持ち、
+  前任の Run が多いと後継の費用はその分の下限になる。超過の印と位置の行もこの世代を持ち、
   世代の違う行は効かない（印の条件付き更新は判定が読んだ世代に対する CAS で、読んだときに印がないか自分の世代なら
   「印がない、または同じ世代で上限が低い」、違う世代なら「世代が読んだままである」を条件にする。作成時刻の前後は
   条件にしないので、作り直しをまたいで時計が戻っても後継は印を置き換えられる。世代の違う印と位置を置き換える
-  書き込みは、直前に Work Item を強整合で読み直して世代が一致するときだけ送るので、判定の最中に作り直された
-  Work Item の印と位置を前任の判定が消すことはない）。前の Work Item の
+  書き込みは、Work Item 行がいまも判定の世代であることを確かめる ConditionCheck を同じ `TransactWriteItems` に
+  入れて送るので、判定の最中に作り直された Work Item の印と位置を前任の判定が消すことはない。transaction に
+  なるのは世代をまたぐ書き込みだけで、自分の世代へ書くふつうの道は条件付き更新 1 件のままである）。前の Work Item の
   Run は Run 一覧・分析・Project 予算では今までどおり見える。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
@@ -425,11 +430,10 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
   合計予算（予算を始めた時点から「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
   残りのうち短い方だけ待つ。新しく印を付けるときの通知の宛先の読み取りも期限の外だが、印の書き込みと同じ 1 つの
-  待ちの中で待つ。世代の違う行へ書く前の Work Item の読み直しにも期限を渡さず（書き込みを送る時点では
-  期限が切れていることがあり、その下では必ず失敗して使い回した ID の位置を保存できなくなるため）、同じ待ち方で
-  同じ予算から引き、答えないときは世代を確かめられなかったものとして書き込みも通知も送らない。1 回の判定の
+  待ちの中で待つ。世代の違う行へ書く書き込みは、Work Item 行への ConditionCheck を同じ transaction に入れて送るので、
+  確かめのための読み直しはなく、待ちも予算も書き込み 1 件分のままである。1 回の判定の
   書き込みは最大 3 件（位置の保存 2 件と、宛先の読み取りを含む印 1 件）だが、合計予算により判定が期限に足すのは
-  1 件分だけになる。start・resume・take over は期限を自分のすべての読み取りに渡し、読み直しも書き込みも同じ
+  1 件分だけになる。start・resume・take over は期限を自分のすべての読み取りに渡し、書き込みも同じ
   予算の終わりを共有するので、判定そのものが最初の読み取りから 12 秒で終わる。この 12 秒は判定だけの上限で、
   判定の前の認可と Work Item・settings の読み取りも、判定の後の Run の読み取りと commit も含まないので、
   request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証ではない。判定の前後の処理が速い request なら、
@@ -463,11 +467,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   並列に強整合で読むので、読み取りは1件ではなく2件である。この読み取りは期限を張ってから始めるが、
   読み取り自体に期限は渡っていない（`getSettings` は `abortSignal` を取らない）ので、遅ければ判定は 5 秒の期限も
   7 秒の合計予算も過ぎてから、打ち切られた期限の下で何も読まずに終わる。応答が待つのは 5 秒までで変わらない。
-- 印は「いまの実効上限 ≤ 印の上限」かつ「印の `workItemCreatedAt` = いまの Work Item の `createdAt`」のあいだだけ
+- 印は「いまの実効上限 ≤ 印の上限」かつ「印の世代 = いまの Work Item の世代」のあいだだけ
   効く。Work Item に上限がなければ Team manager が Team の上限を上げると、Work Item に上限があれば manager が
   その上限を上げると、行を消さなくても外れる。Work Item を同じ ID で作り直したときも外れる。
   印が効いている Work Item は Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直す。
-  この書き直しは「印の上限が読んだときのまま」「`workItemCreatedAt` が読んだときのまま」かつ
+  この書き直しは「印の上限が読んだときのまま」「世代が読んだときのまま」かつ
   「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」を条件にする。書き込みには期限がなく、
   判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
   Project を持つ遅れた書き込みが、後の判定が書いた移動後の Project を上書きしうるためである。条件で弾かれた
@@ -480,7 +484,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
-  同じ読み直しで `createdAt` も見て、印の `workItemCreatedAt` と一致する Work Item だけを返す（一致しなければ、
+  同じ読み直しで `createdAt` と key も見て、印の世代と一致する Work Item だけを返す（一致しなければ、
   印は同じ ID を取る前に削除された Work Item のものなので返さない）。
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
@@ -509,9 +513,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report
   のあとと同じく位置を残すだけで印も通知もなく、保存は成功させて今の印のとおりに `limited` を返す。
-  判定はすでに読んでいる Work Item の `createdAt` を世代として使うので、印は同じ ID の前任の印を上へ動かさずに
-  置き換え、費用もこの Work Item 自身の Run と位置だけを数える。`limitMicroUsd` は世代を持たないので、
-  Work Item を同じ ID で作り直しても残る。
+  判定はすでに読んでいる Work Item の `createdAt` と key を世代として使うので、印は同じ ID の前任の印を上へ
+  動かさずに置き換え、費用もこの Work Item 自身の Run と位置だけを数える。`limitMicroUsd` は世代を持たないので、
+  Work Item を同じ ID で作り直しても残る（保存自体は世代の項目を書かない）。
 - `GET` は Work Item を見られる人（Run の一覧と同じく Workspace の guest を含む）に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
   人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
@@ -522,8 +526,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   判定はそこから読み進める。表示は判定ではないので、予算を使い切っても `503` にせず、そこまでの費用を返す。
   新しい 1,000 件より古い Run があるときか、page の予算を使い切って読み終えていないときは、`spentIsLowerBound` を
   `true` にして費用が下限であることを返す。表示は印を付けず、通知もしない。`PUT` の応答の費用も同じ読み方で、
-  保存のあとの判定が残した位置から読む。`limited` も費用も Work Item の `createdAt` の世代だけで決まるので、
-  同じ ID で作り直した Work Item に前任の印も前任の Run の費用も出ない。
+  保存のあとの判定が残した位置から読む。`limited` も費用も `GET`・`PUT` が読んだ Work Item の世代（`createdAt` と
+  key）だけで決まるので、同じ ID で作り直した Work Item に前任の印も前任の Run の費用も出ない。
 - Web の Work Item ページは、Run 欄の **AI 費用の上限** にこの `GET` を表示する。印が効いていれば誰にでも止まっている
   ことを示し、金額は `amounts` があるときだけ出す。`spentIsLowerBound` が `true` なら費用を「以上」と出す。
   `canManage` の人には Work Item の上限の入力と「Team の上限に戻す」（`limitMicroUsd: null`）を出す。Team に上限が
@@ -1227,7 +1231,7 @@ AWS の error 本文も出力せず、error 名と `correlationId` だけを返�
 | `AGENT_RUN_LATEST_RUN_INVALID` | `agent-run-latest` row は同じ Work Item の Run を指し、`active` Run があればそれを指す |
 | `AGENT_RUN_WATERMARK_INVALID` | 停滞走査の watermark / resume は `<leaseExpiresAt>#<runId>` で、partition の Run を指し、その Run の lease より後ろにない |
 | `AGENT_RUN_ROW_MALFORMED` / `AGENT_RUN_ROW_UNRECOGNIZED` / `AGENT_RUN_PARTITION_UNRESOLVED` | row が strict reader と同じ形で読め、既知の種類で、partition key が `<workspaceId>#team#<teamId>` |
-| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` | （`--work-items-table` 指定時）`active` Run の Work Item が存在し、その `createdAt` が Run 行の `workItemCreatedAt`（ADR 0149）と一致する。削除後に同じ ID で作り直された Work Item に古い Run が残る場合も、世代が違うので「削除済み」として検出する（`createdAt` と `startedAt` の前後では判定しない）。Work Item 行に `createdAt` がなければ `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` にする |
+| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` | （`--work-items-table` 指定時）`active` Run の Work Item が存在し、その `createdAt` と key が Run 行の作成世代（`workItemCreatedAt` と `workItemKey`、ADR 0149）と一致する。削除後に同じ ID で作り直された Work Item に古い Run が残る場合も、世代が違うので「削除済み」として検出する（`createdAt` と `startedAt` の前後では判定しない）。Work Item 行に `createdAt` がなければ、または key が `ABC-123` 形式でなければ `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` にする |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | （`--work-items-table` 指定時）`active` Run の Work Item は archive されていない |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | （`--work-items-table` 指定時）Work Item の row の `issueId` が Run と一致し、`archivedAt` があれば時刻として読める |
 

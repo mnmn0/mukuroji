@@ -14,6 +14,7 @@ import {
   triageSweepResumeKey,
   workItemRunSortKey,
 } from './agent-run-store'
+import { isSameWorkItemGeneration, type WorkItemGeneration } from '../../domain/work-item-generation'
 import { artifactRefreshRecordKey, parseArtifactStatus } from './agent-run-artifact-status-store'
 import { isAgentUsagePartition } from './agent-run-usage-store'
 
@@ -145,7 +146,7 @@ export type AgentRunIntegrityActiveRun = {
   /** Work Item ID. */
   workItemId: string
   /** Creation generation of the Work Item the run claimed (ADR 0149). */
-  workItemCreatedAt: string
+  workItemGeneration: WorkItemGeneration
   /** Run ID. */
   runId: string
 }
@@ -172,11 +173,11 @@ export type AgentRunWorkItemState =
     /** Whether the Work Item is archived. */
     archived: boolean
     /**
-     * `createdAt` of the Work Item under the ID now, its creation generation (ADR 0149). A run records
-     * the generation it claimed, so a row created at another time is another Work Item under the same
-     * reusable ID, and the one the run claimed was deleted.
+     * Creation generation of the Work Item under the ID now (ADR 0149). A run records the generation it
+     * claimed, so a row of another generation is another Work Item under the same reusable ID, and the
+     * one the run claimed was deleted.
      */
-    createdAt: string
+    generation: WorkItemGeneration
   }
   | {
     /** The row exists but does not have the shape the check needs. */
@@ -742,7 +743,7 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
 
   const activeRuns = [...runs.values()]
     .filter((run) => run.state === 'active')
-    .map((run) => ({ workItemId: run.workItemId, workItemCreatedAt: run.workItemCreatedAt, runId: run.runId }))
+    .map((run) => ({ workItemId: run.workItemId, workItemGeneration: run.workItemGeneration, runId: run.runId }))
   return { counts, findings, activeRuns }
 }
 
@@ -944,12 +945,12 @@ async function discoverTeams(input: {
  * another Work Item says nothing about this run.
  *
  * @param state - Work Item state.
- * @param workItemCreatedAt - Creation generation the run recorded.
+ * @param generation - Creation generation the run recorded.
  * @returns The failure code, or undefined when the Work Item may hold an active run.
  */
 function classifyWorkItemState(
   state: AgentRunWorkItemState,
-  workItemCreatedAt: string,
+  generation: WorkItemGeneration,
 ): AgentRunIntegrityFailureCode | undefined {
   switch (state.kind) {
     case 'missing':
@@ -957,7 +958,7 @@ function classifyWorkItemState(
     case 'malformed':
       return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE'
     case 'present':
-      if (state.createdAt !== workItemCreatedAt) return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'
+      if (!isSameWorkItemGeneration(state.generation, generation)) return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'
       return state.archived ? 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED' : undefined
   }
 }
@@ -1006,7 +1007,7 @@ async function checkActiveRunWorkItems(input: {
     })
     if (state === undefined) return false
     input.counts.workItemsChecked += 1
-    const code = classifyWorkItemState(state.value, run.workItemCreatedAt)
+    const code = classifyWorkItemState(state.value, run.workItemGeneration)
     if (code === undefined) continue
     const sample = { directoryId: team.directoryId, teamId: team.teamId, workItemId: run.workItemId, runId: run.runId }
     if (code === 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE') {
