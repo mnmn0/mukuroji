@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import {
   AGENT_RUN_DISPATCH_BLOCKED_REASONS,
   type AgentRunDispatchBlockedReason,
@@ -708,8 +708,8 @@ describe('Agent dispatch', () => {
     let reads = 0
     dispatcher.readRepositoryName = async () => {
       reads += 1
-      // GitHub stalls past the time the Lambda leaves the replay.
-      await Bun.sleep(1_000)
+      // GitHub stalls far past the second the Lambda leaves the replay.
+      await Bun.sleep(10_000)
       return 'acme/renamed'
     }
     const startedAt = Date.now()
@@ -717,11 +717,12 @@ describe('Agent dispatch', () => {
       method: 'POST',
       headers: { ...headers, 'Idempotency-Key': 'key-1' },
       body: JSON.stringify({ repositoryId: '42' }),
-    }, { lambdaContext: { getRemainingTimeInMillis: () => 13_200 } })
+    }, { lambdaContext: { getRemainingTimeInMillis: () => 14_000 } })
     expect(replay.status).toBe(201)
     expect(await replay.json()).toMatchObject({ dispatch: { repository: 'acme/app' } })
-    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    // The replay starts reading within its second and stops waiting at its end.
     expect(reads).toBe(1)
+    expect(Date.now() - startedAt).toBeLessThan(5_000)
     expect([...store.state.dispatches.values()][0]?.repository).toBe('acme/app')
   })
 
@@ -1212,7 +1213,12 @@ describe('Agent dispatch', () => {
     const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
     process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
     try {
-      // Each request gets its own correlation ID from the server.
+      // Each request gets its own correlation ID from the server; the replay logs its own beside
+      // the reservation's.
+      const logged: unknown[] = []
+      const info = spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+        logged.push(args[1])
+      })
       const { store } = configureDispatch({
         /** Resends the request a minute after the first one recorded its dispatch. */
         async send() {
@@ -1231,8 +1237,12 @@ describe('Agent dispatch', () => {
       }
       expect((await postDispatch('key-1')).status).toBe(409)
       expect(events.map((event) => event.eventType)).toEqual(['agent-run.dispatched', 'agent-run.dispatch-failed'])
-      // The replay recorded the failure under the first request's correlation ID.
+      // The replay recorded the failure under the first request's correlation ID, not its own.
       expect(events[1]?.correlationId).toBe(events[0]?.correlationId)
+      info.mockRestore()
+      const replayLog = logged.find((entry) => typeof entry === 'object' && entry !== null && 'dispatchCorrelationId' in entry)
+      expect(replayLog).toMatchObject({ dispatchCorrelationId: events[0]?.correlationId })
+      expect(replayLog).not.toMatchObject({ correlationId: events[0]?.correlationId })
     } finally {
       if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
       else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
