@@ -253,16 +253,15 @@ export async function createWebAgentRunDispatch(
   // The request is already authorized to edit the Work Item.
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, now, true)
   const blockedReason = decideAgentDispatchBlock(context.facts)
-  if (blockedReason === 'dispatch-pending') {
-    // The claim may be a concurrent request's with the same key that reserved after the reads above.
-    const concurrent = await readDispatchOrConflict(principal.directoryId, teamId, dispatchId)
-    if (concurrent) return await replayAgentDispatch(concurrent, request.repositoryId, detail.issue.assignedProjectId, auditContext)
-  }
   let link: GitHubRepositoryLinkRecord
   try {
     if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
     link = requireDispatchLink(context, request.repositoryId)
   } catch (error) {
+    // A concurrent request with the same key may have reserved after the reads above, whatever
+    // refuses this one now (its claim, or a setting that changed after it reserved).
+    const replayed = await replayConcurrentReservation(principal, teamId, workItemId, dispatchId, request.repositoryId, auditContext)
+    if (replayed) return replayed
     // The key may have recorded a request whose answer comes before the current refusal; only a
     // request that can be sent finds out in the reservation, whose audit put fails on a used key.
     if (key.state === 'unreadable') throw key.error
@@ -301,7 +300,11 @@ export async function createWebAgentRunDispatch(
   ])
   // Authentication and the reads above may have used up the time to send. A reservation made now
   // could outlive the invocation before its failure is recorded, so nothing is reserved.
-  if (Date.now() >= sendBefore.getTime()) throw createAgentDispatchOutOfTimeError()
+  if (Date.now() >= sendBefore.getTime()) {
+    // Nothing is reserved either way; a key that could not be checked keeps that failure.
+    if (key.state === 'unreadable') throw key.error
+    throw createAgentDispatchOutOfTimeError()
+  }
   try {
     await store.commit([
       ...dispatchItems,
@@ -687,9 +690,44 @@ async function explainDispatchCommitFailure(
   if (key.state === 'unreadable') throw createAgentDispatchUnsettledError()
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date(), true)
   const blockedReason = decideAgentDispatchBlock(context.facts)
-  if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
-  requireDispatchLink(context, repositoryId)
+  try {
+    if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
+    requireDispatchLink(context, repositoryId)
+  } catch (error) {
+    const replayed = await replayConcurrentReservation(principal, teamId, issue.id, dispatch.dispatchId, repositoryId, auditContext)
+    if (replayed) return replayed
+    throw error
+  }
   throw new AgentDispatchError('AgentDispatchConflict', 'The Work Item changed during the request. Retry the dispatch.')
+}
+
+/**
+ * Answers, before refusing a request, a reservation a concurrent request with the same key made
+ * after this one read none. The Work Item is read and authorized again first, so the replay uses
+ * the caller's access and the Work Item's Project as they are now.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param dispatchId - Dispatch ID the key names.
+ * @param repositoryId - Repository the request names.
+ * @param auditContext - Audit context of the request.
+ * @returns The replay, or undefined when no reservation was recorded.
+ * @throws AgentDispatchError retryable `AgentDispatchConflict` when the row cannot be read, or the
+ *   authorization error when the caller can no longer edit the Work Item.
+ */
+async function replayConcurrentReservation(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+  dispatchId: string,
+  repositoryId: string,
+  auditContext: MutationAuditContext,
+): Promise<CreateAgentRunDispatchResponse | undefined> {
+  const concurrent = await readDispatchOrConflict(principal.directoryId, teamId, dispatchId)
+  if (!concurrent) return undefined
+  const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
+  return await replayAgentDispatch(concurrent, repositoryId, detail.issue.assignedProjectId, auditContext)
 }
 
 /** What the audit trail says about an Idempotency-Key of a dispatch. */
