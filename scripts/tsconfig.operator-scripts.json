@@ -6,6 +6,8 @@
     "runtime-control-audit.ts",
     "github-deploy.ts",
     "github-deploy.test.ts",
+    "dev-local.ts",
+    "dev-local.test.ts",
     "seed-demo-data.ts",
     "seed-demo-data.test.ts",
     "check-aws-sdk-client-construction.ts",
