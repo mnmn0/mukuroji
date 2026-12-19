@@ -27,6 +27,9 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 - `get_next_task` は、AI の費用が Team の上限に届いたタスクを開始・再開の候補から外し、`skipped` に `cost_limit_exceeded`
   として返します。そのタスクの `start_task`・`resume_task`・`take_over_task` は `cost_limit_exceeded` で失敗します。費用を数えている途中は
   再試行できる `unavailable` で失敗します。MCP の instructions は、`retryAfterSeconds` 待って同じ引数と `idempotencyKey` でやり直し、数回やり直しても失敗するときはユーザーに伝えるよう案内します（#935、ADR 0149）。
+  数えるのは、Run が着手したときに覚えたタスク（作成世代）がそのタスク自身である Run だけです。タスクを削除して同じ ID で
+  作り直すと別のタスクになるので、前のタスクの Run の費用は入りませんが、読む Run の上限（新しい順に 1,000 件）は
+  前のタスクの Run と分け合います（#935、ADR 0149）。
 - `report_progress` は、Run のタスクの AI の費用が上限に届いていて Run がまだ動いていれば、結果に `costLimitNotice`（区切りのよいところで handoff を
   report し、`finish_run` を `outcome=paused` で呼ぶ案内）を付けます。通知は best-effort で、金額は返しません。
   report は先に保存されるので、通知のための上限の読み取りが3秒で終わらないときは読み取りを打ち切り、通知なしで保存結果を返します（#935、ADR 0149）。

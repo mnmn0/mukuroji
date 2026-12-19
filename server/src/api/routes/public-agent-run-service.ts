@@ -566,6 +566,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                 directoryId: principal.directoryId,
                 teamId,
                 workItemId,
+                // The run records the generation of the Work Item the start read, so the AI cost check
+                // counts it for this Work Item alone (ADR 0149).
+                workItemCreatedAt: current.createdAt,
                 assigneeUserId: principal.userKey,
                 start: input,
                 credentialId: credential.credentialId,
@@ -592,6 +595,11 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                   ...runtimePolicy.conditionChecks,
                   ...(auditPut ? [auditPut] : []),
                 ],
+                // The run is counted for the generation the start read, and the cost check takes up to
+                // 12 seconds, so the Work Item's own condition names that generation as well: a Work
+                // Item deleted and created again under this ID starts at revision 1 and the revision
+                // alone could let this start claim the successor (ADR 0149).
+                expectedCreatedAt: current.createdAt,
                 createReceipt: (workItem) => ({ status: 201, body: { run: toAgentRun(run, now), workItem } }),
                 async classifyFailure(error) {
                   if (!isAgentRunFenceConflict(error)) return error
@@ -970,6 +978,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         directoryId: principal.directoryId,
         teamId,
         workItemId,
+        // The run records the generation of the Work Item that was read, so the AI cost check counts it
+        // for this Work Item alone (ADR 0149).
+        workItemCreatedAt: detail.issue.createdAt,
         assigneeUserId: principal.userKey,
         start: input,
         credentialId: credential.credentialId,
@@ -1006,8 +1017,13 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       try {
         await store.commit([
           ...takeOverItems,
-          // The take over was authorized against this assignment and these settings.
-          createWorkItemRevisionConditionCheck(getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision),
+          // The take over was authorized against this assignment, this creation generation, and these
+          // settings. A Work Item created again under this ID starts at revision 1, so the revision
+          // alone could let the successor take the run the cost check counted for its predecessor
+          // (ADR 0149).
+          createWorkItemRevisionConditionCheck(
+            getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision, detail.issue.createdAt,
+          ),
           ...store.createSettingsRevisionChecks(principal.directoryId, teamId, settings),
           // The Project's runtime allowlist as it was read must still hold at the commit.
           ...runtimePolicy.conditionChecks,
@@ -1031,7 +1047,13 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
             reason: 'invalid_transition',
           })
         }
-        if (latest.detail.issue.revision !== detail.issue.revision) {
+        // A Work Item deleted and created again under this ID is another Work Item, which the commit's
+        // own condition refuses whatever revision the successor carries, so it is reported like a
+        // revision that moved on (ADR 0149).
+        if (
+          latest.detail.issue.revision !== detail.issue.revision ||
+          latest.detail.issue.createdAt !== detail.issue.createdAt
+        ) {
           throw new AgentRunError('conflict', 'The Work Item changed during the request. Reload it and retry the take over.')
         }
         const latestSettings = await store.getSettings(principal.directoryId, teamId)
@@ -1114,6 +1136,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         directoryId: principal.directoryId,
         teamId,
         workItemId,
+        // The run records the generation of the Work Item that was read, so the AI cost check counts it
+        // for this Work Item alone (ADR 0149).
+        workItemCreatedAt: detail.issue.createdAt,
         assigneeUserId: principal.userKey,
         start: input,
         credentialId: credential.credentialId,
@@ -1160,8 +1185,12 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       try {
         await store.commit([
           ...startItems,
-          // The resume was authorized against this status, assignment, and these settings.
-          createWorkItemRevisionConditionCheck(getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision),
+          // The resume was authorized against this status, assignment, creation generation, and these
+          // settings. A Work Item created again under this ID starts at revision 1, so the revision
+          // alone could let this run, counted for the predecessor, start on the successor (ADR 0149).
+          createWorkItemRevisionConditionCheck(
+            getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision, detail.issue.createdAt,
+          ),
           ...store.createSettingsRevisionChecks(principal.directoryId, teamId, settings),
           // The Project's runtime allowlist as it was read must still hold at the commit.
           ...runtimePolicy.conditionChecks,
@@ -1188,6 +1217,12 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         requireAcceptingNewRuns(latestSettings)
         // A change of assignee, status, or revision is reported as such.
         requireResumable(principal, latest.detail.issue, detail.issue.revision, latestSettings.resumableStatusIds)
+        // A Work Item deleted and created again under this ID is another Work Item, which the commit's
+        // own condition refuses whatever revision the successor carries, so it is reported like a
+        // revision that moved on (ADR 0149).
+        if (latest.detail.issue.createdAt !== detail.issue.createdAt) {
+          throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'Work Item revision does not match the expected revision.')
+        }
         if (haveAgentSettingsChanged(latestSettings, settings)) {
           throw new AgentRunError('conflict', 'Agent settings changed during the request. Retry the resume.')
         }

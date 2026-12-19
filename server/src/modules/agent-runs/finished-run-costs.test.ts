@@ -18,6 +18,7 @@ function run(runId: string, workItemId: string, finishedAt: string): StoredAgent
     directoryId: 'w',
     teamId: 't',
     workItemId,
+    workItemCreatedAt: '2026-06-08T00:00:00.000Z',
     assigneeUserId: 'member',
     runtime: 'claude-code',
     agentName: 'agent',

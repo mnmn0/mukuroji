@@ -30,6 +30,7 @@ function createRun(runNumber: number, startedAt: Date, teamId = 'core'): StoredA
     directoryId: 'workspace-1',
     teamId,
     workItemId: `task-${runNumber}`,
+    workItemCreatedAt: '2026-06-08T00:00:00.000Z',
     assigneeUserId: 'member-1',
     start: readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1' }),
     credentialId: 'key-1',

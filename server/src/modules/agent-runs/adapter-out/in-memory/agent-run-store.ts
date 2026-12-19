@@ -367,15 +367,15 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const rowKey = key(directoryId, teamId, workItemId)
     const current = this.state.workItemCostLimits.get(rowKey)
     // Like the conditional update of the DynamoDB store, the mark is a compare-and-set on the generation
-    // the caller read: a row read without a mark is marked while it still has none, the generation read
-    // as the caller's own only moves the mark up, and any other generation read is replaced. The order of
-    // the two creation times is never read, so a successor whose generation sorts lower marks all the same.
-    if (expectedWorkItemCreatedAt === undefined) {
-      if (current?.reachedLimitMicroUsd !== undefined) return false
-    } else if (expectedWorkItemCreatedAt === workItemCreatedAt) {
+    // the caller read: a check that read no mark of its own generation marks the row while it still has
+    // none or still carries a lower mark of that generation, and any other generation read is replaced.
+    // The order of the two creation times is never read, so a successor whose generation sorts lower
+    // marks all the same. A check that read no mark takes the same rule as one that read its own, so that
+    // two checks of one generation which both read no mark leave the higher limit's mark, not the lower.
+    if (expectedWorkItemCreatedAt === undefined || expectedWorkItemCreatedAt === workItemCreatedAt) {
       if (
-        current?.workItemCreatedAt !== workItemCreatedAt || current.reachedLimitMicroUsd === undefined ||
-        current.reachedLimitMicroUsd >= limitMicroUsd
+        current?.reachedLimitMicroUsd !== undefined &&
+        (current.workItemCreatedAt !== workItemCreatedAt || current.reachedLimitMicroUsd >= limitMicroUsd)
       ) return false
     } else if (current?.workItemCreatedAt !== expectedWorkItemCreatedAt) {
       return false
