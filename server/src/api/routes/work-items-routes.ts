@@ -33,6 +33,7 @@ import {
   type EnterprisePermissionId,
   type ProjectWorkItemListPage,
   type TeamWorkItemListPage,
+  type DocumentWorkItemSource,
   type WorkItemKeyLookupResponse,
   type WorkItemKeyPrefixesResponse,
   type WorkspaceWorkItemListItem,
@@ -162,7 +163,12 @@ import type {
   ReserveIdempotencyRequest,
 } from '../../modules/developer-platform/application/ports'
 import { DeveloperPlatformError } from '../../modules/developer-platform'
-import { DocumentError, type DocumentAccessContext } from '../../modules/documents'
+import {
+  DocumentError,
+  readDocumentWorkItemSource,
+  type DocumentAccessContext,
+  type DocumentWorkItemConversion,
+} from '../../modules/documents'
 import {
   authenticationDependencies,
   developerPlatformDependencies,
@@ -189,6 +195,11 @@ import {
 } from '../shared/constants'
 import { hasCustomerManagementAccess, hasCustomerReadAccess } from '../shared/customer-access'
 import { createWorkItemSearchDocument, workItemSearchWriteOptions } from '../shared/document-access'
+import {
+  requireDocumentWorkItemTargetLinkable,
+  toDocumentApiPrincipal,
+  validateDocumentRelationTargets,
+} from '../shared/document-principal'
 import {
   type EnterpriseTeamAccess,
   toCognitoDirectoryErrorResponse,
@@ -4949,13 +4960,27 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       }
       // Built from public fields only; the raw body never reaches the adapter input.
       const requestBody = readPublicWorkItemCreateBody(rawRequestBody)
+      const documentSource = readWebWorkItemCreateDocumentSource(rawRequestBody)
       const idempotentCreate = deriveWebWorkItemCreateIdentity({
         workspaceId: principal.directoryId,
         actorUserId: principal.userKey,
         idempotencyKey: readWebWorkItemCreateIdempotencyKey(c.req.header('Idempotency-Key'), requestBody),
         teamId,
+        ...(documentSource ? { documentSourceKey: stableDigestStringify(documentSource) } : {}),
         input: requestBody,
       })
+      if (documentSource && !idempotentCreate) {
+        throw new ProjectDataError(
+          400,
+          'DocumentWorkItemSourceRequiresIdempotencyKey',
+          'A Work Item made from a Document element needs an Idempotency-Key.',
+        )
+      }
+      // Which Work Item an element became is told only to an editor of the Document, also when
+      // this member's own earlier send made it.
+      if (documentSource) {
+        await requireDocumentWorkItemConversionEditor(principal, documentSource.documentId)
+      }
       const replayedResponse = await replayIdempotentWorkItemCreate(idempotentCreate, {
         findStoredCreate: async (identity) => workItemDependencies.teamIssues.findIdempotentTeamIssueCreate?.(
           principal.directoryId,
@@ -4963,8 +4988,13 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           identity.issueId,
           identity.requestDigest,
         ),
-        requireReadable: (assignedProjectId) =>
-          requireCreatedWorkItemReadable(principal, teamId, assignedProjectId),
+        requireReadable: async (assignedProjectId) => {
+          await requireCreatedWorkItemReadable(principal, teamId, assignedProjectId)
+          // A conversion's result is linked to the element next, so it must stay linkable.
+          if (documentSource && idempotentCreate) {
+            await requireDocumentConversionLinkable(principal, teamId, idempotentCreate.issueId)
+          }
+        },
         present: (stored) => hydrateCreateTeamIssueResponse(stored, principal.directoryId),
         repairSearchProjection: (workItemId) => repairReplayedWorkItemSearchDocumentBestEffort(
           principal.directoryId,
@@ -4976,6 +5006,29 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       })
       if (replayedResponse) {
         return c.json(replayedResponse, 201)
+      }
+      // The element may already be converted, by anyone and into any Team (ADR 0151); then that
+      // Work Item is returned, before this request's values are checked, so the caller links it.
+      const conversion = documentSource
+        ? await replayDocumentWorkItemConversion(principal, documentSource, c.req.header('X-Correlation-Id'))
+        : undefined
+      if (conversion?.kind === 'replayed') {
+        return c.json(conversion.response, 201)
+      }
+      // The same Idempotency-Key names the same attempt, and that attempt's Work Item was deleted.
+      // Its resend is not a new conversion, whose Work Item ID and audit event would repeat the
+      // deleted ones; the caller converts the element again under a new key (ADR 0151).
+      if (
+        conversion?.kind === 'stale' &&
+        idempotentCreate &&
+        conversion.stale.teamId === teamId &&
+        conversion.stale.workItemId === idempotentCreate.issueId
+      ) {
+        throw new ProjectDataError(
+          404,
+          'DocumentWorkItemDeleted',
+          'The Work Item this request created was deleted. Convert the element again.',
+        )
       }
       const normalizedBody = normalizeTeamIssueInput(
         requestBody,
@@ -5023,25 +5076,82 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
-      const created = await workItemDependencies.teamIssues.createTeamIssue(
-        principal.directoryId,
-        teamId,
-        {
-          ...configuredBody,
-          assigneeUserId,
-          ...withContributorAssignmentChange(configuredBody, contributorChange),
-          acceptanceCriteria,
-          ...(idempotentCreate
-            ? {
-                idempotentIssueId: idempotentCreate.issueId,
-                idempotentRequestDigest: idempotentCreate.requestDigest,
-              }
-            : {}),
-          ...newWorkItemProjectFence,
-        },
-        principal.userKey,
-        createApiMutationContext(c, principal, { teamId, ...configuredBody }),
-      )
+      /**
+       * Prepares the element reservation from the Document access at the current Planning
+       * revision and creates the Work Item with it.
+       *
+       * @returns The create result.
+       */
+      const createOnce = async () => {
+        const documentConversion = documentSource && idempotentCreate
+          ? await prepareDocumentWorkItemConversion(principal, {
+              source: documentSource,
+              teamId,
+              assignedProjectId: newWorkItemProjectId ?? undefined,
+              workItemId: idempotentCreate.issueId,
+              ...(conversion?.kind === 'stale' ? { replacing: conversion.stale } : {}),
+            })
+          : undefined
+        return workItemDependencies.teamIssues.createTeamIssue(
+          principal.directoryId,
+          teamId,
+          {
+            ...configuredBody,
+            assigneeUserId,
+            ...withContributorAssignmentChange(configuredBody, contributorChange),
+            acceptanceCriteria,
+            ...(idempotentCreate
+              ? {
+                  idempotentIssueId: idempotentCreate.issueId,
+                  idempotentRequestDigest: idempotentCreate.requestDigest,
+                }
+              : {}),
+            // The Document access the reservation relied on is fenced by the creator's membership,
+            // Planning, and Enterprise generations, as well as the Document rows themselves.
+            ...(documentConversion
+              ? {
+                  documentConversionTransactItems: documentConversion.transactItems,
+                  documentConversionDeletedWorkItemGuard: documentConversion.deletedWorkItemGuard,
+                  authorizationSnapshot: documentConversion.authorizationSnapshot,
+                }
+              : {}),
+            ...newWorkItemProjectFence,
+          },
+          principal.userKey,
+          createApiMutationContext(
+            c,
+            principal,
+            { teamId, ...configuredBody },
+            // One key may convert several elements; each create needs its own audit event ID.
+            documentSource && idempotentCreate ? `document-work-item:${idempotentCreate.issueId}` : undefined,
+          ),
+        )
+      }
+      // Every Work Item create advances the Planning revision this create fences, so a create
+      // elsewhere in the Workspace can make it fail with PlanningRevisionConflict, as a Public API
+      // create does. A revision conflict is not retried here (server/AGENTS.md); the member sends
+      // again, and the same Idempotency-Key never makes a second Work Item.
+      const created = await createOnce().catch(async (error: unknown) => {
+        // Another member converted the element between the read above and this write; their
+        // Work Item is returned instead of a second one.
+        if (
+          !documentSource ||
+          !(error instanceof ProjectDataError) ||
+          error.code !== 'DocumentWorkItemSourceConverted'
+        ) {
+          throw error
+        }
+        const raced = await replayDocumentWorkItemConversion(
+          principal,
+          documentSource,
+          c.req.header('X-Correlation-Id'),
+        )
+        if (raced?.kind !== 'replayed') throw error
+        return raced
+      })
+      if ('kind' in created) {
+        return c.json(created.response, 201)
+      }
       // A retry with the same Idempotency-Key returns the Work Item as stored now, which may have
       // moved to a Project the member can no longer read since it was created, or gained
       // relations that do not change its revision. A concurrent same-key send gets that stored
@@ -5049,6 +5159,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       // holds only what this request wrote, so a write-only Enterprise role still gets it back.
       if (created.idempotentReplay) {
         await requireCreatedWorkItemReadable(principal, teamId, created.issue.assignedProjectId)
+        if (documentSource) await requireDocumentConversionLinkable(principal, teamId, created.issue.id)
       } else {
         requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
       }
@@ -6471,6 +6582,212 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       return toProjectDataErrorResponse(c, error)
     }
   })
+}
+
+/** Outcome of looking up the Work Item a Document element was converted into. */
+type DocumentWorkItemConversionLookup =
+  | {
+      /** The element's Work Item exists and is returned. */
+      kind: 'replayed'
+      /** Response of the create, as the first conversion would have returned it. */
+      response: CreateTeamIssueResponse
+    }
+  | {
+      /** The element names a Work Item that no longer exists, so it may be converted again. */
+      kind: 'stale'
+      /** The reservation the new conversion replaces. */
+      stale: DocumentWorkItemConversion
+    }
+
+/**
+ * Reads the optional `documentSource` of a Web Work Item create body.
+ *
+ * @param rawBody - Untrusted create body.
+ * @returns The Document element, or undefined when the body names none.
+ */
+function readWebWorkItemCreateDocumentSource(rawBody: unknown) {
+  if (!isRecord(rawBody) || rawBody.documentSource === undefined) return undefined
+  try {
+    return readDocumentWorkItemSource(rawBody.documentSource)
+  } catch (error) {
+    throw toDocumentConversionProjectDataError(error)
+  }
+}
+
+/**
+ * Converts a Documents error raised while converting an element to a Work Item route error, so
+ * it keeps its status and code.
+ *
+ * @param error - Error from the Documents module.
+ * @returns The error to throw.
+ */
+function toDocumentConversionProjectDataError(error: unknown): unknown {
+  return error instanceof DocumentError
+    ? new ProjectDataError(error.status, error.code, error.message)
+    : error
+}
+
+/**
+ * Finds the Work Item a Document element was already converted into, by any member (ADR 0151).
+ *
+ * @param principal - Creator.
+ * @param source - Checklist item or Whiteboard note.
+ * @param correlationId - Correlation ID of the request, for the search projection repair.
+ * @returns The Work Item to return, a reservation whose Work Item is gone, or undefined when the
+ *   element was never converted.
+ */
+async function replayDocumentWorkItemConversion(
+  principal: WorkspacePrincipal,
+  source: DocumentWorkItemSource,
+  correlationId: string | undefined,
+): Promise<DocumentWorkItemConversionLookup | undefined> {
+  const reserved = await workItemDependencies.documents.findWorkItemConversion(principal.directoryId, source)
+    .catch((error: unknown) => {
+      throw toDocumentConversionProjectDataError(error)
+    })
+  if (!reserved) return undefined
+  // Only an editor of the Document converts its elements, so only an editor learns which Work
+  // Item an element became.
+  await requireDocumentWorkItemConversionEditor(principal, source.documentId)
+  const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
+    principal.directoryId,
+    reserved.teamId,
+    reserved.workItemId,
+    { consistentIssueRead: true, includeEvents: false },
+  ).catch((error: unknown) => {
+    if (isTeamIssueNotFoundError(error)) return undefined
+    throw error
+  })
+  if (!detail) return { kind: 'stale', stale: reserved }
+  await requireCreatedWorkItemReadable(principal, reserved.teamId, detail.issue.assignedProjectId)
+  // The caller links the returned Work Item to the element, so it must also be a relation target
+  // the Documents write accepts. Otherwise the reservation would hand back a Work Item, possibly
+  // in another Team, that the Document could never link.
+  await requireDocumentConversionLinkable(principal, reserved.teamId, reserved.workItemId)
+  const response = await hydrateCreateTeamIssueResponse({ issue: detail.issue }, principal.directoryId)
+  await repairReplayedWorkItemSearchDocumentBestEffort(
+    principal.directoryId,
+    reserved.teamId,
+    reserved.workItemId,
+    'Work Item creation',
+    correlationId,
+  )
+  return { kind: 'replayed', response }
+}
+
+/**
+ * Requires that a Work Item a conversion returns is a relation target the Documents write that
+ * links it to the element accepts, as every conversion result is linked next.
+ *
+ * @param principal - Creator.
+ * @param teamId - Team of the Work Item.
+ * @param workItemId - Work Item ID within the Team.
+ * @throws ProjectDataError 403 `DocumentRelationTargetDenied`, or 409 when the Work Item is gone.
+ */
+async function requireDocumentConversionLinkable(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+) {
+  try {
+    // Reading the Documents principal can also fail with a Documents error, such as an
+    // authorization change while it is read, so both share the conversion's error mapping.
+    await validateDocumentRelationTargets(await toDocumentApiPrincipal(principal), [{
+      kind: 'work-item',
+      workItemId: `team/${teamId}/issue/${workItemId}`,
+    }])
+  } catch (error) {
+    throw toDocumentConversionProjectDataError(error)
+  }
+}
+
+/**
+ * Requires that the creator can edit the Document an element belongs to.
+ *
+ * @param principal - Creator.
+ * @param documentId - Document that holds the element.
+ * @throws ProjectDataError 403 `DocumentEditDenied`, or 404 when the Document cannot be read.
+ */
+async function requireDocumentWorkItemConversionEditor(principal: WorkspacePrincipal, documentId: string) {
+  // Reading the creator's access can fail with a Documents error too, such as an authorization
+  // change while it is read, so it shares the conversion's error mapping with the Document read.
+  const document = await createWorkspaceSearchContext(principal)
+    .then(({ documentAccess }) => workItemDependencies.documents.get({
+      workspaceId: principal.directoryId,
+      documentId,
+      access: documentAccess,
+    }))
+    .catch((error: unknown) => {
+      throw toDocumentConversionProjectDataError(error)
+    })
+  if (!document.capabilities.canEdit) {
+    throw new ProjectDataError(403, 'DocumentEditDenied', 'Document edit access is denied.')
+  }
+}
+
+/**
+ * Builds the transaction items that reserve a Document element for the Work Item being created.
+ * The creator must be able to edit the Document now, and the element must still exist.
+ *
+ * @param principal - Creator.
+ * @param reservation - Element, the Work Item it is reserved for, and any stale reservation.
+ * @returns Reservation put and Document row guards, and the creator's authorization generations
+ *   the Work Item create fences.
+ */
+async function prepareDocumentWorkItemConversion(
+  principal: WorkspacePrincipal,
+  reservation: {
+    /** Checklist item or Whiteboard note. */
+    source: DocumentWorkItemSource
+    /** Team of the new Work Item. */
+    teamId: string
+    /** Project of the new Work Item, when it is assigned to one. */
+    assignedProjectId: string | undefined
+    /** Deterministic ID of the new Work Item. */
+    workItemId: string
+    /** Reservation whose Work Item no longer exists. */
+    replacing?: DocumentWorkItemConversion
+  },
+) {
+  const { assignedProjectId, ...reserved } = reservation
+  try {
+    // The caller links the new Work Item to the element next, and the reservation keeps the
+    // element on it, so a Work Item the Document could not link is never created.
+    const documentPrincipal = await toDocumentApiPrincipal(principal)
+    // The reservation fixes every later conversion of the element on this Work Item, so the
+    // creator's own right to create it in the Team and Project is checked again here, from the
+    // same Planning generation the create fences.
+    const teamAccess = await requireTeamPermission(principal, reservation.teamId, 'member')
+    requireAssignedProjectPermission(principal, teamAccess, assignedProjectId, 'member')
+    await requireDocumentWorkItemTargetLinkable(documentPrincipal, reservation.teamId, assignedProjectId)
+    const { documentAccess, planningRevision } = await createWorkspaceSearchContext(principal)
+    // The create fences one Planning generation, so the create permission, the target check, and
+    // the Document access must all come from it; a change in between is reported rather than
+    // fenced past.
+    if ((documentPrincipal.authorizationSnapshots ?? []).some((snapshot) =>
+      snapshot.planningRevision !== undefined && snapshot.planningRevision !== planningRevision
+    )) {
+      throw new ProjectDataError(
+        409,
+        'DocumentAuthorizationChanged',
+        'Document authorization changed. Reload and try again.',
+      )
+    }
+    const contribution = await workItemDependencies.documents.prepareWorkItemConversionTransactWrite({
+      workspaceId: principal.directoryId,
+      access: documentAccess,
+      createdAt: new Date().toISOString(),
+      ...reserved,
+    })
+    return {
+      transactItems: contribution.transactItems,
+      deletedWorkItemGuard: contribution.deletedWorkItemGuard,
+      // The Work Item adapter folds the Planning generation into its own Planning increment.
+      authorizationSnapshot: createWorkItemAuthorizationSnapshot(principal, planningRevision),
+    }
+  } catch (error) {
+    throw toDocumentConversionProjectDataError(error)
+  }
 }
 
 /**

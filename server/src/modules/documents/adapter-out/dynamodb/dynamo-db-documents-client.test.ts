@@ -7,6 +7,8 @@ import type {
   PublicDocument,
 } from '@mukuroji/contracts'
 import {
+  GetCommand,
+  PutCommand,
   TransactWriteCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
@@ -2045,6 +2047,108 @@ test('binds a version approval request to the edit permission and the pinned ver
   expect(conditionChecks.slice(1).map((check) => check.ConditionCheck?.Key)).toContainEqual(
     expect.objectContaining({ workspaceId: 'workspace-1', recordKey: expect.stringContaining(created.id) }),
   )
+})
+
+test('reserves each checklist item for one Work Item, and only an editor while the item exists', async () => {
+  const memory = createMemoryDocumentClient()
+  const client = createClient(memory, () => new Date('2026-07-18T00:00:00.000Z'))
+  const created = await client.create({
+    workspaceId: 'workspace-1',
+    access: ownerAccess,
+    kind: 'page',
+    scope: { type: 'workspace' },
+    title: 'Minutes',
+    blocks: [{ id: 'actions', type: 'checklist', items: [{ id: 'item-1', text: 'Send', checked: false }] }],
+  })
+  const source = { kind: 'checklist-item', documentId: created.id, blockId: 'actions', itemId: 'item-1' } as const
+  /**
+   * Commits the reservation of the checklist item for a Work Item.
+   *
+   * @param workItemId - Work Item the item is reserved for.
+   * @param access - Creator access.
+   * @param replacing - Reservation whose Work Item no longer exists.
+   * @returns Nothing once the reservation is committed.
+   */
+  const reserve = async (
+    workItemId: string,
+    access: DocumentAccessContext = ownerAccess,
+    replacing?: { teamId: string, workItemId: string },
+  ) => {
+    const { transactItems, deletedWorkItemGuard } = await client.prepareWorkItemConversionTransactWrite({
+      workspaceId: 'workspace-1',
+      source,
+      access,
+      teamId: 'core-team',
+      workItemId,
+      createdAt: '2026-07-18T00:00:00.000Z',
+      ...(replacing ? { replacing } : {}),
+    })
+    await memory.client.send(new TransactWriteCommand({ TransactItems: [...transactItems, deletedWorkItemGuard] }))
+  }
+
+  expect(await client.findWorkItemConversion('workspace-1', source)).toBeUndefined()
+  // Joined to the Work Item create, the contribution touches only Documents rows, so it never
+  // repeats a row that transaction already writes, such as the Planning revision.
+  const contribution = await client.prepareWorkItemConversionTransactWrite({
+    workspaceId: 'workspace-1',
+    source,
+    access: {
+      ...ownerAccess,
+      authorizationSnapshots: [{ workspaceId: 'workspace-1', planningRevision: 4 }],
+    },
+    teamId: 'core-team',
+    workItemId: 'web-first',
+    createdAt: '2026-07-18T00:00:00.000Z',
+  })
+  expect(contribution.transactItems.map((item) => item.Put?.TableName ?? item.ConditionCheck?.TableName))
+    .toEqual(contribution.transactItems.map(() => 'documents-table'))
+  // The deleted-Work-Item guard checks the Work Item's own deletion tombstone.
+  expect(contribution.deletedWorkItemGuard.ConditionCheck).toMatchObject({
+    TableName: 'documents-table',
+    Key: { workspaceId: 'workspace-1', recordKey: expect.stringContaining('BACKLINK_TARGET_FENCE#work-item#') },
+    ConditionExpression: 'attribute_not_exists(deletedAt)',
+  })
+  await expect(reserve('web-viewer', { memberKey: 'viewer@example.com', workspaceRole: 'guest' }))
+    .rejects.toMatchObject({ status: 403 })
+  await expect(client.prepareWorkItemConversionTransactWrite({
+    workspaceId: 'workspace-1',
+    source: { ...source, itemId: 'gone' },
+    access: ownerAccess,
+    teamId: 'core-team',
+    workItemId: 'web-gone',
+    createdAt: '2026-07-18T00:00:00.000Z',
+  })).rejects.toMatchObject({ status: 409, code: 'DocumentWorkItemSourceNotFound' })
+
+  await reserve('web-first')
+  expect(await client.findWorkItemConversion('workspace-1', source))
+    .toEqual({ teamId: 'core-team', workItemId: 'web-first' })
+  // A second member's create for the same item fails its reservation.
+  await expect(reserve('web-second')).rejects.toThrow()
+  expect(await client.findWorkItemConversion('workspace-1', source))
+    .toEqual({ teamId: 'core-team', workItemId: 'web-first' })
+  // Once the reserved Work Item is gone, only a create replacing that reservation may take it.
+  await expect(reserve('web-third', ownerAccess, { teamId: 'core-team', workItemId: 'web-other' }))
+    .rejects.toThrow()
+  await reserve('web-third', ownerAccess, { teamId: 'core-team', workItemId: 'web-first' })
+  expect(await client.findWorkItemConversion('workspace-1', source))
+    .toEqual({ teamId: 'core-team', workItemId: 'web-third' })
+  // A deleted Work Item is not created again under its ID, even after the reservation moved on.
+  const deletion = await client.prepareWorkItemDeletionFenceTransactWrite({
+    workspaceId: 'workspace-1',
+    workItemId: 'team/core-team/issue/web-first',
+  })
+  await memory.client.send(new TransactWriteCommand({ TransactItems: [deletion.transactWriteItem] }))
+  await expect(reserve('web-first', ownerAccess, { teamId: 'core-team', workItemId: 'web-third' }))
+    .rejects.toMatchObject({ status: 404, code: 'DocumentWorkItemDeleted' })
+  expect(await client.findWorkItemConversion('workspace-1', source))
+    .toEqual({ teamId: 'core-team', workItemId: 'web-third' })
+  // A reservation in a schema this server does not know is not read as one.
+  const reservationKey = { workspaceId: 'workspace-1', recordKey: contribution.transactItems[0]?.Put?.Item?.recordKey }
+  const stored = await memory.client.send(new GetCommand({ TableName: 'documents-table', Key: reservationKey }))
+  expect(stored.Item).toMatchObject({ schemaVersion: 1, workItemId: 'web-third' })
+  await memory.client.send(new PutCommand({ TableName: 'documents-table', Item: { ...stored.Item, schemaVersion: 2 } }))
+  await expect(client.findWorkItemConversion('workspace-1', source))
+    .rejects.toMatchObject({ status: 503, code: 'DocumentWorkItemConversionUnreadable' })
 })
 
 test('reconstructs retained version deltas across paginated Query results', async () => {
@@ -9485,6 +9589,7 @@ function matchesCondition(
     return current === undefined
   }
   if (condition === 'attribute_not_exists(revokedAt)') return current?.revokedAt === undefined
+  if (condition === 'attribute_not_exists(deletedAt)') return current?.deletedAt === undefined
   if (condition === 'attribute_not_exists(userId) OR userId = :userId') {
     const values = operation.ExpressionAttributeValues as Record<string, unknown>
     return current?.userId === undefined || current.userId === values[':userId']
@@ -9526,6 +9631,13 @@ function matchesCondition(
   }
   if (condition === 'clientId = :clientId') {
     return current?.clientId === values[':clientId']
+  }
+  if (condition === 'attribute_not_exists(recordKey)') {
+    return current === undefined
+  }
+  if (condition === 'teamId = :replacedTeamId AND workItemId = :replacedWorkItemId') {
+    return current?.teamId === values[':replacedTeamId'] &&
+      current?.workItemId === values[':replacedWorkItemId']
   }
   if (
     condition.includes(
