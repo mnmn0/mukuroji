@@ -66,8 +66,22 @@ async function readBody(response: Response, maximumBytes: number): Promise<strin
   return new TextDecoder().decode(bytes)
 }
 
-/** Extracts only allowlisted codes and retry metadata; remote messages and malformed bodies remain private. */
-async function readProblem(response: Response) {
+/** Guidance every request that failed or was given up reports, whichever read of it failed. */
+const TRANSPORT_FAILURE_MESSAGE =
+  'The API request failed or timed out. Retry mutations only with identical arguments and the same idempotencyKey.'
+
+/**
+ * Extracts only allowlisted codes and retry metadata; remote messages and malformed bodies remain private.
+ *
+ * @param response - Error response whose problem body may be read.
+ * @param deadline - Deadline the request was sent under: the caller's own bound and the 15 second
+ *   timeout together. A read it gave up says nothing about the problem, so it is reported as the same
+ *   retryable `transport` failure a given-up request reports, instead of leaving the problem empty and
+ *   letting the bare status answer as a final `conflict` or `forbidden`.
+ * @returns The allowlisted problem, or undefined when the body is missing, malformed, or not a problem.
+ * @throws AgentTaskError retryable `transport` when the deadline gave the body read up.
+ */
+async function readProblem(response: Response, deadline: AbortSignal) {
   if (![400, 403, 409].includes(response.status) || !response.headers.get('content-type')?.includes('application/problem+json')) {
     await response.body?.cancel()
     return undefined
@@ -84,6 +98,7 @@ async function readProblem(response: Response) {
       ...(workflowRule === undefined ? {} : { workflowRule }),
     }
   } catch {
+    if (deadline.aborted) throw new AgentTaskError('transport', TRANSPORT_FAILURE_MESSAGE, true)
     return undefined
   }
 }
@@ -165,11 +180,14 @@ export function createPublicApiRequest(
     for (const [name, value] of Object.entries(query)) {
       if (value !== undefined) url.searchParams.set(name, String(value))
     }
+    // The caller's own bound only shortens the request's timeout; it never lengthens it. It is built
+    // once, so the body reads below can tell a read the deadline gave up from one that failed itself.
+    const deadline = signal === undefined
+      ? AbortSignal.timeout(15_000)
+      : AbortSignal.any([signal, AbortSignal.timeout(15_000)])
     try {
       const response = await fetcher(url, {
-        // The caller's own bound only shortens the request's timeout; it never lengthens it.
-        method, redirect: 'error',
-        signal: signal === undefined ? AbortSignal.timeout(15_000) : AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        method, redirect: 'error', signal: deadline,
         headers: {
           Authorization: `Bearer ${config.token}`, Accept: 'application/json',
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -178,7 +196,7 @@ export function createPublicApiRequest(
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       })
       if (!response.ok) {
-        const problem = await readProblem(response)
+        const problem = await readProblem(response, deadline)
         const retry = response.headers.get('Retry-After')
         const retrySeconds = retry && /^\d{1,6}$/.test(retry) ? Number(retry) : undefined
         if (problem?.reason) {
@@ -205,7 +223,7 @@ export function createPublicApiRequest(
     } catch (error) {
       if (error instanceof AgentTaskError) throw error
       if (error instanceof SyntaxError) throw new AgentTaskError('invalid_response', 'The public API returned malformed JSON.')
-      throw new AgentTaskError('transport', 'The API request failed or timed out. Retry mutations only with identical arguments and the same idempotencyKey.', true)
+      throw new AgentTaskError('transport', TRANSPORT_FAILURE_MESSAGE, true)
     }
   }
 }

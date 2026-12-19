@@ -357,17 +357,33 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
+    expectedWorkItemCreatedAt: string | undefined,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
     _extraItems: readonly AgentRunTransactItem[] = [],
   ): Promise<boolean> {
     const rowKey = key(directoryId, teamId, workItemId)
-    const { projectId: _previousProjectId, ...row } = this.state.workItemCostLimits.get(rowKey) ?? { teamId, workItemId, revision: 0 }
-    // Like the conditional update of the DynamoDB store, the mark only moves up and records the current Project.
-    if (row.reachedLimitMicroUsd !== undefined && row.reachedLimitMicroUsd >= limitMicroUsd) return false
+    const current = this.state.workItemCostLimits.get(rowKey)
+    // Like the conditional update of the DynamoDB store, the mark is a compare-and-set on the generation
+    // the caller read: a row read without a mark is marked while it still has none, the generation read
+    // as the caller's own only moves the mark up, and any other generation read is replaced. The order of
+    // the two creation times is never read, so a successor whose generation sorts lower marks all the same.
+    if (expectedWorkItemCreatedAt === undefined) {
+      if (current?.reachedLimitMicroUsd !== undefined) return false
+    } else if (expectedWorkItemCreatedAt === workItemCreatedAt) {
+      if (
+        current?.workItemCreatedAt !== workItemCreatedAt || current.reachedLimitMicroUsd === undefined ||
+        current.reachedLimitMicroUsd >= limitMicroUsd
+      ) return false
+    } else if (current?.workItemCreatedAt !== expectedWorkItemCreatedAt) {
+      return false
+    }
+    const { projectId: _previousProjectId, ...row } = current ?? { teamId, workItemId, revision: 0 }
     this.state.workItemCostLimits.set(rowKey, {
-      ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), ...(projectId === undefined ? {} : { projectId }),
+      ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), workItemCreatedAt,
+      ...(projectId === undefined ? {} : { projectId }),
     })
     return true
   }
@@ -423,15 +439,21 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
     reachedLimitMicroUsd: number,
     expectedProjectId: string | undefined,
     projectId: string | undefined,
   ): Promise<void> {
     const rowKey = key(directoryId, teamId, workItemId)
     const current = this.state.workItemCostLimits.get(rowKey)
-    // Like the conditional update of the DynamoDB store, the mark and the recorded Project must still be
-    // the ones the caller read, so a late write cannot undo the Project a later check recorded.
-    if (current?.reachedLimitMicroUsd !== reachedLimitMicroUsd || current.projectId !== expectedProjectId) return
+    // Like the conditional update of the DynamoDB store, the mark, its Work Item generation, and the
+    // recorded Project must still be the ones the caller read, so a late write cannot undo the Project a
+    // later check recorded, nor touch the mark of a Work Item created under the same ID.
+    if (
+      current?.reachedLimitMicroUsd !== reachedLimitMicroUsd ||
+      current.workItemCreatedAt !== workItemCreatedAt ||
+      current.projectId !== expectedProjectId
+    ) return
     const { projectId: _previousProjectId, ...row } = current
     this.state.workItemCostLimits.set(rowKey, { ...row, ...(projectId === undefined ? {} : { projectId }) })
   }
@@ -448,13 +470,17 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
     runs: readonly WorkItemAgentCostRunCheckpoint[],
     expectedRevision: number,
   ): Promise<boolean> {
     const rowKey = key(directoryId, teamId, workItemId)
-    // Like the conditional update of the DynamoDB store, only a save from the stored revision lands.
+    // Like the conditional update of the DynamoDB store, only a save from the stored revision lands,
+    // which is also what keeps a late save of an earlier Work Item generation from replacing this one.
     if ((this.state.workItemCostReads.get(rowKey)?.revision ?? 0) !== expectedRevision) return false
-    this.state.workItemCostReads.set(rowKey, { revision: expectedRevision + 1, runs: structuredClone([...runs]) })
+    this.state.workItemCostReads.set(rowKey, {
+      revision: expectedRevision + 1, workItemCreatedAt, runs: structuredClone([...runs]),
+    })
     return true
   }
 

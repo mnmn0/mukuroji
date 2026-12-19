@@ -78,6 +78,19 @@ afterEach(() => {
 })
 
 const workspaceId = 'user#demo@example.com'
+
+/**
+ * `createdAt` of the Work Item the fake Project clients return, which is its creation generation for the
+ * AI cost limit (ADR 0149). Every seeded run starts long after it, so every run counts as the Work
+ * Item's own.
+ */
+const workItemCreatedAt = '2026-06-08T00:00:00.000Z'
+
+/**
+ * `createdAt` of a Work Item that held the same ID before it was deleted, so a mark saved under it
+ * belongs to a Work Item nobody can read any more (ADR 0149).
+ */
+const predecessorWorkItemCreatedAt = '2026-06-01T00:00:00.000Z'
 const credential: AuthenticatedDeveloperCredential = {
   kind: 'api-key',
   workspaceId,
@@ -2202,7 +2215,8 @@ describe('Agent Run reports', () => {
       // The reader is called inside the check's promise chain, so a throw of this kind takes the same
       // warning path as a rejection instead of escaping and failing the committed report.
       await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
-        workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' }, readSettings,
+        workspaceId, 'core-team',
+        { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' }, readSettings,
       ))
     } finally {
       console.warn = originalWarn
@@ -2289,7 +2303,8 @@ describe('Agent Run reports', () => {
     const settings = await store.getSettings(workspaceId, 'core-team')
     const startedAt = Date.now()
     await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
-      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: held.assigneeUserId }, async () => settings, 30,
+      workspaceId, 'core-team',
+      { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: held.assigneeUserId }, async () => settings, 30,
     ))
     expect(Date.now() - startedAt).toBeLessThan(800)
     // The page that was asked for before the deadline still arrives, and no page is asked for after it.
@@ -2319,7 +2334,7 @@ describe('Agent Run reports', () => {
     console.warn = (...args: unknown[]) => { warnings.push(args) }
     try {
       await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
-        workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: held.assigneeUserId },
+        workspaceId, 'core-team', { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: held.assigneeUserId },
         async () => settings, 30,
       ))
       // The check ends at the deadline with the listing given up, so a failure logged after the wait
@@ -4275,8 +4290,12 @@ async function withAuditTable<T>(run: () => Promise<T>): Promise<T> {
 function captureCostLimitAnnouncements(store: InMemoryAgentRunStore): Record<string, unknown>[] {
   const announcements: Record<string, unknown>[] = []
   const mark = store.markWorkItemCostLimitReached.bind(store)
-  store.markWorkItemCostLimitReached = async (directoryId, teamId, workItemId, projectId, limitMicroUsd, now, extraItems = []) => {
-    const placed = await mark(directoryId, teamId, workItemId, projectId, limitMicroUsd, now, extraItems)
+  store.markWorkItemCostLimitReached = async (
+    directoryId, teamId, workItemId, workItemCreatedAt, expectedWorkItemCreatedAt, projectId, limitMicroUsd, now, extraItems = [],
+  ) => {
+    const placed = await mark(
+      directoryId, teamId, workItemId, workItemCreatedAt, expectedWorkItemCreatedAt, projectId, limitMicroUsd, now, extraItems,
+    )
     if (placed) {
       for (const item of extraItems) {
         if (isRecord(item.Put) && isRecord(item.Put.Item)) announcements.push(item.Put.Item)
@@ -4602,7 +4621,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const settings = await store.getSettings(workspaceId, 'core-team')
     return runWithTestAppDependencies(() =>
       markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
-        workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com',
+        workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com',
       }, settings, now, signal))
   }
 
@@ -4623,7 +4642,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     projectOptions.detailAssignedProjectIds = { 'task-2': 'secret' }
     limitTeamCost(store, 5_000_000)
     await expect(start('marked-in-project')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', 'secret', 5_000_000, new Date())
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', workItemCreatedAt, undefined, 'secret', 5_000_000, new Date())
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }, { projectId: 'secret', role: 'viewer' }]
     expect(await costLimitedWorkItemIds()).toEqual(['task-1', 'task-2'])
 
@@ -4651,7 +4670,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const settings = await store.getSettings(workspaceId, 'core-team')
     expect(await runWithTestAppDependencies(() =>
       markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
-        workItemId: 'task-1', projectId: 'secret', assigneeUserId: 'demo@example.com',
+        workItemId: 'task-1', workItemCreatedAt, projectId: 'secret', assigneeUserId: 'demo@example.com',
       }, settings, new Date()))).toBe('reached')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'secret', reachedLimitMicroUsd: 5_000_000 })
   })
@@ -4727,6 +4746,61 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await reused(3, { workItemCostLimitMicroUsd: 7_000_000 })).toBe(200)
     expect(await saveWith(5, { workItemCostLimitMicroUsd: null })).toBeUndefined()
     expect(await saveWith(6, {})).toBeUndefined()
+  })
+
+  test('leaves a deleted Work Item\'s mark, runs, and saved progress out of the check of the one that took its ID', async () => {
+    const { store } = configureUnstartedAssignedWorkItem()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    // A Work Item ID is reusable, so these belong to the Work Item that held this ID before it was
+    // deleted: a run that started an hour before the Work Item under the ID now was created, usage of
+    // that run at the Team limit, saved progress that holds its whole cost, and the mark the check
+    // placed on it. The successor has runs of its own only from its own creation on.
+    const deletedCreatedAt = new Date(Date.parse(workItemCreatedAt) - 2 * 3_600_000).toISOString()
+    const startedAt = new Date(Date.parse(workItemCreatedAt) - 3_600_000)
+    const started = createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 2,
+      leaseMinutes: 30,
+      now: startedAt,
+    })
+    const deletedRun = finishAgentRun(started, 'paused', 'agent', new Date(startedAt.getTime() + 600_000))
+    store.seed(deletedRun)
+    await usage.recordBatch(workspaceId, deletedRun.assigneeUserId, 'deleted', [createUsageBucket(deletedRun, 5_000_000)])
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', deletedCreatedAt, [{
+      runId: deletedRun.runId, bucketStart: agentUsageRunBucketRange(deletedRun).until ?? '', costMicroUsd: 5_000_000, lateUsageSequence: 0,
+    }], 0)
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedCreatedAt, undefined, 'refero', 5_000_000, new Date())
+    limitTeamCost(store, 5_000_000)
+
+    // The mark names the Work Item it was placed on, so it refuses nothing here and is not announced.
+    expect(await costLimitedWorkItemIds()).toEqual([])
+    expect(await checkCost(store)).toBe('under')
+    expect((await start('reused-id')).run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+    // The check read nothing of the predecessor, so it replaced its mark with nothing and left its
+    // progress for its own first checkpoint to overwrite.
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt: deletedCreatedAt })
+
+    // Once the successor's own cost reaches the limit, its mark replaces the predecessor's and refuses
+    // the next run; a late mark write of the predecessor cannot undo it.
+    store.state.claims.delete(`${workspaceId}|core-team|task-1`)
+    const own = seedActiveRun(store, 10)
+    await usage.recordBatch(workspaceId, own.assigneeUserId, 'own', [createUsageBucket(own, 5_000_000)])
+    expect(await checkCost(store)).toBe('newly-reached')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedCreatedAt, deletedCreatedAt, 'refero', 9_000_000, new Date())
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
 
   test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {
@@ -5017,7 +5091,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     const active = seedActiveRun(store, 50)
     const { queries } = serveUsagePages([{ run: active, pageCosts: [10_000, 1_000_000, 1_000_000, 1_000_000] }])
-    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', [{
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, [{
       runId: 'run-no-longer-listed', bucketStart: createUsageBucket(active, 0, 20).bucketStart, costMicroUsd: 1, lateUsageSequence: 0,
     }], 0)
     limitTeamCost(store, 5_000_000)
@@ -5060,7 +5134,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // The checkpoint is taken again at the range's end, now with the late usage, and saved under the new
     // sequence; kept under the old one, every later check would drop it and read the run from its start.
     expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')).toEqual({
-      revision: 2, runs: [readToEndCheckpoint(earlier, 5_000_000, 1)],
+      revision: 2, workItemCreatedAt, runs: [readToEndCheckpoint(earlier, 5_000_000, 1)],
     })
   })
 
@@ -5270,7 +5344,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       store.seed(run)
       return run
     })
-    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', newer.map((run) => ({
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, newer.map((run) => ({
       runId: run.runId, bucketStart: agentUsageRunBucketRange(run).from, costMicroUsd: 0, lateUsageSequence: 0,
     })), 0)
     // The oldest run needs more pages past its first than two checks' budgets hold, and stays under the limit.
@@ -5519,7 +5593,9 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const settings = await store.getSettings(workspaceId, 'core-team')
     const hidden = 100
     for (let index = 0; index < WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + hidden + 1; index += 1) {
-      await store.markWorkItemCostLimitReached(workspaceId, 'core-team', `marked-${String(index).padStart(4, '0')}`, undefined, 5_000_000, new Date())
+      await store.markWorkItemCostLimitReached(
+        workspaceId, 'core-team', `marked-${String(index).padStart(4, '0')}`, workItemCreatedAt, undefined, undefined, 5_000_000, new Date(),
+      )
     }
     const checked: string[] = []
     /**
@@ -5751,7 +5827,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         const announcements = captureCostLimitAnnouncements(store)
         const settings = await store.getSettings(workspaceId, 'core-team')
         expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
-          workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com',
+          workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com',
         }, settings, now))).toBe('newly-reached')
         expect(announcements).toHaveLength(1)
         return announcements[0]?.eventId
@@ -5856,7 +5932,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         const announcements = captureCostLimitAnnouncements(store)
         const settings = await store.getSettings(workspaceId, 'core-team')
         expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
-          workItemId: 'task-1', projectId, assigneeUserId: 'demo@example.com',
+          workItemId: 'task-1', workItemCreatedAt, projectId, assigneeUserId: 'demo@example.com',
         }, settings, new Date()))).toBe('newly-reached')
         const metadata = announcements[0]?.metadata
         const candidates: unknown[] = isRecord(metadata) && Array.isArray(metadata.notificationCandidates) ? metadata.notificationCandidates : []
@@ -5930,7 +6006,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         const announcements = captureCostLimitAnnouncements(store)
         const settings = await store.getSettings(workspaceId, 'core-team')
         expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', {
-          workItemId: 'task-1', projectId, assigneeUserId: 'demo@example.com',
+          workItemId: 'task-1', workItemCreatedAt, projectId, assigneeUserId: 'demo@example.com',
         }, settings, new Date()))).toBe('newly-reached')
         const metadata = announcements[0]?.metadata
         const candidates: unknown[] = isRecord(metadata) && Array.isArray(metadata.notificationCandidates) ? metadata.notificationCandidates : []
@@ -6073,7 +6149,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     // The saved progress of the earlier run would carry the Work Item over the limit, but only a check
     // that read its member's sequence may trust it.
-    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', [{
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, [{
       runId: earlier.runId, bucketStart: formatUsageBucketStart(Date.parse(earlier.startedAt)), costMicroUsd: 5_000_000, lateUsageSequence: 0,
     }], 0)
     limitTeamCost(store, 5_000_000)
@@ -6111,7 +6187,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * @returns What the caller's commit must still find.
      */
     const enforce = (timeoutMs: number) => runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      workspaceId, 'core-team',
+      { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' },
       settings, new Date(), timeoutMs,
     ))
     const counting = await enforce(20).catch((error: unknown) => error)
@@ -6211,7 +6288,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const enforce = async () => {
       readsInCheck = 0
       return await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-        workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+        workspaceId, 'core-team',
+        { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' },
         settings, new Date(), 25,
       )).catch((error: unknown) => error)
     }
@@ -6300,7 +6378,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const settings = await store.getSettings(workspaceId, 'core-team')
     const askedAt = Date.now()
     const counting = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      workspaceId, 'core-team',
+      { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' },
       settings, new Date(), 30,
     )).catch((error: unknown) => error)
 
@@ -6329,7 +6408,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * @returns What the caller's commit must still find, or the refusal it threw.
      */
     const enforce = async () => await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      workspaceId, 'core-team',
+      { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' },
       settings, new Date(), 30,
     )).catch((error: unknown) => error)
 
@@ -6392,7 +6472,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     const askedAt = Date.now()
     const admission = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      workspaceId, 'core-team',
+      { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' },
       settings, new Date(), 10_000, 30,
     ))
     // The check read every run under the limit, so the run starts on that verdict without the save.
@@ -6405,7 +6486,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const { store } = await configureSpentWorkItem(5_000_000, 'started')
     limitTeamCost(store, 5_000_000)
     const settings = await store.getSettings(workspaceId, 'core-team')
-    const subject = { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' }
+    const subject = { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' }
     let marks = 0
     /**
      * Never answers, like a conditional update the table left in flight.
@@ -6458,12 +6539,12 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     limitTeamCost(store, 5_000_000)
     const settings = await store.getSettings(workspaceId, 'core-team')
     const placed = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      workspaceId, 'core-team', { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' },
       settings, new Date(), 10_000, 30,
     )).catch((error: unknown) => error)
     expect(placed).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
     // The Work Item has since moved, so the next check records the mark's Project again.
-    const moved = { workItemId: 'task-1', projectId: 'other-project', assigneeUserId: 'demo@example.com' }
+    const moved = { workItemId: 'task-1', workItemCreatedAt, projectId: 'other-project', assigneeUserId: 'demo@example.com' }
 
     // A record that fails before the wait runs out is a write that could not be made, not a wait that ran
     // out, so the check answers it as storage being unavailable rather than hiding it behind the mark.
@@ -6523,7 +6604,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       setTestAppDependencies({ enterpriseIdentity: identity })
       const askedAt = Date.now()
       const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-        workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+        workspaceId, 'core-team', { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' },
         settings, new Date(), 10_000, 30,
       )).catch((error: unknown) => error)
 
@@ -6579,7 +6660,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     const askedAt = Date.now()
     const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      workspaceId, 'core-team',
+      { workItemId: 'task-1', workItemCreatedAt, projectId: 'refero', assigneeUserId: 'demo@example.com' },
       settings, new Date(), 400, 400,
     )).catch((error: unknown) => error)
     const elapsedMs = Date.now() - askedAt
@@ -6657,7 +6739,9 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
 
   test('shows a viewer only whether the limit was reached, and a manager the amounts', async () => {
     const { store, projectOptions } = await configureLimitedWorkItem(5_000_000, 5_000_000)
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', 'refero', 5_000_000, new Date())
+    await store.markWorkItemCostLimitReached(
+      workspaceId, 'core-team', 'task-1', workItemCreatedAt, undefined, 'refero', 5_000_000, new Date(),
+    )
     // The fake reads Project accesses on every call, so the caller's role can change between requests.
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
     const viewed = await app.request(url, { headers })
@@ -6681,7 +6765,9 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
 
   test('shows a Workspace guest who views the Work Item whether the limit was reached, like its Run history, and never lets them change it', async () => {
     const { store, projectOptions } = await configureLimitedWorkItem(5_000_000, 5_000_000, 'guest')
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', 'refero', 5_000_000, new Date())
+    await store.markWorkItemCostLimitReached(
+      workspaceId, 'core-team', 'task-1', workItemCreatedAt, undefined, 'refero', 5_000_000, new Date(),
+    )
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
 
     const runs = await app.request('http://localhost/api/teams/core-team/work-items/task-1/agent-runs', { headers })
@@ -6721,6 +6807,50 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
         amounts: { workItemLimitMicroUsd: 3_000_000, effectiveLimitMicroUsd: 3_000_000, spentMicroUsd: 4_000_000, spentIsLowerBound: false },
       })
       expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 3_000_000 })
+      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+    })
+  })
+
+  test('shows a Work Item created under a marked, deleted ID as unlimited, and marks it with its own generation when a manager lowers the limit', async () => {
+    await withAuditTable(async () => {
+      const { store, projectOptions } = await configureLimitedWorkItem(4_000_000, 5_000_000)
+      setTestAppDependencies({
+        transactions: {
+          /**
+           * Returns a receipt write for the transaction.
+           *
+           * @returns The receipt write.
+           */
+          async prepareIdempotencyCompletionTransactWrite() {
+            return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+          },
+        },
+      })
+      // The mark was placed on the Work Item that held this ID before it was deleted, at a limit this
+      // Work Item never reached, so only its generation keeps it out of the display and the list.
+      await store.markWorkItemCostLimitReached(
+        workspaceId, 'core-team', 'task-1', predecessorWorkItemCreatedAt, undefined, 'refero', 9_000_000, new Date(),
+      )
+      const announcements = captureCostLimitAnnouncements(store)
+      projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+
+      // The amount shown counts only this Work Item's own runs, and the predecessor's mark never shows it
+      // as limited, however high that mark's limit was.
+      expect(await (await app.request(url, { headers })).json()).toMatchObject({
+        limited: false,
+        amounts: { effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 4_000_000, spentIsLowerBound: false },
+      })
+      expect(await costLimitedWorkItemIds()).toEqual([])
+
+      // The save's own check marks this Work Item under its generation, which replaces the predecessor's
+      // mark instead of moving it up, and announces it like any other new mark.
+      const lowered = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lower-after-recreate')
+      expect(lowered.status).toBe(200)
+      expect(await lowered.json()).toMatchObject({ limited: true, amounts: { workItemLimitMicroUsd: 3_000_000 } })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+        .toMatchObject({ reachedLimitMicroUsd: 3_000_000, workItemCreatedAt, limitMicroUsd: 3_000_000 })
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ eventType: 'agent-run.cost-limit-reached', metadata: { issueId: 'task-1' } })
       expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
     })
   })
@@ -6775,7 +6905,9 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
           },
         },
       })
-      await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', 'refero', 5_000_000, new Date())
+      await store.markWorkItemCostLimitReached(
+        workspaceId, 'core-team', 'task-1', workItemCreatedAt, undefined, 'refero', 5_000_000, new Date(),
+      )
       expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
       projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
       const saves: AgentRunTransactItem[][] = []

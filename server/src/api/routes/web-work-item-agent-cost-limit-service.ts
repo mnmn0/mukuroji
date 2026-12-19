@@ -54,7 +54,8 @@ function createWorkItemAgentCostLimitForbiddenError(): ProjectDataError {
  * @param principal - Caller.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @returns The Project the Work Item is assigned to and its assignee, if any.
+ * @returns The Project the Work Item is assigned to, its assignee, if any, and the time it was created,
+ * which is its creation generation for the mark and the cost (ADR 0149).
  * @throws AgentRunError `not_found` when the caller may not see the Work Item.
  */
 async function loadViewableWorkItemProject(
@@ -66,10 +67,19 @@ async function loadViewableWorkItemProject(
   projectId: string | undefined
   /** Member key of the Work Item's assignee, or undefined when it has none. */
   assigneeUserId: string | undefined
+  /**
+   * `createdAt` of the Work Item, its creation generation: a Work Item created under the ID of a
+   * deleted one has none of its runs and is not held by its mark (ADR 0149).
+   */
+  workItemCreatedAt: string
 }> {
   try {
     const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
-    return { projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId }
+    return {
+      projectId: detail.issue.assignedProjectId,
+      assigneeUserId: detail.issue.assigneeUserId,
+      workItemCreatedAt: detail.issue.createdAt,
+    }
   } catch (error) {
     if (error instanceof ProjectDataError && error.status === 403) {
       throw new AgentRunError('not_found', 'Work Item was not found.', { pointer: '/workItemId' })
@@ -102,9 +112,14 @@ function canWriteWorkItemAgentCostLimit(principal: WorkspacePrincipal, teamId: s
  * see the Work Item's whole cost (ADR 0111); the others learn only whether a limit applies and
  * whether it was reached. A Work Item's own limit applies only while the Team sets a limit (ADR 0149).
  *
+ * A mark and the runs both belong to the Work Item's creation generation, so a Work Item created under
+ * the ID of a deleted one is never shown as limited by its predecessor's mark, and none of the
+ * predecessor's runs is counted into the amount shown (ADR 0149).
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
+ * @param workItemCreatedAt - `createdAt` of the Work Item, its creation generation.
  * @param settings - Team Agent settings.
  * @param row - The Work Item's cost limit row, if any.
  * @param seesAmounts - Whether the caller may see the Work Item's whole cost.
@@ -116,6 +131,7 @@ async function toWorkItemAgentCostLimitResponse(
   directoryId: string,
   teamId: string,
   workItemId: string,
+  workItemCreatedAt: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
   row: WorkItemAgentCostLimit | undefined,
   seesAmounts: boolean,
@@ -126,7 +142,7 @@ async function toWorkItemAgentCostLimitResponse(
   const response: WorkItemAgentCostLimitResponse = {
     workItemId,
     revision: row?.revision ?? 0,
-    limited: isWorkItemCostLimitReached(row, effectiveLimit),
+    limited: isWorkItemCostLimitReached(row, effectiveLimit, workItemCreatedAt),
     hasLimit: effectiveLimit !== undefined,
     canManage,
   }
@@ -137,7 +153,7 @@ async function toWorkItemAgentCostLimitResponse(
   // and saves how far it read like a check, so each view and each check goes on from there.
   const spent = effectiveLimit === undefined
     ? undefined
-    : await readWorkItemAgentCost(directoryId, teamId, workItemId, Number.POSITIVE_INFINITY, now)
+    : await readWorkItemAgentCost(directoryId, teamId, workItemId, workItemCreatedAt, Number.POSITIVE_INFINITY, now)
   return {
     ...response,
     amounts: {
@@ -165,7 +181,7 @@ export async function getWebWorkItemAgentCostLimit(
   teamId: string,
   workItemId: string,
 ): Promise<WorkItemAgentCostLimitResponse> {
-  const { projectId } = await loadViewableWorkItemProject(principal, teamId, workItemId)
+  const { projectId, workItemCreatedAt } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const store = workItemDependencies.agentRuns
   const [settings, row, costAccess] = await Promise.all([
     store.getSettings(principal.directoryId, teamId),
@@ -177,7 +193,7 @@ export async function getWebWorkItemAgentCostLimit(
   // offers the change exactly when a save would pass.
   const canManage = managesProject && canWriteWorkItemAgentCostLimit(principal, teamId, projectId)
   return await toWorkItemAgentCostLimitResponse(
-    principal.directoryId, teamId, workItemId, settings, row, managesProject, canManage, new Date(),
+    principal.directoryId, teamId, workItemId, workItemCreatedAt, settings, row, managesProject, canManage, new Date(),
   )
 }
 
@@ -202,7 +218,7 @@ export async function updateWebWorkItemAgentCostLimit(
   auditContext: MutationAuditContext,
 ): Promise<WorkItemAgentCostLimitResponse> {
   requireWorkspaceBusinessWrite(principal)
-  const { projectId, assigneeUserId } = await loadViewableWorkItemProject(principal, teamId, workItemId)
+  const { projectId, assigneeUserId, workItemCreatedAt } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const costAccess = await readAgentRunCostAccess(principal, teamId)
   if (!costAccess.managesProject(projectId)) throw createWorkItemAgentCostLimitForbiddenError()
   const update = readUpdateWorkItemAgentCostLimitRequest(body)
@@ -256,13 +272,15 @@ export async function updateWebWorkItemAgentCostLimit(
     principal.directoryId, teamId, workItemId, update, principal.userKey, now, mutationKey, extraItems,
   )
   // A limit lowered to the cost already spent marks the Work Item now, as the next start would, so
-  // agents skip it and the response reports it. The mark announces itself like any other new mark. A
-  // check still counting places no mark and tells nobody, and the save still succeeds: the next start,
-  // resume, take over, or report reads on and places the mark once the count reaches the limit.
+  // agents skip it and the response reports it. The mark announces itself like any other new mark, and
+  // stands on the compare-and-set of the generation the check reads, so it counts only this Work Item's
+  // own runs and replaces a predecessor's mark instead of moving it up (ADR 0149). A check still
+  // counting places no mark and tells nobody, and the save still succeeds: the next start, resume, take
+  // over, or report reads on and places the mark once the count reaches the limit.
   let check: WorkItemAgentCostLimitCheck = 'under'
   try {
     check = await markWorkItemAgentCostLimitWhenReached(
-      principal.directoryId, teamId, { workItemId, projectId, assigneeUserId }, settings, now,
+      principal.directoryId, teamId, { workItemId, workItemCreatedAt, projectId, assigneeUserId }, settings, now,
     )
   } catch (error) {
     // The limit is saved; the next start, resume, take over, or report places the mark instead.
@@ -271,5 +289,7 @@ export async function updateWebWorkItemAgentCostLimit(
   // A mark placed now, or by a concurrent check, is not in the saved row, so the row is read again.
   const marked = check === 'newly-reached' || check === 'reached'
   const row = marked ? await store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId) ?? saved : saved
-  return await toWorkItemAgentCostLimitResponse(principal.directoryId, teamId, workItemId, settings, row, true, true, now)
+  return await toWorkItemAgentCostLimitResponse(
+    principal.directoryId, teamId, workItemId, workItemCreatedAt, settings, row, true, true, now,
+  )
 }

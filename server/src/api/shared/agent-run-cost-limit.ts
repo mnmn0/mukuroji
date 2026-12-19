@@ -57,9 +57,12 @@ export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
  * Milliseconds a run's report waits for the AI cost check that follows it, its writes included (ADR
  * 0149). The report has already committed, so past this the response goes out without the check, which
  * asks for no further page and gives up the count's reads in flight, well before the API Lambda's 20
- * second timeout. Writes the check sends near this deadline, the read of a new mark's recipients
- * included, may still run after the response; the check's own total budget stops it waiting for them
- * within 7 seconds of its first read. The report's own work before the check lies outside both.
+ * second timeout. The response therefore waits at most this long, whatever the check goes on to do.
+ * Writes the check sends near this deadline, the read of a new mark's recipients included, may still run
+ * after the response; the check's own total budget ends its write waits at most 7 seconds after that
+ * budget started. That bounds the waits, not the whole check: the settings read of a report replay
+ * carries no deadline, so a check whose settings read is slow ends later, having read nothing under the
+ * aborted deadline. The report's own work before the check lies outside all of these.
  */
 export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
 
@@ -182,8 +185,12 @@ type CostCheckWriteWait = () => number
  * at the latest, and the writes that follow are waited for only while the budget lasts, so a check sends
  * at most one full write wait past its deadline instead of one per write. A write's wait covers the read
  * it needs, as the read of a new mark's recipients is, so that read is bounded here too. A start,
- * resume, or take over therefore answers within 12 seconds of its first read, and a check after a report
- * within 7.
+ * resume, or take over therefore answers within 12 seconds of its first read, since the deadline is
+ * carried to every one of its reads and the budget starts with the first of them. After a report the
+ * budget ends the write waits 7 seconds after it started, but it does not bound the whole check: the
+ * settings read a report replay makes first carries no deadline, so a check whose settings read is slow
+ * ends after those 7 seconds. The report's response is bounded on its own, by the 5 second race of
+ * {@link checkWorkItemAgentCostLimitAfterReport}.
  *
  * This bounds the check alone, not the request around it. A start, resume, or take over authorizes the
  * caller and reads the Work Item and the settings before the check, and reads the run and commits after
@@ -245,10 +252,20 @@ function startCostCheckDeadline(timeoutMs: number): CostCheckDeadline {
  */
 export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached' | 'counting'
 
-/** The Work Item a cost check is about: what a new mark records, and whom it tells. */
+/**
+ * The Work Item a cost check is about: which creation generation of the ID it is, what a new mark
+ * records, and whom it tells.
+ */
 export type WorkItemAgentCostSubject = {
   /** Work Item ID. */
   workItemId: string
+  /**
+   * `createdAt` of the Work Item, its creation generation (ADR 0149). A Work Item created under the ID
+   * of a deleted one is a different Work Item with no runs of its own, so every read and every
+   * conditional write of the check names this time: the predecessor's runs are left out of the count,
+   * its mark never refuses this Work Item, and a mark placed here replaces it.
+   */
+  workItemCreatedAt: string
   /** Project the Work Item is assigned to, recorded with a new mark; undefined when it has none. */
   projectId: string | undefined
   /** Member key of the Work Item's assignee, told of a new mark; undefined or empty when unassigned. */
@@ -476,9 +493,16 @@ async function createWorkItemCostLimitNotificationPut(
  * write together ({@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}) and answers without them past it;
  * one that lands after that wait still commits the mark with its single notification.
  *
+ * The write is the store's compare-and-set on the generation the caller read from the row, so a mark
+ * that replaces a predecessor's counts as new and is
+ * announced like any other: the Work Item under the ID is a different one, and nobody was told that this
+ * one reached its limit (ADR 0149).
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
- * @param workItem - Work Item that reached its limit.
+ * @param workItem - Work Item that reached its limit, with its creation generation.
+ * @param expectedWorkItemCreatedAt - Generation of the mark the caller read, or undefined when it read
+ * no row or a row without a mark.
  * @param limitMicroUsd - Effective limit the cost reached.
  * @param now - Time of the finding.
  * @returns Whether this call placed a new mark.
@@ -487,13 +511,15 @@ async function markAndAnnounceWorkItemCostLimit(
   directoryId: string,
   teamId: string,
   workItem: WorkItemAgentCostSubject,
+  expectedWorkItemCreatedAt: string | undefined,
   limitMicroUsd: number,
   now: Date,
 ): Promise<boolean> {
   try {
     const announcement = await createWorkItemCostLimitNotificationPut(directoryId, teamId, workItem, now)
     return await workItemDependencies.agentRuns.markWorkItemCostLimitReached(
-      directoryId, teamId, workItem.workItemId, workItem.projectId, limitMicroUsd, now, announcement === undefined ? [] : [announcement],
+      directoryId, teamId, workItem.workItemId, workItem.workItemCreatedAt, expectedWorkItemCreatedAt, workItem.projectId,
+      limitMicroUsd, now, announcement === undefined ? [] : [announcement],
     )
   } catch (error) {
     console.warn('The Work Item AI cost limit mark and its notification could not be written.', error instanceof Error ? error.name : 'unknown')
@@ -502,13 +528,24 @@ async function markAndAnnounceWorkItemCostLimit(
 }
 
 /**
- * Lists a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs.
+ * Lists a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs that are its own.
+ *
+ * A Work Item ID is reusable: the Public API deletes the canonical row outright, and every create
+ * derives its ID from a caller's idempotency key or a Triage Entry, so a create sent after the delete
+ * makes a new Work Item under the ID the old one had. The runs of the old one are not deleted with it,
+ * so they stay in this Work Item's run index. They belong to a Work Item nobody can read any more, and
+ * their cost is not this one's, so they are left out. The runs come newest start first, so the first run
+ * that started before this Work Item was created is followed only by older ones and the listing stops
+ * there (ADR 0149).
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
+ * @param workItemCreatedAt - `createdAt` of the Work Item; a run that started before it is another
+ * Work Item's.
  * @param signal - Stops the listing before its next page once aborted, and the page in flight with it.
- * @returns The runs, newest first, and whether older runs were left out.
+ * @returns The Work Item's own runs, newest first, and whether the run cap left older ones of its own
+ * unread.
  * @throws The signal's reason once it is aborted, since a partial listing would drop the progress of
  * the runs it left out.
  */
@@ -516,6 +553,7 @@ async function listCostedWorkItemRuns(
   directoryId: string,
   teamId: string,
   workItemId: string,
+  workItemCreatedAt: string,
   signal: AbortSignal | undefined,
 ): Promise<{
   /** The newest runs, newest first. */
@@ -530,7 +568,12 @@ async function listCostedWorkItemRuns(
     const page = await workItemDependencies.agentRuns.listWorkItemRuns(
       directoryId, teamId, workItemId, cursor, Math.min(runPageSize, WORK_ITEM_AGENT_COST_MAX_RUNS - runs.length), signal,
     )
-    runs.push(...page.runs)
+    for (const run of page.runs) {
+      // Both times are the server's own ISO 8601 instants, so the strings order like the instants. Every
+      // run left after this one is older still, so none of this Work Item's own runs was left out.
+      if (run.startedAt < workItemCreatedAt) return { runs, runCapReached: false }
+      runs.push(run)
+    }
     cursor = page.nextCursor
   } while (cursor !== undefined && runs.length < WORK_ITEM_AGENT_COST_MAX_RUNS)
   // A cursor left over means the run cap stopped the listing before the oldest runs.
@@ -555,6 +598,7 @@ async function listCostedWorkItemRuns(
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
+ * @param workItemCreatedAt - `createdAt` of the Work Item, which bounds the runs that are its own.
  * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
  * `Number.POSITIVE_INFINITY` reads as far as the run cap and the page budget allow, for display.
  * @param now - Time of the read, which places the checkpoints and is recorded with the saved progress.
@@ -572,24 +616,25 @@ export async function readWorkItemAgentCost(
   directoryId: string,
   teamId: string,
   workItemId: string,
+  workItemCreatedAt: string,
   limitMicroUsd: number,
   now: Date,
   signal?: AbortSignal,
   writeWait: CostCheckWriteWait = () => WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS,
 ): Promise<WorkItemAgentCostRead> {
-  let listing = await listCostedWorkItemRuns(directoryId, teamId, workItemId, signal)
+  let listing = await listCostedWorkItemRuns(directoryId, teamId, workItemId, workItemCreatedAt, signal)
   // Both additions share one page budget, so a confirmed read reads no more pages than any other.
   const budget = { followUpPagesLeft: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES }
   for (let confirmations = 0; ; confirmations += 1) {
     const read = await addUpWorkItemAgentCost(
-      directoryId, teamId, workItemId, listing.runs, limitMicroUsd, now, budget, signal, writeWait,
+      directoryId, teamId, workItemId, workItemCreatedAt, listing.runs, limitMicroUsd, now, budget, signal, writeWait,
     )
     const { runCapReached } = listing
     if (read.costMicroUsd < limitMicroUsd || !listing.runs.some((run) => run.finishedAt === undefined)) {
       return { ...read, runCapReached }
     }
     if (signal?.aborted === true) return { costMicroUsd: read.costMicroUsd, unfinished: true, runCapReached }
-    const listed = await listCostedWorkItemRuns(directoryId, teamId, workItemId, signal)
+    const listed = await listCostedWorkItemRuns(directoryId, teamId, workItemId, workItemCreatedAt, signal)
     if (!hasOpenRangeChanged(listing.runs, listed.runs)) return { ...read, runCapReached }
     if (confirmations > 0) return { costMicroUsd: read.costMicroUsd, unfinished: true, runCapReached: listed.runCapReached }
     listing = listed
@@ -658,6 +703,9 @@ function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]):
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
+ * @param workItemCreatedAt - `createdAt` of the Work Item, saved with the progress. Progress saved for
+ * another creation generation of the same ID holds the checkpoints of a Work Item that was deleted, so
+ * its checkpoints are not read; its revision is, so this check's save replaces the row.
  * @param runs - The Work Item's newest runs, newest first.
  * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
  * @param now - Time of the read, which places the checkpoints and is recorded with the saved progress.
@@ -673,6 +721,7 @@ async function addUpWorkItemAgentCost(
   directoryId: string,
   teamId: string,
   workItemId: string,
+  workItemCreatedAt: string,
   runs: StoredAgentRun[],
   limitMicroUsd: number,
   now: Date,
@@ -682,7 +731,11 @@ async function addUpWorkItemAgentCost(
 ): Promise<Omit<WorkItemAgentCostRead, 'runCapReached'>> {
   const store = workItemDependencies.agentRuns
   const progress = await store.getWorkItemCostReadProgress(directoryId, teamId, workItemId, signal)
-  const saved = new Map(progress?.runs.map((checkpoint) => [checkpoint.runId, checkpoint]))
+  // Progress saved for another creation generation of this ID covers the runs of a Work Item that was
+  // deleted, none of which this one is charged for, so none of its checkpoints is read. Its revision is
+  // still the one this check's save must replace.
+  const ownProgress = progress?.workItemCreatedAt === workItemCreatedAt ? progress : undefined
+  const saved = new Map(ownProgress?.runs.map((checkpoint) => [checkpoint.runId, checkpoint]))
   /**
    * Tells whether the signal stopped the read, looked at anew before each request since it aborts while
    * the requests are made.
@@ -815,7 +868,7 @@ async function addUpWorkItemAgentCost(
     // A save that fails leaves the saved progress as it was, so the cost read here still decides. A save
     // that does not answer within the wait is left to land on its own, for the same reason.
     const saved = await waitForCostCheckWrite(
-      store.saveWorkItemCostReadProgress(directoryId, teamId, workItemId, kept, progress?.revision ?? 0, now)
+      store.saveWorkItemCostReadProgress(directoryId, teamId, workItemId, workItemCreatedAt, kept, progress?.revision ?? 0, now)
         .catch((error: unknown): undefined => {
           console.warn('The progress of a Work Item AI cost check could not be saved.', error instanceof Error ? error.name : 'unknown')
           return undefined
@@ -838,9 +891,14 @@ async function addUpWorkItemAgentCost(
  * A new mark tells the assignee and the managers, whether or not the Team notifies of run events. A
  * check that is still counting places no mark and tells nobody; it only saved how far it read.
  *
+ * A mark, a saved reading position, and the runs all belong to the Work Item's creation generation, its
+ * `createdAt`: a Work Item created under the ID of a deleted one is not refused by its predecessor's
+ * mark, and none of the predecessor's runs is counted for it.
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
- * @param workItem - Work Item, with the Project a new mark records and the assignee it tells.
+ * @param workItem - Work Item, with its creation generation, the Project a new mark records, and the
+ *   assignee it tells.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
  * @param signal - Bounds every read of the count: past it no new page is asked for, the reads in flight
@@ -883,7 +941,8 @@ export async function markWorkItemAgentCostLimitWhenReached(
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
- * @param workItem - Work Item, with the Project a new mark records and the assignee it tells.
+ * @param workItem - Work Item, with its creation generation, the Project a new mark records, and the
+ *   assignee it tells.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
  * @param signal - Deadline of the count, carried to every read of the cost; reading who a newly placed
@@ -904,19 +963,22 @@ async function compareAndMarkWorkItemAgentCost(
   writeWait: CostCheckWriteWait,
 ): Promise<WorkItemAgentCostLimitCheck> {
   const store = workItemDependencies.agentRuns
-  const { workItemId, projectId } = workItem
+  const { workItemId, workItemCreatedAt, projectId } = workItem
   const row = await store.getWorkItemCostLimit(directoryId, teamId, workItemId, signal)
   const limit = resolveWorkItemCostLimit(settings, row)
   if (limit === undefined) return 'under'
-  if (isWorkItemCostLimitReached(row, limit)) {
+  if (isWorkItemCostLimitReached(row, limit, workItemCreatedAt)) {
     // Keep the recorded Project current for a Work Item that moved; who sees the mark is decided from the Work Item itself.
     if (row?.reachedLimitMicroUsd !== undefined && row.projectId !== projectId) {
       // The mark itself already decides the answer, so a record this check stopped waiting for is left
       // to land on its own, and the next check of the Work Item writes it again if it did not. It is
-      // conditional on the Project this check read, so one that lands late, after another check recorded
-      // a further move, writes nothing instead of recording the Project the Work Item has left.
+      // conditional on the Project and the generation this check read, so one that lands late, after
+      // another check recorded a further move or after the Work Item was replaced under its ID, writes
+      // nothing instead of recording the Project the Work Item has left.
       const recorded = await waitForCostCheckWrite(
-        store.recordWorkItemCostLimitProject(directoryId, teamId, workItemId, row.reachedLimitMicroUsd, row.projectId, projectId),
+        store.recordWorkItemCostLimitProject(
+          directoryId, teamId, workItemId, workItemCreatedAt, row.reachedLimitMicroUsd, row.projectId, projectId,
+        ),
         writeWait(),
       )
       if (!recorded.written) {
@@ -925,15 +987,17 @@ async function compareAndMarkWorkItemAgentCost(
     }
     return 'reached'
   }
-  const read = await readWorkItemAgentCost(directoryId, teamId, workItemId, limit, now, signal, writeWait)
+  const read = await readWorkItemAgentCost(directoryId, teamId, workItemId, workItemCreatedAt, limit, now, signal, writeWait)
   // Past the run cap the cost is a lower bound and is compared as it is; only an unfinished read waits,
   // also one that reached the limit while the ranges of open runs kept changing.
   if (read.unfinished) return 'counting'
   if (read.costMicroUsd < limit) return 'under'
   // The read of the recipients is waited for inside the same bound as the transaction it feeds, so the
-  // mark counts as one write of the check however long that read takes.
+  // mark counts as one write of the check however long that read takes. The generation of the mark this
+  // check read is the compare-and-set the write stands on, so it replaces that mark and no other,
+  // whichever way the clocks that stamped the two creates ran.
   const marked = await waitForCostCheckWrite(
-    markAndAnnounceWorkItemCostLimit(directoryId, teamId, workItem, limit, now),
+    markAndAnnounceWorkItemCostLimit(directoryId, teamId, workItem, row?.workItemCreatedAt, limit, now),
     writeWait(),
   )
   // The cost reached the limit whether or not the mark was written, so the run is refused all the same;
@@ -958,14 +1022,19 @@ async function compareAndMarkWorkItemAgentCost(
  * reached the limit and no run read without an end is left to confirm, the mark with its notification
  * and the saved progress may be written after the response. Those writes, the read of the mark's
  * recipients included, are waited for only while the check's total budget of
- * {@link startCostCheckWriteWait} lasts, so the check itself ends within one write wait of its deadline
+ * {@link startCostCheckWriteWait} lasts, so the write waits end within one write wait of the deadline
  * rather than one per write. Like every check, a check still counting places no mark and tells nobody.
+ *
+ * The response waits at most `timeoutMs`; the check behind it may end later. `readSettings` carries no
+ * deadline, so a slow settings read holds the check past the deadline and past the write budget, and
+ * the check then reads nothing under the already aborted deadline and ends as still counting.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
- * @param workItem - Work Item of the run, with the Project a new mark records and the assignee it tells.
+ * @param workItem - Work Item of the run, with its creation generation as the report read it, the
+ *   Project a new mark records, and the assignee it tells.
  * @param readSettings - Reads the Team Agent settings, inside the same bound.
- * @param timeoutMs - Milliseconds the report waits for the whole check, which also bounds its reads.
+ * @param timeoutMs - Milliseconds the report waits for the check, which also bounds its reads.
  * @param writeTimeoutMs - Milliseconds the check waits for one of its writes, within its total budget.
  * @returns A promise that resolves once the check ended or the wait timed out.
  */
@@ -1054,9 +1123,14 @@ export type WorkItemAgentCostAdmission =
  * adopts the newest run can refuse a run created while the cost was counted, whose own cost no page of
  * this check covered.
  *
+ * A Work Item created under the ID of a deleted one is a different Work Item with no runs of its own, so
+ * neither the predecessor's mark nor its runs refuse it: every read and every conditional write of the
+ * check names the Work Item's `createdAt` as its creation generation (ADR 0149).
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
- * @param workItem - Work Item the run would claim, with the Project a new mark records and the assignee it tells.
+ * @param workItem - Work Item the run would claim, with its creation generation, the Project a new mark
+ *   records, and the assignee it tells.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
  * @param timeoutMs - Milliseconds the count's reads may take before the run is refused as still counting.
@@ -1106,12 +1180,15 @@ export async function enforceWorkItemAgentCostLimit(
  * Lists the Work Items of a Team whose reached mark is in effect, so agents can skip them before a
  * start is refused (ADR 0149). Like the check, a Team without a limit reads nothing. Each marked Work
  * Item is authorized against its current state, not the Project recorded with its mark, so a Work
- * Item that moved into a Project the caller cannot view is left out at once.
+ * Item that moved into a Project the caller cannot view is left out at once. The same read decides
+ * whether the Work Item under the ID is still the one the mark was placed on: a Work Item created after
+ * the marked one was deleted has none of its runs, so its predecessor's mark never lists it.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param settings - Team Agent settings read for the request.
- * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
+ * @param canViewMarkedWorkItem - Whether the caller may view the Work Item as it is now and it is still
+ * the Work Item the mark was placed on, told from the `createdAt` the mark recorded.
  * @param signal - Stops starting new visibility checks once aborted; the checks in flight finish.
  * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} visible Work Item IDs, in sort key order,
  * without any amount. The cut is made after the visibility check, and the checks stop once it is reached.
@@ -1120,12 +1197,20 @@ async function listCostLimitedWorkItemIds(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
-  canViewWorkItem: (workItemId: string) => Promise<boolean>,
+  canViewMarkedWorkItem: (workItemId: string, workItemCreatedAt: string) => Promise<boolean>,
   signal?: AbortSignal,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
   const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
-  const marked = rows.filter((row) => isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row)))
+  // The rows alone do not say which Work Item holds each ID now, so the generation each mark names is
+  // carried to the read below and compared there. A row without a mark names no generation and can
+  // never be in effect.
+  const marked = rows.flatMap((row) => {
+    const { workItemCreatedAt } = row
+    if (workItemCreatedAt === undefined) return []
+    if (!isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row), workItemCreatedAt)) return []
+    return [{ workItemId: row.workItemId, workItemCreatedAt }]
+  })
   const visible: string[] = []
   // The Work Items are checked a batch at a time, so no new check starts once enough are listed or the
   // caller stopped waiting.
@@ -1135,7 +1220,7 @@ async function listCostLimitedWorkItemIds(
     start += usageReadConcurrency
   ) {
     const batch = marked.slice(start, start + usageReadConcurrency)
-    const allowed = await Promise.all(batch.map((row) => canViewWorkItem(row.workItemId)))
+    const allowed = await Promise.all(batch.map((row) => canViewMarkedWorkItem(row.workItemId, row.workItemCreatedAt)))
     batch.forEach((row, index) => {
       if (allowed[index]) visible.push(row.workItemId)
     })
@@ -1165,7 +1250,9 @@ export const WORK_ITEM_COST_LIMITED_LIST_MAX_IDS = 1_000
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param settings - Team Agent settings read for the request.
- * @param canViewWorkItem - Whether the caller may view the Work Item as it is now.
+ * @param canViewMarkedWorkItem - Whether the caller may view the Work Item as it is now and it was
+ * created at the time the mark recorded, so the mark belongs to this Work Item and not to a deleted one
+ * that held the same ID.
  * @param timeoutMs - Milliseconds to wait for the list.
  * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} Work Item IDs, in sort key order; empty
  * when they could not be listed in time.
@@ -1174,7 +1261,7 @@ export async function listCostLimitedWorkItemIdsForAgents(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
-  canViewWorkItem: (workItemId: string) => Promise<boolean>,
+  canViewMarkedWorkItem: (workItemId: string, workItemCreatedAt: string) => Promise<boolean>,
   timeoutMs = WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
@@ -1183,7 +1270,7 @@ export async function listCostLimitedWorkItemIdsForAgents(
     const timedOut = new Promise<undefined>((resolve) => {
       deadline.addEventListener('abort', () => resolve(undefined), { once: true })
     })
-    const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewWorkItem, deadline)
+    const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewMarkedWorkItem, deadline)
       .catch((error: unknown): string[] => {
         console.warn('The cost-limited Work Items could not be listed for the agent context.', error)
         return []
