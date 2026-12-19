@@ -198,6 +198,16 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Fixed
 
+- server API: AI の費用の上限（`cost_limit_exceeded`）で、削除して同じ ID で作り直したタスクの費用に、前のタスクの Run の
+  費用が入ることがありました。Run の開始時刻とタスクの作成時刻は別の Lambda の時計なので、時計がずれると前後が逆に
+  見えるためです。Run はどのタスクに着手したか（作成世代）を覚えるようになり、世代の一致する Run だけを数えます。
+  時計が遅れて作成時刻より前に始まって見える Run も、同じタスクのものなら数えます（#935、ADR 0149）。
+- server API: AI の費用の上限で、同じ上限を同時に判定した2つの request のうち低い方の印が残り、`get_next_task` の
+  候補から外れないのに `start_task` は `cost_limit_exceeded` で断られることがありました。印は同じ世代の低い印を
+  上回るときにも書き込むようになりました（#935、ADR 0149）。
+- server API: AI の費用の上限で、判定の最中にタスクを削除して同じ ID で作り直すと、前のタスクの判定が新しいタスクの
+  印と読み取り位置を上書きし、上限に届いた新しいタスクが `get_next_task` の候補に残ることがありました。世代の違う
+  行へ書く前にタスクを読み直し、世代が一致するときだけ書き込むようになりました（#935、ADR 0149）。
 - MCP: `400`・`403`・`409` の problem body の読み取りを request の期限（15 秒、caller がより短い期限を渡したときはそれ）が
   打ち切ったとき、status だけを根拠に再試行できない `invalid_request`・`forbidden`・`conflict` として返していました。
   打ち切られた request と同じ再試行できる `transport` で失敗するようになり、agent は status を server の判断と
