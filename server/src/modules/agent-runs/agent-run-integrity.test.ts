@@ -326,7 +326,7 @@ describe('checkAgentRunPartition', () => {
     const dispatch = createAgentDispatch({
       directoryId: team.directoryId, teamId: team.teamId, dispatchId: 'dsp_0123456789abcdef0123456789abcdef',
       workItemId: 'task-4', workItemKey: 'ABC-4', memberId: 'member-secret-1', repositoryId: '42',
-      installationId: '7', repository: 'org/repo', now: startedAt,
+      installationId: '7', repository: 'org/repo', correlationId: 'request-1', now: startedAt,
     })
     const [dispatchRow, claimRow] = builder.createDispatchItems(dispatch).map(putItem)
     if (dispatchRow === undefined || claimRow === undefined) throw new Error('Expected the dispatch and claim rows.')
