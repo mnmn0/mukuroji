@@ -5665,20 +5665,35 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // In the order the runs are listed, newest first, which is the order the progress row keeps.
     const runs = [...newer, earlier]
     const readInstances: string[] = []
+    const servedInstances: string[] = []
     let readsInCheck = 0
     /**
-     * Serves one page that leaves nothing to read, slowly once two runs of the check were read, so the
-     * check's deadline passes while runs are still unread.
+     * Serves one page that leaves nothing to read for the first two runs of each check, and answers
+     * nothing for the runs after them until the check's deadline gives the query up, so a page served
+     * after the deadline can never be counted or saved.
      *
      * @param directoryId - Workspace ID.
      * @param memberKey - Member whose usage is read.
      * @param instanceIdHash - Agent instance of the run being read.
-     * @yields The run's only page.
+     * @param from - First bucket start of the range.
+     * @param until - Bucket start where the range ends.
+     * @param afterRecordKey - Sort key the read starts after.
+     * @param signal - Deadline of the check.
+     * @yields The run's only page, for the runs read before the deadline.
      */
-    usage.readMemberCostPages = async function* (directoryId: string, memberKey: string, instanceIdHash: string) {
+    usage.readMemberCostPages = async function* (
+      directoryId: string,
+      memberKey: string,
+      instanceIdHash: string,
+      from: string,
+      until: string | undefined,
+      afterRecordKey?: string,
+      signal?: AbortSignal,
+    ) {
       readsInCheck += 1
       readInstances.push(instanceIdHash)
-      if (readsInCheck > 2) await new Promise((resolve) => setTimeout(resolve, 80))
+      if (readsInCheck > 2) await hangUntilAborted(signal)
+      servedInstances.push(instanceIdHash)
       yield { costMicroUsd: 100_000 }
     }
     limitTeamCost(store, 5_000_000)
@@ -5700,15 +5715,31 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // runs read to the end of their settled ranges are counted from their checkpoints alone.
     const counting = await enforce()
     expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
-    const readByFirstCheck = readInstances.length
-    expect(readByFirstCheck).toBeLessThan(runs.length)
-    let admission: unknown = counting
+    const askedByFirstCheck = [...readInstances]
+    const servedByFirstCheck = [...servedInstances]
+    expect(servedByFirstCheck).toHaveLength(2)
+    expect(askedByFirstCheck.length).toBeGreaterThan(servedByFirstCheck.length)
+    // Only the runs whose page answered before the deadline are checkpointed; a query the deadline gave
+    // up leaves its run to the next check, however late the page it was serving would have arrived.
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toEqual(servedByFirstCheck.map((instanceIdHash) => {
+        const run = runs.find((candidate) => candidate.instanceIdHash === instanceIdHash)
+        if (run === undefined) throw new Error('A page was served for a run the Work Item does not have.')
+        return readToEndCheckpoint(run, 100_000)
+      }))
+
+    // The next check reads the run the deadline stopped again and reads none of the runs it counted.
+    let admission: unknown = await enforce()
+    const askedBySecondCheck = readInstances.slice(askedByFirstCheck.length)
+    expect(askedBySecondCheck).toContain(askedByFirstCheck[servedByFirstCheck.length])
+    for (const instanceIdHash of servedByFirstCheck) expect(askedBySecondCheck).not.toContain(instanceIdHash)
+
     for (let attempt = 0; attempt < runs.length && admission instanceof Error; attempt += 1) admission = await enforce()
     expect(admission).toMatchObject({ counted: true })
 
-    // No run was read twice, so the retries moved on instead of reading the same first pages again.
-    expect(readInstances).toHaveLength(new Set(readInstances).size)
-    expect(new Set(readInstances)).toEqual(new Set(runs.map((run) => run.instanceIdHash)))
+    // No run was served twice, so the retries moved on instead of reading the same first pages again.
+    expect(servedInstances).toHaveLength(new Set(servedInstances).size)
+    expect(new Set(servedInstances)).toEqual(new Set(runs.map((run) => run.instanceIdHash)))
     expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
       .toEqual(runs.map((run) => readToEndCheckpoint(run, 100_000)))
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
