@@ -241,21 +241,36 @@ export async function createWebAgentRunDispatch(
   const recorded = await store.getDispatch(principal.directoryId, teamId, dispatchId)
   if (recorded) return await replayAgentDispatch(recorded, request.repositoryId, detail.issue.assignedProjectId, auditContext)
   // A key whose dispatch row expired is answered by what it recorded, whatever the Work Item allows now.
-  const replayed = await requireIdempotencyKeyUnused(
+  const key = await readIdempotencyKeyUse(
     { directoryId: principal.directoryId, teamId, dispatchId, repositoryId: request.repositoryId },
     auditContext,
   )
-  if (replayed) return await replayAgentDispatch(replayed, request.repositoryId, detail.issue.assignedProjectId, auditContext)
+  if (key.state === 'recorded') {
+    return await replayAgentDispatch(key.dispatch, request.repositoryId, detail.issue.assignedProjectId, auditContext)
+  }
 
   const now = new Date()
   // The request is already authorized to edit the Work Item.
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, now, true)
   const blockedReason = decideAgentDispatchBlock(context.facts)
-  if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
+  if (blockedReason === 'dispatch-pending') {
+    // The claim may be a concurrent request's with the same key that reserved after the reads above.
+    const concurrent = await readDispatchOrConflict(principal.directoryId, teamId, dispatchId)
+    if (concurrent) return await replayAgentDispatch(concurrent, request.repositoryId, detail.issue.assignedProjectId, auditContext)
+  }
+  let link: GitHubRepositoryLinkRecord
+  try {
+    if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
+    link = requireDispatchLink(context, request.repositoryId)
+  } catch (error) {
+    // The key may have recorded a request whose answer comes before the current refusal; only a
+    // request that can be sent finds out in the reservation, whose audit put fails on a used key.
+    if (key.state === 'unreadable') throw key.error
+    throw error
+  }
   // The decision above already refused a deployment without an origin; this narrows it.
   const origin = context.webAppOrigin
   if (origin === undefined) throw createAgentDispatchBlockedError('web-app-origin-not-configured')
-  const link = requireDispatchLink(context, request.repositoryId)
   const dispatch = createAgentDispatch({
     directoryId: principal.directoryId,
     teamId,
@@ -635,7 +650,7 @@ async function requireReservationNotRecorded(dispatch: StoredAgentDispatch): Pro
  *
  * @param principal - Caller.
  * @param teamId - Team ID.
- * @param issue - Work Item as read for the decision.
+ * @param issue - Work Item as read for the decision; it is read and authorized again.
  * @param dispatch - Dispatch that was not recorded.
  * @param repositoryId - Repository the request names.
  * @param auditContext - Audit context of the request.
@@ -654,6 +669,10 @@ async function explainDispatchCommitFailure(
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   const store = workItemDependencies.agentRuns
+  // The fences may have refused the reservation because the caller lost access to the Work Item;
+  // even a concurrent reservation with the same key is answered only while the caller keeps it.
+  const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issue.id, 'member')
+  const projectId = detail.issue.assignedProjectId
   let recorded: StoredAgentDispatch | undefined
   try {
     recorded = await store.getDispatch(principal.directoryId, teamId, dispatch.dispatchId)
@@ -661,10 +680,11 @@ async function explainDispatchCommitFailure(
     // The reservation may have been written by a concurrent request with the same key.
     throw createAgentDispatchUnsettledError()
   }
-  if (recorded) return await replayAgentDispatch(recorded, repositoryId, issue.assignedProjectId, auditContext)
-  const replayed = await requireIdempotencyKeyUnused(dispatch, auditContext)
-  if (replayed) return await replayAgentDispatch(replayed, repositoryId, issue.assignedProjectId, auditContext)
-  const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issue.id, 'member')
+  if (recorded) return await replayAgentDispatch(recorded, repositoryId, projectId, auditContext)
+  const key = await readIdempotencyKeyUse(dispatch, auditContext)
+  if (key.state === 'recorded') return await replayAgentDispatch(key.dispatch, repositoryId, projectId, auditContext)
+  // The key may have recorded a request this one cannot tell apart from a failed write.
+  if (key.state === 'unreadable') throw createAgentDispatchUnsettledError()
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date(), true)
   const blockedReason = decideAgentDispatchBlock(context.facts)
   if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
@@ -672,25 +692,45 @@ async function explainDispatchCommitFailure(
   throw new AgentDispatchError('AgentDispatchConflict', 'The Work Item changed during the request. Retry the dispatch.')
 }
 
+/** What the audit trail says about an Idempotency-Key of a dispatch. */
+type IdempotencyKeyUse =
+  | {
+    /** The key recorded no dispatch. */
+    state: 'unused'
+  }
+  | {
+    /** A concurrent request with the same key recorded this dispatch; answer it as a replay. */
+    state: 'recorded'
+    /** The dispatch row as read. */
+    dispatch: StoredAgentDispatch
+  }
+  | {
+    /** The audit event could not be read. */
+    state: 'unreadable'
+    /** The read failure. */
+    error: unknown
+  }
+
 /**
  * Refuses a key the caller already used for another request. The dispatch's audit event ID comes
  * from the caller and the Idempotency-Key alone, so when that event exists for another entity (a
  * dispatch of another Work Item, or another mutation) the transaction failed on it, and retrying
- * with the same key can never succeed.
+ * with the same key can never succeed. A failure to read the event is returned, not thrown: the
+ * reservation's conditional audit put still refuses a used key.
  *
  * @param dispatch - Dispatch the request would record: its Workspace, Team, ID, and repository.
  * @param auditContext - Audit context of the request.
- * @returns The dispatch row of this request when a concurrent request with the same key recorded it
- *   after this one read none, to be answered as a replay; undefined when the key is unused.
+ * @returns `recorded` with the dispatch row when a concurrent request with the same key recorded it
+ *   after this one read none, `unused`, or `unreadable` when the event could not be read.
  * @throws AgentDispatchError `IdempotencyKeyReused` when the key recorded another request (another
  *   Work Item or repository), `IdempotencyKeyExpired` when it recorded this one and its dispatch
  *   row has expired, or a retryable `AgentDispatchConflict` when the row cannot be read.
  */
-async function requireIdempotencyKeyUnused(
+async function readIdempotencyKeyUse(
   dispatch: Pick<StoredAgentDispatch, 'directoryId' | 'teamId' | 'dispatchId' | 'repositoryId'>,
   auditContext: MutationAuditContext,
-): Promise<StoredAgentDispatch | undefined> {
-  if (getConfiguredAuditTableName() === undefined) return undefined
+): Promise<IdempotencyKeyUse> {
+  if (getConfiguredAuditTableName() === undefined) return { state: 'unused' }
   const entity: {
     /** Audit entity type of a dispatch. */
     type: AuditEventEntityType
@@ -700,11 +740,16 @@ async function requireIdempotencyKeyUnused(
     type: 'agent-dispatch',
     id: createAgentDispatchAuditEntityId(dispatch),
   }
-  const event = await workspaceDependencies.auditEvents.getEvent(
-    dispatch.directoryId,
-    createAuditEventId(auditContext, 'agent-run.dispatched', entity),
-  )
-  if (event === undefined) return undefined
+  let event: Awaited<ReturnType<typeof workspaceDependencies.auditEvents.getEvent>>
+  try {
+    event = await workspaceDependencies.auditEvents.getEvent(
+      dispatch.directoryId,
+      createAuditEventId(auditContext, 'agent-run.dispatched', entity),
+    )
+  } catch (error) {
+    return { state: 'unreadable', error }
+  }
+  if (event === undefined) return { state: 'unused' }
   // The dispatch ID comes from the Work Item and the key, not the repository, so the event's
   // repository tells whether the expired dispatch was the same request.
   if (event.entity.id !== entity.id || event.metadata?.['repositoryId'] !== dispatch.repositoryId) {
@@ -712,19 +757,35 @@ async function requireIdempotencyKeyUnused(
   }
   // A concurrent request with the same key may have recorded the row and the event together after
   // this one read no row; answer it as a replay then.
-  let recorded: StoredAgentDispatch | undefined
-  try {
-    recorded = await workItemDependencies.agentRuns.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
-  } catch {
-    throw createAgentDispatchUnsettledError()
-  }
-  if (recorded) return recorded
+  const recorded = await readDispatchOrConflict(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+  if (recorded) return { state: 'recorded', dispatch: recorded }
   // The audit event outlives the dispatch row, which expires a day after it was recorded, so the
   // same request can neither be replayed nor recorded again under this key.
   throw new AgentDispatchError(
     'IdempotencyKeyExpired',
     'The dispatch recorded under this Idempotency-Key has expired. Send a new request to try again.',
   )
+}
+
+/**
+ * Reads a dispatch row that a concurrent request with the same key may have recorded.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param dispatchId - Dispatch ID.
+ * @returns The dispatch, or undefined when there is none.
+ * @throws AgentDispatchError retryable `AgentDispatchConflict` when the row cannot be read.
+ */
+async function readDispatchOrConflict(
+  directoryId: string,
+  teamId: string,
+  dispatchId: string,
+): Promise<StoredAgentDispatch | undefined> {
+  try {
+    return await workItemDependencies.agentRuns.getDispatch(directoryId, teamId, dispatchId)
+  } catch {
+    throw createAgentDispatchUnsettledError()
+  }
 }
 
 /**
@@ -908,6 +969,8 @@ function createAgentDispatchUnsettledError(): AgentDispatchError {
  * @param repository - `owner/repo` GitHub resolves now.
  * @param auditContext - Audit context of the request, for its correlation ID.
  * @returns The dispatch with the name to answer with.
+ * @throws AgentDispatchError retryable `AgentDispatchConflict` when a concurrent replay recorded
+ *   another name and the row cannot be read again.
  */
 async function recordDispatchRepository(
   dispatch: StoredAgentDispatch,
@@ -937,8 +1000,12 @@ async function recordDispatchRepository(
     try {
       recorded = await store.getDispatch(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
     } catch {
-      // The repair is best effort: answer with the dispatch as last read.
-      return current
+      // Another replay recorded a name this one cannot read: answering an older one would point at
+      // a repository GitHub may no longer know by that name.
+      throw new AgentDispatchError(
+        'AgentDispatchConflict',
+        'The repository of this dispatch was renamed meanwhile. Retry the request with the same Idempotency-Key.',
+      )
     }
     // The row is gone or a later reservation took its ID: answer with this reservation as last read.
     if (!recorded || recorded.createdAt !== dispatch.createdAt) return current
