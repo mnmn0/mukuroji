@@ -24,7 +24,17 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    保存済みの値を残し、`null` で消す。この field を知らない Web（開いたままの古い画面など）が他の設定を
    保存したときに、上限が黙って消えて新しい Run を断らなくなるのを防ぐため。panel は欄を空にすると `null` を送る。
 2. Work Item の費用は、その Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage
-   （ADR 0061 と同じ割り当て）の推定費用を足した値とする。Run 一覧の `usageTotal` は 1 Run の usage を
+   （ADR 0061 と同じ割り当て）の推定費用を足した値とする。ただし数えるのは「その Work Item 自身の Run」だけで、
+   Work Item の作成時刻（`createdAt`）より前に始まった Run は数えない。Work Item の ID は使い回せるからである。
+   Public API の削除は canonical row をそのまま消し（tombstone も ID の予約もない）、作成はどの経路でも
+   caller の冪等キーか Triage Entry から ID を決める（Web の `web-`、Public API の `api-`、import の `import-`、
+   Triage の `triage-`）ので、削除のあとに同じ冪等キーで作り直すと同じ ID の別の Work Item ができる。消えた
+   Work Item の Run は一緒には消えないので、その Run 一覧に残る。Run は開始の新しい順に並ぶ（索引の sort key は
+   `startedAt#runId`）ので、作成時刻より前に始まった Run が出た時点で一覧をやめる。どちらの時刻も server が
+   `toISOString()` で付けた UTC の instant なので、文字列の順序が時刻の順序になる。作成と開始が別の Lambda で、
+   時計が数 ms ずれて後継自身の Run が作成時刻より前に見えることはありうるが、bucket は 10 秒なので費用の差は
+   1 bucket に収まり、telemetry の遅れと同じ幅として受け入れる。
+   Run 一覧の `usageTotal` は 1 Run の usage を
    2,000 bucket（他 instance の行を含めて 10,000 行）で止めて `hasMore` で下限と示すが、ここではその bucket 数で
    止めない。止めると長い Run の新しい usage が数えられず、費用が上限に届いても下回ったままになるため。
    Run の数は query の数を抑えるだけで、読む page の数は抑えない。usage は member の partition に
@@ -239,10 +249,22 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    - `projectId`: 印を付けたときの Work Item の Project。Project のない Work Item では持たない。印が効いている
      Work Item を判定したとき（開始・再開・引き継ぎ・report）に Project が変わっていれば、その Project に書き直す
      （読んだ `projectId` を条件にする。決定 2 の書き込みの待ち時間の項目）。
+   - `workItemCreatedAt`: 印を付けた Work Item の作成時刻（`createdAt`）。印があるときだけ持つ。ID は使い回せる
+     （決定 2）ので、印はこの時刻の Work Item にだけ効く。削除された Work Item に付いた印は、同じ ID を取った
+     Work Item を断らない（そちらには自分の Run がなく、古い Run も決定 2 で数えない）。
    - `revision`: manager の上限変更の CAS。
    超過の印は、断ったときと、動いている Run の report のあとに費用が上限に届いていたときに付ける。
-   印は「いまの実効上限 ≤ 印の上限」のあいだだけ効くので、manager が上限を上げる（Team でも Work Item でも）と
-   行を消さなくても外れる。
+   印は「いまの実効上限 ≤ 印の上限」かつ「印の `workItemCreatedAt` = いまの Work Item の `createdAt`」のあいだだけ
+   効くので、manager が上限を上げる（Team でも Work Item でも）と行を消さなくても外れ、Work Item を作り直しても
+   外れる。印の条件付き更新は「印がない」「印の `workItemCreatedAt` がこの判定のものより古い（作り直されたので
+   置き換える）」「同じ `workItemCreatedAt` で印の上限がこれより低い（上へ動かす）」のいずれかとする。作成時刻は
+   どの経路でも作成時の server の時計なので、古い世代の遅れた書き込みは後継の印より古く見えて何も書かない。
+   作り直しをまたいで時計が戻ったときだけ、その遅れた書き込みが後継の印を消しうるが、費用はそのままなので
+   次の判定が付け直す（断るかどうかは変わらない）。Project の書き直しも `workItemCreatedAt` を条件に足す。
+   位置の行（決定 2）も同じ `workItemCreatedAt` を持つ。位置は Run ID ごとなので、古い Run を一覧しない時点で
+   古い位置は参照されないが、行がどの Work Item のものかを行自身に持たせ、判定は一致する世代の位置だけを読む。
+   世代の違う行でも読んだ `revision` は使うので、この判定の保存がその行を置き換え、古い世代の遅れた保存は
+   revision の条件で落ちる。
 5. `GET /api/v1/agent-context` に `costLimitedWorkItemIds`（Team のうち超過の印が効いている Work Item の ID）を足し、
    MCP の `get_next_task` はこれに入る候補を `skipped`（reason `cost_limit_exceeded`）にする。金額は返さない。
    Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていて Run がまだ `active` なら「区切りのよい
@@ -262,6 +284,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    一覧は、印の付いた Work Item を1件ずつ読み直し、今の Project を caller が見られる Work Item だけに絞る
    （Run の一覧と同じ）。印に記録した Project は移動のあと次の判定まで古いので、絞り込みには使わない。
    Project のない Work Item は Team を見られる caller に返す。読み直しは印が効いている Work Item の数だけ増える。
+   同じ読み直しで作成時刻も見て、印の `workItemCreatedAt` と一致する Work Item だけを一覧する。見えるかどうかだけで
+   絞ると、削除された Work Item の印が、同じ ID を取った Work Item を上限に達したものとして agent に見せてしまう。
 6. **後続の PR で実装する（ADR を足した最初の実装には含まず、今は通知を送らない）。**
    印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager（Team manager、
    その Work Item の Project の manager）に `agent-run-cost-limit` の通知を送る。通知と MCP の応答には金額を書かない。
@@ -324,10 +348,25 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   key より前の行が知らないうちに増えることはない。
 - 位置を印の行（決定 4）に持つ: 判定ごとの読み取りは1件減るが、`agent-context` が Team の印の行を Query するたびに
   位置も読み、manager の上限と印の条件付き更新とも同じ行を書き合う。別の行にする。
+- ID の使い回しに備えず、Work Item を削除したときに印・位置・Run を消す: 削除は Public API の 1 transaction で
+  行い、Run は Work Item ごとに 1,000 件まであるので 1 transaction（100 item）に収まらず、削除のあとの後始末は
+  失敗しうる。また削除の前に始まった判定の書き込みは、後始末のあとに届いて印を付け直しうる。世代（作成時刻）を
+  持たせれば、消さなくても印も位置も Run も「どの Work Item のものか」が決まり、削除の経路を変えずに済む。
+- 印の世代を「読んだときの世代と同じ」だけで条件にする（CAS）: 遅れた書き込みが後継の印を消すことはなくなるが、
+  作り直された Work Item の印を置き換える経路がなくなり、後継は二度と印を付けられない。世代を比べて古い印だけを
+  置き換える。
+- ID を使い回せないようにする（削除時に tombstone を残す、または冪等キーに世代を混ぜる）: 判定だけでなく
+  Work Item の作成・削除・冪等性の設計を変えることになり、この ADR の範囲を超える。別の ADR で扱う。
 
 ## 結果
 
 - 上限を決めた Team では、費用が上限に届いた Work Item で新しい Run が始まらず、MCP が理由を返す。
+- 削除された Work Item と同じ ID で作り直した Work Item は、前の Work Item の印でも Run でも断られない。
+  判定は Work Item の作成時刻を世代として使い、印の行と位置の行に持たせ、作成時刻より前に始まった Run を数えない。
+  前の Work Item の印と位置の行は残るが、世代が違うので効かず、後継が上限に届いたときに置き換わる。
+  前の Work Item の Run も残り、Run 一覧・分析・Project 予算では今までどおり見える（費用の持ち主は member と
+  Run であって Work Item ではない）。Work Item ごとの上限（決定 7、後続の PR）は作り直しても残るが、
+  これは Team の上限と同じく「その ID に決めた上限」なので、世代では外さない。
 - 上限がある Team では、開始・再開・引き継ぎと report のたびに Work Item の印の行を1件読む。開始・再開・引き継ぎは
   数えた Run を commit まで縛るため、最新 Run の行も1件読む。印が効いていればそれで判定し、Run と usage は
   読み直さない（Work Item の Project が変わっていれば印の行の Project を書き直すだけ）。

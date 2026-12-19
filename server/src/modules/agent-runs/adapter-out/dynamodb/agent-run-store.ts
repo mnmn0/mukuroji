@@ -455,36 +455,43 @@ export interface AgentRunStore {
    */
   listWorkItemCostLimits(directoryId: string, teamId: string): Promise<WorkItemAgentCostLimit[]>
   /**
-   * Marks a Work Item's AI cost as having reached a limit, creating its row when absent. The mark
-   * only moves up, so concurrent and repeated calls converge on the highest limit reached. A new
-   * mark also records the Work Item's current Project.
+   * Marks a Work Item's AI cost as having reached a limit, creating its row when absent. Within one
+   * creation generation the mark only moves up, so concurrent and repeated calls converge on the highest
+   * limit reached. A mark of an earlier generation, left by a Work Item that was deleted before this one
+   * took its ID, is replaced instead; a mark of a later generation is left alone, so a write of an
+   * earlier generation that lands late cannot undo it (ADR 0149). A new mark also records the Work
+   * Item's current Project.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
+   * @param workItemCreatedAt - `createdAt` of the Work Item, its creation generation; recorded with the mark.
    * @param projectId - Project the Work Item is assigned to, or undefined when it has none.
    * @param limitMicroUsd - Effective limit the cost reached.
    * @param now - Time of the finding.
-   * @returns True when the mark is new: the row had no mark or a lower one. False when an equal or
-   * higher mark already existed and nothing was written.
+   * @returns True when the mark is new: the row had no mark, a lower one of this generation, or one of an
+   * earlier generation. False when nothing was written.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   markWorkItemCostLimitReached(
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
   ): Promise<boolean>
   /**
-   * Replaces the Project recorded with a mark that is still at the given limit and still records the
-   * Project the caller read, so the record follows a Work Item that moved after it was marked.
-   * Visibility never reads this record. Nothing is written when the mark or the recorded Project has
-   * moved since it was read, which keeps a write the caller stopped waiting for from setting a Project
-   * that a later check recorded back to the one before the move (ADR 0149).
+   * Replaces the Project recorded with a mark that is still at the given limit, still belongs to the
+   * same creation generation, and still records the Project the caller read, so the record follows a
+   * Work Item that moved after it was marked. Visibility never reads this record. Nothing is written
+   * when the mark, its generation, or the recorded Project has moved since it was read, which keeps a
+   * write the caller stopped waiting for from setting a Project that a later check recorded back to the
+   * one before the move, and from touching a successor's mark under the same ID (ADR 0149).
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
+   * @param workItemCreatedAt - Creation generation of the mark as it was read.
    * @param reachedLimitMicroUsd - Limit of the mark as it was read.
    * @param expectedProjectId - Project the row recorded when it was read, or undefined when it recorded none.
    * @param projectId - Project the Work Item is assigned to now, or undefined when it has none.
@@ -495,6 +502,7 @@ export interface AgentRunStore {
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
     reachedLimitMicroUsd: number,
     expectedProjectId: string | undefined,
     projectId: string | undefined,
@@ -514,9 +522,12 @@ export interface AgentRunStore {
   /**
    * Replaces the saved progress of one Work Item's AI cost reads while it is still at the revision the
    * check read, so a concurrent check that saved first keeps its progress and this one writes nothing.
+   * The same revision check keeps a save of an earlier creation generation that lands late from
+   * replacing a successor's progress, since that save carries the revision it read (ADR 0149).
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
+   * @param workItemCreatedAt - `createdAt` of the Work Item the checkpoints were read for.
    * @param runs - Checkpoints to save, one per run.
    * @param expectedRevision - Revision the check read; `0` when no progress was saved.
    * @param now - Time of the check.
@@ -527,6 +538,7 @@ export interface AgentRunStore {
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
     runs: readonly WorkItemAgentCostRunCheckpoint[],
     expectedRevision: number,
     now: Date,
@@ -1030,6 +1042,8 @@ function readStoredWorkItemCostLimit(
     (limit !== undefined && !isWorkItemCostLimitMicroUsd(limit)) ||
     (reached !== undefined && !isWorkItemCostLimitMicroUsd(reached)) ||
     (reached === undefined) !== (item.reachedAt === undefined) ||
+    // A mark names the Work Item generation it was placed on, and only a mark does.
+    (reached === undefined) !== (item.workItemCreatedAt === undefined) ||
     // Only a mark records the Project.
     (projectId !== undefined && (typeof projectId !== 'string' || projectId === '' || reached === undefined)) ||
     // A manager's save raises the revision and names the manager; a row that was only marked has neither.
@@ -1044,7 +1058,13 @@ function readStoredWorkItemCostLimit(
     workItemId: storedWorkItemId,
     revision,
     ...(isWorkItemCostLimitMicroUsd(limit) ? { limitMicroUsd: limit } : {}),
-    ...(isWorkItemCostLimitMicroUsd(reached) ? { reachedLimitMicroUsd: reached, reachedAt: storedTimestamp(item, 'reachedAt') } : {}),
+    ...(isWorkItemCostLimitMicroUsd(reached)
+      ? {
+        reachedLimitMicroUsd: reached,
+        reachedAt: storedTimestamp(item, 'reachedAt'),
+        workItemCreatedAt: storedTimestamp(item, 'workItemCreatedAt'),
+      }
+      : {}),
     ...(typeof projectId === 'string' ? { projectId } : {}),
     ...(revision === 0 ? {} : { updatedAt: storedTimestamp(item, 'updatedAt'), updatedBy: storedString(item, 'updatedBy') }),
   }
@@ -1064,7 +1084,9 @@ export function workItemCostReadRecordKey(workItemId: string): string {
 /**
  * Reads a stored AI cost read progress row and fails closed on any unexpected shape. A checkpoint
  * without a late usage sequence that is a non-negative integer is left out, so its run is read from
- * its start, as after a late write.
+ * its start, as after a late write. The Work Item generation the row was saved for is returned as it
+ * stands; the check compares it with the Work Item as it is now and reads the checkpoints only when
+ * they match (ADR 0149).
  *
  * @param item - Stored row.
  * @param directoryId - Expected Workspace ID.
@@ -1106,7 +1128,11 @@ function readStoredWorkItemCostReadProgress(
     }
   })
   if (revision < 1 || new Set(entries.map((entry) => entry.runId)).size !== entries.length) throw createAgentRunIntegrityError()
-  return { revision, runs: entries.flatMap((entry) => entry.checkpoint ?? []) }
+  return {
+    revision,
+    workItemCreatedAt: storedTimestamp(item, 'workItemCreatedAt'),
+    runs: entries.flatMap((entry) => entry.checkpoint ?? []),
+  }
 }
 
 /**
@@ -2207,6 +2233,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
@@ -2226,10 +2253,19 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#revision = if_not_exists(#revision, :zero)',
           '#reached = :limit',
           '#reachedAt = :reachedAt',
+          '#workItemCreatedAt = :workItemCreatedAt',
           ...(projectId === undefined ? [] : ['#projectId = :projectId']),
         ].join(', ') + (projectId === undefined ? ' REMOVE #projectId' : ''),
-        // The mark only moves up, so a repeated or concurrent finding writes nothing and is not new.
-        ConditionExpression: 'attribute_not_exists(#reached) OR #reached < :limit',
+        // Within one Work Item generation the mark only moves up, so a repeated or concurrent finding
+        // writes nothing and is not new. A mark of an earlier generation belongs to a Work Item that was
+        // deleted before this one took its ID, so this mark replaces it. A mark of a later generation is
+        // left alone: the creation times come from the server clock at create time, so a write of an
+        // earlier generation that lands late reads as older and cannot undo the successor's mark. If the
+        // clock went backwards across the two creates, such a write clears the successor's mark instead
+        // and the next check places it again, since the cost it read is unchanged (ADR 0149).
+        ConditionExpression:
+          'attribute_not_exists(#reached) OR #workItemCreatedAt < :workItemCreatedAt' +
+          ' OR (#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit)',
         ExpressionAttributeNames: {
           '#entityType': 'entityType',
           '#schemaVersion': 'schemaVersion',
@@ -2239,6 +2275,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#revision': 'revision',
           '#reached': 'reachedLimitMicroUsd',
           '#reachedAt': 'reachedAt',
+          '#workItemCreatedAt': 'workItemCreatedAt',
           '#projectId': 'projectId',
         },
         ExpressionAttributeValues: {
@@ -2250,6 +2287,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           ':zero': 0,
           ':limit': limitMicroUsd,
           ':reachedAt': now.toISOString(),
+          ':workItemCreatedAt': workItemCreatedAt,
           ...(projectId === undefined ? {} : { ':projectId': projectId }),
         },
       }))
@@ -2265,6 +2303,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
     reachedLimitMicroUsd: number,
     expectedProjectId: string | undefined,
     projectId: string | undefined,
@@ -2277,13 +2316,19 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         // A mark placed meanwhile records the Project itself, so this write gives way to it. The
         // recorded Project must also still be the one this caller read: the write carries no deadline,
         // so a caller that stopped waiting for it may leave it in flight while a later check records the
-        // Work Item's newer Project, and without this it could land afterwards with the older one.
-        ConditionExpression: expectedProjectId === undefined
-          ? '#reached = :limit AND attribute_not_exists(#projectId)'
-          : '#reached = :limit AND #projectId = :expectedProjectId',
-        ExpressionAttributeNames: { '#reached': 'reachedLimitMicroUsd', '#projectId': 'projectId' },
+        // Work Item's newer Project, and without this it could land afterwards with the older one. The
+        // generation must still be the one read too, so such a write never touches the mark of a Work
+        // Item created under the same ID after the marked one was deleted (ADR 0149).
+        ConditionExpression: '#reached = :limit AND #workItemCreatedAt = :workItemCreatedAt AND ' +
+          (expectedProjectId === undefined ? 'attribute_not_exists(#projectId)' : '#projectId = :expectedProjectId'),
+        ExpressionAttributeNames: {
+          '#reached': 'reachedLimitMicroUsd',
+          '#workItemCreatedAt': 'workItemCreatedAt',
+          '#projectId': 'projectId',
+        },
         ExpressionAttributeValues: {
           ':limit': reachedLimitMicroUsd,
+          ':workItemCreatedAt': workItemCreatedAt,
           ...(expectedProjectId === undefined ? {} : { ':expectedProjectId': expectedProjectId }),
           ...(projectId === undefined ? {} : { ':projectId': projectId }),
         },
@@ -2309,6 +2354,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
+    workItemCreatedAt: string,
     runs: readonly WorkItemAgentCostRunCheckpoint[],
     expectedRevision: number,
     now: Date,
@@ -2323,6 +2369,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#workspaceId = :workspaceId',
           '#teamId = :teamId',
           '#workItemId = :workItemId',
+          '#workItemCreatedAt = :workItemCreatedAt',
           '#revision = :revision',
           '#runs = :runs',
           '#updatedAt = :updatedAt',
@@ -2336,6 +2383,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#workspaceId': 'workspaceId',
           '#teamId': 'teamId',
           '#workItemId': 'workItemId',
+          '#workItemCreatedAt': 'workItemCreatedAt',
           '#revision': 'revision',
           '#runs': 'runs',
           '#updatedAt': 'updatedAt',
@@ -2346,6 +2394,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           ':workspaceId': directoryId,
           ':teamId': teamId,
           ':workItemId': workItemId,
+          ':workItemCreatedAt': workItemCreatedAt,
           ':revision': expectedRevision + 1,
           ':runs': runs.map(({ runId, bucketStart, recordKey, costMicroUsd, lateUsageSequence }) => ({
             runId, bucketStart, ...(recordKey === undefined ? {} : { recordKey }), costMicroUsd, lateUsageSequence,

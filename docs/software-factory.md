@@ -334,6 +334,14 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   範囲の終わり（exclusive）は「終了の bucket」と「開始の bucket の次」の大きい方にして、開始と終了が同じ 10 秒の
   bucket に入る短い Run も数える（ADR 0061 の範囲だと空になり、短い Run をいくら重ねても数えない）。多く数えるのは
   終了の bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
+- 数えるのはその Work Item 自身の Run だけで、Work Item の `createdAt` より前に始まった Run は数えない。Work Item の
+  ID は使い回せるためである。Public API の削除は canonical row をそのまま消し、作成はどの経路でも caller の冪等キーか
+  Triage Entry から ID を決める（`web-`・`api-`・`import-`・`triage-`）ので、削除のあとに同じ冪等キーで作り直すと
+  同じ ID の別の Work Item ができ、消えた Work Item の Run はその Run 一覧に残る。Run は開始の新しい順に並ぶので、
+  `createdAt` より前に始まった Run が出た時点で一覧をやめる。どちらの時刻も server が付けた UTC の instant なので
+  文字列の順序が時刻の順序になる。超過の印と位置の行もこの `createdAt` を世代として持ち、世代の違う行は効かない
+  （印の条件付き更新は、印がない・印の世代が古い・同じ世代で上限が低い、のいずれかで書く）。前の Work Item の
+  Run は Run 一覧・分析・Project 予算では今までどおり見える。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
   （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
@@ -437,15 +445,19 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   Agent settings を1件読む（上限の有無はそれでしか分からない）。この読み取りは期限を張ってから始めるが、
   読み取り自体に期限は渡っていない（`getSettings` は `abortSignal` を取らない）ので、遅ければ判定は 5 秒の期限も
   7 秒の合計予算も過ぎてから、打ち切られた期限の下で何も読まずに終わる。応答が待つのは 5 秒までで変わらない。
-- 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が上限を上げると、行を消さなくても外れる。
+- 印は「いまの実効上限 ≤ 印の上限」かつ「印の `workItemCreatedAt` = いまの Work Item の `createdAt`」のあいだだけ
+  効く。Team manager が上限を上げると、行を消さなくても外れる。Work Item を同じ ID で作り直したときも外れる。
   印が効いている Work Item は Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直す。
-  この書き直しは「印の上限が読んだときのまま」かつ「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」
-  を条件にする。書き込みには期限がなく、判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
+  この書き直しは「印の上限が読んだときのまま」「`workItemCreatedAt` が読んだときのまま」かつ
+  「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」を条件にする。書き込みには期限がなく、
+  判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
   Project を持つ遅れた書き込みが、後の判定が書いた移動後の Project を上書きしうるためである。条件で弾かれた
   書き込みは何も書かず、判定は印のとおり `409` で断る（error にはしない）。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
+  同じ読み直しで `createdAt` も見て、印の `workItemCreatedAt` と一致する Work Item だけを返す（一致しなければ、
+  印は同じ ID を取る前に削除された Work Item のものなので返さない）。
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
   案内する（best-effort）。Run を読み直せないときは案内しない。MCP 側のこの読み取り（一覧と Run の読み直しの

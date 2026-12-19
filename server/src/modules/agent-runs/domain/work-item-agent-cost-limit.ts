@@ -27,6 +27,14 @@ export type WorkItemAgentCostLimit = {
   /** UTC ISO 8601 time the mark was last placed. */
   reachedAt?: string
   /**
+   * `createdAt` of the Work Item the mark was placed on, which is the Work Item's creation generation:
+   * a Work Item ID may be reused by a Work Item created after the first one was deleted, and that
+   * successor is a different Work Item with no runs of its own. Present exactly with a mark. The mark
+   * applies only to the Work Item whose `createdAt` it names, so a mark left by a predecessor never
+   * refuses its successor, and the successor's own mark replaces it.
+   */
+  workItemCreatedAt?: string
+  /**
    * Project the Work Item was assigned to when the mark was placed or last checked, kept as a record of
    * the row; absent for a Work Item without a Project. It may lag a move, so it never decides who may
    * see the mark: the list of marked Work Items authorizes each one against its current Project.
@@ -216,6 +224,14 @@ export type WorkItemAgentCostReadProgress = {
   /** Compare-and-set revision: each save raises it by one, starting at 1. */
   revision: number
   /**
+   * `createdAt` of the Work Item whose runs the checkpoints were read for, its creation generation. A
+   * check reads the checkpoints only while it still names the Work Item as it is now: after a delete and
+   * a create under the same ID the runs behind them are another Work Item's (ADR 0149). The revision is
+   * read all the same, so this check's save replaces the row and a save of the old generation that lands
+   * late loses the compare-and-set.
+   */
+  workItemCreatedAt: string
+  /**
    * One checkpoint per run whose usage needed more than one page, and per finished run that was read to
    * the end of a settled range, in the order of the runs read.
    */
@@ -238,15 +254,20 @@ export function resolveWorkItemCostLimit(
 
 /**
  * Tells whether a Work Item's reached mark is in effect. Raising the limit above the marked one, for
- * the Team or for the Work Item, lifts the mark without deleting it.
+ * the Team or for the Work Item, lifts the mark without deleting it. A mark placed on another creation
+ * generation of the same ID is not in effect either: the Work Item it was placed on was deleted, and the
+ * one that now holds the ID has none of its runs (ADR 0149).
  *
  * @param row - The Work Item's limit row, if one exists.
  * @param effectiveLimit - Limit that applies now, from {@link resolveWorkItemCostLimit}.
+ * @param workItemCreatedAt - `createdAt` of the Work Item as it is now, its creation generation.
  * @returns Whether new runs on the Work Item are refused because its cost reached the limit.
  */
 export function isWorkItemCostLimitReached(
-  row: Pick<WorkItemAgentCostLimit, 'reachedLimitMicroUsd'> | undefined,
+  row: Pick<WorkItemAgentCostLimit, 'reachedLimitMicroUsd' | 'workItemCreatedAt'> | undefined,
   effectiveLimit: number | undefined,
+  workItemCreatedAt: string,
 ): boolean {
-  return row?.reachedLimitMicroUsd !== undefined && effectiveLimit !== undefined && effectiveLimit <= row.reachedLimitMicroUsd
+  return row?.reachedLimitMicroUsd !== undefined && row.workItemCreatedAt === workItemCreatedAt &&
+    effectiveLimit !== undefined && effectiveLimit <= row.reachedLimitMicroUsd
 }
