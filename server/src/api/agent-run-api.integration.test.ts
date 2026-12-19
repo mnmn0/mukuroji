@@ -4305,6 +4305,23 @@ async function withAuditTable<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Counts the cost limit marks a store is asked to write, whether or not their condition lets them
+ * through. A mark carries its announcement in the same transaction, so a mark never sent tells nobody.
+ *
+ * @param store - Store whose marks are counted.
+ * @returns Reads how many marks were sent so far.
+ */
+function countCostLimitMarks(store: InMemoryAgentRunStore): () => number {
+  let sent = 0
+  const mark = store.markWorkItemCostLimitReached.bind(store)
+  store.markWorkItemCostLimitReached = async (...args: Parameters<InMemoryAgentRunStore['markWorkItemCostLimitReached']>) => {
+    sent += 1
+    return await mark(...args)
+  }
+  return () => sent
+}
+
+/**
  * Records the events each new cost limit mark commits with. The in-memory store does not apply
  * writes of other tables, so the test reads them as the store receives them.
  *
@@ -4911,6 +4928,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // progress it reads are the successor's.
     const deletedCreatedAt = await seedDeletedGenerationAtLimit(store, usage)
     limitTeamCost(store, 5_000_000)
+    const marks = countCostLimitMarks(store)
 
     // The deleted Work Item's own runs still reach the limit, so the check would write both rows.
     const settings = await store.getSettings(workspaceId, 'core-team')
@@ -4925,6 +4943,9 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemCreatedAt, projectId: 'refero' })
     expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))
       .toEqual({ revision: 1, workItemCreatedAt, runs: [] })
+    // The mark and the notification that announces it are one transaction, so a check that never sends
+    // the mark tells the successor's assignee and managers nothing either.
+    expect(marks()).toBe(0)
   })
 
   test('answers within its budget and writes neither row when the generation read before a write never answers', async () => {
