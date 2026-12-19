@@ -434,7 +434,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   元担当者は保存済みの応答だけを受け取り、再送で印を付けることはできない。やり直す再送は上限のない Team でも
   Agent settings を1件読む（上限の有無はそれでしか分からない）が、この読み取りも 5 秒の区切りの中にある。
 - 印は「いまの実効上限 ≤ 印の上限」のあいだだけ効く。Team manager が上限を上げると、行を消さなくても外れる。
-  印が効いている Work Item は Run を読み直さずに断る。
+  印が効いている Work Item は Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直す。
+  この書き直しは「印の上限が読んだときのまま」かつ「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」
+  を条件にする。書き込みには期限がなく、判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
+  Project を持つ遅れた書き込みが、後の判定が書いた移動後の Project を上書きしうるためである。条件で弾かれた
+  書き込みは何も書かず、判定は印のとおり `409` で断る（error にはしない）。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。

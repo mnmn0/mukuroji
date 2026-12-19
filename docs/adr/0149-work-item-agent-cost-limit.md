@@ -173,7 +173,11 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
        （決定 6 の通知はそこから送る）。印が本当に書けていなければ、次の開始・再開・引き継ぎか report の判定が
        付け直す。
      - 印が既に効いている Work Item の Project の書き直しも同じ待ち時間で区切る。印そのものが判定を決めるので、
-       待ちきれなければそのまま `409` で断り、次の判定が書き直す。
+       待ちきれなければそのまま `409` で断り、次の判定が書き直す。この書き直しは「印の上限が読んだときのまま」
+       だけでなく「`projectId` も読んだときのまま（行が持っていなければ `attribute_not_exists`）」を条件にする。
+       待つのをやめた書き込みはそのまま送られたままなので、条件がないと、移動前の Project を持つ書き込みが遅れて
+       届き、後の判定が書いた移動後の Project を上書きしうるためである。条件で弾かれた書き込みは何も書かず、
+       判定は印のとおり `409` で断る（error にはしない）。
    - Run の一覧自体は期限に十分収まる。Run が 1,000 件あっても、索引の page は 100 件ずつ 10 回、各 page の Run の
      強整合の読み直しは 100 件の key を 1 回の `BatchGetItem`（`ConsistentRead`）で読むので page ごとに 1 回、最初の
      page の最新 Run の読み取り 2 回を足して合計 22 request になり、1 request 50〜100 ms の同じ見積もりで 1〜2 秒に
@@ -226,7 +230,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    - `limitMicroUsd`: manager がその Work Item だけに決めた上限。あれば Team の上限より優先する。
    - `reachedLimitMicroUsd`・`reachedAt`: 費用が上限に届いたと最後に分かったときの上限と時刻（超過の印）。
    - `projectId`: 印を付けたときの Work Item の Project。Project のない Work Item では持たない。印が効いている
-     Work Item を判定したとき（開始・再開・引き継ぎ・report）に Project が変わっていれば、その Project に書き直す。
+     Work Item を判定したとき（開始・再開・引き継ぎ・report）に Project が変わっていれば、その Project に書き直す
+     （読んだ `projectId` を条件にする。決定 2 の書き込みの待ち時間の項目）。
    - `revision`: manager の上限変更の CAS。
    超過の印は、断ったときと、動いている Run の report のあとに費用が上限に届いていたときに付ける。
    印は「いまの実効上限 ≤ 印の上限」のあいだだけ効くので、manager が上限を上げる（Team でも Work Item でも）と

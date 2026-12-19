@@ -598,9 +598,11 @@ async function compareAndMarkWorkItemAgentCost(
     // Keep the recorded Project current for a Work Item that moved; who sees the mark is decided from the Work Item itself.
     if (row?.reachedLimitMicroUsd !== undefined && row.projectId !== projectId) {
       // The mark itself already decides the answer, so a record this check stopped waiting for is left
-      // to land on its own, and the next check of the Work Item writes it again if it did not.
+      // to land on its own, and the next check of the Work Item writes it again if it did not. It is
+      // conditional on the Project this check read, so one that lands late, after another check recorded
+      // a further move, writes nothing instead of recording the Project the Work Item has left.
       const recorded = await waitForCostCheckWrite(
-        store.recordWorkItemCostLimitProject(directoryId, teamId, workItemId, row.reachedLimitMicroUsd, projectId),
+        store.recordWorkItemCostLimitProject(directoryId, teamId, workItemId, row.reachedLimitMicroUsd, row.projectId, projectId),
         writeWait(),
       )
       if (!recorded.written) {

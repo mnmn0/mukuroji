@@ -348,7 +348,7 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       () => failing(failure).getWorkItemCostLimit('workspace-1', 'core', 'task-1'),
       () => failing(failure).listWorkItemCostLimits('workspace-1', 'core'),
       () => failing(failure).markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now),
-      () => failing(failure).recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret'),
+      () => failing(failure).recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'refero', 'secret'),
       () => failing(failure).getWorkItemCostReadProgress('workspace-1', 'core', 'task-1'),
       () => failing(failure).saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', [], 0, now),
     ]
@@ -363,40 +363,66 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     for (const send of requests(validation)) await expect(send()).rejects.toBe(validation)
   })
 
-  test('records the current Project of a mark only while the mark is unchanged', async () => {
+  test('records the current Project of a mark only while the mark and the recorded Project are unchanged', async () => {
     const moved = createClient([{}])
     await new DynamoDbAgentRunStore(moved.client, 'AgentRuns')
-      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret')
+      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'refero', 'secret')
     const command = moved.commands[0]
     if (!(command instanceof UpdateCommand)) throw new Error('The Project must be a conditional update.')
     expect(command.input).toMatchObject({
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#task-1' },
       UpdateExpression: 'SET #projectId = :projectId',
-      ConditionExpression: '#reached = :limit',
-      ExpressionAttributeValues: { ':limit': 5_000_000, ':projectId': 'secret' },
+      // The write carries no deadline, so a check that stopped waiting for it may leave it in flight; the
+      // Project it read is a condition so that it cannot undo a further move another check recorded.
+      ConditionExpression: '#reached = :limit AND #projectId = :expectedProjectId',
+      ExpressionAttributeValues: { ':limit': 5_000_000, ':expectedProjectId': 'refero', ':projectId': 'secret' },
     })
 
     const removed = createClient([{}])
     await new DynamoDbAgentRunStore(removed.client, 'AgentRuns')
-      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, undefined)
+      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'refero', undefined)
     const removal = removed.commands[0]
     if (!(removal instanceof UpdateCommand)) throw new Error('The Project must be a conditional update.')
     expect(removal.input.UpdateExpression).toBe('REMOVE #projectId')
     expect(removal.input.ExpressionAttributeValues).not.toHaveProperty(':projectId')
+
+    // A mark of a Work Item that had no Project records one only while it still has none.
+    const first = createClient([{}])
+    await new DynamoDbAgentRunStore(first.client, 'AgentRuns')
+      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, undefined, 'refero')
+    const firstRecord = first.commands[0]
+    if (!(firstRecord instanceof UpdateCommand)) throw new Error('The Project must be a conditional update.')
+    expect(firstRecord.input).toMatchObject({
+      ConditionExpression: '#reached = :limit AND attribute_not_exists(#projectId)',
+      ExpressionAttributeValues: { ':limit': 5_000_000, ':projectId': 'refero' },
+    })
+    expect(firstRecord.input.ExpressionAttributeValues).not.toHaveProperty(':expectedProjectId')
 
     // A mark placed meanwhile already recorded the Project, so the write gives way without an error.
     const raced = createClient([() => {
       throw Object.assign(new Error('failed'), { name: 'ConditionalCheckFailedException' })
     }])
     await new DynamoDbAgentRunStore(raced.client, 'AgentRuns')
-      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret')
+      .recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'refero', 'secret')
 
     const memory = new InMemoryAgentRunStore()
     await memory.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)
-    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 4_000_000, 'secret')
+    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 4_000_000, 'refero', 'secret')
     expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'refero' })
-    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret')
+    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'refero', 'secret')
     expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'secret' })
+    // A write of the Project before the move, held up until after the move was recorded, lands on a row
+    // that no longer records the Project it read, so it writes nothing.
+    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'refero', 'refero')
+    expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'secret' })
+    // A Work Item whose Project the mark recorded is not treated as one that recorded none.
+    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, undefined, 'refero')
+    expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'secret' })
+    // Removing the record leaves a row that records none, which the next write must read as such.
+    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'secret', undefined)
+    expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).not.toHaveProperty('projectId')
+    await memory.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, undefined, 'refero')
+    expect(await memory.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'refero' })
   })
 
   test('reads the AI cost read progress strongly and fails closed on a corrupt row', async () => {
