@@ -408,8 +408,8 @@ test('moves a completion time set by another request to the end of the request i
       // The request's own completion update, after its commit.
       if (stampEarly && text.includes('where token = $1 and generation = $2') && !text.includes('completed_at is null')) {
         stampEarly = false
-        // Another request saw the committed row 20 minutes before this request ended.
-        await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = now() - interval '20 minutes'`)
+        // Another request saw the committed row and gave it the provisional time an hour ahead.
+        await pglite.query(`update mukuroji_ddb_request_tokens set completed_at = clock_timestamp() + interval '50 minutes'`)
       }
       return await database.query(text, params)
     },
@@ -426,8 +426,9 @@ test('moves a completion time set by another request to the end of the request i
     })
     await engine.execute('TransactWriteItems', request)
     expect(stampEarly).toBe(false)
-    const [row] = (await pglite.query<{ live: boolean }>(`select completed_at > now() - interval '1 minute' as live from mukuroji_ddb_request_tokens`)).rows
-    expect(row?.live).toBe(true)
+    // The owner's own end replaces the provisional time.
+    const [row] = (await pglite.query<{ own: boolean }>(`select completed_at between clock_timestamp() - interval '1 minute' and clock_timestamp() as own from mukuroji_ddb_request_tokens`)).rows
+    expect(row?.own).toBe(true)
   } finally {
     await pglite.close()
   }
