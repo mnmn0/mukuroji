@@ -7,7 +7,7 @@ import {
   type TenantProfile,
   type EnterpriseIdentitySnapshot,
 } from '@mukuroji/contracts'
-import { evaluateEnterpriseProjectManager, listEnterpriseProjectManagerKeys } from '../../modules/enterprise-identity'
+import { evaluateEnterpriseProjectManager, listEffectiveProjectManagerKeys } from '../../modules/enterprise-identity'
 import {
   BudgetThresholdPartialReadError,
   type BudgetAlertProject,
@@ -74,17 +74,13 @@ function selectEffectiveManagers(
   snapshot: EnterpriseIdentitySnapshot,
   project: BudgetAlertProject,
 ): Pick<BudgetAlertProject, 'managerMemberKeys' | 'ownerMemberKey'> {
-  const legacy = new Set(project.managerMemberKeys)
-  const statusOf = (memberKey: string) => evaluateEnterpriseProjectManager(snapshot, memberKey, project.teamId, project.projectId)
-  const candidates = [...new Set([...project.managerMemberKeys, ...listEnterpriseProjectManagerKeys(snapshot, project.teamId, project.projectId)])]
-  const managerMemberKeys = candidates.filter((memberKey) => {
-    const status = statusOf(memberKey)
-    return status === 'manager' || (status !== 'not-manager' && legacy.has(memberKey))
-  })
+  const managerMemberKeys = listEffectiveProjectManagerKeys(snapshot, project.teamId, project.projectId, project.managerMemberKeys)
   const owner = project.ownerMemberKey
   return {
     managerMemberKeys,
-    ...(owner === undefined || statusOf(owner) === 'unknown' ? {} : { ownerMemberKey: owner }),
+    ...(owner === undefined || evaluateEnterpriseProjectManager(snapshot, owner, project.teamId, project.projectId) === 'unknown'
+      ? {}
+      : { ownerMemberKey: owner }),
   }
 }
 

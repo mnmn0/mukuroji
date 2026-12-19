@@ -541,7 +541,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                 principal.directoryId, teamId, current.assignedProjectId, input.runtime,
               )
               // The Work Item's AI cost limit is decided here for every transport too (ADR 0149).
-              await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, workItemId, current.assignedProjectId, settings, now)
+              await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+                workItemId, projectId: current.assignedProjectId, assigneeUserId: current.assigneeUserId,
+              }, settings, now)
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
               // fails this start if another run starts meanwhile.
@@ -756,22 +758,22 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
     /**
      * Rechecks ownership and the requested Project before a report receipt replays. While the run is
      * still active, the AI cost check that follows a report runs again (ADR 0149), so a mark the first
-     * check could not place is placed once the retry of the report finds the cost at the limit.
+     * check could not place is placed once the retry of the report finds the cost at the limit. The
+     * notice of that mark commits with it, so however often the receipt replays, it is sent once.
      *
      * Reading the stored response back and changing the Work Item's admission state are kept apart: the
      * check only runs for a caller who could send a new report for this run now, which a report also
      * requires the Work Item to be assigned to. A former assignee of a reassigned Work Item still
-     * receives the response of the report they did send, and places no mark with it.
+     * receives the response of the report they did send, and places no mark and tells nobody with it.
      */
     async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId) {
       const principal = await resolveWriter(credential, teamId)
       const { run, workItemAssigneeUserId, workItemProjectId } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
       if (run.state !== 'active' || workItemAssigneeUserId !== principal.userKey) return
-      await checkWorkItemAgentCostLimitAfterReport(
-        principal.directoryId, teamId, run.workItemId, workItemProjectId,
-        async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
-      )
+      await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
+        workItemId: run.workItemId, projectId: workItemProjectId, assigneeUserId: workItemAssigneeUserId,
+      }, async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId))
     },
 
     /** Saves a structured report, its comment, and the run's renewed lease in one transaction. */
@@ -895,9 +897,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // The run keeps going, but once its Work Item's AI cost reached the limit the Work Item is marked,
       // so agents learn of it from the agent context (ADR 0149). A check still counting only saves how far
       // it read. The report has committed, so the check neither fails it nor holds its response long.
-      await checkWorkItemAgentCostLimitAfterReport(
-        principal.directoryId, teamId, run.workItemId, detail.issue.assignedProjectId, async () => settings,
-      )
+      await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
+        workItemId: run.workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+      }, async () => settings)
       return response
     },
 
@@ -929,9 +931,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
       // A take over starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
-      await enforceWorkItemAgentCostLimit(
-        principal.directoryId, teamId, workItemId, detail.issue.assignedProjectId, settings, new Date(),
-      )
+      await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+        workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+      }, settings, new Date())
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
           reason: 'invalid_transition',
@@ -1065,9 +1067,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
       // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
-      const admission = await enforceWorkItemAgentCostLimit(
-        principal.directoryId, teamId, workItemId, detail.issue.assignedProjectId, settings, new Date(),
-      )
+      const admission = await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+        workItemId, projectId: detail.issue.assignedProjectId, assigneeUserId: detail.issue.assigneeUserId,
+      }, settings, new Date())
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
       if (holder) throw createAgentRunConflictError(describeHoldingRun(holder, new Date()), '/instanceId')

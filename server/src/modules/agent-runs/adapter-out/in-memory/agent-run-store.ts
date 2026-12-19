@@ -4,6 +4,7 @@ import {
   type AgentSettings,
   type ProjectAgentPolicy,
   type UpdateProjectAgentPolicyRequest,
+  type UpdateWorkItemAgentCostLimitRequest,
   type WorkspaceAgentDefaults,
 } from '@mukuroji/contracts'
 import {
@@ -27,10 +28,12 @@ import {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from '../../domain/agent-run'
 import type { StoredAgentRunReport } from '../../domain/agent-run-report'
-import type {
-  WorkItemAgentCostLimit,
-  WorkItemAgentCostReadProgress,
-  WorkItemAgentCostRunCheckpoint,
+import {
+  isSameWorkItemCostLimitSave,
+  type WorkItemAgentCostLimit,
+  type WorkItemAgentCostLimitSave,
+  type WorkItemAgentCostReadProgress,
+  type WorkItemAgentCostRunCheckpoint,
 } from '../../domain/work-item-agent-cost-limit'
 import {
   AgentRunError,
@@ -173,6 +176,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   readonly #workspaceDefaultsReceipts = new Map<string, WorkspaceAgentDefaults>()
   /** Project agent policy each committed save key produced, by Team and key. */
   readonly #projectAgentPolicyReceipts = new Map<string, ProjectAgentPolicy>()
+  /** Work Item AI cost limit save each committed save key produced, by Team and key. */
+  readonly #workItemCostLimitReceipts = new Map<string, WorkItemAgentCostLimitSave>()
 
   /**
    * Seeds a run as the Work Item's newest run and, for an active run, its claim.
@@ -355,6 +360,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
+    _extraItems: readonly AgentRunTransactItem[] = [],
   ): Promise<boolean> {
     const rowKey = key(directoryId, teamId, workItemId)
     const { projectId: _previousProjectId, ...row } = this.state.workItemCostLimits.get(rowKey) ?? { teamId, workItemId, revision: 0 }
@@ -364,6 +370,52 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
       ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), ...(projectId === undefined ? {} : { projectId }),
     })
     return true
+  }
+
+  /** @inheritdoc */
+  async saveWorkItemCostLimit(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    update: UpdateWorkItemAgentCostLimitRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+    _extraItems: readonly AgentRunTransactItem[],
+  ): Promise<WorkItemAgentCostLimit> {
+    const rowKey = key(directoryId, teamId, workItemId)
+    const receiptKey = `${directoryId}|${teamId}|${mutationKey}`
+    const receipt = this.#workItemCostLimitReceipts.get(receiptKey)
+    if (receipt) {
+      if (!isSameWorkItemCostLimitSave(receipt, workItemId, update)) {
+        throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Work Item AI cost limit save.')
+      }
+      const current = this.state.workItemCostLimits.get(rowKey)
+      if (current === undefined) throw createAgentRunIntegrityError()
+      return structuredClone(current)
+    }
+    // No await between the receipt and revision checks and the write, so concurrent saves see each other.
+    const { limitMicroUsd: _previousLimit, ...current } = this.state.workItemCostLimits.get(rowKey) ?? { teamId, workItemId, revision: 0 }
+    if (current.revision !== update.expectedRevision) {
+      throw new AgentRunError('conflict', 'The Work Item AI cost limit changed. Reload it before saving.', {
+        pointer: '/expectedRevision',
+      })
+    }
+    // Like the DynamoDB store, only the manager's fields change, so the mark is kept.
+    const saved: WorkItemAgentCostLimit = {
+      ...current,
+      revision: update.expectedRevision + 1,
+      ...(update.limitMicroUsd === null ? {} : { limitMicroUsd: update.limitMicroUsd }),
+      updatedAt: now.toISOString(),
+      updatedBy: actorMemberKey,
+    }
+    this.state.workItemCostLimits.set(rowKey, saved)
+    this.#workItemCostLimitReceipts.set(receiptKey, {
+      workItemId,
+      revision: saved.revision,
+      ...(saved.limitMicroUsd === undefined ? {} : { limitMicroUsd: saved.limitMicroUsd }),
+    })
+    return structuredClone(saved)
   }
 
   /** @inheritdoc */

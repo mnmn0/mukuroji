@@ -53,6 +53,7 @@ export {
   coversWorkItemAgentCostRunRange,
   fitsWorkItemAgentCostCheckpointRecordKey,
   isWorkItemCostLimitReached,
+  readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
   workItemAgentCostCheckpointBound,
   workItemAgentCostRunBucketRange,
@@ -210,6 +211,7 @@ export {
 } from './adapter-in/schedules/agent-run-triage-sweep'
 export {
   createAgentRunNotificationMetadata,
+  createWorkItemCostLimitNotificationMetadata,
   selectAgentRunFinishNotification,
   selectAgentRunReportNotification,
   type AgentRunAssigneeNotification,

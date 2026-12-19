@@ -1,4 +1,11 @@
-import type { AgentSettings } from '@mukuroji/contracts'
+import {
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD,
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD,
+  isWorkItemCostLimitMicroUsd,
+  type AgentSettings,
+  type UpdateWorkItemAgentCostLimitRequest,
+} from '@mukuroji/contracts'
+import { AgentRunError } from './agent-run-error'
 import {
   AGENT_USAGE_BUCKET_SECONDS,
   agentUsageRunBucketRange,
@@ -36,6 +43,67 @@ export type WorkItemAgentCostLimit = {
   updatedAt?: string
   /** Member key of the manager who last changed the limit. */
   updatedBy?: string
+}
+
+/** What one manager's save of a Work Item's own limit committed, kept to replay a retried save. */
+export type WorkItemAgentCostLimitSave = Pick<WorkItemAgentCostLimit, 'workItemId' | 'revision' | 'limitMicroUsd'>
+
+/**
+ * Checks that a value is a record, so a request body can be read without assertions.
+ *
+ * @param value - Untrusted value.
+ * @returns True for a non-array object.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Validates a manager's change of a Work Item's own AI cost limit.
+ *
+ * @param value - Untrusted JSON body.
+ * @returns The validated change.
+ * @throws AgentRunError `validation_failed` naming the field that is wrong.
+ */
+export function readUpdateWorkItemAgentCostLimitRequest(value: unknown): UpdateWorkItemAgentCostLimitRequest {
+  if (!isRecord(value)) throw new AgentRunError('validation_failed', 'The Work Item AI cost limit body is required.')
+  const unknownField = Object.keys(value).find((field) => field !== 'expectedRevision' && field !== 'limitMicroUsd')
+  if (unknownField !== undefined) {
+    throw new AgentRunError('validation_failed', `The Work Item AI cost limit does not accept field "${unknownField}".`, {
+      pointer: `/${unknownField}`,
+    })
+  }
+  const { expectedRevision, limitMicroUsd } = value
+  if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    throw new AgentRunError('validation_failed', 'expectedRevision must be a non-negative integer.', { pointer: '/expectedRevision' })
+  }
+  if (limitMicroUsd !== null && !isWorkItemCostLimitMicroUsd(limitMicroUsd)) {
+    throw new AgentRunError(
+      'validation_failed',
+      `limitMicroUsd must be null or a multiple of ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} from ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
+      { pointer: '/limitMicroUsd' },
+    )
+  }
+  return { expectedRevision, limitMicroUsd }
+}
+
+/**
+ * Tells whether a committed save carried the same change as a retry, so the retry replays it
+ * instead of failing its revision check.
+ *
+ * @param saved - What the earlier save with the same key committed.
+ * @param workItemId - Work Item the retry names.
+ * @param update - Retried change.
+ * @returns Whether the retry replays that save.
+ */
+export function isSameWorkItemCostLimitSave(
+  saved: WorkItemAgentCostLimitSave,
+  workItemId: string,
+  update: UpdateWorkItemAgentCostLimitRequest,
+): boolean {
+  return saved.workItemId === workItemId &&
+    saved.revision === update.expectedRevision + 1 &&
+    saved.limitMicroUsd === (update.limitMicroUsd ?? undefined)
 }
 
 /**

@@ -1597,6 +1597,16 @@ function configureFakeProjectClients(
       /** Canonical owner Team when the test exercises duplicate Project IDs. */
       teamId?: string
     }>>
+    /**
+     * Members the fake Project member list returns, keyed by Project ID, instead of the default
+     * manager `demo@example.com`.
+     */
+    projectMembers?: Record<string, Array<{
+      /** Member key. */
+      id: string
+      /** Project role of the member. */
+      role: ProjectRole
+    }>>
     role?: ProjectRole
     /** Cognito current group membership fake が返す group 名です。 */
     cognitoUserGroups?: string[]
@@ -2629,6 +2639,16 @@ function configureFakeProjectClients(
       },
       async getProjectMembers(directoryId, projectId) {
         calls.memberReads.push({ directoryId, projectId })
+
+        const configuredMembers = options.projectMembers?.[projectId]
+        if (options.projectMembers) {
+          return {
+            projectId,
+            members: (configuredMembers ?? []).map((member) => ({
+              id: member.id, email: member.id, role: member.role, updatedAt: '2026-06-08T00:00:00.000Z',
+            })),
+          }
+        }
 
         return {
           projectId,

@@ -17,6 +17,7 @@ const classificationCases: Array<[{ eventType: string, reasons: string[] }, Noti
     [{ eventType: 'pull-request.review-requested', reasons: ['review-requested'] }, 'action'],
     [{ eventType: 'agent-run.reported', reasons: ['agent-run-blocker'] }, 'action'],
     [{ eventType: 'agent-run.stalled', reasons: ['agent-run-stalled'] }, 'action'],
+    [{ eventType: 'agent-run.cost-limit-reached', reasons: ['agent-run-cost-limit'] }, 'action'],
     [{ eventType: 'work-item.overdue-escalation', reasons: ['escalation'] }, 'action'],
     [{ eventType: 'work-item.due-soon', reasons: ['due-soon'] }, 'action'],
     [{ eventType: 'work-item.stale', reasons: [] }, 'action'],

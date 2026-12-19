@@ -14,6 +14,10 @@ import {
   type EnterpriseIdentityReadCapability,
 } from '../modules/enterprise-identity'
 import {
+  DynamoDbProjectDirectoryClient,
+  type ProjectDirectoryClient,
+} from '../modules/directory'
+import {
   listScopeConnections,
   postRealtimeMessage,
 } from '../modules/realtime/adapter-in/events/realtime'
@@ -40,6 +44,11 @@ const enterpriseIdentityTableName = readOptionalEnvironment('ENTERPRISE_IDENTITY
 const enterpriseIdentity: Pick<EnterpriseIdentityReadCapability, 'getSnapshot'> | undefined =
   enterpriseIdentityTableName
     ? new DynamoDbEnterpriseIdentityReadClient(enterpriseIdentityTableName)
+    : undefined
+const projectDirectoryTableName = readOptionalEnvironment('PROJECT_DIRECTORY_TABLE_NAME')
+const orgStructure: Pick<ProjectDirectoryClient, 'getOrgStructure'> | undefined =
+  projectDirectoryTableName
+    ? new DynamoDbProjectDirectoryClient(projectDirectoryTableName)
     : undefined
 
 const timesheetReminders = createConfiguredTimesheetReminderRevalidator(
@@ -170,6 +179,7 @@ export async function handler(event: DynamoStreamEvent) {
     deletedFileCleanup,
     curatedContextSearch,
     enterpriseIdentity,
+    orgStructure,
     realtime,
     ...(timesheetReminders ? { timesheetReminders } : {}),
     ...(weeklyReportReminders ? { weeklyReportReminders } : {}),

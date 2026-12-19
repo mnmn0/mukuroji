@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   DynamoDbAgentRunStore,
   workItemCostLimitRecordKey,
   workItemCostReadRecordKey,
   type AgentRunDocumentClient,
+  type AgentRunTransactItem,
 } from './adapter-out/dynamodb/agent-run-store'
 import { InMemoryAgentRunStore } from './adapter-out/in-memory/agent-run-store'
 import { agentUsageRunBucketRange } from './domain/agent-run-usage'
@@ -12,6 +13,7 @@ import {
   coversWorkItemAgentCostRunRange,
   fitsWorkItemAgentCostCheckpointRecordKey,
   isWorkItemCostLimitReached,
+  readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
   WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES,
   workItemAgentCostRunBucketRange,
@@ -44,6 +46,39 @@ function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient
     },
   }
   return { client, commands }
+}
+
+/**
+ * Builds a transaction cancellation with one reason per item.
+ *
+ * @param codes - Cancellation code of each item, in transaction order.
+ * @returns A thrower for the fake client.
+ */
+function cancelled(codes: string[]): () => never {
+  return () => {
+    throw Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: codes.map((Code) => ({ Code })),
+    })
+  }
+}
+
+/**
+ * Reads the transaction items of a captured command.
+ *
+ * @param command - Captured command.
+ * @returns Its transaction items.
+ */
+function transactItems(command: Parameters<AgentRunDocumentClient['send']>[0] | undefined) {
+  if (!(command instanceof TransactWriteCommand)) throw new Error('Expected a transaction.')
+  return command.input.TransactItems ?? []
+}
+
+/** A caller authorization check committed with a save. */
+const callerCheck: AgentRunTransactItem = {
+  ConditionCheck: {
+    TableName: 'Members', Key: { pk: 'member' }, ConditionExpression: 'attribute_exists(pk)',
+  },
 }
 
 /**
@@ -200,6 +235,42 @@ describe('in-memory Work Item AI cost limit store', () => {
     // Another Team of the same Workspace keeps its own rows.
     expect(await store.listWorkItemCostLimits('workspace-1', 'platform')).toEqual([])
   })
+
+  test('saves a manager limit with revision CAS and replay, keeping the mark', async () => {
+    const store = new InMemoryAgentRunStore()
+    await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)
+    // The row the mark created is at revision 0, so a first save expects 0.
+    const saved = await store.saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [],
+    )
+    expect(saved).toEqual({
+      teamId: 'core', workItemId: 'task-1', revision: 1, limitMicroUsd: 9_000_000,
+      reachedLimitMicroUsd: 5_000_000, reachedAt: now.toISOString(), projectId: 'refero',
+      updatedAt: now.toISOString(), updatedBy: 'pm@example.com',
+    })
+    // The same key and change replays; another change with the key, or a stale revision, is a conflict.
+    expect(await store.saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [],
+    )).toEqual(saved)
+    await expect(store.saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 8_000_000 }, 'pm@example.com', now, 'mutation-1', [],
+    )).rejects.toMatchObject({ category: 'conflict' })
+    await expect(store.saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 8_000_000 }, 'pm@example.com', now, 'mutation-2', [],
+    )).rejects.toMatchObject({ category: 'conflict', pointer: '/expectedRevision' })
+
+    const removed = await store.saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 1, limitMicroUsd: null }, 'pm@example.com', now, 'mutation-3', [],
+    )
+    expect(removed).toMatchObject({ revision: 2, reachedLimitMicroUsd: 5_000_000 })
+    expect(removed).not.toHaveProperty('limitMicroUsd')
+    // A Work Item without a row gets one at revision 1.
+    expect(await store.saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-2', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-4', [],
+    )).toEqual({
+      teamId: 'core', workItemId: 'task-2', revision: 1, limitMicroUsd: 9_000_000, updatedAt: now.toISOString(), updatedBy: 'pm@example.com',
+    })
+  })
 })
 
 describe('in-memory Work Item AI cost read progress store', () => {
@@ -289,12 +360,14 @@ describe('DynamoDB Work Item AI cost limit store', () => {
   })
 
   test('marks with a condition that only moves the mark up, and reports an existing mark as not new', async () => {
+    const announce: AgentRunTransactItem = { Put: { TableName: 'AuditEvents', Item: { pk: 'event' } } }
     const first = createClient([{}])
     expect(await new DynamoDbAgentRunStore(first.client, 'AgentRuns')
-      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).toBe(true)
-    const command = first.commands[0]
-    if (!(command instanceof UpdateCommand)) throw new Error('The mark must be a conditional update.')
-    expect(command.input).toMatchObject({
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now, [announce])).toBe(true)
+    const [mark, event] = transactItems(first.commands[0])
+    // The event that announces a new mark commits only with it.
+    expect(event).toBe(announce)
+    expect(mark?.Update).toMatchObject({
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#task-1' },
       ConditionExpression: 'attribute_not_exists(#reached) OR #reached < :limit',
       ExpressionAttributeNames: { '#reached': 'reachedLimitMicroUsd', '#revision': 'revision', '#projectId': 'projectId' },
@@ -303,28 +376,32 @@ describe('DynamoDB Work Item AI cost limit store', () => {
         ':zero': 0, ':limit': 5_000_000, ':reachedAt': now.toISOString(), ':projectId': 'refero',
       },
     })
+    const expression = mark?.Update?.UpdateExpression ?? ''
     // A row the mark creates starts at revision 0; an existing row keeps its own revision and identity.
-    expect(command.input.UpdateExpression).toContain('#revision = if_not_exists(#revision, :zero)')
-    expect(command.input.UpdateExpression).toContain('#workItemId = if_not_exists(#workItemId, :workItemId)')
-    // Each new mark records the Work Item's current Project.
-    expect(command.input.UpdateExpression).toContain('#projectId = :projectId')
-    expect(command.input.UpdateExpression).not.toContain('REMOVE')
+    expect(expression).toContain('#revision = if_not_exists(#revision, :zero)')
+    expect(expression).toContain('#workItemId = if_not_exists(#workItemId, :workItemId)')
+    // Each new mark records the Work Item's current Project, and never touches a manager's limit.
+    expect(expression).toContain('#projectId = :projectId')
+    expect(expression).not.toContain('REMOVE')
+    expect(expression).not.toContain('limitMicroUsd')
 
     // A Work Item without a Project drops the Project an earlier mark recorded.
     const withoutProject = createClient([{}])
     await new DynamoDbAgentRunStore(withoutProject.client, 'AgentRuns')
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', undefined, 8_000_000, now)
-    const removal = withoutProject.commands[0]
-    if (!(removal instanceof UpdateCommand)) throw new Error('The mark must be a conditional update.')
-    expect(removal.input.UpdateExpression).toEndWith(' REMOVE #projectId')
-    expect(removal.input.ExpressionAttributeValues).not.toHaveProperty(':projectId')
+    const [removal, ...none] = transactItems(withoutProject.commands[0])
+    expect(none).toEqual([])
+    expect(removal?.Update?.UpdateExpression).toEndWith(' REMOVE #projectId')
+    expect(removal?.Update?.ExpressionAttributeValues).not.toHaveProperty(':projectId')
 
-    const repeated = createClient([() => {
-      throw Object.assign(new Error('failed'), { name: 'ConditionalCheckFailedException' })
-    }])
+    const repeated = createClient([cancelled(['ConditionalCheckFailed', 'None'])])
     expect(await new DynamoDbAgentRunStore(repeated.client, 'AgentRuns')
-      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now)).toBe(false)
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now, [announce])).toBe(false)
 
+    // A failed announcement is not mistaken for an existing mark: neither commits, and the caller sees the error.
+    const eventFailed = createClient([cancelled(['None', 'ConditionalCheckFailed'])])
+    await expect(new DynamoDbAgentRunStore(eventFailed.client, 'AgentRuns')
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now, [announce])).rejects.toThrow('cancelled')
   })
 
   test('reports a failure that may pass on retry as retryable, and passes other failures on', async () => {
@@ -334,7 +411,7 @@ describe('DynamoDB Work Item AI cost limit store', () => {
      * @param failure - Value the request throws.
      * @returns The store.
      */
-    const failing = (failure: unknown) => new DynamoDbAgentRunStore(createClient([() => {
+    const failing = (failure: unknown, before: Parameters<typeof createClient>[0] = []) => new DynamoDbAgentRunStore(createClient([...before, () => {
       throw failure
     }]).client, 'AgentRuns')
     const unavailable = { category: 'temporarily_unavailable', status: 503 }
@@ -349,6 +426,13 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       () => failing(failure).listWorkItemCostLimits('workspace-1', 'core'),
       () => failing(failure).markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now),
       () => failing(failure).recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', 5_000_000, 'refero', 'secret'),
+      () => failing(failure).saveWorkItemCostLimit(
+        'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
+      ),
+      // The receipt read after a save whose revision check failed.
+      () => failing(failure, [cancelled(['ConditionalCheckFailed', 'ConditionalCheckFailed', 'None'])]).saveWorkItemCostLimit(
+        'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
+      ),
       () => failing(failure).getWorkItemCostReadProgress('workspace-1', 'core', 'task-1'),
       () => failing(failure).saveWorkItemCostReadProgress('workspace-1', 'core', 'task-1', [], 0, now),
     ]
@@ -359,8 +443,119 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     ]) {
       for (const send of requests(transient)) await expect(send()).rejects.toMatchObject(unavailable)
     }
+    // A mark or a save that a competing transaction cancelled may pass on retry too; a failed condition may not.
+    const store = (responses: Parameters<typeof createClient>[0]) => new DynamoDbAgentRunStore(createClient(responses).client, 'AgentRuns')
+    await expect(store([cancelled(['TransactionConflict', 'None'])])
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now, [callerCheck])).rejects.toMatchObject(unavailable)
+    await expect(store([cancelled(['None', 'None', 'TransactionConflict'])]).saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
+    )).rejects.toMatchObject(unavailable)
+    await expect(store([cancelled(['ConditionalCheckFailed', 'TransactionConflict'])])
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', 'refero', 5_000_000, now, [callerCheck])).resolves.toBe(false)
     const validation = Object.assign(new Error('bad request'), { name: 'ValidationException' })
     for (const send of requests(validation)) await expect(send()).rejects.toBe(validation)
+  })
+
+  test('saves a manager limit with revision CAS, a receipt, and the caller checks, keeping the mark', async () => {
+    const savedRow = { ...markedRow, revision: 1, limitMicroUsd: 9_000_000, updatedAt: now.toISOString(), updatedBy: 'pm@example.com' }
+    const client = createClient([{}, { Item: savedRow }])
+    const saved = await new DynamoDbAgentRunStore(client.client, 'AgentRuns').saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
+    )
+    expect(saved).toMatchObject({ revision: 1, limitMicroUsd: 9_000_000, reachedLimitMicroUsd: 5_000_000 })
+    const [row, receipt, check] = transactItems(client.commands[0])
+    expect(check).toBe(callerCheck)
+    expect(row?.Update).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#task-1' },
+      // Revision 0 also matches a row that only a mark created.
+      ConditionExpression: 'attribute_not_exists(#revision) OR #revision = :expectedRevision',
+      ExpressionAttributeValues: {
+        ':entityType': 'work-item-cost-limit', ':workItemId': 'task-1',
+        ':expectedRevision': 0, ':revision': 1, ':limit': 9_000_000, ':updatedAt': now.toISOString(), ':updatedBy': 'pm@example.com',
+      },
+    })
+    const expression = row?.Update?.UpdateExpression ?? ''
+    expect(expression).toContain('#limit = :limit')
+    // The mark's fields are never written by a save.
+    expect(expression).not.toContain('reached')
+    expect(expression).not.toContain('projectId')
+    expect(receipt?.Put).toMatchObject({
+      Item: {
+        directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit-mutation#mutation-1',
+        entityType: 'work-item-cost-limit-mutation', schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core',
+        workItemId: 'task-1', revision: 1, limitMicroUsd: 9_000_000, updatedBy: 'pm@example.com',
+      },
+      ConditionExpression: 'attribute_not_exists(recordKey)',
+    })
+    // The answer is the row read back strongly after the save.
+    expect(client.commands[1]?.input).toMatchObject({
+      Key: { recordKey: 'work-item-cost-limit#task-1' }, ConsistentRead: true,
+    })
+
+    // Removing the limit returns the Work Item to the Team limit; a later revision must match exactly.
+    const removal = createClient([{}, { Item: { ...savedRow, revision: 2, limitMicroUsd: undefined } }])
+    await new DynamoDbAgentRunStore(removal.client, 'AgentRuns').saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', { expectedRevision: 1, limitMicroUsd: null }, 'pm@example.com', now, 'mutation-2', [],
+    )
+    const [removedRow, removedReceipt] = transactItems(removal.commands[0])
+    expect(removedRow?.Update?.ConditionExpression).toBe('#revision = :expectedRevision')
+    expect(removedRow?.Update?.UpdateExpression).toEndWith(' REMOVE #limit')
+    expect(removedRow?.Update?.ExpressionAttributeValues).not.toHaveProperty(':limit')
+    expect(removedReceipt?.Put?.Item).not.toHaveProperty('limitMicroUsd')
+  })
+
+  test('replays a committed save key, and refuses a reused key, a stale revision, and a changed access', async () => {
+    const update = { expectedRevision: 0, limitMicroUsd: 9_000_000 }
+    const receipt = {
+      directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit-mutation#mutation-1',
+      entityType: 'work-item-cost-limit-mutation', schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core',
+      workItemId: 'task-1', revision: 1, limitMicroUsd: 9_000_000, updatedAt: now.toISOString(), updatedBy: 'pm@example.com',
+    }
+    // The row moved on after the save, so the replay answers with the row as it is now.
+    const current = { ...markedRow, revision: 2, limitMicroUsd: 7_000_000, updatedAt: now.toISOString(), updatedBy: 'other@example.com' }
+    const replay = createClient([cancelled(['ConditionalCheckFailed', 'ConditionalCheckFailed', 'None']), { Item: receipt }, { Item: current }])
+    expect(await new DynamoDbAgentRunStore(replay.client, 'AgentRuns').saveWorkItemCostLimit(
+      'workspace-1', 'core', 'task-1', update, 'pm@example.com', now, 'mutation-1', [callerCheck],
+    )).toMatchObject({ revision: 2, limitMicroUsd: 7_000_000 })
+    expect(replay.commands[1]?.input).toMatchObject({
+      Key: { recordKey: 'work-item-cost-limit-mutation#mutation-1' }, ConsistentRead: true,
+    })
+
+    const save = (responses: Parameters<typeof createClient>[0], change = update) => new DynamoDbAgentRunStore(createClient(responses).client, 'AgentRuns')
+      .saveWorkItemCostLimit('workspace-1', 'core', 'task-1', change, 'pm@example.com', now, 'mutation-1', [callerCheck])
+    const reused = [cancelled(['ConditionalCheckFailed', 'ConditionalCheckFailed', 'None']), { Item: receipt }]
+    await expect(save(reused, { expectedRevision: 0, limitMicroUsd: 8_000_000 })).rejects.toMatchObject({
+      category: 'conflict', message: expect.stringContaining('Idempotency-Key'),
+    })
+    await expect(save([cancelled(['ConditionalCheckFailed', 'None', 'None']), {}])).rejects.toMatchObject({
+      category: 'conflict', pointer: '/expectedRevision',
+    })
+    await expect(save([cancelled(['None', 'None', 'ConditionalCheckFailed'])])).rejects.toMatchObject({
+      category: 'conflict', message: expect.stringContaining('access'),
+    })
+    await expect(save([cancelled(['ConditionalCheckFailed', 'ConditionalCheckFailed', 'None']), { Item: { ...receipt, revision: 0 } }]))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable' })
+  })
+
+  test('validates a manager change of the Work Item limit', () => {
+    expect(readUpdateWorkItemAgentCostLimitRequest({ expectedRevision: 0, limitMicroUsd: 9_000_000 }))
+      .toEqual({ expectedRevision: 0, limitMicroUsd: 9_000_000 })
+    expect(readUpdateWorkItemAgentCostLimitRequest({ expectedRevision: 3, limitMicroUsd: null }))
+      .toEqual({ expectedRevision: 3, limitMicroUsd: null })
+    for (const [body, pointer] of [
+      [{ expectedRevision: -1, limitMicroUsd: null }, '/expectedRevision'],
+      [{ expectedRevision: 1.5, limitMicroUsd: null }, '/expectedRevision'],
+      [{ limitMicroUsd: null }, '/expectedRevision'],
+      [{ expectedRevision: 0 }, '/limitMicroUsd'],
+      [{ expectedRevision: 0, limitMicroUsd: 0 }, '/limitMicroUsd'],
+      // A limit is a whole number of cents, like the Team limit.
+      [{ expectedRevision: 0, limitMicroUsd: 9_000_001 }, '/limitMicroUsd'],
+      [{ expectedRevision: 0, limitMicroUsd: '9000000' }, '/limitMicroUsd'],
+      [{ expectedRevision: 0, limitMicroUsd: null, reachedLimitMicroUsd: 1 }, '/reachedLimitMicroUsd'],
+    ] as const) {
+      expect(() => readUpdateWorkItemAgentCostLimitRequest(body)).toThrow(expect.objectContaining({ category: 'validation_failed', pointer }))
+    }
+    expect(() => readUpdateWorkItemAgentCostLimitRequest(null)).toThrow(expect.objectContaining({ category: 'validation_failed' }))
   })
 
   test('records the current Project of a mark only while the mark and the recorded Project are unchanged', async () => {

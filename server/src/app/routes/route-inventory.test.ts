@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(744)
-  expect(new Set(inventory).size).toBe(740)
+  expect(inventory).toHaveLength(747)
+  expect(new Set(inventory).size).toBe(743)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -213,6 +213,9 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/agent-policy')
   expect(inventory).toContain('GET /api/workspace/agent-defaults')
   expect(inventory).toContain('PUT /api/workspace/agent-defaults')
+  // A Work Item's own AI cost limit (#935, ADR 0149).
+  expect(inventory).toContain('GET /api/teams/:teamId/work-items/:workItemId/agent-cost-limit')
+  expect(inventory).toContain('PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit')
   expect(inventory).toContain('GET /api/developer/me/agent-connection')
   expect(inventory).toContain('POST /api/developer/me/api-keys')
   expect(inventory).toContain('POST /api/developer/me/api-keys/:apiKeyId/rotate')
@@ -267,6 +270,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   // Reported pull request status (#353, ADR 0103) is part of Software factory.
   expect(inventory).toContain('GET /api/teams/:teamId/work-items/:workItemId/artifact-statuses')
   expect(inventory).toContain('ALL /api/teams/:teamId/work-items/:workItemId/artifact-statuses')
+  expect(inventory).toContain('ALL /api/teams/:teamId/work-items/:workItemId/agent-cost-limit')
   expect(inventory).not.toContain('ALL /api/developer/me/api-keys/:apiKeyId/rotate')
   // Slack destinations (#399): the caller's own, a Team channel, and a Project channel.
   expect(inventory).toContain('PUT /api/notification-preferences/slack-destination')
@@ -303,6 +307,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '40711308a1a4af0c6040f942ad1ce66117c717341271613ee0d0c69f752133d4',
+    '658edd6504762b52bb09e47020d326c52e9dbe8c22f75244239b85bb06ca7e00',
   )
 })
