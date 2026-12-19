@@ -387,7 +387,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   usage（受信側は 7 日前まで受け付ける）は member の通し番号を上げるので、次の判定で数える。遅れた usage を出し続ける
   member の Run は毎回最初から読むので、20 page を超える Run があると数え終わるまで 503 が続く。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
-  （印と位置の行の読み書き、usage と Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
+  （印と位置の行の読み書き、usage・最新 Run の行・Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
   bucket の開始が 10 秒の境目にない usage 行は、位置に残しても次の判定が読めない壊れた行なので、読み飛ばさず
   同じ 503 で fail-closed にする。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら

@@ -206,7 +206,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    1,000 件を超える古い Run は数えず、下限として扱う。Run の一覧には読み進める位置がなく、503 にすると毎回同じところで
    止まって判定が出ないので、下限が上限に届かなければ Run は始まる。
    読み取りが一時障害で失敗したときは判定を通さず、開始・再開・引き継ぎを retryable な error で失敗させる
-   （印と位置の行、usage、Work Item の Run 一覧のいずれでも `503 temporarily_unavailable`）。
+   （印と位置の行、usage、最新 Run の行、Work Item の Run 一覧のいずれでも `503 temporarily_unavailable`）。
    上限は「超えたら次の Run を断る」ための目安で、動いている Run を途中で止めない。
 3. 開始（`start`）・再開（`resume`）・引き継ぎ（`takeOver`）で、Project の runtime 判定（ADR 0137）と同じ
    Public API の application 層に判定を1か所ずつ置く。費用の合計が上限以上なら `AgentRunError`（category `conflict`、
