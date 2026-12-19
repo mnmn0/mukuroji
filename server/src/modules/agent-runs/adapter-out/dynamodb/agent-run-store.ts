@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  BatchGetCommand,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -105,19 +106,38 @@ export const triageSweepResumeKey = { directoryTeamId: 'agent-run-triage-sweep',
 /** Largest page a list query returns. */
 const maximumPageSize = 100
 
-/** Strong reads in flight at once when a history page re-reads its runs from the base table. */
-const historyRereadConcurrency = 10
+/** Keys one `BatchGetItem` request of a history page's strong re-read names; DynamoDB allows 100. */
+const runsPerBatchGet = 100
+
+/** Batch reads of one key chunk before a history page gives up for the caller to retry. */
+const runRereadAttempts = 3
+
+/** First wait before reading unprocessed run keys again; it doubles on each attempt. */
+const runRereadBackoffMs = 50
 
 /** Minimal DynamoDB command boundary used by the Agent Run store. */
 export type AgentRunDocumentClient = {
-  /** Sends one read, query, update, or transaction. */
-  send(command: GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand): Promise<{
+  /**
+   * Sends one read, query, update, or transaction. The options carry the caller's `abortSignal` to the
+   * SDK, which gives up on a request in flight once it fires.
+   */
+  send(command: BatchGetCommand | GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand, options?: {
+    /** Stops the request, in flight included, once it is aborted. */
+    abortSignal?: AbortSignal
+  }): Promise<{
     /** Strongly read item. */
     Item?: Record<string, unknown>
     /** Query page. */
     Items?: Record<string, unknown>[]
     /** Key of the last evaluated item when more items remain. */
     LastEvaluatedKey?: Record<string, unknown>
+    /** Items a batch read returned, by table name; a key with no item is left out. */
+    Responses?: Record<string, Record<string, unknown>[]>
+    /** Keys a batch read did not reach, by table name, to ask for again. */
+    UnprocessedKeys?: Record<string, {
+      /** Keys of the table that were not read. */
+      Keys?: Record<string, unknown>[]
+    }>
   }>
 }
 
@@ -277,9 +297,11 @@ export interface AgentRunStore {
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param runId - Run ID.
+   * @param signal - Deadline of the caller; the read is given up, in flight included, once it fires.
    * @returns The run, or undefined when it does not exist.
+   * @throws The signal's reason once it stopped the read.
    */
-  getRun(directoryId: string, teamId: string, runId: string): Promise<StoredAgentRun | undefined>
+  getRun(directoryId: string, teamId: string, runId: string, signal?: AbortSignal): Promise<StoredAgentRun | undefined>
   /**
    * Strongly reads the claim of one Work Item.
    * @param directoryId - Workspace ID.
@@ -294,9 +316,11 @@ export interface AgentRunStore {
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
+   * @param signal - Deadline of the caller; the read is given up, in flight included, once it fires.
    * @returns The run ID, or undefined when no run has been recorded since the record was introduced.
+   * @throws The signal's reason once it stopped the read.
    */
-  getLatestRunId(directoryId: string, teamId: string, workItemId: string): Promise<string | undefined>
+  getLatestRunId(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<string | undefined>
   /**
    * Strongly reads whether a person released, or another instance took over, a run of this member
    * and instance on the Work Item since the instance last started one there.
@@ -417,10 +441,12 @@ export interface AgentRunStore {
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
+   * @param signal - Deadline of the caller; the read is given up, in flight included, once it fires.
    * @returns The row, or undefined when neither a limit nor a reached mark was ever saved.
+   * @throws The signal's reason once it stopped the read.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
-  getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostLimit | undefined>
+  getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<WorkItemAgentCostLimit | undefined>
   /**
    * Strongly reads every Work Item AI cost limit row of one Team, reading every page.
    * @param directoryId - Workspace ID.
@@ -505,11 +531,13 @@ export interface AgentRunStore {
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
+   * @param signal - Deadline of the caller; the read is given up, in flight included, once it fires.
    * @returns The saved progress, or undefined when no check saved any.
+   * @throws The signal's reason once it stopped the read.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on
    * retry, or the stored row is malformed.
    */
-  getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostReadProgress | undefined>
+  getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<WorkItemAgentCostReadProgress | undefined>
   /**
    * Replaces the saved progress of one Work Item's AI cost reads while it is still at the revision the
    * check read, so a concurrent check that saved first keeps its progress and this one writes nothing.
@@ -537,10 +565,13 @@ export interface AgentRunStore {
    * @param workItemId - Work Item ID.
    * @param cursor - Continuation from a previous page of the same query.
    * @param limit - Page size from 1 to 100.
+   * @param signal - Deadline of the caller; the index query and the strong reads of the page's runs are
+   * given up, in flight included, once it fires.
    * @returns One page of runs.
+   * @throws The signal's reason once it stopped a read of the page.
    * @throws AgentRunError `temporarily_unavailable` when a read failed for a reason that may pass on retry.
    */
-  listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunPage>
+  listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number, signal?: AbortSignal): Promise<AgentRunPage>
   /**
    * Lists a Team's active runs, soonest lease expiry first.
    * @param directoryId - Workspace ID.
@@ -1824,13 +1855,31 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getRun(directoryId: string, teamId: string, runId: string): Promise<StoredAgentRun | undefined> {
-    const response = await this.#client.send(new GetCommand({
+  async getRun(directoryId: string, teamId: string, runId: string, signal?: AbortSignal): Promise<StoredAgentRun | undefined> {
+    const response = await this.#sendRead(new GetCommand({
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: runRecordKey(runId) },
       ConsistentRead: true,
-    }))
+    }), signal)
     return response.Item === undefined ? undefined : parseRun(response.Item, { directoryId, teamId })
+  }
+
+  /**
+   * Sends one read a caller's deadline may stop, and reports a stopped read as the signal's own reason,
+   * which tells it apart from a failure of the read itself.
+   *
+   * @param command - Read or query to send.
+   * @param signal - Deadline of the caller; the request is given up, in flight included, once it fires.
+   * @returns The response.
+   * @throws The signal's reason once it stopped the read, and any other failure unchanged.
+   */
+  async #sendRead(command: BatchGetCommand | GetCommand | QueryCommand, signal: AbortSignal | undefined): ReturnType<AgentRunDocumentClient['send']> {
+    try {
+      return await this.#client.send(command, signal === undefined ? undefined : { abortSignal: signal })
+    } catch (error) {
+      signal?.throwIfAborted()
+      throw error
+    }
   }
 
   /** @inheritdoc */
@@ -1854,12 +1903,12 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getLatestRunId(directoryId: string, teamId: string, workItemId: string): Promise<string | undefined> {
-    const response = await this.#client.send(new GetCommand({
+  async getLatestRunId(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<string | undefined> {
+    const response = await this.#sendRead(new GetCommand({
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: latestRunRecordKey(workItemId) },
       ConsistentRead: true,
-    }))
+    }), signal)
     const item = response.Item
     if (item === undefined) return undefined
     const runId = item.runId
@@ -2235,12 +2284,12 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostLimit | undefined> {
+  async getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<WorkItemAgentCostLimit | undefined> {
     const response = await this.#sendCostLimitCommand(new GetCommand({
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
       ConsistentRead: true,
-    }))
+    }), signal)
     return response.Item === undefined ? undefined : readStoredWorkItemCostLimit(response.Item, directoryId, teamId, workItemId)
   }
 
@@ -2466,12 +2515,12 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostReadProgress | undefined> {
+  async getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<WorkItemAgentCostReadProgress | undefined> {
     const response = await this.#sendCostLimitCommand(new GetCommand({
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostReadRecordKey(workItemId) },
       ConsistentRead: true,
-    }))
+    }), signal)
     return response.Item === undefined ? undefined : readStoredWorkItemCostReadProgress(response.Item, directoryId, teamId, workItemId)
   }
 
@@ -2538,25 +2587,34 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * any other failure, a failed condition included, reaches the caller unchanged.
    *
    * @param command - Read, query, update, or transaction of cost limit rows and their save receipts.
+   * @param signal - Deadline of a reading caller; the request is given up, in flight included, once it
+   * fires. A write passes none, so the progress a check saved is not lost to its own deadline.
    * @returns The response.
+   * @throws The signal's reason once it stopped the request, before the transient mapping, so a stopped
+   * read is not mistaken for a failure of the read itself.
    * @throws AgentRunError `temporarily_unavailable` for a transient failure.
    */
   async #sendCostLimitCommand(
     command: GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand,
+    signal?: AbortSignal,
   ): ReturnType<AgentRunDocumentClient['send']> {
     try {
-      return await this.#client.send(command)
+      return await this.#client.send(command, signal === undefined ? undefined : { abortSignal: signal })
     } catch (error) {
+      signal?.throwIfAborted()
       if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
       throw error
     }
   }
 
   /** @inheritdoc */
-  async listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunPage> {
+  async listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number, signal?: AbortSignal): Promise<AgentRunPage> {
     try {
-      return await this.#readWorkItemRunPage(directoryId, teamId, workItemId, cursor, limit)
+      return await this.#readWorkItemRunPage(directoryId, teamId, workItemId, cursor, limit, signal)
     } catch (error) {
+      // A read the caller's deadline stopped reports the signal's own reason, before the transient
+      // mapping: a timeout reason would otherwise be reported as retryable storage trouble instead.
+      signal?.throwIfAborted()
       // Like the cost limit rows, a failure that may pass on retry is reported as retryable; a failed
       // integrity check and any other failure reach the caller unchanged.
       if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
@@ -2571,11 +2629,13 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * @param workItemId - Work Item ID.
    * @param cursor - Continuation from a previous page of the same query.
    * @param limit - Page size from 1 to 100.
+   * @param signal - Deadline of the caller, carried to the index query, to the batch read that re-reads
+   * the page's runs, and to the reads of the newest run.
    * @returns One page of runs.
    */
-  async #readWorkItemRunPage(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunPage> {
+  async #readWorkItemRunPage(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number, signal?: AbortSignal): Promise<AgentRunPage> {
     const key = `${createAgentRunPartition(directoryId, teamId)}#${workItemId}`
-    const response = await this.#client.send(new QueryCommand({
+    const response = await this.#sendRead(new QueryCommand({
       TableName: this.#tableName,
       IndexName: AGENT_RUN_WORK_ITEM_INDEX_NAME,
       KeyConditionExpression: '#workItemRunKey = :workItemRunKey',
@@ -2584,24 +2644,17 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       ScanIndexForward: false,
       Limit: readLimit(limit),
       ExclusiveStartKey: decodeCursor(cursor, 'workItemRunKey', key),
-    }))
+    }), signal)
     const indexed = (response.Items ?? []).map((item) => parseRun(item, { directoryId, teamId }))
     if (indexed.some((run) => run.workItemId !== workItemId)) throw createAgentRunIntegrityError()
     // The index is eventually consistent, so a run that just finished can still look active there.
-    const runs: StoredAgentRun[] = []
-    for (let start = 0; start < indexed.length; start += historyRereadConcurrency) {
-      runs.push(...await Promise.all(indexed.slice(start, start + historyRereadConcurrency).map(async (run) => {
-        const current = await this.getRun(directoryId, teamId, run.runId)
-        if (!current || current.workItemId !== workItemId) throw createAgentRunIntegrityError()
-        return current
-      })))
-    }
+    const runs = await this.#rereadRunsStrongly(directoryId, teamId, workItemId, indexed, signal)
     if (cursor !== undefined) return this.#page(runs, response.LastEvaluatedKey)
     // The index can still miss a run that just started, so the first page also reads the newest run
     // strongly; readers such as the next-task selection judge the Work Item by that run.
-    const latestRunId = await this.getLatestRunId(directoryId, teamId, workItemId)
+    const latestRunId = await this.getLatestRunId(directoryId, teamId, workItemId, signal)
     if (latestRunId === undefined || runs.some((run) => run.runId === latestRunId)) return this.#page(runs, response.LastEvaluatedKey)
-    const latest = await this.getRun(directoryId, teamId, latestRunId)
+    const latest = await this.getRun(directoryId, teamId, latestRunId, signal)
     if (!latest || latest.workItemId !== workItemId) throw createAgentRunIntegrityError()
     // The run takes its place in the index order, newest start first, so the page and its cursor agree
     // with the pages after it. A resume starts after the run it resumes, so the newest run comes first.
@@ -2619,6 +2672,63 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       recordKey: runRecordKey(last.runId),
       workItemRunKey: key,
       workItemRunSortKey: workItemRunSortKey(last),
+    })
+  }
+
+  /**
+   * Re-reads the runs of one history page strongly, in the order the index listed them.
+   *
+   * One `BatchGetItem` request reads a whole page, since a page holds at most {@link maximumPageSize}
+   * runs and DynamoDB takes {@link runsPerBatchGet} keys a request, so a listing of the Work Item's
+   * runs costs about one round trip a page instead of one for every ten runs. A key the request leaves
+   * unprocessed, which DynamoDB does when the response reached its 16 MB limit or the table's
+   * throughput was exceeded, is read again after a short wait; a chunk still unread after
+   * {@link runRereadAttempts} attempts fails as retryable, since a run left unread cannot be judged
+   * against the index. Every request carries the caller's deadline, so a deadline that passes between
+   * attempts stops the re-read at the next one.
+   *
+   * The checks are the ones the strong read of each run made: a key the batch answered with no item,
+   * as a missing run row does, and a run row of another Work Item both fail the page's integrity, and
+   * each item is parsed the same way.
+   *
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param indexed - Runs as the index listed them, in the order the page keeps.
+   * @param signal - Deadline of the caller, carried to each request of the re-read.
+   * @returns The runs as the base table holds them, in the order of `indexed`.
+   * @throws AgentRunError for a Work Item whose run is missing or belongs elsewhere, and retryable
+   * `temporarily_unavailable` when keys stay unprocessed over every attempt.
+   */
+  async #rereadRunsStrongly(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    indexed: StoredAgentRun[],
+    signal: AbortSignal | undefined,
+  ): Promise<StoredAgentRun[]> {
+    const partition = createAgentRunPartition(directoryId, teamId)
+    const current = new Map<string, StoredAgentRun>()
+    for (let offset = 0; offset < indexed.length; offset += runsPerBatchGet) {
+      let keys: Record<string, unknown>[] = indexed.slice(offset, offset + runsPerBatchGet)
+        .map((run) => ({ directoryTeamId: partition, recordKey: runRecordKey(run.runId) }))
+      for (let attempt = 0; keys.length > 0; attempt += 1) {
+        if (attempt >= runRereadAttempts) throw createAgentRunStorageUnavailableError()
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, runRereadBackoffMs * 2 ** (attempt - 1)))
+        const response = await this.#sendRead(new BatchGetCommand({
+          RequestItems: { [this.#tableName]: { Keys: keys, ConsistentRead: true } },
+        }), signal)
+        for (const item of response.Responses?.[this.#tableName] ?? []) {
+          const run = parseRun(item, { directoryId, teamId })
+          current.set(run.runId, run)
+        }
+        keys = response.UnprocessedKeys?.[this.#tableName]?.Keys ?? []
+      }
+    }
+    return indexed.map((run) => {
+      const read = current.get(run.runId)
+      if (!read || read.workItemId !== workItemId) throw createAgentRunIntegrityError()
+      return read
     })
   }
 

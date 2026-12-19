@@ -1,11 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { PUBLIC_API_OPENAPI_DOCUMENT } from '@mukuroji/contracts'
-import {
-  GetCommand,
-  QueryCommand,
-  TransactWriteCommand,
-  UpdateCommand,
-} from '@aws-sdk/lib-dynamodb'
+import { BatchGetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import {
   DynamoDbAgentRunStore,
   type AgentRunDocumentClient,
@@ -68,7 +63,7 @@ function createRun(overrides: Partial<StoredAgentRun> = {}): StoredAgentRun {
  * @returns Fake client and the captured commands.
  */
 function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient['send']>> | (() => never)> = []) {
-  const commands: Array<GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand> = []
+  const commands: Parameters<AgentRunDocumentClient['send']>[0][] = []
   const client: AgentRunDocumentClient = {
     async send(command) {
       commands.push(command)
@@ -78,6 +73,16 @@ function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient
     },
   }
   return { client, commands }
+}
+
+/**
+ * Builds the response of the batch read that re-reads a history page's runs from the base table.
+ *
+ * @param items - Run items the table holds for the keys of the page.
+ * @returns The batch response of the Agent Runs table.
+ */
+function rereadResponse(items: Record<string, unknown>[]) {
+  return { Responses: { AgentRuns: items } }
 }
 
 describe('Agent Run domain', () => {
@@ -559,10 +564,98 @@ describe('DynamoDB Agent Run store', () => {
     const item = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns').createStartItems(run)[0]?.Put?.Item
     if (!item) throw new Error('The start items need a run put.')
     const closed = { ...item, state: 'finished', outcome: 'released', finishedAt: now.toISOString(), finishedBy: 'sato@example.com' }
-    const { client, commands } = createClient([{ Items: [item] }, { Item: closed }])
+    const { client, commands } = createClient([{ Items: [item] }, rereadResponse([closed])])
     const page = await new DynamoDbAgentRunStore(client, 'AgentRuns').listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
     expect(page.runs).toMatchObject([{ runId: run.runId, state: 'finished', outcome: 'released' }])
-    expect(commands[1]?.input).toMatchObject({ ConsistentRead: true, Key: { recordKey: `agent-run#${run.runId}` } })
+    // One batch read covers the whole page, strongly and by key.
+    expect(commands[1]?.input).toMatchObject({
+      RequestItems: { AgentRuns: { ConsistentRead: true, Keys: [{ directoryTeamId: 'workspace-1#team#core', recordKey: `agent-run#${run.runId}` }] } },
+    })
+  })
+
+  test('re-reads a full history page with one batch read, so a long history costs a round trip a page', async () => {
+    const builder = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns')
+    const items = Array.from({ length: 100 }, (_unused, index) => {
+      const item = builder.createStartItems(createRun({
+        runId: `run_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      }))[0]?.Put?.Item
+      if (!item) throw new Error('The start items need a run put.')
+      return item
+    })
+    const { client, commands } = createClient([{ Items: items }, rereadResponse(items)])
+    const page = await new DynamoDbAgentRunStore(client, 'AgentRuns').listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 100)
+    expect(page.runs).toHaveLength(100)
+    // The index query, one batch read of every run of the page, and the newest-run row: three requests
+    // for a page of a hundred runs, not one for every run.
+    expect(commands).toHaveLength(3)
+    const reread = commands[1]
+    if (!(reread instanceof BatchGetCommand)) throw new Error('The page must be re-read in one batch.')
+    const keys = reread.input.RequestItems?.AgentRuns?.Keys
+    expect(keys).toHaveLength(100)
+    expect(keys?.[0]).toEqual({ directoryTeamId: 'workspace-1#team#core', recordKey: `agent-run#${page.runs[0]?.runId ?? ''}` })
+  })
+
+  /**
+   * Builds the start row items of runs of `task-1` with distinct run IDs.
+   *
+   * @param count - Number of runs.
+   * @returns The run items, in run ID order.
+   */
+  function historyItems(count: number) {
+    const builder = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns')
+    return Array.from({ length: count }, (_unused, index) => {
+      const item = builder.createStartItems(createRun({
+        runId: `run_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      }))[0]?.Put?.Item
+      if (!item) throw new Error('The start items need a run put.')
+      return item
+    })
+  }
+
+  test('reads keys a history batch left unprocessed again, strongly, and keeps the index order', async () => {
+    const items = historyItems(4)
+    const [first, second, third, fourth] = items
+    if (!first || !second || !third || !fourth) throw new Error('Four runs are needed.')
+    const unprocessed = [third, second].map((item) => ({ directoryTeamId: item.directoryTeamId, recordKey: item.recordKey }))
+    const { client, commands } = createClient([
+      { Items: items },
+      { Responses: { AgentRuns: [fourth, first] }, UnprocessedKeys: { AgentRuns: { Keys: unprocessed } } },
+      rereadResponse([second, third]),
+    ])
+    const page = await new DynamoDbAgentRunStore(client, 'AgentRuns').listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
+    expect(page.runs.map((run) => run.runId)).toEqual(items.map((item) => item.runId))
+    const retry = commands[2]
+    if (!(retry instanceof BatchGetCommand)) throw new Error('The unprocessed keys must be read again in a batch.')
+    expect(retry.input.RequestItems?.AgentRuns).toEqual({ Keys: unprocessed, ConsistentRead: true })
+  })
+
+  test('fails a history read as retryable when batch keys stay unprocessed on every attempt', async () => {
+    const items = historyItems(2)
+    const keys = items.map((item) => ({ directoryTeamId: item.directoryTeamId, recordKey: item.recordKey }))
+    const unread = () => ({ UnprocessedKeys: { AgentRuns: { Keys: keys } } })
+    const { client, commands } = createClient([{ Items: items }, unread(), unread(), unread(), unread()])
+    await expect(new DynamoDbAgentRunStore(client, 'AgentRuns').listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    // The index query and three batch attempts; the fourth unread response is never asked for.
+    expect(commands.filter((command) => command instanceof BatchGetCommand)).toHaveLength(3)
+  })
+
+  test('fails history integrity when the batch has no row for a listed run or a row of another Work Item', async () => {
+    const items = historyItems(2)
+    const [first, second] = items
+    if (!first || !second) throw new Error('Two runs are needed.')
+    /**
+     * Lists the Work Item's runs when the batch read answers with the given run rows.
+     *
+     * @param answered - Run rows the batch read returns.
+     * @returns The listing.
+     */
+    const list = (answered: Record<string, unknown>[]) => new DynamoDbAgentRunStore(
+      createClient([{ Items: items }, rereadResponse(answered)]).client,
+      'AgentRuns',
+    ).listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
+    await expect(list([first])).rejects.toThrow('Agent Run records are inconsistent.')
+    await expect(list([first, { ...second, workItemId: 'task-2' }])).rejects.toThrow('Agent Run records are inconsistent.')
   })
 
   test('puts the strongly read newest run first when the history index has not caught up', async () => {
@@ -576,13 +669,13 @@ describe('DynamoDB Agent Run store', () => {
     const latestItem = latestPut?.Put?.Item
     if (!olderItem || !newerItem || !latestItem) throw new Error('The start items need run and newest-run puts.')
     // The index returns only the older run; the newest-run row names the newer one.
-    const responses = () => [{ Items: [olderItem] }, { Item: olderItem }, { Item: latestItem }, { Item: newerItem }]
+    const responses = () => [{ Items: [olderItem] }, rereadResponse([olderItem]), { Item: latestItem }, { Item: newerItem }]
     const full = await new DynamoDbAgentRunStore(createClient(responses()).client, 'AgentRuns')
       .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
     expect(full.runs.map((run) => [run.runId, run.outcome])).toEqual([[newer.runId, 'failed'], [older.runId, 'paused']])
     expect(full.nextCursor).toBeUndefined()
     // A full page keeps its size and continues after the newest run, so the older one comes next.
-    const { client, commands } = createClient([...responses(), { Items: [olderItem] }, { Item: olderItem }])
+    const { client, commands } = createClient([...responses(), { Items: [olderItem] }, rereadResponse([olderItem])])
     const reader = new DynamoDbAgentRunStore(client, 'AgentRuns')
     const first = await reader.listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 1)
     expect(first.runs.map((run) => run.runId)).toEqual([newer.runId])
@@ -602,12 +695,12 @@ describe('DynamoDB Agent Run store', () => {
     const latestItem = latestPut?.Put?.Item
     if (!earlierItem || !laterItem || !latestItem) throw new Error('The start items need run and newest-run puts.')
     // The index returns only the later run; the newest-run row names the run that started earlier.
-    const responses = () => [{ Items: [laterItem] }, { Item: laterItem }, { Item: latestItem }, { Item: earlierItem }]
+    const responses = () => [{ Items: [laterItem] }, rereadResponse([laterItem]), { Item: latestItem }, { Item: earlierItem }]
     const full = await new DynamoDbAgentRunStore(createClient(responses()).client, 'AgentRuns')
       .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
     expect(full.runs.map((run) => run.runId)).toEqual([later.runId, earlier.runId])
     // A page of one keeps the index order, and its cursor continues with the earlier run instead of skipping the later one.
-    const { client, commands } = createClient([...responses(), { Items: [earlierItem] }, { Item: earlierItem }])
+    const { client, commands } = createClient([...responses(), { Items: [earlierItem] }, rereadResponse([earlierItem])])
     const reader = new DynamoDbAgentRunStore(client, 'AgentRuns')
     const first = await reader.listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 1)
     expect(first.runs.map((run) => run.runId)).toEqual([later.runId])
