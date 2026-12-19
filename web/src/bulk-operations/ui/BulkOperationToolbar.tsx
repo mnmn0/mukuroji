@@ -1,7 +1,8 @@
-import type {
-  BulkOperation,
-  BulkOperationPreview,
-  BulkOperationRequest,
+import {
+  BULK_OPERATION_MAX_ITEMS,
+  type BulkOperation,
+  type BulkOperationPreview,
+  type BulkOperationRequest,
 } from '@mukuroji/contracts'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { MessageKey } from '../../shared/i18n/i18n'
@@ -219,9 +220,26 @@ export function BulkOperationToolbar({
   // or an undo may each change Work Items on the server before its answer comes back.
   const sendingKept = keepUnconfirmedApply && busyState !== undefined && busyState !== 'preview'
   const guardingApply = unconfirmedApply || sendingKept
-  useEffect(() => {
-    onUnconfirmedApplyChange?.(guardingApply)
-  }, [guardingApply, onUnconfirmedApplyChange])
+  /**
+   * Keeps or drops the unconfirmed apply and tells the owning page whether to keep guarding it.
+   *
+   * @param next - Whether an apply whose answer never arrived is still kept.
+   */
+  const markUnconfirmedApply = useCallback((next: boolean) => {
+    setUnconfirmedApply(next)
+    onUnconfirmedApplyChange?.(next)
+  }, [onUnconfirmedApplyChange])
+  /** Tells the owning page that a kept request is on its way, before its answer can arrive. */
+  const markKeptSending = () => {
+    if (keepUnconfirmedApply) onUnconfirmedApplyChange?.(true)
+  }
+  /**
+   * Tells the owning page, once a kept retry or undo has settled, that only an unconfirmed apply
+   * still needs guarding; these requests leave the unconfirmed apply as it was.
+   */
+  const markKeptSettled = () => {
+    if (keepUnconfirmedApply) onUnconfirmedApplyChange?.(unconfirmedApply)
+  }
   useEffect(() => {
     if (!guardingApply) return undefined
     /** Asks the browser to confirm leaving the page. */
@@ -262,8 +280,8 @@ export function BulkOperationToolbar({
     setPreviewedRequest(undefined)
     setOperation(undefined)
     setErrorMessage(undefined)
-    setUnconfirmedApply(false)
-  }, [setUnconfirmedApply])
+    markUnconfirmedApply(false)
+  }, [markUnconfirmedApply])
 
   /** Dismisses preview state and cancels an accepted action that has not applied. */
   const closeReview = useCallback(() => {
@@ -336,7 +354,7 @@ export function BulkOperationToolbar({
       setPreviewedRequest(request)
       setPreview(nextPreview)
       setOperation(undefined)
-      setUnconfirmedApply(false)
+      markUnconfirmedApply(false)
       if (!nextPreview.canApply && activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           kind: 'preview-rejected',
@@ -379,13 +397,14 @@ export function BulkOperationToolbar({
     }
 
     setBusyState('apply')
+    markKeptSending()
     setErrorMessage(undefined)
     try {
       const nextOperation = await onApply(previewedRequest, activePreview)
       setOperation(nextOperation)
       // A running answer may come from a concurrent send of the same request that has not settled
       // yet; if that send stops, only sending this request again lets the server settle it.
-      setUnconfirmedApply(keepUnconfirmedApply && nextOperation.status === 'running')
+      markUnconfirmedApply(keepUnconfirmedApply && nextOperation.status === 'running')
       if (activeTaskActionRequest) {
         onTaskActionOperationComplete?.(activeTaskActionRequest, nextOperation)
         setActiveTaskActionRequest(undefined)
@@ -398,7 +417,7 @@ export function BulkOperationToolbar({
       // unconfirmed even when refused, as the server checks the session and permissions before it
       // looks for a saved operation, so the first send may still have been saved. Any other
       // failure may have been saved without its answer.
-      setUnconfirmedApply(error instanceof BulkOperationNotSentError
+      markUnconfirmedApply(error instanceof BulkOperationNotSentError
         ? unconfirmedApply
         : keepUnconfirmedApply && (unconfirmedApply || !isAnsweredRefusal(error)))
       if (activeTaskActionRequest) {
@@ -424,6 +443,7 @@ export function BulkOperationToolbar({
     if (onBeforeMutation && !onBeforeMutation({ kind: 'retry', operation })) return
 
     setBusyState('retry')
+    markKeptSending()
     setErrorMessage(undefined)
     try {
       const nextOperation = await onRetry(operation.id, operation)
@@ -433,6 +453,7 @@ export function BulkOperationToolbar({
       setErrorMessage(toBulkErrorMessage(error, t))
     } finally {
       setBusyState(undefined)
+      markKeptSettled()
     }
   }
 
@@ -445,14 +466,17 @@ export function BulkOperationToolbar({
     if (onBeforeMutation && !onBeforeMutation({ kind: 'resume', operation, request: previewedRequest })) return
 
     setBusyState('resume')
+    markKeptSending()
     setErrorMessage(undefined)
     try {
       const nextOperation = await onApply(previewedRequest, preview, operation)
       setOperation(nextOperation)
-      if (keepUnconfirmedApply) setUnconfirmedApply(nextOperation.status === 'running')
+      if (keepUnconfirmedApply) markUnconfirmedApply(nextOperation.status === 'running')
       onOperationComplete?.(nextOperation)
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
+      // A resume that failed leaves the unconfirmed apply as it was.
+      markKeptSettled()
     } finally {
       setBusyState(undefined)
     }
@@ -469,6 +493,7 @@ export function BulkOperationToolbar({
     if (onBeforeMutation && !onBeforeMutation({ kind: 'undo', operation })) return
 
     setBusyState('undo')
+    markKeptSending()
     setErrorMessage(undefined)
     try {
       const nextOperation = await onUndo(undoToken, operation)
@@ -478,6 +503,7 @@ export function BulkOperationToolbar({
       setErrorMessage(toBulkErrorMessage(error, t))
     } finally {
       setBusyState(undefined)
+      markKeptSettled()
     }
   }
 
@@ -502,6 +528,11 @@ export function BulkOperationToolbar({
         <span className="workbench-badge-primary" data-testid="bulk-selected-count">
           {t('bulk.selectedCount').replace('{count}', String(selectedItems.length))}
         </span>
+        {selectedItems.length > BULK_OPERATION_MAX_ITEMS ? (
+          <p className="basis-full text-sm font-semibold text-fg-amber-800" data-testid="bulk-too-many" role="status">
+            {t('bulk.tooManySelected').replaceAll('{max}', String(BULK_OPERATION_MAX_ITEMS))}
+          </p>
+        ) : null}
         {/* Moving needs a Project to move to, so it is not offered when there is none. */}
         {(['edit', 'move', 'assign', 'archive'] as const).filter((candidate) => candidate !== 'move' || projectOptions.length > 0).map((candidate) => (
           <button
@@ -687,7 +718,8 @@ function createBulkOperationRequest(
   editValue: string,
   moveProjectId: string,
 ): BulkOperationRequest | undefined {
-  if (selectedItems.length === 0) {
+  // The server takes at most this many Work Items in one change, so a larger selection is not sent.
+  if (selectedItems.length === 0 || selectedItems.length > BULK_OPERATION_MAX_ITEMS) {
     return undefined
   }
 

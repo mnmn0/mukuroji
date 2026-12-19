@@ -1,4 +1,4 @@
-import { AUTOMATION_SCHEMA_VERSION } from '@mukuroji/contracts'
+import { AUTOMATION_SCHEMA_VERSION, BULK_OPERATION_MAX_ITEMS } from '@mukuroji/contracts'
 import type { BulkOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createTranslator } from '../../shared/i18n/i18n'
@@ -128,6 +128,29 @@ export default meta
 
 /** Bulk operation toolbar Story の型です。 */
 type Story = StoryObj<typeof meta>
+
+/** More Work Items than the server takes in one change are selected, so the review waits for fewer. */
+const tooManySelected: BulkOperationSelection[] = Array.from({ length: BULK_OPERATION_MAX_ITEMS + 1 }, (_, index) => ({
+  expectedRevision: 1,
+  label: `Plan line ${index + 1}`,
+  selectionKey: `refero:core-team:line-${index + 1}`,
+  teamId: 'core-team',
+  workItemId: `line-${index + 1}`,
+}))
+
+/** A selection over the server's limit explains the limit and does not offer a review. */
+export const TooManySelected: Story = {
+  args: {
+    selectedItems: tooManySelected,
+    taskActionRequest: { actionId: 'archive', projectId: 'refero', requestId: 1 },
+    visibleItems: tooManySelected,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('bulk-too-many')).toBeInTheDocument()
+    await expect(canvas.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+  },
+}
 
 /** Success、conflict、retryable failure が混在する結果です。 */
 export const PartialFailure: Story = {
@@ -259,12 +282,15 @@ export const KeptRetryOnItsWay: Story = {
   args: {
     keepUnconfirmedApply: true,
     onRetry: () => new Promise<BulkOperation>(() => undefined),
+    onUnconfirmedApplyChange: fn(),
   },
-  play: async ({ canvasElement }) => {
+  play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement)
     await reviewAndApply(canvas)
     await userEvent.click(await canvas.findByRole('button', { name: /^Retry/ }))
     await expect(canvas.getByRole('button', { name: 'Close' })).toBeDisabled()
+    // The page is told as the retry leaves, so leaving asks first while it is on its way.
+    await expect(args.onUnconfirmedApplyChange).toHaveBeenLastCalledWith(true)
   },
 }
 

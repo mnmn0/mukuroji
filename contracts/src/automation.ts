@@ -1296,6 +1296,9 @@ export type BulkReassignMemberAction = {
 /** Bulk operation で適用できる action です。 */
 export type BulkOperationAction = BulkEditAction | BulkMoveAction | BulkArchiveAction | BulkReassignMemberAction
 
+/** 1つの Bulk operation に含められる Work Item の上限です。 */
+export const BULK_OPERATION_MAX_ITEMS = 100
+
 /** Bulk preview/apply の共通 request です。 */
 export type BulkOperationRequest = {
   /** 対象 Workspace ID です。 */
