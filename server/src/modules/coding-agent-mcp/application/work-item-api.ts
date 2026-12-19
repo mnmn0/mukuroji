@@ -260,9 +260,10 @@ export interface AgentWorkItemApi {
   /**
    * Reads one run.
    * @param runId - Run identifier.
+   * @param signal - Gives the read up once aborted, for a caller that bounds its own wait for it.
    * @returns The run.
    */
-  getRun(runId: string): Promise<AgentRunRecord>
+  getRun(runId: string, signal?: AbortSignal): Promise<AgentRunRecord>
   /**
    * Extends a run lease.
    * @param runId - Run identifier.
@@ -286,9 +287,10 @@ export interface AgentWorkItemApi {
   agentSettings(): Promise<AgentSettingsRecord>
   /**
    * Reads only the Team's tasks whose AI cost reached their limit (ADR 0149), without the run settings.
+   * @param signal - Gives the read up once aborted, for a caller that bounds its own wait for it.
    * @returns Task IDs; empty from a server older than the limit or the agent context.
    */
-  costLimitedWorkItemIds(): Promise<string[]>
+  costLimitedWorkItemIds(signal?: AbortSignal): Promise<string[]>
   /**
    * Reads the acceptance criteria of a task.
    * @param id - Task ID.

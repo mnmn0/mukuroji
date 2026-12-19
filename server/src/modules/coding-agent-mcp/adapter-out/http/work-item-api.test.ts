@@ -177,6 +177,23 @@ test('reads the cost-limited tasks from agent-context alone, and none from an ol
     { status: 404, code: 'not_found', retryable: false }, { status: 404 },
   ))
   expect(await older.costLimitedWorkItemIds()).toEqual([])
+
+  // A caller that bounds its own wait, such as a report building the cost limit notice, hands the read a
+  // signal; it reaches the request, so the read is given up and fails as retryable instead of holding the
+  // caller until the request's own 15 second timeout.
+  const bounded = createAgentWorkItemApi(config, async (_url, init) => {
+    const signal = init.signal ?? undefined
+    if (signal === undefined) throw new Error('The request carries no signal.')
+    if (signal.aborted) throw signal.reason
+    return await new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  })
+  const lookup = new AbortController()
+  setTimeout(() => lookup.abort(), 10)
+  await expect(bounded.costLimitedWorkItemIds(lookup.signal)).rejects.toMatchObject({ code: 'transport', retryable: true })
+  // The run the notice reads next carries the same bound, which is already spent here.
+  await expect(bounded.getRun('run-1', lookup.signal)).rejects.toMatchObject({ code: 'transport', retryable: true })
 })
 
 test('reads acceptance criteria from their endpoint and treats an older server as having none', async () => {

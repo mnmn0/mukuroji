@@ -421,6 +421,37 @@ describe('agent task lifecycle', () => {
     expect(unreadable).not.toHaveProperty('costLimitNotice')
   })
 
+  test('confirms a saved report without the notice when the AI cost limit is not read within its bound (ADR 0149)', async () => {
+    let givenUp = false
+    const { api } = fixture([task('one')], {
+      /**
+       * Answers only once the notice's own bound gives the read up, like an agent context read that
+       * outlasts it, and then fails the way the API port reports a request it gave up.
+       *
+       * @param signal - Bound of the notice's reads.
+       * @returns Never; it rejects as retryable once the bound aborts the read.
+       */
+      async costLimitedWorkItemIds(signal?: AbortSignal) {
+        return await new Promise<string[]>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            givenUp = true
+            reject(new AgentTaskError('transport', 'The API request failed or timed out.', true))
+          }, { once: true })
+        })
+      },
+    })
+    const service = createAgentTasks(api, baseScope, 20)
+    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000701')
+    if (!('run' in started)) throw new Error('start_task must return a run.')
+    const askedAt = Date.now()
+    const saved = await service.report('one', { message: 'Halfway' }, '00000000-0000-4000-8000-000000000702', started.run.runId)
+    // The report is saved before the limit is read, so the agent's confirmation does not wait for it.
+    expect(saved).toMatchObject({ report: { sequence: 1 } })
+    expect(saved).not.toHaveProperty('costLimitNotice')
+    expect(givenUp).toBe(true)
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+  })
+
   test('offers a paused started task for resume before new work and resumes it with a linked run', async () => {
     const rows = [task('paused', { priority: 'low' }), task('fresh', { priority: 'high' })]
     const { service, records } = fixture(rows, {

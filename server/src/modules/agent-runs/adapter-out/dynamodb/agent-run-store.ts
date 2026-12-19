@@ -510,15 +510,18 @@ export interface AgentRunStore {
     extraItems: readonly AgentRunTransactItem[],
   ): Promise<WorkItemAgentCostLimit>
   /**
-   * Replaces the Project recorded with a mark that is still at the given limit, so the record follows a
-   * Work Item that moved after it was marked. Visibility never reads this record. Nothing is written
-   * when the mark has moved since it was read.
+   * Replaces the Project recorded with a mark that is still at the given limit and still records the
+   * Project the caller read, so the record follows a Work Item that moved after it was marked.
+   * Visibility never reads this record. Nothing is written when the mark or the recorded Project has
+   * moved since it was read, which keeps a write the caller stopped waiting for from setting a Project
+   * that a later check recorded back to the one before the move (ADR 0149).
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
    * @param reachedLimitMicroUsd - Limit of the mark as it was read.
+   * @param expectedProjectId - Project the row recorded when it was read, or undefined when it recorded none.
    * @param projectId - Project the Work Item is assigned to now, or undefined when it has none.
-   * @returns Resolves once the Project is recorded or the mark is found to have moved.
+   * @returns Resolves once the Project is recorded or the row is found to have moved.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   recordWorkItemCostLimitProject(
@@ -526,6 +529,7 @@ export interface AgentRunStore {
     teamId: string,
     workItemId: string,
     reachedLimitMicroUsd: number,
+    expectedProjectId: string | undefined,
     projectId: string | undefined,
   ): Promise<void>
   /**
@@ -2501,6 +2505,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     teamId: string,
     workItemId: string,
     reachedLimitMicroUsd: number,
+    expectedProjectId: string | undefined,
     projectId: string | undefined,
   ): Promise<void> {
     try {
@@ -2508,11 +2513,17 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         TableName: this.#tableName,
         Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
         UpdateExpression: projectId === undefined ? 'REMOVE #projectId' : 'SET #projectId = :projectId',
-        // A mark placed meanwhile records the Project itself, so this write gives way to it.
-        ConditionExpression: '#reached = :limit',
+        // A mark placed meanwhile records the Project itself, so this write gives way to it. The
+        // recorded Project must also still be the one this caller read: the write carries no deadline,
+        // so a caller that stopped waiting for it may leave it in flight while a later check records the
+        // Work Item's newer Project, and without this it could land afterwards with the older one.
+        ConditionExpression: expectedProjectId === undefined
+          ? '#reached = :limit AND attribute_not_exists(#projectId)'
+          : '#reached = :limit AND #projectId = :expectedProjectId',
         ExpressionAttributeNames: { '#reached': 'reachedLimitMicroUsd', '#projectId': 'projectId' },
         ExpressionAttributeValues: {
           ':limit': reachedLimitMicroUsd,
+          ...(expectedProjectId === undefined ? {} : { ':expectedProjectId': expectedProjectId }),
           ...(projectId === undefined ? {} : { ':projectId': projectId }),
         },
       }))
