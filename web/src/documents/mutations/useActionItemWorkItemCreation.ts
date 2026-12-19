@@ -215,6 +215,16 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       if (error instanceof DocumentsApiError && error.code === 'DocumentRelationSourceMissing') {
         throw new ActionItemWorkItemError('item-gone')
       }
+      // The Work Item was deleted before it was linked, whether the target check or the backlink
+      // write found it gone. It is forgotten, so the next attempt converts the item again and
+      // takes the Work Item the server holds for it now.
+      if (
+        error instanceof DocumentsApiError &&
+        (error.code === 'InvalidDocumentRelationTarget' || error.code === 'DocumentRelationTargetDeleted')
+      ) {
+        forgetUnlinked(key, session)
+        throw new ActionItemWorkItemError('link')
+      }
       // Edit access was taken away after the read; the Work Item is kept for a link once it is back.
       if (error instanceof DocumentsApiError && error.code === 'DocumentEditDenied') {
         throw new ActionItemWorkItemError('read-only')

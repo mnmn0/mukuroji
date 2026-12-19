@@ -1,38 +1,21 @@
-import type { DocumentDetail, DocumentRelation } from '@mukuroji/contracts'
+import type {
+  ChecklistItemWorkItemSource,
+  DocumentDetail,
+  DocumentRelation,
+  DocumentWorkItemSource,
+  WhiteboardNoteWorkItemSource,
+} from '@mukuroji/contracts'
+
+export type { DocumentWorkItemSource }
 
 const checklistItemRelationPrefix = 'checklist-item:'
 const whiteboardNoteRelationPrefix = 'whiteboard-note:'
 
-/**
- * Document checklist item a Work Item is created from.
- */
-export type ChecklistItemSource = {
-  /** Discriminates checklist items from Whiteboard notes. */
-  kind: 'checklist-item'
-  /** Document that contains the item. */
-  documentId: string
-  /** Checklist block that contains the item. */
-  blockId: string
-  /** Checklist item ID inside the block. */
-  itemId: string
-}
+/** Document checklist item a Work Item is created from. */
+export type ChecklistItemSource = ChecklistItemWorkItemSource
 
-/**
- * Whiteboard sticky note a Work Item is created from.
- */
-export type WhiteboardNoteSource = {
-  /** Discriminates Whiteboard notes from checklist items. */
-  kind: 'whiteboard-note'
-  /** Whiteboard Document that contains the note. */
-  documentId: string
-  /** Note object ID inside the Whiteboard. */
-  objectId: string
-}
-
-/**
- * Document element a Work Item is created from and linked back to.
- */
-export type DocumentWorkItemSource = ChecklistItemSource | WhiteboardNoteSource
+/** Whiteboard sticky note a Work Item is created from. */
+export type WhiteboardNoteSource = WhiteboardNoteWorkItemSource
 
 /**
  * Values the author confirmed for a Work Item created from a checklist item.
