@@ -24,7 +24,6 @@ import {
   type EnterpriseIdentitySnapshot,
   type EnterprisePermissionId,
   type NotificationMessage,
-  type OrgStructure,
   type TriageEntry,
 } from '@mukuroji/contracts'
 import type { DocumentProjectRole, GetDocumentRequest } from '../../../documents'
@@ -40,11 +39,7 @@ import {
 } from '../../../request-intake'
 import { isWorkspaceMemberRowActive } from '../../../workspace-access'
 import { isCanonicalWorkItemRecord, workItemScheduleInstantToLocalDate } from '../../../work-items'
-import {
-  createOrgStructureKey,
-  isOrgStructureItem,
-  readStoredOrgStructure,
-} from '../../../directory'
+import type { ProjectDirectoryClient } from '../../../directory'
 import {
   evaluateEnterpriseAccess,
   expandEnterpriseOrgUnitScopes,
@@ -275,6 +270,13 @@ export interface CollaborationProjectionDependencies {
   realtime: CollaborationRealtimePublisher
   /** Optional authoritative Enterprise Identity reader for cadence authorization. */
   enterpriseIdentity?: Pick<EnterpriseIdentityReadCapability, 'getSnapshot'>
+  /**
+   * Reads the Workspace's OrgUnit tree to resolve OrgUnit-scoped Enterprise roles into the Team
+   * scopes request authorization sees (ADR 0097); without it an OrgUnit-scoped manager is dropped
+   * from a Work Item AI cost limit notice, which ADR 0149 allows because the notice may reach
+   * fewer recipients than the limit endpoint authorizes but never more.
+   */
+  orgStructure?: Pick<ProjectDirectoryClient, 'getOrgStructure'>
   /** Revalidates timesheet reminders; without it every timesheet reminder is dropped. */
   timesheetReminders?: TimesheetReminderRevalidator
   /** Revalidates weekly report reminders; without it every weekly report reminder is dropped. */
@@ -1056,6 +1058,7 @@ async function processRecord(
     directoryItems,
     dependencies.enterpriseIdentity,
     enterpriseSnapshotCache,
+    dependencies.orgStructure,
   )
   const eligibleCandidates = (
     await Promise.all(
@@ -2514,27 +2517,6 @@ async function readBudgetThresholdEnterpriseManagers(
 }
 
 /**
- * Reads the Workspace's OrgUnit tree and Team memberships from its sidecar directory partition.
- *
- * @param workspaceId - Workspace whose structure is read.
- * @returns The structure, or undefined before the first save.
- * @throws TypeError when the stored row names another Workspace, leaving the record retryable
- * rather than silently dropping an OrgUnit manager from the delivery.
- */
-async function readProjectionOrgStructure(workspaceId: string): Promise<OrgStructure | undefined> {
-  const result = await documentClient.send(new GetCommand({
-    TableName: requireEnv('PROJECT_DIRECTORY_TABLE_NAME'),
-    Key: createOrgStructureKey(workspaceId),
-    ConsistentRead: true,
-  }))
-  if (result.Item === undefined) return undefined
-  if (!isOrgStructureItem(result.Item, workspaceId)) {
-    throw new TypeError('The stored OrgUnit structure row does not belong to the Workspace.')
-  }
-  return readStoredOrgStructure(result.Item)
-}
-
-/**
  * Reads the Enterprise state a Work Item AI cost limit notice is authorized against, with its OrgUnit
  * scopes replaced by the Team scopes of their subtree (ADR 0097), as request authorization resolves
  * them before the limit endpoint evaluates them. Without it a manager who holds the Team only through
@@ -2542,10 +2524,15 @@ async function readProjectionOrgStructure(workspaceId: string): Promise<OrgStruc
  * this event type is resolved, so no other notification's delivery changes, and the structure is read
  * only while an OrgUnit scope exists.
  *
+ * A deployment without the OrgUnit reader keeps the unresolved snapshot, in which an OrgUnit scope
+ * authorizes nothing, so such a manager is dropped. ADR 0149 accepts a notice that reaches fewer
+ * recipients than the limit endpoint authorizes, never more.
+ *
  * @param event - Projected event.
  * @param directoryItems - Current Project Directory rows, which name the active Teams.
  * @param enterpriseIdentity - Enterprise state reader, when the deployment has one.
  * @param enterpriseSnapshotCache - Snapshots already read, by Workspace.
+ * @param orgStructureReader - OrgUnit tree reader, when the deployment has one.
  * @returns The resolved snapshot, or undefined when the recipient check should read its own.
  */
 async function readCostLimitEnterpriseScopeSnapshot(
@@ -2553,8 +2540,13 @@ async function readCostLimitEnterpriseScopeSnapshot(
   directoryItems: ProjectDirectoryItem[],
   enterpriseIdentity: Pick<EnterpriseIdentityReadCapability, 'getSnapshot'> | undefined,
   enterpriseSnapshotCache: Map<string, Promise<EnterpriseIdentitySnapshot>>,
+  orgStructureReader: Pick<ProjectDirectoryClient, 'getOrgStructure'> | undefined,
 ): Promise<EnterpriseIdentitySnapshot | undefined> {
-  if (event.eventType !== AGENT_RUN_COST_LIMIT_REACHED_EVENT_TYPE || !enterpriseIdentity) return undefined
+  if (
+    event.eventType !== AGENT_RUN_COST_LIMIT_REACHED_EVENT_TYPE ||
+    !enterpriseIdentity ||
+    !orgStructureReader
+  ) return undefined
   let snapshotPromise = enterpriseSnapshotCache.get(event.workspaceId)
   if (!snapshotPromise) {
     snapshotPromise = enterpriseIdentity.getSnapshot(event.workspaceId)
@@ -2564,7 +2556,7 @@ async function readCostLimitEnterpriseScopeSnapshot(
   if (snapshot.workspaceId !== event.workspaceId) return undefined
   const entries = [...snapshot.roleAssignments, ...snapshot.groupMappings]
   if (!entries.some((entry) => entry.scope.kind === 'org-unit')) return undefined
-  const orgStructure = await readProjectionOrgStructure(event.workspaceId)
+  const orgStructure = await orgStructureReader.getOrgStructure(event.workspaceId, true)
   const activeTeamIds = new Set(directoryItems.flatMap((item) =>
     item.entryType === 'team' && typeof item.teamId === 'string' && !item.archivedAt ? [item.teamId] : []
   ))
@@ -3413,6 +3405,9 @@ async function readNotificationCognitoGroups(username: string): Promise<string[]
  * @param readDocument - Permission-filtered Documents reader; missing capability denies document delivery.
  * @param readTriage - Current permission-safe Triage reader; missing capability denies Triage delivery.
  * @param readApproval - Current approval/file reader; missing capability denies approval delivery.
+ * @param orgStructure - OrgUnit tree reader; missing capability drops an OrgUnit-scoped manager from
+ * a Work Item AI cost limit notice, which ADR 0149 allows because the notice may reach fewer
+ * recipients than the limit endpoint authorizes but never more.
  * @returns Whether the notification's recipient still has access.
  */
 export async function authorizeNotificationDelivery(
@@ -3423,6 +3418,7 @@ export async function authorizeNotificationDelivery(
   readDocument?: (request: GetDocumentRequest) => Promise<unknown>,
   readTriage?: (workspaceId: string, teamId: string, entryId: string) => Promise<Pick<TriageEntry, 'permission' | 'retention' | 'projectId' | 'ownerUserId'>>,
   readApproval?: ApprovalNotificationReader,
+  orgStructure?: Pick<ProjectDirectoryClient, 'getOrgStructure'>,
 ): Promise<boolean> {
   if (cache.expiresAt <= Date.now()) {
     cache.directories.clear()
@@ -3578,7 +3574,9 @@ export async function authorizeNotificationDelivery(
   return isEligibleRecipient(
     refreshed, memberKey, directory,
     new Map<string, Promise<boolean>>(), enterpriseIdentity, cache.enterpriseSnapshots,
-    await readCostLimitEnterpriseScopeSnapshot(refreshed, directory, enterpriseIdentity, cache.enterpriseSnapshots),
+    await readCostLimitEnterpriseScopeSnapshot(
+      refreshed, directory, enterpriseIdentity, cache.enterpriseSnapshots, orgStructure,
+    ),
     true, readApproval,
   )
 }
