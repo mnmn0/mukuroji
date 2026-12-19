@@ -278,8 +278,11 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
       if (isSameSettingsSave(receipt, update)) return structuredClone(receipt.settings)
       throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different settings save.')
     }
-    const current = await this.getSettings(directoryId, teamId)
-    if (current.revision !== update.expectedRevision) {
+    // No await between the receipt and revision checks and the write, so concurrent saves see each
+    // other, as the conditional update of the DynamoDB store does. The Workspace defaults the resolved
+    // settings apply do not change the revision, so the saved row's own revision decides.
+    const currentRevision = this.state.settings.get(settingsKey)?.revision ?? 0
+    if (currentRevision !== update.expectedRevision) {
       throw new AgentRunError('conflict', 'Agent settings changed. Reload them before saving.', { pointer: '/expectedRevision' })
     }
     const settings = createSavedAgentSettings(teamId, update, actorMemberKey, now)

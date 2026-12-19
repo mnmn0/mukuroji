@@ -2159,16 +2159,56 @@ describe('Agent Run reports', () => {
     const { store, report } = configureReport()
     const usage = new InMemoryAgentRunUsageStore()
     /**
-     * Fails like an unavailable usage table.
+     * Fails while the first page is fetched, like an unavailable usage table, rather than when the
+     * iterator is made, which is how the store's own pages fail.
      *
-     * @returns Never; always throws.
+     * @yields Nothing; the first page fetch throws.
      */
-    usage.readMemberCostPages = () => {
+    usage.readMemberCostPages = async function* () {
+      // Nothing is served: the body runs when the first page is fetched, and fails there.
+      yield* []
       throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
     }
     setTestAppDependencies({ agentRunUsage: usage })
     limitTeamCost(store, 5_000_000)
-    expect(await report({ message: 'Tests pass' }, 'report-unread-cost')).toMatchObject({ report: { sequence: 1 } })
+    const warnings: unknown[][] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args) }
+    try {
+      expect(await report({ message: 'Tests pass' }, 'report-unread-cost')).toMatchObject({ report: { sequence: 1 } })
+    } finally {
+      console.warn = originalWarn
+    }
+    // The report has committed, so the failed read is only logged, without any amount, and no mark is placed.
+    expect(warnings.flat()).toContain('The Work Item AI cost limit could not be checked after an Agent Run report.')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('warns instead of failing when the settings read of a report\'s cost check throws at once (ADR 0149)', async () => {
+    const { store } = configureReport()
+    limitTeamCost(store, 5_000_000)
+    /**
+     * Fails before it ever returns a promise, as a reader that validates its arguments would.
+     *
+     * @returns Never; always throws.
+     */
+    const readSettings = (): never => {
+      throw new Error('The Team Agent settings could not be read.')
+    }
+    const warnings: unknown[][] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args) }
+    try {
+      // The reader is called inside the check's promise chain, so a throw of this kind takes the same
+      // warning path as a rejection instead of escaping and failing the committed report.
+      await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
+        workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' }, readSettings,
+      ))
+    } finally {
+      console.warn = originalWarn
+    }
+    expect(warnings.flat()).toContain('The Work Item AI cost limit could not be checked after an Agent Run report.')
+    expect(warnings.flat()).not.toContain('The Work Item AI cost limit check after an Agent Run report ran past its deadline.')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
@@ -2198,6 +2238,26 @@ describe('Agent Run reports', () => {
       await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
       expect(announcements).toHaveLength(1)
     })
+  })
+
+  test('replays a report for a caller who could not send a new one, and marks nothing with it (ADR 0149)', async () => {
+    const { store, held, service, projectOptions } = configureReport()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage })
+    await usage.recordBatch(workspaceId, held.assigneeUserId, 'spent', [createUsageBucket(held, 5_000_000)])
+    limitTeamCost(store, 5_000_000)
+
+    // The Work Item was reassigned while the run stayed active, so a new report of it is refused. The
+    // stored response of the report that was sent is still replayed, and changes nothing.
+    projectOptions.detailAssigneeUserId = 'other@example.com'
+    await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // Once the Work Item is the caller's again, a new report would be taken, so the same replay checks
+    // the cost and places the mark.
+    projectOptions.detailAssigneeUserId = held.assigneeUserId
+    await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
   })
 
   test('stops waiting for a report\'s cost check at its deadline and reads no page after it (ADR 0149)', async () => {
@@ -6109,20 +6169,35 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // In the order the runs are listed, newest first, which is the order the progress row keeps.
     const runs = [...newer, earlier]
     const readInstances: string[] = []
+    const servedInstances: string[] = []
     let readsInCheck = 0
     /**
-     * Serves one page that leaves nothing to read, slowly once two runs of the check were read, so the
-     * check's deadline passes while runs are still unread.
+     * Serves one page that leaves nothing to read for the first two runs of each check, and answers
+     * nothing for the runs after them until the check's deadline gives the query up, so a page served
+     * after the deadline can never be counted or saved.
      *
      * @param directoryId - Workspace ID.
      * @param memberKey - Member whose usage is read.
      * @param instanceIdHash - Agent instance of the run being read.
-     * @yields The run's only page.
+     * @param from - First bucket start of the range.
+     * @param until - Bucket start where the range ends.
+     * @param afterRecordKey - Sort key the read starts after.
+     * @param signal - Deadline of the check.
+     * @yields The run's only page, for the runs read before the deadline.
      */
-    usage.readMemberCostPages = async function* (directoryId: string, memberKey: string, instanceIdHash: string) {
+    usage.readMemberCostPages = async function* (
+      directoryId: string,
+      memberKey: string,
+      instanceIdHash: string,
+      from: string,
+      until: string | undefined,
+      afterRecordKey?: string,
+      signal?: AbortSignal,
+    ) {
       readsInCheck += 1
       readInstances.push(instanceIdHash)
-      if (readsInCheck > 2) await new Promise((resolve) => setTimeout(resolve, 80))
+      if (readsInCheck > 2) await hangUntilAborted(signal)
+      servedInstances.push(instanceIdHash)
       yield { costMicroUsd: 100_000 }
     }
     limitTeamCost(store, 5_000_000)
@@ -6145,15 +6220,31 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // runs read to the end of their settled ranges are counted from their checkpoints alone.
     const counting = await enforce()
     expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
-    const readByFirstCheck = readInstances.length
-    expect(readByFirstCheck).toBeLessThan(runs.length)
-    let admission: unknown = counting
+    const askedByFirstCheck = [...readInstances]
+    const servedByFirstCheck = [...servedInstances]
+    expect(servedByFirstCheck).toHaveLength(2)
+    expect(askedByFirstCheck.length).toBeGreaterThan(servedByFirstCheck.length)
+    // Only the runs whose page answered before the deadline are checkpointed; a query the deadline gave
+    // up leaves its run to the next check, however late the page it was serving would have arrived.
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toEqual(servedByFirstCheck.map((instanceIdHash) => {
+        const run = runs.find((candidate) => candidate.instanceIdHash === instanceIdHash)
+        if (run === undefined) throw new Error('A page was served for a run the Work Item does not have.')
+        return readToEndCheckpoint(run, 100_000)
+      }))
+
+    // The next check reads the run the deadline stopped again and reads none of the runs it counted.
+    let admission: unknown = await enforce()
+    const askedBySecondCheck = readInstances.slice(askedByFirstCheck.length)
+    expect(askedBySecondCheck).toContain(askedByFirstCheck[servedByFirstCheck.length])
+    for (const instanceIdHash of servedByFirstCheck) expect(askedBySecondCheck).not.toContain(instanceIdHash)
+
     for (let attempt = 0; attempt < runs.length && admission instanceof Error; attempt += 1) admission = await enforce()
     expect(admission).toMatchObject({ counted: true })
 
-    // No run was read twice, so the retries moved on instead of reading the same first pages again.
-    expect(readInstances).toHaveLength(new Set(readInstances).size)
-    expect(new Set(readInstances)).toEqual(new Set(runs.map((run) => run.instanceIdHash)))
+    // No run was served twice, so the retries moved on instead of reading the same first pages again.
+    expect(servedInstances).toHaveLength(new Set(servedInstances).size)
+    expect(new Set(servedInstances)).toEqual(new Set(runs.map((run) => run.instanceIdHash)))
     expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
       .toEqual(runs.map((run) => readToEndCheckpoint(run, 100_000)))
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
@@ -6280,6 +6371,86 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(Date.now() - latestAskedAt).toBeLessThan(1_000)
     expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
     expect(counting instanceof Error ? counting.message : '').toMatch(/still being counted/)
+  })
+
+  test('answers a start whose progress save never finishes, within the wait for that write (ADR 0149)', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0, 'started')
+    serveUsagePages([{ run: earlier, pageCosts: [100_000] }])
+    setTestAppDependencies({ transactions })
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    let saves = 0
+    /**
+     * Never answers, like a conditional update the table left in flight. The writes carry no deadline,
+     * so only the check's wait for them can end this.
+     *
+     * @returns Never; the promise stays pending.
+     */
+    store.saveWorkItemCostReadProgress = async () => {
+      saves += 1
+      return await new Promise<never>(() => undefined)
+    }
+    const askedAt = Date.now()
+    const admission = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      settings, new Date(), 10_000, 30,
+    ))
+    // The check read every run under the limit, so the run starts on that verdict without the save.
+    expect(admission).toMatchObject({ counted: true })
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+    expect(saves).toBe(1)
+  })
+
+  test('refuses a start as reached when its mark never finishes writing, within the wait for that write (ADR 0149)', async () => {
+    const { store } = await configureSpentWorkItem(5_000_000, 'started')
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const subject = { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' }
+    let marks = 0
+    /**
+     * Never answers, like a conditional update the table left in flight.
+     *
+     * @returns Never; the promise stays pending.
+     */
+    store.markWorkItemCostLimitReached = async () => {
+      marks += 1
+      return await new Promise<never>(() => undefined)
+    }
+    const askedAt = Date.now()
+    const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', subject, settings, new Date(), 10_000, 30,
+    )).catch((error: unknown) => error)
+    // The cost reached the limit whether or not the mark landed, so the run is refused all the same
+    // instead of waiting for the write until the API Lambda's own timeout.
+    expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+    expect(marks).toBe(1)
+
+    // A mark that fails before the wait runs out is told apart from one that never answered: telling
+    // people may not decide whether the Work Item is limited, so the failure is logged as a write that
+    // could not be made, not as a wait that ran out, and the run is refused as reached all the same.
+    /**
+     * Fails like throttled storage.
+     *
+     * @returns Never; always rejects.
+     */
+    store.markWorkItemCostLimitReached = async () => {
+      throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+    }
+    const warnings: unknown[][] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args) }
+    let failed: unknown
+    try {
+      failed = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+        workspaceId, 'core-team', subject, settings, new Date(), 10_000, 30,
+      )).catch((error: unknown) => error)
+    } finally {
+      console.warn = originalWarn
+    }
+    expect(failed).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(warnings.flat()).toContain('The Work Item AI cost limit mark and its notification could not be written.')
+    expect(warnings.flat()).not.toContain('The AI cost limit mark of a Work Item did not finish writing within its wait.')
   })
 })
 

@@ -41,6 +41,14 @@ const bucketsPerTransaction = 99
 /**
  * Usage bucket updates one export transaction carries next to its receipt and the late usage sequence
  * update; DynamoDB allows 100 items.
+ *
+ * A receipt is keyed `<export ID>#<chunk index>`, so this number decides which buckets a given receipt
+ * covers. Changing it changes what every receipt of an export in flight means, and a resend that crosses
+ * the change can add a bucket twice or skip one. Carrying this number in the receipt key would not help,
+ * since the other version writes a key it does not recognize and a crossing resend then adds every bucket
+ * again. So a later change to this number must either keep both versions apart for the receipt's whole
+ * lifetime ({@link AGENT_USAGE_BATCH_RECEIPT_DAYS}, with exports stopped across the switch) or change what
+ * a receipt records, such as one receipt a bucket (ADR 0149).
  */
 const usageBucketsPerTransaction = 98
 
