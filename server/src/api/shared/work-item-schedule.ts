@@ -196,6 +196,7 @@ export function rejectInternalWorkItemCreateFields(
     'authorizationConditionChecks',
     'authorizationSnapshot',
     'configurationConditionChecks',
+    'documentConversionTransactItems',
     'idempotencyResourceId',
     'idempotentIssueId',
     'idempotentRequestDigest',

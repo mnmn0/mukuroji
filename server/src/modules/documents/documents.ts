@@ -3,10 +3,14 @@ import type {
 } from './application/ports/document-ports'
 import type {
   DocumentVersionApprovalTransactWrite,
+  DocumentWorkItemConversionTransactWrite,
   DocumentWorkItemDeletionFenceTransactWrite,
 } from './adapter-out/dynamodb/dynamo-db-documents-client'
+import type { DocumentWorkItemSource } from '@mukuroji/contracts'
 import type {
+  DocumentWorkItemConversion,
   PrepareDocumentVersionApprovalRequest,
+  PrepareDocumentWorkItemConversionRequest,
   PrepareDocumentWorkItemDeletionFenceRequest,
 } from './document-types'
 
@@ -35,6 +39,27 @@ export interface DocumentClient extends DocumentApplicationClient {
   prepareVersionApprovalTransactWrite(
     request: PrepareDocumentVersionApprovalRequest,
   ): Promise<DocumentVersionApprovalTransactWrite>
+  /**
+   * Reads the Work Item a Document element was converted into (ADR 0151).
+   *
+   * @param workspaceId - Canonical Workspace ID.
+   * @param source - Checklist item or Whiteboard note.
+   * @returns The reserved Work Item, or undefined when the element was never converted.
+   */
+  findWorkItemConversion(
+    workspaceId: string,
+    source: DocumentWorkItemSource,
+  ): Promise<DocumentWorkItemConversion | undefined>
+  /**
+   * Builds the DynamoDB transaction items that reserve a Document element for the Work Item
+   * created in the same transaction (ADR 0151).
+   *
+   * @param request - Element, creator access, and the Work Item it is reserved for.
+   * @returns Adapter-specific transaction contribution, reservation put first.
+   */
+  prepareWorkItemConversionTransactWrite(
+    request: PrepareDocumentWorkItemConversionRequest,
+  ): Promise<DocumentWorkItemConversionTransactWrite>
 }
 
 export * from './application/ports/document-ports'

@@ -23,6 +23,7 @@ import type {
   WorkItemAcceptanceCriterionCreateInput,
   WorkItemAcceptanceCriterionInput,
 } from './work-item-acceptance-criteria'
+import type { DocumentWorkItemSource } from './document-work-item-sources'
 import type {
   TriageEntryEvent,
   TriagePermissionVisibility,
@@ -716,6 +717,18 @@ export type CreateWorkItemInput = {
    * Work Item の優先度です。
    */
   priority: WorkItemPriority
+}
+
+/**
+ * Body of the Web app's Work Item create (`POST /api/teams/:teamId/issues`).
+ */
+export type WebCreateWorkItemInput = CreateWorkItemInput & {
+  /**
+   * Document checklist item or Whiteboard note the Work Item is made from. It requires an
+   * Idempotency-Key. When the element was already converted, by anyone, the endpoint returns
+   * that Work Item instead of creating another (ADR 0151).
+   */
+  documentSource?: DocumentWorkItemSource
 }
 
 /**
