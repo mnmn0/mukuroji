@@ -488,7 +488,16 @@ describe('Agent dispatch options', () => {
 
 describe('Agent dispatch', () => {
   test('records the dispatch and its claim, then sends repository_dispatch without secrets', async () => {
-    const { store, sent } = configureDispatch()
+    const reservedBeforeSend: boolean[] = []
+    const { store, sent } = configureDispatch({
+      /** Checks that the reservation and its claim were written before GitHub is called. */
+      async send() {
+        const dispatchId = sent[0]?.payload['dispatchId'] ?? ''
+        const reserved = await store.getDispatch(workspaceId, 'core-team', dispatchId)
+        const claim = await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')
+        reservedBeforeSend.push(reserved?.state === 'sending' && claim?.dispatchId === dispatchId)
+      },
+    })
     const response = await postDispatch('key-1')
     expect(response.status).toBe(201)
     const body: unknown = await response.json()
@@ -496,6 +505,7 @@ describe('Agent dispatch', () => {
       dispatch: { repository: 'acme/app', state: 'dispatched' },
       actionsUrl: 'https://github.com/acme/app/actions',
     })
+    expect(reservedBeforeSend).toEqual([true])
     const dispatch = await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')
     expect(dispatch).toBeDefined()
     const dispatchId = dispatch?.dispatchId ?? ''
@@ -607,6 +617,50 @@ describe('Agent dispatch', () => {
       actionsUrl: 'https://github.com/acme/renamed-c/actions',
     })
     expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-c')
+  })
+
+  test('answers the name it read when the row cannot be read again after a concurrent rename', async () => {
+    const fixture: { currentName?: string } = {}
+    const { store } = configureDispatch(fixture)
+    expect((await postDispatch('key-1')).status).toBe(201)
+    const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
+
+    fixture.currentName = 'acme/renamed-b'
+    const commit = store.commit.bind(store)
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      // Another replay records a later name, then the row can no longer be read.
+      const key = `${workspaceId}|core-team|${dispatchId}`
+      const current = store.state.dispatches.get(key)
+      if (current) store.state.dispatches.set(key, { ...current, repository: 'acme/renamed-c' })
+      store.getDispatch = async () => {
+        throw new Error('DynamoDB is unavailable')
+      }
+      return commit(items, fenceItemCount)
+    }
+    const replay = await postDispatch('key-1')
+    expect(replay.status).toBe(201)
+    expect(await replay.json()).toMatchObject({ dispatch: { repository: 'acme/app', state: 'dispatched' } })
+  })
+
+  test('asks for a replay with the same key when a settled dispatch cannot be read back', async () => {
+    const { store } = configureDispatch()
+    expect((await postDispatch('key-1')).status).toBe(201)
+    ageDispatches(store)
+    const getDispatch = store.getDispatch.bind(store)
+    let reads = 0
+    // The replay reads the dispatch while it is still `sending`; the first request confirms it
+    // before the replay records the failure, and then the row cannot be read.
+    store.getDispatch = async (...args) => {
+      reads += 1
+      if (reads > 1) throw new Error('DynamoDB is unavailable')
+      const current = await getDispatch(...args)
+      return current ? { ...current, state: 'sending' } : undefined
+    }
+    const replay = await postDispatch('key-1')
+    expect(replay.status).toBe(409)
+    expect(await replay.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'dispatched' })
   })
 
   test('answers with GitHub\'s current name when a replay that read an older name recorded it first', async () => {
@@ -1131,6 +1185,7 @@ describe('Agent dispatch', () => {
           await Bun.sleep(5)
         },
       })
+      getTestAppDependencies().workspace.auditEvents.getEvent = async () => undefined
       const commits: Array<{ confirms: boolean, events: AuditEventV1[] }> = []
       const commit = store.commit.bind(store)
       store.commit = async (items, fenceItemCount) => {
@@ -1158,7 +1213,7 @@ describe('Agent dispatch', () => {
     const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
     process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
     try {
-      const { store, sent } = configureDispatch({ links: [link('42', 'acme/app'), link('43', 'acme/lib')] })
+      const { store, links, sent } = configureDispatch({ links: [link('42', 'acme/app'), link('43', 'acme/lib')] })
       // Audit events as the audit table keeps them: one per event ID, written only once.
       const events = new Map<string, AuditEventV1>()
       const commit = store.commit.bind(store)
@@ -1182,6 +1237,13 @@ describe('Agent dispatch', () => {
       const other = await postDispatch('key-1', { repositoryId: '43' })
       expect(other.status).toBe(409)
       expect(await other.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+      // What the key recorded answers before what the Work Item allows now.
+      const unlinked = await postDispatch('key-1', { repositoryId: '99' })
+      expect(await unlinked.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+      links.links.clear()
+      const withoutLinks = await postDispatch('key-1')
+      expect(withoutLinks.status).toBe(409)
+      expect(await withoutLinks.json()).toMatchObject({ code: 'IdempotencyKeyExpired' })
       expect(sent).toHaveLength(1)
     } finally {
       if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
@@ -1245,6 +1307,56 @@ describe('Agent dispatch', () => {
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
     expect(sent).toHaveLength(0)
+  })
+
+  test('answers as a replay a dispatch a concurrent request with the same key recorded after this one read none', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      const { store, sent } = configureDispatch()
+      const events = new Map<string, AuditEventV1>()
+      const commit = store.commit.bind(store)
+      store.commit = async (items, fenceItemCount) => {
+        await commit(items, fenceItemCount)
+        for (const item of items) {
+          if (item.Put?.TableName === 'AuditEvents') {
+            const event = normalizeAuditEvent(item.Put.Item)
+            events.set(event.eventId, event)
+          }
+        }
+      }
+      getTestAppDependencies().workspace.auditEvents.getEvent = async (_workspaceId, eventId) => events.get(eventId)
+      const first = await postDispatch('key-1')
+      expect(first.status).toBe(201)
+      // The replay reads no row first, as if it read just before the first request committed.
+      const getDispatch = store.getDispatch.bind(store)
+      let missed = false
+      store.getDispatch = async (...args) => {
+        if (!missed) {
+          missed = true
+          return undefined
+        }
+        return getDispatch(...args)
+      }
+      const again = await postDispatch('key-1')
+      expect(again.status).toBe(201)
+      expect(await again.json()).toEqual(await first.clone().json())
+      expect(sent).toHaveLength(1)
+
+      // When the row cannot be read then, the caller resends the same key.
+      let reads = 0
+      store.getDispatch = async () => {
+        reads += 1
+        if (reads === 1) return undefined
+        throw new Error('DynamoDB is unavailable')
+      }
+      const unreadable = await postDispatch('key-1')
+      expect(unreadable.status).toBe(409)
+      expect(await unreadable.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
   })
 
   test('fences the Project membership that lets the caller edit a Work Item outside any Project', async () => {
