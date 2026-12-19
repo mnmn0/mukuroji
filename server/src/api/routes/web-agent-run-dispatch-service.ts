@@ -112,7 +112,9 @@ const DISPATCH_CONFIRMATION_AUDIT_SEQUENCE = 2
  * event keeps the Idempotency-Key's own ID, which is what refuses a reused key; the outcome events
  * are bound to the dispatch that was reserved, so an outcome event of an earlier dispatch with the
  * same key, kept after its row and reservation event expired, never blocks the outcome of a new one.
- * Every request that records an outcome of the same dispatch derives the same IDs.
+ * Every request that records an outcome of the same dispatch derives the same IDs, and the events
+ * keep the reservation's correlation ID, so one ID follows the dispatch from its reservation to its
+ * outcome. A resent request that records the outcome logs its own correlation ID beside it.
  *
  * @param auditContext - Audit context of the request recording the outcome.
  * @param dispatch - Dispatch whose outcome is recorded.
@@ -122,7 +124,17 @@ function deriveDispatchOutcomeAuditContext(
   auditContext: MutationAuditContext,
   dispatch: StoredAgentDispatch,
 ): MutationAuditContext {
-  return deriveMutationAuditPartContext(auditContext, `agent-dispatch-outcome\0${dispatch.dispatchId}\0${dispatch.createdAt}`)
+  if (auditContext.correlationId !== dispatch.correlationId) {
+    console.info('Recording the outcome of an agent dispatch reserved by another request.', {
+      correlationId: auditContext.correlationId,
+      dispatchCorrelationId: dispatch.correlationId,
+      dispatchId: dispatch.dispatchId,
+    })
+  }
+  return {
+    ...deriveMutationAuditPartContext(auditContext, `agent-dispatch-outcome\0${dispatch.dispatchId}\0${dispatch.createdAt}`),
+    correlationId: dispatch.correlationId,
+  }
 }
 
 /** What the server read to decide a dispatch, with what the dispatch transaction fences. */
@@ -239,14 +251,17 @@ export async function createWebAgentRunDispatch(
     idempotencyKey,
   })
   const recorded = await store.getDispatch(principal.directoryId, teamId, dispatchId)
-  if (recorded) return await replayAgentDispatch(recorded, request.repositoryId, detail.issue.assignedProjectId, auditContext)
+  if (recorded) {
+    return await replayAgentDispatch(recorded, request.repositoryId, detail.issue.assignedProjectId, sendBefore, auditContext)
+  }
   // A key whose dispatch row expired is answered by what it recorded, whatever the Work Item allows now.
   const key = await readIdempotencyKeyUse(
     { directoryId: principal.directoryId, teamId, dispatchId, repositoryId: request.repositoryId },
     auditContext,
   )
+  // A concurrent request recorded the row after the reads above; the Work Item may have moved since.
   if (key.state === 'recorded') {
-    return await replayAgentDispatch(key.dispatch, request.repositoryId, detail.issue.assignedProjectId, auditContext)
+    return await replayAuthorized(principal, teamId, workItemId, key.dispatch, request.repositoryId, sendBefore, auditContext)
   }
 
   const now = new Date()
@@ -260,7 +275,9 @@ export async function createWebAgentRunDispatch(
   } catch (error) {
     // A concurrent request with the same key may have reserved after the reads above, whatever
     // refuses this one now (its claim, or a setting that changed after it reserved).
-    const replayed = await replayConcurrentReservation(principal, teamId, workItemId, dispatchId, request.repositoryId, auditContext)
+    const replayed = await replayConcurrentReservation(
+      principal, teamId, workItemId, dispatchId, request.repositoryId, sendBefore, auditContext,
+    )
     if (replayed) return replayed
     // The key may have recorded a request whose answer comes before the current refusal; only a
     // request that can be sent finds out in the reservation, whose audit put fails on a used key.
@@ -280,6 +297,7 @@ export async function createWebAgentRunDispatch(
     repositoryId: link.repositoryId,
     installationId: link.installationId,
     repository: link.repository,
+    correlationId: auditContext.correlationId,
     now,
   })
   const dispatchItems = store.createDispatchItems(dispatch)
@@ -301,6 +319,11 @@ export async function createWebAgentRunDispatch(
   // Authentication and the reads above may have used up the time to send. A reservation made now
   // could outlive the invocation before its failure is recorded, so nothing is reserved.
   if (Date.now() >= sendBefore.getTime()) {
+    // A concurrent request with the same key may have reserved meanwhile; its answer comes first.
+    const replayed = await replayConcurrentReservation(
+      principal, teamId, workItemId, dispatchId, request.repositoryId, sendBefore, auditContext,
+    )
+    if (replayed) return replayed
     // Nothing is reserved either way; a key that could not be checked keeps that failure.
     if (key.state === 'unreadable') throw key.error
     throw createAgentDispatchOutOfTimeError()
@@ -332,7 +355,9 @@ export async function createWebAgentRunDispatch(
     ], dispatchItems.length)
   } catch (error) {
     if (error instanceof AgentRunError) {
-      return await explainDispatchCommitFailure(principal, teamId, detail.issue, dispatch, request.repositoryId, auditContext)
+      return await explainDispatchCommitFailure(
+        principal, teamId, detail.issue, dispatch, request.repositoryId, sendBefore, auditContext,
+      )
     }
     await requireReservationNotRecorded(dispatch)
     throw error
@@ -362,9 +387,10 @@ function readCreateDispatchRequest(body: unknown) {
  * @param dispatch - Recorded dispatch.
  * @param repositoryId - Repository the resent request names.
  * @param projectId - Project of the Work Item now, if any.
+ * @param nameReadBefore - Time after which GitHub is no longer asked for the repository's name.
  * @param auditContext - Audit context of the resent request.
  * @returns The recorded dispatch, with the repository's current name while its link still serves
- *   the Work Item, or the recorded name otherwise.
+ *   the Work Item and GitHub answers in time, or the recorded name otherwise.
  * @throws AgentDispatchError when the key was used for another repository, or the dispatch failed
  *   or was never confirmed.
  */
@@ -372,6 +398,7 @@ async function replayAgentDispatch(
   dispatch: StoredAgentDispatch,
   repositoryId: string,
   projectId: string | undefined,
+  nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   if (dispatch.repositoryId !== repositoryId) {
@@ -381,17 +408,17 @@ async function replayAgentDispatch(
     if (Date.now() - Date.parse(dispatch.createdAt) < SENDING_SETTLE_AFTER_MILLISECONDS) {
       throw new AgentDispatchError('AgentDispatchConflict', 'This dispatch is still being sent. Retry the request in a minute.')
     }
-    return await settleUnconfirmedDispatch(dispatch, repositoryId, projectId, auditContext)
+    return await settleUnconfirmedDispatch(dispatch, repositoryId, projectId, nameReadBefore, auditContext)
   }
   if (dispatch.state === 'failed') throw createAgentDispatchFailedError()
   // A replay reads GitHub only while the link still lets the Work Item use the repository; once an
   // administrator removed or moved it, the answer keeps what was recorded.
   if (!await isDispatchLinkCurrent(dispatch, projectId)) return toDispatchResponse(dispatch)
   // The first answer may not have recorded a rename; read the name again without sending anything.
-  const repository = await readCurrentRepositoryName(dispatch, auditContext)
+  const repository = await readCurrentRepositoryName(dispatch, nameReadBefore, auditContext)
   return toDispatchResponse(repository === undefined
     ? dispatch
-    : await recordDispatchRepository(dispatch, repository, auditContext))
+    : await recordDispatchRepository(dispatch, repository, projectId, nameReadBefore, auditContext))
 }
 
 /**
@@ -403,6 +430,7 @@ async function replayAgentDispatch(
  * @param dispatch - Recorded dispatch in the `sending` state.
  * @param repositoryId - Repository the resent request names.
  * @param projectId - Project of the Work Item now, if any.
+ * @param nameReadBefore - Time after which GitHub is no longer asked for the repository's name.
  * @param auditContext - Audit context of the resent request.
  * @returns The dispatch when the first request confirmed it meanwhile.
  * @throws AgentDispatchError `AgentDispatchFailed` once the dispatch is failed, or a retryable conflict.
@@ -411,6 +439,7 @@ async function settleUnconfirmedDispatch(
   dispatch: StoredAgentDispatch,
   repositoryId: string,
   projectId: string | undefined,
+  nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   const outcome = await recordAgentDispatchFailure(dispatch, auditContext)
@@ -428,7 +457,7 @@ async function settleUnconfirmedDispatch(
   if (!current || current.state === 'sending' || current.createdAt !== dispatch.createdAt) {
     throw new AgentDispatchError('AgentDispatchConflict', 'The outcome of this dispatch could not be recorded. Retry the request.')
   }
-  return await replayAgentDispatch(current, repositoryId, projectId, auditContext)
+  return await replayAgentDispatch(current, repositoryId, projectId, nameReadBefore, auditContext)
 }
 
 /**
@@ -468,20 +497,31 @@ async function isDispatchLinkCurrent(dispatch: StoredAgentDispatch, projectId: s
 }
 
 /**
- * Reads the current name of a dispatch's repository for a replay. A failure keeps the recorded name.
+ * Reads the current name of a dispatch's repository for a replay. A failure, or no answer by the
+ * deadline, keeps the recorded name, so the replay still answers before the invocation ends.
  *
  * @param dispatch - Recorded dispatch.
+ * @param readBefore - Time after which the read is abandoned.
  * @param auditContext - Audit context of the resent request, for its correlation ID.
- * @returns `owner/repo` now, or undefined when it cannot be read.
+ * @returns `owner/repo` now, or undefined when it cannot be read in time.
  */
 async function readCurrentRepositoryName(
   dispatch: StoredAgentDispatch,
+  readBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<string | undefined> {
+  const remaining = readBefore.getTime() - Date.now()
+  if (remaining <= 0) return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const repository = await workItemDependencies.githubIntegration.dispatcher.readRepositoryName({
-      installationId: dispatch.installationId, repositoryId: dispatch.repositoryId, repository: dispatch.repository,
-    })
+    const repository = await Promise.race([
+      workItemDependencies.githubIntegration.dispatcher.readRepositoryName({
+        installationId: dispatch.installationId, repositoryId: dispatch.repositoryId, repository: dispatch.repository,
+      }),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), remaining)
+      }),
+    ])
     return repository ?? undefined
   } catch (error) {
     console.warn('Reading the current name of a dispatched repository failed.', {
@@ -490,6 +530,8 @@ async function readCurrentRepositoryName(
       error: error instanceof Error ? error.name : 'unknown',
     })
     return undefined
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -656,6 +698,7 @@ async function requireReservationNotRecorded(dispatch: StoredAgentDispatch): Pro
  * @param issue - Work Item as read for the decision; it is read and authorized again.
  * @param dispatch - Dispatch that was not recorded.
  * @param repositoryId - Repository the request names.
+ * @param nameReadBefore - Time after which a replay no longer asks GitHub for the repository's name.
  * @param auditContext - Audit context of the request.
  * @returns The dispatch a concurrent request with the same key recorded.
  * @throws AgentDispatchError `IdempotencyKeyReused` when the key already recorded another request,
@@ -669,6 +712,7 @@ async function explainDispatchCommitFailure(
   issue: TeamIssueResponseItem,
   dispatch: StoredAgentDispatch,
   repositoryId: string,
+  nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   const store = workItemDependencies.agentRuns
@@ -683,9 +727,11 @@ async function explainDispatchCommitFailure(
     // The reservation may have been written by a concurrent request with the same key.
     throw createAgentDispatchUnsettledError()
   }
-  if (recorded) return await replayAgentDispatch(recorded, repositoryId, projectId, auditContext)
+  if (recorded) return await replayAgentDispatch(recorded, repositoryId, projectId, nameReadBefore, auditContext)
   const key = await readIdempotencyKeyUse(dispatch, auditContext)
-  if (key.state === 'recorded') return await replayAgentDispatch(key.dispatch, repositoryId, projectId, auditContext)
+  if (key.state === 'recorded') {
+    return await replayAgentDispatch(key.dispatch, repositoryId, projectId, nameReadBefore, auditContext)
+  }
   // The key may have recorded a request this one cannot tell apart from a failed write.
   if (key.state === 'unreadable') throw createAgentDispatchUnsettledError()
   const context = await readAgentDispatchContext(principal, teamId, detail.issue, new Date(), true)
@@ -694,7 +740,9 @@ async function explainDispatchCommitFailure(
     if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
     requireDispatchLink(context, repositoryId)
   } catch (error) {
-    const replayed = await replayConcurrentReservation(principal, teamId, issue.id, dispatch.dispatchId, repositoryId, auditContext)
+    const replayed = await replayConcurrentReservation(
+      principal, teamId, issue.id, dispatch.dispatchId, repositoryId, nameReadBefore, auditContext,
+    )
     if (replayed) return replayed
     throw error
   }
@@ -711,6 +759,7 @@ async function explainDispatchCommitFailure(
  * @param workItemId - Work Item ID.
  * @param dispatchId - Dispatch ID the key names.
  * @param repositoryId - Repository the request names.
+ * @param nameReadBefore - Time after which the replay no longer asks GitHub for the repository's name.
  * @param auditContext - Audit context of the request.
  * @returns The replay, or undefined when no reservation was recorded.
  * @throws AgentDispatchError retryable `AgentDispatchConflict` when the row cannot be read, or the
@@ -722,12 +771,40 @@ async function replayConcurrentReservation(
   workItemId: string,
   dispatchId: string,
   repositoryId: string,
+  nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse | undefined> {
   const concurrent = await readDispatchOrConflict(principal.directoryId, teamId, dispatchId)
   if (!concurrent) return undefined
+  return await replayAuthorized(principal, teamId, workItemId, concurrent, repositoryId, nameReadBefore, auditContext)
+}
+
+/**
+ * Replays a dispatch a concurrent request with the same key recorded after this one authorized the
+ * Work Item. The Work Item is read and authorized again first, so the replay uses the caller's
+ * access and the Work Item's Project as they are now.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param dispatch - Dispatch the concurrent request recorded.
+ * @param repositoryId - Repository the request names.
+ * @param nameReadBefore - Time after which the replay no longer asks GitHub for the repository's name.
+ * @param auditContext - Audit context of the request.
+ * @returns The replay.
+ * @throws The authorization error when the caller can no longer edit the Work Item.
+ */
+async function replayAuthorized(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+  dispatch: StoredAgentDispatch,
+  repositoryId: string,
+  nameReadBefore: Date,
+  auditContext: MutationAuditContext,
+): Promise<CreateAgentRunDispatchResponse> {
   const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
-  return await replayAgentDispatch(concurrent, repositoryId, detail.issue.assignedProjectId, auditContext)
+  return await replayAgentDispatch(dispatch, repositoryId, detail.issue.assignedProjectId, nameReadBefore, auditContext)
 }
 
 /** What the audit trail says about an Idempotency-Key of a dispatch. */
@@ -1000,11 +1077,14 @@ function createAgentDispatchUnsettledError(): AgentDispatchError {
  * row keeps the name it was based on: when a concurrent replay recorded another name first, the row
  * and GitHub's current name are read again and the write retried, up to three times, so neither an
  * older observation overwrites a newer one nor the answer names a name older than GitHub's. When
- * the row is gone or a later reservation took its ID, the repair stops and answers with this
- * reservation as last read. Any other failure is logged and answers with the name just read.
+ * the row is gone, a later reservation took its ID, the link no longer serves the Work Item, or
+ * GitHub does not answer in time, the repair stops and answers with this reservation as last read.
+ * Any other failure is logged and answers with the name just read.
  *
  * @param dispatch - Dispatch as read for this replay.
  * @param repository - `owner/repo` GitHub resolves now.
+ * @param projectId - Project of the Work Item now, if any.
+ * @param nameReadBefore - Time after which GitHub is no longer asked for the name again.
  * @param auditContext - Audit context of the request, for its correlation ID.
  * @returns The dispatch with the name to answer with.
  * @throws AgentDispatchError retryable `AgentDispatchConflict` when a concurrent replay recorded
@@ -1013,6 +1093,8 @@ function createAgentDispatchUnsettledError(): AgentDispatchError {
 async function recordDispatchRepository(
   dispatch: StoredAgentDispatch,
   repository: string,
+  projectId: string | undefined,
+  nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<StoredAgentDispatch> {
   const store = workItemDependencies.agentRuns
@@ -1048,7 +1130,9 @@ async function recordDispatchRepository(
     // The row is gone or a later reservation took its ID: answer with this reservation as last read.
     if (!recorded || recorded.createdAt !== dispatch.createdAt) return current
     current = recorded
-    const now = await readCurrentRepositoryName(current, auditContext)
+    // An administrator may have removed or moved the link meanwhile: GitHub is read only while it serves.
+    if (!await isDispatchLinkCurrent(current, projectId)) return current
+    const now = await readCurrentRepositoryName(current, nameReadBefore, auditContext)
     if (now === undefined) return current
     name = now
   }
