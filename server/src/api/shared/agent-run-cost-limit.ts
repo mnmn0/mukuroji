@@ -51,19 +51,21 @@ export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
 /**
  * Milliseconds a run's report waits for the AI cost check that follows it (ADR 0149). The report has
  * already committed, so past this the response goes out without the check, which asks for no further
- * page and gives up the reads in flight, well before the API Lambda's 20 second timeout.
+ * page and gives up the count's reads in flight, well before the API Lambda's 20 second timeout.
  */
 export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
 
 /**
  * Milliseconds a start, resume, or take over waits for its AI cost check (ADR 0149). Unlike the page
- * budget, which only bounds the pages past each run's first, this bounds the whole check: the run
+ * budget, which only bounds the pages past each run's first, this bounds the whole count: the run
  * listing and one page per run lie outside that budget, so a Work Item at the cap of
  * {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs sends 1,000 first-page queries, 100 after another at a
  * concurrency of ten, which at an estimated 50 to 100 ms a query take 5 to 10 seconds, plus 1 to 2
- * seconds to list the runs. It bounds the reads in flight as well, which is why it starts before the
- * first of them: a query the check is waiting on is given up here, so one slow read cannot push the
- * answer past it. Past this the run is refused as still counting, with the progress of the runs read
+ * seconds to list the runs. It bounds the count's reads in flight as well, which is why it starts
+ * before the first of them: a query the count is waiting on is given up here, so one slow read of the
+ * count cannot push the answer past it. Reading who a newly placed mark tells, and the mark's write
+ * with its notification, follow a count that reached the limit outside this deadline, so a refusal
+ * near it can answer a little after it. Past this the run is refused as still counting, with the progress of the runs read
  * saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing and save
  * nothing. The progress is saved outside the deadline, which the margin to that timeout covers: it is
  * one conditional write against the ten seconds this leaves. Each finished run whose range ended before
@@ -770,8 +772,8 @@ async function compareAndMarkWorkItemAgentCost(
  * the Work Item when the cost reached its limit (ADR 0149). The report has committed, so the check
  * never fails it: a failure is only logged, without any amount, and the wait is bounded by
  * {@link WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS}, after which the report answers without it. Past
- * that deadline the check asks for no new page, gives up the reads in flight, and places no mark from a
- * cost still under the limit; the next check reads on. A read the deadline stopped is not logged as a
+ * that deadline the check asks for no new page, gives up the count's reads in flight, and places no mark
+ * from a cost still under the limit; the next check reads on. A read the deadline stopped is not logged as a
  * failure, since the same deadline is logged for the wait itself, and when the cost counted before it
  * reached the limit and no run read without an end is left to confirm, the mark with its notification
  * and the saved progress may be written after the response. Like every check, a check still counting
@@ -805,8 +807,9 @@ export async function checkWorkItemAgentCostLimitAfterReport(
         return 'failed'
       })
     await Promise.race([checked, timedOut])
-    // The check ends at the deadline itself, since it gives up the reads in flight, so the deadline is
-    // logged from the signal rather than from which of the two settled first.
+    // The report stops waiting at the deadline itself, and the count's reads in flight are given up
+    // there, so the deadline is logged from the signal rather than from which of the two settled first.
+    // Reading the recipients of a new mark and writing it carry no deadline and may finish later.
     if (deadline.aborted) {
       console.warn('The Work Item AI cost limit check after an Agent Run report ran past its deadline.')
     }
