@@ -1,0 +1,136 @@
+import {
+  isWorkItemCostLimitMicroUsd,
+  type UpdateWorkItemAgentCostLimitRequest,
+  type WorkItemAgentCostLimitAmounts,
+  type WorkItemAgentCostLimitResponse,
+} from '@mukuroji/contracts'
+import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
+import { isNonnegativeSafeInteger, isRecord } from '../../../shared/api/jsonValidation'
+import { createMutationHeaders, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
+import { requestJson } from './agentSettings'
+import { AgentSettingsApiError } from './errors'
+
+const apiBaseUrl = resolveApiBaseUrl()
+
+/**
+ * Reads whether agents are stopped on one Work Item by its AI cost limit, and what the caller may do.
+ *
+ * @param accessToken - Session access token.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @returns Validated state; amounts are present only for callers who may see the Work Item's cost.
+ */
+export async function getWorkItemAgentCostLimit(
+  accessToken: string,
+  teamId: string,
+  workItemId: string,
+): Promise<WorkItemAgentCostLimitResponse> {
+  const data = await requestJson(createWorkItemAgentCostLimitPath(teamId, workItemId), accessToken)
+  return requireWorkItemAgentCostLimit(data, workItemId)
+}
+
+/**
+ * Sets one Work Item's own AI cost limit, or removes it so the Team limit applies again. The save is
+ * rejected with `409` when `expectedRevision` is no longer the saved revision, or when a limit is set
+ * while the Team sets none.
+ *
+ * @param accessToken - Session access token of a manager of the Work Item.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @param input - Revision-fenced limit, or `null` to follow the Team limit.
+ * @param mutationContext - Idempotency and correlation identifiers shared by retries of this save.
+ * @returns The Work Item's state after the save.
+ */
+export async function updateWorkItemAgentCostLimit(
+  accessToken: string,
+  teamId: string,
+  workItemId: string,
+  input: UpdateWorkItemAgentCostLimitRequest,
+  mutationContext: MutationRequestContext,
+): Promise<WorkItemAgentCostLimitResponse> {
+  const data = await requestJson(createWorkItemAgentCostLimitPath(teamId, workItemId), accessToken, {
+    body: JSON.stringify(input),
+    headers: {
+      'Content-Type': 'application/json',
+      ...createMutationHeaders(mutationContext),
+    },
+    method: 'PUT',
+  })
+  return requireWorkItemAgentCostLimit(data, workItemId)
+}
+
+/**
+ * Validates a Work Item's AI cost limit state read from an untrusted response.
+ *
+ * @param value - Unknown JSON value.
+ * @returns The state, or undefined when the shape is not supported.
+ */
+export function readWorkItemAgentCostLimit(value: unknown): WorkItemAgentCostLimitResponse | undefined {
+  if (!isRecord(value)) return undefined
+  const { workItemId, revision, limited, hasLimit, canManage } = value
+  const amounts = value.amounts === undefined ? undefined : readAmounts(value.amounts)
+  if (
+    typeof workItemId !== 'string' || workItemId === '' ||
+    !isNonnegativeSafeInteger(revision) ||
+    typeof limited !== 'boolean' ||
+    typeof hasLimit !== 'boolean' ||
+    typeof canManage !== 'boolean' ||
+    (value.amounts !== undefined && amounts === undefined)
+  ) {
+    return undefined
+  }
+  return { workItemId, revision, limited, hasLimit, canManage, ...(amounts === undefined ? {} : { amounts }) }
+}
+
+/**
+ * Validates the amounts of a Work Item's AI cost limit.
+ *
+ * @param value - Unknown JSON value.
+ * @returns The amounts, or undefined when the shape is not supported.
+ */
+function readAmounts(value: unknown): WorkItemAgentCostLimitAmounts | undefined {
+  if (!isRecord(value)) return undefined
+  const { teamLimitMicroUsd, workItemLimitMicroUsd, effectiveLimitMicroUsd, spentMicroUsd, spentIsLowerBound } = value
+  if (
+    (teamLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(teamLimitMicroUsd)) ||
+    (workItemLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(workItemLimitMicroUsd)) ||
+    (effectiveLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(effectiveLimitMicroUsd)) ||
+    (spentMicroUsd !== undefined && !isNonnegativeSafeInteger(spentMicroUsd)) ||
+    // Whether the spent cost is a lower bound comes with the cost, never alone.
+    (spentMicroUsd === undefined ? spentIsLowerBound !== undefined : typeof spentIsLowerBound !== 'boolean')
+  ) {
+    return undefined
+  }
+  return {
+    ...(isWorkItemCostLimitMicroUsd(teamLimitMicroUsd) ? { teamLimitMicroUsd } : {}),
+    ...(isWorkItemCostLimitMicroUsd(workItemLimitMicroUsd) ? { workItemLimitMicroUsd } : {}),
+    ...(isWorkItemCostLimitMicroUsd(effectiveLimitMicroUsd) ? { effectiveLimitMicroUsd } : {}),
+    ...(isNonnegativeSafeInteger(spentMicroUsd) && typeof spentIsLowerBound === 'boolean' ? { spentMicroUsd, spentIsLowerBound } : {}),
+  }
+}
+
+/**
+ * Validates a response body and checks that it belongs to the requested Work Item.
+ *
+ * @param data - Parsed response body.
+ * @param workItemId - Work Item that was requested.
+ * @returns Validated state.
+ */
+function requireWorkItemAgentCostLimit(data: unknown, workItemId: string): WorkItemAgentCostLimitResponse {
+  const state = readWorkItemAgentCostLimit(data)
+  if (!state || state.workItemId !== workItemId) {
+    throw new AgentSettingsApiError(502, 'The Work Item AI cost limit returned an unexpected response.')
+  }
+  return state
+}
+
+/**
+ * Builds the Web API path of a Work Item's AI cost limit.
+ *
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns Request URL.
+ */
+function createWorkItemAgentCostLimitPath(teamId: string, workItemId: string): string {
+  return `${apiBaseUrl}/teams/${encodeURIComponent(teamId)}/work-items/${encodeURIComponent(workItemId)}/agent-cost-limit`
+}

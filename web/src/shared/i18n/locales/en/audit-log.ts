@@ -119,6 +119,7 @@ export const auditLogMessages = {
   'auditLog.resource.member': 'Member',
   'auditLog.resource.org-structure': 'OrgUnits',
   'auditLog.resource.work-item-key-prefix': 'Work item key prefix',
+  'auditLog.resource.work-item-cost-limit': 'Work item AI cost limit',
   'auditLog.resource.notification-reminders': 'Notification reminders',
   'auditLog.resource.auth': 'Sign-in',
   'auditLog.resource.collection': 'Collection',
