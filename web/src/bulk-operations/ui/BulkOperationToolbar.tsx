@@ -118,7 +118,10 @@ export type BulkOperationToolbarProps = {
    * offered only while the selection still matches it.
    */
   keepUnconfirmedApply?: boolean
-  /** Reports whether an apply whose answer never arrived is kept, so the page can guard leaving it. */
+  /**
+   * Reports whether a kept request is on its way or an apply whose answer never arrived is kept,
+   * so the page can guard leaving it.
+   */
   onUnconfirmedApplyChange?: (unconfirmed: boolean) => void
   /**
    * Asks before closing drops an apply whose answer never arrived; defaults to a browser dialog.
@@ -198,16 +201,7 @@ export function BulkOperationToolbar({
   // An apply whose answer never arrived may have been saved. Where the surface keeps it, its preview
   // stays offered whatever is selected now, so the same request can be sent again and the server
   // can return the stored operation instead of the selection having to rebuild it.
-  const [unconfirmedApply, setUnconfirmedApplyState] = useState(false)
-  /**
-   * Keeps or drops the unconfirmed apply and tells the page.
-   *
-   * @param unconfirmed - Whether an apply whose answer never arrived is kept.
-   */
-  const setUnconfirmedApply = useCallback((unconfirmed: boolean) => {
-    setUnconfirmedApplyState(unconfirmed)
-    onUnconfirmedApplyChange?.(unconfirmed)
-  }, [onUnconfirmedApplyChange])
+  const [unconfirmedApply, setUnconfirmedApply] = useState(false)
   const unconfirmedNoteId = useId()
   const [busyState, setBusyState] = useState<
     'preview' | 'apply' | 'resume' | 'retry' | 'undo'
@@ -221,8 +215,13 @@ export function BulkOperationToolbar({
   const someVisibleSelected = visibleItems.some((item) => selectedKeySet.has(item.selectionKey))
 
   // Leaving the page would drop the only copy of a request that is on its way or whose answer never
-  // arrived, so the browser asks first while one is kept.
-  const guardingApply = unconfirmedApply || (keepUnconfirmedApply && busyState === 'apply')
+  // arrived, so the browser and the page ask first while one is kept. An apply, a resume, a retry,
+  // or an undo may each change Work Items on the server before its answer comes back.
+  const sendingKept = keepUnconfirmedApply && busyState !== undefined && busyState !== 'preview'
+  const guardingApply = unconfirmedApply || sendingKept
+  useEffect(() => {
+    onUnconfirmedApplyChange?.(guardingApply)
+  }, [guardingApply, onUnconfirmedApplyChange])
   useEffect(() => {
     if (!guardingApply) return undefined
     /** Asks the browser to confirm leaving the page. */
@@ -380,8 +379,6 @@ export function BulkOperationToolbar({
     }
 
     setBusyState('apply')
-    // The page guards leaving from the moment the request is sent, as its answer may never arrive.
-    if (keepUnconfirmedApply) onUnconfirmedApplyChange?.(true)
     setErrorMessage(undefined)
     try {
       const nextOperation = await onApply(previewedRequest, activePreview)
@@ -661,9 +658,9 @@ export function BulkOperationToolbar({
           preview={activePreview}
           t={t}
           onApply={activePreview && onApply ? () => void handleApply() : undefined}
-          // While a kept apply or its re-send is on its way, closing would drop the request it may
-          // need to send again, and a running answer arriving after it would be left with no way back.
-          closeDisabled={keepUnconfirmedApply && (busyState === 'apply' || busyState === 'resume')}
+          // While a kept request is on its way, closing would drop the result it may bring back and
+          // the request it may need to send again.
+          closeDisabled={sendingKept}
           // A read-only toolbar keeps its result to show, but sends nothing from it. One request is
           // sent at a time, so a preview's answer cannot settle or replace an apply still on its way.
           actionsDisabled={readOnly || busyState !== undefined}
