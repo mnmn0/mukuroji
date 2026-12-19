@@ -6452,6 +6452,43 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(warnings.flat()).toContain('The Work Item AI cost limit mark and its notification could not be written.')
     expect(warnings.flat()).not.toContain('The AI cost limit mark of a Work Item did not finish writing within its wait.')
   })
+
+  test('refuses a start within the mark\'s own wait when the read of its recipients never answers (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const announcements = captureCostLimitAnnouncements(store)
+      const identity = new InMemoryEnterpriseIdentityClient()
+      let snapshotReads = 0
+      /**
+       * Never answers, like an Enterprise snapshot read left in flight. Reading who a new mark tells
+       * carries no deadline of its own, so only the wait for the mark's write can end this.
+       *
+       * @returns Never; the promise stays pending.
+       */
+      identity.getSnapshot = async () => {
+        snapshotReads += 1
+        return await new Promise<never>(() => undefined)
+      }
+      setTestAppDependencies({ enterpriseIdentity: identity })
+      const askedAt = Date.now()
+      const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+        workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+        settings, new Date(), 10_000, 30,
+      )).catch((error: unknown) => error)
+
+      // The recipients are read inside the wait for the mark's write, so the read cannot push the
+      // refusal past that wait, however long it takes to answer.
+      expect(snapshotReads).toBe(1)
+      expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      expect(Date.now() - askedAt).toBeLessThan(1_000)
+      // The mark commits with its notification, so a wait that ran out before the read leaves neither:
+      // the next check reads the cost again and tells the recipients once it places the mark.
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+      expect(announcements).toEqual([])
+    })
+  })
 })
 
 describe('Work Item AI cost limit routes (ADR 0149)', () => {
