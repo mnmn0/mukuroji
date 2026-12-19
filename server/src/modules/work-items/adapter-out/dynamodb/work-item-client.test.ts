@@ -9,6 +9,7 @@ import {
   createWorkItemNotificationCandidates,
   createContributorNotificationCandidates,
   DynamoDbTeamIssuesClient,
+  type ExpectedWorkItemGeneration,
 } from './work-item-client'
 import { withWorkItemKeyCounter } from '../../../../api/test-support/work-item-key-allocation'
 import {
@@ -4565,7 +4566,7 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
   const runUpdate = (
     cancellationReasons: Array<{ Code: string }> | undefined,
     latestIssue: Record<string, unknown> | undefined,
-    expectedCreatedAt?: string,
+    expectedGeneration?: ExpectedWorkItemGeneration,
   ) => {
     const sentInputs: Array<Record<string, unknown>> = []
     let issueReads = 0
@@ -4610,7 +4611,7 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
         statusCategory: 'completed',
         customFieldValues: {},
         expectedRevision: 1,
-        ...(expectedCreatedAt === undefined ? {} : { expectedCreatedAt }),
+        ...(expectedGeneration === undefined ? {} : { expectedGeneration }),
       },
       'demo@example.com',
       auditContext,
@@ -4645,13 +4646,15 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
   })
 
   // A Work Item deleted and created again under the same ID starts at revision 1, so a caller whose
-  // write must not land on it sends the `createdAt` it read as well (ADR 0149). The successor fails that
-  // condition, and the re-read finds the revision the caller expected, so the recreated Work Item is
-  // reported like a revision that moved on and the caller reads the Work Item again.
+  // write must not land on it sends the creation generation it read as well (ADR 0149). The successor
+  // fails that condition, and the re-read finds the revision the caller expected, so the recreated Work
+  // Item is reported like a revision that moved on and the caller reads the Work Item again. A Work Item
+  // created before keys existed carries none, so its generation is its creation time and the absence of
+  // a key.
   const recreated = runUpdate(
     [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }],
     { ...currentIssue, createdAt: '2026-07-12T02:00:00.000Z', updatedAt: '2026-07-12T02:00:00.000Z' },
-    currentIssue.createdAt,
+    { createdAt: currentIssue.createdAt },
   )
   await expect(recreated.result).rejects.toMatchObject({
     code: 'WorkItemRevisionConflict',
@@ -4659,9 +4662,29 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
   })
   expect(readCanonicalUpdateCondition(recreated.sentInputs[1])).toMatchObject({
     ConditionExpression:
-      'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND #revision = :expectedRevision AND #createdAt = :expectedCreatedAt',
-    ExpressionAttributeNames: { '#createdAt': 'createdAt' },
+      'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND #revision = :expectedRevision' +
+      ' AND createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
+    ExpressionAttributeNames: { '#key': 'key' },
     ExpressionAttributeValues: { ':expectedCreatedAt': '2026-07-12T00:00:00.000Z' },
+  })
+
+  // Two creates under one ID can share a creation time, so the key the caller read is fenced with it:
+  // only the key tells the Work Item here from the one the caller read.
+  const rekeyed = runUpdate(
+    [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }],
+    { ...currentIssue, key: 'CORE-2' },
+    { createdAt: currentIssue.createdAt, key: 'CORE-1' },
+  )
+  await expect(rekeyed.result).rejects.toMatchObject({
+    code: 'WorkItemRevisionConflict',
+    status: 409,
+  })
+  expect(readCanonicalUpdateCondition(rekeyed.sentInputs[1])).toMatchObject({
+    ConditionExpression:
+      'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND #revision = :expectedRevision' +
+      ' AND createdAt = :expectedCreatedAt AND #key = :expectedKey',
+    ExpressionAttributeNames: { '#key': 'key' },
+    ExpressionAttributeValues: { ':expectedCreatedAt': '2026-07-12T00:00:00.000Z', ':expectedKey': 'CORE-1' },
   })
 
   const auditConflict = runUpdate(

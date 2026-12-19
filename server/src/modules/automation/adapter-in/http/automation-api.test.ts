@@ -1163,7 +1163,7 @@ test('releases the active Agent Run of a Work Item in the same write that archiv
     directoryId: 'user#demo@example.com',
     teamId: 'core-team',
     workItemId: 'onboarding-friction',
-    workItemCreatedAt: '2026-06-08T00:00:00.000Z',
+    workItemGeneration: { createdAt: '2026-06-08T00:00:00.000Z' },
     assigneeUserId: 'demo@example.com',
     start: readStartAgentRunRequest({
       expectedRevision: 1,

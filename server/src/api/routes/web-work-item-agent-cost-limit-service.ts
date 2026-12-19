@@ -12,6 +12,7 @@ import {
   resolveWorkItemCostLimit,
   type AgentRunTransactItem,
   type WorkItemAgentCostLimit,
+  type WorkItemGeneration,
 } from '../../modules/agent-runs'
 import { ProjectDataError } from '../../modules/directory'
 import { createWorkItemProjectConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
@@ -19,6 +20,7 @@ import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
 import {
   markWorkItemAgentCostLimitWhenReached,
   readWorkItemAgentCost,
+  readWorkItemGeneration,
   type WorkItemAgentCostLimitCheck,
 } from '../shared/agent-run-cost-limit'
 import { workItemDependencies } from '../shared/app-dependencies'
@@ -54,8 +56,8 @@ function createWorkItemAgentCostLimitForbiddenError(): ProjectDataError {
  * @param principal - Caller.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @returns The Project the Work Item is assigned to, its assignee, if any, and the time it was created,
- * which is its creation generation for the mark and the cost (ADR 0149).
+ * @returns The Project the Work Item is assigned to, its assignee, if any, and its creation generation,
+ * which the mark and the cost belong to (ADR 0149).
  * @throws AgentRunError `not_found` when the caller may not see the Work Item.
  */
 async function loadViewableWorkItemProject(
@@ -68,17 +70,17 @@ async function loadViewableWorkItemProject(
   /** Member key of the Work Item's assignee, or undefined when it has none. */
   assigneeUserId: string | undefined
   /**
-   * `createdAt` of the Work Item, its creation generation: a Work Item created under the ID of a
-   * deleted one has none of its runs and is not held by its mark (ADR 0149).
+   * Creation generation of the Work Item, the pair of its creation time and its key: a Work Item created
+   * under the ID of a deleted one has none of its runs and is not held by its mark (ADR 0149).
    */
-  workItemCreatedAt: string
+  generation: WorkItemGeneration
 }> {
   try {
     const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
     return {
       projectId: detail.issue.assignedProjectId,
       assigneeUserId: detail.issue.assigneeUserId,
-      workItemCreatedAt: detail.issue.createdAt,
+      generation: readWorkItemGeneration(detail.issue),
     }
   } catch (error) {
     if (error instanceof ProjectDataError && error.status === 403) {
@@ -119,7 +121,7 @@ function canWriteWorkItemAgentCostLimit(principal: WorkspacePrincipal, teamId: s
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @param workItemCreatedAt - `createdAt` of the Work Item, its creation generation.
+ * @param generation - Creation generation of the Work Item.
  * @param settings - Team Agent settings.
  * @param row - The Work Item's cost limit row, if any.
  * @param seesAmounts - Whether the caller may see the Work Item's whole cost.
@@ -131,7 +133,7 @@ async function toWorkItemAgentCostLimitResponse(
   directoryId: string,
   teamId: string,
   workItemId: string,
-  workItemCreatedAt: string,
+  generation: WorkItemGeneration,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
   row: WorkItemAgentCostLimit | undefined,
   seesAmounts: boolean,
@@ -142,7 +144,7 @@ async function toWorkItemAgentCostLimitResponse(
   const response: WorkItemAgentCostLimitResponse = {
     workItemId,
     revision: row?.revision ?? 0,
-    limited: isWorkItemCostLimitReached(row, effectiveLimit, workItemCreatedAt),
+    limited: isWorkItemCostLimitReached(row, effectiveLimit, generation),
     hasLimit: effectiveLimit !== undefined,
     canManage,
   }
@@ -153,7 +155,7 @@ async function toWorkItemAgentCostLimitResponse(
   // and saves how far it read like a check, so each view and each check goes on from there.
   const spent = effectiveLimit === undefined
     ? undefined
-    : await readWorkItemAgentCost(directoryId, teamId, workItemId, workItemCreatedAt, Number.POSITIVE_INFINITY, now)
+    : await readWorkItemAgentCost(directoryId, teamId, workItemId, generation, Number.POSITIVE_INFINITY, now)
   return {
     ...response,
     amounts: {
@@ -181,7 +183,7 @@ export async function getWebWorkItemAgentCostLimit(
   teamId: string,
   workItemId: string,
 ): Promise<WorkItemAgentCostLimitResponse> {
-  const { projectId, workItemCreatedAt } = await loadViewableWorkItemProject(principal, teamId, workItemId)
+  const { projectId, generation } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const store = workItemDependencies.agentRuns
   const [settings, row, costAccess] = await Promise.all([
     store.getSettings(principal.directoryId, teamId),
@@ -193,7 +195,7 @@ export async function getWebWorkItemAgentCostLimit(
   // offers the change exactly when a save would pass.
   const canManage = managesProject && canWriteWorkItemAgentCostLimit(principal, teamId, projectId)
   return await toWorkItemAgentCostLimitResponse(
-    principal.directoryId, teamId, workItemId, workItemCreatedAt, settings, row, managesProject, canManage, new Date(),
+    principal.directoryId, teamId, workItemId, generation, settings, row, managesProject, canManage, new Date(),
   )
 }
 
@@ -218,7 +220,7 @@ export async function updateWebWorkItemAgentCostLimit(
   auditContext: MutationAuditContext,
 ): Promise<WorkItemAgentCostLimitResponse> {
   requireWorkspaceBusinessWrite(principal)
-  const { projectId, assigneeUserId, workItemCreatedAt } = await loadViewableWorkItemProject(principal, teamId, workItemId)
+  const { projectId, assigneeUserId, generation } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const costAccess = await readAgentRunCostAccess(principal, teamId)
   if (!costAccess.managesProject(projectId)) throw createWorkItemAgentCostLimitForbiddenError()
   const update = readUpdateWorkItemAgentCostLimitRequest(body)
@@ -280,7 +282,7 @@ export async function updateWebWorkItemAgentCostLimit(
   let check: WorkItemAgentCostLimitCheck = 'under'
   try {
     check = await markWorkItemAgentCostLimitWhenReached(
-      principal.directoryId, teamId, { workItemId, workItemCreatedAt, projectId, assigneeUserId }, settings, now,
+      principal.directoryId, teamId, { workItemId, generation, projectId, assigneeUserId }, settings, now,
     )
   } catch (error) {
     // The limit is saved; the next start, resume, take over, or report places the mark instead.
@@ -290,6 +292,6 @@ export async function updateWebWorkItemAgentCostLimit(
   const marked = check === 'newly-reached' || check === 'reached'
   const row = marked ? await store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId) ?? saved : saved
   return await toWorkItemAgentCostLimitResponse(
-    principal.directoryId, teamId, workItemId, workItemCreatedAt, settings, row, true, true, now,
+    principal.directoryId, teamId, workItemId, generation, settings, row, true, true, now,
   )
 }

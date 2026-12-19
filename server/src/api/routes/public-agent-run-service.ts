@@ -23,6 +23,7 @@ import {
   finishAgentRun,
   isAgentRunStalled,
   isClaimHeldBy,
+  isSameWorkItemGeneration,
   resolveTeamAgentBrief,
   selectAgentRunFinishNotification,
   selectAgentRunReportNotification,
@@ -32,6 +33,7 @@ import {
   type ResolvedAgentSettings,
   type StoredAgentRun,
   type StoredAgentRunReport,
+  type WorkItemGeneration,
 } from '../../modules/agent-runs'
 import {
   CollaborationError,
@@ -67,6 +69,7 @@ import {
   enforceWorkItemAgentCostLimit,
   fitCostLimitedWorkItemIds,
   listCostLimitedWorkItemIdsForAgents,
+  readWorkItemGeneration,
 } from '../shared/agent-run-cost-limit'
 import {
   createCollaborationCommentAuthorizationConditionChecks,
@@ -176,8 +179,8 @@ async function requireOwnRun(
   workItemProjectId: string | undefined
   /** Revision of the run's Work Item that was read. */
   workItemRevision: number
-  /** `createdAt` of the run's Work Item, its creation generation for the AI cost check (ADR 0149). */
-  workItemCreatedAt: string
+  /** Creation generation of the run's Work Item, for the AI cost check (ADR 0149). */
+  workItemGeneration: WorkItemGeneration
 }> {
   const run = await requireRun(principal, teamId, runId)
   if (run.assigneeUserId !== principal.userKey) throw createAgentRunForbiddenError()
@@ -192,7 +195,7 @@ async function requireOwnRun(
     workItemAssigneeUserId: detail.issue.assigneeUserId,
     workItemProjectId: detail.issue.assignedProjectId,
     workItemRevision: detail.issue.revision,
-    workItemCreatedAt: detail.issue.createdAt,
+    workItemGeneration: readWorkItemGeneration(detail.issue),
   }
 }
 
@@ -395,25 +398,25 @@ function resumeStartedAt(previous: StoredAgentRun | undefined, now: Date): strin
 const listReadConcurrency = 10
 
 /**
- * Reads, from the committed Work Item, the Project that decides who may see its runs and the time it
- * was created, so a move to another Project and a deletion take effect immediately, and so a Work Item
- * created under the ID of a deleted one is told apart from it (ADR 0149).
+ * Reads, from the committed Work Item, the Project that decides who may see its runs and the Work Item's
+ * creation generation, so a move to another Project and a deletion take effect immediately, and so a
+ * Work Item created under the ID of a deleted one is told apart from it (ADR 0149).
  *
  * @param principal - Authorized reader.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @returns The assigned Project, undefined when unassigned, with the Work Item's creation time; null
- * when no Work Item holds the ID.
+ * @returns The assigned Project, undefined when unassigned, with the Work Item's creation generation;
+ * null when no Work Item holds the ID.
  */
-async function readWorkItemProjectAndCreatedAt(
+async function readWorkItemProjectAndGeneration(
   principal: WorkspacePrincipal,
   teamId: string,
   workItemId: string,
 ): Promise<{
   /** Project the Work Item is assigned to, or undefined when it has none. */
   assignedProjectId: string | undefined
-  /** `createdAt` of the Work Item, its creation generation. */
-  createdAt: string
+  /** Creation generation of the Work Item. */
+  generation: WorkItemGeneration
 } | null> {
   try {
     const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
@@ -422,7 +425,7 @@ async function readWorkItemProjectAndCreatedAt(
       workItemId,
       { consistentIssueRead: true, includeEvents: false },
     )
-    return { assignedProjectId: detail.issue.assignedProjectId, createdAt: detail.issue.createdAt }
+    return { assignedProjectId: detail.issue.assignedProjectId, generation: readWorkItemGeneration(detail.issue) }
   } catch (error) {
     // A deleted Work Item's runs are no longer visible to anyone.
     if (error instanceof ProjectDataError && error.status === 404) return null
@@ -552,7 +555,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
               )
               // The Work Item's AI cost limit is decided here for every transport too (ADR 0149).
               await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
-                workItemId, workItemCreatedAt: current.createdAt, projectId: current.assignedProjectId,
+                workItemId, generation: readWorkItemGeneration(current), projectId: current.assignedProjectId,
                 assigneeUserId: current.assigneeUserId,
               }, settings, now)
               // A run that started on a server whose clock was ahead must still sort before this one, so the
@@ -568,7 +571,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                 workItemId,
                 // The run records the generation of the Work Item the start read, so the AI cost check
                 // counts it for this Work Item alone (ADR 0149).
-                workItemCreatedAt: current.createdAt,
+                workItemGeneration: readWorkItemGeneration(current),
                 assigneeUserId: principal.userKey,
                 start: input,
                 credentialId: credential.credentialId,
@@ -597,9 +600,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                 ],
                 // The run is counted for the generation the start read, and the cost check takes up to
                 // 12 seconds, so the Work Item's own condition names that generation as well: a Work
-                // Item deleted and created again under this ID starts at revision 1 and the revision
-                // alone could let this start claim the successor (ADR 0149).
-                expectedCreatedAt: current.createdAt,
+                // Item deleted and created again under this ID starts at revision 1 and may share the
+                // creation time, so neither alone could keep this start off the successor (ADR 0149).
+                expectedGeneration: readWorkItemGeneration(current),
                 createReceipt: (workItem) => ({ status: 201, body: { run: toAgentRun(run, now), workItem } }),
                 async classifyFailure(error) {
                   if (!isAgentRunFenceConflict(error)) return error
@@ -659,7 +662,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const now = new Date()
       if (filters.workItemId !== undefined) {
         // The claim row is read strongly, so a run started moments ago is found before the index has it.
-        const workItem = await readWorkItemProjectAndCreatedAt(principal, teamId, filters.workItemId)
+        const workItem = await readWorkItemProjectAndGeneration(principal, teamId, filters.workItemId)
         if (workItem === null || !canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer')) {
           return { items: [], hasMore: false }
         }
@@ -679,7 +682,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         // The indexes can still show a run's state from before it closed, so the run is read again.
         const [run, workItem] = await Promise.all([
           store.getRun(principal.directoryId, teamId, indexed.runId),
-          readWorkItemProjectAndCreatedAt(principal, teamId, indexed.workItemId),
+          readWorkItemProjectAndGeneration(principal, teamId, indexed.workItemId),
         ])
         if (!run || run.state !== filters.state || workItem === null) return undefined
         return canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer') ? run : undefined
@@ -787,11 +790,12 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
      */
     async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId) {
       const principal = await resolveWriter(credential, teamId)
-      const { run, workItemAssigneeUserId, workItemProjectId, workItemCreatedAt } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
+      const { run, workItemAssigneeUserId, workItemProjectId, workItemGeneration } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
       if (run.state !== 'active' || workItemAssigneeUserId !== principal.userKey) return
       await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
-        workItemId: run.workItemId, workItemCreatedAt, projectId: workItemProjectId, assigneeUserId: workItemAssigneeUserId,
+        workItemId: run.workItemId, generation: workItemGeneration, projectId: workItemProjectId,
+        assigneeUserId: workItemAssigneeUserId,
       }, async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId))
     },
 
@@ -917,7 +921,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // so agents learn of it from the agent context (ADR 0149). A check still counting only saves how far
       // it read. The report has committed, so the check neither fails it nor holds its response long.
       await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
-        workItemId: run.workItemId, workItemCreatedAt: detail.issue.createdAt, projectId: detail.issue.assignedProjectId,
+        workItemId: run.workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
         assigneeUserId: detail.issue.assigneeUserId,
       }, async () => settings)
       return response
@@ -952,7 +956,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       )
       // A take over starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
       await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
-        workItemId, workItemCreatedAt: detail.issue.createdAt, projectId: detail.issue.assignedProjectId,
+        workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
         assigneeUserId: detail.issue.assigneeUserId,
       }, settings, new Date())
       if (detail.issue.statusCategory !== 'started') {
@@ -980,7 +984,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         workItemId,
         // The run records the generation of the Work Item that was read, so the AI cost check counts it
         // for this Work Item alone (ADR 0149).
-        workItemCreatedAt: detail.issue.createdAt,
+        workItemGeneration: readWorkItemGeneration(detail.issue),
         assigneeUserId: principal.userKey,
         start: input,
         credentialId: credential.credentialId,
@@ -1018,11 +1022,12 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         await store.commit([
           ...takeOverItems,
           // The take over was authorized against this assignment, this creation generation, and these
-          // settings. A Work Item created again under this ID starts at revision 1, so the revision
-          // alone could let the successor take the run the cost check counted for its predecessor
-          // (ADR 0149).
+          // settings. A Work Item created again under this ID starts at revision 1 and may share the
+          // creation time, so neither alone could keep the successor from taking the run the cost check
+          // counted for its predecessor (ADR 0149).
           createWorkItemRevisionConditionCheck(
-            getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision, detail.issue.createdAt,
+            getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision,
+            readWorkItemGeneration(detail.issue),
           ),
           ...store.createSettingsRevisionChecks(principal.directoryId, teamId, settings),
           // The Project's runtime allowlist as it was read must still hold at the commit.
@@ -1052,7 +1057,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         // revision that moved on (ADR 0149).
         if (
           latest.detail.issue.revision !== detail.issue.revision ||
-          latest.detail.issue.createdAt !== detail.issue.createdAt
+          !isSameWorkItemGeneration(readWorkItemGeneration(latest.detail.issue), readWorkItemGeneration(detail.issue))
         ) {
           throw new AgentRunError('conflict', 'The Work Item changed during the request. Reload it and retry the take over.')
         }
@@ -1103,7 +1108,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       )
       // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
       const admission = await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
-        workItemId, workItemCreatedAt: detail.issue.createdAt, projectId: detail.issue.assignedProjectId,
+        workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
         assigneeUserId: detail.issue.assigneeUserId,
       }, settings, new Date())
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
@@ -1138,7 +1143,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         workItemId,
         // The run records the generation of the Work Item that was read, so the AI cost check counts it
         // for this Work Item alone (ADR 0149).
-        workItemCreatedAt: detail.issue.createdAt,
+        workItemGeneration: readWorkItemGeneration(detail.issue),
         assigneeUserId: principal.userKey,
         start: input,
         credentialId: credential.credentialId,
@@ -1186,10 +1191,12 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         await store.commit([
           ...startItems,
           // The resume was authorized against this status, assignment, creation generation, and these
-          // settings. A Work Item created again under this ID starts at revision 1, so the revision
-          // alone could let this run, counted for the predecessor, start on the successor (ADR 0149).
+          // settings. A Work Item created again under this ID starts at revision 1 and may share the
+          // creation time, so neither alone could keep this run, counted for the predecessor, off the
+          // successor (ADR 0149).
           createWorkItemRevisionConditionCheck(
-            getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision, detail.issue.createdAt,
+            getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision,
+            readWorkItemGeneration(detail.issue),
           ),
           ...store.createSettingsRevisionChecks(principal.directoryId, teamId, settings),
           // The Project's runtime allowlist as it was read must still hold at the commit.
@@ -1220,7 +1227,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         // A Work Item deleted and created again under this ID is another Work Item, which the commit's
         // own condition refuses whatever revision the successor carries, so it is reported like a
         // revision that moved on (ADR 0149).
-        if (latest.detail.issue.createdAt !== detail.issue.createdAt) {
+        if (!isSameWorkItemGeneration(readWorkItemGeneration(latest.detail.issue), readWorkItemGeneration(detail.issue))) {
           throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'Work Item revision does not match the expected revision.')
         }
         if (haveAgentSettingsChanged(latestSettings, settings)) {
@@ -1270,11 +1277,11 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // Project it is assigned to now; one without a Project is listed for every Team viewer.
       const costLimitedWorkItemIds = await listCostLimitedWorkItemIdsForAgents(
         principal.directoryId, teamId, settings,
-        async (workItemId, workItemCreatedAt) => {
-          const workItem = await readWorkItemProjectAndCreatedAt(principal, teamId, workItemId)
+        async (workItemId, generation) => {
+          const workItem = await readWorkItemProjectAndGeneration(principal, teamId, workItemId)
           // A Work Item created after the marked one was deleted holds its ID but none of its runs, so
           // its predecessor's mark is not reported for it.
-          return workItem !== null && workItem.createdAt === workItemCreatedAt &&
+          return workItem !== null && isSameWorkItemGeneration(workItem.generation, generation) &&
             canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer')
         },
       )
