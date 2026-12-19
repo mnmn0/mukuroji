@@ -461,9 +461,9 @@ export interface AgentRunStore {
    * concurrent and repeated calls converge on the highest limit reached, and any other generation it read
    * is replaced, which is how a Work Item created under the ID of a deleted one takes over its
    * predecessor's mark. Nothing compares the two creation times, so the mark does not depend on the
-   * order of the clocks that stamped them; a write of an earlier generation that lands late read either
-   * no mark or its own generation, so it writes nothing once the successor's mark is there (ADR 0149). A
-   * new mark also records the Work Item's current Project.
+   * order of the clocks that stamped them; a write of an earlier generation that lands late read no mark,
+   * its own generation, or a still earlier one, so it writes nothing once the successor's mark is there
+   * (ADR 0149). A new mark also records the Work Item's current Project.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
