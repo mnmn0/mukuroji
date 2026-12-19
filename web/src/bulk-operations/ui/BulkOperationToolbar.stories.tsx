@@ -254,6 +254,20 @@ export const ApplyHeldWhilePreviewing: Story = {
   },
 }
 
+/** While a kept retry is on its way, the result cannot be closed, as the retry may change Work Items. */
+export const KeptRetryOnItsWay: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onRetry: () => new Promise<BulkOperation>(() => undefined),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await userEvent.click(await canvas.findByRole('button', { name: /^Retry/ }))
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeDisabled()
+  },
+}
+
 /** An apply whose answer never came stays, and the same request can be sent again. */
 export const UnconfirmedApplySentAgain: Story = {
   args: {
