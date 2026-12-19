@@ -139,6 +139,64 @@ agent は要件として読みますが、Document に書かれていること�
 移れる遷移がない、のどれかに当たるときはボタンの代わりに理由が出ます。blocker（blockedBy）の関係があるタスクは、
 完了していない blocker が残っている間は、Ready に移しても候補になりません。
 
+### GitHub Actions の agent に渡す
+
+手元で agent を動かさなくても、Ready のタスクを GitHub Actions 上の Claude Code に渡せます。agent は repository の
+workflow で実装して pull request を開き、ほかの agent と同じ MCP で Run を始めて報告します（ADR 0147）。
+
+最初に一度だけ、次を用意します。
+
+1. 環境で Software factory が有効で、管理者が GitHub App を設定している。App の Repository permissions は
+   Contents を **Read and write** にし、install 先で承認しておく（[GitHub 連携](../github-integration.md)）。
+2. repository を Team に link している（Project なしの link か、タスクの Project への link）。
+3. repository に [`docs/examples/github-agent-workflow.yml`](../examples/github-agent-workflow.yml) を
+   `.github/workflows/mukuroji-agent.yml` としてコピーし、次の 4 つを書き換えて default branch に入れる。
+   - `MUKUROJI_ORIGIN`: Mukuroji の origin（例: `https://mukuroji.example.com`）。ほかの origin から来た依頼は断ります。
+   - `MUKUROJI_GITHUB_APP_BOT`: 管理者が設定した GitHub App の bot の名前。App の公開ページ
+     `https://github.com/apps/<slug>` の `<slug>` に `[bot]` を付けたもの（例: `my-mukuroji[bot]`）。
+     Mukuroji はこの App で workflow を始めるので、Claude Code の action に `allowed_bots` として渡します。
+     ほかの actor が始めた run は断ります。
+   - `MUKUROJI_MCP_VERSION`: 使う `mcp.mjs` の version（GitHub Release の `mcp-v<version>`）。
+   - `MUKUROJI_MCP_SHA256`: その Release の `mcp.mjs.sha256` にある値。値が違えば workflow は `mcp.mjs` を起動しません。
+   - `MUKUROJI_CHECK_TOOLS`: agent が変更を確かめるのに使う install・build・test の command（例:
+     `Bash(bun install),Bash(bun run test:*)`）。ここにない command は断られ、agent は変更を確かめられません。
+4. repository の secret に `ANTHROPIC_API_KEY`（Claude の subscription なら `CLAUDE_CODE_OAUTH_TOKEN`）を置き、
+   [Claude GitHub App](https://github.com/apps/claude) を repository に install する。
+
+渡すときは、タスク詳細の **エージェントへ引き継ぐ** を開き、**GitHub Actions の agent** の **GitHub の agent に渡す** を押します。
+
+- 候補の repository が複数あるときは、先に **作業する repository** で 1 つ選びます。
+- 渡すと **GitHub Actions で進み具合を見る** のリンクが出ます。agent が `start_task` を呼ぶと、タスクの
+  **エージェント実行** とエージェント画面に Run が表示され、開いた pull request は agent の報告に出ます
+  （下の「報告された pull request の状態を確かめる」）。
+- agent はあなたの個人 API key で動きます。key は workflow が 1 回だけ受け取り、6 時間で切れます。**agent を接続** の
+  「発行済みの token」に `GitHub agent <タスクの key>` の名前で出るので、止めたいときは **失効** できます。
+- 同じタスクは 30 分に 1 回だけ渡せます。workflow が始まらなかったときは、workflow のファイルと secret を確かめ、
+  30 分たってから渡し直します。
+
+ボタンが押せないときは、下に理由が出ます。GitHub App のない環境では、この欄そのものが出ません。
+
+| 表示 | すること |
+| --- | --- |
+| workflow の接続先になる Mukuroji のアドレスが設定されていない | 管理者に、server の `WEB_APP_ORIGINS` を設定してもらう |
+| GitHub の repository が link されていない | 管理者に、Team かタスクの Project へ repository を link してもらう |
+| 渡せるのは担当者だけ | 担当者が渡す。agent は担当者の個人 API key で動くため |
+| 閲覧だけできるため渡せない | Project の管理者に、タスクを編集できる権限をもらう |
+| 個人 API key を発行できない | 管理者に「メンバーによる agent 用キーの発行」と自分の権限を確かめてもらう |
+| 新しい Agent Run の受け付けが止まっている | Team のエージェント設定で「新しい Agent Run を受け付ける」が on に戻るのを待つ |
+| Project のエージェント許可が Claude Code を許していない | Project の管理者に相談する（下の「ランタイムが許されていない」） |
+| エージェントの Run が作業中 | Run が終わるか、解放されるのを待つ |
+| エージェントが着手できる状態（Ready）にすると渡せる | 同じ欄の **エージェントが着手できる状態にする** で移す。アーカイブしたタスクは、アーカイブを戻してから渡す |
+| 30 分以内に渡している | agent が始めるのを待つか、30 分たってから渡し直す |
+
+押した後に **GitHub が受け付けませんでした** と出たときは、GitHub App の Contents 権限か、install 先での承認が
+足りません。**GitHub に接続できませんでした** と出たときは、少し待ってからもう一度押します。**渡せたことを
+確かめられなかった** と出たときは、その受け渡しは取り消されています。どの場合もすぐに渡し直せます。
+
+通信が切れて応答が届かなかったときや、直前の依頼をまだ送っている最中だったときは、渡せたかどうか分からない旨と **同じ依頼を送り直す** だけが出ます。押すと
+同じ repository に同じ依頼を送り直し、渡せていれば **GitHub Actions で進み具合を見る** のリンクが出ます。
+届いていなかった依頼はこのとき渡されます。どちらの場合も二重には渡りません。
+
 ### タスクにかかったトークンを見る
 
 Claude Code の OpenTelemetry を Mukuroji に送るよう設定すると、タスク詳細の **Agent Run** 欄に、Run ごとの
@@ -336,3 +394,5 @@ Run だけです。1 つの Team で読める Run には上限があります。
 | 競合エラーになる | 他の人がタスクを更新した。agent に `get_task` で最新を取り直させる |
 | タスクが提示されない | 上の「着手できないとき」。Team のエージェント設定 |
 | 止まったタスクが再開候補に出ない | Team の「再開できるステータス」にタスクの状態が含まれるか。直前の Run が失敗・解放で終わっていないか |
+| GitHub の agent に渡したのに workflow が始まらない | repository の default branch に workflow のファイルがあるか。`MUKUROJI_ORIGIN`・`MUKUROJI_GITHUB_APP_BOT`・`MUKUROJI_MCP_SHA256` と secret。Actions の log の `::error::`（Mukuroji から渡した run が `This run was started by <actor>` で止まったら、その `<actor>` を `MUKUROJI_GITHUB_APP_BOT` に書く） |
+| workflow が「Mukuroji refused the exchange」で止まる | 渡してから 30 分を過ぎた、同じ依頼をもう引き換えた、担当や個人 API key の権限が変わった。30 分たってから渡し直す |

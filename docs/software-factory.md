@@ -526,8 +526,8 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
 
 ## GitHub Actions の agent への受け渡し
 
-Work Item の assignee は、Work Item を GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）に
-渡せる（ADR 0147、#931）。今は API（`dispatch-options` と `dispatches`）までで、Web の操作は後続の変更で追加する。mukuroji は GitHub App で `repository_dispatch` を送るだけで、agent はほかの agent と同じ MCP で
+Work Item の assignee は Web から、Work Item を GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）に
+渡せる（ADR 0147、#931）。mukuroji は GitHub App で `repository_dispatch` を送るだけで、agent はほかの agent と同じ MCP で
 Run を始めて閉じる。
 
 1. Web が `dispatch-options` で渡せるかと候補の repository を読む。候補は Work Item の Team に Project なしで link された
@@ -580,6 +580,34 @@ Lambda の残り時間が POST と結果の記録に足りなくなるまでに 
 それを過ぎた key は新しい要求として扱う。予約を書いたかどうか分からない失敗（接続が切れたなど）では、予約が残っていれば
 送らずに `409 AgentDispatchConflict` を返すので同じ key で再送し、残っていなければ元の失敗を返すので同じ key ですぐ送り直せる。
 再送の応答は repository の今の名前を読み直すが、link が外れたり Work Item に使えない Team・Project へ移ったりした後は記録した名前を返す。
+
+Web はタスク詳細の **エージェントへ引き継ぐ** に **GitHub の agent に渡す** を置く。`softwareFactoryEnabled` の deploy だけが
+`dispatch-options` を読み、`github-app-not-configured` なら欄を出さない。ほかの理由ではボタンを無効にして理由を出し、
+候補が複数なら repository を選ばせる。送信は Web の mutation runner が `Idempotency-Key` を作り、server が答えた失敗は
+key を捨てる。通信が切れたか 5xx（GitHub の拒否・到達不能を除く）で答えが分からないときは key を残し、**同じ依頼を送り直す**
+だけを出す。`dispatch-options` を読み直すと、届いていた依頼の claim で `dispatch-pending` になってボタンが無効になるため、
+送り直しは options に関わらず同じ repository と key で送り、server は記録済みの dispatch を返す。成功すると `actionsUrl`
+へのリンクを出し、`dispatch-options` を読み直して `dispatch-pending` を表示する。利用者の手順は [coding agent 利用者ガイド](guide/coding-agent.md#github-actions-の-agent-に渡す)。
+
+workflow は利用者が repository に置く。例は [`docs/examples/github-agent-workflow.yml`](examples/github-agent-workflow.yml) で、
+次の順に動く。
+
+1. run を始めた `GITHUB_ACTOR` が workflow に書いた `MUKUROJI_GITHUB_APP_BOT`（Mukuroji の GitHub App の bot）であり、
+   `client_payload` の `origin` が `MUKUROJI_ORIGIN` と一致し、`teamId` と `dispatchId` が形に合い、Claude の secret が
+   あることを確かめる。`client_payload` は repository に書き込める人や App が送れるので、`run:` に `${{ }}` で埋め込まず
+   env で渡す。
+2. GitHub Release の `mcp.mjs` を取得し、workflow に固定した version と SHA-256 で照合する。dispatch は 1 回しか引き換え
+   られないので、設定の誤りで止まる確認はここまでに済ませる。
+3. Actions の OIDC token を `audience` = `MUKUROJI_ORIGIN` で取り、交換 endpoint に送る。key と OIDC token は
+   `::add-mask::` で log から隠し、MCP の設定 file は `$RUNNER_TEMP` に置く。prompt に入れる Work Item の ID と key は
+   `client_payload` ではなく交換の応答 `workItem` から取る。
+4. `anthropics/claude-code-action@v1` に MCP の設定と prompt を渡す。dispatch は installation token で送るので run の
+   actor は App の bot で、action は `allowed_bots` にない bot の run を断る。そのため `allowed_bots` に
+   `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task` → `start_task` → branch と pull request（title に key）→
+   満たした受け入れ条件に `update_task` で印を付ける（完了 Gate が受け入れ条件を求める Team でも完了できる）→
+   `report_progress`（`verifications` と、`artifacts` に `pull-request` の URL）→ Team の workflow に沿った
+   `move_task` / `complete_task` → `finish_run` の順を指示する。MCP の tool の `taskId` には ID を渡し、key（ない
+   Work Item は ID）は branch と title にだけ使う。報告した pull request は ADR 0103 の artifact status でタスクの会話に出る。
 
 交換の応答は次のとおりである（contract の `ExchangeAgentRunDispatchResponse`、`Cache-Control: no-store`）。
 

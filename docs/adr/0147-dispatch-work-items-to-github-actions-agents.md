@@ -222,3 +222,6 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   渡さない。workflow は失敗し、member は claim が切れてから（dispatch の記録から最長 30 分）渡し直す。
 - 交換で発行した key は 6 時間で切れる。Run がそれより長く続くと、agent はその後 Public API を呼べない。
 - 更新した文書: `docs/software-factory.md`、`docs/github-integration.md`、`docs/architecture.md`（PR 1 と PR 2）。
+  PR 3 は `docs/guide/coding-agent.md` に手順を書き、workflow の例 `docs/examples/github-agent-workflow.yml` を足した。
+  利用者が repository に置く workflow は、`client_payload` の `origin` を workflow に書いた origin と照合し、`mcp.mjs` を
+  固定した version と SHA-256 で照合してから起動する。
