@@ -35,6 +35,11 @@ export type BulkOperationResultPanelProps = {
   onRetry?: () => void
   /** Running operation の未完了 item を同じ apply request で再開する callback です。 */
   onResume?: () => void
+  /**
+   * Sends the same apply request again for a running operation whose items are all done, so the
+   * server can settle it; offered only where the surface keeps such an apply until it is settled.
+   */
+  onConfirmRunning?: () => void
   /** 成功済み item を undo する callback です。 */
   onUndo?: () => void
   /** Review/result を閉じる callback です。 */
@@ -60,6 +65,7 @@ export function BulkOperationResultPanel({
   onApply,
   onRetry,
   onResume,
+  onConfirmRunning,
   onUndo,
   onClose,
   closeDisabled = false,
@@ -133,6 +139,17 @@ export function BulkOperationResultPanel({
           >
             {t(isResuming ? 'bulk.resuming' : 'bulk.resume')
               .replace('{count}', String(resumableItems.length))}
+          </button>
+        ) : null}
+        {operation?.status === 'running' && onConfirmRunning && resumableItems.length === 0 ? (
+          <button
+            className="workbench-button-secondary h-9 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            data-testid="bulk-confirm-running"
+            disabled={isResuming || isRetrying || isUndoing || actionsDisabled}
+            onClick={onConfirmRunning}
+            type="button"
+          >
+            {t(isResuming ? 'bulk.confirmingRunning' : 'bulk.confirmRunning')}
           </button>
         ) : null}
         {operation && operation.status !== 'running' && onRetry && retryableItems.length > 0 ? (

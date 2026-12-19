@@ -386,7 +386,9 @@ export function BulkOperationToolbar({
     try {
       const nextOperation = await onApply(previewedRequest, activePreview)
       setOperation(nextOperation)
-      setUnconfirmedApply(false)
+      // A running answer may come from a concurrent send of the same request that has not settled
+      // yet; if that send stops, only sending this request again lets the server settle it.
+      setUnconfirmedApply(keepUnconfirmedApply && nextOperation.status === 'running')
       if (activeTaskActionRequest) {
         onTaskActionOperationComplete?.(activeTaskActionRequest, nextOperation)
         setActiveTaskActionRequest(undefined)
@@ -450,6 +452,7 @@ export function BulkOperationToolbar({
     try {
       const nextOperation = await onApply(previewedRequest, preview, operation)
       setOperation(nextOperation)
+      if (keepUnconfirmedApply) setUnconfirmedApply(nextOperation.status === 'running')
       onOperationComplete?.(nextOperation)
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
@@ -643,7 +646,7 @@ export function BulkOperationToolbar({
 
       {unconfirmedApply ? (
         <p className="text-sm font-semibold text-fg-amber-800" data-testid="bulk-unconfirmed-apply" id={unconfirmedNoteId}>
-          {t('bulk.unconfirmedApply')}
+          {t(operation?.status === 'running' ? 'bulk.unconfirmedRunning' : 'bulk.unconfirmedApply')}
         </p>
       ) : null}
 
@@ -664,6 +667,9 @@ export function BulkOperationToolbar({
           actionsDisabled={readOnly}
           onClose={closeReview}
           onResume={operation && previewedRequest && preview && onApply
+            ? () => void handleResume()
+            : undefined}
+          onConfirmRunning={keepUnconfirmedApply && operation && previewedRequest && preview && onApply
             ? () => void handleResume()
             : undefined}
           onRetry={operation && onRetry ? () => void handleRetry() : undefined}
