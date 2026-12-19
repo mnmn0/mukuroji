@@ -1049,4 +1049,19 @@ describe('in-memory Agent Run store', () => {
       directoryId: 'workspace-1', teamId: 'core', workItemId: 'task-1', assigneeUserId: 'member-9', instanceIdHash: run.instanceIdHash, now,
     }))
   })
+
+  test('lets only one of two settings saves at the same revision through, like the revision CAS', async () => {
+    const store = new InMemoryAgentRunStore()
+    const update = readUpdateAgentSettingsRequest({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true })
+    const saves = await Promise.allSettled([
+      store.saveSettings('workspace-1', 'core', update, 'member-1', now, 'key-1'),
+      store.saveSettings('workspace-1', 'core', { ...update, leaseMinutes: 30 }, 'member-2', now, 'key-2'),
+    ])
+    // The second save read the revision the first had already raised, so it loses as it would against
+    // the conditional update of the DynamoDB store.
+    expect(saves.filter((save) => save.status === 'fulfilled')).toHaveLength(1)
+    expect(saves.filter((save) => save.status === 'rejected').map((save) => save.reason))
+      .toMatchObject([{ category: 'conflict', pointer: '/expectedRevision' }])
+    expect(await store.getSettings('workspace-1', 'core')).toMatchObject({ revision: 1 })
+  })
 })
