@@ -122,9 +122,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    今の可否を判定する前に予約の audit event を読み、key の使い回しと期限切れを先に答える。この読み取りだけが失敗したときは、
    送れる要求なら予約の transaction に進む（audit の条件付き put が使い回しを拒む）。送れない要求は今の拒否で答えず元の失敗を返し、
    予約が拒まれて key の状態もわからないときは送らずに `409 AgentDispatchConflict` で同じ key の再送を求める。
-   今の可否が `dispatch-pending` のときは、同じ key の並行要求が読み取りの後に予約した claim かもしれないので dispatch row を
-   読み直し、あれば再送として答える。予約が拒まれた後に同じ key の並行予約を再送として答えるのは、Work Item を読み直して
-   呼び出した人が今も編集できるときだけにする。
+   今の可否や repository で断るときは、その理由にかかわらず、同じ key の並行要求が読み取りの後に予約したかもしれないので
+   dispatch row を読み直し、あれば再送として答える。予約が拒まれた後や断る前に同じ key の並行予約を再送として答えるのは、
+   Work Item を読み直して呼び出した人が今も編集できるときだけにし、その時点の Project で答える。audit を読めなかった要求が
+   送信期限を過ぎて予約できないときも、期限切れではなく読み取りの失敗を返す。
    再送で repository の今の名前を記録し直すときは、読んだ名前のままであることを条件に書き、別の再送が先に新しい名前を
    書いていればそちらを読み直して答える。読み直せなければ古い名前を答えず `409 AgentDispatchConflict` で同じ key の再送を求める。名前を読み直すのは、同じ installation の link が今も dispatch の Team（Project なし）か
    Work Item の Project にあるときだけで、管理者が link を外したり移したりした後の再送は記録した名前のまま答え、GitHub を読まない。
