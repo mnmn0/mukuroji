@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { AUTOMATION_SCHEMA_VERSION, type BulkOperation, type BulkOperationRequest } from '@mukuroji/contracts'
+import { AUTOMATION_SCHEMA_VERSION, BULK_OPERATION_MAX_ITEMS, type BulkOperation, type BulkOperationRequest } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   BulkOperationToolbar,
@@ -369,6 +369,41 @@ describe('BulkOperationToolbar', () => {
     expect(html).toContain('Assign Work Item')
     expect(html).toContain('Bulk archive')
     expect(html).not.toContain('<option value="assigneeUserId">')
+  })
+
+  test('does not send more Work Items than the server takes in one change', () => {
+    const many: BulkOperationSelection[] = Array.from({ length: BULK_OPERATION_MAX_ITEMS + 1 }, (_, index) => ({
+      expectedRevision: 1,
+      label: `Item ${index}`,
+      selectionKey: `refero:core-team:item-${index}`,
+      teamId: 'core-team',
+      workItemId: `item-${index}`,
+    }))
+    const render = (selected: BulkOperationSelection[]) => renderToStaticMarkup(
+      <BulkOperationToolbar
+        selectedItems={selected}
+        t={createTranslator('en')}
+        taskActionRequest={{ actionId: 'archive', projectId: 'refero', requestId: 1 }}
+        visibleItems={many}
+        workspaceId="workspace-1"
+        onApply={async () => partialOperation}
+        onPreview={async () => ({
+          action: { archived: true, type: 'archive' },
+          canApply: true,
+          items: [],
+          operationToken: 'preview-token',
+        })}
+        onVisibleSelectionChange={() => undefined}
+      />,
+    )
+
+    const tooMany = render(many)
+    expect(tooMany).toContain('data-testid="bulk-too-many"')
+    expect(tooMany).toContain(`Up to ${BULK_OPERATION_MAX_ITEMS} Work Items can be changed at once.`)
+    expect(tooMany).toMatch(/<button[^>]*disabled=""[^>]*>Review changes<\/button>/)
+    const atLimit = render(many.slice(0, BULK_OPERATION_MAX_ITEMS))
+    expect(atLimit).not.toContain('data-testid="bulk-too-many"')
+    expect(atLimit).not.toMatch(/<button[^>]*disabled=""[^>]*>Review changes<\/button>/)
   })
 
   test('hides bulk move when no destination Project is offered', () => {

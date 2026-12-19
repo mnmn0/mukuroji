@@ -71,6 +71,7 @@ export const workItemsMessages = {
   'tasks.schedule.confirmBlocked': 'Resolve these conflicts before confirming the schedule change.',
   'bulk.selectVisible': 'Select all visible',
   'bulk.selectItem': 'Select for bulk actions',
+  'bulk.tooManySelected': 'Up to {max} Work Items can be changed at once. Select {max} or fewer to review the change.',
   'bulk.selectedCount': '{count} selected',
   'bulk.action.edit': 'Bulk edit',
   'bulk.action.move': 'Bulk move',
