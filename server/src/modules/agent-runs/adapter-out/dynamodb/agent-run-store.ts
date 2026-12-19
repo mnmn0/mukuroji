@@ -297,6 +297,7 @@ export interface AgentRunStore {
    * @param signal - Deadline of the caller; the read is given up, in flight included, once it fires.
    * @returns The run, or undefined when it does not exist.
    * @throws The signal's reason once it stopped the read.
+   * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
    */
   getRun(directoryId: string, teamId: string, runId: string, signal?: AbortSignal): Promise<StoredAgentRun | undefined>
   /**
@@ -316,6 +317,7 @@ export interface AgentRunStore {
    * @param signal - Deadline of the caller; the read is given up, in flight included, once it fires.
    * @returns The run ID, or undefined when no run has been recorded since the record was introduced.
    * @throws The signal's reason once it stopped the read.
+   * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
    */
   getLatestRunId(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<string | undefined>
   /**
@@ -1742,18 +1744,24 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
 
   /**
    * Sends one read a caller's deadline may stop, and reports a stopped read as the signal's own reason,
-   * which tells it apart from a failure of the read itself.
+   * which tells it apart from a failure of the read itself. A failure that may pass on retry, such as
+   * throttling or a dropped connection, becomes a retryable `temporarily_unavailable` error, so a reader
+   * such as the Work Item AI cost check (ADR 0149) answers `503` instead of letting a raw SDK error reach
+   * the caller as a `500`; any other failure reaches the caller unchanged.
    *
    * @param command - Read or query to send.
    * @param signal - Deadline of the caller; the request is given up, in flight included, once it fires.
    * @returns The response.
-   * @throws The signal's reason once it stopped the read, and any other failure unchanged.
+   * @throws The signal's reason once it stopped the read, before the transient mapping, so a stopped
+   * read is not mistaken for a failure of the read itself.
+   * @throws AgentRunError `temporarily_unavailable` for a transient failure, and any other failure unchanged.
    */
   async #sendRead(command: BatchGetCommand | GetCommand | QueryCommand, signal: AbortSignal | undefined): ReturnType<AgentRunDocumentClient['send']> {
     try {
       return await this.#client.send(command, signal === undefined ? undefined : { abortSignal: signal })
     } catch (error) {
       signal?.throwIfAborted()
+      if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
       throw error
     }
   }
