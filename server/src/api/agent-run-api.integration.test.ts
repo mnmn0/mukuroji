@@ -9,6 +9,7 @@ import {
   InMemoryAgentRunUsageStore,
   InMemoryAgentTelemetryAnalyticsSink,
   InMemoryTransactionCanceledError,
+  calculateLeaseExpiry,
   createActiveAgentRun,
   createAgentRunCommitConflictError,
   createAgentRunIntegrityError,
@@ -5098,6 +5099,29 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
   })
 
+  test('stops charging a run the agent never closed at its lease, so what the instance did next is not counted', async () => {
+    const { store, usage } = await configureSpentWorkItem(0)
+    // A run the agent walked away from 50 minutes ago, leaving it active: its 30 minute lease ran out 20
+    // minutes ago, so the Work Item has not been this instance's to hold since then.
+    const abandoned = seedActiveRun(store, 50)
+    // The same member and instance spent on another Work Item afterwards. Usage rows name only the
+    // member, the instance, and the time, so a range without an end would charge this to the Work Item
+    // the instance left, and the mark would refuse its next run until a manager raised the limit.
+    await usage.recordBatch(workspaceId, abandoned.assigneeUserId, 'elsewhere', [
+      createUsageBucket({ ...abandoned, startedAt: new Date(Date.now() - 5 * 60_000).toISOString() }, 5_000_000, 0),
+    ])
+    limitTeamCost(store, 5_000_000)
+    expect(await checkCost(store)).toBe('under')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    expect(await costLimitedWorkItemIds()).toEqual([])
+
+    // A heartbeat of that run renews its lease, so the Work Item is the instance's again and the usage of
+    // this moment counts for it: the bound follows the lease rather than cutting the run off for good.
+    store.seed({ ...abandoned, lastHeartbeatAt: new Date().toISOString(), leaseExpiresAt: calculateLeaseExpiry(new Date(), 30) })
+    expect(await checkCost(store)).toBe('newly-reached')
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
   test('counts the usage of a run that started and finished inside one usage bucket', async () => {
     const { store, usage } = await configureSpentWorkItem(0)
     // A run of two seconds, started at a bucket's start, so its start and its finish share that bucket.
@@ -5244,7 +5268,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
   test('keeps no checkpoint at usage newer than the margin, so usage that arrives below rows another instance stamped ahead is counted', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
-    const active = seedActiveRun(store, 50)
+    const active = seedActiveRun(store, 20)
     const { queries, addRow } = serveUsagePages([{ run: active, pageCosts: [100_000, 100_000] }])
     // Another instance of the same member, its clock 4 minutes ahead, wrote the newest rows, so the
     // second-to-last page ends at a row stamped in the future.
@@ -5270,7 +5294,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
   test('reads a run again from its start once it closed before its checkpoint, and drops checkpoints of runs it no longer lists', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
-    const active = seedActiveRun(store, 50)
+    const active = seedActiveRun(store, 20)
     const { queries } = serveUsagePages([{ run: active, pageCosts: [10_000, 1_000_000, 1_000_000, 1_000_000] }])
     await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemGeneration, [{
       runId: 'run-no-longer-listed', bucketStart: createUsageBucket(active, 0, 20).bucketStart, costMicroUsd: 1, lateUsageSequence: 0,
@@ -5671,8 +5695,9 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
   test('leaves a checkpoint at its bucket start when a page ends on a sort key too long to keep', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
-    // An active run, whose range has no end and is never read to its end, keeps the fallback visible.
-    const active = seedActiveRun(store, 50)
+    // An active run, whose lease has not run out, so its range is never read to its end and the
+    // fallback stays visible.
+    const active = seedActiveRun(store, 20)
     const { queries, addRow } = serveUsagePages([{ run: active, pageCosts: [1_000_000] }])
     // A long model name, such as an ARN, makes a sort key the progress row cannot keep.
     const longKey = addRow({ ...createUsageBucket(active, 1_000_000, 30), model: arnModel })
@@ -5698,8 +5723,9 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
   test('keeps a checkpoint inside a bucket when a later page of that bucket ends on a sort key too long to keep', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
-    // An active run, whose range has no end and is never read to its end, keeps the checkpoint visible.
-    const active = seedActiveRun(store, 50)
+    // An active run, whose lease has not run out, so its range is never read to its end and the
+    // checkpoint stays visible.
+    const active = seedActiveRun(store, 20)
     const { queries, addRow } = serveUsagePages([{ run: active, pageCosts: [1_000_000] }])
     // One bucket holds two rows: the first fits a checkpoint, the second, an ARN model, does not.
     const keptKey = addRow({ ...createUsageBucket(active, 1_000_000, 30), model: bedrockModel })

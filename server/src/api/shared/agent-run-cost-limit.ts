@@ -324,12 +324,14 @@ async function listCostedWorkItemRuns(
 
 /**
  * Compares the estimated AI cost of a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs with
- * a limit, and confirms a cost that reached it. An active or stalled run's range has no end, so a run
- * that ended after it was listed may have been read past its end, into the usage of its member's next
- * run of the same instance, which may be on another Work Item. When the cost reached the limit, the
- * runs are listed again; if a run that had no end then has one, or its range changed, the cost is added
- * up once more from the new ranges. If the ranges changed again, the reading is not trusted and the
- * check is still counting. A cost under the limit needs no confirmation, since a range read too long
+ * a limit, and confirms a cost that reached it. A run that has not finished is read to its lease, so a
+ * run that finished before its lease ran out, after it was listed, was read past its end, into the usage
+ * of its member's next run of the same instance, which may be on another Work Item. When the cost
+ * reached the limit, the runs are listed again; if the range of a run that had not finished then ends
+ * earlier now, the cost is added up once more from the new ranges. If a range narrowed again, the
+ * reading is not trusted and the check is still counting. A range that only grew, as a heartbeat that
+ * renewed a lease makes it, needs no second reading: the cost read under the shorter range already
+ * reached the limit. A cost under the limit needs no confirmation either, since a range read too long
  * only adds cost.
  *
  * Saved progress stays consistent with a range that later ended: a checkpoint holds only the cost of
@@ -368,25 +370,29 @@ async function compareWorkItemAgentCost(
     if (comparison !== 'reached' || !runs.some((run) => run.finishedAt === undefined)) return comparison
     if (signal?.aborted === true) return 'counting'
     const listed = await listCostedWorkItemRuns(directoryId, teamId, workItemId, generation, signal)
-    if (!hasOpenRangeChanged(runs, listed)) return 'reached'
+    if (!hasNarrowedUnfinishedRunRange(runs, listed)) return 'reached'
     if (confirmations > 0) return 'counting'
     runs = listed
   }
 }
 
 /**
- * Tells whether a run that had no end when it was listed has ended or changed its range since.
+ * Tells whether a run that had not finished when it was listed now holds a shorter range, so the cost
+ * added up from the range it had then may hold rows that are no longer the run's.
  *
  * @param before - Runs as the cost was added up from them.
  * @param after - The same Work Item's runs listed again.
- * @returns True when a run listed without an end is missing from the new listing or has another range.
+ * @returns True when a run listed as unfinished is missing from the new listing or its range starts
+ * elsewhere or ends earlier; false for a range that only grew, which adds cost rather than removing it.
  */
-function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]): boolean {
+function hasNarrowedUnfinishedRunRange(before: StoredAgentRun[], after: StoredAgentRun[]): boolean {
   const ranges = new Map(after.map((run) => [run.runId, workItemAgentCostRunBucketRange(run)]))
   return before.some((run) => {
     if (run.finishedAt !== undefined) return false
     const range = ranges.get(run.runId)
-    return range === undefined || range.until !== undefined || range.from !== workItemAgentCostRunBucketRange(run).from
+    if (range === undefined) return true
+    const read = workItemAgentCostRunBucketRange(run)
+    return range.from !== read.from || range.until < read.until
   })
 }
 
@@ -394,19 +400,22 @@ function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]):
  * Adds up the estimated AI cost of a Work Item's listed runs and compares it with a limit. Each run's
  * usage is attributed like the Work Item's run list (ADR 0061), but over
  * {@link workItemAgentCostRunBucketRange}, which always holds the run's first bucket, and not stopped at
- * the run list's bucket bound, which would leave out the newest usage of a long or resumed run. A run's
- * range holds the rows of all of its member's instances, and an active or stalled run's range has no
- * end, so the reads stop once the cost reaches the limit or once
+ * the run list's bucket bound, which would leave out the newest usage of a long or resumed run, and
+ * ended at the lease of a run that has not finished, so that no range holds the usage of a later run of
+ * the same member and instance on another Work Item. A run's range holds the rows of all of its member's
+ * instances, so the reads stop once the cost reaches the limit or once
  * {@link WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES} pages past the runs' first pages were read.
  *
  * Each run's read starts where the saved progress of earlier checks left it, and the run's checkpoint
  * moves to the last row of each page once every bucket before it ended
  * `WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES` before the check, so a check that the budget
- * stopped leaves the next one less to read. A finished run read to the end of a range whose buckets all
- * ended before that margin leaves its checkpoint at the range's exclusive end, holding the run's whole
- * cost, and the next check counts that cost without reading a page of the run: a Work Item with more
- * runs than one check can read, whose runs each fit in one page, still reaches a verdict over its
- * retries.
+ * stopped leaves the next one less to read. A run read to the end of a range whose buckets all ended
+ * before that margin leaves its checkpoint at the range's exclusive end, holding the run's whole cost,
+ * and the next check counts that cost without reading a page of the run: a Work Item with more runs than
+ * one check can read, whose runs each fit in one page, still reaches a verdict over its retries. A run
+ * that is still being worked on never leaves such a checkpoint, since its range ends at a lease that has
+ * not run out yet, and one that goes on after a quiet spell is read again from its checkpoint once its
+ * renewed lease moves the range's end.
  *
  * Before any page, the check reads the late usage sequence of each member of the runs; a saved
  * checkpoint taken under another sequence may have missed usage stored late into a bucket before it, so
@@ -519,7 +528,7 @@ async function addUpWorkItemAgentCost(
     // is kept only while the run still ends there.
     let checkpoint = previous !== undefined && previous.lateUsageSequence === lateUsageSequence &&
       previous.bucketStart >= range.from &&
-      (range.until === undefined || previous.bucketStart < range.until || coversWorkItemAgentCostRunRange(previous, range))
+      (previous.bucketStart < range.until || coversWorkItemAgentCostRunRange(previous, range))
       ? previous
       : undefined
     if (costMicroUsd >= limitMicroUsd) return checkpoint
@@ -534,10 +543,11 @@ async function addUpWorkItemAgentCost(
       stoppedBeforeEnd = true
       return checkpoint
     }
-    // The range of a finished run whose buckets have all ended before the bound is settled, so a check
-    // that reads it to its end may keep its whole cost: a later write into it raises the member's late
-    // usage sequence, which drops the checkpoint.
-    const settledRangeEnd = range.until !== undefined && range.until <= settledBefore ? range.until : undefined
+    // The range of a run whose buckets have all ended before the bound is settled, so a check that reads
+    // it to its end may keep its whole cost: a later write into it raises the member's late usage
+    // sequence, which drops the checkpoint. A run still being worked on is not settled, since its lease
+    // ends after the check.
+    const settledRangeEnd = range.until <= settledBefore ? range.until : undefined
     const pages = workItemDependencies.agentRunUsage.readMemberCostPages(
       directoryId, run.assigneeUserId, run.instanceIdHash, checkpoint?.bucketStart ?? range.from, range.until, checkpoint?.recordKey, signal,
     )

@@ -329,11 +329,19 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 
 - 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage（ADR 0061 と同じ割り当て）の
   推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めないので、長い Run の
-  新しい usage も数える。1 Run の範囲は開始から終了まで（`active` と停滞の Run は終わりがない）で、member の
-  partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
-  範囲の終わり（exclusive）は「終了の bucket」と「開始の bucket の次」の大きい方にして、開始と終了が同じ 10 秒の
+  新しい usage も数える。1 Run の範囲は「その Run が Work Item を持っていたあいだ」とし、開始から、agent 自身が
+  終えた Run は終了まで、agent が終えていない Run（`active`・停滞のまま、人が release した、他の instance が
+  引き継いだ）は lease 切れまでとする。usage は member・instance・時刻でしか絞れないので、終わりのない範囲は
+  同じ member・instance の後の Run（別の Work Item のこともある）の usage まで飲み込み、放置された元の Work Item に
+  その費用で印が付いてしまうためである。lease は heartbeat と fence された変更のたびに延びるので、動いている Run の
+  usage は落とさない。黙ったまま release・引き継ぎで閉じられた Run の lease 切れ以降の分は数えないままになり、
+  その Work Item の費用は下限になる。
+  member の partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
+  範囲の終わり（exclusive）は「終わりの bucket」と「開始の bucket の次」の大きい方にして、開始と終わりが同じ 10 秒の
   bucket に入る短い Run も数える（ADR 0061 の範囲だと空になり、短い Run をいくら重ねても数えない）。多く数えるのは
-  終了の bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
+  終わりの bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
+  1つの instance が2つの Work Item の Run を lease が切れないうちに並行して持つと、その重なりの費用は両方の
+  Work Item に数える（usage は Work Item を持たないので読み取り時には分けられない）。
 - 数えるのはその Work Item 自身の Run だけである。どの Work Item の Run かは Run 行が持つ作成世代
   （Run を作るときに強整合で読んだ Work Item の `createdAt` と key。行では `workItemCreatedAt` と `workItemKey`）で決め、
   いまの Work Item の世代と一致する Run だけを数える。Work Item の ID は使い回せるためである。
@@ -379,7 +387,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   160 byte（`WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES`）までとし、超える行で切れた bucket では位置を
   bucket の開始に置く。位置1件は Run ID、bucket 開始、費用、遅れた usage の通し番号、sort key で最大約 300 byte
   なので、新しい 1,000 件すべての位置が約 301 KB の1行に収まる。行の保存に失敗しても判定の結果はそのまま使う。
-- 終わった Run の範囲（終わりは exclusive）がまるごと 15 分前の境目より前にあり、その範囲を最後まで読み切ったら、
+- Run の範囲（終わりは exclusive）がまるごと 15 分前の境目より前にあり、その範囲を最後まで読み切ったら、
   位置をその範囲の終わりに sort key なしで置き、費用をその Run の全額にする。範囲のどの bucket も境目より前なので、
   後からその範囲に入る usage はすべて member の通し番号を上げる。範囲の終わりと一致し sort key を持たない位置だけが
   この「読み切った」位置で、次の判定はその Run の page を1つも読まずに位置の費用を足す。これで usage が 1 page に
@@ -399,15 +407,20 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。sort key が
   160 byte を超える行で page が切れる大きな bucket も、1回の判定で読み切れない限り 503 が続く。
   report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
-- 上限に届いた判定で、終わりのない範囲で読んだ Run があれば、印を付ける前に Run を一覧し直す。その Run が終わって
-  いたか範囲が変わっていれば（同じ instance の他の Work Item の次の Run の usage まで読んだおそれがある）、新しい範囲で
-  1回だけ足し直し、また変わったら数えている途中として扱う（印を付けず、start・resume・take over は 503）。
+- 上限に届いた判定で、終わっていない Run があれば、印を付ける前に Run を一覧し直す。その Run の範囲が縮んでいれば
+  （lease より前で終わった、一覧から消えた、開始が変わった。同じ instance の他の Work Item の次の Run の usage まで
+  読んだおそれがある）、新しい範囲で 1回だけ足し直し、また縮んだら数えている途中として扱う（印を付けず、
+  start・resume・take over は 503）。範囲が伸びただけのとき（heartbeat が lease を延ばした、agent が lease より後に
+  終えた）は、短い範囲で数えた費用がすでに上限に届いているので足し直さない。
 - 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
   届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。15 分より遅れて保存された
   usage（受信側は 7 日前まで受け付ける）は member の通し番号を上げるので、次の判定で数える。遅れた usage を出し続ける
   member の Run は毎回最初から読むので、20 page を超える Run があると数え終わるまで 503 が続く。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
-  （印と位置の行の読み書き、usage・最新 Run の行・Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
+  （印と位置の行、usage、最新 Run の行、Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
+  位置の保存と印の書き込みの失敗は 503 にしない。集計し終えて上限未満なら `under`、未読が残るなら `counting`、
+  上限に届いていれば印が書けたかに関わらず `409` で、失敗は warning に残すだけである。位置が書けていなければ
+  次の判定が同じところから読み直す（上の「行の保存に失敗しても判定の結果はそのまま使う」）。
   bucket の開始が 10 秒の境目にない usage 行は、位置に残しても次の判定が読めない壊れた行なので、読み飛ばさず
   同じ 503 で fail-closed にする。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
@@ -426,11 +439,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （並列 10 の判定 3 回で 0 になる）。位置の保存と印の書き込みには期限を渡さず（送信中に打ち切ると書けたかどうかが
   分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
   合計予算（予算を始めた時点から「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
-  残りのうち短い方だけ待つ。世代の違う行へ書く前の Work Item の読み直しにも期限を渡さず（書き込みを送る時点では
-  期限が切れていることがあり、その下では必ず失敗して使い回した ID の位置を保存できなくなるため）、同じ待ち方で
-  同じ予算から引き、答えないときは世代を確かめられなかったものとして書き込みを送らない。1 回の判定の書き込みは
+  残りのうち短い方だけ待つ。世代の違う行へ書くときは Work Item を読み直さず、判定の世代から組み立てた
+  ConditionCheck を印または位置の更新と同じ `TransactWriteItems` に入れて送る（上の世代の項目）ので、
+  読み取りも待ちも増えず、予算から引くのは transaction 1 件分の待ちだけである。1 回の判定の書き込みは
   最大 3 件（位置の保存 2 件と印 1 件）だが、合計予算により判定が期限に足すのは 1 件分だけになる。
-  start・resume・take over は期限を自分のすべての読み取りに渡し、読み直しも書き込みも同じ予算の終わりを
+  start・resume・take over は期限を自分のすべての読み取りに渡し、書き込みも同じ予算の終わりを
   共有するので、判定そのものが最初の読み取りから 12 秒で終わる。この 12 秒は判定だけの上限で、判定の前の認可と Work Item・settings の読み取りも、
   判定の後の Run の読み取りと commit も含まないので、request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証では
   ない。判定の前後の処理が速い request なら、判定が予算を使い切っても MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
@@ -1108,7 +1121,8 @@ page の間に Run が終わると claim のない Run に見えることがあ�
 列挙の読み取りも同じ上限に数える。
 
 `--work-items-table <WorkItemsTable の名前>` を付けると、判定した partition の `active` Run ごとに、その
-Work Item の row を強整合の GetItem で読む（射影は `issueId`・`archivedAt` だけ）。Work Item の
+Work Item の row を強整合の GetItem で読む（射影は `issueId`・`key`・`createdAt`・`archivedAt` だけ。
+key と `createdAt` は Run 行の作成世代と突き合わせるため、ADR 0149）。Work Item の
 削除・archive は同じ transaction で `active` Run を解放するため、削除・archive 済みの Work Item に `active` Run が
 残っていれば解放漏れである。Work Item を読んだ後に Run row を強整合でもう一度読み、まだ同じ Run が `active`
 のときだけ failure にする（Run は `active` から `finished` へ一方向にしか変わらないため、Work Item を読んだ
@@ -1147,9 +1161,9 @@ AWS の error 本文も出力せず、error 名と `correlationId` だけを返�
 | `AGENT_RUN_LATEST_RUN_INVALID` | `agent-run-latest` row は同じ Work Item の Run を指し、`active` Run があればそれを指す |
 | `AGENT_RUN_WATERMARK_INVALID` | 停滞走査の watermark / resume は `<leaseExpiresAt>#<runId>` で、partition の Run を指し、その Run の lease より後ろにない |
 | `AGENT_RUN_ROW_MALFORMED` / `AGENT_RUN_ROW_UNRECOGNIZED` / `AGENT_RUN_PARTITION_UNRESOLVED` | row が strict reader と同じ形で読め、既知の種類で、partition key が `<workspaceId>#team#<teamId>` |
-| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` | （`--work-items-table` 指定時）`active` Run の Work Item が存在し、その `createdAt` と key が Run 行の作成世代（`workItemCreatedAt` と `workItemKey`、ADR 0149）と一致する。削除後に同じ ID で作り直された Work Item に古い Run が残る場合も、世代が違うので「削除済み」として検出する（`createdAt` と `startedAt` の前後では判定しない）。Work Item 行に `createdAt` がなければ、または key が `ABC-123` 形式でなければ `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` にする |
+| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` | （`--work-items-table` 指定時）`active` Run の Work Item が存在し、その `createdAt` と key が Run 行の作成世代（`workItemCreatedAt` と `workItemKey`、ADR 0149）と一致する。削除後に同じ ID で作り直された Work Item に古い Run が残る場合も、世代が違うので「削除済み」として検出する（`createdAt` と `startedAt` の前後では判定しない）。Work Item 行の `createdAt` が canonical な UTC ISO として読めないか、key があって `ABC-123` 形式でなければ `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` にする |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | （`--work-items-table` 指定時）`active` Run の Work Item は archive されていない |
-| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | （`--work-items-table` 指定時）Work Item の row の `issueId` が Run と一致し、`archivedAt` があれば時刻として読める |
+| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | （`--work-items-table` 指定時）Work Item の row の `issueId` が Run と一致し、`createdAt` が canonical な UTC ISO（ミリ秒付き）として読め、`key` があれば `ABC-123` 形式で、`archivedAt` があれば時刻として読める。`createdAt` がない・canonical でない、または `key` が形式不正のときがこの failure で、key を持たない Work Item（key ができる前に作られたもの）は failure にしない |
 
 report row と Agent settings の row は件数だけを数え、内容は検査しない。
 

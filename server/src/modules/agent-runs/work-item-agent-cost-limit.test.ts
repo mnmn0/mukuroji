@@ -148,32 +148,52 @@ describe('Work Item AI cost limit domain', () => {
 
   test('always reads the bucket a run started in, unlike the range of the run list', () => {
     const startedAt = '2026-12-14T00:00:03.000Z'
-    const run = { instanceIdHash: 'hash', startedAt }
+    const run = { instanceIdHash: 'hash', startedAt, leaseExpiresAt: '2026-12-14T00:30:03.000Z' }
     // A run of a few seconds starts and finishes in one bucket, so the run list reads an empty range.
     const brief = { ...run, finishedAt: '2026-12-14T00:00:08.000Z' }
     expect(agentUsageRunBucketRange(brief)).toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:00:00Z' })
     expect(workItemAgentCostRunBucketRange(brief)).toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:00:10Z' })
-    // A run over more than one bucket keeps the range of the run list, and an active run has no end.
+    // A run over more than one bucket keeps the range of the run list.
     const longer = { ...run, finishedAt: '2026-12-14T00:00:25.000Z' }
-    expect(workItemAgentCostRunBucketRange(longer)).toEqual(agentUsageRunBucketRange(longer))
-    expect(workItemAgentCostRunBucketRange(run)).toEqual({ from: '2026-12-14T00:00:00Z' })
+    expect(agentUsageRunBucketRange(longer)).toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:00:20Z' })
+    expect(workItemAgentCostRunBucketRange(longer)).toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:00:20Z' })
+  })
+
+  test('ends the range of a run the agent never closed at the lease it held', () => {
+    const run = { instanceIdHash: 'hash', startedAt: '2026-12-14T00:00:03.000Z', leaseExpiresAt: '2026-12-14T00:30:03.000Z' }
+    // A run that has not finished is read to its lease, not without an end: past the lease the Work Item
+    // is no longer this instance's to hold, so the usage of its next run elsewhere is not counted here.
+    expect(workItemAgentCostRunBucketRange(run)).toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:30:00Z' })
+    // A run released or taken over after its lease ran out ends at the lease all the same, since its
+    // finish says only when someone else closed it.
+    expect(workItemAgentCostRunBucketRange({ ...run, finishedAt: '2026-12-14T02:00:00.000Z', finishedBy: 'lead@example.com' }))
+      .toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:30:00Z' })
+    // A run the agent closed itself ends where the agent said it ended, even long after its lease, so a
+    // long quiet run keeps the whole usage it reported.
+    expect(workItemAgentCostRunBucketRange({ ...run, finishedAt: '2026-12-14T02:00:00.000Z', finishedBy: 'agent' }))
+      .toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T02:00:00Z' })
+    // A lease that a clock skew left before the run's own start still leaves the first bucket.
+    expect(workItemAgentCostRunBucketRange({ ...run, leaseExpiresAt: '2026-12-13T23:00:00.000Z' }))
+      .toEqual({ from: '2026-12-14T00:00:00Z', until: '2026-12-14T00:00:10Z' })
   })
 
   test('reads a run as held whole only by a checkpoint at the exclusive end of the range it has now', () => {
     const range = workItemAgentCostRunBucketRange({
-      instanceIdHash: 'hash', startedAt: '2026-12-14T00:00:03.000Z', finishedAt: '2026-12-14T00:10:03.000Z',
+      instanceIdHash: 'hash',
+      startedAt: '2026-12-14T00:00:03.000Z',
+      finishedAt: '2026-12-14T00:10:03.000Z',
+      leaseExpiresAt: '2026-12-14T00:30:03.000Z',
     })
-    const until = range.until ?? ''
+    const { until } = range
     expect(until).toBe('2026-12-14T00:10:00Z')
     expect(coversWorkItemAgentCostRunRange({ bucketStart: until }, range)).toBe(true)
     // A checkpoint inside the range leaves rows to read, and a sort key at the range's end would have
     // counted rows of a bucket the range does not hold.
     expect(coversWorkItemAgentCostRunRange({ bucketStart: '2026-12-14T00:05:00Z' }, range)).toBe(false)
     expect(coversWorkItemAgentCostRunRange({ bucketStart: until, recordKey: `${until}#hash#model` }, range)).toBe(false)
-    // A range that ends elsewhere now, later or earlier, or no longer ends at all, is read again.
+    // A range that ends elsewhere now, later or earlier, is read again.
     expect(coversWorkItemAgentCostRunRange({ bucketStart: until }, { from: range.from, until: '2026-12-14T00:20:00Z' })).toBe(false)
     expect(coversWorkItemAgentCostRunRange({ bucketStart: until }, { from: range.from, until: '2026-12-14T00:05:00Z' })).toBe(false)
-    expect(coversWorkItemAgentCostRunRange({ bucketStart: until }, { from: range.from })).toBe(false)
   })
 
   test('keeps a checkpoint sort key only within the bound that holds the progress row under the item limit', () => {
