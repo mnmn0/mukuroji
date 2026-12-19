@@ -4753,13 +4753,19 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       .toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
   })
 
-  test('leaves the mark and the progress of the Work Item that took an ID alone when a check of the deleted one writes', async () => {
-    const { store } = configureUnstartedAssignedWorkItem()
-    const usage = new InMemoryAgentRunUsageStore()
-    setTestAppDependencies({ agentRunUsage: usage, transactions })
-    // The Work Item this check reads was deleted and created again under the same ID while the check
-    // ran, so the generation it counts for is no longer the Work Item's own, and the mark and the
-    // progress it reads are the successor's.
+  /**
+   * Seeds the rows of a Work Item that was deleted and created again under the same ID while a check of
+   * the deleted one ran: a finished run of the deleted generation whose usage reaches the Team limit, and
+   * the successor's own mark and progress, which such a check must leave as they are.
+   *
+   * @param store - Store that holds the runs, the mark, and the saved progress.
+   * @param usage - Usage store the deleted run's cost is recorded in.
+   * @returns Creation generation of the deleted Work Item, which the check counts for.
+   */
+  async function seedDeletedGenerationAtLimit(
+    store: InMemoryAgentRunStore,
+    usage: InMemoryAgentRunUsageStore,
+  ): Promise<string> {
     const deletedCreatedAt = new Date(Date.parse(workItemCreatedAt) - 2 * 3_600_000).toISOString()
     const startedAt = new Date(Date.parse(workItemCreatedAt) - 3_600_000)
     const deletedRun = finishAgentRun(createActiveAgentRun({
@@ -4778,9 +4784,19 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }), 'paused', 'agent', new Date(startedAt.getTime() + 600_000))
     store.seed(deletedRun)
     await usage.recordBatch(workspaceId, deletedRun.assigneeUserId, 'deleted', [createUsageBucket(deletedRun, 5_000_000)])
-    // The successor's own mark and progress, which this check must leave as they are.
     await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', workItemCreatedAt, undefined, 'refero', 6_000_000, new Date())
     await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, [], 0)
+    return deletedCreatedAt
+  }
+
+  test('leaves the mark and the progress of the Work Item that took an ID alone when a check of the deleted one writes', async () => {
+    const { store } = configureUnstartedAssignedWorkItem()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    // The Work Item this check reads was deleted and created again under the same ID while the check
+    // ran, so the generation it counts for is no longer the Work Item's own, and the mark and the
+    // progress it reads are the successor's.
+    const deletedCreatedAt = await seedDeletedGenerationAtLimit(store, usage)
     limitTeamCost(store, 5_000_000)
 
     // The deleted Work Item's own runs still reach the limit, so the check would write both rows.
@@ -4790,6 +4806,43 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     ))).toBe('reached')
     // The replacing condition of the mark names the generation the row carries, which is the
     // successor's, so only the read of the Work Item itself keeps this check out of both rows.
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemCreatedAt, projectId: 'refero' })
+    expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))
+      .toEqual({ revision: 1, workItemCreatedAt, runs: [] })
+  })
+
+  test('answers within its budget and writes neither row when the generation read before a write never answers', async () => {
+    const { store } = configureUnstartedAssignedWorkItem()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    const deletedCreatedAt = await seedDeletedGenerationAtLimit(store, usage)
+    limitTeamCost(store, 5_000_000)
+    // The read that confirms the generation carries no deadline, since the check's own deadline is
+    // already spent by the time a write is prepared, so only the check's total budget bounds it. A check
+    // that waited for it would hold a start's answer back until the API Lambda's 20 second timeout.
+    const teamIssues = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...teamIssues,
+        /**
+         * Never answers, as a strongly consistent Work Item read that hangs would.
+         *
+         * @returns A promise that never settles.
+         */
+        getTeamIssueDetail: async () => await new Promise<never>(() => undefined),
+      }),
+    })
+
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const checkedAt = Date.now()
+    // The budget here is 1.1 seconds (a 1 second read deadline and a 100 millisecond wait), so each of
+    // the two generation reads is given up within it and the cost that reached the limit still refuses
+    // the run.
+    await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', deletedCreatedAt, 'refero', settings, new Date(), 1_000, 100,
+    ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(Date.now() - checkedAt).toBeLessThan(1_000)
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
       .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemCreatedAt, projectId: 'refero' })
     expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))
