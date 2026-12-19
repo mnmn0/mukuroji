@@ -1479,6 +1479,79 @@ describe('Agent dispatch', () => {
     expect(sent).toHaveLength(1)
   })
 
+  test('answers as a replay a concurrent reservation with the same key whatever refuses the request now', async () => {
+    const { store, sent } = configureDispatch()
+    const first = await postDispatch('key-1')
+    expect(first.status).toBe(201)
+    // The replay reads no row first; the Team then stops accepting runs, after the first request reserved.
+    const getDispatch = store.getDispatch.bind(store)
+    let missed = false
+    store.getDispatch = async (...args) => {
+      if (!missed) {
+        missed = true
+        store.state.settings.set(`${workspaceId}|core-team`, { ...createDefaultAgentSettings('core-team'), acceptNewRuns: false })
+        return undefined
+      }
+      return getDispatch(...args)
+    }
+    const again = await postDispatch('key-1')
+    expect(again.status).toBe(201)
+    expect(await again.json()).toEqual(await first.clone().json())
+    expect(sent).toHaveLength(1)
+  })
+
+  test('replays a concurrent reservation found before refusing only while the caller can still see the Work Item', async () => {
+    const { store, sent } = configureDispatch()
+    expect((await postDispatch('key-1')).status).toBe(201)
+    const teamIssues = getTestAppDependencies().workItems.teamIssues
+    const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+    const getDispatch = store.getDispatch.bind(store)
+    let missed = false
+    store.getDispatch = async (...args) => {
+      if (!missed) {
+        missed = true
+        // The Work Item moves out of the caller's reach after the request authorized it.
+        teamIssues.getTeamIssueDetail = async () => {
+          throw new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
+        }
+        return undefined
+      }
+      return getDispatch(...args)
+    }
+    try {
+      const again = await postDispatch('key-1')
+      expect(again.status).toBe(404)
+      expect(sent).toHaveLength(1)
+    } finally {
+      teamIssues.getTeamIssueDetail = getTeamIssueDetail
+    }
+  })
+
+  test('keeps the failure to check the key when the request has no time left to reserve', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      const { store, sent } = configureDispatch()
+      const auditEvents = getTestAppDependencies().workspace.auditEvents
+      auditEvents.getEvent = async () => {
+        // The audit read fails after using up the time the Lambda had left to send.
+        await Bun.sleep(100)
+        throw new Error('DynamoDB is unavailable')
+      }
+      const late = await app.request(dispatchesUrl, {
+        method: 'POST',
+        headers: { ...headers, 'Idempotency-Key': 'key-1' },
+        body: JSON.stringify({ repositoryId: '42' }),
+      }, { lambdaContext: { getRemainingTimeInMillis: () => 13_050 } })
+      expect(late.status).toBe(502)
+      expect(sent).toHaveLength(0)
+      expect(store.state.dispatches.size).toBe(0)
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
+  })
+
   test('answers a concurrent reservation with the same key only while the caller can still see the Work Item', async () => {
     const { store, sent } = configureDispatch()
     const teamIssues = getTestAppDependencies().workItems.teamIssues
