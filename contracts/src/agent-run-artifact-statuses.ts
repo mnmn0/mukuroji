@@ -95,10 +95,16 @@ export type WorkItemArtifactStatusesResponse = {
   /** One entry per distinct reported pull request URL, newest report first. */
   items: AgentRunArtifactStatus[]
   /**
-   * Present when the Work Item has more reports than one read scans, so an older reported pull
-   * request may be missing from `items`.
+   * Present when a reported pull request may be missing from `items`: the Work Item has more reports
+   * than one read scans, or names more pull requests than one read verifies.
    */
   incomplete?: true
+  /**
+   * Reported pull request URLs, among the reports read, that name no GitHub pull request or GitLab
+   * merge request Mukuroji can read, such as one on another host. They are not in `items`. Present
+   * only when there is at least one (ADR 0146).
+   */
+  unrecognizedCount?: number
 }
 
 /** Most pull request artifacts of one Work Item that Mukuroji verifies. */
@@ -125,4 +131,37 @@ export function isArtifactRepositoryPath(value: unknown): value is string {
   return typeof value === 'string' &&
     value.length <= AGENT_SETTINGS_ARTIFACT_REPOSITORY_MAX_LENGTH &&
     AGENT_SETTINGS_ARTIFACT_REPOSITORY_PATTERN.test(value)
+}
+
+/**
+ * Age after which a stored status of a pull request that may still change is read again from the
+ * provider (ADR 0103). A completion Gate does not judge such a status once it is this old (ADR 0146).
+ */
+export const AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS = 2 * 60_000
+
+/**
+ * Checks whether a status no longer changes, so it need not be read again.
+ *
+ * @param status - Artifact status.
+ * @returns True for a merged pull request whose checks succeeded and whose review is approved. A
+ * closed one may still be reopened, checks that were pending, failed, or not yet reported at the
+ * merge may still pass after a rerun, and a review may still be approved after the merge (ADR 0146).
+ */
+export function isFinalAgentRunArtifactStatus(status: AgentRunArtifactStatus): boolean {
+  return status.pullRequest?.state === 'merged' &&
+    status.pullRequest.checks === 'success' &&
+    status.pullRequest.review === 'approved'
+}
+
+/**
+ * Checks whether a status may have changed since it was last read: it is not final and is older
+ * than {@link AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS}.
+ *
+ * @param status - Artifact status.
+ * @param now - Time of the read.
+ * @returns True when the status should be read again.
+ */
+export function isStaleAgentRunArtifactStatus(status: AgentRunArtifactStatus, now: Date): boolean {
+  return !isFinalAgentRunArtifactStatus(status) &&
+    now.getTime() - Date.parse(status.checkedAt) >= AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS
 }

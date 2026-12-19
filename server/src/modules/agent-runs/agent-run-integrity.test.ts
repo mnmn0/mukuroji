@@ -320,6 +320,17 @@ describe('checkAgentRunPartition', () => {
     expect(codes([...healthyRows(), { directoryTeamId: partition, recordKey: 'something-else' }])).toEqual(['AGENT_RUN_ROW_UNRECOGNIZED'])
   })
 
+  test('accepts a pull request report generation row and checks it against its key', () => {
+    const row = {
+      directoryTeamId: partition, recordKey: 'agent-run-pr-reports#task-1', entityType: 'agent-run-pr-reports',
+      workspaceId: team.directoryId, workItemId: 'task-1', generation: 3,
+    }
+    expect(checkAgentRunPartition(team, [...healthyRows(), row]).findings).toEqual([])
+    expect(codes([...healthyRows(), { ...row, workItemId: 'task-2' }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+    expect(codes([...healthyRows(), { ...row, generation: 0 }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+    expect(codes([...healthyRows(), { ...row, workspaceId: 'other-workspace' }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+  })
+
   test('accepts pull request artifact status and refresh rows, and checks them against their keys', () => {
     const url = 'https://github.com/org/repo/pull/1'
     const status = {

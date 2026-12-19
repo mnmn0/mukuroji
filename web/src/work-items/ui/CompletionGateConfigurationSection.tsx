@@ -1,22 +1,16 @@
 import {
   WORK_ITEM_COMPLETION_GATE_CONDITIONS,
   WORK_ITEM_COMPLETION_GATE_REQUIREMENTS,
+  getWorkItemCompletionGatePolicyKey,
   getWorkItemCompletionGateRequirement,
   isWorkItemCompletionGateRequirement,
   type WorkItemCompletionGateConditionId,
-  type WorkItemCompletionGatePolicy,
   type WorkItemCompletionGateRequirement,
   type WorkItemConfiguration,
 } from '@mukuroji/contracts'
 import { useId } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../shared/i18n/i18n'
-
-/** Label of each completion Gate condition. */
-const conditionLabelKeys = {
-  'acceptance-criteria': 'workItems.configuration.completionGate.condition.acceptance-criteria',
-  'no-pending-approvals': 'workItems.configuration.completionGate.condition.no-pending-approvals',
-  'human-approval': 'workItems.configuration.completionGate.condition.human-approval',
-} as const satisfies Record<WorkItemCompletionGateConditionId, MessageKey>
+import { COMPLETION_GATE_CONDITION_LABEL_KEYS } from '../model/completionGateOverride'
 
 /** Option label of each completion Gate requirement. */
 const requirementLabelKeys = {
@@ -24,13 +18,6 @@ const requirementLabelKeys = {
   warn: 'workItems.configuration.completionGate.requirement.warn',
   required: 'workItems.configuration.completionGate.requirement.required',
 } as const satisfies Record<WorkItemCompletionGateRequirement, MessageKey>
-
-/** Policy property that stores each condition's requirement. */
-const policyKeys = {
-  'acceptance-criteria': 'acceptanceCriteria',
-  'no-pending-approvals': 'noPendingApprovals',
-  'human-approval': 'humanApproval',
-} as const satisfies Record<WorkItemCompletionGateConditionId, keyof WorkItemCompletionGatePolicy>
 
 /** Props accepted by the completion Gate configuration section. */
 export type CompletionGateConfigurationSectionProps = {
@@ -68,7 +55,7 @@ export function CompletionGateConfigurationSection({
   ) => {
     onChange({
       ...configuration,
-      completionGate: { ...configuration.completionGate, [policyKeys[condition]]: requirement },
+      completionGate: { ...configuration.completionGate, [getWorkItemCompletionGatePolicyKey(condition)]: requirement },
     })
   }
 
@@ -92,7 +79,7 @@ export function CompletionGateConfigurationSection({
             htmlFor={`${id}-${condition}`}
             key={condition}
           >
-            {t(conditionLabelKeys[condition])}
+            {t(COMPLETION_GATE_CONDITION_LABEL_KEYS[condition])}
             <select
               className="workbench-input min-h-10 w-full min-w-0 px-3"
               id={`${id}-${condition}`}

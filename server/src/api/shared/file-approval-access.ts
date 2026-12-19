@@ -6,6 +6,8 @@ import {
   hasWorkItemCompletionGateConditions,
   isWorkItemHierarchyClosedCategory,
   needsWorkItemCompletionGateApprovals,
+  needsWorkItemCompletionGatePullRequests,
+  readWorkItemCompletionGatePullRequests,
   FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT,
   WORK_ITEM_CONFIGURATION_SCHEMA_VERSION,
   type ApprovalSummary,
@@ -17,6 +19,8 @@ import {
   type WorkItemCompletionGateApprovalCounts,
   type WorkItemCompletionGateConditionStatus,
   type WorkItemCompletionGateOverrideRecord,
+  type WorkItemCompletionGateConditionId,
+  type WorkItemCompletionGatePullRequests,
   type WorkItemConfiguration,
   type WorkflowStatusCategory,
 } from '@mukuroji/contracts'
@@ -65,6 +69,7 @@ import {
   type AutomationActionExecutorDependencies,
   workItemDependencies,
 } from './app-dependencies'
+import { readWorkItemArtifactStatuses, verifyWorkItemArtifactStatusesNow } from './agent-run-artifact-status-access'
 import { toCognitoDirectoryErrorResponse } from './enterprise-access'
 import { readJson } from './http'
 import {
@@ -673,12 +678,13 @@ async function resolveCompletionTransition(
         },
       )
       : {}
+    // A report naming another pull request after the Gate read the reports fails the decision too.
     const guardConditionChecks = createWorkItemConfigurationGuardConditionChecks(
       getWorkItemConfigurationTableName(),
       directoryId,
       teamId,
       resolved,
-    )
+    ).concat(gateFence.pullRequestReportCheck ? [gateFence.pullRequestReportCheck] : [])
     // An approval that completes a parent follows the Team's completion policy like any update.
     const childCompletionConditionChecks = applyParentCompletionPolicy
       ? await prepareParentCompletionConditionChecks(
@@ -689,7 +695,9 @@ async function resolveCompletionTransition(
           resolved.configuration,
           dependencies,
           true,
-          guardConditionChecks.length,
+          // The pull request report fence is reserved outside the budget, so it never costs the
+          // children their revision fences.
+          guardConditionChecks.length - (gateFence.pullRequestReportCheck ? 1 : 0),
         )
       : []
     return {
@@ -766,7 +774,7 @@ export async function prepareConfiguredUpdateWorkItem(
   rulePrincipal: WorkflowRulePrincipal,
   options: {
     relationDependencies?: Pick<WorkItemDependencies, 'teamIssues' | 'workItemConfigurations'> &
-      Partial<Pick<WorkItemDependencies, 'fileProofing'>>
+      Partial<Pick<WorkItemDependencies, 'fileProofing' | CompletionGatePullRequestStore>>
     acceptanceCriteriaMarks?: unknown
     completionGateOverrideReason?: string
   } = {},
@@ -927,7 +935,7 @@ export async function prepareConfiguredUpdateWorkItem(
     () => readCompletionGateAcceptanceCriteria(current, input, options.acceptanceCriteriaMarks),
     options.relationDependencies?.fileProofing === undefined
       ? workItemDependencies
-      : { fileProofing: options.relationDependencies.fileProofing },
+      : withCompletionGatePullRequestStores(options.relationDependencies, options.relationDependencies.fileProofing),
     {
       expectedRevision: input.expectedRevision,
       // The override is a person's exception: a service account or another credential never gets one.
@@ -945,6 +953,7 @@ export async function prepareConfiguredUpdateWorkItem(
     relationTransactionItems,
     approvalTransitionConditionChecks,
     gateFence.approvalConditionCheck ? [gateFence.approvalConditionCheck] : [],
+    gateFence.pullRequestReportCheck ? [gateFence.pullRequestReportCheck] : [],
   )
   const childCompletionConditionChecks = await prepareParentCompletionConditionChecks(
     directoryId,
@@ -955,7 +964,9 @@ export async function prepareConfiguredUpdateWorkItem(
     options.relationDependencies ?? workItemDependencies,
     // A Type change already fences the graph revision it read before this one.
     relationTransactionItems.length === 0,
-    otherConditionChecks.length,
+    // The pull request report fence is reserved outside the budget, so it never costs the children
+    // their revision fences.
+    otherConditionChecks.length - (gateFence.pullRequestReportCheck ? 1 : 0),
   )
   return {
     ...inputWithoutTypeChangeResolution,
@@ -976,12 +987,109 @@ export async function prepareConfiguredUpdateWorkItem(
   }
 }
 
+/**
+ * Stores a completion Gate reads: approvals, and the Work Item's reported pull requests when a pull
+ * request condition is evaluated. A runtime without the pull request stores leaves those conditions
+ * `unavailable`, so the Gate fails closed there.
+ */
+type WorkItemCompletionGateDependencies = Pick<WorkItemDependencies, 'fileProofing'> &
+  Partial<Pick<WorkItemDependencies, CompletionGatePullRequestStore>>
+
+/** Stores the completion Gate's pull request conditions read. */
+type CompletionGatePullRequestStore = 'agentRuns' | 'agentRunArtifactStatuses' | 'pullRequestStatusReader'
+
+/**
+ * Pairs a caller's approval store with the pull request stores the same caller carries, read only
+ * when a pull request condition is evaluated. A caller without them, such as an Automation worker,
+ * leaves the pull request conditions unavailable.
+ *
+ * @param source - Caller dependencies that may carry the pull request stores.
+ * @param fileProofing - Approval store the caller supplies.
+ * @returns Completion Gate dependencies.
+ */
+function withCompletionGatePullRequestStores(
+  source: Partial<Pick<WorkItemDependencies, CompletionGatePullRequestStore>>,
+  fileProofing: WorkItemDependencies['fileProofing'],
+): WorkItemCompletionGateDependencies {
+  return {
+    fileProofing,
+    get agentRuns() {
+      return source.agentRuns
+    },
+    get agentRunArtifactStatuses() {
+      return source.agentRunArtifactStatuses
+    },
+    get pullRequestStatusReader() {
+      return source.pullRequestStatusReader
+    },
+  }
+}
+
+/** Reported pull requests a completion Gate read, with the report generation they were read at. */
+type CompletionGatePullRequestRead = {
+  /** Verified reported pull requests. */
+  pullRequests: WorkItemCompletionGatePullRequests
+  /** Condition check that no report named a pull request since they were read (ADR 0146). */
+  reportGenerationCheck: WorkItemConfigurationTransactionItems[number]
+}
+
+/**
+ * Reads the pull requests agents reported on a Work Item, verified through the Workspace's
+ * connector (ADR 0103, ADR 0146). When a Work Item is completed, every reported pull request is read
+ * from the provider now, and one this read could not verify is not judged on an earlier result. A
+ * view reads them as the artifact status view does, so viewing the Gate never bypasses the Work
+ * Item's refresh interval. The Work Item's pull request report generation is read first, so a
+ * report written after the reports were read fails the check returned with them.
+ *
+ * @param directoryId - Workspace directory ID.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @param dependencies - Completion Gate dependencies.
+ * @param purpose - `complete` when the Gate decides a completion, `view` when it is only shown.
+ * @returns The reported pull requests and their fence, or `undefined` when they could not be read.
+ */
+async function readCompletionGatePullRequests(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  dependencies: WorkItemCompletionGateDependencies,
+  purpose: 'complete' | 'view',
+): Promise<CompletionGatePullRequestRead | undefined> {
+  try {
+    // Ambient stores resolve when read, so a runtime that binds none fails here and closes the Gate.
+    const { agentRuns, agentRunArtifactStatuses, pullRequestStatusReader } = dependencies
+    if (!agentRuns || !agentRunArtifactStatuses || !pullRequestStatusReader) return undefined
+    const generation = await agentRuns.getPullRequestReportGeneration(directoryId, teamId, workItemId)
+    const target = { directoryId, teamId, workItemId }
+    const statusDependencies = { agentRuns, statuses: agentRunArtifactStatuses, reader: pullRequestStatusReader }
+    // A completion reads every pull request now, so a connector removed or narrowed after an earlier
+    // read cannot complete the Work Item on that read's result.
+    const response = purpose === 'complete'
+      ? await verifyWorkItemArtifactStatusesNow(target, statusDependencies)
+      : await readWorkItemArtifactStatuses(target, statusDependencies)
+    return {
+      // A view judges stored statuses as the Web checklist does; a status kept through a provider
+      // outage is not judged once stale.
+      pullRequests: readWorkItemCompletionGatePullRequests(response, new Date()),
+      reportGenerationCheck: agentRuns.createPullRequestReportGenerationCheck(directoryId, teamId, workItemId, generation),
+    }
+  } catch (error) {
+    console.error('Reported pull requests could not be read for the completion Gate.', error)
+    return undefined
+  }
+}
+
 /** What a passed completion Gate read and must keep unchanged until the change commits. */
 type WorkItemCompletionGateFence = {
   /** Condition check on the approval counts the Gate judged; absent when none was judged. */
   approvalConditionCheck?: WorkItemConfigurationTransactionItems[number]
   /** Approval counts as stored when the Gate judged them; absent when none was judged. */
   observedApprovals?: WorkItemCompletionGateApprovalCounts
+  /**
+   * Condition check that no report named another pull request since the Gate judged the reported
+   * ones; absent when no `required` pull request condition passed.
+   */
+  pullRequestReportCheck?: WorkItemConfigurationTransactionItems[number]
   /** Override that let the change through although a required condition is unmet. */
   override?: WorkItemCompletionGateOverrideRecord
 }
@@ -1020,7 +1128,7 @@ async function assertWorkItemCompletionGate(
   nextStatusCategory: WorkflowStatusCategory,
   configuration: WorkItemConfiguration,
   acceptanceCriteria: readonly WorkItemAcceptanceCriterion[] | (() => readonly WorkItemAcceptanceCriterion[]),
-  dependencies: Pick<WorkItemDependencies, 'fileProofing'>,
+  dependencies: WorkItemCompletionGateDependencies,
   options: {
     expectedRevision?: unknown
     adjustApprovals?: (summary: ApprovalSummary) => WorkItemCompletionGateApprovalCounts
@@ -1053,9 +1161,13 @@ async function assertWorkItemCompletionGate(
       fence = undefined
     }
   }
+  const pullRequestRead = needsWorkItemCompletionGatePullRequests(policy)
+    ? await readCompletionGatePullRequests(directoryId, teamId, current.id, dependencies, 'complete')
+    : undefined
   const unmet = evaluateWorkItemCompletionGate(policy, {
     acceptanceCriteria: typeof acceptanceCriteria === 'function' ? acceptanceCriteria() : acceptanceCriteria,
     approvalSummary: fence && options.adjustApprovals ? options.adjustApprovals(fence.summary) : fence?.summary,
+    ...(pullRequestRead ? { pullRequests: pullRequestRead.pullRequests } : {}),
   }).filter((condition) => condition.requirement === 'required')
   if (unmet.length > 0 && options.overrideReason === undefined) throw new WorkItemCompletionGateError(unmet)
   const override: WorkItemCompletionGateOverrideRecord | undefined = unmet.length > 0 && options.overrideReason !== undefined
@@ -1064,13 +1176,25 @@ async function assertWorkItemCompletionGate(
   // An approval created or decided meanwhile changes the counts, so a required approval condition
   // that passed is fenced, also when an override lets other unmet conditions through. An overridden
   // condition is recorded instead, and a `warn` condition never blocks, so neither needs a fence.
-  const passedRequiredApproval = (condition: 'no-pending-approvals' | 'human-approval'): boolean =>
+  /**
+   * Checks whether a condition is required by the Team's Gate and passed, that is, it is not unmet.
+   *
+   * @param condition - Completion Gate condition.
+   * @returns True only when the condition is `required` and not among the unmet conditions.
+   */
+  const passedRequired = (condition: WorkItemCompletionGateConditionId): boolean =>
     getWorkItemCompletionGateRequirement(policy, condition) === 'required' &&
     !unmet.some((unmetCondition) => unmetCondition.condition === condition)
   const fencesApprovals = fence !== undefined && (
-    passedRequiredApproval('no-pending-approvals') || passedRequiredApproval('human-approval')
+    passedRequired('no-pending-approvals') || passedRequired('human-approval')
+  )
+  // A report naming another pull request after the read could hold an open or failing one, so a
+  // required pull request condition that passed commits only while no such report was written.
+  const fencesPullRequests = pullRequestRead !== undefined && (
+    passedRequired('pull-requests-merged') || passedRequired('pull-request-checks') || passedRequired('pull-request-reviews')
   )
   return {
+    ...(pullRequestRead && fencesPullRequests ? { pullRequestReportCheck: pullRequestRead.reportGenerationCheck } : {}),
     ...(fence && fencesApprovals
       ? {
           approvalConditionCheck: fence.conditionCheck,
@@ -1102,7 +1226,7 @@ export async function readWorkItemCompletionGateStatus(
   teamId: string,
   workItem: Pick<TeamIssueResponseItem, 'id' | 'acceptanceCriteria'>,
   configuration: Pick<WorkItemConfiguration, 'completionGate'>,
-  dependencies: Pick<WorkItemDependencies, 'fileProofing'>,
+  dependencies: WorkItemCompletionGateDependencies,
 ): Promise<{ conditions: WorkItemCompletionGateConditionStatus[]; blocksCompletion: boolean }> {
   const policy = configuration.completionGate
   let approvalSummary: WorkItemCompletionGateApprovalCounts | undefined
@@ -1118,9 +1242,13 @@ export async function readWorkItemCompletionGateStatus(
       console.error('Work Item approvals could not be read for the completion Gate status.', error)
     }
   }
+  const pullRequestRead = needsWorkItemCompletionGatePullRequests(policy)
+    ? await readCompletionGatePullRequests(directoryId, teamId, workItem.id, dependencies, 'view')
+    : undefined
   const conditions = describeWorkItemCompletionGate(policy, {
     acceptanceCriteria: workItem.acceptanceCriteria ?? [],
     approvalSummary,
+    ...(pullRequestRead ? { pullRequests: pullRequestRead.pullRequests } : {}),
   })
   return {
     conditions,
@@ -1194,7 +1322,8 @@ const CHILD_COMPLETION_READ_CONCURRENCY = 16
  * Most configuration condition checks one Work Item update sends.
  *
  * DynamoDB allows 100 items per transaction. The rest are left for the update itself, its event,
- * audit, authorization, and other fences the persistence adapter adds.
+ * audit, authorization, and other fences the persistence adapter adds, and for the completion
+ * Gate's pull request report fence, which is not counted against this budget (ADR 0146).
  */
 const WORK_ITEM_UPDATE_CONFIGURATION_CHECK_BUDGET = 70
 

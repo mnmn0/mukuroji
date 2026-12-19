@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import type {
+  AgentRunPullRequestStatus,
   ApprovalSummary,
   WorkItemAcceptanceCriterion,
   WorkItemCompletionGatePolicy,
@@ -8,6 +9,11 @@ import { createApiTestHarness } from './test-support/api-test-harness'
 import { createCanonicalPublicWorkItemService } from './api-router'
 import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
 import { WorkItemCompletionGateError } from '../modules/work-items'
+import {
+  InMemoryAgentRunStore,
+  type AgentRunReportPage,
+  type PullRequestStatusReader,
+} from '../modules/agent-runs'
 
 const {
   app,
@@ -550,4 +556,202 @@ test('requires the manager role on both Projects when the override update also m
   configureGate({ acceptanceCriteria: 'required' })
   const stayed = await patchWorkItem({ workflowStatusId: 'done', completionGateOverride: { reason: 'Accepted in review' } })
   expect(stayed.status).toBe(200)
+})
+
+/** Agent Run store whose every Work Item lists the same reported pull requests. */
+class ReportedPullRequestsAgentRunStore extends InMemoryAgentRunStore {
+  /** Pull request URLs one report lists. */
+  private readonly urls: readonly string[]
+
+  /**
+   * Creates a store that reports the given pull request URLs.
+   *
+   * @param urls - Pull request URLs one report lists.
+   */
+  constructor(urls: readonly string[]) {
+    super()
+    this.urls = urls
+  }
+
+  /**
+   * Lists one report with the configured pull request URLs.
+   *
+   * @returns One page with one report.
+   */
+  override async listWorkItemReports(): Promise<AgentRunReportPage> {
+    return {
+      reports: [{
+        schemaVersion: 1, runId: 'run', teamId: 'core-team', workItemId: 'onboarding-friction', sequence: 1, kind: 'progress',
+        commentId: 'comment-1', verifications: [], createdAt: '2026-12-15T00:00:00.000Z',
+        artifacts: this.urls.map((url) => ({ type: 'pull-request', url })),
+        directoryId: 'workspace', createdBy: 'member',
+      }],
+    }
+  }
+}
+
+/**
+ * Makes the Work Item report one pull request that the connector reads in the given state.
+ *
+ * @param pullRequest - Provider state, or `undefined` when the connector cannot read it.
+ * @returns Provider reads made during the request.
+ */
+function reportPullRequest(pullRequest: AgentRunPullRequestStatus | undefined) {
+  const reads: string[] = []
+  const reader: PullRequestStatusReader = async (_workspaceId, reference) => {
+    reads.push(`${reference.repository}#${reference.number}`)
+    return pullRequest ? { kind: 'verified', pullRequest } : { kind: 'unverified', reason: 'unavailable' }
+  }
+  setTestAppDependencies({
+    agentRuns: new ReportedPullRequestsAgentRunStore(['https://github.com/org/repo/pull/7']),
+    pullRequestStatusReader: reader,
+  })
+  return reads
+}
+
+/** Merged pull request with passing checks and an approved review. */
+const mergedPullRequest: AgentRunPullRequestStatus = {
+  state: 'merged', draft: false, headSha: 'a'.repeat(40), checks: 'success', review: 'approved',
+}
+
+const pullRequestGate: WorkItemCompletionGatePolicy = {
+  pullRequestsMerged: 'required',
+  pullRequestChecks: 'required',
+  pullRequestReviews: 'required',
+}
+
+test('rejects completion while a reported pull request is open with failing checks', async () => {
+  configureFakeProjectClients(true)
+  configureGate(pullRequestGate)
+  const reads = reportPullRequest({ ...mergedPullRequest, state: 'open', checks: 'failure', review: 'none' })
+
+  const response = await patchWorkItem({ workflowStatusId: 'done' })
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({
+    code: 'WorkItemCompletionGateNotSatisfied',
+    unmetConditions: [
+      { condition: 'pull-requests-merged', requirement: 'required', reason: 'unmet' },
+      { condition: 'pull-request-checks', requirement: 'required', reason: 'unmet' },
+      { condition: 'pull-request-reviews', requirement: 'required', reason: 'unmet' },
+    ],
+  })
+  expect(reads).toEqual(['org/repo#7'])
+})
+
+test('allows completion once every reported pull request is merged, green, and approved, fencing the reports it judged', async () => {
+  configureFakeProjectClients(true)
+  configureGate(pullRequestGate)
+  reportPullRequest(mergedPullRequest)
+  const fenceChecks = captureConfigurationConditionChecks()
+
+  expect((await patchWorkItem({ workflowStatusId: 'done' })).status).toBe(200)
+  // A report naming another pull request after the Gate read the reports fails the update.
+  expect(fenceChecks).toContainEqual({
+    ConditionCheck: expect.objectContaining({
+      Key: expect.objectContaining({ recordKey: 'agent-run-pr-reports#onboarding-friction' }),
+      ConditionExpression: 'attribute_not_exists(#recordKey)',
+    }),
+  })
+})
+
+test('judges only what it reads from the provider now, not a result verified a moment before', async () => {
+  configureFakeProjectClients(true)
+  configureGate({ pullRequestsMerged: 'required' })
+  let reachable = true
+  const reads: string[] = []
+  setTestAppDependencies({
+    agentRuns: new ReportedPullRequestsAgentRunStore(['https://github.com/org/repo/pull/7']),
+    pullRequestStatusReader: async (_workspaceId, reference) => {
+      reads.push(`${reference.repository}#${reference.number}`)
+      return reachable ? { kind: 'verified', pullRequest: mergedPullRequest } : { kind: 'unverified', reason: 'unavailable' }
+    },
+  })
+  const view = await app.request('/api/teams/core-team/work-items/onboarding-friction/artifact-statuses', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+  expect(view.status).toBe(200)
+  expect(reads).toEqual(['org/repo#7'])
+
+  // The connector can no longer read the pull request; the stored result is still fresh.
+  reachable = false
+  const response = await patchWorkItem({ workflowStatusId: 'done' })
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({
+    unmetConditions: [{ condition: 'pull-requests-merged', requirement: 'required', reason: 'unavailable' }],
+  })
+  expect(reads).toEqual(['org/repo#7', 'org/repo#7'])
+})
+
+test('fences the reports an approval decision judged when it completes the Work Item', async () => {
+  configureFakeProjectClients(true, { role: 'member', detailWorkflowStatusIds: ['in-progress'] })
+  const resolved = configureApprovalCompletion({ pullRequestsMerged: 'required' }, approvals({ pendingCount: 1 }))
+  reportPullRequest(mergedPullRequest)
+
+  expect((await approve()).status).toBe(200)
+  // A pull request reported before the decision commits fails it, as it fails a Work Item update.
+  expect(resolved).toEqual([expect.objectContaining({
+    configurationConditionChecks: expect.arrayContaining([{
+      ConditionCheck: expect.objectContaining({
+        Key: expect.objectContaining({ recordKey: expect.stringMatching(/^agent-run-pr-reports#/) }),
+      }),
+    }]),
+  })])
+})
+
+test('fails pull request conditions closed for a reported pull request on a host Mukuroji cannot read', async () => {
+  configureFakeProjectClients(true)
+  configureGate({ pullRequestsMerged: 'required' })
+  setTestAppDependencies({
+    agentRuns: new ReportedPullRequestsAgentRunStore(['https://bitbucket.org/org/repo/pull-requests/7']),
+    pullRequestStatusReader: async () => ({ kind: 'verified', pullRequest: mergedPullRequest }),
+  })
+
+  const response = await patchWorkItem({ workflowStatusId: 'done' })
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({
+    unmetConditions: [{ condition: 'pull-requests-merged', reason: 'unavailable', message: '1 reported pull request(s) could not be verified.' }],
+  })
+})
+
+test('fails pull request conditions closed when the connector cannot verify a reported pull request', async () => {
+  configureFakeProjectClients(true)
+  configureGate({ pullRequestsMerged: 'required' })
+  reportPullRequest(undefined)
+
+  const response = await patchWorkItem({ workflowStatusId: 'done' })
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({
+    unmetConditions: [{ condition: 'pull-requests-merged', reason: 'unavailable' }],
+  })
+})
+
+test('applies pull request conditions to Public API updates and reports them in the Gate state', async () => {
+  configureFakeProjectClients(true, {
+    directoryId: credential.workspaceId,
+    role: 'member',
+    workspaceRole: 'member',
+    detailAssigneeUserId: 'demo@example.com',
+    detailWorkflowStatusId: 'in-progress',
+    detailStatusCategory: 'started',
+  })
+  configureGate({ pullRequestsMerged: 'required', pullRequestChecks: 'warn' })
+  reportPullRequest({ ...mergedPullRequest, state: 'open', checks: 'pending' })
+  const workItems = createCanonicalPublicWorkItemService()
+
+  expect(await runWithTestAppDependencies(() => workItems.getCompletionGate(credential, 'core-team', 'task-1'))).toMatchObject({
+    conditions: [
+      { condition: 'pull-requests-merged', requirement: 'required', state: 'unmet' },
+      { condition: 'pull-request-checks', requirement: 'warn', state: 'unmet' },
+    ],
+    blocksCompletion: true,
+  })
+  await expect(runWithTestAppDependencies(() => workItems.update(
+    credential, 'core-team', 'task-1',
+    { expectedRevision: 1, workflowStatusId: 'done' },
+    { requestId: 'complete', idempotencyKey: 'complete' }, undefined,
+  ))).rejects.toBeInstanceOf(WorkItemCompletionGateError)
 })

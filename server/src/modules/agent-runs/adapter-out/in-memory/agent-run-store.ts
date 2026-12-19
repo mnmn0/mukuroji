@@ -70,6 +70,8 @@ type InMemoryAgentRunState = {
   workspaceDefaults: Map<string, WorkspaceAgentDefaults>
   /** Structured reports by `<directoryId>|<teamId>|<runId>|<sequence>`. */
   reports: Map<string, StoredAgentRunReport>
+  /** Count of reports naming a pull request by `<directoryId>|<teamId>|<workItemId>`. */
+  pullRequestReportGenerations: Map<string, number>
   /** Failed runs waiting to be filed to Triage, by `<directoryId>|<teamId>|<runId>`. */
   triageOutbox: Set<string>
   /** Outbox order of failed runs whose filing failed, by `<directoryId>|<teamId>|<runId>`. */
@@ -146,7 +148,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   /** Current state. */
   readonly state: InMemoryAgentRunState = {
     runs: new Map(), claims: new Map(), latestRuns: new Map(), revocations: new Set(), settings: new Map(), workspaceDefaults: new Map(), reports: new Map(),
-    triageOutbox: new Set(), triageOutboxDeferrals: new Map(), stallWatermarks: new Map(), stallResumes: new Map(), projectAgentPolicies: new Map(),
+    pullRequestReportGenerations: new Map(), triageOutbox: new Set(), triageOutboxDeferrals: new Map(), stallWatermarks: new Map(), stallResumes: new Map(), projectAgentPolicies: new Map(),
   }
   /** Builder that produces DynamoDB-shaped items. */
   readonly #builder = new DynamoDbAgentRunStore({
@@ -497,7 +499,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
 
   /** @inheritdoc */
   createReportItems(run: StoredAgentRun, report: StoredAgentRunReport, now: Date): AgentRunTransactItem[] {
-    const [runUpdate, claimCheck, reportPut] = this.#builder.createReportItems(run, report, now)
+    const [runUpdate, claimCheck, reportPut, generationUpdate] = this.#builder.createReportItems(run, report, now)
     if (!runUpdate || !claimCheck || !reportPut) throw new Error('The report builder returned an unexpected item count.')
     const runKey = key(run.directoryId, run.teamId, run.runId)
     const claimKey = key(run.directoryId, run.teamId, run.workItemId)
@@ -534,7 +536,34 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
         check: (state) => !state.reports.has(reportKey),
         apply: (state) => { state.reports.set(reportKey, structuredClone(report)) },
       }),
+      ...(generationUpdate
+        ? [this.#register(generationUpdate, {
+            check: () => true,
+            apply: (state) => {
+              state.pullRequestReportGenerations.set(claimKey, (state.pullRequestReportGenerations.get(claimKey) ?? 0) + 1)
+            },
+          })]
+        : []),
     ]
+  }
+
+  /** @inheritdoc */
+  async getPullRequestReportGeneration(directoryId: string, teamId: string, workItemId: string): Promise<number> {
+    return this.state.pullRequestReportGenerations.get(key(directoryId, teamId, workItemId)) ?? 0
+  }
+
+  /** @inheritdoc */
+  createPullRequestReportGenerationCheck(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: number,
+  ): AgentRunTransactItem {
+    const generationKey = key(directoryId, teamId, workItemId)
+    return this.#register(this.#builder.createPullRequestReportGenerationCheck(directoryId, teamId, workItemId, generation), {
+      check: (state) => (state.pullRequestReportGenerations.get(generationKey) ?? 0) === generation,
+      apply: () => undefined,
+    })
   }
 
   /** @inheritdoc */

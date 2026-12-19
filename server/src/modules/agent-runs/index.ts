@@ -70,6 +70,7 @@ export {
 } from './domain/agent-run-report'
 export {
   collectPullRequestArtifacts,
+  countUnrecognizedPullRequestArtifacts,
   createUnverifiedArtifactStatus,
   isArtifactRepositoryAllowed,
   isFinalArtifactStatus,
