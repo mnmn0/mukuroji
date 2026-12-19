@@ -664,7 +664,11 @@ async function compareAndMarkWorkItemAgentCost(
   const comparison = await compareWorkItemAgentCost(directoryId, teamId, workItemId, workItemCreatedAt, limit, now, signal, writeWait)
   if (comparison !== 'reached') return comparison
   const marked = await waitForCostCheckWrite(
-    store.markWorkItemCostLimitReached(directoryId, teamId, workItemId, workItemCreatedAt, projectId, limit, now),
+    // The generation of the mark this check read is the compare-and-set the write stands on, so it
+    // replaces that mark and no other, whichever way the clocks that stamped the two creates ran.
+    store.markWorkItemCostLimitReached(
+      directoryId, teamId, workItemId, workItemCreatedAt, row?.workItemCreatedAt, projectId, limit, now,
+    ),
     writeWait(),
   )
   // The cost reached the limit whether or not the mark was written, so the run is refused all the same;

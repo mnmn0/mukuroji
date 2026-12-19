@@ -353,19 +353,28 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     teamId: string,
     workItemId: string,
     workItemCreatedAt: string,
+    expectedWorkItemCreatedAt: string | undefined,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
   ): Promise<boolean> {
     const rowKey = key(directoryId, teamId, workItemId)
-    const { projectId: _previousProjectId, ...row } = this.state.workItemCostLimits.get(rowKey) ?? { teamId, workItemId, revision: 0 }
-    // Like the conditional update of the DynamoDB store, the mark only moves up within one Work Item
-    // generation, replaces one of an earlier generation, gives way to one of a later generation, and
-    // records the current Project.
-    if (row.reachedLimitMicroUsd !== undefined && row.workItemCreatedAt !== undefined && (
-      row.workItemCreatedAt > workItemCreatedAt ||
-      (row.workItemCreatedAt === workItemCreatedAt && row.reachedLimitMicroUsd >= limitMicroUsd)
-    )) return false
+    const current = this.state.workItemCostLimits.get(rowKey)
+    // Like the conditional update of the DynamoDB store, the mark is a compare-and-set on the generation
+    // the caller read: a row read without a mark is marked while it still has none, the generation read
+    // as the caller's own only moves the mark up, and any other generation read is replaced. The order of
+    // the two creation times is never read, so a successor whose generation sorts lower marks all the same.
+    if (expectedWorkItemCreatedAt === undefined) {
+      if (current?.reachedLimitMicroUsd !== undefined) return false
+    } else if (expectedWorkItemCreatedAt === workItemCreatedAt) {
+      if (
+        current?.workItemCreatedAt !== workItemCreatedAt || current.reachedLimitMicroUsd === undefined ||
+        current.reachedLimitMicroUsd >= limitMicroUsd
+      ) return false
+    } else if (current?.workItemCreatedAt !== expectedWorkItemCreatedAt) {
+      return false
+    }
+    const { projectId: _previousProjectId, ...row } = current ?? { teamId, workItemId, revision: 0 }
     this.state.workItemCostLimits.set(rowKey, {
       ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), workItemCreatedAt,
       ...(projectId === undefined ? {} : { projectId }),

@@ -4554,7 +4554,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     projectOptions.detailAssignedProjectIds = { 'task-2': 'secret' }
     limitTeamCost(store, 5_000_000)
     await expect(start('marked-in-project')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', workItemCreatedAt, 'secret', 5_000_000, new Date())
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', workItemCreatedAt, undefined, 'secret', 5_000_000, new Date())
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }, { projectId: 'secret', role: 'viewer' }]
     expect(await costLimitedWorkItemIds()).toEqual(['task-1', 'task-2'])
 
@@ -4687,7 +4687,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', deletedCreatedAt, [{
       runId: deletedRun.runId, bucketStart: agentUsageRunBucketRange(deletedRun).until ?? '', costMicroUsd: 5_000_000, lateUsageSequence: 0,
     }], 0)
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedCreatedAt, 'refero', 5_000_000, new Date())
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedCreatedAt, undefined, 'refero', 5_000_000, new Date())
     limitTeamCost(store, 5_000_000)
 
     // The mark names the Work Item it was placed on, so it refuses nothing here and is not announced.
@@ -4707,7 +4707,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await checkCost(store)).toBe('newly-reached')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
       .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedCreatedAt, 'refero', 9_000_000, new Date())
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedCreatedAt, deletedCreatedAt, 'refero', 9_000_000, new Date())
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
       .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
@@ -5437,7 +5437,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const hidden = 100
     for (let index = 0; index < WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + hidden + 1; index += 1) {
       await store.markWorkItemCostLimitReached(
-        workspaceId, 'core-team', `marked-${String(index).padStart(4, '0')}`, workItemCreatedAt, undefined, 5_000_000, new Date(),
+        workspaceId, 'core-team', `marked-${String(index).padStart(4, '0')}`, workItemCreatedAt, undefined, undefined, 5_000_000, new Date(),
       )
     }
     const checked: string[] = []

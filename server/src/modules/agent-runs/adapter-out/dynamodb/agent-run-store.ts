@@ -455,21 +455,26 @@ export interface AgentRunStore {
    */
   listWorkItemCostLimits(directoryId: string, teamId: string): Promise<WorkItemAgentCostLimit[]>
   /**
-   * Marks a Work Item's AI cost as having reached a limit, creating its row when absent. Within one
-   * creation generation the mark only moves up, so concurrent and repeated calls converge on the highest
-   * limit reached. A mark of an earlier generation, left by a Work Item that was deleted before this one
-   * took its ID, is replaced instead; a mark of a later generation is left alone, so a write of an
-   * earlier generation that lands late cannot undo it (ADR 0149). A new mark also records the Work
-   * Item's current Project.
+   * Marks a Work Item's AI cost as having reached a limit, creating its row when absent. The mark is a
+   * compare-and-set on the generation the caller read from the row: a row read without a mark is marked
+   * while it still has none, the generation the caller read as its own only moves the mark up, so
+   * concurrent and repeated calls converge on the highest limit reached, and any other generation it read
+   * is replaced, which is how a Work Item created under the ID of a deleted one takes over its
+   * predecessor's mark. Nothing compares the two creation times, so the mark does not depend on the
+   * order of the clocks that stamped them; a write of an earlier generation that lands late read either
+   * no mark or its own generation, so it writes nothing once the successor's mark is there (ADR 0149). A
+   * new mark also records the Work Item's current Project.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
    * @param workItemCreatedAt - `createdAt` of the Work Item, its creation generation; recorded with the mark.
+   * @param expectedWorkItemCreatedAt - Generation of the mark the caller read, or undefined when it read
+   * no row or a row without a mark.
    * @param projectId - Project the Work Item is assigned to, or undefined when it has none.
    * @param limitMicroUsd - Effective limit the cost reached.
    * @param now - Time of the finding.
-   * @returns True when the mark is new: the row had no mark, a lower one of this generation, or one of an
-   * earlier generation. False when nothing was written.
+   * @returns True when the mark is new: the row still had no mark, a lower one of this generation, or
+   * still the generation the caller read as another one. False when nothing was written.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   markWorkItemCostLimitReached(
@@ -477,6 +482,7 @@ export interface AgentRunStore {
     teamId: string,
     workItemId: string,
     workItemCreatedAt: string,
+    expectedWorkItemCreatedAt: string | undefined,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
@@ -2234,10 +2240,22 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     teamId: string,
     workItemId: string,
     workItemCreatedAt: string,
+    expectedWorkItemCreatedAt: string | undefined,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
   ): Promise<boolean> {
+    // The mark is a compare-and-set on the generation the caller read, so no condition compares the two
+    // creation times: a row read without a mark is marked while it still has none, the generation read as
+    // this check's own only moves the mark up, and any other generation read is replaced. A successor
+    // whose generation sorts lower, because the clock went backwards across the two creates, therefore
+    // still replaces its predecessor's mark, and a predecessor's write that lands late, having read no
+    // mark or its own generation, writes nothing once the successor's mark is there (ADR 0149).
+    const markCondition = expectedWorkItemCreatedAt === undefined
+      ? 'attribute_not_exists(#reached)'
+      : expectedWorkItemCreatedAt === workItemCreatedAt
+        ? '#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit'
+        : '#workItemCreatedAt = :expectedWorkItemCreatedAt'
     try {
       await this.#sendCostLimitCommand(new UpdateCommand({
         TableName: this.#tableName,
@@ -2256,16 +2274,9 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#workItemCreatedAt = :workItemCreatedAt',
           ...(projectId === undefined ? [] : ['#projectId = :projectId']),
         ].join(', ') + (projectId === undefined ? ' REMOVE #projectId' : ''),
-        // Within one Work Item generation the mark only moves up, so a repeated or concurrent finding
-        // writes nothing and is not new. A mark of an earlier generation belongs to a Work Item that was
-        // deleted before this one took its ID, so this mark replaces it. A mark of a later generation is
-        // left alone: the creation times come from the server clock at create time, so a write of an
-        // earlier generation that lands late reads as older and cannot undo the successor's mark. If the
-        // clock went backwards across the two creates, such a write clears the successor's mark instead
-        // and the next check places it again, since the cost it read is unchanged (ADR 0149).
-        ConditionExpression:
-          'attribute_not_exists(#reached) OR #workItemCreatedAt < :workItemCreatedAt' +
-          ' OR (#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit)',
+        // Within the generation this check read as its own the mark only moves up, so a repeated or
+        // concurrent finding writes nothing and is not new.
+        ConditionExpression: markCondition,
         ExpressionAttributeNames: {
           '#entityType': 'entityType',
           '#schemaVersion': 'schemaVersion',
@@ -2288,6 +2299,11 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           ':limit': limitMicroUsd,
           ':reachedAt': now.toISOString(),
           ':workItemCreatedAt': workItemCreatedAt,
+          // Only the condition that replaces another generation reads it, and DynamoDB rejects a value
+          // the expressions never use.
+          ...(expectedWorkItemCreatedAt === undefined || expectedWorkItemCreatedAt === workItemCreatedAt
+            ? {}
+            : { ':expectedWorkItemCreatedAt': expectedWorkItemCreatedAt }),
           ...(projectId === undefined ? {} : { ':projectId': projectId }),
         },
       }))
