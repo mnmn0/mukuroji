@@ -472,10 +472,13 @@ export interface AgentRunStore {
    * (ADR 0149). A new mark also records the Work Item's current Project. Only the mark's own fields are
    * written, so a manager's limit saved meanwhile is kept.
    *
-   * A caller that replaces the mark of another generation also passes a `ConditionCheck` on the
-   * canonical Work Item row, so a Work Item deleted and created again while the check ran keeps this
-   * write out of its successor's row. The mark, that check, and the writes that announce a new mark
-   * commit as one transaction, so nobody is told of a mark that was not placed.
+   * A caller that announces the mark, and a caller that replaces the mark of another generation, also
+   * passes a `ConditionCheck` on the canonical Work Item row, so a Work Item deleted and created again
+   * while the check ran keeps this write out of its successor's row. The mark, that check, and the
+   * writes that announce a new mark commit as one transaction, so nobody is told of a mark that was not
+   * placed. Without `extraItems` and without that check the mark is a single conditional update, which a
+   * mark of another generation that lands on a successor's row leaves inert: it limits nobody and the
+   * successor's own check replaces it.
    *
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.

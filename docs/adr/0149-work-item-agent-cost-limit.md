@@ -194,8 +194,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      書き込みは、位置の保存（足し直しがあると2回）と印の1件で最大3件なので、1件ごとの待ちだけでは期限に 6 秒を
      足すことになる。そこで判定1回（読み取りと書き込みの全体）に合計予算を置き、予算を始めた時点（読み取りの
      期限を張るのと同じ時点）から「読み取りの期限 + 書き込み1件分の待ち」までとする。各書き込みを待つのは
-     2 秒とこの予算の残りの短い方で、予算を使い切った書き込みは待たずに次へ進む。世代の違う行への書き込みは
-     Work Item 行の ConditionCheck を同じ transaction に入れた 1 件なので（決定 4）、待ちの数は増えない。予算は開始・再開・引き継ぎで
+     2 秒とこの予算の残りの短い方で、予算を使い切った書き込みは待たずに次へ進む。Work Item 行の ConditionCheck を
+     入れる書き込み（通知を伴う印と、世代の違う行への書き込み）も、その ConditionCheck を同じ transaction に入れた
+     1 件なので（決定 4）、待ちの数は増えない。予算は開始・再開・引き継ぎで
      12 秒（10 + 2）、report のあとの判定で 7 秒（5 + 2）になり、書き込みが何件あっても判定が期限に
      足すのは 1 件分だけになる。開始・再開・引き継ぎは期限を自分のすべての読み取りに渡すので、この 12 秒で判定そのものが
      終わる。report のあとの判定で 7 秒が区切るのは書き込みの待ちだけで、判定全体ではない。再送の判定が最初に読む
@@ -308,20 +309,29 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      引き継ぎは費用を数え直して断るのに、`agent-context` の一覧にはその Work Item が出ない、という食い違いになる。
      どちらの条件でも、世代の違う印と、同じ世代の等しいか高い印は上書きしない。
    - 読んだ世代が自分の世代と違う: 「行の世代が読んだ世代のまま」（作り直されたので置き換える）。
-     ただしこの置き換えは、Work Item 行（`TeamIssues` table）が
-     いまも判定の世代であることを確かめる ConditionCheck と同じ `TransactWriteItems` で送る。判定が走っている
-     あいだに Work Item が削除されて同じ ID で作り直されると、判定が
-     読んだ印は後継の印になり、この条件だけでは「後継の印を前任の印で置き換える」ことまで許してしまうからである。
-     ConditionCheck が落ちたとき（Work Item が消えていたときを含む）は、`CancellationReasons` の index で
-     行自身の条件落ち（他の判定が先に書いた）と区別し、「世代を確かめられなかった」として何も書かない。
-     印が本当に要るなら次の判定が付け直す。印の transaction には決定 6 の通知の event も入るので、item は
-     「印の更新・Work Item の ConditionCheck・通知」の順に並べ、index 0 を行自身の条件落ち（`rejected`）、
-     index 1 を ConditionCheck（「世代を確かめられなかった」）として読み分け、それより後ろの item が落ちたときは
-     error をそのまま上げる。どれで落ちても transaction は何も書かないので、世代を確かめられなかった印から
-     通知が届くことはない。
-     判定は Work Item の table 名も key も知らないので、ConditionCheck は `work-items` module が公開する
-     builder（`createWorkItemGenerationConditionCheck`）で api 層が組んで store へ渡す。
-     `createWorkItemRevisionConditionCheck` を commit へ渡すのと同じ経路である。
+   どちらの条件の印も、Work Item 行（`TeamIssues` table）がいまも判定の世代であることを確かめる
+   ConditionCheck と同じ `TransactWriteItems` で送る。送る条件は「世代をまたぐ置き換え」または
+   「決定 6 の通知を伴う印」で、通知を伴う印は実運用のすべての印である。
+   世代をまたぐ置き換えに要るのは、判定が走っているあいだに Work Item が削除されて同じ ID で作り直されると、判定が
+   読んだ印は後継の印になり、行の条件だけでは「後継の印を前任の印で置き換える」ことまで許してしまうからである。
+   通知を伴う印すべてに要るのは、印を読まなかった判定（と自分の世代の印を読んだ判定）の条件が、作り直された
+   あとの後継の行でもそのまま成り立つからである。後継の行にはまだ印がないので、前任の判定の印が載る。印自体は
+   世代を持つので後継を断らない（上の「印が効く条件」）が、同じ transaction の通知は後継の担当者と manager に
+   届いてしまい、その Run が達していない上限を知らせることになる。
+   ConditionCheck が落ちたとき（Work Item が消えていたときを含む）は、`CancellationReasons` の index で
+   行自身の条件落ち（他の判定が先に書いた）と区別し、「世代を確かめられなかった」として何も書かない。
+   印が本当に要るなら次の判定が付け直す。印の transaction には決定 6 の通知の event も入るので、item は
+   「印の更新・Work Item の ConditionCheck・通知」の順に並べ、index 0 を行自身の条件落ち（`rejected`）、
+   index 1 を ConditionCheck（「世代を確かめられなかった」）として読み分け、それより後ろの item が落ちたときは
+   error をそのまま上げる。どの世代の印でも ConditionCheck は index 1 なので、読み分けは変わらない。
+   どれで落ちても transaction は何も書かないので、世代を確かめられなかった印から
+   通知が届くことはない。
+   通知のない印（audit table を設定しない deploy だけ）は、自分の世代へ書くかぎり条件付き更新 1 件のままでよい。
+   その印が後継の行に載っても世代が違うので効かず、`costLimitedWorkItemIds`（決定 5）にも出ず、後継の判定が
+   世代をまたぐ置き換えとして上書きする。通知が届かない以上、残るのは効かない印だけだからである。
+   判定は Work Item の table 名も key も知らないので、ConditionCheck は `work-items` module が公開する
+   builder（`createWorkItemGenerationConditionCheck`）で api 層が組んで store へ渡す。
+   `createWorkItemRevisionConditionCheck` を commit へ渡すのと同じ経路である。
    作成時刻の前後は条件にしないので、作り直しをまたいで時計が戻って後継の世代が前任の世代より小さく見えても、
    後継は印を置き換えられる。古い世代の遅れた書き込みが読んだのは、印がないか、自分の世代か、さらに前の世代の印なので、
    後継の印が置かれたあとはどの条件にも合わず何も書かない。Project の書き直しも、もともと読んだ世代と
@@ -332,8 +342,10 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    revision の条件で落ちる。保存は `revision` だけの CAS で世代を見ないため、世代の違う位置を置き換えるときは、
    印と同じく Work Item 行の ConditionCheck を同じ `TransactWriteItems` に入れて送る。
    位置の保存で transaction になるのは世代をまたぐ書き込みだけで、ふつうの判定が通る「自分の世代へ書く」道は
-   条件付き更新 1 件のままである（印は決定 6 の通知を伴うので、自分の世代へ書くときも通知との 2 件の transaction で
-   ある）。世代をまたぐ書き込みが item 1 件ぶん増える分だけ書き込み容量は増えるが、それは削除と作成をまたいだ
+   条件付き更新 1 件のままである（印は決定 6 の通知を伴うので、自分の世代へ書くときも
+   「印の更新・Work Item の ConditionCheck・通知」の 3 件の transaction である）。世代をまたぐ位置の保存と
+   自分の世代へ書く印が item 1 件ぶん増える分だけ書き込み容量は増えるが、印は Work Item 1 つにつき実効上限が
+   上がるまで 1 回で、位置の 1 件は削除と作成をまたいだ
    判定だけに起きる。通知は宛先をまとめて 1 件の event に入れるので、宛先が何人でも item は 1 件で、
    `TransactWriteItems` の 100 item の上限には届かない。
    in-memory の store は他 table の ConditionCheck を評価できないので、その store は commit の ConditionCheck と
@@ -368,7 +380,10 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    直してから選ぶ: 所有 Team が一意に決まる古い Project scope は Team で補い、OrgUnit scope はその配下の活きている
    Team の scope に開く（ADR 0097）。OrgUnit の role で Team を管理している member も宛先に入れる。宛先の読み取りは
    印と同じく決定 2 の期限の外で行うので、期限の signal は渡さない。投影と配信の確認（docs/notifications.md）でも
-   同じ形に直す。通知の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ届く。宛先の読み取りか書き込みが失敗したときは印も付けず、
+   同じ形に直す。通知の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ届く。その transaction には
+   Work Item 行の世代の ConditionCheck も必ず入る（決定 4）ので、判定のあいだに同じ ID で作り直された Work Item の
+   担当者と manager には届かない。投影（`readCurrentWorkItemScope`）は Work Item が在ることと今の Project しか見ず、
+   世代は見ないので、届かせないのは書き込みの側の役目である。宛先の読み取りか書き込みが失敗したときは印も付けず、
    判定は「届いた」とし（開始・再開・引き継ぎは断る）、次の判定で印と通知をやり直す。数えている途中の判定
    （決定 2 の予算を使い切って上限に届かない判定と、上限に届いても終わりのない範囲で読んだ Run の範囲を確かめ
    きれない判定）は印を付けないので、通知も送らない。読み進めた判定が上限に
@@ -491,7 +506,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   時刻の前後では判定しないので、作成と開始を別の Lambda の時計が付けていても取り違えない。
   前の Work Item の印と位置の行は残るが、世代が違うので効かず、後継が上限に届いたときに置き換わる。この置き換えは
   Work Item 行の ConditionCheck を同じ transaction に入れて書くので、判定の最中に作り直された Work Item の印と位置を、
-  前任の判定が消してしまうことはない（決定 4）。
+  前任の判定が消してしまうことはない（決定 4）。通知を伴う印は世代をまたがなくても同じ ConditionCheck と一緒に
+  書くので、前任の判定の通知が後継の担当者と manager に届くこともない（決定 6）。
   前の Work Item の Run も残り、Run 一覧・分析・Project 予算では今までどおり見える（費用の持ち主は member と
   Run であって Work Item ではない）。ID を使い回した Work Item では、1回の判定が読む 1,000 件の Run を前の
   Work Item の Run と分け合うので、前任の Run が多いと後継の費用はその分の下限になる。
@@ -526,8 +542,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   数回で判定が出る。期限は費用を数える送信中の読み取りも打ち切るので、数える read 1 件が遅くても、それで 503 の
   応答が期限を越えることはない。位置の保存と印の書き込み（新しい印では宛先の読み取りを含む）は期限の外で行い、
   1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と判定全体の合計予算の残りの短い方だけ待つ。
-  世代の違う行への書き込みは Work Item 行の ConditionCheck を同じ transaction に入れた 1 件なので、待ちの数も
-  読み取りの数も増えない。
+  Work Item 行の ConditionCheck を入れる書き込み（通知を伴う印と、世代の違う行への書き込み）も、その
+  ConditionCheck を同じ transaction に入れた 1 件なので、待ちの数も読み取りの数も増えない。
   合計予算は開始・再開・引き継ぎで 12 秒、report のあとで 7 秒になる。
   開始・再開・引き継ぎは期限をすべての読み取りに渡すので、判定そのものが最初の読み取りから 12 秒で終わる。
   report のあとの 7 秒が区切るのは書き込みの待ちだけで、再送の判定が最初に読む Agent settings には期限を

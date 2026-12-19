@@ -155,14 +155,16 @@ export function readWorkItemGeneration(
 }
 
 /**
- * Builds the condition check on the canonical Work Item row that a cost write of another generation's
- * row is committed with (ADR 0149).
+ * Builds the condition check on the canonical Work Item row that a cost write of one check is committed
+ * with (ADR 0149).
  *
  * A check reads the Work Item once, before it counts, and a Work Item deleted and created again under
  * the same ID while the check runs leaves that generation stale. The mark and the progress rows of such
  * a check must not replace the successor's: the mark it read would be the successor's, which its
  * compare-and-set would then be allowed to replace, and the progress row it read carries the revision
- * its own save stands on. So each write that could land on another generation's row is sent as one
+ * its own save stands on. A mark that announces must not land on a successor's row at all, since the
+ * announcement would tell the successor's assignee and managers of a limit its runs never reached. So
+ * every mark that announces, and every write that could land on another generation's row, is sent as one
  * transaction with this check, which holds only while the Work Item still carries the generation the
  * check counted for. A failed check means the write never ran: the mark of a cost that reached the limit
  * is placed by the next check instead, and unsaved progress only leaves more to read.
@@ -547,8 +549,8 @@ async function createWorkItemCostLimitNotificationPut(
 
 /**
  * Places a new mark together with the event that announces it, and with the condition check that fences
- * the Work Item's generation when the mark lands on the row of another one. Telling people must not
- * decide whether the Work Item is limited, so when the recipients cannot be read or the write fails,
+ * the Work Item's generation. Telling people must not decide whether the Work Item is limited, so when
+ * the recipients cannot be read or the write fails,
  * nothing is committed, a warning without any amount is logged, and the cost still counts as reached:
  * the next check finds the cost again and retries both. The caller waits a bounded time for the read and
  * the write together ({@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}) and answers without them past
@@ -561,6 +563,15 @@ async function createWorkItemCostLimitNotificationPut(
  * neither the mark nor its notification, so the successor's assignee and managers are never told of a
  * limit its runs never reached.
  *
+ * Every transaction that announces a mark commits with that check, not only one that replaces another
+ * generation's mark: a check of a Work Item deleted and created again under the same ID reads the
+ * successor's row, and when that row carries no mark, or the check's own generation, the mark's own
+ * condition holds on it, so without the check the announcement would reach the successor's assignee and
+ * managers (ADR 0149, decisions 4 and 6). A mark that announces nothing, which is only a deploy without
+ * an audit table, stays the single conditional update it was: it can land on a successor's row only as a
+ * mark of another generation, which limits nobody, is left out of `costLimitedWorkItemIds`, and the
+ * successor's own check replaces.
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItem - Work Item that reached its limit, with its creation generation.
@@ -568,8 +579,8 @@ async function createWorkItemCostLimitNotificationPut(
  * no row or a row without a mark.
  * @param limitMicroUsd - Effective limit the cost reached.
  * @param now - Time of the finding.
- * @param workItemGenerationCheck - Condition check committed with the mark when it lands on the row of
- * another generation, or undefined for the same-generation write.
+ * @param workItemGenerationCheck - Condition check on the canonical Work Item row, committed with every
+ * mark that announces and with every mark that replaces another generation's.
  * @returns How the write ended; a failed read of the recipients or a failed write is reported as
  * `rejected`, since the caller answers for both the same way: the cost reached the limit, and the mark
  * is reported as one already in effect rather than as newly placed.
@@ -581,13 +592,17 @@ async function markAndAnnounceWorkItemCostLimit(
   expectedGeneration: WorkItemGeneration | undefined,
   limitMicroUsd: number,
   now: Date,
-  workItemGenerationCheck: AgentRunTransactItem | undefined,
+  workItemGenerationCheck: AgentRunTransactItem,
 ): Promise<WorkItemAgentCostWriteResult> {
   try {
     const announcement = await createWorkItemCostLimitNotificationPut(directoryId, teamId, workItem, now)
+    const replacesAnotherGeneration = expectedGeneration !== undefined &&
+      !isSameWorkItemGeneration(expectedGeneration, workItem.generation)
+    const fenced = announcement !== undefined || replacesAnotherGeneration
     return await workItemDependencies.agentRuns.markWorkItemCostLimitReached(
       directoryId, teamId, workItem.workItemId, workItem.generation, expectedGeneration, workItem.projectId,
-      limitMicroUsd, now, workItemGenerationCheck, announcement === undefined ? [] : [announcement],
+      limitMicroUsd, now, fenced ? workItemGenerationCheck : undefined,
+      announcement === undefined ? [] : [announcement],
     )
   } catch (error) {
     console.warn('The Work Item AI cost limit mark and its notification could not be written.', error instanceof Error ? error.name : 'unknown')
@@ -1084,24 +1099,18 @@ async function compareAndMarkWorkItemAgentCost(
   // also one that reached the limit while the ranges of open runs kept changing.
   if (read.unfinished) return 'counting'
   if (read.costMicroUsd < limit) return 'under'
-  // A mark of another generation is this check's to replace only while the generation it counted for is
-  // still the Work Item's own, which the condition check committed with the mark asserts. Without it, a
-  // check of a Work Item deleted and created again under the same ID while it ran would pass the
-  // successor's generation as the one it read, and the replacing condition would let it write its own
-  // mark over the successor's, and tell the successor's assignee and managers of a limit its runs never
-  // reached (ADR 0149). The check is one item of the mark's own transaction, so a Work Item replaced
-  // while that transaction ran leaves both the mark and its notification unwritten.
-  const fence = row?.workItemGeneration !== undefined && !isSameWorkItemGeneration(row.workItemGeneration, generation)
-    ? createCostCheckWorkItemGenerationFence(directoryId, teamId, workItemId, generation)
-    : undefined
   // The read of the recipients is waited for inside the same bound as the transaction it feeds, so the
   // mark counts as one write of the check however long that read takes. The generation of the mark this
   // check read is the compare-and-set the write stands on, so it replaces that mark and no other,
   // whichever way the clocks that stamped the two creates ran. Within this Work Item's own generation it
   // only raises the mark, so a concurrent check that found a lower limit reached cannot leave a mark
-  // below the limit in effect.
+  // below the limit in effect. The condition check that fences the generation is built for every mark;
+  // which transactions commit with it is {@link markAndAnnounceWorkItemCostLimit}'s to decide.
   const marked = await waitWithinCostCheckBudget(
-    markAndAnnounceWorkItemCostLimit(directoryId, teamId, workItem, row?.workItemGeneration, limit, now, fence),
+    markAndAnnounceWorkItemCostLimit(
+      directoryId, teamId, workItem, row?.workItemGeneration, limit, now,
+      createCostCheckWorkItemGenerationFence(directoryId, teamId, workItemId, generation),
+    ),
     writeWait(),
   )
   // The cost reached the limit whether or not the mark was written, so the run is refused all the same;
@@ -1113,7 +1122,7 @@ async function compareAndMarkWorkItemAgentCost(
     return 'reached'
   }
   if (marked.value === 'generation-not-confirmed') {
-    console.warn('The AI cost limit mark of a Work Item was not written over the mark of another creation generation.')
+    console.warn('The AI cost limit mark of a Work Item was not written, since the Work Item no longer carries the generation the check counted for.')
     return 'reached'
   }
   return marked.value === 'written' ? 'newly-reached' : 'reached'
