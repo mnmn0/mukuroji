@@ -4995,15 +4995,21 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
   }
 
   /**
-   * Replaces the cost-limit writes of an in-memory store so a write that carries a condition check on the
-   * canonical Work Item row records the check and writes nothing, as DynamoDB cancels a transaction whose
-   * `ConditionCheck` fails. The store holds no Work Items, so it cannot evaluate such a check itself.
+   * Replaces the cost-limit writes of an in-memory store so each write records the condition check it
+   * carried on the canonical Work Item row. The store holds no Work Items, so it cannot evaluate such a
+   * check itself; with `refuseChecks` a write that carries one writes nothing instead, as DynamoDB
+   * cancels a transaction whose `ConditionCheck` fails.
    *
    * @param store - Store whose cost-limit writes are replaced.
+   * @param options - Whether a write that carries a check is refused.
    * @returns The condition check each mark write and each progress save carried, in the order they ran;
-   * a write of the Work Item's own generation carries none.
+   * a progress save of the Work Item's own generation carries none, and so does a mark that announces
+   * nothing.
    */
-  function refuseCrossGenerationCostWrites(store: InMemoryAgentRunStore): {
+  function captureCostWriteGenerationChecks(store: InMemoryAgentRunStore, options: {
+    /** Whether a write that carries a condition check writes nothing, as a cancelled transaction does. */
+    refuseChecks: boolean
+  }): {
     /** Condition check of each mark write. */
     markChecks: Array<AgentRunTransactItem | undefined>
     /** Writes each mark was committed with, such as the event that announces it. */
@@ -5020,13 +5026,13 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       const check = args[8]
       markChecks.push(check)
       markExtraItems.push(args[9] ?? [])
-      if (check !== undefined) return 'generation-not-confirmed'
+      if (check !== undefined && options.refuseChecks) return 'generation-not-confirmed'
       return await mark(...args)
     }
     store.saveWorkItemCostReadProgress = async (...args: Parameters<typeof save>) => {
       const check = args[7]
       progressChecks.push(check)
-      if (check !== undefined) return 'generation-not-confirmed'
+      if (check !== undefined && options.refuseChecks) return 'generation-not-confirmed'
       return await save(...args)
     }
     return { markChecks, markExtraItems, progressChecks }
@@ -5041,7 +5047,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       // ran, so the generation it counts for is no longer the Work Item's own, and the mark and the
       // progress it reads are the successor's.
       const deletedGeneration = await seedDeletedGenerationAtLimit(store, usage)
-      const { markChecks, markExtraItems, progressChecks } = refuseCrossGenerationCostWrites(store)
+      const { markChecks, markExtraItems, progressChecks } = captureCostWriteGenerationChecks(store, { refuseChecks: true })
       const announcements = captureCostLimitAnnouncements(store)
       limitTeamCost(store, 5_000_000)
 
@@ -5075,15 +5081,16 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
-  test('writes both rows in one conditional write when the check reads the Work Item\'s own generation', async () => {
+  test('writes both rows in one conditional write when the check reads its own generation and announces nothing', async () => {
     const { store } = configureUnstartedAssignedWorkItem()
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage, transactions })
-    // The mark and the progress this check reads are its own generation's, which is the path every
-    // ordinary check takes, so neither write needs a transaction with the canonical Work Item row.
+    // The mark and the progress this check reads are its own generation's, and this deploy has no audit
+    // table, so the mark announces nothing and neither write needs a transaction with the canonical Work
+    // Item row: a mark of another generation that lands on a successor's row limits nobody.
     const own = seedActiveRun(store, 10)
     await usage.recordBatch(workspaceId, own.assigneeUserId, 'own', [createUsageBucket(own, 5_000_000)])
-    const { markChecks, progressChecks } = refuseCrossGenerationCostWrites(store)
+    const { markChecks, progressChecks } = captureCostWriteGenerationChecks(store, { refuseChecks: true })
     limitTeamCost(store, 5_000_000)
 
     const settings = await store.getSettings(workspaceId, 'core-team')
@@ -5097,6 +5104,71 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
       .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration, projectId: 'refero' })
+  })
+
+  test('commits a mark of its own generation with the canonical Work Item row whenever it announces', async () => {
+    await withAuditTable(async () => {
+      const { store } = configureUnstartedAssignedWorkItem()
+      const usage = new InMemoryAgentRunUsageStore()
+      setTestAppDependencies({ agentRunUsage: usage, transactions })
+      // The row carries no mark and the check reads the Work Item's own generation, so the mark's own
+      // condition would hold on the row of a Work Item created under this ID while the check ran. The
+      // announcement must not reach that successor's assignee and managers, so the transaction carries
+      // the condition check as well: the mark is sent as update, check, and event.
+      const own = seedActiveRun(store, 10)
+      await usage.recordBatch(workspaceId, own.assigneeUserId, 'own', [createUsageBucket(own, 5_000_000)])
+      const { markChecks, markExtraItems, progressChecks } = captureCostWriteGenerationChecks(store, { refuseChecks: false })
+      const announcements = captureCostLimitAnnouncements(store)
+      limitTeamCost(store, 5_000_000)
+
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(
+        workspaceId, 'core-team',
+        { workItemId: 'task-1', generation: workItemGeneration, projectId: 'refero', assigneeUserId: 'demo@example.com' },
+        settings, new Date(),
+      ))).toBe('newly-reached')
+      expect(workItemRowConditions(markChecks.flatMap((check) => check === undefined ? [] : [check]), 'task-1')).toEqual([{
+        ConditionExpression: 'createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
+        ExpressionAttributeValues: { ':expectedCreatedAt': workItemCreatedAt },
+      }])
+      expect(markExtraItems).toHaveLength(1)
+      expect(markExtraItems[0]).toHaveLength(1)
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ eventType: 'agent-run.cost-limit-reached', metadata: { issueId: 'task-1' } })
+      // The progress save announces nothing and stays within this generation, so it is still the single
+      // conditional update every ordinary check sends.
+      expect(progressChecks).toEqual([undefined])
+
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+        .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration, projectId: 'refero' })
+    })
+  })
+
+  test('leaves no mark and tells nobody when the Work Item was replaced while a check of its own generation announced', async () => {
+    await withAuditTable(async () => {
+      const { store } = configureUnstartedAssignedWorkItem()
+      const usage = new InMemoryAgentRunUsageStore()
+      setTestAppDependencies({ agentRunUsage: usage, transactions })
+      // The Work Item was deleted and created again under this ID while the check ran, so the condition
+      // check cancels the whole transaction: the successor's row keeps no mark of runs that were not its
+      // own, and nobody is told of a limit they never reached. The next check of the successor marks it
+      // if its own runs reach the limit.
+      const own = seedActiveRun(store, 10)
+      await usage.recordBatch(workspaceId, own.assigneeUserId, 'own', [createUsageBucket(own, 5_000_000)])
+      const { markChecks } = captureCostWriteGenerationChecks(store, { refuseChecks: true })
+      const announcements = captureCostLimitAnnouncements(store)
+      limitTeamCost(store, 5_000_000)
+
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(
+        workspaceId, 'core-team',
+        { workItemId: 'task-1', generation: workItemGeneration, projectId: 'refero', assigneeUserId: 'demo@example.com' },
+        settings, new Date(),
+      ))).toBe('reached')
+      expect(markChecks.filter((check) => check !== undefined)).toHaveLength(1)
+      expect(announcements).toEqual([])
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    })
   })
 
   test('commits a start only while the Work Item is still the generation it read', async () => {

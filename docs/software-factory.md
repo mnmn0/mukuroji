@@ -351,9 +351,12 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   世代の違う行は効かない（印の条件付き更新は判定が読んだ世代に対する CAS で、読んだときに印がないか自分の世代なら
   「印がない、または同じ世代で上限が低い」、違う世代なら「世代が読んだままである」を条件にする。作成時刻の前後は
   条件にしないので、作り直しをまたいで時計が戻っても後継は印を置き換えられる。世代の違う印と位置を置き換える
-  書き込みは、Work Item 行がいまも判定の世代であることを確かめる ConditionCheck を同じ `TransactWriteItems` に
-  入れて送るので、判定の最中に作り直された Work Item の印と位置を前任の判定が消すことはない。transaction に
-  なるのは世代をまたぐ書き込みだけで、自分の世代へ書くふつうの道は条件付き更新 1 件のままである）。前の Work Item の
+  書き込みと、通知を伴う印すべては、Work Item 行がいまも判定の世代であることを確かめる ConditionCheck を
+  同じ `TransactWriteItems` に入れて送るので、判定の最中に作り直された Work Item の印と位置を前任の判定が
+  消すことも、その通知が後継の担当者と manager に届くこともない。位置の保存で transaction になるのは
+  世代をまたぐ書き込みだけで、自分の世代へ書くふつうの道は条件付き更新 1 件のままである。印は通知を伴うので
+  「印の更新・Work Item の ConditionCheck・通知」の 3 item で送り、通知のない印（audit table を設定しない
+  deploy）だけが条件付き更新 1 件になる）。前の Work Item の
   Run は Run 一覧・分析・Project 予算では今までどおり見える。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
@@ -430,7 +433,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
   合計予算（予算を始めた時点から「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
   残りのうち短い方だけ待つ。新しく印を付けるときの通知の宛先の読み取りも期限の外だが、印の書き込みと同じ 1 つの
-  待ちの中で待つ。世代の違う行へ書く書き込みは、Work Item 行への ConditionCheck を同じ transaction に入れて送るので、
+  待ちの中で待つ。Work Item 行への ConditionCheck を入れる書き込み（通知を伴う印と、世代の違う行へ書く
+  書き込み）は、その ConditionCheck を同じ transaction に入れて送るので、
   確かめのための読み直しはなく、待ちも予算も書き込み 1 件分のままである。1 回の判定の
   書き込みは最大 3 件（位置の保存 2 件と、宛先の読み取りを含む印 1 件）だが、合計予算により判定が期限に足すのは
   1 件分だけになる。start・resume・take over は期限を自分のすべての読み取りに渡し、書き込みも同じ
@@ -480,7 +484,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   `agent-run-cost-limit` を通知する（「担当者への通知」）。断る経路（start・resume・take over）、report のあとの
   判定とその再送、manager の保存のあとの判定のどれでも同じ。数えている途中の判定や、期限を過ぎて上限未満のまま止まった判定は印を付けないので
   通知もせず、読み進めた判定が上限に届いて印を付けたときに 1 回だけ通知する。印と通知は 1 つの TransactWrite なので、
-  判定が待つのをやめた印が後から届いても、通知は 1 回だけ。
+  判定が待つのをやめた印が後から届いても、通知は 1 回だけ。その TransactWrite には Work Item 行の世代の
+  ConditionCheck も必ず入るので、判定の最中に同じ ID で作り直された Work Item の担当者と manager には届かない
+  （投影は Work Item が在ることと今の Project しか見ず、世代は見ない）。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。

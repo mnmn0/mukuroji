@@ -1045,4 +1045,46 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       'workspace-1', 'core', 'task-1', successorGeneration, progressRow.runs, 3, now, workItemCheck,
     )).toBe('rejected')
   })
+
+  test('commits an announced mark of the row\'s own generation with the canonical Work Item row', async () => {
+    /** Condition check that asserts the Work Item still carries the generation the check counted for. */
+    const workItemCheck: AgentRunTransactItem = {
+      ConditionCheck: {
+        TableName: 'TeamIssues',
+        Key: { directoryTeamId: 'workspace-1#team#core', issueId: 'task-1' },
+        ConditionExpression: 'createdAt = :expectedCreatedAt AND #key = :expectedKey',
+        ExpressionAttributeNames: { '#key': 'key' },
+        ExpressionAttributeValues: { ':expectedCreatedAt': generation.createdAt, ':expectedKey': generation.key },
+      },
+    }
+    /** The event that tells the Work Item's assignee and managers of a new mark. */
+    const announcement: AgentRunTransactItem = { Put: { TableName: 'AuditEvents', Item: { pk: 'cost-limit-reached' } } }
+
+    // A mark that read no mark on the row keeps its own generation's condition, and still commits with
+    // the Work Item row: the condition holds on a successor's row as well, so without the check the
+    // announcement would reach a Work Item created under this ID while the check ran.
+    const marked = createClient([{}])
+    expect(await new DynamoDbAgentRunStore(marked.client, 'AgentRuns').markWorkItemCostLimitReached(
+      'workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now, workItemCheck, [announcement],
+    )).toBe('written')
+    const items = transactItems(marked.commands[0])
+    expect(items).toHaveLength(3)
+    expect(items[0]?.Update).toMatchObject({
+      TableName: 'AgentRuns',
+      ConditionExpression: 'attribute_not_exists(#reached) OR (#workItemCreatedAt = :ownCreatedAt AND #workItemKey = :ownKey AND #reached < :limit)',
+    })
+    expect(items[1]).toEqual(workItemCheck)
+    expect(items[2]).toEqual(announcement)
+
+    // The check sits at index 1 whichever generation the mark was read for, so the Work Item that was
+    // replaced is told apart from a row another check wrote first, and nothing is announced either way.
+    const stale = createClient([cancelled(['None', 'ConditionalCheckFailed', 'None'])])
+    expect(await new DynamoDbAgentRunStore(stale.client, 'AgentRuns').markWorkItemCostLimitReached(
+      'workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now, workItemCheck, [announcement],
+    )).toBe('generation-not-confirmed')
+    const lost = createClient([cancelled(['ConditionalCheckFailed', 'None', 'None'])])
+    expect(await new DynamoDbAgentRunStore(lost.client, 'AgentRuns').markWorkItemCostLimitReached(
+      'workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now, workItemCheck, [announcement],
+    )).toBe('rejected')
+  })
 })
