@@ -135,17 +135,29 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      受け取って再試行できる。1 回で読み切れない Work Item でも、読み切った Run の位置が残るので、再試行のたびに
      読む Run が減り、数回で判定が出る。report のあとの判定は 5 秒で区切る（下の項目）。
    - 期限は判定の最初の読み取りより前に始め、判定が送るすべての読み取りに渡す。最新 Run の行、Run の一覧（索引の
-     Query と各 Run の強整合の読み直し）、位置の行、member の通し番号、usage の page のどれもが対象で、AWS SDK の
-     `abortSignal` で送信中の request も打ち切る。期限を読み取りの途中からしか効かせないと、遅い読み取り1つで応答が
-     期限を越え、MCP の 15 秒や Lambda の 20 秒に届いて 503 自体が届かなくなる。打ち切られた読み取りは期限の
+     Query と各 page の Run の強整合の BatchGetItem）、位置の行、member の通し番号、usage の page のどれもが対象で、
+     AWS SDK の `abortSignal` で送信中の request も打ち切る。期限を読み取りの途中からしか効かせないと、遅い読み取り1つで
+     応答が期限を越え、MCP の 15 秒や Lambda の 20 秒に届いて 503 自体が届かなくなる。打ち切られた読み取りは期限の
      reason をそのまま投げ、判定は失敗ではなく「数えている途中」として扱う（SDK の中断 error を 500 にしない）。
-     打ち切りは一時障害の判定より先に見るので、期限の `TimeoutError` を throttling などの retryable な障害と
+     打ち切りは一時障害の判定より先に見るので、SDK の中断 error や接続断を throttling などの retryable な障害と
      取り違えない。
+   - 期限は `AbortSignal.timeout` ではなく、reason を付けずに `abort()` する `AbortController` で作る。
+     `AbortSignal.timeout` の reason は `TimeoutError` で、SDK の中断 error はそれを `cause` に持ち、SDK の再試行判定は
+     `cause` をたどって一時障害とみなす。そのため打ち切った読み取りごとに 3 attempt まで再試行され（request は
+     送られないが backoff の分だけ応答が遅れる）、document client が Lambda の container 全体で共有する再試行の
+     quota 500 を 20 ずつ消費する。並列 10 の判定1回で 200、3 回で 0 になり、container のどの request も再試行されなく
+     なる。reason のない `abort()` の `AbortError` は一時障害とみなされないので、1 attempt で諦め、quota も減らない
+     （never-answering な local server に本物の `DynamoDBDocumentClient` で当てて計測）。期限の reason はそのまま
+     打ち切りの目印として使うので、判定が「数えている途中」を見分ける方法は変わらない。
    - 位置の保存と印の書き込みには期限を渡さない。位置の保存は条件付き更新1件なので、10 秒の期限から Lambda の
      20 秒までの余裕で足りる。期限で打ち切られた判定も、送信中の読み取りを待たずにそこで終わるので、読んだ分の
      位置をその余裕の中で保存して 503 を返せる。
-   - Run の一覧自体は期限に十分収まる。Run が 1,000 件あっても、索引の page は 100 件ずつ 10 回、各 Run の強整合の
-     読み直しは並列 10 で 100 回なので、1 read 50〜100 ms の同じ見積もりで合計 1〜3 秒になる。一覧だけで 10 秒を
+   - Run の一覧自体は期限に十分収まる。Run が 1,000 件あっても、索引の page は 100 件ずつ 10 回、各 page の Run の
+     強整合の読み直しは 100 件の key を 1 回の `BatchGetItem`（`ConsistentRead`）で読むので page ごとに 1 回、最初の
+     page の最新 Run の読み取り 2 回を足して合計 22 request になり、1 request 50〜100 ms の同じ見積もりで 1〜2 秒に
+     収まる。Run を1件ずつ並列 10 で読み直すと、索引の page に加えて 100 回の往復になり 5〜11 秒かかるので、上限に
+     近い Work Item は一覧だけで 10 秒を使い切って判定が出ないままになる。そのため読み直しは `BatchGetItem` で行う
+     （API の Lambda は AgentRuns table に `dynamodb:BatchGetItem` を既に許可している）。一覧だけで 10 秒を
      超えるのは DynamoDB の遅延が見積もりの数倍になったときで、その状況では usage の読み取りも同じように遅い。
      一覧できた Run だけ読んで位置を残す案は採らない。費用は全 Run の合計なので、全部を一覧できない判定は上限未満と
      決められず、次の判定も最新の Run から一覧し直すため、位置を残しても判定は出ないまま 503 が続く。

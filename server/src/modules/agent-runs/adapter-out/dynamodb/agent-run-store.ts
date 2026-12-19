@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  BatchGetCommand,
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
@@ -102,8 +103,14 @@ export const triageSweepResumeKey = { directoryTeamId: 'agent-run-triage-sweep',
 /** Largest page a list query returns. */
 const maximumPageSize = 100
 
-/** Strong reads in flight at once when a history page re-reads its runs from the base table. */
-const historyRereadConcurrency = 10
+/** Keys one `BatchGetItem` request of a history page's strong re-read names; DynamoDB allows 100. */
+const runsPerBatchGet = 100
+
+/** Batch reads of one key chunk before a history page gives up for the caller to retry. */
+const runRereadAttempts = 3
+
+/** First wait before reading unprocessed run keys again; it doubles on each attempt. */
+const runRereadBackoffMs = 50
 
 /** Minimal DynamoDB command boundary used by the Agent Run store. */
 export type AgentRunDocumentClient = {
@@ -111,7 +118,7 @@ export type AgentRunDocumentClient = {
    * Sends one read, query, update, or transaction. The options carry the caller's `abortSignal` to the
    * SDK, which gives up on a request in flight once it fires.
    */
-  send(command: GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand, options?: {
+  send(command: BatchGetCommand | GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand, options?: {
     /** Stops the request, in flight included, once it is aborted. */
     abortSignal?: AbortSignal
   }): Promise<{
@@ -121,6 +128,13 @@ export type AgentRunDocumentClient = {
     Items?: Record<string, unknown>[]
     /** Key of the last evaluated item when more items remain. */
     LastEvaluatedKey?: Record<string, unknown>
+    /** Items a batch read returned, by table name; a key with no item is left out. */
+    Responses?: Record<string, Record<string, unknown>[]>
+    /** Keys a batch read did not reach, by table name, to ask for again. */
+    UnprocessedKeys?: Record<string, {
+      /** Keys of the table that were not read. */
+      Keys?: Record<string, unknown>[]
+    }>
   }>
 }
 
@@ -1735,7 +1749,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * @returns The response.
    * @throws The signal's reason once it stopped the read, and any other failure unchanged.
    */
-  async #sendRead(command: GetCommand | QueryCommand, signal: AbortSignal | undefined): ReturnType<AgentRunDocumentClient['send']> {
+  async #sendRead(command: BatchGetCommand | GetCommand | QueryCommand, signal: AbortSignal | undefined): ReturnType<AgentRunDocumentClient['send']> {
     try {
       return await this.#client.send(command, signal === undefined ? undefined : { abortSignal: signal })
     } catch (error) {
@@ -2373,8 +2387,8 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * @param workItemId - Work Item ID.
    * @param cursor - Continuation from a previous page of the same query.
    * @param limit - Page size from 1 to 100.
-   * @param signal - Deadline of the caller, carried to the index query and to each strong read of the
-   * page's runs.
+   * @param signal - Deadline of the caller, carried to the index query, to the batch read that re-reads
+   * the page's runs, and to the reads of the newest run.
    * @returns One page of runs.
    */
   async #readWorkItemRunPage(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number, signal?: AbortSignal): Promise<AgentRunPage> {
@@ -2392,14 +2406,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const indexed = (response.Items ?? []).map((item) => parseRun(item, { directoryId, teamId }))
     if (indexed.some((run) => run.workItemId !== workItemId)) throw createAgentRunIntegrityError()
     // The index is eventually consistent, so a run that just finished can still look active there.
-    const runs: StoredAgentRun[] = []
-    for (let start = 0; start < indexed.length; start += historyRereadConcurrency) {
-      runs.push(...await Promise.all(indexed.slice(start, start + historyRereadConcurrency).map(async (run) => {
-        const current = await this.getRun(directoryId, teamId, run.runId, signal)
-        if (!current || current.workItemId !== workItemId) throw createAgentRunIntegrityError()
-        return current
-      })))
-    }
+    const runs = await this.#rereadRunsStrongly(directoryId, teamId, workItemId, indexed, signal)
     if (cursor !== undefined) return this.#page(runs, response.LastEvaluatedKey)
     // The index can still miss a run that just started, so the first page also reads the newest run
     // strongly; readers such as the next-task selection judge the Work Item by that run.
@@ -2423,6 +2430,63 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       recordKey: runRecordKey(last.runId),
       workItemRunKey: key,
       workItemRunSortKey: workItemRunSortKey(last),
+    })
+  }
+
+  /**
+   * Re-reads the runs of one history page strongly, in the order the index listed them.
+   *
+   * One `BatchGetItem` request reads a whole page, since a page holds at most {@link maximumPageSize}
+   * runs and DynamoDB takes {@link runsPerBatchGet} keys a request, so a listing of the Work Item's
+   * runs costs about one round trip a page instead of one for every ten runs. A key the request leaves
+   * unprocessed, which DynamoDB does when the response reached its 16 MB limit or the table's
+   * throughput was exceeded, is read again after a short wait; a chunk still unread after
+   * {@link runRereadAttempts} attempts fails as retryable, since a run left unread cannot be judged
+   * against the index. Every request carries the caller's deadline, so a deadline that passes between
+   * attempts stops the re-read at the next one.
+   *
+   * The checks are the ones the strong read of each run made: a key the batch answered with no item,
+   * as a missing run row does, and a run row of another Work Item both fail the page's integrity, and
+   * each item is parsed the same way.
+   *
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param indexed - Runs as the index listed them, in the order the page keeps.
+   * @param signal - Deadline of the caller, carried to each request of the re-read.
+   * @returns The runs as the base table holds them, in the order of `indexed`.
+   * @throws AgentRunError for a Work Item whose run is missing or belongs elsewhere, and retryable
+   * `temporarily_unavailable` when keys stay unprocessed over every attempt.
+   */
+  async #rereadRunsStrongly(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    indexed: StoredAgentRun[],
+    signal: AbortSignal | undefined,
+  ): Promise<StoredAgentRun[]> {
+    const partition = createAgentRunPartition(directoryId, teamId)
+    const current = new Map<string, StoredAgentRun>()
+    for (let offset = 0; offset < indexed.length; offset += runsPerBatchGet) {
+      let keys: Record<string, unknown>[] = indexed.slice(offset, offset + runsPerBatchGet)
+        .map((run) => ({ directoryTeamId: partition, recordKey: runRecordKey(run.runId) }))
+      for (let attempt = 0; keys.length > 0; attempt += 1) {
+        if (attempt >= runRereadAttempts) throw createAgentRunStorageUnavailableError()
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, runRereadBackoffMs * 2 ** (attempt - 1)))
+        const response = await this.#sendRead(new BatchGetCommand({
+          RequestItems: { [this.#tableName]: { Keys: keys, ConsistentRead: true } },
+        }), signal)
+        for (const item of response.Responses?.[this.#tableName] ?? []) {
+          const run = parseRun(item, { directoryId, teamId })
+          current.set(run.runId, run)
+        }
+        keys = response.UnprocessedKeys?.[this.#tableName]?.Keys ?? []
+      }
+    }
+    return indexed.map((run) => {
+      const read = current.get(run.runId)
+      if (!read || read.workItemId !== workItemId) throw createAgentRunIntegrityError()
+      return read
     })
   }
 

@@ -45,8 +45,8 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * budget, which only bounds the pages past each run's first, this bounds the whole check: the run
  * listing and one page per run lie outside that budget, so a Work Item at the cap of
  * {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs sends 1,000 first-page queries, 100 after another at a
- * concurrency of ten, which at an estimated 50 to 100 ms a query take 5 to 10 seconds, plus about a
- * second to list the runs. It bounds the reads in flight as well, which is why it starts before the
+ * concurrency of ten, which at an estimated 50 to 100 ms a query take 5 to 10 seconds, plus 1 to 2
+ * seconds to list the runs. It bounds the reads in flight as well, which is why it starts before the
  * first of them: a query the check is waiting on is given up here, so one slow read cannot push the
  * answer past it. Past this the run is refused as still counting, with the progress of the runs read
  * saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing and save
@@ -57,9 +57,13 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * request after 15, time to receive that answer and retry it.
  *
  * The listing of the runs, which every retry repeats from the newest run, fits well inside this: a Work
- * Item at the run cap reads ten index pages of 100 runs one after another and re-reads each run
- * strongly, 1,000 reads at a concurrency of ten, which at the same estimate take about 1 to 3 seconds in
- * all. A listing that alone outlasted the deadline could not be helped by reading the runs it did list:
+ * Item at the run cap reads ten index pages of 100 runs one after another, and re-reads each page's runs
+ * strongly with one `BatchGetItem` request of that page's 100 keys, so the whole listing sends 22
+ * requests (ten index queries, ten batch reads, and the two reads of the newest run on the first page),
+ * which at the same estimate take about 1 to 2 seconds. Re-read one run at a time, ten in flight, the
+ * same 1,000 runs would take 100 rounds of reads on top of the index pages, about 5 to 11 seconds, and a
+ * Work Item near the run cap could spend its whole deadline listing without ever reaching a verdict.
+ * A listing that alone outlasted the deadline could not be helped by reading the runs it did list:
  * the cost is the sum over every run, so a check that cannot list them all can never answer `under`, and
  * the next listing starts from the newest run again.
  */
@@ -82,6 +86,38 @@ const usageReadConcurrency = 10
  */
 function isStoppedByDeadline(error: unknown, signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true && error === signal.reason
+}
+
+/** Deadline a check runs under: the signal its reads carry and the timer that fires it. */
+type CostCheckDeadline = {
+  /** Aborted once the deadline passes, with a reason the AWS SDK does not retry. */
+  signal: AbortSignal
+  /** Stops the timer once the work under the deadline ended, so no timer outlives the request. */
+  clear: () => void
+}
+
+/**
+ * Starts a check's deadline, aborted with a reason the AWS SDK treats as final rather than transient.
+ *
+ * `AbortSignal.timeout` aborts with a `TimeoutError`, which the SDK's abort error carries as its
+ * `cause` and the retry classification reads through the cause chain as a transient failure. Each read
+ * the deadline gave up was then retried to the SDK's three attempts: the retries reach no server, since
+ * the request handler refuses a request whose signal is already aborted, but they add their backoff to
+ * the answer and take 20 of the 500 units of the retry quota that the document client shares across the
+ * Lambda container. A check that gave up ten reads at once, its read concurrency, took 200 of them, so a
+ * third stopped check left the container with no retries for any request until later reads earned the
+ * quota back. An `AbortController` aborted with no reason gives an `AbortError` with no transient cause,
+ * which the SDK gives up on after its first attempt without touching the quota. The reason still
+ * identifies the stop: every read reports it unchanged, so {@link isStoppedByDeadline} tells a stop from
+ * a failure of the read itself.
+ *
+ * @param timeoutMs - Milliseconds the work under the deadline may take.
+ * @returns The signal the reads carry and the clear of the timer behind it.
+ */
+function startCostCheckDeadline(timeoutMs: number): CostCheckDeadline {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  return { signal: controller.signal, clear: () => clearTimeout(timer) }
 }
 
 /**
@@ -497,23 +533,28 @@ export async function checkWorkItemAgentCostLimitAfterReport(
   readSettings: () => Promise<Pick<AgentSettings, 'workItemCostLimitMicroUsd'>>,
   timeoutMs = WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS,
 ): Promise<void> {
-  const deadline = AbortSignal.timeout(timeoutMs)
-  const timedOut = new Promise<void>((resolve) => {
-    deadline.addEventListener('abort', () => resolve(), { once: true })
-  })
-  const checked = readSettings()
-    .then(async (settings) => await markWorkItemAgentCostLimitWhenReached(
-      directoryId, teamId, workItemId, projectId, settings, new Date(), deadline,
-    ))
-    .then((): 'checked' => 'checked', (error: unknown): 'failed' => {
-      console.warn('The Work Item AI cost limit could not be checked after an Agent Run report.', error instanceof Error ? error.name : 'unknown')
-      return 'failed'
+  const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
+  try {
+    const timedOut = new Promise<void>((resolve) => {
+      deadline.addEventListener('abort', () => resolve(), { once: true })
     })
-  await Promise.race([checked, timedOut])
-  // The check ends at the deadline itself, since it gives up the reads in flight, so the deadline is
-  // logged from the signal rather than from which of the two settled first.
-  if (deadline.aborted) {
-    console.warn('The Work Item AI cost limit check after an Agent Run report ran past its deadline.')
+    const checked = readSettings()
+      .then(async (settings) => await markWorkItemAgentCostLimitWhenReached(
+        directoryId, teamId, workItemId, projectId, settings, new Date(), deadline,
+      ))
+      .then((): 'checked' => 'checked', (error: unknown): 'failed' => {
+        console.warn('The Work Item AI cost limit could not be checked after an Agent Run report.', error instanceof Error ? error.name : 'unknown')
+        return 'failed'
+      })
+    await Promise.race([checked, timedOut])
+    // The check ends at the deadline itself, since it gives up the reads in flight, so the deadline is
+    // logged from the signal rather than from which of the two settled first.
+    if (deadline.aborted) {
+      console.warn('The Work Item AI cost limit check after an Agent Run report ran past its deadline.')
+    }
+  } finally {
+    // The wait ended, so the timer is cleared whether the check answered first or the deadline fired.
+    clearDeadline()
   }
 }
 
@@ -575,7 +616,7 @@ export async function enforceWorkItemAgentCostLimit(
   if (settings.workItemCostLimitMicroUsd === undefined) return { counted: false }
   // Started before the newest run is read, so the deadline bounds that read too: it is the first of the
   // check's reads, and a slow one would otherwise push the whole answer past the deadline.
-  const deadline = AbortSignal.timeout(timeoutMs)
+  const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
   let latestRunId: string | undefined
   let check: WorkItemAgentCostLimitCheck
   try {
@@ -587,6 +628,9 @@ export async function enforceWorkItemAgentCostLimit(
     // itself. The run is refused as still counting, like a check the page budget stopped.
     if (!isStoppedByDeadline(error, deadline)) throw error
     check = 'counting'
+  } finally {
+    // Every read of the check has answered or been given up here, so the timer is cleared.
+    clearDeadline()
   }
   if (check === 'counting') throw createAgentRunCostStillCountingError()
   if (check !== 'under') throw createAgentRunCostLimitExceededError()
@@ -669,21 +713,26 @@ export async function listCostLimitedWorkItemIdsForAgents(
   timeoutMs = WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
-  const deadline = AbortSignal.timeout(timeoutMs)
-  const timedOut = new Promise<undefined>((resolve) => {
-    deadline.addEventListener('abort', () => resolve(undefined), { once: true })
-  })
-  const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewWorkItem, deadline)
-    .catch((error: unknown): string[] => {
-      console.warn('The cost-limited Work Items could not be listed for the agent context.', error)
-      return []
+  const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
+  try {
+    const timedOut = new Promise<undefined>((resolve) => {
+      deadline.addEventListener('abort', () => resolve(undefined), { once: true })
     })
-  const workItemIds = await Promise.race([listed, timedOut])
-  if (workItemIds === undefined) {
-    console.warn('The cost-limited Work Items for the agent context ran past their deadline.')
-    return []
+    const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewWorkItem, deadline)
+      .catch((error: unknown): string[] => {
+        console.warn('The cost-limited Work Items could not be listed for the agent context.', error)
+        return []
+      })
+    const workItemIds = await Promise.race([listed, timedOut])
+    if (workItemIds === undefined) {
+      console.warn('The cost-limited Work Items for the agent context ran past their deadline.')
+      return []
+    }
+    return workItemIds
+  } finally {
+    // The wait ended, so the timer is cleared whether the list arrived first or the deadline fired.
+    clearDeadline()
   }
-  return workItemIds
 }
 
 /**

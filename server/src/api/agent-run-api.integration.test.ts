@@ -2206,6 +2206,47 @@ describe('Agent Run reports', () => {
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
+  test('logs only the deadline, never a failure, when a read of a report\'s cost check hangs until it is given up (ADR 0149)', async () => {
+    const { store } = configureReport()
+    let deadline: AbortSignal | undefined
+    /**
+     * Answers nothing until the check's deadline gives the listing up, like a run history query that
+     * the SDK aborts while it is in flight.
+     *
+     * @param args - Scope, cursor, page size, and the deadline of the listing.
+     * @returns Never; it rejects with the deadline's own reason.
+     */
+    store.listWorkItemRuns = async (...args: Parameters<typeof store.listWorkItemRuns>) => {
+      deadline = args[5]
+      return await hangUntilAborted(args[5])
+    }
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const warnings: unknown[][] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args) }
+    try {
+      await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
+        workspaceId, 'core-team', 'task-1', 'refero', async () => settings, 30,
+      ))
+      // The check ends at the deadline with the listing given up, so a failure logged after the wait
+      // would still be caught here.
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    } finally {
+      console.warn = originalWarn
+    }
+    expect(warnings.flat()).toContain('The Work Item AI cost limit check after an Agent Run report ran past its deadline.')
+    // A read the deadline stopped is not a failure of the check, so the report logs no failure for it.
+    expect(warnings.flat()).not.toContain('The Work Item AI cost limit could not be checked after an Agent Run report.')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    // The deadline aborts with a plain AbortError. A TimeoutError reason, as `AbortSignal.timeout`
+    // gives, is carried as the cause of the SDK's abort error and read as a transient failure, so each
+    // read the deadline gave up would be retried and would spend the retry quota the document client
+    // shares across the Lambda container.
+    const reason = deadline?.reason
+    expect(reason instanceof Error ? reason.name : '').toBe('AbortError')
+  })
+
   test('saves how far a report\'s cost check read when the page budget stops it, without marking or failing the report (ADR 0149)', async () => {
     const { store, held: fresh, report } = configureReport()
     // An hour of usage, so its pages are older than the margin a checkpoint keeps from new usage.
@@ -5544,11 +5585,17 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * @param args - Scope, cursor, and page size of the listing.
      * @returns The page, with a cursor the next page would continue from.
      */
+    let deadline: AbortSignal | undefined
     store.listWorkItemRuns = async (...args: Parameters<typeof listWorkItemRuns>) => {
+      deadline = args[5]
       await new Promise((resolve) => setTimeout(resolve, 60))
       return { ...await listWorkItemRuns(...args), nextCursor: 'more' }
     }
     await expect(enforce(20)).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    // The deadline aborts with a plain AbortError, which the AWS SDK gives the request up for instead of
+    // retrying it; a TimeoutError reason would be read through the abort error's cause as transient.
+    const reason = deadline?.reason
+    expect(reason instanceof Error ? reason.name : '').toBe('AbortError')
   })
 
   test('reads each finished run of a Work Item once over the retries of a check its deadline cut, so a Work Item with many one-page runs reaches a verdict (ADR 0149)', async () => {
