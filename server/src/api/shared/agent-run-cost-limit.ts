@@ -15,8 +15,10 @@ import { mapInOrderWithConcurrency } from './agent-run-access'
 import { workItemDependencies } from './app-dependencies'
 
 /**
- * Largest number of a Work Item's runs, newest first, whose cost counts toward its AI cost limit
- * (ADR 0149). Older runs are not read, so the cost is a lower bound past this many runs.
+ * Largest number of runs of a Work Item's ID, newest first, that one AI cost check reads (ADR 0149).
+ * Only the runs that recorded this Work Item's creation generation are counted, and a reused ID shares
+ * the cap with the runs of the Work Items deleted before it, so older runs are not read at all and the
+ * cost is a lower bound past this many runs.
  */
 export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
 
@@ -94,6 +96,49 @@ const runPageSize = 100
 
 /** Concurrent usage reads while a Work Item's cost is added up. */
 const usageReadConcurrency = 10
+
+/**
+ * Tells whether the generation a check is counting for is still the Work Item's own, read strongly from
+ * the canonical Work Item (ADR 0149).
+ *
+ * A check reads the Work Item once, before it counts, and a Work Item deleted and created again under the
+ * same ID while the check runs leaves that generation stale. The mark and the progress rows of such a
+ * check must not replace the successor's: the mark it read would be the successor's, which its
+ * compare-and-set would then be allowed to replace, and the progress row it read carries the revision its
+ * own save stands on. So each write that could land on another generation's row asks here first.
+ *
+ * A read that fails, a Work Item that was deleted and not created again included, answers that the
+ * generation is not confirmed, so the write is left out: the mark of a cost that reached the limit is
+ * placed by the next check instead, and unsaved progress only leaves more to read.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param workItemCreatedAt - Generation the check is counting for.
+ * @returns True only when the Work Item under the ID was created at that time.
+ */
+async function isCanonicalWorkItemGeneration(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  workItemCreatedAt: string,
+): Promise<boolean> {
+  try {
+    const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(directoryId, teamId, workItemId, {
+      consistentIssueRead: true,
+      includeEvents: false,
+    })
+    return detail.issue.createdAt === workItemCreatedAt
+  } catch (error) {
+    // The Work Item is gone, or its read failed; either way this check may not write over a row that
+    // another generation's check may own.
+    console.warn(
+      'The Work Item generation of an AI cost check could not be confirmed before its write.',
+      error instanceof Error ? error.name : 'unknown',
+    )
+    return false
+  }
+}
 
 /**
  * Tells whether a read of the check failed because the check's own deadline stopped it. Every store
@@ -219,23 +264,31 @@ function startCostCheckDeadline(timeoutMs: number): CostCheckDeadline {
 export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached' | 'counting'
 
 /**
- * Lists a Work Item's newest {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs that are its own.
+ * Lists a Work Item's newest runs that are its own, out of the newest
+ * {@link WORK_ITEM_AGENT_COST_MAX_RUNS} runs of its ID.
  *
  * A Work Item ID is reusable: the Public API deletes the canonical row outright, and every create
  * derives its ID from a caller's idempotency key or a Triage Entry, so a create sent after the delete
  * makes a new Work Item under the ID the old one had. The runs of the old one are not deleted with it,
  * so they stay in this Work Item's run index. They belong to a Work Item nobody can read any more, and
- * their cost is not this one's, so they are left out. The runs come newest start first, so the first run
- * that started before this Work Item was created is followed only by older ones and the listing stops
- * there (ADR 0149).
+ * their cost is not this one's, so they are left out, told apart by the creation generation each run
+ * recorded when it started (ADR 0149).
+ *
+ * The listing is not stopped at the first run that started before this Work Item was created. A run's
+ * start and the Work Item's creation are stamped by two Lambdas, so a run of this Work Item whose clock
+ * ran behind can carry an earlier start than the creation, and stopping there would leave that run and
+ * every older run of this Work Item uncounted. The cap on the runs the listing reads bounds it instead,
+ * which also bounds the predecessors it reads past: a Work Item whose ID was reused shares that cap with
+ * the runs of the deleted Work Items, so past the cap its cost is a lower bound, as it is for any Work
+ * Item with more runs than the cap.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @param workItemCreatedAt - `createdAt` of the Work Item; a run that started before it is another
- * Work Item's.
+ * @param workItemCreatedAt - `createdAt` of the Work Item; a run that recorded another generation is
+ * another Work Item's.
  * @param signal - Stops the listing before its next page once aborted, and the page in flight with it.
- * @returns The runs, newest first.
+ * @returns The Work Item's own runs, newest first.
  * @throws The signal's reason once it is aborted, since a partial listing would drop the progress of
  * the runs it left out.
  */
@@ -247,19 +300,19 @@ async function listCostedWorkItemRuns(
   signal: AbortSignal | undefined,
 ): Promise<StoredAgentRun[]> {
   const runs: StoredAgentRun[] = []
+  let listed = 0
   let cursor: string | undefined
   do {
     signal?.throwIfAborted()
     const page = await workItemDependencies.agentRuns.listWorkItemRuns(
-      directoryId, teamId, workItemId, cursor, Math.min(runPageSize, WORK_ITEM_AGENT_COST_MAX_RUNS - runs.length), signal,
+      directoryId, teamId, workItemId, cursor, Math.min(runPageSize, WORK_ITEM_AGENT_COST_MAX_RUNS - listed), signal,
     )
     for (const run of page.runs) {
-      // Both times are the server's own ISO 8601 instants, so the strings order like the instants.
-      if (run.startedAt < workItemCreatedAt) return runs
-      runs.push(run)
+      listed += 1
+      if (run.workItemCreatedAt === workItemCreatedAt) runs.push(run)
     }
     cursor = page.nextCursor
-  } while (cursor !== undefined && runs.length < WORK_ITEM_AGENT_COST_MAX_RUNS)
+  } while (cursor !== undefined && listed < WORK_ITEM_AGENT_COST_MAX_RUNS)
   return runs
 }
 
@@ -377,7 +430,9 @@ function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]):
  * @param workItemId - Work Item ID.
  * @param workItemCreatedAt - `createdAt` of the Work Item, saved with the progress. Progress saved for
  * another creation generation of the same ID holds the checkpoints of a Work Item that was deleted, so
- * its checkpoints are not read; its revision is, so this check's save replaces the row.
+ * its checkpoints are not read; its revision is, so this check's save replaces the row, but only once the
+ * Work Item has been read again and still carries this generation
+ * ({@link isCanonicalWorkItemGeneration}).
  * @param runs - The Work Item's newest runs, newest first.
  * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
  * @param now - Time of the check, recorded with the saved progress.
@@ -536,20 +591,29 @@ async function addUpWorkItemAgentCost(
     return previous?.bucketStart !== checkpoint.bucketStart || previous.recordKey !== checkpoint.recordKey ||
       previous.lateUsageSequence !== checkpoint.lateUsageSequence
   })) {
-    // A save that loses to a concurrent check leaves that check's progress, which only means more to
-    // read next time: each checkpoint holds the cost of the rows it covers, so nothing is counted twice.
-    // A save that fails leaves the saved progress as it was, so the cost read here still decides. A save
-    // that does not answer within the wait is left to land on its own, for the same reason.
-    const saved = await waitForCostCheckWrite(
-      store.saveWorkItemCostReadProgress(directoryId, teamId, workItemId, workItemCreatedAt, kept, progress?.revision ?? 0, now)
-        .catch((error: unknown): undefined => {
-          console.warn('The progress of a Work Item AI cost check could not be saved.', error instanceof Error ? error.name : 'unknown')
-          return undefined
-        }),
-      writeWait(),
-    )
-    if (!saved.written) {
-      console.warn('The progress of a Work Item AI cost check did not finish saving within its wait.')
+    // The save replaces whatever the row holds at the revision that was read, so progress of another
+    // generation is replaced along with its revision. That is this check's to replace only while the
+    // generation it counts for is still the Work Item's own; a stale check would otherwise drop the
+    // progress of the Work Item created under the ID after the one it read (ADR 0149).
+    const replacesAnotherGeneration = progress !== undefined && progress.workItemCreatedAt !== workItemCreatedAt
+    if (replacesAnotherGeneration && !await isCanonicalWorkItemGeneration(directoryId, teamId, workItemId, workItemCreatedAt)) {
+      console.warn('The progress of a Work Item AI cost check was not saved over the progress of another creation generation.')
+    } else {
+      // A save that loses to a concurrent check leaves that check's progress, which only means more to
+      // read next time: each checkpoint holds the cost of the rows it covers, so nothing is counted twice.
+      // A save that fails leaves the saved progress as it was, so the cost read here still decides. A save
+      // that does not answer within the wait is left to land on its own, for the same reason.
+      const written = await waitForCostCheckWrite(
+        store.saveWorkItemCostReadProgress(directoryId, teamId, workItemId, workItemCreatedAt, kept, progress?.revision ?? 0, now)
+          .catch((error: unknown): undefined => {
+            console.warn('The progress of a Work Item AI cost check could not be saved.', error instanceof Error ? error.name : 'unknown')
+            return undefined
+          }),
+        writeWait(),
+      )
+      if (!written.written) {
+        console.warn('The progress of a Work Item AI cost check did not finish saving within its wait.')
+      }
     }
   }
   if (costMicroUsd >= limitMicroUsd) return 'reached'
@@ -566,7 +630,9 @@ async function addUpWorkItemAgentCost(
  *
  * A mark, a saved reading position, and the runs all belong to the Work Item's creation generation, its
  * `createdAt`: a Work Item created under the ID of a deleted one is not refused by its predecessor's
- * mark, and none of the predecessor's runs is counted for it.
+ * mark, and none of the predecessor's runs is counted for it. A row of another generation is replaced
+ * only after the Work Item has been read again, strongly, and still carries the generation this check
+ * counted for, so a check whose Work Item was replaced while it ran leaves the successor's rows alone.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -663,9 +729,22 @@ async function compareAndMarkWorkItemAgentCost(
   }
   const comparison = await compareWorkItemAgentCost(directoryId, teamId, workItemId, workItemCreatedAt, limit, now, signal, writeWait)
   if (comparison !== 'reached') return comparison
+  // A mark of another generation is this check's to replace only while the generation it counted for is
+  // still the Work Item's own. Without this, a check of a Work Item deleted and created again under the
+  // same ID while it ran would pass the successor's generation as the one it read, and the replacing
+  // condition would let it write its own mark over the successor's (ADR 0149).
+  if (
+    row?.workItemCreatedAt !== undefined && row.workItemCreatedAt !== workItemCreatedAt &&
+    !await isCanonicalWorkItemGeneration(directoryId, teamId, workItemId, workItemCreatedAt)
+  ) {
+    console.warn('The AI cost limit mark of a Work Item was not written over the mark of another creation generation.')
+    return 'reached'
+  }
   const marked = await waitForCostCheckWrite(
     // The generation of the mark this check read is the compare-and-set the write stands on, so it
-    // replaces that mark and no other, whichever way the clocks that stamped the two creates ran.
+    // replaces that mark and no other, whichever way the clocks that stamped the two creates ran. Within
+    // this Work Item's own generation it only raises the mark, so a concurrent check that found a lower
+    // limit reached cannot leave a mark below the limit in effect.
     store.markWorkItemCostLimitReached(
       directoryId, teamId, workItemId, workItemCreatedAt, row?.workItemCreatedAt, projectId, limit, now,
     ),

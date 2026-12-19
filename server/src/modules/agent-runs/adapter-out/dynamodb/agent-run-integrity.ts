@@ -143,6 +143,8 @@ export type AgentRunIntegrityCounts = {
 export type AgentRunIntegrityActiveRun = {
   /** Work Item ID. */
   workItemId: string
+  /** Creation generation of the Work Item the run claimed (ADR 0149). */
+  workItemCreatedAt: string
   /** Run ID. */
   runId: string
 }
@@ -168,6 +170,12 @@ export type AgentRunWorkItemState =
     kind: 'present'
     /** Whether the Work Item is archived. */
     archived: boolean
+    /**
+     * `createdAt` of the Work Item under the ID now, its creation generation (ADR 0149). A run records
+     * the generation it claimed, so a row created at another time is another Work Item under the same
+     * reusable ID, and the one the run claimed was deleted.
+     */
+    createdAt: string
   }
   | {
     /** The row exists but does not have the shape the check needs. */
@@ -731,7 +739,7 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
 
   const activeRuns = [...runs.values()]
     .filter((run) => run.state === 'active')
-    .map((run) => ({ workItemId: run.workItemId, runId: run.runId }))
+    .map((run) => ({ workItemId: run.workItemId, workItemCreatedAt: run.workItemCreatedAt, runId: run.runId }))
   return { counts, findings, activeRuns }
 }
 
@@ -926,20 +934,27 @@ async function discoverTeams(input: {
 }
 
 /**
- * Chooses the violation a Work Item state shows for an active run. A Work Item re-created with the
- * ID of a deleted one is not detected: no durable incarnation marker ties a run to its Work Item, and
- * creation and start times come from different servers' clocks.
+ * Chooses the violation a Work Item state shows for an active run. A Work Item created again under the
+ * ID of a deleted one is reported as deleted, which it is: the run names the creation generation it
+ * claimed (ADR 0149), so a row created at another time belongs to another Work Item, and the run's own
+ * Work Item is gone. The generation decides this before the archive state, since the archive state of
+ * another Work Item says nothing about this run.
  *
  * @param state - Work Item state.
+ * @param workItemCreatedAt - Creation generation the run recorded.
  * @returns The failure code, or undefined when the Work Item may hold an active run.
  */
-function classifyWorkItemState(state: AgentRunWorkItemState): AgentRunIntegrityFailureCode | undefined {
+function classifyWorkItemState(
+  state: AgentRunWorkItemState,
+  workItemCreatedAt: string,
+): AgentRunIntegrityFailureCode | undefined {
   switch (state.kind) {
     case 'missing':
       return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'
     case 'malformed':
       return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE'
     case 'present':
+      if (state.createdAt !== workItemCreatedAt) return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'
       return state.archived ? 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED' : undefined
   }
 }
@@ -988,7 +1003,7 @@ async function checkActiveRunWorkItems(input: {
     })
     if (state === undefined) return false
     input.counts.workItemsChecked += 1
-    const code = classifyWorkItemState(state.value)
+    const code = classifyWorkItemState(state.value, run.workItemCreatedAt)
     if (code === undefined) continue
     const sample = { directoryId: team.directoryId, teamId: team.teamId, workItemId: run.workItemId, runId: run.runId }
     if (code === 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE') {

@@ -93,6 +93,9 @@ describe('parseAgentRunsIntegrityCliArguments --work-items-table', () => {
 describe('createWorkItemLookup', () => {
   const workItem = { directoryId: 'workspace-1', teamId: 'core', workItemId: 'task-1' }
 
+  /** `createdAt` of the read Work Item, its creation generation. */
+  const createdAt = '2026-06-08T00:00:00.000Z'
+
   /**
    * Reads the Work Item through a lookup whose client returns one fixed Get response.
    *
@@ -110,25 +113,29 @@ describe('createWorkItemLookup', () => {
     return { state: await lookup.read(workItem), commands }
   }
 
-  test('reads the key and archive time with a strongly consistent Get', async () => {
-    const { state, commands } = await read({ issueId: 'task-1' })
-    expect(state).toEqual({ kind: 'present', archived: false })
+  test('reads the key, creation time, and archive time with a strongly consistent Get', async () => {
+    const { state, commands } = await read({ issueId: 'task-1', createdAt })
+    expect(state).toEqual({ kind: 'present', archived: false, createdAt })
     const command = commands[0]
     if (!(command instanceof GetCommand)) throw new Error('Expected a Get.')
     expect(command.input).toEqual({
       TableName: 'mukuroji-work-items',
       Key: { directoryTeamId: 'workspace-1#team#core', issueId: 'task-1' },
       ConsistentRead: true,
-      ProjectionExpression: '#issueId, #archivedAt',
-      ExpressionAttributeNames: { '#issueId': 'issueId', '#archivedAt': 'archivedAt' },
+      ProjectionExpression: '#issueId, #createdAt, #archivedAt',
+      ExpressionAttributeNames: { '#issueId': 'issueId', '#createdAt': 'createdAt', '#archivedAt': 'archivedAt' },
     })
   })
 
   test('classifies missing, archived, and malformed rows', async () => {
     expect((await read(undefined)).state).toEqual({ kind: 'missing' })
-    expect((await read({ issueId: 'task-1', archivedAt: '2026-10-02T00:00:00.000Z' })).state).toEqual({ kind: 'present', archived: true })
-    expect((await read({ issueId: 'task-2' })).state).toEqual({ kind: 'malformed' })
-    expect((await read({ issueId: 'task-1', archivedAt: null })).state).toEqual({ kind: 'malformed' })
+    expect((await read({ issueId: 'task-1', createdAt, archivedAt: '2026-10-02T00:00:00.000Z' })).state)
+      .toEqual({ kind: 'present', archived: true, createdAt })
+    expect((await read({ issueId: 'task-2', createdAt })).state).toEqual({ kind: 'malformed' })
+    expect((await read({ issueId: 'task-1', createdAt, archivedAt: null })).state).toEqual({ kind: 'malformed' })
+    // The creation time is the generation a run names, so a row without a usable one cannot be judged.
+    expect((await read({ issueId: 'task-1' })).state).toEqual({ kind: 'malformed' })
+    expect((await read({ issueId: 'task-1', createdAt: 'not a time' })).state).toEqual({ kind: 'malformed' })
   })
 })
 

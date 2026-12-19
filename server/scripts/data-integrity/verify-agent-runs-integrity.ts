@@ -257,8 +257,8 @@ function isTimestampAttribute(value: unknown): value is string {
 }
 
 /**
- * Creates the Work Item lookup of a check. It reads only the key and archive time of one Work Items
- * row with a strongly consistent Get, so no title or member reaches the check.
+ * Creates the Work Item lookup of a check. It reads only the key, creation time, and archive time of
+ * one Work Items row with a strongly consistent Get, so no title or member reaches the check.
  *
  * @param client - Client that sends the Get.
  * @param tableName - Work Items table name.
@@ -271,15 +271,18 @@ export function createWorkItemLookup(client: AgentRunIntegrityClient, tableName:
         TableName: tableName,
         Key: { directoryTeamId: `${directoryId}#team#${teamId}`, issueId: workItemId },
         ConsistentRead: true,
-        ProjectionExpression: '#issueId, #archivedAt',
-        ExpressionAttributeNames: { '#issueId': 'issueId', '#archivedAt': 'archivedAt' },
+        ProjectionExpression: '#issueId, #createdAt, #archivedAt',
+        ExpressionAttributeNames: { '#issueId': 'issueId', '#createdAt': 'createdAt', '#archivedAt': 'archivedAt' },
       }))
       const item = response.Item
       if (item === undefined) return { kind: 'missing' }
       if (item.issueId !== workItemId) return { kind: 'malformed' }
       // Unarchiving removes the attribute, so any stored value must be a timestamp.
       if (item.archivedAt !== undefined && !isTimestampAttribute(item.archivedAt)) return { kind: 'malformed' }
-      return { kind: 'present', archived: item.archivedAt !== undefined }
+      // The creation time is the Work Item's generation, which every row has and a run names (ADR 0149).
+      const { createdAt } = item
+      if (!isTimestampAttribute(createdAt)) return { kind: 'malformed' }
+      return { kind: 'present', archived: item.archivedAt !== undefined, createdAt }
     },
   }
 }

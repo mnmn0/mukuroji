@@ -565,6 +565,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                 directoryId: principal.directoryId,
                 teamId,
                 workItemId,
+                // The run records the generation of the Work Item the start read, so the AI cost check
+                // counts it for this Work Item alone (ADR 0149).
+                workItemCreatedAt: current.createdAt,
                 assigneeUserId: principal.userKey,
                 start: input,
                 credentialId: credential.credentialId,
@@ -968,6 +971,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         directoryId: principal.directoryId,
         teamId,
         workItemId,
+        // The run records the generation of the Work Item that was read, so the AI cost check counts it
+        // for this Work Item alone (ADR 0149).
+        workItemCreatedAt: detail.issue.createdAt,
         assigneeUserId: principal.userKey,
         start: input,
         credentialId: credential.credentialId,
@@ -1111,6 +1117,9 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         directoryId: principal.directoryId,
         teamId,
         workItemId,
+        // The run records the generation of the Work Item that was read, so the AI cost check counts it
+        // for this Work Item alone (ADR 0149).
+        workItemCreatedAt: detail.issue.createdAt,
         assigneeUserId: principal.userKey,
         start: input,
         credentialId: credential.credentialId,

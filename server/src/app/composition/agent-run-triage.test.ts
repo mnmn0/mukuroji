@@ -132,6 +132,7 @@ describe('Agent Run triage composition', () => {
       directoryId: 'workspace-1',
       teamId: 'core',
       workItemId: 'task-1',
+      workItemCreatedAt: '2026-06-08T00:00:00.000Z',
       assigneeUserId: 'member-1',
       start: readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'doing', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1' }),
       credentialId: 'key-1',

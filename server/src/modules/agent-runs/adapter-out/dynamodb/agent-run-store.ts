@@ -1264,6 +1264,9 @@ export function parseRun(
     directoryId: expected.directoryId,
     teamId: expected.teamId,
     workItemId: storedString(item, 'workItemId'),
+    // The generation decides which Work Item under a reusable ID the run's cost belongs to (ADR 0149),
+    // so a row without it is malformed rather than read as belonging to every generation.
+    workItemCreatedAt: storedTimestamp(item, 'workItemCreatedAt'),
     assigneeUserId: storedString(item, 'assigneeUserId'),
     runtime,
     agentName: storedString(item, 'agentName'),
@@ -2246,16 +2249,20 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     now: Date,
   ): Promise<boolean> {
     // The mark is a compare-and-set on the generation the caller read, so no condition compares the two
-    // creation times: a row read without a mark is marked while it still has none, the generation read as
-    // this check's own only moves the mark up, and any other generation read is replaced. A successor
-    // whose generation sorts lower, because the clock went backwards across the two creates, therefore
-    // still replaces its predecessor's mark, and a predecessor's write that lands late, having read no
-    // mark or its own generation, writes nothing once the successor's mark is there (ADR 0149).
-    const markCondition = expectedWorkItemCreatedAt === undefined
-      ? 'attribute_not_exists(#reached)'
-      : expectedWorkItemCreatedAt === workItemCreatedAt
-        ? '#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit'
-        : '#workItemCreatedAt = :expectedWorkItemCreatedAt'
+    // creation times: a check that read no mark of its own generation marks the row while it still has
+    // none or still carries a lower mark of that generation, and any other generation read is replaced.
+    // A successor whose generation sorts lower, because the clock went backwards across the two creates,
+    // therefore still replaces its predecessor's mark, and a predecessor's write that lands late, having
+    // read no mark or its own generation, writes nothing once the successor's mark is there (ADR 0149).
+    //
+    // A check that read no mark takes the same condition as one that read its own, because two checks of
+    // one generation can both read no mark: the lower limit's mark lands first, and the higher one must
+    // still raise it. Were it refused, the row would keep a mark below the limit in effect, which is not
+    // in effect at all, so the agent context would leave the Work Item out of its cost-limited list while
+    // every start on it was refused.
+    const markCondition = expectedWorkItemCreatedAt === undefined || expectedWorkItemCreatedAt === workItemCreatedAt
+      ? 'attribute_not_exists(#reached) OR (#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit)'
+      : '#workItemCreatedAt = :expectedWorkItemCreatedAt'
     try {
       await this.#sendCostLimitCommand(new UpdateCommand({
         TableName: this.#tableName,
@@ -2274,8 +2281,8 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           '#workItemCreatedAt = :workItemCreatedAt',
           ...(projectId === undefined ? [] : ['#projectId = :projectId']),
         ].join(', ') + (projectId === undefined ? ' REMOVE #projectId' : ''),
-        // Within the generation this check read as its own the mark only moves up, so a repeated or
-        // concurrent finding writes nothing and is not new.
+        // Within the Work Item's own generation the mark only moves up, so a repeated or concurrent
+        // finding of the same or a lower limit writes nothing and is not new.
         ConditionExpression: markCondition,
         ExpressionAttributeNames: {
           '#entityType': 'entityType',

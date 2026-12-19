@@ -32,6 +32,9 @@ const team = { directoryId: 'workspace-1', teamId: 'core' }
 const partition = createAgentRunPartition(team.directoryId, team.teamId)
 const startedAt = new Date('2026-10-22T00:00:00.000Z')
 const finishedAt = new Date('2026-10-22T00:10:00.000Z')
+
+/** `createdAt` of the Work Item the run fixtures claimed, their creation generation (ADR 0149). */
+const workItemCreatedAt = '2026-06-08T00:00:00.000Z'
 const builder = new DynamoDbAgentRunStore({
   send: async () => {
     throw new Error('The fixture builder does not send commands.')
@@ -61,6 +64,7 @@ function createRun(index: number, workItemId: string, instanceId = 'laptop-1'): 
     directoryId: team.directoryId,
     teamId: team.teamId,
     workItemId,
+    workItemCreatedAt,
     assigneeUserId: 'member-secret-1',
     start: readStartAgentRunRequest({
       expectedRevision: 3,
@@ -555,7 +559,7 @@ function createWorkItemLookup(states: Record<string, AgentRunWorkItemState>) {
   const lookup: AgentRunWorkItemLookup = {
     async read(workItem) {
       reads.push(workItem)
-      return states[workItem.workItemId] ?? { kind: 'present', archived: false }
+      return states[workItem.workItemId] ?? { kind: 'present', archived: false, createdAt: workItemCreatedAt }
     },
   }
   return { lookup, reads }
@@ -580,7 +584,10 @@ describe('runAgentRunsIntegrityCheck with the Work Item check', () => {
 
   test.each<[string, AgentRunWorkItemState, AgentRunIntegrityFailureCode]>([
     ['deleted', { kind: 'missing' }, 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'],
-    ['archived', { kind: 'present', archived: true }, 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED'],
+    ['archived', { kind: 'present', archived: true, createdAt: workItemCreatedAt }, 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED'],
+    // The row under the ID was created at another time, so the Work Item the run claimed was deleted and
+    // another one took its ID (ADR 0149). Its archive state says nothing about this run.
+    ['replaced', { kind: 'present', archived: true, createdAt: '2026-07-09T00:00:00.000Z' }, 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'],
   ])('reports an active run on a %s Work Item after reading the run again', async (_name, state, code) => {
     const { client, commands } = createFakeClient({ [partition]: healthyRows() }, 100)
     const { lookup } = createWorkItemLookup({ 'task-1': state })
@@ -616,7 +623,7 @@ describe('runAgentRunsIntegrityCheck with the Work Item check', () => {
       // The archive transaction released the run between the partition read and the run read.
       send: async (command) => command instanceof GetCommand ? { Item: released } : client.send(command),
     }
-    const { lookup } = createWorkItemLookup({ 'task-1': { kind: 'present', archived: true } })
+    const { lookup } = createWorkItemLookup({ 'task-1': { kind: 'present', archived: true, createdAt: workItemCreatedAt } })
     const evidence = await runAgentRunsIntegrityCheck({
       client: reread, tableName: 'agent-runs', teams: [team], bounds, correlationId: 'corr-w4', now, workItems: lookup,
     })

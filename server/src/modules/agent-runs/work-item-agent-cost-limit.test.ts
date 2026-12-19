@@ -203,10 +203,17 @@ describe('in-memory Work Item AI cost limit store', () => {
     // The same or a lower limit is not a new mark and leaves the row as it was.
     expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', createdAt, createdAt, 'other', 5_000_000, new Date())).toBe(false)
     expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', createdAt, createdAt, 'other', 1_000_000, new Date())).toBe(false)
-    // A check that read no mark, because another check placed one after its read, writes nothing either.
-    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', createdAt, undefined, 'other', 9_000_000, new Date())).toBe(false)
+    // A check that read no mark, because another check of this Work Item placed a lower one after its
+    // read, still raises the mark to the limit it found reached: a mark left below the limit in effect is
+    // not in effect at all, so the Work Item would be refused every start and still be left out of the
+    // agent context's cost-limited list.
+    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', createdAt, undefined, 'other', 6_000_000, new Date())).toBe(true)
     expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
-      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, reachedAt: now.toISOString(), projectId: 'refero' })
+      .toMatchObject({ reachedLimitMicroUsd: 6_000_000, projectId: 'other' })
+    // The same read of no mark does not lower a mark that is already at or above the limit it found.
+    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', createdAt, undefined, 'refero', 6_000_000, new Date())).toBe(false)
+    expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 6_000_000, projectId: 'other' })
     // A raised limit that is reached again is a new mark, with the Project the Work Item has then.
     expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', createdAt, createdAt, undefined, 8_000_000, now)).toBe(true)
     const raised = await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1')
@@ -246,8 +253,9 @@ describe('in-memory Work Item AI cost limit store', () => {
     expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
       .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemCreatedAt: successorCreatedAt })
 
-    // Nor does its Project record reach the successor's mark.
-    await store.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', createdAt, 5_000_000, 'refero', 'secret')
+    // Nor does its Project record reach the successor's mark. The mark it names is the amount the
+    // successor's mark holds and the Project it records, so only the generation keeps the write out.
+    await store.recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', createdAt, 6_000_000, 'refero', 'secret')
     expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ projectId: 'refero' })
   })
 
@@ -368,8 +376,9 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     if (!(command instanceof UpdateCommand)) throw new Error('The mark must be a conditional update.')
     expect(command.input).toMatchObject({
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#task-1' },
-      // A check that read no mark marks the row only while it still has none.
-      ConditionExpression: 'attribute_not_exists(#reached)',
+      // A check that read no mark marks the row while it still has none, or while it carries a lower
+      // mark of the same generation, which a concurrent check of that generation placed after the read.
+      ConditionExpression: 'attribute_not_exists(#reached) OR (#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit)',
       ExpressionAttributeNames: {
         '#reached': 'reachedLimitMicroUsd', '#revision': 'revision', '#projectId': 'projectId',
         '#workItemCreatedAt': 'workItemCreatedAt',
@@ -382,14 +391,15 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     })
     expect(command.input.ExpressionAttributeValues).not.toHaveProperty(':expectedWorkItemCreatedAt')
 
-    // The generation the check read as its own only moves the mark up.
+    // The generation the check read as its own only moves the mark up, under the same condition, since a
+    // mark of that generation may also have been placed between the read and this write.
     const movedUp = createClient([{}])
     await new DynamoDbAgentRunStore(movedUp.client, 'AgentRuns')
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', createdAt, createdAt, 'refero', 8_000_000, now)
     const moveUp = movedUp.commands[0]
     if (!(moveUp instanceof UpdateCommand)) throw new Error('The mark must be a conditional update.')
     expect(moveUp.input).toMatchObject({
-      ConditionExpression: '#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit',
+      ConditionExpression: 'attribute_not_exists(#reached) OR (#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit)',
       ExpressionAttributeValues: { ':limit': 8_000_000, ':workItemCreatedAt': createdAt },
     })
     expect(moveUp.input.ExpressionAttributeValues).not.toHaveProperty(':expectedWorkItemCreatedAt')

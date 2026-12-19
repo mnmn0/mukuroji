@@ -114,6 +114,7 @@ function createHeldRun(workItemId: string, instanceId = 'other-laptop'): StoredA
     directoryId: workspaceId,
     teamId: 'core-team',
     workItemId,
+    workItemCreatedAt,
     assigneeUserId: 'demo@example.com',
     start: readStartAgentRunRequest({
       expectedRevision: 1,
@@ -3099,6 +3100,7 @@ describe('Factory board route', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId,
+      workItemCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop-1' }),
       credentialId: 'agent-key',
@@ -4455,6 +4457,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
+      workItemCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -4511,6 +4514,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
+      workItemCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -4663,15 +4667,18 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage, transactions })
     // A Work Item ID is reusable, so these belong to the Work Item that held this ID before it was
-    // deleted: a run that started an hour before the Work Item under the ID now was created, usage of
-    // that run at the Team limit, saved progress that holds its whole cost, and the mark the check
-    // placed on it. The successor has runs of its own only from its own creation on.
+    // deleted: a run of that Work Item, usage of that run at the Team limit, saved progress that holds
+    // its whole cost, and the mark the check placed on it. The run is told apart by the creation
+    // generation it recorded, not by its start: it started an hour after the Work Item under the ID now
+    // was created, as a clock that ran behind the create would stamp it, so a check that compared the
+    // two times would count its cost here.
     const deletedCreatedAt = new Date(Date.parse(workItemCreatedAt) - 2 * 3_600_000).toISOString()
-    const startedAt = new Date(Date.parse(workItemCreatedAt) - 3_600_000)
+    const startedAt = new Date(Date.parse(workItemCreatedAt) + 3_600_000)
     const started = createActiveAgentRun({
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
+      workItemCreatedAt: deletedCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -4711,6 +4718,82 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
       .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
+  test('counts a run of the Work Item\'s own generation that started before the Work Item was created', async () => {
+    const { store } = configureUnstartedAssignedWorkItem()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    // The create and the start are stamped by two Lambdas, so a start whose clock ran behind carries a
+    // time before the Work Item's own creation. The run recorded the generation it claimed, so its cost
+    // is this Work Item's and the listing does not stop at it.
+    const startedAt = new Date(Date.parse(workItemCreatedAt) - 3_600_000)
+    const behind = finishAgentRun(createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      workItemCreatedAt,
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 2,
+      leaseMinutes: 30,
+      now: startedAt,
+    }), 'paused', 'agent', new Date(startedAt.getTime() + 600_000))
+    store.seed(behind)
+    await usage.recordBatch(workspaceId, behind.assigneeUserId, 'behind', [createUsageBucket(behind, 5_000_000)])
+    limitTeamCost(store, 5_000_000)
+
+    expect(await checkCost(store)).toBe('newly-reached')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
+    expect(await start('started-before-create').catch((error: unknown) => error))
+      .toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+  })
+
+  test('leaves the mark and the progress of the Work Item that took an ID alone when a check of the deleted one writes', async () => {
+    const { store } = configureUnstartedAssignedWorkItem()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    // The Work Item this check reads was deleted and created again under the same ID while the check
+    // ran, so the generation it counts for is no longer the Work Item's own, and the mark and the
+    // progress it reads are the successor's.
+    const deletedCreatedAt = new Date(Date.parse(workItemCreatedAt) - 2 * 3_600_000).toISOString()
+    const startedAt = new Date(Date.parse(workItemCreatedAt) - 3_600_000)
+    const deletedRun = finishAgentRun(createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      workItemCreatedAt: deletedCreatedAt,
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 2,
+      leaseMinutes: 30,
+      now: startedAt,
+    }), 'paused', 'agent', new Date(startedAt.getTime() + 600_000))
+    store.seed(deletedRun)
+    await usage.recordBatch(workspaceId, deletedRun.assigneeUserId, 'deleted', [createUsageBucket(deletedRun, 5_000_000)])
+    // The successor's own mark and progress, which this check must leave as they are.
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', workItemCreatedAt, undefined, 'refero', 6_000_000, new Date())
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, [], 0)
+    limitTeamCost(store, 5_000_000)
+
+    // The deleted Work Item's own runs still reach the limit, so the check would write both rows.
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(
+      workspaceId, 'core-team', 'task-1', deletedCreatedAt, 'refero', settings, new Date(),
+    ))).toBe('reached')
+    // The replacing condition of the mark names the generation the row carries, which is the
+    // successor's, so only the read of the Work Item itself keeps this check out of both rows.
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemCreatedAt, projectId: 'refero' })
+    expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))
+      .toEqual({ revision: 1, workItemCreatedAt, runs: [] })
   })
 
   test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {
@@ -4771,6 +4854,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
+      workItemCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-brief',
@@ -4805,6 +4889,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
+      workItemCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-3',
@@ -5092,6 +5177,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId,
+      workItemCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -5175,6 +5261,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         directoryId: workspaceId,
         teamId: 'core-team',
         workItemId: 'task-1',
+        workItemCreatedAt,
         assigneeUserId: 'demo@example.com',
         start: readStartAgentRunRequest({
           expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: `laptop-${index + 10}`,
@@ -5537,6 +5624,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
+      workItemCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -5577,6 +5665,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
           directoryId: workspaceId,
           teamId: 'core-team',
           workItemId: 'task-1',
+          workItemCreatedAt,
           assigneeUserId: 'demo@example.com',
           start: readStartAgentRunRequest({
             expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-3',
@@ -5625,6 +5714,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         directoryId: workspaceId,
         teamId: 'core-team',
         workItemId: 'task-1',
+        workItemCreatedAt,
         assigneeUserId: member,
         start: readStartAgentRunRequest({
           expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: `laptop-${index}`,
@@ -5734,6 +5824,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         directoryId: workspaceId,
         teamId: 'core-team',
         workItemId: 'task-1',
+        workItemCreatedAt,
         assigneeUserId: 'demo@example.com',
         start: readStartAgentRunRequest({
           expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: `laptop-one-page-${index}`,
@@ -5840,6 +5931,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
+      workItemCreatedAt,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-hanging',
