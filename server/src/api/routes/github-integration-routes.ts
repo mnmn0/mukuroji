@@ -7,6 +7,8 @@ import {
   type GitHubPullRequestInboxView,
 } from '@mukuroji/contracts'
 import type { Context, Hono } from 'hono'
+import { AgentDispatchExchangeError, type AgentDispatchExchangeErrorCode } from '../../modules/agent-runs'
+import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import {
   deleteGitHubLogin,
   deleteGitHubLoginHolder,
@@ -24,7 +26,7 @@ import {
 } from '../../modules/github-integration'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { canReadGitHubRepositoryLink } from '../shared/github-repository-link-access'
-import { readBearerAccessToken, readJson } from '../shared/http'
+import { createRequestMutationContext, readBearerAccessToken, readJson } from '../shared/http'
 import {
   createApiMutationContext,
   listPermittedTeams,
@@ -36,8 +38,17 @@ import {
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { enforceActiveTenantForWorkspace } from '../shared/workspace-access'
+import { exchangeGitHubAgentToken, GITHUB_AGENT_TOKEN_MAX_BODY_BYTES } from './github-agent-token-service'
 
 /** HTTP status of each GitHub integration error category. */
+/** HTTP status of each agent token exchange failure; the domain error carries only the code. */
+const AGENT_TOKEN_EXCHANGE_STATUS_BY_CODE = {
+  InvalidAgentTokenExchange: 400,
+  AgentTokenExchangeRejected: 401,
+  AgentTokenExchangeForbidden: 403,
+  AgentTokenExchangeUnavailable: 503,
+} as const satisfies Record<AgentDispatchExchangeErrorCode, number>
+
 const CATEGORY_STATUS = {
   'invalid-input': 400,
   'not-found': 404,
@@ -51,7 +62,9 @@ const CATEGORY_STATUS = {
  *
  * `POST /api/integrations/github/webhook` is public: GitHub signs each delivery with the App's
  * webhook secret, and a delivery without a valid `X-Hub-Signature-256` is refused before its body
- * is parsed. The other routes need the usual sign-in: members read their review inbox and register
+ * is parsed. `POST /api/integrations/github/agent-token` is public too: a dispatched GitHub Actions
+ * workflow authenticates with its Actions OIDC token, which is verified before anything is read
+ * (ADR 0147). The other routes need the usual sign-in: members read their review inbox and register
  * their own GitHub login, and Workspace administrators link repositories to Teams.
  *
  * @param routeApp - Hono app the routes are added to.
@@ -95,6 +108,50 @@ export function registerGitHubIntegrationRoutes(routeApp: Hono): void {
         return c.json({ code: error.code }, 503)
       }
       return toProjectDataErrorResponse(c, error)
+    }
+  })
+
+  /** Exchanges a dispatch for the GitHub Actions agent's personal API key, once (ADR 0147). */
+  routeApp.post('/api/integrations/github/agent-token', async (c) => {
+    c.header('Cache-Control', 'no-store')
+    c.header('Pragma', 'no-cache')
+    const integration = workItemDependencies.githubIntegration
+    const workspaceId = integration.workspaceId
+    try {
+      if (!workspaceId || await integration.credentials.read() === null) return c.json({ code: 'GitHubAppNotConfigured' }, 404)
+      const body = await readGitHubWebhookBody(c.req.raw, GITHUB_AGENT_TOKEN_MAX_BODY_BYTES)
+      if (body.kind === 'too-large') return c.json({ code: 'AgentTokenExchangeTooLarge' }, 413)
+      await enforceActiveTenantForWorkspace(workspaceId)
+      return c.json(await exchangeGitHubAgentToken({
+        workspaceId,
+        bearerToken: readBearerAccessToken(c),
+        body: body.bytes,
+        createAuditContext: (actor, request, idempotencyKey) =>
+          createRequestMutationContext(c, workspaceId, actor.id, actor.displayName, request, idempotencyKey, 'service'),
+      }))
+    } catch (error) {
+      if (error instanceof AgentDispatchExchangeError) {
+        // The reason and detail say why for operators; the caller sees only the code.
+        console.warn('GitHub agent token exchange refused.', {
+          requestId: c.req.header('X-Request-Id'),
+          code: error.code,
+          ...(error.rejection === undefined ? {} : { rejection: error.rejection }),
+          ...(error.detail === undefined ? {} : { detail: error.detail }),
+          ...(error.forbiddenReason === undefined ? {} : { forbiddenReason: error.forbiddenReason }),
+        })
+        return c.json({
+          code: error.code,
+          message: error.message,
+          ...(error.forbiddenReason === undefined ? {} : { reason: error.forbiddenReason }),
+        }, AGENT_TOKEN_EXCHANGE_STATUS_BY_CODE[error.code])
+      }
+      // A closing or closed tenant keeps its own status.
+      if (error instanceof WorkspaceAccessError) return toProjectDataErrorResponse(c, error)
+      console.error('GitHub agent token exchange failed.', {
+        requestId: c.req.header('X-Request-Id'),
+        error: error instanceof GitHubIntegrationError ? error.code : error,
+      })
+      return c.json({ code: 'AgentTokenExchangeUnavailable', message: 'The agent token exchange is unavailable.' }, 503)
     }
   })
 
