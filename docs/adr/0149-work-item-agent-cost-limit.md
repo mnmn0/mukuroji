@@ -241,7 +241,11 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていて Run がまだ `active` なら「区切りのよい
    ところで handoff を report して Run を終える」と案内する。再送された report の応答は最初の report の時点の Run を
    持つので、MCP は Run を読み直し、終わった Run と読み直せない Run には案内しない。この案内は best-effort で、
-   report のあとの判定が期限や予算で数え終わらなかったときや失敗したときは付かない。Public API の report 応答は
+   report のあとの判定が期限や予算で数え終わらなかったときや失敗したときは付かない。
+   MCP 側のこの読み取り（一覧と Run の読み直しの両方を合わせて）も 3 秒で区切り、`AbortSignal` で送信中の
+   request も打ち切って、超えたら案内なしで report の結果を返す。report は既に保存できているので、上限のない
+   Team や古い server、関係のない読み取りの失敗で、agent への保存の確認を Public API の 15 秒の timeout まで
+   待たせないためである。Public API の report 応答は
    閉じた schema なので field を足さない。
    この一覧は agent が開始の前に候補を外すためだけのもので、開始・再開・引き継ぎは自分で判定するので、印の行や
    印の付いた Work Item の Project の読み取りが理由を問わず失敗したとき、または3秒の期限を過ぎたときは一覧を空にして

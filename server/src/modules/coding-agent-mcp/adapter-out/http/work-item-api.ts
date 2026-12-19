@@ -352,8 +352,10 @@ export function createAgentWorkItemApi(
       }
       return { ...saved, run: scopedRun(saved.run, runId) }
     },
-    /** Reads one run. */
-    async getRun(runId) { return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}`, runSchema), runId) },
+    /** Reads one run, giving the request up once the caller's own bound aborts. */
+    async getRun(runId, signal) {
+      return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}`, runSchema, 'GET', undefined, undefined, undefined, undefined, signal), runId)
+    },
     /** Extends a run lease; heartbeats need no idempotency key. */
     async heartbeat(runId, instanceId) {
       return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}/heartbeat`, runSchema, 'POST', { instanceId }), runId)
@@ -382,9 +384,9 @@ export function createAgentWorkItemApi(
         costLimitedWorkItemIds: context?.costLimitedWorkItemIds ?? [],
       }
     },
-    /** Reads the cost-limited tasks from the agent context alone. */
-    async costLimitedWorkItemIds() {
-      const context = await readAgentContext()
+    /** Reads the cost-limited tasks from the agent context alone, within the caller's own bound. */
+    async costLimitedWorkItemIds(signal) {
+      const context = await readAgentContext(signal)
       if (context !== undefined && context.teamId !== config.teamId) {
         throw new AgentTaskError('invalid_response', 'The API returned mismatched Agent settings.')
       }
@@ -560,11 +562,12 @@ export function createAgentWorkItemApi(
   /**
    * Reads the Ready statuses and briefs.
    *
+   * @param signal - Gives the request up once aborted, for a caller that bounds its own wait for it.
    * @returns The context, or undefined from a server older than the endpoint, which has neither.
    */
-  async function readAgentContext() {
+  async function readAgentContext(signal?: AbortSignal) {
     try {
-      return await request('agent-context', contextSchema)
+      return await request('agent-context', contextSchema, 'GET', undefined, undefined, undefined, undefined, signal)
     } catch (error) {
       if (error instanceof AgentTaskError && error.code === 'not_found') return undefined
       throw error

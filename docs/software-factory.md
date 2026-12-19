@@ -444,7 +444,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
   MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
   自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
-  案内する（best-effort）。Run を読み直せないときは案内しない。印の行や印の付いた Work Item の Project の読み取りが
+  案内する（best-effort）。Run を読み直せないときは案内しない。MCP 側のこの読み取り（一覧と Run の読み直しの
+  両方を合わせて）は 3 秒で区切り、超えたら送信中の request も打ち切って案内なしで report の結果を返す
+  （report は保存済みなので、上限のない Team や古い server でも保存の確認を待たせない）。印の行や印の付いた Work Item の Project の読み取りが
   どんな理由で失敗しても、3秒の期限を過ぎても、一覧を空にして `agent-context` を返す（開始・再開・引き継ぎは
   自分で判定するので、候補選定だけが遅れて分かる。保持中の Run や別 Team の候補選定は止めない）。一覧は最大
   1,000 件で切り、さらに応答全体（UTF-8 の JSON）が MCP が読む上限（2 MiB）から 64 KiB を残した大きさに収まる分だけを

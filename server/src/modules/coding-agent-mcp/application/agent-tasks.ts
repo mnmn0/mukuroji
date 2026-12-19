@@ -102,8 +102,18 @@ const maximumRunPages = 10
  */
 const claimReadBatchSize = 10
 
+/**
+ * Milliseconds the optional cost limit notice of a report may spend reading, both of its reads together
+ * (ADR 0149). The report itself is already saved when they start, so past this the result goes out
+ * without the notice instead of holding the agent's save confirmation for reads that only add guidance:
+ * a Team with no limit, an older server, or an unrelated read failure would otherwise delay it until each
+ * request ends or hits the public API's own 15 second timeout. The notice is best effort either way, and
+ * the next report or get_next_task reads the limit again.
+ */
+const costLimitNoticeTimeoutMs = 3_000
+
 /** Instruction added to a run's report once the run's task reached its AI cost limit (ADR 0149). */
-const costLimitNotice = 'This task reached its AI cost limit: no new Agent Run can start on it, and this run is not stopped. ' +
+const costLimitNotice ='This task reached its AI cost limit: no new Agent Run can start on it, and this run is not stopped. ' +
   'Reach a safe stopping point, report a handoff with report_progress (kind handoff), finish this run with finish_run outcome=paused, ' +
   'and tell the user; a manager can raise the limit.'
 
@@ -136,9 +146,10 @@ export type AgentBlockers = {
  * Creates coding-agent use cases over the authenticated public API.
  * @param api - Canonical persistence and authorization boundary.
  * @param scope - Operator-selected assignee and optional project restriction.
+ * @param noticeTimeoutMs - Milliseconds a report's optional cost limit notice may spend reading.
  * @returns Task selection, lifecycle, progress, and status operations.
  */
-export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
+export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, noticeTimeoutMs = costLimitNoticeTimeoutMs) {
   /**
    * Endpoint each recent report key was sent to, per task. A retry after a lost response must send
    * the same request to replay its receipt, even if a run closed or started in between; a key reused
@@ -154,25 +165,36 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
    * saved, so the run is read again before the notice asks to finish it. The report is already saved,
    * so an API failure while reading the Team's cost-limited tasks or the run leaves the report without
    * the notice; the next report or get_next_task reads them again.
+   *
+   * Both reads together are bounded by `noticeTimeoutMs`, measured from the first of them: past it they
+   * are given up, which the API port reports as a retryable failure, and the saved report is returned
+   * without the notice. The agent's save is confirmed on time whether or not the limit could be read.
    * @param saved - Saved or replayed run report.
    * @returns The report, with `costLimitNotice` when the run's task is cost-limited and the run is active.
    */
   async function withCostLimitNotice(saved: AgentRunReportResult): Promise<AgentRunReportResult & { costLimitNotice?: string }> {
-    const limited = await api.costLimitedWorkItemIds().then(
-      (workItemIds) => workItemIds.includes(saved.run.workItemId),
-      (error: unknown) => {
-        if (error instanceof AgentTaskError) return false
+    const lookup = new AbortController()
+    const timer = setTimeout(() => lookup.abort(), noticeTimeoutMs)
+    try {
+      const limited = await api.costLimitedWorkItemIds(lookup.signal).then(
+        (workItemIds) => workItemIds.includes(saved.run.workItemId),
+        (error: unknown) => {
+          if (error instanceof AgentTaskError) return false
+          throw error
+        },
+      )
+      if (!limited) return saved
+      // A replayed report shows the run as it was when first saved, so a run that cannot be read now
+      // gets no notice rather than a stop step that may no longer apply.
+      const current = await api.getRun(saved.run.runId, lookup.signal).catch((error: unknown) => {
+        if (error instanceof AgentTaskError) return undefined
         throw error
-      },
-    )
-    if (!limited) return saved
-    // A replayed report shows the run as it was when first saved, so a run that cannot be read now
-    // gets no notice rather than a stop step that may no longer apply.
-    const current = await api.getRun(saved.run.runId).catch((error: unknown) => {
-      if (error instanceof AgentTaskError) return undefined
-      throw error
-    })
-    return current?.state === 'active' ? { ...saved, costLimitNotice } : saved
+      })
+      return current?.state === 'active' ? { ...saved, costLimitNotice } : saved
+    } finally {
+      // The lookup ended, so no timer outlives the report.
+      clearTimeout(timer)
+    }
   }
 
   /**
