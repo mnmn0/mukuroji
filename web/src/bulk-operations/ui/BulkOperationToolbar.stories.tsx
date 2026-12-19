@@ -4,7 +4,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { BulkOperationNotSentError, BulkOperationsApiError } from '../api/errors'
 import { BulkOperationToolbar, type BulkOperationSelection } from './BulkOperationToolbar'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 
 const selectedItems: BulkOperationSelection[] = [
   {
@@ -251,6 +251,29 @@ export const UnconfirmedApplySentAgain: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
     await expect(await canvas.findByRole('region', { name: 'Bulk operation result' })).toBeInTheDocument()
     await expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument()
+    expect(args.onApply).toHaveBeenCalledTimes(2)
+  },
+}
+
+/**
+ * A running answer with every item done, such as one read from a concurrent send of the same request,
+ * stays unconfirmed until the same request, sent again, comes back settled.
+ */
+export const RunningAnswerStaysUnconfirmed: Story = {
+  args: {
+    keepUnconfirmedApply: true,
+    onApply: fn<(...args: unknown[]) => Promise<BulkOperation>>()
+      .mockResolvedValueOnce({ ...succeededOperation, status: 'running' })
+      .mockResolvedValue(succeededOperation),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await reviewAndApply(canvas)
+    await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toHaveTextContent('still running')
+    await expect(canvas.queryByRole('button', { name: /Undo/ })).not.toBeInTheDocument()
+    await userEvent.click(canvas.getByRole('button', { name: 'Check the result again' }))
+    await waitFor(() => expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument())
+    await expect(canvas.queryByTestId('bulk-confirm-running')).not.toBeInTheDocument()
     expect(args.onApply).toHaveBeenCalledTimes(2)
   },
 }
