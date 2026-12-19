@@ -325,8 +325,12 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       { revision: 1 },
       { projectId: '' },
       { projectId: 7 },
-      // Only a mark records the Project.
-      { projectId: 'refero', reachedLimitMicroUsd: undefined, reachedAt: undefined },
+      // A mark names the Work Item generation it was placed on, and only a mark does.
+      { workItemCreatedAt: undefined },
+      { reachedLimitMicroUsd: undefined, reachedAt: undefined },
+      // Only a mark records the Project, which this row breaks on its own: it keeps no mark and no
+      // generation, so every other rule of the row still holds.
+      { projectId: 'refero', reachedLimitMicroUsd: undefined, reachedAt: undefined, workItemCreatedAt: undefined },
     ]) {
       const corruptClient = createClient([{ Item: { ...markedRow, ...corrupt } }])
       await expect(new DynamoDbAgentRunStore(corruptClient.client, 'AgentRuns')
