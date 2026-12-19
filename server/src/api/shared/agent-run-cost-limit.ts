@@ -695,7 +695,7 @@ async function addUpWorkItemAgentCost(
  * @param workItem - Work Item, with the Project a new mark records and the assignee it tells.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
- * @param signal - Bounds every read of the check: past it no new page is asked for, the reads in flight
+ * @param signal - Bounds every read of the count: past it no new page is asked for, the reads in flight
  *   are given up, and no mark is placed from a cost still under the limit. A read the signal stopped
  *   leaves the check `counting`, never a failure, so the caller answers the same way as for a check the
  *   page budget stopped. The writes carry no signal, so when the cost counted before it reached the limit
@@ -841,9 +841,11 @@ export type WorkItemAgentCostAdmission =
  * check is bounded by {@link WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS}, since a Work Item with many
  * runs reads one page per run outside the page budget; past it the run fails the same retryable way,
  * with the progress of the runs read saved, so each retry reads the runs the one before it left over.
- * The deadline starts before the first read and is carried to every one of them, the reads in flight
- * included, so no slow read can push the answer past it; only the writes lie outside it, and the margin
- * to the API Lambda's timeout covers them.
+ * The deadline starts before the first read of the count and is carried to every one of them, the
+ * reads in flight included, so no slow read of the count can push the answer past it. What follows a
+ * count that reached the limit lies outside it: reading who a newly placed mark tells and the mark's
+ * write with its notification, as do the progress save and the other writes. The margin to the API
+ * Lambda's timeout covers them, so a refusal near the deadline can answer a little after it.
  *
  * The Work Item's newest run is read before the count and returned, so that a caller whose commit
  * adopts the newest run can refuse a run created while the cost was counted, whose own cost no page of
