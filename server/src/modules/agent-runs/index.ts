@@ -58,7 +58,12 @@ export {
   workItemAgentCostRunBucketRange,
   type WorkItemAgentCostLimit,
   type WorkItemAgentCostRunCheckpoint,
+  type WorkItemAgentCostWriteResult,
 } from './domain/work-item-agent-cost-limit'
+export {
+  isSameWorkItemGeneration,
+  type WorkItemGeneration,
+} from './domain/work-item-generation'
 export {
   calculateFactoryAnalytics,
   classifyAgentRunOutcomes,

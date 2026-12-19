@@ -21,12 +21,15 @@ import {
   fitsWorkItemAgentCostCheckpointRecordKey,
   formatUsageBucketStart,
   hashAgentInstanceId,
+  isSameWorkItemGeneration,
   readReportAgentRunRequest,
   readStartAgentRunRequest,
   workItemAgentCostCheckpointBound,
   workItemAgentCostRunBucketRange,
   type AgentRunTransactItem,
   type StoredAgentRun,
+  type WorkItemAgentCostWriteResult,
+  type WorkItemGeneration,
 } from '../modules/agent-runs'
 import { createAgentRunFenceConflictError } from '../modules/work-items/adapter-out/dynamodb/work-item-client'
 import { GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
@@ -79,12 +82,18 @@ afterEach(() => {
 
 const workspaceId = 'user#demo@example.com'
 
-/**
- * `createdAt` of the Work Item the fake Project clients return, which is its creation generation for the
- * AI cost limit (ADR 0149). Every seeded run starts long after it, so every run counts as the Work
- * Item's own.
- */
+/** `createdAt` of the Work Item the fake Project clients return. */
 const workItemCreatedAt = '2026-06-08T00:00:00.000Z'
+
+/**
+ * Creation generation of the Work Item the fake Project clients return, which the AI cost limit (ADR
+ * 0149) uses to tell one creation under a reusable Work Item ID from the next. The fake Work Item has
+ * no key, as a Work Item created before keys existed has none, so the generation is its creation time
+ * alone; a test that needs two creations at one instant gives the fake a key through `detailKeys`.
+ * Runs count by the generation they recorded rather than by when they started, so a seeded run belongs
+ * here whether it started before or after this time.
+ */
+const workItemGeneration: WorkItemGeneration = { createdAt: workItemCreatedAt }
 const credential: AuthenticatedDeveloperCredential = {
   kind: 'api-key',
   workspaceId,
@@ -115,7 +124,7 @@ function createHeldRun(workItemId: string, instanceId = 'other-laptop'): StoredA
     directoryId: workspaceId,
     teamId: 'core-team',
     workItemId,
-    workItemCreatedAt,
+    workItemGeneration,
     assigneeUserId: 'demo@example.com',
     start: readStartAgentRunRequest({
       expectedRevision: 1,
@@ -154,7 +163,7 @@ function configureUnstartedAssignedWorkItem(overrides: {
 } = {}) {
   const store = new InMemoryAgentRunStore()
   const observed: unknown[][] = []
-  const fencedGenerations: Array<string | undefined> = []
+  const fencedGenerations: Array<WorkItemGeneration | undefined> = []
   // The fake reads these options on every call, so a test can change the Work Item mid-request.
   const projectOptions: NonNullable<Parameters<typeof configureFakeProjectClients>[1]> = {
     directoryId: workspaceId,
@@ -166,8 +175,19 @@ function configureUnstartedAssignedWorkItem(overrides: {
     issueUpdateHook(input) {
       const items = input.agentRunTransactItems ?? []
       observed.push(items)
-      fencedGenerations.push(input.expectedCreatedAt)
+      fencedGenerations.push(input.expectedGeneration)
       overrides.beforeCommit?.()
+      // The canonical row's condition carries the generation the update fences, so an update that fences
+      // one creation under this ID is rejected once the Work Item is another one (ADR 0149).
+      const current: WorkItemGeneration = {
+        createdAt: workItemCreatedAt,
+        ...(projectOptions.detailKeys?.[input.issueId] === undefined
+          ? {}
+          : { key: projectOptions.detailKeys[input.issueId] }),
+      }
+      if (input.expectedGeneration !== undefined && !isSameWorkItemGeneration(input.expectedGeneration, current)) {
+        throw createAgentRunFenceConflictError()
+      }
       try {
         store.applyTransactItems(items)
       } catch (error) {
@@ -2194,7 +2214,7 @@ describe('Agent Run reports', () => {
       // The reader is called inside the check's promise chain, so a throw of this kind takes the same
       // warning path as a rejection instead of escaping and failing the committed report.
       await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
-        workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', readSettings,
+        workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', readSettings,
       ))
     } finally {
       console.warn = originalWarn
@@ -2269,7 +2289,7 @@ describe('Agent Run reports', () => {
     const settings = await store.getSettings(workspaceId, 'core-team')
     const startedAt = Date.now()
     await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', async () => settings, 30,
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', async () => settings, 30,
     ))
     expect(Date.now() - startedAt).toBeLessThan(800)
     // The page that was asked for before the deadline still arrives, and no page is asked for after it.
@@ -2299,7 +2319,7 @@ describe('Agent Run reports', () => {
     console.warn = (...args: unknown[]) => { warnings.push(args) }
     try {
       await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
-        workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', async () => settings, 30,
+        workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', async () => settings, 30,
       ))
       // The check ends at the deadline with the listing given up, so a failure logged after the wait
       // would still be caught here.
@@ -3104,7 +3124,7 @@ describe('Factory board route', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId,
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop-1' }),
       credentialId: 'agent-key',
@@ -4481,7 +4501,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -4538,7 +4558,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -4562,7 +4582,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
   async function checkCost(store: InMemoryAgentRunStore, now = new Date()) {
     const settings = await store.getSettings(workspaceId, 'core-team')
     return runWithTestAppDependencies(() =>
-      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, now))
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, now))
   }
 
   test('refuses a start once the cost reached the Team limit, names no amount, and lists the Work Item in the agent context', async () => {
@@ -4582,7 +4602,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     projectOptions.detailAssignedProjectIds = { 'task-2': 'secret' }
     limitTeamCost(store, 5_000_000)
     await expect(start('marked-in-project')).rejects.toMatchObject({ reason: 'cost_limit_exceeded' })
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', workItemCreatedAt, undefined, 'secret', 5_000_000, new Date())
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-2', workItemGeneration, undefined, 'secret', 5_000_000, new Date())
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }, { projectId: 'secret', role: 'viewer' }]
     expect(await costLimitedWorkItemIds()).toEqual(['task-1', 'task-2'])
 
@@ -4609,7 +4629,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // The next check brings the recorded Project up to date without reading the runs again.
     const settings = await store.getSettings(workspaceId, 'core-team')
     expect(await runWithTestAppDependencies(() =>
-      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'secret', settings, new Date()))).toBe('reached')
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', workItemGeneration, 'secret', settings, new Date()))).toBe('reached')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ projectId: 'secret', reachedLimitMicroUsd: 5_000_000 })
   })
 
@@ -4696,13 +4716,15 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // generation it recorded, not by its start: it started an hour after the Work Item under the ID now
     // was created, as a clock that ran behind the create would stamp it, so a check that compared the
     // two times would count its cost here.
-    const deletedCreatedAt = new Date(Date.parse(workItemCreatedAt) - 2 * 3_600_000).toISOString()
+    const deletedGeneration: WorkItemGeneration = {
+      createdAt: new Date(Date.parse(workItemCreatedAt) - 2 * 3_600_000).toISOString(),
+    }
     const startedAt = new Date(Date.parse(workItemCreatedAt) + 3_600_000)
     const started = createActiveAgentRun({
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt: deletedCreatedAt,
+      workItemGeneration: deletedGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -4715,10 +4737,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const deletedRun = finishAgentRun(started, 'paused', 'agent', new Date(startedAt.getTime() + 600_000))
     store.seed(deletedRun)
     await usage.recordBatch(workspaceId, deletedRun.assigneeUserId, 'deleted', [createUsageBucket(deletedRun, 5_000_000)])
-    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', deletedCreatedAt, [{
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', deletedGeneration, [{
       runId: deletedRun.runId, bucketStart: agentUsageRunBucketRange(deletedRun).until ?? '', costMicroUsd: 5_000_000, lateUsageSequence: 0,
-    }], 0)
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedCreatedAt, undefined, 'refero', 5_000_000, new Date())
+    }], 0, new Date())
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedGeneration, undefined, 'refero', 5_000_000, new Date())
     limitTeamCost(store, 5_000_000)
 
     // The mark names the Work Item it was placed on, so it refuses nothing here and is not announced.
@@ -4728,7 +4750,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // The check read nothing of the predecessor, so it replaced its mark with nothing and left its
     // progress for its own first checkpoint to overwrite.
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
-      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt: deletedCreatedAt })
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration: deletedGeneration })
 
     // Once the successor's own cost reaches the limit, its mark replaces the predecessor's and refuses
     // the next run; a late mark write of the predecessor cannot undo it.
@@ -4737,11 +4759,76 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     await usage.recordBatch(workspaceId, own.assigneeUserId, 'own', [createUsageBucket(own, 5_000_000)])
     expect(await checkCost(store)).toBe('newly-reached')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
-      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedCreatedAt, deletedCreatedAt, 'refero', 9_000_000, new Date())
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration })
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', deletedGeneration, deletedGeneration, 'refero', 9_000_000, new Date())
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
-      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration })
     expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
+
+  test('tells a Work Item created again in the same millisecond from the one it replaced by the key', async () => {
+    const { store, fencedGenerations, projectOptions } = configureUnstartedAssignedWorkItem()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    // The Work Item under this ID was deleted and created again in the same millisecond, so the two
+    // creations share a creation time and only their keys tell them apart. A key is allocated at every
+    // create and never reused, so the Work Item here is the successor (ADR 0149).
+    const predecessor: WorkItemGeneration = { createdAt: workItemCreatedAt, key: 'CORE-1' }
+    projectOptions.detailKeys = { 'task-1': 'CORE-2' }
+    configureFakeProjectClients(true, projectOptions)
+    const successor: WorkItemGeneration = { createdAt: workItemCreatedAt, key: 'CORE-2' }
+    const startedAt = new Date(Date.now() - 2 * 3_600_000)
+    const deletedRun = finishAgentRun(createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      workItemGeneration: predecessor,
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 2,
+      leaseMinutes: 30,
+      now: startedAt,
+    }), 'paused', 'agent', new Date(startedAt.getTime() + 600_000))
+    store.seed(deletedRun)
+    await usage.recordBatch(workspaceId, deletedRun.assigneeUserId, 'deleted', [createUsageBucket(deletedRun, 5_000_000)])
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', predecessor, undefined, 'refero', 5_000_000, new Date())
+    limitTeamCost(store, 5_000_000)
+
+    // Neither the predecessor's mark nor the cost of its run is the successor's, though both creations
+    // carry one creation time, so the start is let through and announced as under the limit.
+    expect(await costLimitedWorkItemIds()).toEqual([])
+    expect(await checkCost(store)).toBe('under')
+    const started = await start('same-instant-successor')
+    expect(started.run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+    // The run records the generation the start read, and the commit fences it, so a start let through on
+    // the successor's cost cannot land on a third creation under this ID.
+    expect(fencedGenerations).toEqual([successor])
+    expect(store.state.runs.get(`${workspaceId}|core-team|${started.run.runId}`))
+      .toMatchObject({ workItemGeneration: successor })
+
+    // A third creation under this ID, in the same millisecond again, takes the Work Item while the next
+    // start runs, so the commit finds a key the start never read and is refused.
+    store.state.claims.delete(`${workspaceId}|core-team|task-1`)
+    const { store: replaced, fencedGenerations: replacedFences, projectOptions: replacedOptions } =
+      configureUnstartedAssignedWorkItem({
+        /** Creates the Work Item again under the same ID, after the start read the one before it. */
+        beforeCommit() {
+          replacedOptions.detailKeys = { 'task-1': 'CORE-3' }
+        },
+      })
+    replacedOptions.detailKeys = { 'task-1': 'CORE-2' }
+    configureFakeProjectClients(true, replacedOptions)
+    await expect(start('same-instant-replaced')).rejects.toMatchObject({
+      category: 'conflict',
+      message: 'The Agent Run claim changed during the request. Reload the task and retry.',
+    })
+    expect(replacedFences).toEqual([successor])
+    expect(replaced.state.claims.size).toBe(0)
+    expect(replaced.state.runs.size).toBe(0)
   })
 
   test('counts a run of the Work Item\'s own generation that started before the Work Item was created', async () => {
@@ -4756,7 +4843,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -4772,7 +4859,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
     expect(await checkCost(store)).toBe('newly-reached')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
-      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemCreatedAt })
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration })
     expect(await start('started-before-create').catch((error: unknown) => error))
       .toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
   })
@@ -4789,14 +4876,16 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
   async function seedDeletedGenerationAtLimit(
     store: InMemoryAgentRunStore,
     usage: InMemoryAgentRunUsageStore,
-  ): Promise<string> {
-    const deletedCreatedAt = new Date(Date.parse(workItemCreatedAt) - 2 * 3_600_000).toISOString()
+  ): Promise<WorkItemGeneration> {
+    const deletedGeneration: WorkItemGeneration = {
+      createdAt: new Date(Date.parse(workItemCreatedAt) - 2 * 3_600_000).toISOString(),
+    }
     const startedAt = new Date(Date.parse(workItemCreatedAt) - 3_600_000)
     const deletedRun = finishAgentRun(createActiveAgentRun({
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt: deletedCreatedAt,
+      workItemGeneration: deletedGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -4808,9 +4897,43 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }), 'paused', 'agent', new Date(startedAt.getTime() + 600_000))
     store.seed(deletedRun)
     await usage.recordBatch(workspaceId, deletedRun.assigneeUserId, 'deleted', [createUsageBucket(deletedRun, 5_000_000)])
-    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', workItemCreatedAt, undefined, 'refero', 6_000_000, new Date())
-    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, [], 0)
-    return deletedCreatedAt
+    await store.markWorkItemCostLimitReached(workspaceId, 'core-team', 'task-1', workItemGeneration, undefined, 'refero', 6_000_000, new Date())
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemGeneration, [], 0, new Date())
+    return deletedGeneration
+  }
+
+  /**
+   * Replaces the cost-limit writes of an in-memory store so a write that carries a condition check on the
+   * canonical Work Item row records the check and writes nothing, as DynamoDB cancels a transaction whose
+   * `ConditionCheck` fails. The store holds no Work Items, so it cannot evaluate such a check itself.
+   *
+   * @param store - Store whose cost-limit writes are replaced.
+   * @returns The condition check each mark write and each progress save carried, in the order they ran;
+   * a write of the Work Item's own generation carries none.
+   */
+  function refuseCrossGenerationCostWrites(store: InMemoryAgentRunStore): {
+    /** Condition check of each mark write. */
+    markChecks: Array<AgentRunTransactItem | undefined>
+    /** Condition check of each progress save. */
+    progressChecks: Array<AgentRunTransactItem | undefined>
+  } {
+    const markChecks: Array<AgentRunTransactItem | undefined> = []
+    const progressChecks: Array<AgentRunTransactItem | undefined> = []
+    const mark = store.markWorkItemCostLimitReached.bind(store)
+    const save = store.saveWorkItemCostReadProgress.bind(store)
+    store.markWorkItemCostLimitReached = async (...args: Parameters<typeof mark>) => {
+      const check = args[8]
+      markChecks.push(check)
+      if (check !== undefined) return 'generation-not-confirmed'
+      return await mark(...args)
+    }
+    store.saveWorkItemCostReadProgress = async (...args: Parameters<typeof save>) => {
+      const check = args[7]
+      progressChecks.push(check)
+      if (check !== undefined) return 'generation-not-confirmed'
+      return await save(...args)
+    }
+    return { markChecks, progressChecks }
   }
 
   test('leaves the mark and the progress of the Work Item that took an ID alone when a check of the deleted one writes', async () => {
@@ -4820,57 +4943,51 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // The Work Item this check reads was deleted and created again under the same ID while the check
     // ran, so the generation it counts for is no longer the Work Item's own, and the mark and the
     // progress it reads are the successor's.
-    const deletedCreatedAt = await seedDeletedGenerationAtLimit(store, usage)
+    const deletedGeneration = await seedDeletedGenerationAtLimit(store, usage)
+    const { markChecks, progressChecks } = refuseCrossGenerationCostWrites(store)
     limitTeamCost(store, 5_000_000)
 
-    // The deleted Work Item's own runs still reach the limit, so the check would write both rows.
+    // The deleted Work Item's own runs still reach the limit, so the check would write both rows, and it
+    // reports the limit as already reached because its own write was not confirmed.
     const settings = await store.getSettings(workspaceId, 'core-team')
     expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(
-      workspaceId, 'core-team', 'task-1', deletedCreatedAt, 'refero', settings, new Date(),
+      workspaceId, 'core-team', 'task-1', deletedGeneration, 'refero', settings, new Date(),
     ))).toBe('reached')
-    // The replacing condition of the mark names the generation the row carries, which is the
-    // successor's, so only the read of the Work Item itself keeps this check out of both rows.
+    // Each write across generations commits with a condition check that asserts the canonical Work Item
+    // row still carries the generation the check counted for, so the successor's rows keep their values.
+    const expectedCheck = {
+      ConditionExpression: 'createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
+      ExpressionAttributeValues: { ':expectedCreatedAt': deletedGeneration.createdAt },
+    }
+    expect(workItemRowConditions(progressChecks.flatMap((check) => check === undefined ? [] : [check]), 'task-1'))
+      .toEqual([expectedCheck])
+    expect(workItemRowConditions(markChecks.flatMap((check) => check === undefined ? [] : [check]), 'task-1'))
+      .toEqual([expectedCheck])
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
-      .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemCreatedAt, projectId: 'refero' })
+      .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemGeneration, projectId: 'refero' })
     expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))
-      .toEqual({ revision: 1, workItemCreatedAt, runs: [] })
+      .toEqual({ revision: 1, workItemGeneration, runs: [] })
   })
 
-  test('answers within its budget and writes neither row when the generation read before a write never answers', async () => {
+  test('writes both rows in one conditional write when the check reads the Work Item\'s own generation', async () => {
     const { store } = configureUnstartedAssignedWorkItem()
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage, transactions })
-    const deletedCreatedAt = await seedDeletedGenerationAtLimit(store, usage)
+    // The mark and the progress this check reads are its own generation's, which is the path every
+    // ordinary check takes, so neither write needs a transaction with the canonical Work Item row.
+    const own = seedActiveRun(store, 10)
+    await usage.recordBatch(workspaceId, own.assigneeUserId, 'own', [createUsageBucket(own, 5_000_000)])
+    const { markChecks, progressChecks } = refuseCrossGenerationCostWrites(store)
     limitTeamCost(store, 5_000_000)
-    // The read that confirms the generation carries no deadline, since the check's own deadline is
-    // already spent by the time a write is prepared, so only the check's total budget bounds it. A check
-    // that waited for it would hold a start's answer back until the API Lambda's 20 second timeout.
-    const teamIssues = getTestAppDependencies().workItems.teamIssues
-    setTestAppDependencies({
-      teamIssues: createTeamIssuesFake({
-        ...teamIssues,
-        /**
-         * Never answers, as a strongly consistent Work Item read that hangs would.
-         *
-         * @returns A promise that never settles.
-         */
-        getTeamIssueDetail: async () => await new Promise<never>(() => undefined),
-      }),
-    })
 
     const settings = await store.getSettings(workspaceId, 'core-team')
-    const checkedAt = Date.now()
-    // The budget here is 1.1 seconds (a 1 second read deadline and a 100 millisecond wait), so each of
-    // the two generation reads is given up within it and the cost that reached the limit still refuses
-    // the run.
-    await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', deletedCreatedAt, 'refero', settings, new Date(), 1_000, 100,
-    ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
-    expect(Date.now() - checkedAt).toBeLessThan(1_000)
+    expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(),
+    ))).toBe('newly-reached')
+    expect(markChecks).toEqual([undefined])
+    expect(progressChecks).toEqual([undefined])
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
-      .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemCreatedAt, projectId: 'refero' })
-    expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))
-      .toEqual({ revision: 1, workItemCreatedAt, runs: [] })
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration, projectId: 'refero' })
   })
 
   test('commits a start only while the Work Item is still the generation it read', async () => {
@@ -4879,8 +4996,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // The start's own Work Item update carries the fence, since the update and the claim commit together.
     const started = await start('start-generation')
     expect(started.run).toMatchObject({ workItemId: 'task-1', state: 'active' })
-    expect(fencedGenerations).toEqual([workItemCreatedAt])
-    expect(store.state.runs.get(`${workspaceId}|core-team|${started.run.runId}`)).toMatchObject({ workItemCreatedAt })
+    expect(fencedGenerations).toEqual([workItemGeneration])
+    expect(store.state.runs.get(`${workspaceId}|core-team|${started.run.runId}`)).toMatchObject({ workItemGeneration })
   })
 
   test('commits a resume and a take over only while the Work Item is still the generation they read', async () => {
@@ -4905,10 +5022,10 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     ))
     expect(resumed.run).toMatchObject({ workItemId: 'task-1', state: 'active' })
     expect(workItemRowConditions(committed[0] ?? [], 'task-1')).toEqual([{
-      ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+      ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
       ExpressionAttributeValues: { ':expectedRevision': 1, ':expectedCreatedAt': workItemCreatedAt },
     }])
-    expect(store.state.runs.get(`${workspaceId}|core-team|${resumed.run.runId}`)).toMatchObject({ workItemCreatedAt })
+    expect(store.state.runs.get(`${workspaceId}|core-team|${resumed.run.runId}`)).toMatchObject({ workItemGeneration })
 
     // A take over starts a run of the same generation, so its commit names it the same way.
     const resumedRun = store.state.runs.get(`${workspaceId}|core-team|${resumed.run.runId}`)
@@ -4925,11 +5042,11 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     ))
     expect(takenOver.supersededRun).toMatchObject({ runId: resumed.run.runId, outcome: 'superseded' })
     expect(workItemRowConditions(committed[1] ?? [], 'task-1')).toEqual([{
-      ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+      ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
       ExpressionAttributeValues: { ':expectedRevision': 1, ':expectedCreatedAt': workItemCreatedAt },
     }])
-    expect(store.state.runs.get(`${workspaceId}|core-team|${takenOver.run.runId}`)).toMatchObject({ workItemCreatedAt })
-    expect(earlier.workItemCreatedAt).toBe(workItemCreatedAt)
+    expect(store.state.runs.get(`${workspaceId}|core-team|${takenOver.run.runId}`)).toMatchObject({ workItemGeneration })
+    expect(earlier.workItemGeneration).toEqual(workItemGeneration)
   })
 
   test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {
@@ -4990,7 +5107,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-brief',
@@ -5025,7 +5142,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-3',
@@ -5084,7 +5201,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // new run's first page.
     const settings = await store.getSettings(workspaceId, 'core-team')
     expect(await runWithTestAppDependencies(() =>
-      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date()))).toBe('under')
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date()))).toBe('under')
     expect(queries).toHaveLength(pages + 1)
     expect(servedKeys).toHaveLength(pages)
   })
@@ -5100,15 +5217,15 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * @returns How the cost compares with the limit.
      */
     const check = () => runWithTestAppDependencies(() =>
-      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date()))
+      markWorkItemAgentCostLimitWhenReached(workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date()))
     const save = store.saveWorkItemCostReadProgress.bind(store)
-    const saves: boolean[] = []
+    const saves: WorkItemAgentCostWriteResult[] = []
     let concurrent: Promise<unknown> | undefined
     /**
      * Lets a second check that read the same progress run and save before the first check saves.
      *
      * @param args - The save's arguments.
-     * @returns Whether the save landed.
+     * @returns How the save landed.
      */
     store.saveWorkItemCostReadProgress = async (...args: Parameters<typeof save>) => {
       if (concurrent === undefined) {
@@ -5120,7 +5237,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       return saved
     }
     expect(await check()).toBe('counting')
-    expect(saves).toEqual([true, false])
+    expect(saves).toEqual(['written', 'rejected'])
     // Thirty pages of $0.10 stay under $5 only if the pages both checks read are counted once.
     expect(await check()).toBe('under')
   })
@@ -5155,9 +5272,9 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     const active = seedActiveRun(store, 50)
     const { queries } = serveUsagePages([{ run: active, pageCosts: [10_000, 1_000_000, 1_000_000, 1_000_000] }])
-    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, [{
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemGeneration, [{
       runId: 'run-no-longer-listed', bucketStart: createUsageBucket(active, 0, 20).bucketStart, costMicroUsd: 1, lateUsageSequence: 0,
-    }], 0)
+    }], 0, new Date())
     limitTeamCost(store, 5_000_000)
     expect(await checkCost(store)).toBe('under')
     expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs).toEqual([{
@@ -5198,7 +5315,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     // The checkpoint is taken again at the range's end, now with the late usage, and saved under the new
     // sequence; kept under the old one, every later check would drop it and read the run from its start.
     expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')).toEqual({
-      revision: 2, workItemCreatedAt, runs: [readToEndCheckpoint(earlier, 5_000_000, 1)],
+      revision: 2, workItemGeneration, runs: [readToEndCheckpoint(earlier, 5_000_000, 1)],
     })
   })
 
@@ -5313,7 +5430,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId,
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -5397,7 +5514,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         directoryId: workspaceId,
         teamId: 'core-team',
         workItemId: 'task-1',
-        workItemCreatedAt,
+        workItemGeneration,
         assigneeUserId: 'demo@example.com',
         start: readStartAgentRunRequest({
           expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: `laptop-${index + 10}`,
@@ -5410,9 +5527,9 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       store.seed(run)
       return run
     })
-    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, newer.map((run) => ({
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemGeneration, newer.map((run) => ({
       runId: run.runId, bucketStart: agentUsageRunBucketRange(run).from, costMicroUsd: 0, lateUsageSequence: 0,
-    })), 0)
+    })), 0, new Date())
     // The oldest run needs more pages past its first than two checks' budgets hold, and stays under the limit.
     const pages = 2 * WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES + 10
     serveUsagePages([{ run: earlier, pageCosts: Array.from({ length: pages }, () => 1_000) }])
@@ -5660,7 +5777,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const hidden = 100
     for (let index = 0; index < WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + hidden + 1; index += 1) {
       await store.markWorkItemCostLimitReached(
-        workspaceId, 'core-team', `marked-${String(index).padStart(4, '0')}`, workItemCreatedAt, undefined, undefined, 5_000_000, new Date(),
+        workspaceId, 'core-team', `marked-${String(index).padStart(4, '0')}`, workItemGeneration, undefined, undefined, 5_000_000, new Date(),
       )
     }
     const checked: string[] = []
@@ -5760,7 +5877,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -5801,7 +5918,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
           directoryId: workspaceId,
           teamId: 'core-team',
           workItemId: 'task-1',
-          workItemCreatedAt,
+          workItemGeneration,
           assigneeUserId: 'demo@example.com',
           start: readStartAgentRunRequest({
             expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-3',
@@ -5850,7 +5967,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         directoryId: workspaceId,
         teamId: 'core-team',
         workItemId: 'task-1',
-        workItemCreatedAt,
+        workItemGeneration,
         assigneeUserId: member,
         start: readStartAgentRunRequest({
           expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: `laptop-${index}`,
@@ -5877,13 +5994,13 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     // The saved progress of the earlier run would carry the Work Item over the limit, but only a check
     // that read its member's sequence may trust it.
-    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemCreatedAt, [{
+    await store.saveWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1', workItemGeneration, [{
       runId: earlier.runId, bucketStart: formatUsageBucketStart(Date.parse(earlier.startedAt)), costMicroUsd: 5_000_000, lateUsageSequence: 0,
-    }], 0)
+    }], 0, new Date())
     limitTeamCost(store, 5_000_000)
     const settings = await store.getSettings(workspaceId, 'core-team')
     expect(await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), AbortSignal.timeout(20),
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), AbortSignal.timeout(20),
     ))).toBe('counting')
     expect(asked).toHaveLength(10)
     expect(asked).not.toContain(earlier.assigneeUserId)
@@ -5918,7 +6035,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * @returns What the caller's commit must still find.
      */
     const enforce = (timeoutMs: number) => runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), timeoutMs,
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), timeoutMs,
     ))
     const counting = await enforce(20).catch((error: unknown) => error)
     expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
@@ -5960,7 +6077,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         directoryId: workspaceId,
         teamId: 'core-team',
         workItemId: 'task-1',
-        workItemCreatedAt,
+        workItemGeneration,
         assigneeUserId: 'demo@example.com',
         start: readStartAgentRunRequest({
           expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: `laptop-one-page-${index}`,
@@ -6018,7 +6135,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const enforce = async () => {
       readsInCheck = 0
       return await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-        workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), 25,
+        workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), 25,
       )).catch((error: unknown) => error)
     }
 
@@ -6067,7 +6184,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       directoryId: workspaceId,
       teamId: 'core-team',
       workItemId: 'task-1',
-      workItemCreatedAt,
+      workItemGeneration,
       assigneeUserId: 'demo@example.com',
       start: readStartAgentRunRequest({
         expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-hanging',
@@ -6107,7 +6224,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const settings = await store.getSettings(workspaceId, 'core-team')
     const askedAt = Date.now()
     const counting = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), 30,
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), 30,
     )).catch((error: unknown) => error)
 
     // The answer comes at the deadline instead of waiting for the query it gave up, and the query it
@@ -6135,7 +6252,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * @returns What the caller's commit must still find, or the refusal it threw.
      */
     const enforce = async () => await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), 30,
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), 30,
     )).catch((error: unknown) => error)
 
     // The late usage sequence is read before any page, so a read of it the deadline gives up leaves the
@@ -6197,7 +6314,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     const askedAt = Date.now()
     const admission = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), 10_000, 30,
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), 10_000, 30,
     ))
     // The check read every run under the limit, so the run starts on that verdict without the save.
     expect(admission).toMatchObject({ counted: true })
@@ -6221,7 +6338,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     const askedAt = Date.now()
     const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), 10_000, 30,
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), 10_000, 30,
     )).catch((error: unknown) => error)
     // The cost reached the limit whether or not the mark landed, so the run is refused all the same
     // instead of waiting for the write until the API Lambda's own timeout.
@@ -6240,7 +6357,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
     }
     await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), 10_000, 30,
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), 10_000, 30,
     ))).rejects.toMatchObject({ category: 'temporarily_unavailable' })
   })
 
@@ -6284,7 +6401,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     }
     const askedAt = Date.now()
     const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', workItemCreatedAt, 'refero', settings, new Date(), 400, 400,
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(), 400, 400,
     )).catch((error: unknown) => error)
     const elapsedMs = Date.now() - askedAt
     expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })

@@ -5,9 +5,28 @@ import {
   formatUsageBucketStart,
   type AgentUsageRunWindow,
 } from './agent-run-usage'
+import { isSameWorkItemGeneration, type WorkItemGeneration } from './work-item-generation'
 
 /** Schema version of the stored per-Work-Item AI cost limit row (ADR 0149). */
 export const WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION = 1
+
+/**
+ * Outcome of a conditional write of a Work Item AI cost row that may also fence the Work Item's
+ * generation (ADR 0149). A write that lands on a row of another generation carries a `ConditionCheck` on
+ * the canonical Work Item row in the same transaction, so a Work Item deleted and created again while
+ * the check ran keeps the check out of its successor's row.
+ */
+export type WorkItemAgentCostWriteResult =
+  /** The row was written. */
+  | 'written'
+  /** The row's own condition did not hold, so nothing was written. */
+  | 'rejected'
+  /**
+   * The Work Item no longer carries the generation the check counted for, so the write was left out.
+   * The mark of a cost that reached the limit is placed by the next check instead, and unsaved progress
+   * only leaves that check more to read.
+   */
+  | 'generation-not-confirmed'
 
 /**
  * AI cost limit state of one Work Item (ADR 0149): the limit a manager set for it alone, and the mark
@@ -27,13 +46,11 @@ export type WorkItemAgentCostLimit = {
   /** UTC ISO 8601 time the mark was last placed. */
   reachedAt?: string
   /**
-   * `createdAt` of the Work Item the mark was placed on, which is the Work Item's creation generation:
-   * a Work Item ID may be reused by a Work Item created after the first one was deleted, and that
-   * successor is a different Work Item with no runs of its own. Present exactly with a mark. The mark
-   * applies only to the Work Item whose `createdAt` it names, so a mark left by a predecessor never
-   * refuses its successor, and the successor's own mark replaces it.
+   * Creation generation of the Work Item the mark was placed on. Present exactly with a mark. The mark
+   * applies only to the Work Item whose generation it names, so a mark left by a predecessor never
+   * refuses the Work Item that took its ID, and that successor's own mark replaces it.
    */
-  workItemCreatedAt?: string
+  workItemGeneration?: WorkItemGeneration
   /**
    * Project the Work Item was assigned to when the mark was placed or last checked, kept as a record of
    * the row; absent for a Work Item without a Project. It may lag a move, so it never decides who may
@@ -224,13 +241,13 @@ export type WorkItemAgentCostReadProgress = {
   /** Compare-and-set revision: each save raises it by one, starting at 1. */
   revision: number
   /**
-   * `createdAt` of the Work Item whose runs the checkpoints were read for, its creation generation. A
-   * check reads the checkpoints only while it still names the Work Item as it is now: after a delete and
-   * a create under the same ID the runs behind them are another Work Item's (ADR 0149). The revision is
-   * read all the same, so this check's save replaces the row and a save of the old generation that lands
-   * late loses the compare-and-set.
+   * Creation generation of the Work Item whose runs the checkpoints were read for. A check reads the
+   * checkpoints only while it still names the Work Item as it is now: after a delete and a create under
+   * the same ID the runs behind them are another Work Item's (ADR 0149). The revision is read all the
+   * same, so this check's save replaces the row and a save of the old generation that lands late loses
+   * the compare-and-set.
    */
-  workItemCreatedAt: string
+  workItemGeneration: WorkItemGeneration
   /**
    * One checkpoint per run whose usage needed more than one page, and per finished run that was read to
    * the end of a settled range, in the order of the runs read.
@@ -260,14 +277,15 @@ export function resolveWorkItemCostLimit(
  *
  * @param row - The Work Item's limit row, if one exists.
  * @param effectiveLimit - Limit that applies now, from {@link resolveWorkItemCostLimit}.
- * @param workItemCreatedAt - `createdAt` of the Work Item as it is now, its creation generation.
+ * @param generation - Creation generation of the Work Item as it is now.
  * @returns Whether new runs on the Work Item are refused because its cost reached the limit.
  */
 export function isWorkItemCostLimitReached(
-  row: Pick<WorkItemAgentCostLimit, 'reachedLimitMicroUsd' | 'workItemCreatedAt'> | undefined,
+  row: Pick<WorkItemAgentCostLimit, 'reachedLimitMicroUsd' | 'workItemGeneration'> | undefined,
   effectiveLimit: number | undefined,
-  workItemCreatedAt: string,
+  generation: WorkItemGeneration,
 ): boolean {
-  return row?.reachedLimitMicroUsd !== undefined && row.workItemCreatedAt === workItemCreatedAt &&
+  return row?.reachedLimitMicroUsd !== undefined && row.workItemGeneration !== undefined &&
+    isSameWorkItemGeneration(row.workItemGeneration, generation) &&
     effectiveLimit !== undefined && effectiveLimit <= row.reachedLimitMicroUsd
 }

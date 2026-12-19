@@ -25,15 +25,23 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    保存したときに、上限が黙って消えて新しい Run を断らなくなるのを防ぐため。panel は欄を空にすると `null` を送る。
 2. Work Item の費用は、その ID の Run を新しい順に最大 1,000 件読み、そのうち「その Work Item 自身の Run」に
    割り当てた usage（ADR 0061 と同じ割り当て）の推定費用を足した値とする。どの Work Item の Run かは、Run 行が
-   自分で持つ作成世代（`workItemCreatedAt`）で決め、いまの Work Item の `createdAt` と一致する Run だけを数える。
+   自分で持つ作成世代で決め、いまの Work Item の世代と一致する Run だけを数える。
+   作成世代は `createdAt` と Work Item key の組（Run 行では `workItemCreatedAt` と `workItemKey`）とする。
+   `createdAt` だけでは足りない。削除と作成が同じ millisecond に入ると両方の世代が同じ時刻になり、判定は
+   前任と後継を区別できないからである。key だけでも足りない。key は作成のたびに割り当てて使い回さないが
+   （`allocateWorkItemKey` の Team ごとの counter は番号を戻さず、prefix を変えても過去の番号は空かない）、
+   key ができる前に作られた Work Item は持たないので、その Work Item には世代を決める値が何も残らない。
+   組にすれば、key のない Work Item では `createdAt` だけで比べる今までの挙動になり、key のある Work Item では
+   同じ millisecond の作り直しも区別できる。
    Run を作る経路（開始・再開・引き継ぎ）はいずれも Work Item を強整合で読んでから Run を作るので、その
-   `createdAt` をそのまま Run 行に書く。Work Item の ID は使い回せるからである。
+   `createdAt` と key をそのまま Run 行に書く。Work Item の ID は使い回せるからである。
    読んでから commit するまでには判定の 12 秒が入るので、その commit の Work Item の条件には読んだ `revision`
-   だけでなく読んだ `createdAt` も入れる。作り直された Work Item は `revision` 1 から始まるため、`revision` だけでは
+   だけでなく読んだ世代も入れる。作り直された Work Item は `revision` 1 から始まるため、`revision` だけでは
    読んだ Work Item と区別できず、`revision` が 1 のまま削除・作成された ID では、前任の世代を書いた Run が後継に
    付いてしまう（その Run の費用は後継のどの判定でも数えられない）。条件が落ちたときは revision がずれたときと
    同じ `409`（`WorkItemRevisionConflict`、引き継ぎは「Work Item が変わった」）で答え、agent は読み直してやり直す。
-   開始は Work Item の更新そのものが条件を持つので、その条件に `createdAt` を足し、再開と引き継ぎは Work Item を
+   開始は Work Item の更新そのものが条件を持つので、その条件に世代（`createdAt` と key、key がなければ
+   `attribute_not_exists`）を足し、再開と引き継ぎは Work Item を
    変えないので、commit に入れている revision の ConditionCheck に足す。
    Public API の削除は canonical row をそのまま消し（tombstone も ID の予約もない）、作成はどの経路でも
    caller の冪等キーか Triage Entry から ID を決める（Web の `web-`、Public API の `api-`、import の `import-`、
@@ -186,9 +194,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      書き込みは、位置の保存（足し直しがあると2回）と印の1件で最大3件なので、1件ごとの待ちだけでは期限に 6 秒を
      足すことになる。そこで判定1回（読み取りと書き込みの全体）に合計予算を置き、予算を始めた時点（読み取りの
      期限を張るのと同じ時点）から「読み取りの期限 + 書き込み1件分の待ち」までとする。各書き込みを待つのは
-     2 秒とこの予算の残りの短い方で、予算を使い切った書き込みは待たずに次へ進む。世代の違う行へ書く前の
-     Work Item の読み直し（決定 4）も期限を渡さないので、同じ待ち方で同じ予算から引く。予算は開始・再開・引き継ぎで
-     12 秒（10 + 2）、report のあとの判定で 7 秒（5 + 2）になり、書き込みと読み直しが何件あっても判定が期限に
+     2 秒とこの予算の残りの短い方で、予算を使い切った書き込みは待たずに次へ進む。世代の違う行への書き込みは
+     Work Item 行の ConditionCheck を同じ transaction に入れた 1 件なので（決定 4）、待ちの数は増えない。予算は開始・再開・引き継ぎで
+     12 秒（10 + 2）、report のあとの判定で 7 秒（5 + 2）になり、書き込みが何件あっても判定が期限に
      足すのは 1 件分だけになる。開始・再開・引き継ぎは期限を自分のすべての読み取りに渡すので、この 12 秒で判定そのものが
      終わる。report のあとの判定で 7 秒が区切るのは書き込みの待ちだけで、判定全体ではない。再送の判定が最初に読む
      Agent settings には期限を渡していないので（`getSettings` は `abortSignal` を取らない）、その読み取りが遅い
@@ -266,46 +274,50 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    - `projectId`: 印を付けたときの Work Item の Project。Project のない Work Item では持たない。印が効いている
      Work Item を判定したとき（開始・再開・引き継ぎ・report）に Project が変わっていれば、その Project に書き直す
      （読んだ `projectId` を条件にする。決定 2 の書き込みの待ち時間の項目）。
-   - `workItemCreatedAt`: 印を付けた Work Item の作成時刻（`createdAt`）。印があるときだけ持つ。ID は使い回せる
-     （決定 2）ので、印はこの時刻の Work Item にだけ効く。削除された Work Item に付いた印は、同じ ID を取った
+   - `workItemCreatedAt`・`workItemKey`: 印を付けた Work Item の作成世代（決定 2）。印があるときだけ持ち、
+     `workItemKey` は key のない Work Item では持たない。ID は使い回せる
+     （決定 2）ので、印はこの世代の Work Item にだけ効く。削除された Work Item に付いた印は、同じ ID を取った
      Work Item を断らない（そちらには自分の Run がなく、古い Run も決定 2 で数えない）。
    - `revision`: manager の上限変更の CAS。
    超過の印は、断ったときと、動いている Run の report のあとに費用が上限に届いていたときに付ける。
-   印は「いまの実効上限 ≤ 印の上限」かつ「印の `workItemCreatedAt` = いまの Work Item の `createdAt`」のあいだだけ
+   印は「いまの実効上限 ≤ 印の上限」かつ「印の世代 = いまの Work Item の世代」のあいだだけ
    効くので、manager が上限を上げる（Team でも Work Item でも）と行を消さなくても外れ、Work Item を作り直しても
    外れる。印の条件付き更新は、判定が読んだ行の世代に対する CAS とする。判定は読んだ世代（印がなければ「なし」）を
    書き込みに渡し、条件は次のいずれかになる。
-   - 読んだ世代が「なし」か自分の世代と同じ: 「印がない」か「同じ `workItemCreatedAt` で印の上限がこれより低い」
-     （`attribute_not_exists(#reached) OR (#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit)`）。「なし」と「自分の
+   - 読んだ世代が「なし」か自分の世代と同じ: 「印がない」か「同じ世代で印の上限がこれより低い」
+     （`attribute_not_exists(#reached) OR (#workItemCreatedAt = :ownCreatedAt AND #workItemKey = :ownKey AND #reached < :limit)`、
+     key のない世代では `#workItemKey = :ownKey` が `attribute_not_exists(#workItemKey)` になる）。「なし」と「自分の
      世代」を同じ条件にするのは、同じ世代の判定が2つとも印を読まないことがあるからである。低い上限（Team の上限が
      5,000,000）の判定が先に印を書き、高い上限（8,000,000）の判定が「印がない」だけを条件にすると弾かれ、行には
      実効上限より低い印が残る。その印は効かない（「いまの実効上限 ≤ 印の上限」を満たさない）ので、開始・再開・
      引き継ぎは費用を数え直して断るのに、`agent-context` の一覧にはその Work Item が出ない、という食い違いになる。
      どちらの条件でも、世代の違う印と、同じ世代の等しいか高い印は上書きしない。
-   - 読んだ世代が自分の世代と違う: 「`workItemCreatedAt` が読んだ世代のまま」（作り直されたので置き換える）。
-     ただしこの置き換えは、書き込みの直前に Work Item を強整合で読み直し、`createdAt` がいまも判定の世代と
-     一致するときにだけ送る。判定が走っているあいだに Work Item が削除されて同じ ID で作り直されると、判定が
-     読んだ印は後継の印になり、この条件は「後継の印を前任の印で置き換える」ことまで許してしまうからである。
-     読み直しが失敗したとき（Work Item が消えていたときを含む）も送らない。印が本当に要るなら次の判定が付け直す。
+   - 読んだ世代が自分の世代と違う: 「行の世代が読んだ世代のまま」（作り直されたので置き換える）。
+     ただしこの置き換えは、Work Item 行（`TeamIssues` table）が
+     いまも判定の世代であることを確かめる ConditionCheck と同じ `TransactWriteItems` で送る。判定が走っている
+     あいだに Work Item が削除されて同じ ID で作り直されると、判定が
+     読んだ印は後継の印になり、この条件だけでは「後継の印を前任の印で置き換える」ことまで許してしまうからである。
+     ConditionCheck が落ちたとき（Work Item が消えていたときを含む）は、`CancellationReasons` の index で
+     行自身の条件落ち（他の判定が先に書いた）と区別し、「世代を確かめられなかった」として何も書かない。
+     印が本当に要るなら次の判定が付け直す。
+     判定は Work Item の table 名も key も知らないので、ConditionCheck は `work-items` module が公開する
+     builder（`createWorkItemGenerationConditionCheck`）で api 層が組んで store へ渡す。
+     `createWorkItemRevisionConditionCheck` を commit へ渡すのと同じ経路である。
    作成時刻の前後は条件にしないので、作り直しをまたいで時計が戻って後継の世代が前任の世代より小さく見えても、
    後継は印を置き換えられる。古い世代の遅れた書き込みが読んだのは、印がないか、自分の世代か、さらに前の世代の印なので、
-   後継の印が置かれたあとはどの条件にも合わず何も書かない。Project の書き直しも、もともと読んだ `workItemCreatedAt` と
-   読んだ Project を条件にする CAS なので、世代の違う行には届かず、読み直しも要らない。
-   位置の行（決定 2）も同じ `workItemCreatedAt` を持つ。位置は Run ID ごとなので、古い Run を一覧しない時点で
+   後継の印が置かれたあとはどの条件にも合わず何も書かない。Project の書き直しも、もともと読んだ世代と
+   読んだ Project を条件にする CAS なので、世代の違う行には届かず、transaction も要らない。
+   位置の行（決定 2）も同じ世代（`workItemCreatedAt` と `workItemKey`）を持つ。位置は Run ID ごとなので、古い Run を一覧しない時点で
    古い位置は参照されないが、行がどの Work Item のものかを行自身に持たせ、判定は一致する世代の位置だけを読む。
    世代の違う行でも読んだ `revision` は使うので、この判定の保存がその行を置き換え、古い世代の遅れた保存は
    revision の条件で落ちる。保存は `revision` だけの CAS で世代を見ないため、世代の違う位置を置き換えるときは、
-   印と同じく書き込みの直前に Work Item を読み直し、世代が一致するときにだけ送る。
-   読み直しと書き込みのあいだに「削除・作成・後継の判定の書き込み」が入る隙は残る。この隙を受け入れるのは、
-   そこで書かれた前任の印が後継を断ることはなく（印は世代が一致するときだけ効く）、起きるのは後継の印が
-   いったん消え、次の判定（開始・再開・引き継ぎ・report）が付け直すまで `agent-context` の一覧に出ないことだけ
-   だからである。位置も同じで、後継は次の判定で世代の違う位置を捨てて最初から読み直す。どちらも費用を数え違える
-   ことはなく、自己修復する。読み直しには期限（`abortSignal`）を渡さない。書き込みを送る時点では期限が
-   既に切れていることがあり、その下の読み直しは必ず失敗するので、ID を使い回した Work Item の位置を
-   いつまでも保存できなくなるからである。代わりに判定1回の合計予算で区切り、1 件分の待ち（2 秒）と予算の
-   残りの短い方で答えないときは「世代を確かめられなかった」として書き込みを送らない。読み直しとそれに続く
-   書き込みは同じ予算の終わりを共有するので、判定が期限に足すのは 1 件分の待ちのままで、開始・再開・引き継ぎの
-   判定は 12 秒、report のあとの書き込みと読み直しの待ちは 7 秒で終わる。
+   印と同じく Work Item 行の ConditionCheck を同じ `TransactWriteItems` に入れて送る。
+   transaction になるのは世代をまたぐ書き込みだけで、ふつうの判定が通る「自分の世代へ書く」道は条件付き更新
+   1 件のままである。世代をまたぐ書き込みが 2 件の transaction になる分だけ書き込み容量は増えるが、それは
+   削除と作成をまたいだ判定だけに起きる。
+   in-memory の store は他 table の ConditionCheck を評価できないので、その store は commit の ConditionCheck と
+   同じくこの item をそのまま受け取り、transaction の形と `CancellationReasons` の読み分けは DynamoDB adapter の
+   test で確かめる。
 5. `GET /api/v1/agent-context` に `costLimitedWorkItemIds`（Team のうち超過の印が効いている Work Item の ID）を足し、
    MCP の `get_next_task` はこれに入る候補を `skipped`（reason `cost_limit_exceeded`）にする。金額は返さない。
    Run の report のあと MCP はこの一覧を読み、自分の Work Item が入っていて Run がまだ `active` なら「区切りのよい
@@ -325,7 +337,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    一覧は、印の付いた Work Item を1件ずつ読み直し、今の Project を caller が見られる Work Item だけに絞る
    （Run の一覧と同じ）。印に記録した Project は移動のあと次の判定まで古いので、絞り込みには使わない。
    Project のない Work Item は Team を見られる caller に返す。読み直しは印が効いている Work Item の数だけ増える。
-   同じ読み直しで作成時刻も見て、印の `workItemCreatedAt` と一致する Work Item だけを一覧する。見えるかどうかだけで
+   同じ読み直しで作成時刻と key も見て、印の世代と一致する Work Item だけを一覧する。見えるかどうかだけで
    絞ると、削除された Work Item の印が、同じ ID を取った Work Item を上限に達したものとして agent に見せてしまう。
 6. **後続の PR で実装する（ADR を足した最初の実装には含まず、今は通知を送らない）。**
    印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager（Team manager、
@@ -348,8 +360,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 9. Agent Run の整合性検査は、この行を `work-item-cost-limit`、決定 2 の読んだ位置の行を `work-item-cost-read`
    として見分け、Team の Agent settings と同じ「数えるが検査しない」扱いにする。Run 行については、決定 2 の
    世代（`workItemCreatedAt`）を他の timestamp と同じ必須の値として読むので、持たない Run 行は壊れた row になる。
-   `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED`（`--work-items-table` 指定時）は、この世代を Work Item の `createdAt`
-   と突き合わせて、削除後に同じ ID で作り直された Work Item に残る古い `active` Run も検出できるようになる。
+   `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED`（`--work-items-table` 指定時）は、この世代を Work Item の `createdAt` と
+   key に突き合わせて、削除後に同じ ID で作り直された Work Item に残る古い `active` Run も検出できるようになる。
 
 ## 検討した選択肢
 
@@ -396,6 +408,10 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   行い、Run は Work Item ごとに 1,000 件まであるので 1 transaction（100 item）に収まらず、削除のあとの後始末は
   失敗しうる。また削除の前に始まった判定の書き込みは、後始末のあとに届いて印を付け直しうる。世代（作成時刻）を
   持たせれば、消さなくても印も位置も Run も「どの Work Item のものか」が決まり、削除の経路を変えずに済む。
+- 世代を Work Item key だけにする: 作成のたびに割り当てて使い回さないので同じ millisecond の作り直しも区別できるが、
+  key ができる前に作られた Work Item は key を持たず、そこでは世代を決める値が何も残らない。印の行の
+  「印があるときだけ世代を持つ」という不変条件も保てなくなる。`createdAt` と key の組（決定 2）なら、key のない
+  Work Item では今までどおり `createdAt` だけで比べ、key のある Work Item では同じ millisecond でも区別できる。
 - 印の世代を作成時刻の前後で比べ、自分の世代（Work Item の `createdAt`）より古い印だけを置き換える: 読んだ世代を
   書き込みに渡さずに済むが、
   作り直しをまたいで時計が戻って後継の世代が前任の世代より小さく見えると、後継はどの判定でも印を置き換えられず、
@@ -404,15 +420,15 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 - Run の世代を Run 行に持たず、Run の開始時刻と Work Item の作成時刻の前後で決める: 行を増やさずに済むが、
   作成と開始は別の Lambda が時刻を付けるので、時計がずれると後継の Run を数え落とすか、前任の費用を後継に数える。
   前者は上限を超えた Work Item で Run が始まり、後者は上限に達していない Work Item の Run を断る。Run は
-  開始・再開・引き継ぎのどれでも Work Item を強整合で読んでから作るので、読んだ `createdAt` を Run 行に書くだけで
+  開始・再開・引き継ぎのどれでも Work Item を強整合で読んでから作るので、読んだ世代を Run 行に書くだけで
   この取り違えはなくなる（決定 2）。
-- 印と位置の書き込みを Work Item 行（`TeamIssues` table）の `createdAt` への ConditionCheck と同じ
-  `TransactWriteItems` にする: 読み直しと書き込みのあいだの隙もなくなるが、1件の条件付き更新が2件の transaction に
-  なって書き込み容量が倍になり、落ちた条件がどちらのものかを `CancellationReasons` から判定することになる。
-  判定は Work Item の table 名も key も知らないので、ConditionCheck は api 層で組んで store へ渡す形になり
-  （`createWorkItemRevisionConditionCheck` と同じ経路）、in-memory の store はそれを評価できないので、
-  この保護を store 越しに test できなくなる。隙に書かれた前任の印は後継を断らず、次の判定が付け直すので、
-  読み直し（決定 4）で足りる。
+- 世代の違う行へ書く前に Work Item を強整合で読み直し、世代が一致するときにだけ条件付き更新を 1 件送る:
+  書き込みは 1 件のままだが、読み直しと書き込みのあいだに「削除・作成・後継の判定の書き込み」が入る隙が残り、
+  前任の判定が後継の印と位置を消しうる（費用は数え違えないが、次の判定が付け直すまで `agent-context` の一覧から
+  その Work Item が落ちる）。読み直しのための読み取りも 1 件増え、それ自体に期限を渡せない（書き込みを送る時点では
+  期限が切れていることがある）ので、判定の合計予算から別に引くことになる。`server/AGENTS.md` の
+  「validation 後に変更され得るデータは transaction condition で再検証する」に従い、ConditionCheck を同じ
+  transaction に入れる（決定 4）。隙がなくなり、読み取りも 1 件減る。
 - ID を使い回せないようにする（削除時に tombstone を残す、または冪等キーに世代を混ぜる）: 判定だけでなく
   Work Item の作成・削除・冪等性の設計を変えることになり、この ADR の範囲を超える。別の ADR で扱う。
 
@@ -420,17 +436,20 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
 
 - 上限を決めた Team では、費用が上限に届いた Work Item で新しい Run が始まらず、MCP が理由を返す。
 - 削除された Work Item と同じ ID で作り直した Work Item は、前の Work Item の印でも Run でも断られない。
-  判定は Work Item の作成時刻を世代として使い、印の行・位置の行・Run 行に持たせ、世代の一致する Run だけを数える。
+  判定は Work Item の作成時刻と Work Item key の組を世代として使い、印の行・位置の行・Run 行に持たせ、世代の一致する
+  Run だけを数える。key は作成のたびに割り当てて使い回さないので、削除と作成が同じ millisecond に入っても前任と後継を
+  取り違えない。
   時刻の前後では判定しないので、作成と開始を別の Lambda の時計が付けていても取り違えない。
   前の Work Item の印と位置の行は残るが、世代が違うので効かず、後継が上限に届いたときに置き換わる。この置き換えは
-  Work Item を読み直して世代を確かめてから書くので、判定の最中に作り直された Work Item の印と位置を、前任の判定が
-  消してしまうことはない（読み直しと書き込みのあいだの隙に書かれても、印は効かず次の判定が付け直す。決定 4）。
+  Work Item 行の ConditionCheck を同じ transaction に入れて書くので、判定の最中に作り直された Work Item の印と位置を、
+  前任の判定が消してしまうことはない（決定 4）。
   前の Work Item の Run も残り、Run 一覧・分析・Project 予算では今までどおり見える（費用の持ち主は member と
   Run であって Work Item ではない）。ID を使い回した Work Item では、1回の判定が読む 1,000 件の Run を前の
   Work Item の Run と分け合うので、前任の Run が多いと後継の費用はその分の下限になる。
   Work Item ごとの上限（決定 7、後続の PR）は作り直しても残るが、
   これは Team の上限と同じく「その ID に決めた上限」なので、世代では外さない。
-- Run 行が `workItemCreatedAt`（claim した Work Item の作成時刻）を持つ。整合性検査（決定 9）はこれを必須の
+- Run 行が claim した Work Item の作成世代（`workItemCreatedAt` と、key のある Work Item では `workItemKey`）を
+  持つ。整合性検査（決定 9）はこの作成時刻を必須の
   timestamp として読むので、持たない Run 行は壊れた row として検出される。Run 行の schema version は上げない。
   この repository はまだ一度も deploy しておらず、保存済みの Run 行はどこにもないので、移す row がない
   （`docs/data-migration.md` の migration は「保存済み row を version `N` から `N + 1` へ移す」ためのものである）。
@@ -456,7 +475,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   境目より前なら読み切った位置を残し、次の判定はその Run の page を読まないので、再試行のたびに読む Run が減って
   数回で判定が出る。期限は送信中の読み取りも打ち切るので、遅い read 1 件で応答が期限を越えることはない。位置の
   保存と印の書き込みは期限の外で行い、1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と判定全体の
-  合計予算の残りの短い方だけ待つ。世代の違う行へ書く前の Work Item の読み直しも同じ待ち方で同じ予算から引く。
+  合計予算の残りの短い方だけ待つ。世代の違う行への書き込みは Work Item 行の ConditionCheck を同じ transaction に
+  入れた 1 件なので、待ちの数も読み取りの数も増えない。
   合計予算は開始・再開・引き継ぎで 12 秒、report のあとで 7 秒になる。
   開始・再開・引き継ぎは期限をすべての読み取りに渡すので、判定そのものが最初の読み取りから 12 秒で終わる。
   report のあとの 7 秒が区切るのは書き込みの待ちだけで、再送の判定が最初に読む Agent settings には期限を

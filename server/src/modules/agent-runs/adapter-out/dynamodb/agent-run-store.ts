@@ -17,6 +17,7 @@ import {
   PROJECT_AGENT_POLICY_SCHEMA_VERSION,
   isAgentRunRuntime,
   isArtifactRepositoryPath,
+  isCanonicalWorkItemKey,
   isWorkItemCostLimitMicroUsd,
   type AgentRunOutcome,
   type AgentRunReportAnswer,
@@ -54,7 +55,9 @@ import {
   type WorkItemAgentCostLimit,
   type WorkItemAgentCostReadProgress,
   type WorkItemAgentCostRunCheckpoint,
+  type WorkItemAgentCostWriteResult,
 } from '../../domain/work-item-agent-cost-limit'
+import { isSameWorkItemGeneration, type WorkItemGeneration } from '../../domain/work-item-generation'
 import {
   AgentRunError,
   createAgentRunCommitConflictError,
@@ -464,29 +467,39 @@ export interface AgentRunStore {
    * order of the clocks that stamped them; a write of an earlier generation that lands late read no mark,
    * its own generation, or a still earlier one, so it writes nothing once the successor's mark is there
    * (ADR 0149). A new mark also records the Work Item's current Project.
+   *
+   * A caller that replaces the mark of another generation also passes a `ConditionCheck` on the
+   * canonical Work Item row, which the write commits with as one transaction, so a Work Item deleted and
+   * created again while the check ran keeps this write out of its successor's row. Without one the mark
+   * is a single conditional update, which is the same-generation path every ordinary check takes.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
-   * @param workItemCreatedAt - `createdAt` of the Work Item, its creation generation; recorded with the mark.
-   * @param expectedWorkItemCreatedAt - Generation of the mark the caller read, or undefined when it read
+   * @param generation - Creation generation of the Work Item, recorded with the mark.
+   * @param expectedGeneration - Generation of the mark the caller read, or undefined when it read
    * no row or a row without a mark.
    * @param projectId - Project the Work Item is assigned to, or undefined when it has none.
    * @param limitMicroUsd - Effective limit the cost reached.
    * @param now - Time of the finding.
-   * @returns True when the mark is new: the row still had no mark, a lower one of this generation, or
-   * still the generation the caller read as another one. False when nothing was written.
+   * @param workItemGenerationCheck - Condition check on the canonical Work Item row, committed with the
+   * mark, that asserts the Work Item still carries `generation`. Built by the caller, which owns the Work
+   * Item table name and key, as the condition checks of a run commit are.
+   * @returns `written` when the mark is new: the row still had no mark, a lower one of this generation,
+   * or still the generation the caller read as another one. `rejected` when the row's own condition did
+   * not hold. `generation-not-confirmed` when the Work Item no longer carries `generation`.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   markWorkItemCostLimitReached(
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
-    expectedWorkItemCreatedAt: string | undefined,
+    generation: WorkItemGeneration,
+    expectedGeneration: WorkItemGeneration | undefined,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
-  ): Promise<boolean>
+    workItemGenerationCheck?: AgentRunTransactItem,
+  ): Promise<WorkItemAgentCostWriteResult>
   /**
    * Replaces the Project recorded with a mark that is still at the given limit, still belongs to the
    * same creation generation, and still records the Project the caller read, so the record follows a
@@ -497,7 +510,7 @@ export interface AgentRunStore {
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
-   * @param workItemCreatedAt - Creation generation of the mark as it was read.
+   * @param generation - Creation generation of the mark as it was read.
    * @param reachedLimitMicroUsd - Limit of the mark as it was read.
    * @param expectedProjectId - Project the row recorded when it was read, or undefined when it recorded none.
    * @param projectId - Project the Work Item is assigned to now, or undefined when it has none.
@@ -508,7 +521,7 @@ export interface AgentRunStore {
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
+    generation: WorkItemGeneration,
     reachedLimitMicroUsd: number,
     expectedProjectId: string | undefined,
     projectId: string | undefined,
@@ -530,25 +543,34 @@ export interface AgentRunStore {
    * check read, so a concurrent check that saved first keeps its progress and this one writes nothing.
    * The same revision check keeps a save of an earlier creation generation that lands late from
    * replacing a successor's progress, since that save carries the revision it read (ADR 0149).
+   *
+   * A caller that saves over the progress row of another generation also passes a `ConditionCheck` on the
+   * canonical Work Item row, which the save commits with as one transaction, so a Work Item deleted and
+   * created again while the check ran keeps this save out of its successor's row. Without one the save is
+   * a single conditional update, which is the same-generation path every ordinary check takes.
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
-   * @param workItemCreatedAt - `createdAt` of the Work Item the checkpoints were read for.
+   * @param generation - Creation generation of the Work Item the checkpoints were read for.
    * @param runs - Checkpoints to save, one per run.
    * @param expectedRevision - Revision the check read; `0` when no progress was saved.
    * @param now - Time of the check.
-   * @returns True when the progress was saved at the next revision; false when another check saved first.
+   * @param workItemGenerationCheck - Condition check on the canonical Work Item row, committed with the
+   * save, that asserts the Work Item still carries `generation`.
+   * @returns `written` when the progress was saved at the next revision, `rejected` when another check
+   * saved first, and `generation-not-confirmed` when the Work Item no longer carries `generation`.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   saveWorkItemCostReadProgress(
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
+    generation: WorkItemGeneration,
     runs: readonly WorkItemAgentCostRunCheckpoint[],
     expectedRevision: number,
     now: Date,
-  ): Promise<boolean>
+    workItemGenerationCheck?: AgentRunTransactItem,
+  ): Promise<WorkItemAgentCostWriteResult>
   /**
    * Lists one Work Item's runs, newest first.
    * @param directoryId - Workspace ID.
@@ -1048,8 +1070,10 @@ function readStoredWorkItemCostLimit(
     (limit !== undefined && !isWorkItemCostLimitMicroUsd(limit)) ||
     (reached !== undefined && !isWorkItemCostLimitMicroUsd(reached)) ||
     (reached === undefined) !== (item.reachedAt === undefined) ||
-    // A mark names the Work Item generation it was placed on, and only a mark does.
+    // A mark names the Work Item generation it was placed on, and only a mark does. Only a mark of a
+    // Work Item created before keys existed names a generation without a key.
     (reached === undefined) !== (item.workItemCreatedAt === undefined) ||
+    (reached === undefined && item.workItemKey !== undefined) ||
     // Only a mark records the Project.
     (projectId !== undefined && (typeof projectId !== 'string' || projectId === '' || reached === undefined)) ||
     // A manager's save raises the revision and names the manager; a row that was only marked has neither.
@@ -1068,7 +1092,7 @@ function readStoredWorkItemCostLimit(
       ? {
         reachedLimitMicroUsd: reached,
         reachedAt: storedTimestamp(item, 'reachedAt'),
-        workItemCreatedAt: storedTimestamp(item, 'workItemCreatedAt'),
+        workItemGeneration: storedWorkItemGeneration(item),
       }
       : {}),
     ...(typeof projectId === 'string' ? { projectId } : {}),
@@ -1136,7 +1160,7 @@ function readStoredWorkItemCostReadProgress(
   if (revision < 1 || new Set(entries.map((entry) => entry.runId)).size !== entries.length) throw createAgentRunIntegrityError()
   return {
     revision,
-    workItemCreatedAt: storedTimestamp(item, 'workItemCreatedAt'),
+    workItemGeneration: storedWorkItemGeneration(item),
     runs: entries.flatMap((entry) => entry.checkpoint ?? []),
   }
 }
@@ -1217,6 +1241,24 @@ function storedTimestamp(item: Record<string, unknown>, name: string): string {
 }
 
 /**
+ * Reads the Work Item generation of a stored AI cost row: a run, a mark, or saved reading progress
+ * (ADR 0149). A key is kept only when it is a canonical Work Item key, so a malformed one fails the row
+ * closed instead of being read as a generation of its own; only a row of a Work Item created before keys
+ * existed has none.
+ *
+ * @param item - Stored row.
+ * @returns The generation the row names.
+ */
+function storedWorkItemGeneration(item: Record<string, unknown>): WorkItemGeneration {
+  const key = item.workItemKey
+  if (key !== undefined && !isCanonicalWorkItemKey(key)) throw createAgentRunIntegrityError()
+  return {
+    createdAt: storedTimestamp(item, 'workItemCreatedAt'),
+    ...(typeof key === 'string' ? { key } : {}),
+  }
+}
+
+/**
  * Parses a stored run row and fails closed on any unexpected shape.
  *
  * @param item - Stored row.
@@ -1266,7 +1308,7 @@ export function parseRun(
     workItemId: storedString(item, 'workItemId'),
     // The generation decides which Work Item under a reusable ID the run's cost belongs to (ADR 0149),
     // so a row without it is malformed rather than read as belonging to every generation.
-    workItemCreatedAt: storedTimestamp(item, 'workItemCreatedAt'),
+    workItemGeneration: storedWorkItemGeneration(item),
     assigneeUserId: storedString(item, 'assigneeUserId'),
     runtime,
     agentName: storedString(item, 'agentName'),
@@ -1519,13 +1561,17 @@ function parseFinishedEntry(item: Record<string, unknown>, partition: string, gr
  */
 export function serializeRun(run: StoredAgentRun): Record<string, unknown> {
   const partition = createAgentRunPartition(run.directoryId, run.teamId)
-  const { directoryId, ...fields } = run
+  const { directoryId, workItemGeneration, ...fields } = run
   return {
     directoryTeamId: partition,
     recordKey: runRecordKey(run.runId),
     entityType: 'agent-run',
     workspaceId: directoryId,
     ...fields,
+    // The generation is stored as the attributes the cost rows use, so every row of ADR 0149 names it
+    // the same way; a run of a Work Item created before keys existed stores no key.
+    workItemCreatedAt: workItemGeneration.createdAt,
+    ...(workItemGeneration.key === undefined ? {} : { workItemKey: workItemGeneration.key }),
     workItemRunKey: `${partition}#${run.workItemId}`,
     workItemRunSortKey: workItemRunSortKey(run),
     ...(run.state === 'active'
@@ -1655,6 +1701,71 @@ function isLeadingConditionalFailure(error: unknown, count: number): boolean {
   const reasons = error.CancellationReasons
   if (!Array.isArray(reasons)) return false
   return reasons.slice(0, count).some((reason) => isRecord(reason) && reason.Code === 'ConditionalCheckFailed')
+}
+
+/**
+ * Builds the condition fragment that holds while an AI cost row names one Work Item generation
+ * (ADR 0149). Both halves of the generation are compared, and a generation without a key, which only a
+ * Work Item created before keys existed has, requires the row to carry none either, so the fragment
+ * never matches a keyed generation of the same creation time.
+ *
+ * @param generation - Generation the row must name.
+ * @param role - Placeholder prefix: the generation the write records, or the one the caller read.
+ * @returns The condition fragment, over `#workItemCreatedAt` and `#workItemKey`.
+ */
+function storedWorkItemGenerationCondition(generation: WorkItemGeneration, role: 'own' | 'expected'): string {
+  const createdAt = `#workItemCreatedAt = :${role}CreatedAt`
+  return generation.key === undefined
+    ? `${createdAt} AND attribute_not_exists(#workItemKey)`
+    : `${createdAt} AND #workItemKey = :${role}Key`
+}
+
+/**
+ * Builds the expression values {@link storedWorkItemGenerationCondition} reads, leaving out the key of a
+ * Work Item that has none, since DynamoDB rejects a value no expression uses.
+ *
+ * @param generation - Generation the condition names.
+ * @param role - Placeholder prefix used by the same fragment.
+ * @returns The values by placeholder.
+ */
+function workItemGenerationValues(generation: WorkItemGeneration, role: 'own' | 'expected'): Record<string, string> {
+  return {
+    [`:${role}CreatedAt`]: generation.createdAt,
+    ...(generation.key === undefined ? {} : { [`:${role}Key`]: generation.key }),
+  }
+}
+
+/**
+ * Builds the `REMOVE` clause of an update expression, which DynamoDB rejects when it is empty.
+ *
+ * @param names - Attribute name placeholders to remove; none leaves the clause out.
+ * @returns The clause with its leading space, or an empty string.
+ */
+function removeClause(names: readonly string[]): string {
+  return names.length === 0 ? '' : ` REMOVE ${names.join(', ')}`
+}
+
+/**
+ * Classifies the cancellation of the two-item transaction that writes an AI cost row over the row of
+ * another Work Item generation (ADR 0149): the row's own conditional update first, then the condition
+ * check on the canonical Work Item row. A cancellation the Work Item's check caused means the Work Item
+ * no longer carries the generation the cost check counted for, so the write was left out rather than
+ * refused; the caller treats it as a write it skipped, and the next check writes the row instead.
+ *
+ * @param error - Value the command threw.
+ * @param workItemGenerationCheck - The check sent with the write, if any.
+ * @returns How the write ended.
+ * @throws The error unchanged when it was not one of these cancellations.
+ */
+function classifyWorkItemCostTransactionFailure(
+  error: unknown,
+  workItemGenerationCheck: AgentRunTransactItem | undefined,
+): WorkItemAgentCostWriteResult {
+  if (workItemGenerationCheck !== undefined) {
+    if (isConditionCheckFailure(error, 1, [workItemGenerationCheck])) return 'generation-not-confirmed'
+    if (isLeadingConditionalFailure(error, 1)) return 'rejected'
+  }
+  throw error
 }
 
 /**
@@ -2242,82 +2353,96 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
-    expectedWorkItemCreatedAt: string | undefined,
+    generation: WorkItemGeneration,
+    expectedGeneration: WorkItemGeneration | undefined,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
-  ): Promise<boolean> {
+    workItemGenerationCheck?: AgentRunTransactItem,
+  ): Promise<WorkItemAgentCostWriteResult> {
     // The mark is a compare-and-set on the generation the caller read, so no condition compares the two
     // creation times: a check that read no mark of its own generation marks the row while it still has
     // none or still carries a lower mark of that generation, and any other generation read is replaced.
-    // A successor whose generation sorts lower, because the clock went backwards across the two creates,
-    // therefore still replaces its predecessor's mark, and a predecessor's write that lands late, having
-    // read no mark or its own generation, writes nothing once the successor's mark is there (ADR 0149).
+    // A successor whose creation time sorts lower, because the clock went backwards across the two
+    // creates, therefore still replaces its predecessor's mark, and a predecessor's write that lands
+    // late, having read no mark or its own generation, writes nothing once the successor's mark is there
+    // (ADR 0149).
     //
     // A check that read no mark takes the same condition as one that read its own, because two checks of
     // one generation can both read no mark: the lower limit's mark lands first, and the higher one must
     // still raise it. Were it refused, the row would keep a mark below the limit in effect, which is not
     // in effect at all, so the agent context would leave the Work Item out of its cost-limited list while
     // every start on it was refused.
-    const markCondition = expectedWorkItemCreatedAt === undefined || expectedWorkItemCreatedAt === workItemCreatedAt
-      ? 'attribute_not_exists(#reached) OR (#workItemCreatedAt = :workItemCreatedAt AND #reached < :limit)'
-      : '#workItemCreatedAt = :expectedWorkItemCreatedAt'
+    const replacesAnotherGeneration = expectedGeneration !== undefined &&
+      !isSameWorkItemGeneration(expectedGeneration, generation)
+    const markCondition = replacesAnotherGeneration
+      ? storedWorkItemGenerationCondition(expectedGeneration, 'expected')
+      : `attribute_not_exists(#reached) OR (${storedWorkItemGenerationCondition(generation, 'own')} AND #reached < :limit)`
+    const update = {
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
+      // A row the mark creates has no manager limit, so its revision starts at 0; an existing row keeps its own.
+      // Each new mark records the Work Item's current Project, or removes the one a moved Work Item left,
+      // and the key of a Work Item created before keys existed, which has none.
+      UpdateExpression: [
+        'SET #entityType = if_not_exists(#entityType, :entityType)',
+        '#schemaVersion = if_not_exists(#schemaVersion, :schemaVersion)',
+        '#workspaceId = if_not_exists(#workspaceId, :workspaceId)',
+        '#teamId = if_not_exists(#teamId, :teamId)',
+        '#workItemId = if_not_exists(#workItemId, :workItemId)',
+        '#revision = if_not_exists(#revision, :zero)',
+        '#reached = :limit',
+        '#reachedAt = :reachedAt',
+        '#workItemCreatedAt = :ownCreatedAt',
+        ...(projectId === undefined ? [] : ['#projectId = :projectId']),
+        ...(generation.key === undefined ? [] : ['#workItemKey = :ownKey']),
+      ].join(', ') + removeClause([
+        ...(projectId === undefined ? ['#projectId'] : []),
+        ...(generation.key === undefined ? ['#workItemKey'] : []),
+      ]),
+      // Within the Work Item's own generation the mark only moves up, so a repeated or concurrent
+      // finding of the same or a lower limit writes nothing and is not new.
+      ConditionExpression: markCondition,
+      ExpressionAttributeNames: {
+        '#entityType': 'entityType',
+        '#schemaVersion': 'schemaVersion',
+        '#workspaceId': 'workspaceId',
+        '#teamId': 'teamId',
+        '#workItemId': 'workItemId',
+        '#revision': 'revision',
+        '#reached': 'reachedLimitMicroUsd',
+        '#reachedAt': 'reachedAt',
+        '#workItemCreatedAt': 'workItemCreatedAt',
+        '#workItemKey': 'workItemKey',
+        '#projectId': 'projectId',
+      },
+      ExpressionAttributeValues: {
+        ':entityType': 'work-item-cost-limit',
+        ':schemaVersion': WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+        ':workspaceId': directoryId,
+        ':teamId': teamId,
+        ':workItemId': workItemId,
+        ':zero': 0,
+        ':limit': limitMicroUsd,
+        ':reachedAt': now.toISOString(),
+        ':ownCreatedAt': generation.createdAt,
+        ...(generation.key === undefined ? {} : { ':ownKey': generation.key }),
+        // Only the condition that replaces another generation reads these, and DynamoDB rejects a value
+        // the expressions never use.
+        ...(replacesAnotherGeneration ? workItemGenerationValues(expectedGeneration, 'expected') : {}),
+        ...(projectId === undefined ? {} : { ':projectId': projectId }),
+      },
+    }
     try {
-      await this.#sendCostLimitCommand(new UpdateCommand({
-        TableName: this.#tableName,
-        Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
-        // A row the mark creates has no manager limit, so its revision starts at 0; an existing row keeps its own.
-        // Each new mark records the Work Item's current Project, or removes the one a moved Work Item left.
-        UpdateExpression: [
-          'SET #entityType = if_not_exists(#entityType, :entityType)',
-          '#schemaVersion = if_not_exists(#schemaVersion, :schemaVersion)',
-          '#workspaceId = if_not_exists(#workspaceId, :workspaceId)',
-          '#teamId = if_not_exists(#teamId, :teamId)',
-          '#workItemId = if_not_exists(#workItemId, :workItemId)',
-          '#revision = if_not_exists(#revision, :zero)',
-          '#reached = :limit',
-          '#reachedAt = :reachedAt',
-          '#workItemCreatedAt = :workItemCreatedAt',
-          ...(projectId === undefined ? [] : ['#projectId = :projectId']),
-        ].join(', ') + (projectId === undefined ? ' REMOVE #projectId' : ''),
-        // Within the Work Item's own generation the mark only moves up, so a repeated or concurrent
-        // finding of the same or a lower limit writes nothing and is not new.
-        ConditionExpression: markCondition,
-        ExpressionAttributeNames: {
-          '#entityType': 'entityType',
-          '#schemaVersion': 'schemaVersion',
-          '#workspaceId': 'workspaceId',
-          '#teamId': 'teamId',
-          '#workItemId': 'workItemId',
-          '#revision': 'revision',
-          '#reached': 'reachedLimitMicroUsd',
-          '#reachedAt': 'reachedAt',
-          '#workItemCreatedAt': 'workItemCreatedAt',
-          '#projectId': 'projectId',
-        },
-        ExpressionAttributeValues: {
-          ':entityType': 'work-item-cost-limit',
-          ':schemaVersion': WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
-          ':workspaceId': directoryId,
-          ':teamId': teamId,
-          ':workItemId': workItemId,
-          ':zero': 0,
-          ':limit': limitMicroUsd,
-          ':reachedAt': now.toISOString(),
-          ':workItemCreatedAt': workItemCreatedAt,
-          // Only the condition that replaces another generation reads it, and DynamoDB rejects a value
-          // the expressions never use.
-          ...(expectedWorkItemCreatedAt === undefined || expectedWorkItemCreatedAt === workItemCreatedAt
-            ? {}
-            : { ':expectedWorkItemCreatedAt': expectedWorkItemCreatedAt }),
-          ...(projectId === undefined ? {} : { ':projectId': projectId }),
-        },
-      }))
-      return true
+      if (workItemGenerationCheck === undefined) {
+        await this.#sendCostLimitCommand(new UpdateCommand(update))
+      } else {
+        await this.#sendCostLimitCommand(new TransactWriteCommand({ TransactItems: [{ Update: update }, workItemGenerationCheck] }))
+      }
+      return 'written'
     } catch (error) {
-      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return false
-      throw error
+      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return 'rejected'
+      return classifyWorkItemCostTransactionFailure(error, workItemGenerationCheck)
     }
   }
 
@@ -2326,7 +2451,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
+    generation: WorkItemGeneration,
     reachedLimitMicroUsd: number,
     expectedProjectId: string | undefined,
     projectId: string | undefined,
@@ -2342,16 +2467,17 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         // Work Item's newer Project, and without this it could land afterwards with the older one. The
         // generation must still be the one read too, so such a write never touches the mark of a Work
         // Item created under the same ID after the marked one was deleted (ADR 0149).
-        ConditionExpression: '#reached = :limit AND #workItemCreatedAt = :workItemCreatedAt AND ' +
+        ConditionExpression: `#reached = :limit AND ${storedWorkItemGenerationCondition(generation, 'own')} AND ` +
           (expectedProjectId === undefined ? 'attribute_not_exists(#projectId)' : '#projectId = :expectedProjectId'),
         ExpressionAttributeNames: {
           '#reached': 'reachedLimitMicroUsd',
           '#workItemCreatedAt': 'workItemCreatedAt',
+          '#workItemKey': 'workItemKey',
           '#projectId': 'projectId',
         },
         ExpressionAttributeValues: {
           ':limit': reachedLimitMicroUsd,
-          ':workItemCreatedAt': workItemCreatedAt,
+          ...workItemGenerationValues(generation, 'own'),
           ...(expectedProjectId === undefined ? {} : { ':expectedProjectId': expectedProjectId }),
           ...(projectId === undefined ? {} : { ':projectId': projectId }),
         },
@@ -2377,59 +2503,69 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
+    generation: WorkItemGeneration,
     runs: readonly WorkItemAgentCostRunCheckpoint[],
     expectedRevision: number,
     now: Date,
-  ): Promise<boolean> {
+    workItemGenerationCheck?: AgentRunTransactItem,
+  ): Promise<WorkItemAgentCostWriteResult> {
+    const update = {
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostReadRecordKey(workItemId) },
+      // The key of a Work Item created before keys existed is removed, so progress of a keyed generation
+      // is replaced whole rather than leaving its key behind.
+      UpdateExpression: [
+        'SET #entityType = :entityType',
+        '#schemaVersion = :schemaVersion',
+        '#workspaceId = :workspaceId',
+        '#teamId = :teamId',
+        '#workItemId = :workItemId',
+        '#workItemCreatedAt = :ownCreatedAt',
+        '#revision = :revision',
+        '#runs = :runs',
+        '#updatedAt = :updatedAt',
+        ...(generation.key === undefined ? [] : ['#workItemKey = :ownKey']),
+      ].join(', ') + removeClause(generation.key === undefined ? ['#workItemKey'] : []),
+      // Each checkpoint pairs a bucket with the cost before it, so a save that loses this race only leaves
+      // older progress for the next check to read on from; nothing is counted twice.
+      ConditionExpression: expectedRevision === 0 ? 'attribute_not_exists(#revision)' : '#revision = :expectedRevision',
+      ExpressionAttributeNames: {
+        '#entityType': 'entityType',
+        '#schemaVersion': 'schemaVersion',
+        '#workspaceId': 'workspaceId',
+        '#teamId': 'teamId',
+        '#workItemId': 'workItemId',
+        '#workItemCreatedAt': 'workItemCreatedAt',
+        '#workItemKey': 'workItemKey',
+        '#revision': 'revision',
+        '#runs': 'runs',
+        '#updatedAt': 'updatedAt',
+      },
+      ExpressionAttributeValues: {
+        ':entityType': 'work-item-cost-read',
+        ':schemaVersion': WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION,
+        ':workspaceId': directoryId,
+        ':teamId': teamId,
+        ':workItemId': workItemId,
+        ...workItemGenerationValues(generation, 'own'),
+        ':revision': expectedRevision + 1,
+        ':runs': runs.map(({ runId, bucketStart, recordKey, costMicroUsd, lateUsageSequence }) => ({
+          runId, bucketStart, ...(recordKey === undefined ? {} : { recordKey }), costMicroUsd, lateUsageSequence,
+        })),
+        ':updatedAt': now.toISOString(),
+        ...(expectedRevision === 0 ? {} : { ':expectedRevision': expectedRevision }),
+      },
+    }
     try {
-      await this.#sendCostLimitCommand(new UpdateCommand({
-        TableName: this.#tableName,
-        Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostReadRecordKey(workItemId) },
-        UpdateExpression: [
-          'SET #entityType = :entityType',
-          '#schemaVersion = :schemaVersion',
-          '#workspaceId = :workspaceId',
-          '#teamId = :teamId',
-          '#workItemId = :workItemId',
-          '#workItemCreatedAt = :workItemCreatedAt',
-          '#revision = :revision',
-          '#runs = :runs',
-          '#updatedAt = :updatedAt',
-        ].join(', '),
-        // Each checkpoint pairs a bucket with the cost before it, so a save that loses this race only leaves
-        // older progress for the next check to read on from; nothing is counted twice.
-        ConditionExpression: expectedRevision === 0 ? 'attribute_not_exists(#revision)' : '#revision = :expectedRevision',
-        ExpressionAttributeNames: {
-          '#entityType': 'entityType',
-          '#schemaVersion': 'schemaVersion',
-          '#workspaceId': 'workspaceId',
-          '#teamId': 'teamId',
-          '#workItemId': 'workItemId',
-          '#workItemCreatedAt': 'workItemCreatedAt',
-          '#revision': 'revision',
-          '#runs': 'runs',
-          '#updatedAt': 'updatedAt',
-        },
-        ExpressionAttributeValues: {
-          ':entityType': 'work-item-cost-read',
-          ':schemaVersion': WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION,
-          ':workspaceId': directoryId,
-          ':teamId': teamId,
-          ':workItemId': workItemId,
-          ':workItemCreatedAt': workItemCreatedAt,
-          ':revision': expectedRevision + 1,
-          ':runs': runs.map(({ runId, bucketStart, recordKey, costMicroUsd, lateUsageSequence }) => ({
-            runId, bucketStart, ...(recordKey === undefined ? {} : { recordKey }), costMicroUsd, lateUsageSequence,
-          })),
-          ':updatedAt': now.toISOString(),
-          ...(expectedRevision === 0 ? {} : { ':expectedRevision': expectedRevision }),
-        },
-      }))
-      return true
+      if (workItemGenerationCheck === undefined) {
+        await this.#sendCostLimitCommand(new UpdateCommand(update))
+      } else {
+        await this.#sendCostLimitCommand(new TransactWriteCommand({ TransactItems: [{ Update: update }, workItemGenerationCheck] }))
+      }
+      return 'written'
     } catch (error) {
-      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return false
-      throw error
+      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return 'rejected'
+      return classifyWorkItemCostTransactionFailure(error, workItemGenerationCheck)
     }
   }
 
@@ -2438,7 +2574,8 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * such as throttling or a dropped connection, becomes a retryable `temporarily_unavailable` error;
    * any other failure, a failed condition included, reaches the caller unchanged.
    *
-   * @param command - Read, query, or update of cost limit rows.
+   * @param command - Read, query, or update of cost limit rows, or the transaction that commits an
+   * update with a condition check on the canonical Work Item row.
    * @param signal - Deadline of a reading caller; the request is given up, in flight included, once it
    * fires. A write passes none, so the progress a check saved is not lost to its own deadline.
    * @returns The response.
@@ -2446,7 +2583,10 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * read is not mistaken for a failure of the read itself.
    * @throws AgentRunError `temporarily_unavailable` for a transient failure.
    */
-  async #sendCostLimitCommand(command: GetCommand | QueryCommand | UpdateCommand, signal?: AbortSignal): ReturnType<AgentRunDocumentClient['send']> {
+  async #sendCostLimitCommand(
+    command: GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand,
+    signal?: AbortSignal,
+  ): ReturnType<AgentRunDocumentClient['send']> {
     try {
       return await this.#client.send(command, signal === undefined ? undefined : { abortSignal: signal })
     } catch (error) {

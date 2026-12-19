@@ -39,7 +39,7 @@ function run(runId: string, workItemId = 'task-1') {
     directoryId: 'user#owner@example.com',
     teamId: 'core',
     workItemId,
-    workItemCreatedAt: '2026-06-08T00:00:00.000Z',
+    workItemGeneration: { createdAt: '2026-06-08T00:00:00.000Z' },
     assigneeUserId: 'owner@example.com',
     start: { runtime: 'claude-code', agentName: 'Claude Code', instanceIdHash: 'a'.repeat(64) },
     credentialId: 'key-1',

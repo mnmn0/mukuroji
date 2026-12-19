@@ -31,7 +31,9 @@ import type {
   WorkItemAgentCostLimit,
   WorkItemAgentCostReadProgress,
   WorkItemAgentCostRunCheckpoint,
+  WorkItemAgentCostWriteResult,
 } from '../../domain/work-item-agent-cost-limit'
+import { isSameWorkItemGeneration, type WorkItemGeneration } from '../../domain/work-item-generation'
 import {
   AgentRunError,
   createAgentRunCommitConflictError,
@@ -352,34 +354,44 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
-    expectedWorkItemCreatedAt: string | undefined,
+    generation: WorkItemGeneration,
+    expectedGeneration: WorkItemGeneration | undefined,
     projectId: string | undefined,
     limitMicroUsd: number,
     now: Date,
-  ): Promise<boolean> {
+    workItemGenerationCheck?: AgentRunTransactItem,
+  ): Promise<WorkItemAgentCostWriteResult> {
+    // The check on the canonical Work Item row is evaluated by its own table's writer; this store holds
+    // no Work Items, so it accepts the item unchanged, as the condition checks of a run commit are
+    // accepted. A test that needs the generation to fail its check replaces this method.
+    void workItemGenerationCheck
     const rowKey = key(directoryId, teamId, workItemId)
     const current = this.state.workItemCostLimits.get(rowKey)
     // Like the conditional update of the DynamoDB store, the mark is a compare-and-set on the generation
     // the caller read: a check that read no mark of its own generation marks the row while it still has
     // none or still carries a lower mark of that generation, and any other generation read is replaced.
-    // The order of the two creation times is never read, so a successor whose generation sorts lower
+    // The order of the two creation times is never read, so a successor whose creation time sorts lower
     // marks all the same. A check that read no mark takes the same rule as one that read its own, so that
     // two checks of one generation which both read no mark leave the higher limit's mark, not the lower.
-    if (expectedWorkItemCreatedAt === undefined || expectedWorkItemCreatedAt === workItemCreatedAt) {
+    if (expectedGeneration === undefined || isSameWorkItemGeneration(expectedGeneration, generation)) {
       if (
         current?.reachedLimitMicroUsd !== undefined &&
-        (current.workItemCreatedAt !== workItemCreatedAt || current.reachedLimitMicroUsd >= limitMicroUsd)
-      ) return false
-    } else if (current?.workItemCreatedAt !== expectedWorkItemCreatedAt) {
-      return false
+        (current.workItemGeneration === undefined ||
+          !isSameWorkItemGeneration(current.workItemGeneration, generation) ||
+          current.reachedLimitMicroUsd >= limitMicroUsd)
+      ) return 'rejected'
+    } else if (
+      current?.workItemGeneration === undefined ||
+      !isSameWorkItemGeneration(current.workItemGeneration, expectedGeneration)
+    ) {
+      return 'rejected'
     }
     const { projectId: _previousProjectId, ...row } = current ?? { teamId, workItemId, revision: 0 }
     this.state.workItemCostLimits.set(rowKey, {
-      ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), workItemCreatedAt,
+      ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), workItemGeneration: { ...generation },
       ...(projectId === undefined ? {} : { projectId }),
     })
-    return true
+    return 'written'
   }
 
   /** @inheritdoc */
@@ -387,7 +399,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
+    generation: WorkItemGeneration,
     reachedLimitMicroUsd: number,
     expectedProjectId: string | undefined,
     projectId: string | undefined,
@@ -399,7 +411,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     // later check recorded, nor touch the mark of a Work Item created under the same ID.
     if (
       current?.reachedLimitMicroUsd !== reachedLimitMicroUsd ||
-      current.workItemCreatedAt !== workItemCreatedAt ||
+      current.workItemGeneration === undefined ||
+      !isSameWorkItemGeneration(current.workItemGeneration, generation) ||
       current.projectId !== expectedProjectId
     ) return
     const { projectId: _previousProjectId, ...row } = current
@@ -418,18 +431,25 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     directoryId: string,
     teamId: string,
     workItemId: string,
-    workItemCreatedAt: string,
+    generation: WorkItemGeneration,
     runs: readonly WorkItemAgentCostRunCheckpoint[],
     expectedRevision: number,
-  ): Promise<boolean> {
+    now: Date,
+    workItemGenerationCheck?: AgentRunTransactItem,
+  ): Promise<WorkItemAgentCostWriteResult> {
+    // As in {@link markWorkItemCostLimitReached}, the check on the canonical Work Item row belongs to a
+    // table this store does not hold, so it is accepted unchanged; the save time is only recorded by the
+    // stored row, which this store does not keep.
+    void now
+    void workItemGenerationCheck
     const rowKey = key(directoryId, teamId, workItemId)
     // Like the conditional update of the DynamoDB store, only a save from the stored revision lands,
     // which is also what keeps a late save of an earlier Work Item generation from replacing this one.
-    if ((this.state.workItemCostReads.get(rowKey)?.revision ?? 0) !== expectedRevision) return false
+    if ((this.state.workItemCostReads.get(rowKey)?.revision ?? 0) !== expectedRevision) return 'rejected'
     this.state.workItemCostReads.set(rowKey, {
-      revision: expectedRevision + 1, workItemCreatedAt, runs: structuredClone([...runs]),
+      revision: expectedRevision + 1, workItemGeneration: { ...generation }, runs: structuredClone([...runs]),
     })
-    return true
+    return 'written'
   }
 
   /** @inheritdoc */

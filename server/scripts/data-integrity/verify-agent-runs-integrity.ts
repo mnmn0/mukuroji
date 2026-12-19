@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { fromIni } from '@aws-sdk/credential-provider-ini'
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
+import { isCanonicalWorkItemKey } from '@mukuroji/contracts'
 import {
   assertAgentRunIntegrityBounds,
   runAgentRunsIntegrityCheck,
@@ -257,8 +258,9 @@ function isTimestampAttribute(value: unknown): value is string {
 }
 
 /**
- * Creates the Work Item lookup of a check. It reads only the key, creation time, and archive time of
- * one Work Items row with a strongly consistent Get, so no title or member reaches the check.
+ * Creates the Work Item lookup of a check. It reads only the row key, the Work Item key, the creation
+ * time, and the archive time of one Work Items row with a strongly consistent Get, so no title or member
+ * reaches the check.
  *
  * @param client - Client that sends the Get.
  * @param tableName - Work Items table name.
@@ -271,18 +273,26 @@ export function createWorkItemLookup(client: AgentRunIntegrityClient, tableName:
         TableName: tableName,
         Key: { directoryTeamId: `${directoryId}#team#${teamId}`, issueId: workItemId },
         ConsistentRead: true,
-        ProjectionExpression: '#issueId, #createdAt, #archivedAt',
-        ExpressionAttributeNames: { '#issueId': 'issueId', '#createdAt': 'createdAt', '#archivedAt': 'archivedAt' },
+        ProjectionExpression: '#issueId, #key, #createdAt, #archivedAt',
+        ExpressionAttributeNames: {
+          '#issueId': 'issueId', '#key': 'key', '#createdAt': 'createdAt', '#archivedAt': 'archivedAt',
+        },
       }))
       const item = response.Item
       if (item === undefined) return { kind: 'missing' }
       if (item.issueId !== workItemId) return { kind: 'malformed' }
       // Unarchiving removes the attribute, so any stored value must be a timestamp.
       if (item.archivedAt !== undefined && !isTimestampAttribute(item.archivedAt)) return { kind: 'malformed' }
-      // The creation time is the Work Item's generation, which every row has and a run names (ADR 0149).
+      // The creation time and the key are the Work Item's generation, which a run names (ADR 0149). Every
+      // row has a creation time; only a Work Item created before keys existed has no key.
       const { createdAt } = item
       if (!isTimestampAttribute(createdAt)) return { kind: 'malformed' }
-      return { kind: 'present', archived: item.archivedAt !== undefined, createdAt }
+      if (item.key !== undefined && !isCanonicalWorkItemKey(item.key)) return { kind: 'malformed' }
+      return {
+        kind: 'present',
+        archived: item.archivedAt !== undefined,
+        generation: { createdAt, ...(typeof item.key === 'string' ? { key: item.key } : {}) },
+      }
     },
   }
 }
