@@ -6453,6 +6453,55 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(warnings.flat()).not.toContain('The AI cost limit mark of a Work Item did not finish writing within its wait.')
   })
 
+  test('answers a failed Project re-record of a mark in effect as unavailable, and one that never answers as reached (ADR 0149)', async () => {
+    const { store } = await configureSpentWorkItem(5_000_000, 'started')
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const placed = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      settings, new Date(), 10_000, 30,
+    )).catch((error: unknown) => error)
+    expect(placed).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    // The Work Item has since moved, so the next check records the mark's Project again.
+    const moved = { workItemId: 'task-1', projectId: 'other-project', assigneeUserId: 'demo@example.com' }
+
+    // A record that fails before the wait runs out is a write that could not be made, not a wait that ran
+    // out, so the check answers it as storage being unavailable rather than hiding it behind the mark.
+    let records = 0
+    /**
+     * Fails like throttled storage.
+     *
+     * @returns Never; always rejects.
+     */
+    store.recordWorkItemCostLimitProject = async () => {
+      records += 1
+      throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+    }
+    const failed = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', moved, settings, new Date(), 10_000, 30,
+    )).catch((error: unknown) => error)
+    expect(failed).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    expect(records).toBe(1)
+
+    /**
+     * Never answers, like a conditional update the table left in flight.
+     *
+     * @returns Never; the promise stays pending.
+     */
+    store.recordWorkItemCostLimitProject = async () => {
+      records += 1
+      return await new Promise<never>(() => undefined)
+    }
+    const askedAt = Date.now()
+    const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', moved, settings, new Date(), 10_000, 30,
+    )).catch((error: unknown) => error)
+    // The mark already decides the answer, so a record the check stopped waiting for refuses as reached.
+    expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+    expect(records).toBe(2)
+  })
+
   test('refuses a start within the mark\'s own wait when the read of its recipients never answers (ADR 0149)', async () => {
     await withAuditTable(async () => {
       const { store } = await configureSpentWorkItem(5_000_000, 'started')

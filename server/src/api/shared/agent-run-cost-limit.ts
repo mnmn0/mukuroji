@@ -71,7 +71,8 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * count cannot push the answer past it. Reading who a newly placed mark tells, and the mark's write with
  * its notification, follow a count that reached the limit outside this deadline, and are waited for
  * together within {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}, so a refusal near the deadline
- * answers at most that wait after it. Past this the run is refused as still counting, with the progress
+ * may be delayed by the waits of the writes that follow the count (the progress save and the mark, its
+ * recipient read included), within the six seconds those waits add. Past this the run is refused as still counting, with the progress
  * of the runs read saved, rather than left to the API Lambda's 20 second timeout, which would answer
  * nothing and save nothing. The writes lie outside the deadline, and the margin to that timeout covers
  * them: each is waited for only {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}, against the ten
