@@ -1710,6 +1710,8 @@ function configureFakeProjectClients(
       configurationConditionChecks?: UpdateTeamIssueRequestBody['configurationConditionChecks']
       /** Agent Run writes committed with the update. */
       agentRunTransactItems?: UpdateTeamIssueRequestBody['agentRunTransactItems']
+      /** Creation generation the update fences along with the revision, when the caller sends one. */
+      expectedCreatedAt?: string
       /** Every key of the adapter update input, so tests can prove unknown keys never arrive. */
       inputKeys: string[]
     }) => Promise<void> | void
@@ -3634,6 +3636,7 @@ function configureFakeProjectClients(
           authorizationConditionChecks: input.authorizationConditionChecks,
           configurationConditionChecks: input.configurationConditionChecks,
           ...(input.agentRunTransactItems ? { agentRunTransactItems: input.agentRunTransactItems } : {}),
+          ...(typeof input.expectedCreatedAt === 'string' ? { expectedCreatedAt: input.expectedCreatedAt } : {}),
           inputKeys: Object.keys(input),
         })
         if ('acceptanceCriteria' in input) {

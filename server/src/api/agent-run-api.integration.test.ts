@@ -25,6 +25,7 @@ import {
   readStartAgentRunRequest,
   workItemAgentCostCheckpointBound,
   workItemAgentCostRunBucketRange,
+  type AgentRunTransactItem,
   type StoredAgentRun,
 } from '../modules/agent-runs'
 import { createAgentRunFenceConflictError } from '../modules/work-items/adapter-out/dynamodb/work-item-client'
@@ -136,7 +137,8 @@ function createHeldRun(workItemId: string, instanceId = 'other-laptop'): StoredA
  * store that commits Agent Run items when the Work Item update commits.
  *
  * @param overrides - Detail fake options.
- * @returns The store and the Agent Run items observed by updates.
+ * @returns The store, the Agent Run items observed by updates, and the creation generation each update
+ * fenced along with the Work Item's revision.
  */
 function configureUnstartedAssignedWorkItem(overrides: {
   /** Assignee returned by the detail fake. */
@@ -152,6 +154,7 @@ function configureUnstartedAssignedWorkItem(overrides: {
 } = {}) {
   const store = new InMemoryAgentRunStore()
   const observed: unknown[][] = []
+  const fencedGenerations: Array<string | undefined> = []
   // The fake reads these options on every call, so a test can change the Work Item mid-request.
   const projectOptions: NonNullable<Parameters<typeof configureFakeProjectClients>[1]> = {
     directoryId: workspaceId,
@@ -163,6 +166,7 @@ function configureUnstartedAssignedWorkItem(overrides: {
     issueUpdateHook(input) {
       const items = input.agentRunTransactItems ?? []
       observed.push(items)
+      fencedGenerations.push(input.expectedCreatedAt)
       overrides.beforeCommit?.()
       try {
         store.applyTransactItems(items)
@@ -174,7 +178,7 @@ function configureUnstartedAssignedWorkItem(overrides: {
   }
   configureFakeProjectClients(true, projectOptions)
   setTestAppDependencies({ agentRuns: store })
-  return { store, observed, projectOptions }
+  return { store, observed, fencedGenerations, projectOptions }
 }
 
 describe('public Agent Run service', () => {
@@ -4205,6 +4209,25 @@ const arnModel = 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.an
 const bedrockModel = 'anthropic.claude-sonnet-5-5'
 
 /**
+ * Reads the conditions a commit put on the canonical Work Item row, so a test can tell what the commit
+ * requires the Work Item to still be.
+ *
+ * @param items - Transaction items of one commit.
+ * @param workItemId - Work Item whose row the conditions name.
+ * @returns Each condition's expression and the values it compares with, in the commit's order.
+ */
+function workItemRowConditions(items: readonly AgentRunTransactItem[], workItemId: string) {
+  return items.flatMap((item) => {
+    const check = item.ConditionCheck
+    if (check?.Key?.['issueId'] !== workItemId) return []
+    return [{
+      ConditionExpression: check.ConditionExpression,
+      ExpressionAttributeValues: check.ExpressionAttributeValues,
+    }]
+  })
+}
+
+/**
  * Saves Team Agent settings with an AI cost limit per Work Item directly in the store.
  *
  * @param store - Store that holds the settings.
@@ -4447,10 +4470,11 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
    *
    * @param spentMicroUsd - Estimated cost of the earlier run.
    * @param statusCategory - Status category of the Work Item.
-   * @returns The store, the usage store, the earlier run, and the fake directory options.
+   * @returns The store, the usage store, the earlier run, the creation generations the Work Item
+   * updates fenced, and the fake directory options.
    */
   async function configureSpentWorkItem(spentMicroUsd: number, statusCategory: 'unstarted' | 'started' = 'unstarted') {
-    const { store, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory })
+    const { store, fencedGenerations, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory })
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage, transactions })
     const started = createActiveAgentRun({
@@ -4471,7 +4495,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const earlier = finishAgentRun(started, 'paused', 'agent', new Date(Date.now() - 3_600_000))
     store.seed(earlier)
     await usage.recordBatch(workspaceId, earlier.assigneeUserId, 'spent', [createUsageBucket(earlier, spentMicroUsd)])
-    return { store, usage, earlier, projectOptions }
+    return { store, usage, earlier, fencedGenerations, projectOptions }
   }
 
   /**
@@ -4847,6 +4871,65 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemCreatedAt, projectId: 'refero' })
     expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))
       .toEqual({ revision: 1, workItemCreatedAt, runs: [] })
+  })
+
+  test('commits a start only while the Work Item is still the generation it read', async () => {
+    const { store, fencedGenerations } = await configureSpentWorkItem(5_000_000)
+    limitTeamCost(store, 5_000_001)
+    // The start's own Work Item update carries the fence, since the update and the claim commit together.
+    const started = await start('start-generation')
+    expect(started.run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+    expect(fencedGenerations).toEqual([workItemCreatedAt])
+    expect(store.state.runs.get(`${workspaceId}|core-team|${started.run.runId}`)).toMatchObject({ workItemCreatedAt })
+  })
+
+  test('commits a resume and a take over only while the Work Item is still the generation they read', async () => {
+    const { store, earlier } = await configureSpentWorkItem(5_000_000, 'started')
+    limitTeamCost(store, 5_000_001, { allowTakeoverAfterLeaseExpiry: true })
+    const committed: AgentRunTransactItem[][] = []
+    const commit = store.commit.bind(store)
+    store.commit = async (items, fenceItemCount) => {
+      committed.push([...items])
+      return await commit(items, fenceItemCount)
+    }
+    const service = createCanonicalPublicAgentRunService()
+
+    // The run records the generation the resume read, and the cost it was let through on was counted for
+    // that generation, so the commit must still find it: a Work Item deleted and created again under
+    // this ID starts at revision 1, which the revision alone cannot tell from the Work Item that was read.
+    const resumed = await runWithTestAppDependencies(() => service.resume(
+      credential, 'core-team', 'task-1',
+      { expectedRevision: 1, runtime: 'codex', agentName: 'Codex', instanceIdHash: hashAgentInstanceId('laptop-2') },
+      { requestId: 'resume', idempotencyKey: 'resume-generation' },
+      { credentialId: 'agent-key', idempotencyKey: 'resume-generation', requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+    expect(resumed.run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+    expect(workItemRowConditions(committed[0] ?? [], 'task-1')).toEqual([{
+      ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+      ExpressionAttributeValues: { ':expectedRevision': 1, ':expectedCreatedAt': workItemCreatedAt },
+    }])
+    expect(store.state.runs.get(`${workspaceId}|core-team|${resumed.run.runId}`)).toMatchObject({ workItemCreatedAt })
+
+    // A take over starts a run of the same generation, so its commit names it the same way.
+    const resumedRun = store.state.runs.get(`${workspaceId}|core-team|${resumed.run.runId}`)
+    if (resumedRun === undefined) throw new Error('The resume stored no run.')
+    const expired = new Date(Date.now() - 60_000).toISOString()
+    store.state.runs.set(`${workspaceId}|core-team|${resumed.run.runId}`, {
+      ...resumedRun, lastHeartbeatAt: expired, leaseExpiresAt: expired,
+    })
+    const takenOver = await runWithTestAppDependencies(() => service.takeOver(
+      credential, 'core-team', 'task-1', resumed.run.runId,
+      { runtime: 'codex', agentName: 'Codex', instanceIdHash: hashAgentInstanceId('laptop-3') },
+      { requestId: 'take-over', idempotencyKey: 'take-over-generation' },
+      { credentialId: 'agent-key', idempotencyKey: 'take-over-generation', requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+    expect(takenOver.supersededRun).toMatchObject({ runId: resumed.run.runId, outcome: 'superseded' })
+    expect(workItemRowConditions(committed[1] ?? [], 'task-1')).toEqual([{
+      ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+      ExpressionAttributeValues: { ':expectedRevision': 1, ':expectedCreatedAt': workItemCreatedAt },
+    }])
+    expect(store.state.runs.get(`${workspaceId}|core-team|${takenOver.run.runId}`)).toMatchObject({ workItemCreatedAt })
+    expect(earlier.workItemCreatedAt).toBe(workItemCreatedAt)
   })
 
   test('starts while the cost is under the limit, and reads no usage while the Team sets no limit', async () => {

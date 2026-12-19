@@ -28,6 +28,13 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    自分で持つ作成世代（`workItemCreatedAt`）で決め、いまの Work Item の `createdAt` と一致する Run だけを数える。
    Run を作る経路（開始・再開・引き継ぎ）はいずれも Work Item を強整合で読んでから Run を作るので、その
    `createdAt` をそのまま Run 行に書く。Work Item の ID は使い回せるからである。
+   読んでから commit するまでには判定の 12 秒が入るので、その commit の Work Item の条件には読んだ `revision`
+   だけでなく読んだ `createdAt` も入れる。作り直された Work Item は `revision` 1 から始まるため、`revision` だけでは
+   読んだ Work Item と区別できず、`revision` が 1 のまま削除・作成された ID では、前任の世代を書いた Run が後継に
+   付いてしまう（その Run の費用は後継のどの判定でも数えられない）。条件が落ちたときは revision がずれたときと
+   同じ `409`（`WorkItemRevisionConflict`、引き継ぎは「Work Item が変わった」）で答え、agent は読み直してやり直す。
+   開始は Work Item の更新そのものが条件を持つので、その条件に `createdAt` を足し、再開と引き継ぎは Work Item を
+   変えないので、commit に入れている revision の ConditionCheck に足す。
    Public API の削除は canonical row をそのまま消し（tombstone も ID の予約もない）、作成はどの経路でも
    caller の冪等キーか Triage Entry から ID を決める（Web の `web-`、Public API の `api-`、import の `import-`、
    Triage の `triage-`）ので、削除のあとに同じ冪等キーで作り直すと同じ ID の別の Work Item ができる。消えた

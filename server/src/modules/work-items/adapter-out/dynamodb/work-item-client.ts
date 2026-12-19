@@ -1140,11 +1140,18 @@ export type CreateTeamIssueRequestBody = PublicCreateTeamIssueRequestBody & {
 
 /** Creates a revision fence for an existing canonical Work Item reference.
  *
+ * A Work Item ID is reusable, and a Work Item created again under a deleted one's ID starts at
+ * revision 1, so the revision alone does not say that the row is still the Work Item that was read.
+ * A caller whose write must not land on a successor passes the `createdAt` it read as well; the check
+ * then names the Work Item's creation generation too (ADR 0149).
+ *
  * @param tableName - Canonical Work Item table name.
  * @param directoryId - Owning Workspace directory identifier.
  * @param teamId - Work Item Team identifier.
  * @param workItemId - Canonical Work Item identifier.
  * @param expectedRevision - Revision observed by the caller's strong read.
+ * @param expectedCreatedAt - `createdAt` observed by the same read, for a caller that also fences the
+ * creation generation; omitted, only the revision is checked.
  * @returns A DynamoDB condition check composable with a larger transaction.
  */
 export function createWorkItemRevisionConditionCheck(
@@ -1153,6 +1160,7 @@ export function createWorkItemRevisionConditionCheck(
   teamId: string,
   workItemId: string,
   expectedRevision: number,
+  expectedCreatedAt?: string,
 ): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
   const normalizedTableName = readRequiredString(tableName, 'Work Item table name is required.')
   const normalizedDirectoryId = readRequiredString(directoryId, 'Workspace ID is required.')
@@ -1165,6 +1173,9 @@ export function createWorkItemRevisionConditionCheck(
       'Work Item revision is invalid.',
     )
   }
+  const normalizedCreatedAt = expectedCreatedAt === undefined
+    ? undefined
+    : readRequiredString(expectedCreatedAt, 'Work Item createdAt is invalid.')
   return {
     ConditionCheck: {
       TableName: normalizedTableName,
@@ -1172,8 +1183,13 @@ export function createWorkItemRevisionConditionCheck(
         directoryTeamId: createDirectoryTeamId(normalizedDirectoryId, normalizedTeamId),
         issueId: normalizedWorkItemId,
       },
-      ConditionExpression: 'revision = :expectedRevision',
-      ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
+      ConditionExpression: normalizedCreatedAt === undefined
+        ? 'revision = :expectedRevision'
+        : 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+      ExpressionAttributeValues: {
+        ':expectedRevision': expectedRevision,
+        ...(normalizedCreatedAt === undefined ? {} : { ':expectedCreatedAt': normalizedCreatedAt }),
+      },
     },
   }
 }
@@ -1413,6 +1429,12 @@ export type UpdateTeamIssueRequestBody = PublicUpdateTeamIssueRequestBody & {
    * A conditional failure in these items is reported as an Agent Run fence conflict.
    */
   agentRunTransactItems?: NonNullable<TransactWriteCommandInput['TransactItems']>
+  /**
+   * `createdAt` the caller read, added to the canonical row's condition by a caller whose write must
+   * not land on a Work Item created again under the same ID. A recreated Work Item starts at revision 1,
+   * so the revision alone cannot tell it from the one that was read (ADR 0149).
+   */
+  expectedCreatedAt?: unknown
 }
 
 /**
@@ -3659,6 +3681,11 @@ export class DynamoDbTeamIssuesClient {
     let auditPut: ReturnType<typeof createMutationAuditEventPut> = undefined
     const expectedRevision = readWorkItemExpectedRevision(input.expectedRevision)
     const nextRevision = expectedRevision + 1
+    // A caller that also fences the creation generation it read; a Work Item created again under the
+    // same ID starts at revision 1, so the revision alone would let this update land on it (ADR 0149).
+    const expectedCreatedAt = input.expectedCreatedAt === undefined
+      ? undefined
+      : readRequiredString(input.expectedCreatedAt, 'Work Item createdAt is invalid.')
     if (input.authorizationSnapshot && input.planningRevisionFence) {
       throw new ProjectDataError(
         500,
@@ -3692,6 +3719,8 @@ export class DynamoDbTeamIssuesClient {
       '#schemaVersion': 'schemaVersion',
       '#revision': 'revision',
       '#updatedAt': 'updatedAt',
+      // Only named when the condition uses it: DynamoDB rejects an unused name.
+      ...(expectedCreatedAt === undefined ? {} : { '#createdAt': 'createdAt' }),
     }
     const updatedAt = new Date().toISOString()
     const expressionAttributeValues: Record<string, unknown> = {
@@ -3699,6 +3728,7 @@ export class DynamoDbTeamIssuesClient {
       ':expectedRevision': expectedRevision,
       ':nextRevision': nextRevision,
       ':updatedAt': updatedAt,
+      ...(expectedCreatedAt === undefined ? {} : { ':expectedCreatedAt': expectedCreatedAt }),
     }
     const setExpressions = [
       '#schemaVersion = :schemaVersion',
@@ -4108,7 +4138,8 @@ export class DynamoDbTeamIssuesClient {
                 ExpressionAttributeValues: expressionAttributeValues,
                 ConditionExpression:
                   'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND ' +
-                  '#revision = :expectedRevision',
+                  '#revision = :expectedRevision' +
+                  (expectedCreatedAt === undefined ? '' : ' AND #createdAt = :expectedCreatedAt'),
               },
             },
             {
@@ -4225,7 +4256,13 @@ export class DynamoDbTeamIssuesClient {
           throw toProjectDataError(readError)
         }
 
-        if (latestIssue.revision !== expectedRevision) {
+        // A Work Item created again under this ID is another Work Item, whatever revision it carries,
+        // so the caller must read it again; that is the answer a revision that moved on gives, and the
+        // only one a caller of the generation fence can act on (ADR 0149).
+        if (
+          latestIssue.revision !== expectedRevision ||
+          (expectedCreatedAt !== undefined && latestIssue.createdAt !== expectedCreatedAt)
+        ) {
           throw createWorkItemRevisionConflictError()
         }
 

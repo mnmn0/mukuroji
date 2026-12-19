@@ -4511,6 +4511,24 @@ test('Work Item change candidates notify only newly added contributors, apart fr
   }, [])).toEqual([{ memberKey: 'new@example.com', reason: 'contributor' }])
 })
 
+/**
+ * Reads the canonical Work Item update of a transaction the client sent, so a test can assert what the
+ * update requires the row to still be at the commit.
+ *
+ * @param input - Input of the `TransactWriteCommand` the client sent.
+ * @returns The `Update` action of the canonical row.
+ * @throws Error when the transaction does not start with that update.
+ */
+function readCanonicalUpdateCondition(input: Record<string, unknown> | undefined): unknown {
+  const items = input?.['TransactItems']
+  if (!Array.isArray(items)) throw new Error('The transaction holds no items.')
+  const first: unknown = items[0]
+  if (typeof first !== 'object' || first === null || !('Update' in first)) {
+    throw new Error('The transaction does not start with the canonical Work Item update.')
+  }
+  return first.Update
+}
+
 test('DynamoDB Work Item client classifies revision CAS transaction conditions', async () => {
   const currentIssue = {
     schemaVersion: WORK_ITEM_SCHEMA_VERSION,
@@ -4547,6 +4565,7 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
   const runUpdate = (
     cancellationReasons: Array<{ Code: string }> | undefined,
     latestIssue: Record<string, unknown> | undefined,
+    expectedCreatedAt?: string,
   ) => {
     const sentInputs: Array<Record<string, unknown>> = []
     let issueReads = 0
@@ -4591,6 +4610,7 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
         statusCategory: 'completed',
         customFieldValues: {},
         expectedRevision: 1,
+        ...(expectedCreatedAt === undefined ? {} : { expectedCreatedAt }),
       },
       'demo@example.com',
       auditContext,
@@ -4618,6 +4638,30 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
       issueId: 'wireframe',
     },
     ConsistentRead: true,
+  })
+  // A caller that sends no creation generation fences the revision alone.
+  expect(readCanonicalUpdateCondition(stateConflict.sentInputs[1])).toMatchObject({
+    ConditionExpression: 'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND #revision = :expectedRevision',
+  })
+
+  // A Work Item deleted and created again under the same ID starts at revision 1, so a caller whose
+  // write must not land on it sends the `createdAt` it read as well (ADR 0149). The successor fails that
+  // condition, and the re-read finds the revision the caller expected, so the recreated Work Item is
+  // reported like a revision that moved on and the caller reads the Work Item again.
+  const recreated = runUpdate(
+    [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }],
+    { ...currentIssue, createdAt: '2026-07-12T02:00:00.000Z', updatedAt: '2026-07-12T02:00:00.000Z' },
+    currentIssue.createdAt,
+  )
+  await expect(recreated.result).rejects.toMatchObject({
+    code: 'WorkItemRevisionConflict',
+    status: 409,
+  })
+  expect(readCanonicalUpdateCondition(recreated.sentInputs[1])).toMatchObject({
+    ConditionExpression:
+      'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND #revision = :expectedRevision AND #createdAt = :expectedCreatedAt',
+    ExpressionAttributeNames: { '#createdAt': 'createdAt' },
+    ExpressionAttributeValues: { ':expectedCreatedAt': '2026-07-12T00:00:00.000Z' },
   })
 
   const auditConflict = runUpdate(
