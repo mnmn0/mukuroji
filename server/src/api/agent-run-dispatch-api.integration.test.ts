@@ -1189,6 +1189,64 @@ describe('Agent dispatch', () => {
     }
   })
 
+  test('confirms a new dispatch with a key whose earlier dispatch left only its outcome in the audit trail', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      const { store, sent } = configureDispatch()
+      // Audit events as the audit table keeps them: one per event ID, written only once.
+      const events = new Map<string, AuditEventV1>()
+      const commit = store.commit.bind(store)
+      store.commit = async (items, fenceItemCount) => {
+        const puts = items.flatMap((item) => item.Put?.TableName === 'AuditEvents' ? [normalizeAuditEvent(item.Put.Item)] : [])
+        if (puts.some((event) => events.has(event.eventId))) throw createAgentRunCommitConflictError()
+        await commit(items, fenceItemCount)
+        for (const event of puts) events.set(event.eventId, event)
+      }
+      const auditEvents = getTestAppDependencies().workspace.auditEvents
+      auditEvents.getEvent = async (_workspaceId, eventId) => events.get(eventId)
+
+      expect((await postDispatch('key-1')).status).toBe(201)
+      // The row and the reservation event expired; the confirmation, written a little later, is still kept.
+      store.state.dispatches.clear()
+      store.state.dispatchClaims.clear()
+      for (const [eventId, event] of events) {
+        if (event.eventType === 'agent-run.dispatched') events.delete(eventId)
+      }
+      await Bun.sleep(2)
+      const again = await postDispatch('key-1')
+      expect(again.status).toBe(201)
+      expect(await again.json()).toMatchObject({ dispatch: { state: 'dispatched' } })
+      expect(sent).toHaveLength(2)
+      expect([...events.values()].filter((event) => event.eventType === 'agent-run.dispatch-confirmed')).toHaveLength(2)
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
+  })
+
+  test('asks for a replay with the same key when a refused reservation cannot be read back', async () => {
+    const { store, sent } = configureDispatch()
+    const commit = store.commit.bind(store)
+    const getDispatch = store.getDispatch.bind(store)
+    let refused = false
+    store.commit = async (items, fenceItemCount) => {
+      if (!refused) {
+        refused = true
+        throw createAgentRunCommitConflictError()
+      }
+      return commit(items, fenceItemCount)
+    }
+    store.getDispatch = async (...args) => {
+      if (refused) throw new Error('DynamoDB is unavailable')
+      return getDispatch(...args)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect(sent).toHaveLength(0)
+  })
+
   test('fences the Project membership that lets the caller edit a Work Item outside any Project', async () => {
     const { store, sent } = configureDispatch({ unassigned: true })
     const commit = store.commit.bind(store)

@@ -114,7 +114,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    分からない場合も同じで、`dispatched` にならない限り workflow は credential を得られず、再送が成功と答えることもない。
    commit と同時に書く `agent-run.dispatched` は送信前の予約（`sending`）の記録で、GitHub に届いたことは示さない。
    GitHub が受け取って `dispatched` にした更新と同じ transaction で `agent-run.dispatch-confirmed` を書くので、audit だけで
-   受け取りを確定した受け渡しと、予約のまま止まったものを見分けられる。
+   受け取りを確定した受け渡しと、予約のまま止まったものを見分けられる。`agent-run.dispatch-confirmed` と
+   `agent-run.dispatch-failed` の event ID は key だけでなく予約した dispatch（ID と記録時刻）からも決める。予約の event が
+   保存期間で消えて同じ key が新しい要求として通ったとき、前の dispatch の結果の event が新しい dispatch の確定や失敗の記録を妨げないためである。
    再送で repository の今の名前を記録し直すときは、読んだ名前のままであることを条件に書き、別の再送が先に新しい名前を
    書いていればそちらを読み直して答える。名前を読み直すのは、同じ installation の link が今も dispatch の Team（Project なし）か
    Work Item の Project にあるときだけで、管理者が link を外したり移したりした後の再送は記録した名前のまま答え、GitHub を読まない。
