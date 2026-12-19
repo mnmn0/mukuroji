@@ -45,6 +45,8 @@ export type StoredAgentDispatch = {
   installationId: string
   /** `owner/repo` the event was sent to. */
   repository: string
+  /** Correlation ID of the request that reserved the dispatch; the events of its outcome keep it. */
+  correlationId: string
   /** Current state. */
   state: AgentRunDispatchState
   /** UTC ISO 8601 time the dispatch was recorded. */

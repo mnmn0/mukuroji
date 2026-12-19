@@ -33,7 +33,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       POST は、Lambda の呼び出しの残り時間から POST の最大 10 秒と結果を書く 3 秒を引いた時刻までにしか始めない（残り時間を
       読めない Bun の開発サーバーでは要求の開始から 7 秒）。名前の読み取りと送信用 token の発行もその時刻で待つのをやめ、遅れて
       発行された token は失効させる。認証や読み取りでその時刻を過ぎた要求は、dispatch row も claim も書かずに
-      `503 AgentDispatchGitHubUnavailable` で答え、同じ key ですぐ送り直せる。名前の読み取りと token の発行は、その時刻を
+      `503 AgentDispatchGitHubUnavailable` で答え、同じ key ですぐ送り直せる（予約前の audit の読み取りに失敗していた要求は、
+      同じく何も書かずにその読み取りの失敗を返す。どちらも、同じ key の並行要求が先に予約していればその再送として答える）。名前の読み取りと token の発行は、その時刻を
       過ぎていれば始めない。記録の後で間に合わなくなった要求は送らずに `failed` にして claim を外し、
       `409 AgentDispatchFailed`（新しい key で送り直す）で答える。GitHub に送れなかった・断られた要求で `failed` を書けなかった
       ときは claim が残るので、新しい key は `dispatch-pending` で断られる。その要求は `409 AgentDispatchConflict` で答え、
@@ -80,7 +81,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 5. route は Cognito session の内部 API とする。
    - `GET /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatch-options`: Work Item の viewer に
      `{ available, blockedReason?, repositories[] }` を返す。Work Item や Team がないときも、Team や Project を見られないときも
-     同じ `404`（`Issue was not found.`）にして、見られない Work Item があることを答えない。Enterprise の呼び出し元の `no-edit-access` は、POST の route が
+     同じ `404`（`Issue was not found.`）にして、見られない Work Item があることを答えない。Enterprise の権限に Team の
+     `work-items.read` がなく、request の guard が Work Item を読む前に断る場合（`403 WorkspacePermissionDenied`）も、
+     この route だけは同じ `404` にする。Enterprise の呼び出し元の `no-edit-access` は、POST の route が
      `work-items.write` から導く Project の member 権限（Project の Work Item はその Project、Project のない Work Item は Team の
      `teams.write` か Team のどれかの Project）と同じ条件で判定する。予約の transaction は、Project のない Work Item でも
      認可に使った Project の member 行（Enterprise の権限なら CONTROL の版）を条件に入れ、commit 前に外された権限では送らない。
@@ -123,12 +126,16 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    送れる要求なら予約の transaction に進む（audit の条件付き put が使い回しを拒む）。送れない要求は今の拒否で答えず元の失敗を返し、
    予約が拒まれて key の状態もわからないときは送らずに `409 AgentDispatchConflict` で同じ key の再送を求める。
    今の可否や repository で断るときは、その理由にかかわらず、同じ key の並行要求が読み取りの後に予約したかもしれないので
-   dispatch row を読み直し、あれば再送として答える。予約が拒まれた後や断る前に同じ key の並行予約を再送として答えるのは、
+   dispatch row を読み直し、あれば再送として答える。予約が拒まれた後や断る前、予約前の audit event から並行予約を見つけたときに、同じ key の並行予約を再送として答えるのは、
    Work Item を読み直して呼び出した人が今も編集できるときだけにし、その時点の Project で答える。audit を読めなかった要求が
    送信期限を過ぎて予約できないときも、期限切れではなく読み取りの失敗を返す。
    再送で repository の今の名前を記録し直すときは、読んだ名前のままであることを条件に書き、別の再送が先に新しい名前を
    書いていればそちらを読み直して答える。読み直せなければ古い名前を答えず `409 AgentDispatchConflict` で同じ key の再送を求める。名前を読み直すのは、同じ installation の link が今も dispatch の Team（Project なし）か
    Work Item の Project にあるときだけで、管理者が link を外したり移したりした後の再送は記録した名前のまま答え、GitHub を読まない。
+   別の再送と競合して読み直すたびにも link を確かめ直す。再送での名前の読み取り（競合後の読み直しを含む）は送信と同じ期限で
+   打ち切り、間に合わなければ記録した名前で答えるので、GitHub が遅くても記録済みの結果を返せる。
+   `agent-run.dispatch-confirmed` と `agent-run.dispatch-failed` は、再送が書いたときも予約した要求の correlation ID を持つ
+   （dispatch row に保存する）。1 つの ID で予約から結果までを追え、再送した要求自身の ID は診断ログに残す。
    予約の transaction が `AgentRunError` 以外（接続が切れたなど）で失敗したときは、書けたかどうかを dispatch row で読み直す。
    row があるか読めなければ送らずに `409 AgentDispatchConflict` で同じ key の再送を求め、再送が上の手順で確定させる。
    row がなければ予約は書かれていないので元の失敗を返し、同じ key ですぐ送り直せる。
@@ -176,8 +183,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   権限を下げた発行し直しと失効を含め 3 回）が加わる。API の Lambda の 20 秒はこの合計で見積もる。
 - AgentRunsTable の TTL 属性は usage の行だけでなく dispatch の行も使う。TTL は table に 1 つなので CDK の資源は変えず、
   定義の comment だけを直す。
-- 同じ Work Item は 30 分に 1 回しか dispatch できない。workflow が起動しなかったときは claim が切れるまで待つ
-  （GitHub が拒否したときはすぐ外れる）。
+- claim が残っている間、同じ Work Item は 30 分に 1 回しか dispatch できない。workflow が起動しなかったときは claim が
+  切れるまで待つ。`failed` を記録して claim を外せたとき（GitHub が拒否した、送信期限に間に合わなかった、GitHub が受け取った
+  後に受け取りを確定できなかった）は、新しい key ですぐ渡し直せる。
 - dispatch を記録してから結果を書くまでの間に API が落ちると、dispatch は `sending` のまま残る。記録から 1 分たってから同じ key で
   再送すると、送り直さずに `failed` にして claim を外し `409 AgentDispatchFailed` を返すので、利用者はそのあと新しい key で
   渡し直す。1 分未満の再送と、`failed` を書けなかった再送は `409 AgentDispatchConflict` なので、同じ key のまま待って再送する。

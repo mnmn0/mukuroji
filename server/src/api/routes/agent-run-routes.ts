@@ -75,6 +75,19 @@ const AGENT_DISPATCH_STATUS_BY_CODE = {
 } as const satisfies Record<AgentDispatchErrorCode, number>
 
 /**
+ * Answers the dispatch options of a Work Item whose Team the caller's Enterprise grants do not let
+ * them read like a missing Work Item, as ADR 0147 requires; other failures keep their response.
+ *
+ * @param error - Thrown value.
+ * @returns `TeamIssueNotFound` for an Enterprise permission refusal, or the error itself.
+ */
+function toDispatchOptionsNotFound(error: unknown): unknown {
+  return error instanceof WorkspaceAccessError && error.status === 403 && error.code === 'WorkspacePermissionDenied'
+    ? new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
+    : error
+}
+
+/**
  * Converts Agent Run route failures to safe API responses.
  *
  * @param c - Request context.
@@ -179,7 +192,7 @@ export function registerAgentRunRoutes(routeApp: Hono): void {
       c.header('Cache-Control', 'private, no-store')
       return c.json(await getWebAgentRunDispatchOptions(principal, c.req.param('teamId'), c.req.param('workItemId')))
     } catch (error) {
-      return toAgentRunErrorResponse(c, error)
+      return toAgentRunErrorResponse(c, toDispatchOptionsNotFound(error))
     }
   })
 

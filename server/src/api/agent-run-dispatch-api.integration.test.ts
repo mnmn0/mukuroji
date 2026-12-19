@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import {
   AGENT_RUN_DISPATCH_BLOCKED_REASONS,
   type AgentRunDispatchBlockedReason,
@@ -35,6 +35,7 @@ const {
 const originalWebAppOrigins = process.env['WEB_APP_ORIGINS']
 
 afterEach(() => {
+  setSystemTime()
   resetTestApp()
   if (originalWebAppOrigins === undefined) delete process.env['WEB_APP_ORIGINS']
   else process.env['WEB_APP_ORIGINS'] = originalWebAppOrigins
@@ -277,6 +278,41 @@ function ageDispatches(store: InMemoryAgentRunStore): void {
   }
 }
 
+/** Project accesses that let the caller edit Work Items of `refero` and only view those of `secret`. */
+const editableReferoOnly = [
+  { projectId: 'refero', role: 'member' },
+  { projectId: 'secret', role: 'viewer' },
+] as const satisfies Array<{
+  /** Project ID. */
+  projectId: string
+  /** Role on the Project. */
+  role: 'member' | 'viewer'
+}>
+
+/**
+ * Wraps the Work Item read so the Work Item reads as moved to Project `secret`, as if an editor
+ * moved it after the request authorized it.
+ *
+ * @param read - Work Item read of the fake Project client.
+ * @returns The read that answers with the moved Work Item.
+ */
+function moveToSecret(
+  read: ReturnType<typeof getTestAppDependencies>['workItems']['teamIssues']['getTeamIssueDetail'],
+): typeof read {
+  return async (...args) => {
+    const detail = await read(...args)
+    return { ...detail, issue: { ...detail.issue, assignedProjectId: 'secret' } }
+  }
+}
+
+/**
+ * Moves the clock past the minute after which a replay treats a `sending` dispatch as abandoned,
+ * keeping every recorded dispatch as it is, so the replay settles the same reservation.
+ */
+function advanceClockPastSettle(): void {
+  setSystemTime(new Date(Date.now() + 2 * 60_000))
+}
+
 /**
  * Seeds an active run of the caller that holds `task-1`.
  *
@@ -340,6 +376,29 @@ describe('Agent dispatch options', () => {
     configureDispatch()
     const response = await app.request(optionsUrl.replace('/core-team/', '/ghost-team/'), { headers })
     expect({ status: response.status, body: await response.json() }).toEqual(missing)
+  })
+
+  test('answers 404, not 403, when Enterprise grants do not let the caller read the Team', async () => {
+    configureDispatch({ missing: true })
+    const missing = await readOptions()
+    configureDispatch()
+    // Without `work-items.read` the request guard refuses before the Work Item is read.
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readSnapshot = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (requestedWorkspaceId) => ({
+      ...await readSnapshot(requestedWorkspaceId),
+      customRoles: [{
+        workspaceId, roleId: 'custom:project-reader', name: 'Document reader', permissions: ['documents.read'],
+        guestAssignable: false, revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      }],
+      roleAssignments: [{
+        workspaceId, assignmentId: 'project-reader', principalKind: 'member', principalId: 'demo@example.com',
+        roleId: 'custom:project-reader', scope: { workspaceId, kind: 'project', targetId: 'refero' }, source: 'direct',
+      }],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+    expect(await readOptions()).toEqual(missing)
+    expect(missing.status).toBe(404)
   })
 
   test('refuses an archived Work Item as not ready, without sending anything', async () => {
@@ -617,6 +676,53 @@ describe('Agent dispatch', () => {
       actionsUrl: 'https://github.com/acme/renamed-c/actions',
     })
     expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-c')
+  })
+
+  test('does not read GitHub again after a concurrent rename once the link no longer serves the Work Item', async () => {
+    const fixture: { currentName?: string } = {}
+    const { store, links } = configureDispatch(fixture)
+    expect((await postDispatch('key-1')).status).toBe(201)
+    const dispatchId = (await store.getDispatchClaim(workspaceId, 'core-team', 'task-1'))?.dispatchId ?? ''
+
+    // This replay read `acme/renamed-b`; another replay records `acme/renamed-c` first, then an
+    // administrator removes the link and the repository is renamed again.
+    fixture.currentName = 'acme/renamed-b'
+    const commit = store.commit.bind(store)
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      const key = `${workspaceId}|core-team|${dispatchId}`
+      const current = store.state.dispatches.get(key)
+      if (current) store.state.dispatches.set(key, { ...current, repository: 'acme/renamed-c' })
+      links.links.delete(linkKey('42'))
+      fixture.currentName = 'acme/renamed-d'
+      return commit(items, fenceItemCount)
+    }
+    expect(await (await postDispatch('key-1')).json()).toMatchObject({ dispatch: { repository: 'acme/renamed-c' } })
+    expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-c')
+  })
+
+  test('answers with the recorded name when GitHub does not answer a replay in time', async () => {
+    const { store } = configureDispatch()
+    expect((await postDispatch('key-1')).status).toBe(201)
+    const dispatcher = getTestAppDependencies().workItems.githubIntegration.dispatcher
+    let reads = 0
+    dispatcher.readRepositoryName = async () => {
+      reads += 1
+      // GitHub stalls past the time the Lambda leaves the replay.
+      await Bun.sleep(1_000)
+      return 'acme/renamed'
+    }
+    const startedAt = Date.now()
+    const replay = await app.request(dispatchesUrl, {
+      method: 'POST',
+      headers: { ...headers, 'Idempotency-Key': 'key-1' },
+      body: JSON.stringify({ repositoryId: '42' }),
+    }, { lambdaContext: { getRemainingTimeInMillis: () => 13_200 } })
+    expect(replay.status).toBe(201)
+    expect(await replay.json()).toMatchObject({ dispatch: { repository: 'acme/app' } })
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(reads).toBe(1)
+    expect([...store.state.dispatches.values()][0]?.repository).toBe('acme/app')
   })
 
   test('asks for a replay with the same key when the row cannot be read again after a concurrent rename', async () => {
@@ -1012,6 +1118,42 @@ describe('Agent dispatch', () => {
     expect(sent).toHaveLength(1)
   })
 
+  test('answers as a replay a concurrent reservation with the same key the request finds after its time ran out', async () => {
+    const { store, sent } = configureDispatch()
+    const first = await postDispatch('key-1')
+    expect(first.status).toBe(201)
+    // The late request read no row and no claim, as if it read just before the first one committed.
+    const getDispatch = store.getDispatch.bind(store)
+    const getDispatchClaim = store.getDispatchClaim.bind(store)
+    let missedRow = false
+    let missedClaim = false
+    store.getDispatch = async (...args) => {
+      if (missedRow) return getDispatch(...args)
+      missedRow = true
+      return undefined
+    }
+    store.getDispatchClaim = async (...args) => {
+      if (missedClaim) return getDispatchClaim(...args)
+      missedClaim = true
+      return undefined
+    }
+    const workspaceAccess = getTestAppDependencies().workspace.workspaceAccess
+    const getActiveMember = workspaceAccess.getActiveMember.bind(workspaceAccess)
+    workspaceAccess.getActiveMember = async (workspace, memberKey) => {
+      // Authentication uses up the 50 ms the Lambda had left to start the POST.
+      await Bun.sleep(100)
+      return getActiveMember(workspace, memberKey)
+    }
+    const late = await app.request(dispatchesUrl, {
+      method: 'POST',
+      headers: { ...headers, 'Idempotency-Key': 'key-1' },
+      body: JSON.stringify({ repositoryId: '42' }),
+    }, { lambdaContext: { getRemainingTimeInMillis: () => 13_050 } })
+    expect(late.status).toBe(201)
+    expect(await late.json()).toEqual(await first.clone().json())
+    expect(sent).toHaveLength(1)
+  })
+
   test('gives GitHub a deadline that leaves time to record the outcome', async () => {
     const { store } = configureDispatch()
     const dispatcher = getTestAppDependencies().workItems.githubIntegration.dispatcher
@@ -1051,9 +1193,9 @@ describe('Agent dispatch', () => {
   test('fails a dispatch a replay finds sending after the first request must have ended, so it cannot be confirmed', async () => {
     let replay: Response | undefined
     const { store, sent } = configureDispatch({
-      /** Resends the request after the first one's dispatch has aged past a minute. */
+      /** Resends the request a minute after the first one recorded its dispatch. */
       async send() {
-        ageDispatches(store)
+        advanceClockPastSettle()
         replay = await postDispatch('key-1')
       },
     })
@@ -1064,6 +1206,37 @@ describe('Agent dispatch', () => {
     expect(await first.json()).toMatchObject({ code: 'AgentDispatchFailed' })
     expect([...store.state.dispatches.values()][0]).toMatchObject({ state: 'failed' })
     expect(sent).toHaveLength(1)
+  })
+
+  test('keeps the reservation\'s correlation ID on the outcome a replay records', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      // Each request gets its own correlation ID from the server.
+      const { store } = configureDispatch({
+        /** Resends the request a minute after the first one recorded its dispatch. */
+        async send() {
+          advanceClockPastSettle()
+          expect((await postDispatch('key-1')).status).toBe(409)
+        },
+      })
+      getTestAppDependencies().workspace.auditEvents.getEvent = async () => undefined
+      const events: AuditEventV1[] = []
+      const commit = store.commit.bind(store)
+      store.commit = async (items, fenceItemCount) => {
+        await commit(items, fenceItemCount)
+        for (const item of items) {
+          if (item.Put?.TableName === 'AuditEvents') events.push(normalizeAuditEvent(item.Put.Item))
+        }
+      }
+      expect((await postDispatch('key-1')).status).toBe(409)
+      expect(events.map((event) => event.eventType)).toEqual(['agent-run.dispatched', 'agent-run.dispatch-failed'])
+      // The replay recorded the failure under the first request's correlation ID.
+      expect(events[1]?.correlationId).toBe(events[0]?.correlationId)
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
   })
 
   test('marks a dispatch GitHub refuses failed and releases its claim', async () => {
@@ -1362,7 +1535,7 @@ describe('Agent dispatch', () => {
     const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
     process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
     try {
-      const { store, sent } = configureDispatch()
+      const { store, sent } = configureDispatch({ projectAccesses: editableReferoOnly })
       const events = new Map<string, AuditEventV1>()
       const commit = store.commit.bind(store)
       store.commit = async (items, fenceItemCount) => {
@@ -1402,6 +1575,31 @@ describe('Agent dispatch', () => {
       const unreadable = await postDispatch('key-1')
       expect(unreadable.status).toBe(409)
       expect(await unreadable.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+
+      // The replay is answered only while the caller can still edit the Work Item where it is now.
+      missed = false
+      store.getDispatch = async (...args) => {
+        if (!missed) {
+          missed = true
+          return undefined
+        }
+        return getDispatch(...args)
+      }
+      const teamIssues = getTestAppDependencies().workItems.teamIssues
+      const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+      const moved = moveToSecret(getTeamIssueDetail)
+      let detailReads = 0
+      teamIssues.getTeamIssueDetail = async (...args) => {
+        detailReads += 1
+        // Moved after the request authorized it, before the replay.
+        return detailReads === 1 ? getTeamIssueDetail(...args) : moved(...args)
+      }
+      try {
+        expect((await postDispatch('key-1')).status).toBe(403)
+      } finally {
+        teamIssues.getTeamIssueDetail = getTeamIssueDetail
+      }
+      expect(sent).toHaveLength(1)
     } finally {
       if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
       else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
@@ -1500,8 +1698,8 @@ describe('Agent dispatch', () => {
     expect(sent).toHaveLength(1)
   })
 
-  test('replays a concurrent reservation found before refusing only while the caller can still see the Work Item', async () => {
-    const { store, sent } = configureDispatch()
+  test('replays a concurrent reservation found before refusing only while the caller can still edit the Work Item', async () => {
+    const { store, sent } = configureDispatch({ projectAccesses: editableReferoOnly })
     expect((await postDispatch('key-1')).status).toBe(201)
     const teamIssues = getTestAppDependencies().workItems.teamIssues
     const getTeamIssueDetail = teamIssues.getTeamIssueDetail
@@ -1510,17 +1708,15 @@ describe('Agent dispatch', () => {
     store.getDispatch = async (...args) => {
       if (!missed) {
         missed = true
-        // The Work Item moves out of the caller's reach after the request authorized it.
-        teamIssues.getTeamIssueDetail = async () => {
-          throw new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
-        }
+        // The Work Item moves to a Project the caller only views after the request authorized it.
+        teamIssues.getTeamIssueDetail = moveToSecret(getTeamIssueDetail)
         return undefined
       }
       return getDispatch(...args)
     }
     try {
       const again = await postDispatch('key-1')
-      expect(again.status).toBe(404)
+      expect(again.status).toBe(403)
       expect(sent).toHaveLength(1)
     } finally {
       teamIssues.getTeamIssueDetail = getTeamIssueDetail
@@ -1552,23 +1748,22 @@ describe('Agent dispatch', () => {
     }
   })
 
-  test('answers a concurrent reservation with the same key only while the caller can still see the Work Item', async () => {
-    const { store, sent } = configureDispatch()
+  test('answers a concurrent reservation with the same key only while the caller can still edit the Work Item', async () => {
+    const { store, sent } = configureDispatch({ projectAccesses: editableReferoOnly })
     const teamIssues = getTestAppDependencies().workItems.teamIssues
     const getTeamIssueDetail = teamIssues.getTeamIssueDetail
     const commit = store.commit.bind(store)
     store.commit = async (items, fenceItemCount) => {
       store.commit = commit
-      // A concurrent request with the same key reserves first, then the Work Item moves out of reach.
+      // A concurrent request with the same key reserves first, then the Work Item moves to a
+      // Project the caller only views.
       await commit(items, fenceItemCount)
-      teamIssues.getTeamIssueDetail = async () => {
-        throw new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
-      }
+      teamIssues.getTeamIssueDetail = moveToSecret(getTeamIssueDetail)
       throw createAgentRunCommitConflictError()
     }
     try {
       const response = await postDispatch('key-1')
-      expect(response.status).toBe(404)
+      expect(response.status).toBe(403)
       expect(sent).toHaveLength(0)
     } finally {
       teamIssues.getTeamIssueDetail = getTeamIssueDetail

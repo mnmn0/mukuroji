@@ -34,6 +34,7 @@ function dispatchAt(overrides: Partial<StoredAgentDispatch> = {}, at = now): Sto
       repositoryId: '42',
       installationId: '7',
       repository: 'org/repo',
+      correlationId: 'request-1',
       now: at,
     }),
     ...overrides,
