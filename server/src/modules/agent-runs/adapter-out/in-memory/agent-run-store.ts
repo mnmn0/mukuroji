@@ -195,7 +195,9 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getRun(directoryId: string, teamId: string, runId: string): Promise<StoredAgentRun | undefined> {
+  async getRun(directoryId: string, teamId: string, runId: string, signal?: AbortSignal): Promise<StoredAgentRun | undefined> {
+    // Like the DynamoDB store, a read the caller's deadline stopped reports the signal's own reason.
+    signal?.throwIfAborted()
     const run = this.state.runs.get(key(directoryId, teamId, runId))
     return run ? structuredClone(run) : undefined
   }
@@ -207,7 +209,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getLatestRunId(directoryId: string, teamId: string, workItemId: string): Promise<string | undefined> {
+  async getLatestRunId(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<string | undefined> {
+    signal?.throwIfAborted()
     return this.state.latestRuns.get(key(directoryId, teamId, workItemId))
   }
 
@@ -326,7 +329,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostLimit | undefined> {
+  async getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<WorkItemAgentCostLimit | undefined> {
+    signal?.throwIfAborted()
     const row = this.state.workItemCostLimits.get(key(directoryId, teamId, workItemId))
     return row ? structuredClone(row) : undefined
   }
@@ -375,7 +379,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string): Promise<WorkItemAgentCostReadProgress | undefined> {
+  async getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<WorkItemAgentCostReadProgress | undefined> {
+    signal?.throwIfAborted()
     const progress = this.state.workItemCostReads.get(key(directoryId, teamId, workItemId))
     return progress ? structuredClone(progress) : undefined
   }
@@ -486,7 +491,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunPage> {
+  async listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number, signal?: AbortSignal): Promise<AgentRunPage> {
+    signal?.throwIfAborted()
     const runs = [...this.state.runs.values()]
       .filter((run) => run.directoryId === directoryId && run.teamId === teamId && run.workItemId === workItemId)
       .sort((left, right) => `${right.startedAt}#${right.runId}`.localeCompare(`${left.startedAt}#${left.runId}`))
