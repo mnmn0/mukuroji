@@ -426,7 +426,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
-  report の応答がこの判定の読み取りを待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
+  report の応答がこの判定を書き込みも含めて待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
   判定は次の page を新しく読みにいかず、送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
   印を付けない（打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた費用が上限に
   届いていれば、印と位置が応答のあとに書かれることがある。同じキーの report の再送は、Run がまだ `active` で、

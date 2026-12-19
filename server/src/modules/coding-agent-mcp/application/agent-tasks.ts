@@ -113,7 +113,7 @@ const claimReadBatchSize = 10
 const costLimitNoticeTimeoutMs = 3_000
 
 /** Instruction added to a run's report once the run's task reached its AI cost limit (ADR 0149). */
-const costLimitNotice ='This task reached its AI cost limit: no new Agent Run can start on it, and this run is not stopped. ' +
+const costLimitNotice = 'This task reached its AI cost limit: no new Agent Run can start on it, and this run is not stopped. ' +
   'Reach a safe stopping point, report a handoff with report_progress (kind handoff), finish this run with finish_run outcome=paused, ' +
   'and tell the user; a manager can raise the limit.'
 

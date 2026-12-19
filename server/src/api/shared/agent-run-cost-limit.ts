@@ -34,11 +34,12 @@ export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
 export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
 
 /**
- * Milliseconds a run's report waits for the reads of the AI cost check that follows it (ADR 0149). The
- * report has already committed, so past this the response goes out without the check, which asks for no
- * further page and gives up the reads in flight, well before the API Lambda's 20 second timeout. The
- * writes that follow those reads are bounded with them by the check's own total budget, so the whole
- * check answers within 7 seconds of its first read; the report's own work before it lies outside that.
+ * Milliseconds a run's report waits for the AI cost check that follows it, its writes included (ADR
+ * 0149). The report has already committed, so past this the response goes out without the check, which
+ * asks for no further page and gives up the reads in flight, well before the API Lambda's 20 second
+ * timeout. Writes the check sends near this deadline may still run after the response; the check's own
+ * total budget stops it waiting for them within 7 seconds of its first read. The report's own work
+ * before the check lies outside both.
  */
 export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
 
@@ -150,8 +151,8 @@ type CostCheckWriteWait = () => number
  * therefore answers within 12 seconds of its first read, and a check after a report within 7.
  *
  * This bounds the check alone. The request around it, which authorizes the caller and reads the Work
- * Item, the run, and the settings first, is not bounded by it, so a request whose work before the check
- * was slow can still outlast the MCP's 15 second request timeout. The budget only keeps the check itself
+ * Item and the settings before it, and reads the run and commits after it, is not bounded by it, so a
+ * request whose work around the check was slow can still outlast the MCP's 15 second request timeout. The budget only keeps the check itself
  * from being the reason: a start that spends all 12 seconds leaves about 3 of those 15 for that work and
  * the response, so the agent can tell a retryable 503 from a 409 instead of losing the answer.
  *
@@ -644,7 +645,7 @@ async function compareAndMarkWorkItemAgentCost(
  * @param workItemId - Work Item of the run.
  * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
  * @param readSettings - Reads the Team Agent settings, inside the same bound.
- * @param timeoutMs - Milliseconds to wait for the check's reads.
+ * @param timeoutMs - Milliseconds the report waits for the whole check, which also bounds its reads.
  * @param writeTimeoutMs - Milliseconds the check waits for one of its writes, within its total budget.
  * @returns A promise that resolves once the check ended or the wait timed out.
  */
@@ -721,8 +722,8 @@ export type WorkItemAgentCostAdmission =
  * way still refuses the run, since the cost reached the limit.
  *
  * The check as a whole therefore answers within 12 seconds of its first read. That bounds the check, not
- * the request: the caller authorizes the credential and reads the Work Item, the run, and the settings
- * before it, and that work is outside the budget, so a request whose own reads were slow can still
+ * the request: the caller authorizes the credential and reads the Work Item and the settings before it,
+ * and reads or commits the run around it, and that work is outside the budget, so a request whose own reads were slow can still
  * outlast the MCP's 15 second request timeout and leave the agent with no answer to retry on.
  *
  * The Work Item's newest run is read before the count and returned, so that a caller whose commit
