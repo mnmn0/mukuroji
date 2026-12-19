@@ -758,13 +758,19 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
     /**
      * Rechecks ownership and the requested Project before a report receipt replays. While the run is
      * still active, the AI cost check that follows a report runs again (ADR 0149), so a mark the first
-     * check could not place is placed once the retry of the report finds the cost at the limit.
+     * check could not place is placed once the retry of the report finds the cost at the limit. The
+     * notice of that mark commits with it, so however often the receipt replays, it is sent once.
+     *
+     * Reading the stored response back and changing the Work Item's admission state are kept apart: the
+     * check only runs for a caller who could send a new report for this run now, which a report also
+     * requires the Work Item to be assigned to. A former assignee of a reassigned Work Item still
+     * receives the response of the report they did send, and places no mark and tells nobody with it.
      */
     async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId) {
       const principal = await resolveWriter(credential, teamId)
       const { run, workItemAssigneeUserId, workItemProjectId } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
-      if (run.state !== 'active') return
+      if (run.state !== 'active' || workItemAssigneeUserId !== principal.userKey) return
       await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
         workItemId: run.workItemId, projectId: workItemProjectId, assigneeUserId: workItemAssigneeUserId,
       }, async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId))

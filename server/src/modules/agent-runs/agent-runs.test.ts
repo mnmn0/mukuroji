@@ -483,6 +483,42 @@ describe('DynamoDB Agent Run store', () => {
     await expect(reader.getLatestRunId('workspace-1', 'core', run.workItemId)).rejects.toMatchObject({ category: 'temporarily_unavailable' })
   })
 
+  test('reports a transient failure of a run or newest-run read as retryable, and keeps a stopped read apart', async () => {
+    const run = createRun()
+    /**
+     * Fails like throttled storage.
+     *
+     * @returns Never; always throws.
+     */
+    const throttled = (): never => {
+      throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
+    }
+    /**
+     * Fails like a request DynamoDB refuses, which no retry can pass.
+     *
+     * @returns Never; always throws.
+     */
+    const refused = (): never => {
+      throw Object.assign(new Error('key is malformed'), { name: 'ValidationException' })
+    }
+    const reader = new DynamoDbAgentRunStore(createClient([throttled, throttled, refused]).client, 'AgentRuns')
+    // A raw SDK failure of these reads reached a caller such as the Work Item AI cost check as a 500;
+    // they now report the retryable failure the table's other reads report (ADR 0149).
+    await expect(reader.getLatestRunId('workspace-1', 'core', run.workItemId)).rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    await expect(reader.getRun('workspace-1', 'core', run.runId)).rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    await expect(reader.getRun('workspace-1', 'core', run.runId)).rejects.toMatchObject({ name: 'ValidationException' })
+
+    // A read the caller's deadline stopped keeps reporting the signal's own reason, before the transient
+    // mapping, so a deadline is never mistaken for retryable storage trouble.
+    const controller = new AbortController()
+    const givenUp = new Error('the check gave the read up')
+    const stopped = new DynamoDbAgentRunStore(createClient([(): never => {
+      controller.abort(givenUp)
+      throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+    }]).client, 'AgentRuns')
+    await expect(stopped.getRun('workspace-1', 'core', run.runId, controller.signal)).rejects.toBe(givenUp)
+  })
+
   test('keeps the run a resume links to and fails closed on a malformed link', async () => {
     const resumed = { ...createRun(), resumedFromRunId: 'run_00000000-0000-4000-8000-0000000000aa' }
     const item = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns').createStartItems(resumed)[0]?.Put?.Item
@@ -1012,5 +1048,20 @@ describe('in-memory Agent Run store', () => {
     store.applyTransactItems(store.createMutationFenceConditionChecks({
       directoryId: 'workspace-1', teamId: 'core', workItemId: 'task-1', assigneeUserId: 'member-9', instanceIdHash: run.instanceIdHash, now,
     }))
+  })
+
+  test('lets only one of two settings saves at the same revision through, like the revision CAS', async () => {
+    const store = new InMemoryAgentRunStore()
+    const update = readUpdateAgentSettingsRequest({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true })
+    const saves = await Promise.allSettled([
+      store.saveSettings('workspace-1', 'core', update, 'member-1', now, 'key-1'),
+      store.saveSettings('workspace-1', 'core', { ...update, leaseMinutes: 30 }, 'member-2', now, 'key-2'),
+    ])
+    // The second save read the revision the first had already raised, so it loses as it would against
+    // the conditional update of the DynamoDB store.
+    expect(saves.filter((save) => save.status === 'fulfilled')).toHaveLength(1)
+    expect(saves.filter((save) => save.status === 'rejected').map((save) => save.reason))
+      .toMatchObject([{ category: 'conflict', pointer: '/expectedRevision' }])
+    expect(await store.getSettings('workspace-1', 'core')).toMatchObject({ revision: 1 })
   })
 })
