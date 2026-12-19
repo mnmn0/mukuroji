@@ -476,7 +476,7 @@ export interface AgentRunStore {
    * canonical Work Item row, so a Work Item deleted and created again while the check ran keeps this
    * write out of its successor's row. The mark, that check, and the writes that announce a new mark
    * commit as one transaction, so nobody is told of a mark that was not placed.
-
+   *
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
@@ -495,6 +495,7 @@ export interface AgentRunStore {
    * not hold. `generation-not-confirmed` when the Work Item no longer carries `generation`, which leaves
    * the mark unplaced and its announcement unwritten.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
+   * @throws The transaction's cancellation unchanged when one of `extraItems` caused it.
    */
   markWorkItemCostLimitReached(
     directoryId: string,
