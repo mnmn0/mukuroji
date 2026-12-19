@@ -12,7 +12,7 @@ import {
   shiftPlanMonth,
   type PlanCalendarDraft,
 } from '../model/planCalendar'
-import { addDays, type PlanRow } from '../model/planRows'
+import { addDays, isPlanRowEditable, type PlanRow } from '../model/planRows'
 
 /** Translation function used by the calendar. */
 type PlanCalendarTranslator = (key: MessageKey) => string
@@ -116,7 +116,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
    * card with dates loses them with Delete.
    */
   const handleCardKey = (row: PlanRow, event: KeyboardEvent<HTMLButtonElement>) => {
-    if (!editable) return
+    if (!editable || !isPlanRowEditable(row)) return
     const rowKey = createPlanRowKey(row)
     const current = draft?.rowKey === rowKey ? draft : undefined
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key]
@@ -170,10 +170,11 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   const renderCard = (row: PlanRow) => {
     const rowKey = createPlanRowKey(row)
     const moving = draft?.rowKey === rowKey
+    const cardEditable = editable && isPlanRowEditable(row)
     return (
       <li key={rowKey}>
         <button
-          aria-label={editable
+          aria-label={cardEditable
             ? t(row.planned ? 'plan.calendar.cardLabel' : 'plan.calendar.unscheduledCardLabel').replace('{title}', row.workItem.title)
             : undefined}
           className={`w-full truncate rounded-[5px] border px-2 py-1 text-left text-xs font-semibold max-[980px]:min-h-[44px] max-[980px]:text-sm ${
@@ -184,7 +185,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
           data-plan-calendar-row={rowKey}
           data-plan-edit-target={rowKey}
           data-testid="plan-calendar-card"
-          draggable={editable}
+          draggable={cardEditable}
           onBlur={(event) => {
             if (moving && !event.currentTarget.contains(event.relatedTarget)) setDraft(undefined)
           }}

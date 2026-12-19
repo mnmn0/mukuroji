@@ -29,6 +29,7 @@ export const planMessages = {
   'plan.filters.keyword': 'Keyword',
   'plan.filters.other': 'Value chosen on another screen',
   'plan.filters.clear': 'Clear filters',
+  'plan.readOnly': 'View only (cannot be changed)',
   'plan.views.builtIn': 'Standard plan',
   'plan.export.label': 'Export and print',
   'plan.export.key': 'Key',

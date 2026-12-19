@@ -1289,3 +1289,28 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   await expect(output).toBeVisible()
   await expect(page.getByTestId('plan-print-title')).toBeHidden()
 })
+
+test('Issue #866: leaves lines the server lists as read-only out of editing, selecting, and the calendar moves', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served: CanonicalWorkItem[] = workItems.map((item) =>
+    Object.assign({}, item, { viewerCanEdit: item.title !== 'Build the plan screen' }))
+  await mockWorkspace(page, served)
+  await page.goto('/teams/core-team/tasks')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(rows).toHaveCount(3)
+  const build = page.getByTestId('plan-rows').locator('li').filter({ hasText: 'Build the plan screen' })
+  const design = page.getByTestId('plan-rows').locator('li').filter({ hasText: 'Design the plan screen' })
+  await expect(build.getByTestId('plan-row-read-only')).toHaveText('閲覧のみ（変更できません）')
+  await expect(build.getByTestId('plan-row-select')).toHaveCount(0)
+  await expect(build.getByRole('button', { name: /Build the plan screen の日程/u })).toHaveCount(0)
+  await expect(design.getByTestId('plan-row-read-only')).toHaveCount(0)
+  await expect(design.getByTestId('plan-row-select')).toBeVisible()
+  await expect(design.getByRole('button', { name: /Design the plan screen の日程/u })).toBeVisible()
+  await expect(page.getByTestId('plan-row-select')).toHaveCount(2)
+
+  await page.getByTestId('plan-layout-calendar').click()
+  const buildCard = page.getByTestId('plan-calendar-card').filter({ hasText: 'Build the plan screen' })
+  await expect(buildCard).toHaveAttribute('draggable', 'false')
+  await expect(page.getByTestId('plan-calendar-card').filter({ hasText: 'Design the plan screen' })).toHaveAttribute('draggable', 'true')
+})

@@ -27,6 +27,7 @@ export const planMessages = {
   'plan.filters.keyword': 'キーワード',
   'plan.filters.other': '別の画面で選んだ値',
   'plan.filters.clear': '絞り込みを解除',
+  'plan.readOnly': '閲覧のみ（変更できません）',
   'plan.views.builtIn': '標準の計画',
   'plan.export.label': '書き出しと印刷',
   'plan.export.key': 'キー',

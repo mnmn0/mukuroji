@@ -19,6 +19,7 @@ import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDispl
 import {
   countDaysBetween,
   createPlanScopeKey,
+  isPlanRowEditable,
   placePlanBar,
   planScopeKinds,
   resolvePlanWindow,
@@ -204,7 +205,8 @@ export function PlanView({
   // A selected line keeps the revision it had when it was selected, so a change someone else made
   // since then is reported as a conflict instead of being overwritten. Lines that left the plan are
   // not sent.
-  const visibleBulkItems = useMemo(() => plan.rows.map(createPlanBulkSelection), [plan.rows])
+  // Read-only lines cannot be selected, so selecting every shown line leaves them out.
+  const visibleBulkItems = useMemo(() => plan.rows.filter(isPlanRowEditable).map(createPlanBulkSelection), [plan.rows])
   const selectedBulkItems = useMemo(() => {
     const shown = new Set(visibleBulkItems.map((item) => item.selectionKey))
     return selectedItems.filter((item) => shown.has(item.selectionKey))
@@ -538,11 +540,13 @@ export function PlanView({
           <ul className="min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows">
             {plan.rows.map((row) => {
               const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
-              const editable = Boolean(scheduleChange && row.planned && !pending)
+              const writable = isPlanRowEditable(row)
+              const editable = Boolean(scheduleChange && row.planned && !pending && writable)
               return (
                 // The scope is part of the key, so a drag begun in another scope never carries over.
                 <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
-                  {bulkSelectable ? (
+                  {bulkSelectable && !writable ? <span className="w-11 shrink-0" data-print-hidden="" /> : null}
+                  {bulkSelectable && writable ? (
                     <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center" data-print-hidden="">
                       <input
                         aria-label={`${t('bulk.selectItem')}: ${row.workItem.title}`}
@@ -559,6 +563,7 @@ export function PlanView({
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
+                    readOnly={!writable && Boolean(scheduleChange || bulkEdit)}
                     row={row}
                     t={t}
                     today={today}
@@ -760,6 +765,8 @@ type PlanLineProps = {
   onOpen: () => void
   /** Bar editing of the line, when its schedule can be changed. */
   edit?: PlanBarEdit
+  /** Marks a line the caller may only read while other lines can be changed. */
+  readOnly?: boolean
   /** Translation function. */
   t: PlanTranslator
 }
@@ -770,7 +777,7 @@ type PlanLineProps = {
  * @param props - Line, timeline range, and callbacks.
  * @returns The WBS number, title, assignee, dates, and the timeline bars.
  */
-function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLineProps) {
+function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
   // While a bar is being changed, the dates follow it, even past the edge of the timeline.
@@ -801,6 +808,9 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLinePr
           </span>
         </span>
         {context ? <span className="block truncate text-xs text-[var(--workbench-muted)]">{context}</span> : null}
+        {readOnly ? (
+          <span className="block text-xs text-[var(--workbench-muted)]" data-print-hidden="" data-testid="plan-row-read-only">{t('plan.readOnly')}</span>
+        ) : null}
         {row.pendingChanges.length > 0 ? (
           <span className="mt-1 flex flex-wrap gap-1">
             {row.pendingChanges.map((change) => (
