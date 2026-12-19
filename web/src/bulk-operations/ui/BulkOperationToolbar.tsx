@@ -661,8 +661,9 @@ export function BulkOperationToolbar({
           preview={activePreview}
           t={t}
           onApply={activePreview && onApply ? () => void handleApply() : undefined}
-          // While a kept apply is on its way, closing would drop the request it may need to send again.
-          closeDisabled={keepUnconfirmedApply && busyState === 'apply'}
+          // While a kept apply or its re-send is on its way, closing would drop the request it may
+          // need to send again, and a running answer arriving after it would be left with no way back.
+          closeDisabled={keepUnconfirmedApply && (busyState === 'apply' || busyState === 'resume')}
           // A read-only toolbar keeps its result to show, but sends nothing from it.
           actionsDisabled={readOnly}
           onClose={closeReview}
