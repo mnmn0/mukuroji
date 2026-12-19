@@ -28,6 +28,11 @@ import {
 import { createTeamIssueDeepLink } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from './agent-run-access'
 import { workItemDependencies, workspaceDependencies } from './app-dependencies'
+import {
+  hasDirectoryDependentEnterpriseScope,
+  readEnterpriseScopeDirectory,
+  resolveEnterpriseDirectoryScopes,
+} from './enterprise-access'
 
 /**
  * Largest number of a Work Item's runs, newest first, whose cost counts toward its AI cost limit
@@ -265,12 +270,37 @@ async function readEveryProjectManagerRowKeys(
 }
 
 /**
+ * Reads the Enterprise state the recipients are selected from, with every scope the current directory
+ * decides already resolved: a legacy Project scope qualified by its unique owner Team, and an OrgUnit
+ * scope replaced by the Team scopes of its subtree (ADR 0097). The selectors below, like the
+ * authorization evaluator, match only Project and Team scopes, so without this an OrgUnit role that
+ * manages the Team would select nobody while the limit endpoint, which resolves the scopes the same
+ * way, lets that manager save the limit. The read carries no deadline signal, as the rest of reading
+ * who a new mark tells does not (ADR 0149).
+ *
+ * @param directoryId - Workspace ID.
+ * @returns The snapshot, with every directory-dependent scope resolved.
+ */
+async function readCostLimitEnterpriseSnapshot(directoryId: string): Promise<EnterpriseIdentitySnapshot> {
+  const snapshot = await workspaceDependencies.enterpriseIdentity.read.getSnapshot(directoryId)
+  const entries = [...snapshot.roleAssignments, ...snapshot.groupMappings]
+  if (!hasDirectoryDependentEnterpriseScope(entries)) return snapshot
+  const directory = await readEnterpriseScopeDirectory(workspaceDependencies.projectDirectory, directoryId, entries)
+  return {
+    ...snapshot,
+    roleAssignments: resolveEnterpriseDirectoryScopes(snapshot.roleAssignments, directory),
+    groupMappings: resolveEnterpriseDirectoryScopes(snapshot.groupMappings, directory),
+  }
+}
+
+/**
  * Lists whom a new mark tells (ADR 0149): the Work Item's assignee, and the managers who may raise its
  * limit. For a Work Item in a Project they are the Project's managers, the Team's managers among them;
  * for a Work Item without a Project they are the members with a manager row on every Project of the
  * Team whom no Enterprise role governs. A member an Enterprise `teams.manage` grant at the Team makes
  * its manager may raise any Work Item's limit, so they are told in both cases, also while the Team has
- * no Project. An Enterprise manager is told only while their roles also write the Work Item on its own scope (the
+ * no Project, and whether the grant names the Team itself or an OrgUnit above it
+ * ({@link readCostLimitEnterpriseSnapshot}). An Enterprise manager is told only while their roles also write the Work Item on its own scope (the
  * Project when it has one), and for a Work Item without a Project also read the Team, as the limit endpoint requires. Workspace administrators are not told, so the Workspace is not flooded.
  *
  * @param directoryId - Workspace ID.
@@ -279,7 +309,7 @@ async function readEveryProjectManagerRowKeys(
  * @returns Member keys without blanks or repeats.
  */
 async function readWorkItemCostLimitRecipients(directoryId: string, teamId: string, workItem: WorkItemAgentCostSubject): Promise<string[]> {
-  const snapshot = await workspaceDependencies.enterpriseIdentity.read.getSnapshot(directoryId)
+  const snapshot = await readCostLimitEnterpriseSnapshot(directoryId)
   const managers = workItem.projectId !== undefined
     ? await readProjectCostLimitManagerKeys(directoryId, teamId, workItem.projectId, snapshot)
     : await readEveryProjectManagerRowKeys(directoryId, teamId, snapshot)

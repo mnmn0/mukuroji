@@ -24,6 +24,7 @@ import {
   type EnterpriseIdentitySnapshot,
   type EnterprisePermissionId,
   type NotificationMessage,
+  type OrgStructure,
   type TriageEntry,
 } from '@mukuroji/contracts'
 import type { DocumentProjectRole, GetDocumentRequest } from '../../../documents'
@@ -40,7 +41,13 @@ import {
 import { isWorkspaceMemberRowActive } from '../../../workspace-access'
 import { isCanonicalWorkItemRecord, workItemScheduleInstantToLocalDate } from '../../../work-items'
 import {
+  createOrgStructureKey,
+  isOrgStructureItem,
+  readStoredOrgStructure,
+} from '../../../directory'
+import {
   evaluateEnterpriseAccess,
+  expandEnterpriseOrgUnitScopes,
   listEnterpriseProjectManagerKeys,
   resolveEnterpriseDirectoryPrincipal,
   type EnterpriseIdentityReadCapability,
@@ -1044,6 +1051,12 @@ async function processRecord(
     dependencies.enterpriseIdentity,
     enterpriseSnapshotCache,
   )
+  const costLimitScopeSnapshot = await readCostLimitEnterpriseScopeSnapshot(
+    authorizationEvent,
+    directoryItems,
+    dependencies.enterpriseIdentity,
+    enterpriseSnapshotCache,
+  )
   const eligibleCandidates = (
     await Promise.all(
       candidates.map(async (candidate) =>
@@ -1058,6 +1071,7 @@ async function processRecord(
           currentSystemAdminCache,
           dependencies.enterpriseIdentity,
           enterpriseSnapshotCache,
+          costLimitScopeSnapshot,
         ) &&
         (
           !currentPlanningActivityEvent ||
@@ -2500,6 +2514,68 @@ async function readBudgetThresholdEnterpriseManagers(
 }
 
 /**
+ * Reads the Workspace's OrgUnit tree and Team memberships from its sidecar directory partition.
+ *
+ * @param workspaceId - Workspace whose structure is read.
+ * @returns The structure, or undefined before the first save.
+ * @throws TypeError when the stored row names another Workspace, leaving the record retryable
+ * rather than silently dropping an OrgUnit manager from the delivery.
+ */
+async function readProjectionOrgStructure(workspaceId: string): Promise<OrgStructure | undefined> {
+  const result = await documentClient.send(new GetCommand({
+    TableName: requireEnv('PROJECT_DIRECTORY_TABLE_NAME'),
+    Key: createOrgStructureKey(workspaceId),
+    ConsistentRead: true,
+  }))
+  if (result.Item === undefined) return undefined
+  if (!isOrgStructureItem(result.Item, workspaceId)) {
+    throw new TypeError('The stored OrgUnit structure row does not belong to the Workspace.')
+  }
+  return readStoredOrgStructure(result.Item)
+}
+
+/**
+ * Reads the Enterprise state a Work Item AI cost limit notice is authorized against, with its OrgUnit
+ * scopes replaced by the Team scopes of their subtree (ADR 0097), as request authorization resolves
+ * them before the limit endpoint evaluates them. Without it a manager who holds the Team only through
+ * an OrgUnit role would be dropped from a notice the endpoint still lets them act on (ADR 0149). Only
+ * this event type is resolved, so no other notification's delivery changes, and the structure is read
+ * only while an OrgUnit scope exists.
+ *
+ * @param event - Projected event.
+ * @param directoryItems - Current Project Directory rows, which name the active Teams.
+ * @param enterpriseIdentity - Enterprise state reader, when the deployment has one.
+ * @param enterpriseSnapshotCache - Snapshots already read, by Workspace.
+ * @returns The resolved snapshot, or undefined when the recipient check should read its own.
+ */
+async function readCostLimitEnterpriseScopeSnapshot(
+  event: Pick<AuditProjectionEvent, 'eventType' | 'workspaceId'>,
+  directoryItems: ProjectDirectoryItem[],
+  enterpriseIdentity: Pick<EnterpriseIdentityReadCapability, 'getSnapshot'> | undefined,
+  enterpriseSnapshotCache: Map<string, Promise<EnterpriseIdentitySnapshot>>,
+): Promise<EnterpriseIdentitySnapshot | undefined> {
+  if (event.eventType !== AGENT_RUN_COST_LIMIT_REACHED_EVENT_TYPE || !enterpriseIdentity) return undefined
+  let snapshotPromise = enterpriseSnapshotCache.get(event.workspaceId)
+  if (!snapshotPromise) {
+    snapshotPromise = enterpriseIdentity.getSnapshot(event.workspaceId)
+    enterpriseSnapshotCache.set(event.workspaceId, snapshotPromise)
+  }
+  const snapshot = await snapshotPromise
+  if (snapshot.workspaceId !== event.workspaceId) return undefined
+  const entries = [...snapshot.roleAssignments, ...snapshot.groupMappings]
+  if (!entries.some((entry) => entry.scope.kind === 'org-unit')) return undefined
+  const orgStructure = await readProjectionOrgStructure(event.workspaceId)
+  const activeTeamIds = new Set(directoryItems.flatMap((item) =>
+    item.entryType === 'team' && typeof item.teamId === 'string' && !item.archivedAt ? [item.teamId] : []
+  ))
+  return {
+    ...snapshot,
+    roleAssignments: expandEnterpriseOrgUnitScopes(snapshot.roleAssignments, orgStructure, activeTeamIds),
+    groupMappings: expandEnterpriseOrgUnitScopes(snapshot.groupMappings, orgStructure, activeTeamIds),
+  }
+}
+
+/**
  * Reports whether a recipient may receive a Work Item escalation as a current Project manager.
  *
  * @param event - Scheduled event whose Project scope reflects the current Work Item.
@@ -3012,6 +3088,8 @@ const workspaceAutomationNotificationEventTypes: ReadonlySet<string> = new Set([
  * @param currentSystemAdminCache - Invocation-local Cognito membership reads.
  * @param enterpriseIdentity - Authoritative Enterprise snapshot reader.
  * @param enterpriseSnapshotCache - Invocation-local Enterprise snapshots.
+ * @param scopeResolvedSnapshot - Snapshot whose directory-dependent scopes the caller already
+ *   resolved, used in place of the cached one when evaluating Enterprise grants.
  * @param enforceContentAuthorization - Applies content RBAC and full-Team visibility for external delivery.
  * @param readApproval - Current approval and file visibility reader for external delivery.
  * @returns Whether the recipient currently has access to the notification's source.
@@ -3023,6 +3101,7 @@ async function isEligibleRecipient(
   currentSystemAdminCache: Map<string, Promise<boolean>>,
   enterpriseIdentity: Pick<EnterpriseIdentityReadCapability, 'getSnapshot'> | undefined,
   enterpriseSnapshotCache: Map<string, Promise<EnterpriseIdentitySnapshot>>,
+  scopeResolvedSnapshot?: EnterpriseIdentitySnapshot,
   enforceContentAuthorization = false,
   readApproval?: ApprovalNotificationReader,
 ) {
@@ -3175,7 +3254,9 @@ async function isEligibleRecipient(
         snapshotPromise = enterpriseIdentity.getSnapshot(event.workspaceId)
         enterpriseSnapshotCache.set(event.workspaceId, snapshotPromise)
       }
-      const snapshot = await snapshotPromise
+      // The resolved snapshot carries the same assignments with their OrgUnit scopes expanded, so a
+      // role that reaches this Team through an OrgUnit is evaluated as the endpoint evaluates it.
+      const snapshot = scopeResolvedSnapshot ?? await snapshotPromise
       if (snapshot.workspaceId !== event.workspaceId) return false
       if (!enforceContentAuthorization && snapshotHasDirectoryGroupAssignments(snapshot)) {
         // Projection does not otherwise read groups, so a role assigned to one of the recipient's
@@ -3491,12 +3572,13 @@ export async function authorizeNotificationDelivery(
     !await isEligibleRecipient(
       currentPlanningActivityEvent, memberKey, directory,
       new Map<string, Promise<boolean>>(), enterpriseIdentity, cache.enterpriseSnapshots,
-      true, readApproval,
+      undefined, true, readApproval,
     )
   ) return false
   return isEligibleRecipient(
     refreshed, memberKey, directory,
     new Map<string, Promise<boolean>>(), enterpriseIdentity, cache.enterpriseSnapshots,
+    await readCostLimitEnterpriseScopeSnapshot(refreshed, directory, enterpriseIdentity, cache.enterpriseSnapshots),
     true, readApproval,
   )
 }

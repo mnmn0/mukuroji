@@ -33,11 +33,13 @@ export {
 export { createDirectoryProjectId } from './domain/project-key'
 export {
   readReplaceOrgStructureCommand,
+  readStoredOrgStructure,
   type ReplaceOrgStructureCommand,
 } from './domain/org-structure'
 export {
   createOrgStructureKey,
   createOrgStructureRevisionConditionCheck,
+  isOrgStructureItem,
   ORG_STRUCTURE_ENTRY_TYPE,
 } from './adapter-out/dynamodb/org-structure-item'
 export {
