@@ -152,9 +152,9 @@ type CostCheckWriteWait = () => number
  *
  * This bounds the check alone. The request around it, which authorizes the caller and reads the Work
  * Item and the settings before it, and reads the run and commits after it, is not bounded by it, so a
- * request whose work around the check was slow can still outlast the MCP's 15 second request timeout. The budget only keeps the check itself
- * from being the reason: a start that spends all 12 seconds leaves about 3 of those 15 for that work and
- * the response, so the agent can tell a retryable 503 from a 409 instead of losing the answer.
+ * request whose work around the check was slow can still outlast the MCP's 15 second request timeout.
+ * The budget only keeps the check itself from being the reason: a start that spends all 12 seconds
+ * leaves about 3 of those 15 for that work and the response, so the agent can tell a retryable 503 from a 409 instead of losing the answer.
  *
  * @param timeoutMs - Milliseconds the check's reads may take, the deadline started with them.
  * @param writeTimeoutMs - Milliseconds one write may be waited for while the budget allows it.
@@ -723,8 +723,9 @@ export type WorkItemAgentCostAdmission =
  *
  * The check as a whole therefore answers within 12 seconds of its first read. That bounds the check, not
  * the request: the caller authorizes the credential and reads the Work Item and the settings before it,
- * and reads or commits the run around it, and that work is outside the budget, so a request whose own reads were slow can still
- * outlast the MCP's 15 second request timeout and leave the agent with no answer to retry on.
+ * and reads the run and commits after it, and that work is outside the budget, so a request whose own
+ * reads were slow can still outlast the MCP's 15 second request timeout and leave the agent with no
+ * answer to retry on.
  *
  * The Work Item's newest run is read before the count and returned, so that a caller whose commit
  * adopts the newest run can refuse a run created while the cost was counted, whose own cost no page of
