@@ -5794,4 +5794,56 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
     expect(counting instanceof Error ? counting.message : '').toMatch(/still being counted/)
   })
+
+  test('answers a start whose progress save never finishes, within the wait for that write (ADR 0149)', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0, 'started')
+    serveUsagePages([{ run: earlier, pageCosts: [100_000] }])
+    setTestAppDependencies({ transactions })
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    let saves = 0
+    /**
+     * Never answers, like a conditional update the table left in flight. The writes carry no deadline,
+     * so only the check's wait for them can end this.
+     *
+     * @returns Never; the promise stays pending.
+     */
+    store.saveWorkItemCostReadProgress = async () => {
+      saves += 1
+      return await new Promise<never>(() => undefined)
+    }
+    const askedAt = Date.now()
+    const admission = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', 'refero', settings, new Date(), 10_000, 30,
+    ))
+    // The check read every run under the limit, so the run starts on that verdict without the save.
+    expect(admission).toMatchObject({ counted: true })
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+    expect(saves).toBe(1)
+  })
+
+  test('refuses a start as reached when its mark never finishes writing, within the wait for that write (ADR 0149)', async () => {
+    const { store } = await configureSpentWorkItem(5_000_000, 'started')
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    let marks = 0
+    /**
+     * Never answers, like a conditional update the table left in flight.
+     *
+     * @returns Never; the promise stays pending.
+     */
+    store.markWorkItemCostLimitReached = async () => {
+      marks += 1
+      return await new Promise<never>(() => undefined)
+    }
+    const askedAt = Date.now()
+    const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', 'refero', settings, new Date(), 10_000, 30,
+    )).catch((error: unknown) => error)
+    // The cost reached the limit whether or not the mark landed, so the run is refused all the same
+    // instead of waiting for the write until the API Lambda's own timeout.
+    expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+    expect(marks).toBe(1)
+  })
 })
