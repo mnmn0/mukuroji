@@ -406,7 +406,8 @@ async function settleUnconfirmedDispatch(
   } catch {
     throw createAgentDispatchUnsettledError()
   }
-  if (!current || current.state === 'sending') {
+  // A later reservation with the same ID is not the outcome of this one: a retry replays it as it is.
+  if (!current || current.state === 'sending' || current.createdAt !== dispatch.createdAt) {
     throw new AgentDispatchError('AgentDispatchConflict', 'The outcome of this dispatch could not be recorded. Retry the request.')
   }
   return await replayAgentDispatch(current, repositoryId, projectId, auditContext)
@@ -899,8 +900,9 @@ function createAgentDispatchUnsettledError(): AgentDispatchError {
  * and later replays point at the repository whose workflow started. Each write holds only while the
  * row keeps the name it was based on: when a concurrent replay recorded another name first, the row
  * and GitHub's current name are read again and the write retried, up to three times, so neither an
- * older observation overwrites a newer one nor the answer names a name older than GitHub's. Any
- * other failure is logged and answers with the name just read.
+ * older observation overwrites a newer one nor the answer names a name older than GitHub's. When
+ * the row is gone or a later reservation took its ID, the repair stops and answers with this
+ * reservation as last read. Any other failure is logged and answers with the name just read.
  *
  * @param dispatch - Dispatch as read for this replay.
  * @param repository - `owner/repo` GitHub resolves now.
@@ -938,7 +940,8 @@ async function recordDispatchRepository(
       // The repair is best effort: answer with the dispatch as last read.
       return current
     }
-    if (!recorded) break
+    // The row is gone or a later reservation took its ID: answer with this reservation as last read.
+    if (!recorded || recorded.createdAt !== dispatch.createdAt) return current
     current = recorded
     const now = await readCurrentRepositoryName(current, auditContext)
     if (now === undefined) return current
