@@ -157,6 +157,7 @@ function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): StoredAgen
     repositoryId: '42',
     installationId: '7',
     repository: 'acme/app',
+    correlationId: 'request-1',
     now: at,
   })
   store.applyTransactItems(store.createDispatchItems(dispatch))
