@@ -37,9 +37,12 @@ export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
  * Milliseconds a run's report waits for the AI cost check that follows it, its writes included (ADR
  * 0149). The report has already committed, so past this the response goes out without the check, which
  * asks for no further page and gives up the reads in flight, well before the API Lambda's 20 second
- * timeout. Writes the check sends near this deadline may still run after the response; the check's own
- * total budget stops it waiting for them within 7 seconds of its first read. The report's own work
- * before the check lies outside both.
+ * timeout. The response therefore waits at most this long, whatever the check goes on to do. Writes the
+ * check sends near this deadline may still run after the response; the check's own total budget ends its
+ * write waits at most 7 seconds after that budget started. That bounds the waits, not the whole check:
+ * the settings read of a report replay carries no deadline, so a check whose settings read is slow ends
+ * later, having read nothing under the aborted deadline. The report's own work before the check lies
+ * outside all of these.
  */
 export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
 
@@ -148,7 +151,12 @@ type CostCheckWriteWait = () => number
  * write wait, measured from here, which is the moment the deadline starts: the reads end at the deadline
  * at the latest, and the writes that follow are waited for only while the budget lasts, so a check sends
  * at most one full write wait past its deadline instead of one per write. A start, resume, or take over
- * therefore answers within 12 seconds of its first read, and a check after a report within 7.
+ * therefore answers within 12 seconds of its first read, since the deadline is carried to every one of
+ * its reads and the budget starts with the first of them. After a report the budget ends the write waits
+ * 7 seconds after it started, but it does not bound the whole check: the settings read a report replay
+ * makes first carries no deadline, so a check whose settings read is slow ends after those 7 seconds.
+ * The report's response is bounded on its own, by the 5 second race of
+ * {@link checkWorkItemAgentCostLimitAfterReport}.
  *
  * This bounds the check alone, not the request around it. A start, resume, or take over authorizes the
  * caller and reads the Work Item and the settings before the check, and reads the run and commits after
@@ -640,7 +648,11 @@ async function compareAndMarkWorkItemAgentCost(
  * failure, since the same deadline is logged for the wait itself, and the mark and the saved progress of
  * a cost that reached the limit before it may be written after the response. The writes that follow the
  * reads are waited for only while the check's total budget of {@link startCostCheckWriteWait} lasts, so
- * the check itself ends within one write wait of its deadline rather than one per write.
+ * the write waits end within one write wait of the deadline rather than one per write.
+ *
+ * The response waits at most `timeoutMs`; the check behind it may end later. `readSettings` carries no
+ * deadline, so a slow settings read holds the check past the deadline and past the write budget, and
+ * the check then reads nothing under the already aborted deadline and ends as still counting.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
