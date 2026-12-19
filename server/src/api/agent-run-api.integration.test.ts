@@ -2139,16 +2139,56 @@ describe('Agent Run reports', () => {
     const { store, report } = configureReport()
     const usage = new InMemoryAgentRunUsageStore()
     /**
-     * Fails like an unavailable usage table.
+     * Fails while the first page is fetched, like an unavailable usage table, rather than when the
+     * iterator is made, which is how the store's own pages fail.
      *
-     * @returns Never; always throws.
+     * @yields Nothing; the first page fetch throws.
      */
-    usage.readMemberCostPages = () => {
+    usage.readMemberCostPages = async function* () {
+      // Nothing is served: the body runs when the first page is fetched, and fails there.
+      yield* []
       throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
     }
     setTestAppDependencies({ agentRunUsage: usage })
     limitTeamCost(store, 5_000_000)
-    expect(await report({ message: 'Tests pass' }, 'report-unread-cost')).toMatchObject({ report: { sequence: 1 } })
+    const warnings: unknown[][] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args) }
+    try {
+      expect(await report({ message: 'Tests pass' }, 'report-unread-cost')).toMatchObject({ report: { sequence: 1 } })
+    } finally {
+      console.warn = originalWarn
+    }
+    // The report has committed, so the failed read is only logged, without any amount, and no mark is placed.
+    expect(warnings.flat()).toContain('The Work Item AI cost limit could not be checked after an Agent Run report.')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('warns instead of failing when the settings read of a report\'s cost check throws at once (ADR 0149)', async () => {
+    const { store } = configureReport()
+    limitTeamCost(store, 5_000_000)
+    /**
+     * Fails before it ever returns a promise, as a reader that validates its arguments would.
+     *
+     * @returns Never; always throws.
+     */
+    const readSettings = (): never => {
+      throw new Error('The Team Agent settings could not be read.')
+    }
+    const warnings: unknown[][] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args) }
+    try {
+      // The reader is called inside the check's promise chain, so a throw of this kind takes the same
+      // warning path as a rejection instead of escaping and failing the committed report.
+      await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
+        workspaceId, 'core-team', 'task-1', 'refero', readSettings,
+      ))
+    } finally {
+      console.warn = originalWarn
+    }
+    expect(warnings.flat()).toContain('The Work Item AI cost limit could not be checked after an Agent Run report.')
+    expect(warnings.flat()).not.toContain('The Work Item AI cost limit check after an Agent Run report ran past its deadline.')
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
