@@ -2238,6 +2238,48 @@ describe('Agent Run reports', () => {
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
+  test('logs only the deadline, never a failure, when a read of a report\'s cost check hangs until it is given up (ADR 0149)', async () => {
+    const { store, held } = configureReport()
+    let deadline: AbortSignal | undefined
+    /**
+     * Answers nothing until the check's deadline gives the listing up, like a run history query that
+     * the SDK aborts while it is in flight.
+     *
+     * @param args - Scope, cursor, page size, and the deadline of the listing.
+     * @returns Never; it rejects with the deadline's own reason.
+     */
+    store.listWorkItemRuns = async (...args: Parameters<typeof store.listWorkItemRuns>) => {
+      deadline = args[5]
+      return await hangUntilAborted(args[5])
+    }
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const warnings: unknown[][] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args) }
+    try {
+      await runWithTestAppDependencies(() => checkWorkItemAgentCostLimitAfterReport(
+        workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: held.assigneeUserId },
+        async () => settings, 30,
+      ))
+      // The check ends at the deadline with the listing given up, so a failure logged after the wait
+      // would still be caught here.
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    } finally {
+      console.warn = originalWarn
+    }
+    expect(warnings.flat()).toContain('The Work Item AI cost limit check after an Agent Run report ran past its deadline.')
+    // A read the deadline stopped is not a failure of the check, so the report logs no failure for it.
+    expect(warnings.flat()).not.toContain('The Work Item AI cost limit could not be checked after an Agent Run report.')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    // The deadline aborts with a plain AbortError. A TimeoutError reason, as `AbortSignal.timeout`
+    // gives, is carried as the cause of the SDK's abort error and read as a transient failure, so each
+    // read the deadline gave up would be retried and would spend the retry quota the document client
+    // shares across the Lambda container.
+    const reason = deadline?.reason
+    expect(reason instanceof Error ? reason.name : '').toBe('AbortError')
+  })
+
   test('saves how far a report\'s cost check read when the page budget stops it, without marking or failing the report (ADR 0149)', async () => {
     const { store, held: fresh, report } = configureReport()
     // An hour of usage, so its pages are older than the margin a checkpoint keeps from new usage.
@@ -4372,6 +4414,25 @@ function queryStartKey(query: Record<string, unknown>): string | undefined {
   return typeof recordKey === 'string' ? recordKey : undefined
 }
 
+/**
+ * Answers nothing until the caller's deadline gives the read up, like a DynamoDB request the SDK aborts
+ * while it is in flight. Without a signal it never answers, so a read the deadline does not reach stalls
+ * the test instead of passing it.
+ *
+ * @param signal - Deadline the read was given, if any.
+ * @returns Never; it rejects with the signal's own reason once it is aborted.
+ */
+async function hangUntilAborted(signal: AbortSignal | undefined): Promise<never> {
+  return await new Promise<never>((_resolve, reject) => {
+    if (signal === undefined) return
+    if (signal.aborted) {
+      reject(signal.reason)
+      return
+    }
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+}
+
 describe('Work Item AI cost limit (ADR 0149)', () => {
   /** Transactions fake that answers every mutation with an idempotency receipt write. */
   const transactions = {
@@ -5939,11 +6000,17 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * @param args - Scope, cursor, and page size of the listing.
      * @returns The page, with a cursor the next page would continue from.
      */
+    let deadline: AbortSignal | undefined
     store.listWorkItemRuns = async (...args: Parameters<typeof listWorkItemRuns>) => {
+      deadline = args[5]
       await new Promise((resolve) => setTimeout(resolve, 60))
       return { ...await listWorkItemRuns(...args), nextCursor: 'more' }
     }
     await expect(enforce(20)).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    // The deadline aborts with a plain AbortError, which the AWS SDK gives the request up for instead of
+    // retrying it; a TimeoutError reason would be read through the abort error's cause as transient.
+    const reason = deadline?.reason
+    expect(reason instanceof Error ? reason.name : '').toBe('AbortError')
   })
 
   test('reads each finished run of a Work Item once over the retries of a check its deadline cut, so a Work Item with many one-page runs reaches a verdict (ADR 0149)', async () => {
@@ -6021,6 +6088,129 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
       .toEqual(runs.map((run) => readToEndCheckpoint(run, 100_000)))
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('gives up a usage query the deadline stops and saves the progress of the runs read before it (ADR 0149)', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0, 'started')
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    // A newer finished run of its own instance, whose range ended well before the margin bound, so the
+    // check reads it and the earlier run at once.
+    const startedAt = new Date(Date.now() - 100 * 60_000)
+    const hanging = finishAgentRun(createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      assigneeUserId: 'demo@example.com',
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-hanging',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 3,
+      leaseMinutes: 30,
+      now: startedAt,
+    }), 'paused', 'agent', new Date(startedAt.getTime() + 30_000))
+    store.seed(hanging)
+    /**
+     * Serves one page for every run but the hanging one, whose query answers only once the deadline
+     * gives it up, like a slow DynamoDB query the SDK aborts in flight.
+     *
+     * @param directoryId - Workspace ID.
+     * @param memberKey - Member whose usage is read.
+     * @param instanceIdHash - Agent instance of the run being read.
+     * @param from - First bucket start of the range.
+     * @param until - Bucket start where the range ends.
+     * @param afterRecordKey - Sort key the read starts after.
+     * @param signal - Deadline of the check.
+     * @yields The run's only page.
+     */
+    usage.readMemberCostPages = async function* (
+      directoryId: string,
+      memberKey: string,
+      instanceIdHash: string,
+      from: string,
+      until: string | undefined,
+      afterRecordKey?: string,
+      signal?: AbortSignal,
+    ) {
+      if (instanceIdHash === hanging.instanceIdHash) await hangUntilAborted(signal)
+      yield { costMicroUsd: 100_000 }
+    }
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const askedAt = Date.now()
+    const counting = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      settings, new Date(), 30,
+    )).catch((error: unknown) => error)
+
+    // The answer comes at the deadline instead of waiting for the query it gave up, and the query it
+    // gave up is reported as a check still counting, not as a failure of the request.
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+    expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    expect(counting instanceof Error ? counting.message : '').toMatch(/still being counted/)
+
+    // The run the check did read to the end of its settled range keeps its whole cost, so the retry
+    // reads no page of it and only the run left over is read again.
+    expect((await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))?.runs)
+      .toEqual([readToEndCheckpoint(earlier, 100_000)])
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+  })
+
+  test('answers as retryable when the deadline gives up the sequence read or the newest run\'s read (ADR 0149)', async () => {
+    const { store } = await configureSpentWorkItem(0, 'started')
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, transactions })
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    /**
+     * Decides whether a new run may start on the Work Item, within a deadline no read of the check keeps.
+     *
+     * @returns What the caller's commit must still find, or the refusal it threw.
+     */
+    const enforce = async () => await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', { workItemId: 'task-1', projectId: 'refero', assigneeUserId: 'demo@example.com' },
+      settings, new Date(), 30,
+    )).catch((error: unknown) => error)
+
+    // The late usage sequence is read before any page, so a read of it the deadline gives up leaves the
+    // member's runs unread and the check still counting.
+    const readLateUsageSequence = usage.readLateUsageSequence.bind(usage)
+    /**
+     * Answers only once the deadline gives the sequence read up.
+     *
+     * @param _directoryId - Workspace ID.
+     * @param _memberKey - Member whose sequence is read.
+     * @param signal - Deadline of the check.
+     * @returns Never; it rejects at the deadline.
+     */
+    usage.readLateUsageSequence = async (_directoryId: string, _memberKey: string, signal?: AbortSignal) =>
+      await hangUntilAborted(signal)
+    const askedAt = Date.now()
+    expect(await enforce()).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+    // No run was read, so no checkpoint moved and nothing was saved.
+    expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    usage.readLateUsageSequence = readLateUsageSequence
+
+    // The newest run is read before the runs are listed, and the deadline starts before it, so a read of
+    // it that answers nothing is given up too instead of holding the whole request.
+    /**
+     * Answers only once the deadline gives the newest run's read up.
+     *
+     * @param _directoryId - Workspace ID.
+     * @param _teamId - Team ID.
+     * @param _workItemId - Work Item ID.
+     * @param signal - Deadline of the check.
+     * @returns Never; it rejects at the deadline.
+     */
+    store.getLatestRunId = async (_directoryId: string, _teamId: string, _workItemId: string, signal?: AbortSignal) =>
+      await hangUntilAborted(signal)
+    const latestAskedAt = Date.now()
+    const counting = await enforce()
+    expect(Date.now() - latestAskedAt).toBeLessThan(1_000)
+    expect(counting).toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    expect(counting instanceof Error ? counting.message : '').toMatch(/still being counted/)
   })
 })
 

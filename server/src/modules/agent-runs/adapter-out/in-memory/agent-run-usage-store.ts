@@ -69,7 +69,9 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
-  async readLateUsageSequence(directoryId: string, memberKey: string): Promise<number> {
+  async readLateUsageSequence(directoryId: string, memberKey: string, signal?: AbortSignal): Promise<number> {
+    // Like the DynamoDB store, a read the caller's deadline stopped reports the signal's own reason.
+    signal?.throwIfAborted()
     return this.lateUsageSequences.get(agentUsagePartition(directoryId, memberKey)) ?? 0
   }
 
@@ -94,7 +96,9 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
-  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string): AsyncGenerator<AgentUsageCostPage> {
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string, signal?: AbortSignal): AsyncGenerator<AgentUsageCostPage> {
+    // Like the DynamoDB store, a page the caller's deadline stopped reports the signal's own reason.
+    signal?.throwIfAborted()
     if (until !== undefined && until <= from) return
     // One page holds the rest of the range, like a DynamoDB page of a range under 1 MB.
     const prefix = `${agentUsagePartition(directoryId, memberKey)}|`

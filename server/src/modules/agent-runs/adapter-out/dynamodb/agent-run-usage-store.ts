@@ -68,8 +68,14 @@ const cursorReadBackoffMs = 50
 
 /** Minimal DynamoDB command boundary used by the usage store. */
 export type AgentRunUsageDocumentClient = {
-  /** Sends one query, transaction, read, batch read, or update. */
-  send(command: QueryCommand | TransactWriteCommand | GetCommand | BatchGetCommand | UpdateCommand | PutCommand): Promise<{
+  /**
+   * Sends one query, transaction, read, batch read, or update. The options carry the caller's
+   * `abortSignal` to the SDK, which gives up on a request in flight once it fires.
+   */
+  send(command: QueryCommand | TransactWriteCommand | GetCommand | BatchGetCommand | UpdateCommand | PutCommand, options?: {
+    /** Stops the request, in flight included, once it is aborted. */
+    abortSignal?: AbortSignal
+  }): Promise<{
     /** Item a single read found. */
     Item?: Record<string, unknown>
     /** Query page. */
@@ -196,10 +202,13 @@ export interface AgentRunUsageStore {
    *
    * @param directoryId - Workspace ID.
    * @param memberKey - Member whose sequence is read.
+   * @param signal - Deadline of the caller; the read is given up, in flight included, once it fires.
    * @returns The sequence; 0 while no late usage was stored.
+   * @throws The signal's reason once it stopped the read, so a caller that set a deadline can tell a
+   * stopped read from a failure.
    * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
    */
-  readLateUsageSequence(directoryId: string, memberKey: string): Promise<number>
+  readLateUsageSequence(directoryId: string, memberKey: string, signal?: AbortSignal): Promise<number>
   /**
    * Reads a member's buckets of one agent instance that start in a range. The member's other
    * instances share the partition, so at most {@link AGENT_USAGE_MAX_SCANNED_BUCKETS_FACTOR} times
@@ -231,10 +240,14 @@ export interface AgentRunUsageStore {
    * @param afterRecordKey - Sort key the read starts after, within the range, so the rows up to and
    * including it are not read again: the `resumeFrom.recordKey` of one of the range's pages. Without it
    * the read starts at the first row of `from`.
+   * @param signal - Deadline of the caller; no further page is asked for and the query in flight is
+   * given up once it fires.
    * @returns The pages in key order.
+   * @throws The signal's reason once it stopped a page, so a caller that set a deadline can tell a
+   * stopped read from a failure and keep the pages it already counted.
    * @throws AgentRunError `temporarily_unavailable` when a read failed for a reason that may pass on retry.
    */
-  readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string): AsyncIterable<AgentUsageCostPage>
+  readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string, signal?: AbortSignal): AsyncIterable<AgentUsageCostPage>
   /**
    * Adds one export's activity rows to the member's totals (ADR 0117). A retried export with the same
    * batch ID adds nothing. Tool rows go first, in chunks with their own receipts. The wait rows and the
@@ -690,7 +703,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
-  async readLateUsageSequence(directoryId: string, memberKey: string): Promise<number> {
+  async readLateUsageSequence(directoryId: string, memberKey: string, signal?: AbortSignal): Promise<number> {
     let response: Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>
     try {
       response = await this.#client.send(new GetCommand({
@@ -698,8 +711,11 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         Key: { directoryTeamId: agentUsagePartition(directoryId, memberKey), recordKey: lateUsageSequenceRecordKey },
         // The sequence must count every late write that committed before the check reads its pages.
         ConsistentRead: true,
-      }))
+      }), signal === undefined ? undefined : { abortSignal: signal })
     } catch (error) {
+      // The signal's reason goes first: the SDK's own abort error carries no deadline, and a timeout
+      // reason would otherwise be read as a transient failure and hide that the caller stopped the read.
+      signal?.throwIfAborted()
       if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
       throw error
     }
@@ -745,7 +761,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
-  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string): AsyncGenerator<AgentUsageCostPage> {
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string, signal?: AbortSignal): AsyncGenerator<AgentUsageCostPage> {
     // The same key range as listMemberBuckets. The next query is sent only when the caller asks for
     // the next page.
     const upper = until ?? '~'
@@ -767,8 +783,11 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
           // the page must hold every row stored before the read, including amounts just added to a bucket.
           ConsistentRead: true,
           ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
-        }))
+        }), signal === undefined ? undefined : { abortSignal: signal })
       } catch (error) {
+        // The caller's deadline comes before the transient mapping, so a stopped page is never mistaken
+        // for a failure the caller could retry within the same request.
+        signal?.throwIfAborted()
         if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
         throw error
       }
