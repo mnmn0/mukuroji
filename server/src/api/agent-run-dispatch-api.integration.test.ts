@@ -619,7 +619,7 @@ describe('Agent dispatch', () => {
     expect((await store.getDispatch(workspaceId, 'core-team', dispatchId))?.repository).toBe('acme/renamed-c')
   })
 
-  test('answers the name it read when the row cannot be read again after a concurrent rename', async () => {
+  test('asks for a replay with the same key when the row cannot be read again after a concurrent rename', async () => {
     const fixture: { currentName?: string } = {}
     const { store } = configureDispatch(fixture)
     expect((await postDispatch('key-1')).status).toBe(201)
@@ -639,8 +639,9 @@ describe('Agent dispatch', () => {
       return commit(items, fenceItemCount)
     }
     const replay = await postDispatch('key-1')
-    expect(replay.status).toBe(201)
-    expect(await replay.json()).toMatchObject({ dispatch: { repository: 'acme/app', state: 'dispatched' } })
+    // The name another replay recorded is unknown, and the one read first may be gone already.
+    expect(replay.status).toBe(409)
+    expect(await replay.json()).toMatchObject({ code: 'AgentDispatchConflict' })
   })
 
   test('asks for a replay with the same key when a settled dispatch cannot be read back', async () => {
@@ -1404,6 +1405,100 @@ describe('Agent dispatch', () => {
     } finally {
       if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
       else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
+  })
+
+  test('sends a new dispatch when only the audit read before the reservation fails', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      const { sent } = configureDispatch()
+      getTestAppDependencies().workspace.auditEvents.getEvent = async () => {
+        throw new Error('DynamoDB is unavailable')
+      }
+      const response = await postDispatch('key-1')
+      expect(response.status).toBe(201)
+      expect(sent).toHaveLength(1)
+
+      // A request that cannot be sent anyway does not answer a refusal the key may contradict.
+      const unlinked = await app.request(dispatchesUrl, {
+        method: 'POST',
+        headers: { ...headers, 'Idempotency-Key': 'key-2' },
+        body: JSON.stringify({ repositoryId: '99' }),
+      })
+      expect(unlinked.status).toBe(502)
+      expect(sent).toHaveLength(1)
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
+  })
+
+  test('asks for a replay with the same key when a refused reservation leaves the key unknown', async () => {
+    const previousAuditTable = process.env.AUDIT_EVENTS_TABLE_NAME
+    process.env.AUDIT_EVENTS_TABLE_NAME = 'AuditEvents'
+    try {
+      const { store, sent } = configureDispatch()
+      getTestAppDependencies().workspace.auditEvents.getEvent = async () => {
+        throw new Error('DynamoDB is unavailable')
+      }
+      store.commit = async () => {
+        throw createAgentRunCommitConflictError()
+      }
+      const response = await postDispatch('key-1')
+      expect(response.status).toBe(409)
+      // Not the conflict of a changed Work Item: the key may have recorded this request.
+      expect(await response.json()).toMatchObject({
+        code: 'AgentDispatchConflict', message: expect.stringContaining('in a minute'),
+      })
+      expect(sent).toHaveLength(0)
+    } finally {
+      if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
+      else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
+    }
+  })
+
+  test('answers as a replay a concurrent reservation with the same key that holds the claim', async () => {
+    const { store, sent } = configureDispatch()
+    const first = await postDispatch('key-1')
+    expect(first.status).toBe(201)
+    // The replay reads no row first, as if it read just before the first request committed;
+    // by the time it reads the Work Item's state, the claim is there.
+    const getDispatch = store.getDispatch.bind(store)
+    let missed = false
+    store.getDispatch = async (...args) => {
+      if (!missed) {
+        missed = true
+        return undefined
+      }
+      return getDispatch(...args)
+    }
+    const again = await postDispatch('key-1')
+    expect(again.status).toBe(201)
+    expect(await again.json()).toEqual(await first.clone().json())
+    expect(sent).toHaveLength(1)
+  })
+
+  test('answers a concurrent reservation with the same key only while the caller can still see the Work Item', async () => {
+    const { store, sent } = configureDispatch()
+    const teamIssues = getTestAppDependencies().workItems.teamIssues
+    const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+    const commit = store.commit.bind(store)
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      // A concurrent request with the same key reserves first, then the Work Item moves out of reach.
+      await commit(items, fenceItemCount)
+      teamIssues.getTeamIssueDetail = async () => {
+        throw new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
+      }
+      throw createAgentRunCommitConflictError()
+    }
+    try {
+      const response = await postDispatch('key-1')
+      expect(response.status).toBe(404)
+      expect(sent).toHaveLength(0)
+    } finally {
+      teamIssues.getTeamIssueDetail = getTeamIssueDetail
     }
   })
 
