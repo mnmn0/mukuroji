@@ -34,9 +34,11 @@ export const WORK_ITEM_AGENT_COST_MAX_RUNS = 1_000
 export const WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES = 20
 
 /**
- * Milliseconds a run's report waits for the AI cost check that follows it (ADR 0149). The report has
- * already committed, so past this the response goes out without the check, which asks for no further
- * page and gives up the reads in flight, well before the API Lambda's 20 second timeout.
+ * Milliseconds a run's report waits for the reads of the AI cost check that follows it (ADR 0149). The
+ * report has already committed, so past this the response goes out without the check, which asks for no
+ * further page and gives up the reads in flight, well before the API Lambda's 20 second timeout. The
+ * writes that follow those reads are bounded with them by the check's own total budget, so the whole
+ * check answers within 7 seconds of its first read; the report's own work before it lies outside that.
  */
 export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
 
@@ -50,12 +52,11 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * first of them: a query the check is waiting on is given up here, so one slow read cannot push the
  * answer past it. Past this the run is refused as still counting, with the progress of the runs read
  * saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing and save
- * nothing. The writes lie outside the deadline, and the margin to that timeout covers them: each is
- * waited for only {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}, against the ten seconds this
- * leaves. Each finished run whose range ended before
+ * nothing. The writes lie outside the deadline, and {@link startCostCheckWriteWait} bounds them with it
+ * in one total budget of 12 seconds, so they add at most one write wait rather than one per write. Each
+ * finished run whose range ended before
  * the margin bound, and which the check read to that end, is saved as read, so the next check sends no
- * query for it and the retries reach a verdict. Ten seconds also leave the MCP, which gives up on a
- * request after 15, time to receive that answer and retry it.
+ * query for it and the retries reach a verdict.
  *
  * The listing of the runs, which every retry repeats from the newest run, fits well inside this: a Work
  * Item at the run cap reads ten index pages of 100 runs one after another, and re-reads each page's runs
@@ -76,8 +77,9 @@ export const WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS = 10_000
  * check's own deadline, which the writes do not carry, so without this a write that never answers would
  * hold back the 503 of a start, resume, or take over until the API Lambda's 20 second timeout, which
  * answers nothing at all. One check sends at most three writes, since the confirmation round saves the
- * progress a second time, so the waits add at most 6 seconds to the 10 seconds of
- * {@link WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS} and leave 4 seconds of that timeout. It is a wait,
+ * progress a second time, and {@link startCostCheckWriteWait} narrows each wait to what is left of the
+ * check's total budget, so the three add at most this one wait to the check's deadline rather than three.
+ * It is a wait,
  * not a deadline: the write is given no signal, so one this check stopped waiting for may still land,
  * which is safe because every one of them is conditional and holds only what was read. Two seconds leave
  * the document client room for its own retries of a throttled write, which a shorter wait would abandon.
@@ -132,6 +134,36 @@ async function waitForCostCheckWrite<T>(
     // The wait ended, so no timer outlives the request.
     clearTimeout(timer)
   }
+}
+
+/**
+ * How long a check's next write may be waited for, read anew before each write, since the time left in
+ * the check's total budget shrinks as the writes are sent.
+ */
+type CostCheckWriteWait = () => number
+
+/**
+ * Starts the total budget of one AI cost check, its reads and its writes together, and returns how long
+ * each write may be waited for under it (ADR 0149). The budget is the check's read deadline plus one
+ * write wait, measured from here, which is the moment the deadline starts: the reads end at the deadline
+ * at the latest, and the writes that follow are waited for only while the budget lasts, so a check sends
+ * at most one full write wait past its deadline instead of one per write. A start, resume, or take over
+ * therefore answers within 12 seconds of its first read, and a check after a report within 7.
+ *
+ * This bounds the check alone. The request around it, which authorizes the caller and reads the Work
+ * Item, the run, and the settings first, is not bounded by it, so a request whose work before the check
+ * was slow can still outlast the MCP's 15 second request timeout. The budget only keeps the check itself
+ * from being the reason: a start that spends all 12 seconds leaves about 3 of those 15 for that work and
+ * the response, so the agent can tell a retryable 503 from a 409 instead of losing the answer.
+ *
+ * @param timeoutMs - Milliseconds the check's reads may take, the deadline started with them.
+ * @param writeTimeoutMs - Milliseconds one write may be waited for while the budget allows it.
+ * @returns How long the next write may be waited for: the per-write wait, what is left of the budget, or
+ * zero once it is spent, whichever is least.
+ */
+function startCostCheckWriteWait(timeoutMs: number, writeTimeoutMs: number): CostCheckWriteWait {
+  const endsAt = Date.now() + timeoutMs + writeTimeoutMs
+  return () => Math.max(0, Math.min(writeTimeoutMs, endsAt - Date.now()))
 }
 
 /** Deadline a check runs under: the signal its reads carry and the timer that fires it. */
@@ -226,7 +258,7 @@ async function listCostedWorkItemRuns(
  * @param limitMicroUsd - Limit the cost is compared with; no page is read once the cost reached it.
  * @param now - Time of the check, recorded with the saved progress.
  * @param signal - Once aborted, no further page is read, as when the page budget is spent.
- * @param writeTimeoutMs - Milliseconds each addition waits for its saved progress.
+ * @param writeWait - How long each addition waits for its saved progress, under the check's total budget.
  * @returns `reached` once the cost reached the limit with confirmed ranges, `under` when every run was
  * read to its end under it, and `counting` when the page budget or the signal stopped the read under it
  * or the ranges kept changing.
@@ -238,13 +270,13 @@ async function compareWorkItemAgentCost(
   limitMicroUsd: number,
   now: Date,
   signal: AbortSignal | undefined,
-  writeTimeoutMs: number,
+  writeWait: CostCheckWriteWait,
 ): Promise<'under' | 'reached' | 'counting'> {
   let runs = await listCostedWorkItemRuns(directoryId, teamId, workItemId, signal)
   // Both additions share one page budget, so a confirmed check reads no more pages than any other.
   const budget = { followUpPagesLeft: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES }
   for (let confirmations = 0; ; confirmations += 1) {
-    const comparison = await addUpWorkItemAgentCost(directoryId, teamId, workItemId, runs, limitMicroUsd, now, budget, signal, writeTimeoutMs)
+    const comparison = await addUpWorkItemAgentCost(directoryId, teamId, workItemId, runs, limitMicroUsd, now, budget, signal, writeWait)
     if (comparison !== 'reached' || !runs.some((run) => run.finishedAt === undefined)) return comparison
     if (signal?.aborted === true) return 'counting'
     const listed = await listCostedWorkItemRuns(directoryId, teamId, workItemId, signal)
@@ -307,9 +339,9 @@ function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]):
  * which the bounded size of a checkpoint keeps within that limit. The progress only saves reading, so a
  * save that fails is logged and the check's result stands. The save is given no deadline of its own,
  * since a write given up in flight leaves it unclear whether it landed, but the check waits only
- * {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} for it and then answers without it, so a save that
- * never answers cannot hold the check past the API Lambda's timeout. A save this check stopped waiting
- * for may still land, with the same checkpoints it was given.
+ * {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} for it, and no longer than the check's total budget
+ * leaves, and then answers without it, so a save that never answers cannot hold the check past that
+ * budget. A save this check stopped waiting for may still land, with the same checkpoints it was given.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -321,7 +353,8 @@ function hasOpenRangeChanged(before: StoredAgentRun[], after: StoredAgentRun[]):
  * @param signal - Once aborted, no further page and no further late usage sequence is read, as when the
  * page budget is spent, and the reads in flight are given up as well, so the check does not wait for a
  * slow query before it saves its progress and answers.
- * @param writeTimeoutMs - Milliseconds the check waits for the saved progress before it answers without it.
+ * @param writeWait - How long the check waits for the saved progress, under its total budget, before it
+ * answers without it.
  * @returns `reached` once the cost reached the limit, `under` when every run was read to its end under
  * it, and `counting` when the page budget or the signal stopped the read under it.
  */
@@ -334,7 +367,7 @@ async function addUpWorkItemAgentCost(
   now: Date,
   budget: { followUpPagesLeft: number },
   signal: AbortSignal | undefined,
-  writeTimeoutMs: number,
+  writeWait: CostCheckWriteWait,
 ): Promise<'under' | 'reached' | 'counting'> {
   const store = workItemDependencies.agentRuns
   const progress = await store.getWorkItemCostReadProgress(directoryId, teamId, workItemId, signal)
@@ -476,7 +509,7 @@ async function addUpWorkItemAgentCost(
           console.warn('The progress of a Work Item AI cost check could not be saved.', error instanceof Error ? error.name : 'unknown')
           return undefined
         }),
-      writeTimeoutMs,
+      writeWait(),
     )
     if (!saved.written) {
       console.warn('The progress of a Work Item AI cost check did not finish saving within its wait.')
@@ -504,9 +537,10 @@ async function addUpWorkItemAgentCost(
  *   are given up, and no mark is placed from a cost still under the limit. A read the signal stopped
  *   leaves the check `counting`, never a failure, so the caller answers the same way as for a check the
  *   page budget stopped. The writes carry no signal, so a cost that reached the limit before it and the
- *   progress read by then may still be written after it, and after the wait of `writeTimeoutMs` as well.
- * @param writeTimeoutMs - Milliseconds the check waits for each of its writes before it answers without
- *   it, so no write can hold the answer past the API Lambda's timeout.
+ *   progress read by then may still be written after it, and after the wait of `writeWait` as well.
+ * @param writeWait - How long the check waits for each of its writes before it answers without it, so no
+ *   write can hold the answer past the check's total budget. A caller that starts no budget of its own
+ *   waits {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} for each write.
  * @returns How the cost compares with the limit.
  */
 export async function markWorkItemAgentCostLimitWhenReached(
@@ -517,11 +551,11 @@ export async function markWorkItemAgentCostLimitWhenReached(
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
   now: Date,
   signal?: AbortSignal,
-  writeTimeoutMs = WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS,
+  writeWait: CostCheckWriteWait = () => WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS,
 ): Promise<WorkItemAgentCostLimitCheck> {
   if (settings.workItemCostLimitMicroUsd === undefined) return 'under'
   try {
-    return await compareAndMarkWorkItemAgentCost(directoryId, teamId, workItemId, projectId, settings, now, signal, writeTimeoutMs)
+    return await compareAndMarkWorkItemAgentCost(directoryId, teamId, workItemId, projectId, settings, now, signal, writeWait)
   } catch (error) {
     // Every read of the check reports a stop as the deadline's own reason: the run listing, which stops
     // by throwing because a partial listing would drop the progress of the runs it left out, and any
@@ -542,7 +576,7 @@ export async function markWorkItemAgentCostLimitWhenReached(
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
  * @param signal - Deadline of the check, carried to every read it makes.
- * @param writeTimeoutMs - Milliseconds the check waits for each of its writes.
+ * @param writeWait - How long the check waits for each of its writes, under its total budget.
  * @returns How the cost compares with the limit.
  * @throws The signal's reason once the deadline stopped one of the reads.
  */
@@ -554,7 +588,7 @@ async function compareAndMarkWorkItemAgentCost(
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
   now: Date,
   signal: AbortSignal | undefined,
-  writeTimeoutMs: number,
+  writeWait: CostCheckWriteWait,
 ): Promise<WorkItemAgentCostLimitCheck> {
   const store = workItemDependencies.agentRuns
   const row = await store.getWorkItemCostLimit(directoryId, teamId, workItemId, signal)
@@ -567,7 +601,7 @@ async function compareAndMarkWorkItemAgentCost(
       // to land on its own, and the next check of the Work Item writes it again if it did not.
       const recorded = await waitForCostCheckWrite(
         store.recordWorkItemCostLimitProject(directoryId, teamId, workItemId, row.reachedLimitMicroUsd, projectId),
-        writeTimeoutMs,
+        writeWait(),
       )
       if (!recorded.written) {
         console.warn('The Project of a Work Item AI cost limit mark did not finish recording within its wait.')
@@ -575,11 +609,11 @@ async function compareAndMarkWorkItemAgentCost(
     }
     return 'reached'
   }
-  const comparison = await compareWorkItemAgentCost(directoryId, teamId, workItemId, limit, now, signal, writeTimeoutMs)
+  const comparison = await compareWorkItemAgentCost(directoryId, teamId, workItemId, limit, now, signal, writeWait)
   if (comparison !== 'reached') return comparison
   const marked = await waitForCostCheckWrite(
     store.markWorkItemCostLimitReached(directoryId, teamId, workItemId, projectId, limit, now),
-    writeTimeoutMs,
+    writeWait(),
   )
   // The cost reached the limit whether or not the mark was written, so the run is refused all the same;
   // a mark this check stopped waiting for may still land, and the next check places it otherwise. It is
@@ -600,15 +634,17 @@ async function compareAndMarkWorkItemAgentCost(
  * that deadline the check asks for no new page, gives up the reads in flight, and places no mark from a
  * cost still under the limit; the next check reads on. A read the deadline stopped is not logged as a
  * failure, since the same deadline is logged for the wait itself, and the mark and the saved progress of
- * a cost that reached the limit before it may be written after the response.
+ * a cost that reached the limit before it may be written after the response. The writes that follow the
+ * reads are waited for only while the check's total budget of {@link startCostCheckWriteWait} lasts, so
+ * the check itself ends within one write wait of its deadline rather than one per write.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item of the run.
  * @param projectId - Project the Work Item is assigned to, recorded with a new mark.
  * @param readSettings - Reads the Team Agent settings, inside the same bound.
- * @param timeoutMs - Milliseconds to wait for the check.
- * @param writeTimeoutMs - Milliseconds the check waits for each of its writes.
+ * @param timeoutMs - Milliseconds to wait for the check's reads.
+ * @param writeTimeoutMs - Milliseconds the check waits for one of its writes, within its total budget.
  * @returns A promise that resolves once the check ended or the wait timed out.
  */
 export async function checkWorkItemAgentCostLimitAfterReport(
@@ -621,6 +657,8 @@ export async function checkWorkItemAgentCostLimitAfterReport(
   writeTimeoutMs = WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS,
 ): Promise<void> {
   const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
+  // Started with the deadline, so the writes are bounded with the reads from the check's first read on.
+  const writeWait = startCostCheckWriteWait(timeoutMs, writeTimeoutMs)
   try {
     const timedOut = new Promise<void>((resolve) => {
       deadline.addEventListener('abort', () => resolve(), { once: true })
@@ -630,7 +668,7 @@ export async function checkWorkItemAgentCostLimitAfterReport(
     const checked = Promise.resolve()
       .then(readSettings)
       .then(async (settings) => await markWorkItemAgentCostLimitWhenReached(
-        directoryId, teamId, workItemId, projectId, settings, new Date(), deadline, writeTimeoutMs,
+        directoryId, teamId, workItemId, projectId, settings, new Date(), deadline, writeWait,
       ))
       .then((): 'checked' => 'checked', (error: unknown): 'failed' => {
         console.warn('The Work Item AI cost limit could not be checked after an Agent Run report.', error instanceof Error ? error.name : 'unknown')
@@ -670,15 +708,21 @@ export type WorkItemAgentCostAdmission =
  * Refuses a new run on a Work Item whose AI cost reached its limit (ADR 0149). The check is not
  * fenced: the cost is an estimate that arrives late, and the Team limit is fenced by the settings
  * revision check of the run's transaction. A check that is still counting does not let the run start
- * on a partial cost; it fails as retryable, and each retry reads on from where it stopped. The whole
- * check is bounded by {@link WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS}, since a Work Item with many
+ * on a partial cost; it fails as retryable, and each retry reads on from where it stopped. The reads are
+ * bounded by {@link WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS}, since a Work Item with many
  * runs reads one page per run outside the page budget; past it the run fails the same retryable way,
  * with the progress of the runs read saved, so each retry reads the runs the one before it left over.
  * The deadline starts before the first read and is carried to every one of them, the reads in flight
- * included, so no slow read can push the answer past it. Only the writes lie outside it, and each of them
- * is waited for at most {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}, so a write that never
- * answers cannot hold back the refusal either: a progress save given up this way only leaves more to
- * read next time, and a mark given up this way still refuses the run, since the cost reached the limit.
+ * included, so no slow read can push the answer past it. The writes carry no deadline, but each is waited
+ * for at most {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} and only while the total budget of
+ * {@link startCostCheckWriteWait} lasts, so a write that never answers cannot hold back the refusal
+ * either: a progress save given up this way only leaves more to read next time, and a mark given up this
+ * way still refuses the run, since the cost reached the limit.
+ *
+ * The check as a whole therefore answers within 12 seconds of its first read. That bounds the check, not
+ * the request: the caller authorizes the credential and reads the Work Item, the run, and the settings
+ * before it, and that work is outside the budget, so a request whose own reads were slow can still
+ * outlast the MCP's 15 second request timeout and leave the agent with no answer to retry on.
  *
  * The Work Item's newest run is read before the count and returned, so that a caller whose commit
  * adopts the newest run can refuse a run created while the cost was counted, whose own cost no page of
@@ -691,7 +735,7 @@ export type WorkItemAgentCostAdmission =
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
  * @param timeoutMs - Milliseconds the check's reads may take.
- * @param writeTimeoutMs - Milliseconds the check waits for each of its writes.
+ * @param writeTimeoutMs - Milliseconds the check waits for one of its writes, within its total budget.
  * @returns What the caller's commit must still find, or that nothing was counted when no limit applies.
  * @throws AgentRunError conflict with reason `cost_limit_exceeded` when the cost reached the limit, and
  * retryable `temporarily_unavailable` while the cost is still being counted.
@@ -711,12 +755,14 @@ export async function enforceWorkItemAgentCostLimit(
   // Started before the newest run is read, so the deadline bounds that read too: it is the first of the
   // check's reads, and a slow one would otherwise push the whole answer past the deadline.
   const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
+  // Started with the deadline, so the reads and the writes that follow them share one total budget.
+  const writeWait = startCostCheckWriteWait(timeoutMs, writeTimeoutMs)
   let latestRunId: string | undefined
   let check: WorkItemAgentCostLimitCheck
   try {
     // Read before the runs are listed, so every run the count could miss came after it.
     latestRunId = await workItemDependencies.agentRuns.getLatestRunId(directoryId, teamId, workItemId, deadline)
-    check = await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItemId, projectId, settings, now, deadline, writeTimeoutMs)
+    check = await markWorkItemAgentCostLimitWhenReached(directoryId, teamId, workItemId, projectId, settings, now, deadline, writeWait)
   } catch (error) {
     // The newest run's read reports a stop as the deadline's own reason, like the reads of the check
     // itself. The run is refused as still counting, like a check the page budget stopped.

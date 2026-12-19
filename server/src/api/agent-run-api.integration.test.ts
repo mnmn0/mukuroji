@@ -5951,4 +5951,57 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       workspaceId, 'core-team', 'task-1', 'refero', settings, new Date(), 10_000, 30,
     ))).rejects.toMatchObject({ category: 'temporarily_unavailable' })
   })
+
+  test('keeps a start whose reads used up the deadline within one total budget for its writes (ADR 0149)', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0, 'started')
+    serveUsagePages([{ run: earlier, pageCosts: [5_000_000] }])
+    setTestAppDependencies({ transactions })
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const readProgress = store.getWorkItemCostReadProgress.bind(store)
+    /**
+     * Answers the saved progress just before the check's deadline, like a read of a Work Item with many
+     * runs that spends almost the whole deadline.
+     *
+     * @param args - Scope of the read and the check's deadline.
+     * @returns The saved progress, after the delay.
+     */
+    store.getWorkItemCostReadProgress = async (...args: Parameters<typeof readProgress>) => {
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      return await readProgress(...args)
+    }
+    let saves = 0
+    let marks = 0
+    /**
+     * Never answers, like a conditional update the table left in flight.
+     *
+     * @returns Never; the promise stays pending.
+     */
+    store.saveWorkItemCostReadProgress = async () => {
+      saves += 1
+      return await new Promise<never>(() => undefined)
+    }
+    /**
+     * Never answers either, so the check sends both of its writes and waits for each.
+     *
+     * @returns Never; the promise stays pending.
+     */
+    store.markWorkItemCostLimitReached = async () => {
+      marks += 1
+      return await new Promise<never>(() => undefined)
+    }
+    const askedAt = Date.now()
+    const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', 'refero', settings, new Date(), 400, 400,
+    )).catch((error: unknown) => error)
+    const elapsedMs = Date.now() - askedAt
+    expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    expect(saves).toBe(1)
+    expect(marks).toBe(1)
+    // The progress save was waited for, so the budget does not cut a write short while it lasts.
+    expect(elapsedMs).toBeGreaterThanOrEqual(700)
+    // The mark was waited for only within what the budget had left, instead of its own full wait after
+    // the save had spent the rest: two full waits past the deadline would answer at 1,160 ms.
+    expect(elapsedMs).toBeLessThan(950)
+  })
 })

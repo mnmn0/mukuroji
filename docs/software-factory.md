@@ -392,7 +392,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   同じ 503 で fail-closed にする。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
-  Team の上限は設定 row の revision の ConditionCheck で守られる。判定全体は 10 秒
+  Team の上限は設定 row の revision の ConditionCheck で守られる。判定の読み取りは 10 秒
   （`WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS`）で区切る。20 page の予算は各 Run の最初の page と Run の一覧を
   含まず、Run が 1,000 件あるとその最初の page だけで 5〜10 秒（推定）かかるので、Lambda の 20 秒の timeout で
   何も答えず位置も残さないより、期限で 503 を返して読んだ分の位置を残す。1 page に収まる Run も、終わっていて
@@ -404,9 +404,12 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   `AbortController` で作る。`AbortSignal.timeout` の `TimeoutError` は SDK の中断 error の `cause` として一時障害と
   みなされ、打ち切った読み取りごとに 3 attempt まで再試行されて、container 共有の再試行 quota 500 を 20 ずつ減らす
   （並列 10 の判定 3 回で 0 になる）。位置の保存と印の書き込みには期限を渡さず（送信中に打ち切ると書けたかどうかが
-  分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）だけ待つ。
-  1 回の判定の書き込みは最大 3 件（位置の保存 2 件と印 1 件）なので、10 秒の期限に最大 6 秒を足して Lambda の
-  20 秒に 4 秒残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
+  分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
+  合計予算（最初の読み取りから「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
+  残りのうち短い方だけ待つ。1 回の判定の書き込みは最大 3 件（位置の保存 2 件と印 1 件）だが、合計予算により
+  判定が期限に足すのは 1 件分だけになる。この 12 秒は判定だけの上限で、認可や Work Item・Run・settings の読み取りは
+  判定の前にあって含まないので、request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証ではない。前処理が速い
+  request なら、判定が予算を使い切っても MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
   数えている途中なら 503。書けていなければ次の判定が同じところから読み直す）、印を
   待ちきれなければ費用は上限に届いたままなので `409` で断る（確かめられた書き込みだけを「新しく付いた印」とする）。
   待つのをやめた書き込みは送られたままで、どれも条件付きなので後から届いても同じ行に収束する。
@@ -423,7 +426,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
-  report の応答がこの判定を待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
+  report の応答がこの判定の読み取りを待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
   判定は次の page を新しく読みにいかず、送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
   印を付けない（打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた費用が上限に
   届いていれば、印と位置が応答のあとに書かれることがある。同じキーの report の再送は、Run がまだ `active` で、
