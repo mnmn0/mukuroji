@@ -43,7 +43,7 @@
     "runtime-control:disable": "bun scripts/runtime-control.ts disable",
     "runtime-control:read-only": "bun scripts/runtime-control.ts read-only",
     "runtime-control:test": "bun test scripts/runtime-control.test.ts",
-    "scripts:test": "bun test scripts/runtime-control.test.ts scripts/github-deploy.test.ts scripts/local-env.test.ts scripts/serve-static-directory.test.ts scripts/inject-web-csp-meta.test.ts scripts/check-web-bundle-budget.test.ts scripts/post-deploy-smoke.test.ts scripts/seed-demo-data.test.ts scripts/check-aws-sdk-client-construction.test.ts",
+    "scripts:test": "bun test scripts/runtime-control.test.ts scripts/github-deploy.test.ts scripts/local-env.test.ts scripts/dev-local.test.ts scripts/serve-static-directory.test.ts scripts/inject-web-csp-meta.test.ts scripts/check-web-bundle-budget.test.ts scripts/post-deploy-smoke.test.ts scripts/seed-demo-data.test.ts scripts/check-aws-sdk-client-construction.test.ts",
     "deploy:github": "bun scripts/github-deploy.ts",
     "deploy:github:test": "bun test scripts/github-deploy.test.ts",
     "deploy:smoke": "bun scripts/post-deploy-smoke.ts",
