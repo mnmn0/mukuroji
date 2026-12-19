@@ -5936,5 +5936,19 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
     expect(Date.now() - askedAt).toBeLessThan(1_000)
     expect(marks).toBe(1)
+
+    // A mark that fails before the wait runs out still reaches the caller, so bounding the wait does
+    // not swallow the failure of a write that answered.
+    /**
+     * Fails like throttled storage.
+     *
+     * @returns Never; always rejects.
+     */
+    store.markWorkItemCostLimitReached = async () => {
+      throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+    }
+    await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', 'refero', settings, new Date(), 10_000, 30,
+    ))).rejects.toMatchObject({ category: 'temporarily_unavailable' })
   })
 })
