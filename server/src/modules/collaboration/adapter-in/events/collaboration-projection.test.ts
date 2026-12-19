@@ -3920,6 +3920,47 @@ describe('collaboration projection pure helpers', () => {
       expect(await delivered()).toEqual(['assignee@example.com'])
       workItem = { ...workItem, assigneeUserId: 'someone-else@example.com' }
       expect(await delivered()).toEqual([])
+
+      // An OrgUnit manager role over the Team's OrgUnit lets its holder save the limit, so external
+      // delivery reaches them only when the composition root wires in the structure reader; without it
+      // the OrgUnit scope authorizes nothing and they are left out rather than told by mistake.
+      const orgUnitManager = 'org-manager@example.com'
+      const orgUnitSnapshot = createRealtimeEnterpriseSnapshot({
+        roleAssignments: [{ workspaceId: 'workspace-1', assignmentId: orgUnitManager, principalKind: 'member',
+          principalId: orgUnitManager, roleId: 'org-unit:manager', source: 'direct',
+          scope: { workspaceId: 'workspace-1', kind: 'org-unit', targetId: 'sales' } }],
+      })
+      const orgUnitIdentity = { getSnapshot: async () => orgUnitSnapshot }
+      const orgStructure = {
+        /**
+         * Returns the saved OrgUnit tree, in which the sales OrgUnit holds the core Team.
+         *
+         * @returns The structure.
+         */
+        getOrgStructure: async (): Promise<OrgStructure> => ({
+          orgUnits: [{ id: 'sales', name: 'Sales' }], teamAssignments: [{ orgUnitId: 'sales', teamId: 'core' }],
+          revision: 1, updatedAt: '2026-12-01T00:00:00.000Z',
+        }),
+      }
+      /**
+       * Builds a fresh delivery cache holding the Team's directory, so snapshots resolved with and
+       * without the reader are never shared.
+       *
+       * @returns The cache.
+       */
+      const freshCache = () => {
+        const fresh = createNotificationDeliveryAuthorizationCache()
+        fresh.expiresAt = Date.now() + 60_000
+        fresh.directories.set('workspace-1', Promise.resolve([
+          { entryType: 'team', teamId: 'core' },
+          { entryType: 'project', teamId: 'core', projectId: 'platform' },
+        ]))
+        return fresh
+      }
+      expect(await authorizeNotificationDelivery(
+        event, orgUnitManager, orgUnitIdentity, freshCache(), undefined, undefined, undefined, orgStructure,
+      )).toBe(true)
+      expect(await authorizeNotificationDelivery(event, orgUnitManager, orgUnitIdentity, freshCache())).toBe(false)
     } finally {
       send.mockRestore()
       groups.mockRestore()
