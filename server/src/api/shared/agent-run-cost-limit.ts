@@ -737,7 +737,8 @@ export async function markWorkItemAgentCostLimitWhenReached(
  * @param signal - Deadline of the count, carried to every read of the cost; reading who a newly placed
  *   mark tells and the writes after a count that reached the limit carry none.
  * @returns How the cost compares with the limit.
- * @throws The signal's reason once the deadline stopped one of the reads.
+ * @throws The signal's reason when it stopped the read of the limit row, a listing of the runs, or the
+ *   read of the saved progress; a page or late usage sequence read it stopped leaves the cost `counting`.
  */
 async function compareAndMarkWorkItemAgentCost(
   directoryId: string,
@@ -860,7 +861,7 @@ export type WorkItemAgentCostAdmission =
  * @param workItem - Work Item the run would claim, with the Project a new mark records and the assignee it tells.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
- * @param timeoutMs - Milliseconds the check may take.
+ * @param timeoutMs - Milliseconds the count's reads may take before the run is refused as still counting.
  * @returns What the caller's commit must still find, or that nothing was counted when no limit applies.
  * @throws AgentRunError conflict with reason `cost_limit_exceeded` when the cost reached the limit, and
  * retryable `temporarily_unavailable` while the cost is still being counted.
