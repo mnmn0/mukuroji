@@ -264,7 +264,9 @@ export const RunningAnswerStaysUnconfirmed: Story = {
     keepUnconfirmedApply: true,
     onApply: fn<(...args: unknown[]) => Promise<BulkOperation>>()
       .mockResolvedValueOnce({ ...succeededOperation, status: 'running' })
-      .mockResolvedValue(succeededOperation),
+      .mockImplementation(() => new Promise<BulkOperation>((resolve) => {
+        setTimeout(() => resolve(succeededOperation), 100)
+      })),
   },
   play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement)
@@ -272,6 +274,7 @@ export const RunningAnswerStaysUnconfirmed: Story = {
     await expect(await canvas.findByTestId('bulk-unconfirmed-apply')).toHaveTextContent('still running')
     await expect(canvas.queryByRole('button', { name: /Undo/ })).not.toBeInTheDocument()
     await userEvent.click(canvas.getByRole('button', { name: 'Check the result again' }))
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeDisabled()
     await waitFor(() => expect(canvas.queryByTestId('bulk-unconfirmed-apply')).not.toBeInTheDocument())
     await expect(canvas.queryByTestId('bulk-confirm-running')).not.toBeInTheDocument()
     expect(args.onApply).toHaveBeenCalledTimes(2)
