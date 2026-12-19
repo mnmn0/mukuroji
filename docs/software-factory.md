@@ -394,7 +394,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   usage 行は、位置に残しても次の判定が読めない壊れた行なので、読み飛ばさず同じ 503 で fail-closed にする。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
-  Team の上限は設定 row の revision の ConditionCheck で守られる。判定全体は 10 秒
+  Team の上限は設定 row の revision の ConditionCheck で守られる。費用を数える読み取りは 10 秒
   （`WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS`）で区切る。20 page の予算は各 Run の最初の page と Run の一覧を
   含まず、Run が 1,000 件あるとその最初の page だけで 5〜10 秒（推定）かかるので、Lambda の 20 秒の timeout で
   何も答えず位置も残さないより、期限で 503 を返して読んだ分の位置を残す。1 page に収まる Run も、終わっていて
@@ -421,7 +421,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
   report の応答がこの判定を待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
-  判定は次の page を新しく読みにいかず、送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
+  判定は次の page を新しく読みにいかず、費用を数える送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
   印を付けない（通知もしない。打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた
   費用が上限に届いていれば、印とその通知、位置が応答のあとに書かれることがある。
   同じキーの report の再送は、Run がまだ `active` なら同じ判定（印と通知を含む）をやり直す。
@@ -429,7 +429,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   上げると、Work Item に上限があれば manager がその上限を上げると、行を消さなくても外れる。印が効いている Work Item は Run を読み直さずに断る。
 - 印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager に
   `agent-run-cost-limit` を通知する（「担当者への通知」）。断る経路（start・resume・take over）、report のあとの
-  判定とその再送、manager の保存のあとの判定のどれでも同じ。数えている途中の判定や期限を過ぎた判定は印を付けないので
+  判定とその再送、manager の保存のあとの判定のどれでも同じ。数えている途中の判定や、期限を過ぎて上限未満のまま止まった判定は印を付けないので
   通知もせず、読み進めた判定が上限に届いて印を付けたときに 1 回だけ通知する。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の

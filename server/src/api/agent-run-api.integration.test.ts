@@ -4535,7 +4535,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
    *
    * @param store - Store that holds the Team settings.
    * @param now - Time of the check; the margin bound is taken from it. Now by default.
-   * @param signal - Stops the check's reads once aborted, like the deadline of a report or a start.
+   * @param signal - Stops the count's reads once aborted, like the deadline of a report or a start.
    * @returns How the cost compares with the limit.
    */
   async function checkCost(store: InMemoryAgentRunStore, now = new Date(), signal?: AbortSignal) {
