@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { AUTOMATION_SCHEMA_VERSION, type BulkOperationRequest } from '@mukuroji/contracts'
+import { AUTOMATION_SCHEMA_VERSION, type BulkOperation, type BulkOperationRequest } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   BulkOperationToolbar,
@@ -291,6 +291,37 @@ describe('BulkOperationToolbar', () => {
     expect(html).toContain('Resume 2 unfinished')
     expect(html).not.toContain('Retry 1 failed')
     expect(html).not.toContain('Undo succeeded items')
+  })
+
+  test('offers a settling re-send only for a running operation with nothing left to resume', () => {
+    const t = createTranslator('en')
+    const settledItems = partialOperation.items.map((item) => ({
+      ...item,
+      errorCode: undefined,
+      errorMessage: undefined,
+      retryable: false,
+      status: 'succeeded' as const,
+      undoable: true,
+    }))
+    const finishing = { ...partialOperation, items: settledItems, status: 'running' as const }
+    const render = (operation: BulkOperation, offered: boolean) =>
+      renderToStaticMarkup(
+        <BulkOperationResultPanel
+          operation={operation}
+          t={t}
+          onClose={() => undefined}
+          onConfirmRunning={offered ? () => undefined : undefined}
+          onResume={() => undefined}
+          onUndo={() => undefined}
+        />,
+      )
+
+    expect(render(finishing, true)).toContain('Check the result again')
+    expect(render(finishing, true)).not.toContain('Undo succeeded items')
+    expect(render(finishing, false)).not.toContain('Check the result again')
+    expect(render(runningOperation, true)).not.toContain('Check the result again')
+    expect(render({ ...finishing, status: 'succeeded' }, true))
+      .not.toContain('Check the result again')
   })
 
   test('does not offer undo when only a failed item is marked undoable', () => {
