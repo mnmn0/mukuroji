@@ -732,7 +732,8 @@ export async function markWorkItemAgentCostLimitWhenReached(
  * @param workItem - Work Item, with the Project a new mark records and the assignee it tells.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
- * @param signal - Deadline of the check, carried to every read it makes.
+ * @param signal - Deadline of the count, carried to every read of the cost; reading who a newly placed
+ *   mark tells and the writes after a count that reached the limit carry none.
  * @returns How the cost compares with the limit.
  * @throws The signal's reason once the deadline stopped one of the reads.
  */
