@@ -117,6 +117,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    受け取りを確定した受け渡しと、予約のまま止まったものを見分けられる。`agent-run.dispatch-confirmed` と
    `agent-run.dispatch-failed` の event ID は key だけでなく予約した dispatch（ID と記録時刻）からも決める。予約の event が
    保存期間で消えて同じ key が新しい要求として通ったとき、前の dispatch の結果の event が新しい dispatch の確定や失敗の記録を妨げないためである。
+   同じ理由で、`dispatched`・`failed`・名前の記録の更新は dispatch row の `createdAt` を、claim の解放は claim の期限（予約から決まる）を
+   条件にし、前の予約を読んだ要求が同じ ID の新しい予約を確定・失敗にしたり、その claim を外したりしない。dispatch row がない要求は、
+   今の可否を判定する前に予約の audit event を読み、key の使い回しと期限切れを先に答える。
    再送で repository の今の名前を記録し直すときは、読んだ名前のままであることを条件に書き、別の再送が先に新しい名前を
    書いていればそちらを読み直して答える。名前を読み直すのは、同じ installation の link が今も dispatch の Team（Project なし）か
    Work Item の Project にあるときだけで、管理者が link を外したり移したりした後の再送は記録した名前のまま答え、GitHub を読まない。
@@ -169,8 +172,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   定義の comment だけを直す。
 - 同じ Work Item は 30 分に 1 回しか dispatch できない。workflow が起動しなかったときは claim が切れるまで待つ
   （GitHub が拒否したときはすぐ外れる）。
-- dispatch を記録してから結果を書くまでの間に API が落ちると、dispatch は `sending` のまま残る。同じ key の再送は送り直さずに
-  `failed` にして claim を外すので、利用者は新しい key で渡し直す。再送しなければ 30 分後に claim が切れる。
+- dispatch を記録してから結果を書くまでの間に API が落ちると、dispatch は `sending` のまま残る。記録から 1 分たってから同じ key で
+  再送すると、送り直さずに `failed` にして claim を外し `409 AgentDispatchFailed` を返すので、利用者はそのあと新しい key で
+  渡し直す。1 分未満の再送と、`failed` を書けなかった再送は `409 AgentDispatchConflict` なので、同じ key のまま待って再送する。
+  再送しなければ 30 分後に claim が切れる。
 - GitHub が受け取ったのに応答を失うと、mukuroji は結果を確定できず、その dispatch は `failed` になって claim が外れる。
   利用者が新しい key で渡し直して GitHub がまた受け取れば、同じ Work Item の workflow が 2 つ起動しうる。最初の dispatch は
   `failed` なので交換で断られ、credential は 1 つしか出ないが、起動した workflow の実行時間は取り消せない。GitHub の

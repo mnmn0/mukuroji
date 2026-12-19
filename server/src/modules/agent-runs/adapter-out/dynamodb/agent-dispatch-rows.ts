@@ -128,8 +128,8 @@ export function createAgentDispatchItems(
  * @param dispatch - Dispatch as recorded.
  * @param releaseClaim - Whether the claim names the dispatch as read; a claim another dispatch
  *   took after this one's expired, or one already deleted, is left alone.
- * @returns The state update, conditioned on the dispatch still being `sending`, then, when
- * releasing, the claim delete, conditioned on the claim still naming the dispatch.
+ * @returns The state update, conditioned on the dispatch still being this reservation and `sending`,
+ * then, when releasing, the claim delete, conditioned on the claim still naming this reservation.
  */
 export function createAgentDispatchFailureItems(
   tableName: string,
@@ -142,9 +142,11 @@ export function createAgentDispatchFailureItems(
       TableName: tableName,
       Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
       UpdateExpression: 'SET #state = :failed',
-      ConditionExpression: '#state = :sending',
-      ExpressionAttributeNames: { '#state': 'state' },
-      ExpressionAttributeValues: { ':failed': 'failed', ':sending': 'sending' },
+      // Bound to this reservation: a later dispatch with the same ID, recorded after this row
+      // expired, is never failed by a request that read this one.
+      ConditionExpression: '#state = :sending AND #createdAt = :createdAt',
+      ExpressionAttributeNames: { '#state': 'state', '#createdAt': 'createdAt' },
+      ExpressionAttributeValues: { ':failed': 'failed', ':sending': 'sending', ':createdAt': dispatch.createdAt },
     },
   }
   if (!releaseClaim) return [stateUpdate]
@@ -154,9 +156,10 @@ export function createAgentDispatchFailureItems(
       Delete: {
         TableName: tableName,
         Key: { directoryTeamId: partition, recordKey: agentDispatchClaimRecordKey(dispatch.workItemId) },
-        ConditionExpression: '#dispatchId = :dispatchId',
-        ExpressionAttributeNames: { '#dispatchId': 'dispatchId' },
-        ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId },
+        // The claim's expiry comes from the reservation, so it names this reservation, not a later one.
+        ConditionExpression: '#dispatchId = :dispatchId AND #expiresAt = :expiresAt',
+        ExpressionAttributeNames: { '#dispatchId': 'dispatchId', '#expiresAt': 'expiresAt' },
+        ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId, ':expiresAt': dispatch.exchangeDeadline },
       },
     },
   ]
@@ -170,7 +173,7 @@ export function createAgentDispatchFailureItems(
  * @param partition - Team partition of the dispatch.
  * @param dispatch - Dispatch as recorded.
  * @param repository - `owner/repo` the event went to.
- * @returns The update, conditioned on the dispatch still being `sending`.
+ * @returns The update, conditioned on the dispatch still being this reservation and `sending`.
  */
 export function createAgentDispatchSentItems(
   tableName: string,
@@ -184,9 +187,11 @@ export function createAgentDispatchSentItems(
         TableName: tableName,
         Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
         UpdateExpression: 'SET #state = :dispatched, #repository = :repository',
-        ConditionExpression: '#state = :sending',
-        ExpressionAttributeNames: { '#state': 'state', '#repository': 'repository' },
-        ExpressionAttributeValues: { ':dispatched': 'dispatched', ':sending': 'sending', ':repository': repository },
+        ConditionExpression: '#state = :sending AND #createdAt = :createdAt',
+        ExpressionAttributeNames: { '#state': 'state', '#repository': 'repository', '#createdAt': 'createdAt' },
+        ExpressionAttributeValues: {
+          ':dispatched': 'dispatched', ':sending': 'sending', ':repository': repository, ':createdAt': dispatch.createdAt,
+        },
       },
     },
   ]
@@ -215,9 +220,12 @@ export function createAgentDispatchRepositoryItems(
         TableName: tableName,
         Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
         UpdateExpression: 'SET #repository = :repository',
-        ConditionExpression: 'attribute_exists(#recordKey) AND #repository = :recordedRepository',
-        ExpressionAttributeNames: { '#recordKey': 'recordKey', '#repository': 'repository' },
-        ExpressionAttributeValues: { ':repository': repository, ':recordedRepository': dispatch.repository },
+        ConditionExpression:
+          'attribute_exists(#recordKey) AND #repository = :recordedRepository AND #createdAt = :createdAt',
+        ExpressionAttributeNames: { '#recordKey': 'recordKey', '#repository': 'repository', '#createdAt': 'createdAt' },
+        ExpressionAttributeValues: {
+          ':repository': repository, ':recordedRepository': dispatch.repository, ':createdAt': dispatch.createdAt,
+        },
       },
     },
   ]
