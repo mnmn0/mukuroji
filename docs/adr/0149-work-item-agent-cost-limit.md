@@ -304,7 +304,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      である）。終わった Run の行はもう
      変わらず、その範囲は行が持つ終了時刻で終わるので、終わっていない Run が lease より前で閉じても、その費用が
      上限を下回ることはないためである。Run が閉じて縮むのはその Run 自身の範囲だけで、確かめるべき範囲は残らない。
-     Run の ConditionCheck がないので、書いている最中にその Run が閉じても transaction は取り消されず、印も通知も
+     Run の ConditionCheck がないので、書いている最中にその Run が閉じても書き込みは取り消されず、印も通知も
      そのまま残る（決定 6）。
    - report のあとの判定は report の commit 後に走るので、応答を待たせる時間を 5 秒で区切る。期限を過ぎると
      次の page も Run の一覧の次の page も新しく読みにいかず、費用を数える送信中の読み取りも開始・再開・引き継ぎと
@@ -389,7 +389,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    どれで落ちても transaction は何も書かないので、世代を確かめられなかった印から
    通知が届くことはない。
    通知のない印（audit table を設定しない deploy か、知らせる相手がいないとき）は、自分の世代へ書くかぎり Work Item 行の
-   ConditionCheck を要らない（Run の ConditionCheck も付かなければ条件付き更新 1 件で送る）。
+   ConditionCheck は要らない（Run の ConditionCheck も付かなければ条件付き更新 1 件で送る）。
    その印が後継の行に載っても世代が違うので効かず、`costLimitedWorkItemIds`（決定 5）にも出ず、後継の判定が
    世代をまたぐ置き換えとして上書きする。通知が届かない以上、残るのは効かない印だけだからである。
    判定は Work Item の table 名も key も知らないので、ConditionCheck は `work-items` module が公開する

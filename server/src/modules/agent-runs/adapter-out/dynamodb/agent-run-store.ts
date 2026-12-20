@@ -511,10 +511,10 @@ export interface AgentRunStore {
    * while the check ran keeps this write out of its successor's row. The mark, that check, and the
    * writes that announce a new mark commit as one transaction, so nobody is told of a mark that was not
    * placed. Without `extraItems`, without that check, and without `activeRunIds` the mark is a single
-   * conditional update, which a
-   * mark of another generation that lands on a successor's row leaves inert: it limits nobody and the
-   * successor's own check replaces it. A mark of a Work Item whose runs have all finished, announcing
-   * nothing and replacing no other generation's mark, therefore stays that single conditional update.
+   * conditional update, which a mark of another generation that lands on a successor's row leaves inert:
+   * it limits nobody and the successor's own check replaces it. A mark of a Work Item whose runs have all
+   * finished, or whose finished runs reached the limit on their own, announcing nothing and replacing no
+   * other generation's mark, therefore stays that single conditional update.
    *
    * The runs the cost was added up for while they had not finished are fenced as well: each of them is
    * committed with a `ConditionCheck` that the run row is still `active`, so a run closed before its
