@@ -5614,6 +5614,25 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await checkCost(store)).toBe('under')
   })
 
+  test('refuses a start without counting again when a renewed lease only widened the range of a run read as active (ADR 0149)', async () => {
+    const { store, earlier } = await configureSpentWorkItem(0)
+    // The run's lease had run out five minutes before the check listed it; a heartbeat of the instance
+    // renewed it since, so the confirmation listing shows the same run with a range that ends later.
+    const { active } = seedRunOfFirstInstance(store, 'task-1', 35, undefined)
+    store.seed({ ...active, leaseExpiresAt: new Date(Date.now() + 25 * 60_000).toISOString() })
+    const { queries } = serveUsagePages([{ run: active, pageCosts: [5_000_000] }])
+    limitTeamCost(store, 5_000_000)
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    listStaleRuns(store, [[earlier, active]])
+    const refusal = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(),
+    )).catch((error: unknown) => error)
+    expect(refusal).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    // One query a run and none after the confirmation listing: a range that only grew adds cost rather
+    // than removing it, so the cost read under the shorter range already reached the limit.
+    expect(queries).toHaveLength(2)
+  })
+
   test('keeps the checkpoint of the oldest of the most runs a check reads, so its pages past the budget are read to their end', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     // Newer runs of the last hour, each with a checkpoint saved by an earlier check, so the progress row
@@ -6438,6 +6457,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const { store } = await configureSpentWorkItem(5_000_000, 'started')
     limitTeamCost(store, 5_000_000)
     const settings = await store.getSettings(workspaceId, 'core-team')
+    const markReached = store.markWorkItemCostLimitReached.bind(store)
     let marks = 0
     /**
      * Never answers, like a conditional update the table left in flight.
@@ -6473,15 +6493,26 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
 
     // The same holds for the Project a mark already in effect records: the mark itself decides, so a
-    // failed record is logged and the next check writes it again.
-    store.markWorkItemCostLimitReached = async () => 'written'
+    // failed record is logged and the next check writes it again. The store places the mark itself, so
+    // the next check reads a mark in effect and records its Project instead of counting the runs again.
+    store.markWorkItemCostLimitReached = markReached
     expect(await checkCost(store)).toBe('newly-reached')
+    let records = 0
+    /**
+     * Fails like throttled storage, as the conditional update of the recorded Project would.
+     *
+     * @returns Never; always rejects.
+     */
     store.recordWorkItemCostLimitProject = async () => {
+      records += 1
       throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
     }
     await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
       workspaceId, 'core-team', 'task-1', workItemGeneration, 'another-project', settings, new Date(), 10_000, 30,
     ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    // The refusal came from the mark whose Project this check tried to bring up to date, not from a
+    // count that reached the limit again and would have recorded no Project at all.
+    expect(records).toBe(1)
   })
 
   test('keeps a start whose reads used up the deadline within one total budget for its writes (ADR 0149)', async () => {

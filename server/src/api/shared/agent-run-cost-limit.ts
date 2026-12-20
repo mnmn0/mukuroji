@@ -64,9 +64,10 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * answer past it. Past this the run is refused as still counting, with the progress of the runs read
  * saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing and save
  * nothing. The writes lie outside the deadline, and {@link startCostCheckWriteWait} bounds them with it
- * in one total budget of 12 seconds, so they add at most one write wait rather than one each. Each
- * finished run whose range ended before the margin bound, and which the check read to that end, is saved
- * as read, so the next check sends no query for it and the retries reach a verdict.
+ * in one total budget of 12 seconds, so they add at most one write wait rather than one each. Each run
+ * whose range ended before the margin bound, which is the finish of a run the agent closed and the lease
+ * of one it did not, and which the check read to that end, is saved as read, so the next check sends no
+ * query for it and the retries reach a verdict.
  *
  * The listing of the runs, which every retry repeats from the newest run, fits well inside this: a Work
  * Item at the run cap reads ten index pages of 100 runs one after another, and re-reads each page's runs
@@ -539,9 +540,9 @@ async function addUpWorkItemAgentCost(
     let runCostMicroUsd = checkpoint?.costMicroUsd ?? 0
     costMicroUsd += runCostMicroUsd
     if (costMicroUsd >= limitMicroUsd) return checkpoint
-    // A finished run that an earlier check read to the end of its range is counted from its checkpoint
-    // alone, so a Work Item whose runs are read one after another leaves each check less to read, the
-    // runs that fit in one page included.
+    // A run that an earlier check read to the end of its range, a run left open whose lease ended long
+    // enough ago included, is counted from its checkpoint alone, so a Work Item whose runs are read one
+    // after another leaves each check less to read, the runs that fit in one page included.
     if (checkpoint !== undefined && coversWorkItemAgentCostRunRange(checkpoint, range)) return checkpoint
     if (aborted()) {
       stoppedBeforeEnd = true

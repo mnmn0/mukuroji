@@ -523,15 +523,22 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   Work Item・settings の読み取り、判定の後に Run の読み取りと commit があり、report では認可・Run の読み取り・report
   の commit が判定の前にある）ので、request 全体が MCP の 15 秒に収まる保証ではない。
 - 費用の帰属は「その Run が Work Item を持っていたあいだ」の member・instance の usage で決まる（決定 2）。
-  agent が終えた Run は終了まで、agent が終えていない Run は lease 切れまでなので、instance が黙って別の
-  Work Item を始めても、その費用は元の Work Item には付かない。残る取り違えは次の2つで、どちらも範囲の重なりの
-  分だけに収まる。
+  agent が終えた Run は終了まで、agent が終えていない Run は lease 切れまでなので、instance が黙ったまま別の
+  Work Item を始めても、lease が切れたあとの費用は元の Work Item には付かない。ただし lease は heartbeat と
+  fence された変更のたびに延び、hooks からの heartbeat（`mcp.mjs --heartbeat`）はその instance が始めた `active` な
+  Run をすべて延長するので（`heartbeatOwnRuns`）、Run を閉じないまま別の Work Item を進める instance では元の Run の
+  lease も延び続け、そのあいだの費用は元の Work Item にも付く（次の1つ目の取り違え）。残る取り違えは次の3つで、
+  どれも範囲の重なりの分だけに収まる。
   - 1つの instance が2つの Work Item の Run を lease が切れないうちに並行して持つと、その重なりのあいだの費用は
     両方の Work Item に数えられる。usage は Work Item を持たない（ADR 0061）ので読み取り時には分けられず、
     上限には安全側に倒れる。どの Run が使ったかは Run 一覧から分かる。
   - usage の読み取りは世代を見ないので、同じ ID で作り直した Work Item の最初の Run の開始 bucket に、同じ
     member・instance の前任の Run の usage があれば、その分も数える。10 秒 bucket 1つ分なので、前任が
     その bucket で使った額だけで後継に印が付くこともありうる。
+  - lease が切れてからずっとあとに agent が `finish_run` でその Run を閉じると、範囲は終了の時刻まで伸びる。
+    agent 自身の終了は「その時刻まで Work Item を持っていた」という申告として扱う（決定 2）ためで、lease 切れから
+    終了までに同じ member・instance が別の Work Item で使った費用も、閉じた Run の Work Item に数える。
+    別の Work Item に移る前に Run を閉じれば起きない。
 - 費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。位置より前の bucket は判定の 15 分前までに
   終わったものに限るので、event の時刻（agent の時計）から 14 分以内（受信側の 1 分の余裕を引いた分）に受信された
   usage は位置を捨てずに数える。

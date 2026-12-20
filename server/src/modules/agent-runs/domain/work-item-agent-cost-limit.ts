@@ -212,11 +212,11 @@ export function fitsWorkItemAgentCostCheckpointRecordKey(recordKey: string): boo
  * run's range in the buckets before {@link WorkItemAgentCostRunCheckpoint.bucketStart}, and the rows of
  * that bucket up to and including {@link WorkItemAgentCostRunCheckpoint.recordKey} when it is kept, as
  * stored when the member's late usage sequence was
- * {@link WorkItemAgentCostRunCheckpoint.lateUsageSequence}. A checkpoint at the exclusive end of a
- * finished run's range therefore covers the whole run; {@link coversWorkItemAgentCostRunRange} tells it
- * apart. Every field has a bounded length, so the checkpoints of all the runs a check reads fit in one
- * row: a run ID of 40 characters, a bucket start of 20, a cost and a sequence of at most 16 digits each,
- * and a sort key of at most {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES} bytes take at
+ * {@link WorkItemAgentCostRunCheckpoint.lateUsageSequence}. A checkpoint at the exclusive end of a run's
+ * range therefore covers the whole run; {@link coversWorkItemAgentCostRunRange} tells it apart. Every
+ * field has a bounded length, so the checkpoints of all the runs a check reads fit in one row: a run ID
+ * of 40 characters, a bucket start of 20, a cost and a sequence of at most 16 digits each, and a sort
+ * key of at most {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES} bytes take at
  * most about 300 bytes as DynamoDB counts them with their attribute names, about 301 KB for 1,000 runs,
  * under its 400 KB item limit. A checkpoint that covers a whole range keeps no sort key, so it is smaller.
  */
@@ -226,9 +226,9 @@ export type WorkItemAgentCostRunCheckpoint = {
   /**
    * Start of the usage bucket the next read of the run starts at, inclusive. It is the bucket of the
    * last row, of any instance, of a page that had more rows after it, or the exclusive end of the range
-   * of a finished run that was read to its end, which leaves nothing to read. Without a `recordKey` the
-   * rows of this bucket are read again, and the bucket started no later than the margin before the check
-   * that saved it, so every earlier bucket ended long enough before that check that usage stored into it
+   * of a run that was read to its end, which leaves nothing to read. Without a `recordKey` the rows of
+   * this bucket are read again, and the bucket started no later than the margin before the check that
+   * saved it, so every earlier bucket ended long enough before that check that usage stored into it
    * later raises the member's late usage sequence.
    */
   bucketStart: string
@@ -257,12 +257,14 @@ export type WorkItemAgentCostRunCheckpoint = {
  * Tells whether a checkpoint holds the whole usage of a run's range (ADR 0149): it stands at the
  * range's exclusive end, so every bucket of the range lies before it and its cost is the run's whole
  * cost, and it keeps no {@link WorkItemAgentCostRunCheckpoint.recordKey}, which would count rows of a
- * bucket outside the range. Only a check that read a finished run to the end of a range whose buckets
- * had all ended before its margin bound saves one, so usage stored into the range afterwards raises the
- * member's late usage sequence and the checkpoint is dropped. A run whose range no longer ends there is
- * read again, since the checkpoint says nothing about the rows of another range: a run whose lease moved
- * on, or that finished elsewhere than its lease, ends at another bucket than the one the checkpoint
- * stands at.
+ * bucket outside the range. Only a check that read a run to the end of a range whose buckets had all
+ * ended before its margin bound saves one, so usage stored into the range afterwards raises the
+ * member's late usage sequence and the checkpoint is dropped. The run need not have finished: the range
+ * of one that never said when it stopped ends at its lease, so a run whose lease ran out that long ago
+ * is read to its end like a finished one, while a run still being worked on has a lease past the check
+ * and leaves no such checkpoint. A run whose range no longer ends there is read again, since the
+ * checkpoint says nothing about the rows of another range: a run whose lease moved on, or that finished
+ * elsewhere than its lease, ends at another bucket than the one the checkpoint stands at.
  *
  * @param checkpoint - Saved checkpoint of the run.
  * @param range - The run's bucket range, from {@link workItemAgentCostRunBucketRange}.
@@ -291,8 +293,8 @@ export type WorkItemAgentCostReadProgress = {
    */
   workItemGeneration: WorkItemGeneration
   /**
-   * One checkpoint per run whose usage needed more than one page, and per finished run that was read to
-   * the end of a settled range, in the order of the runs read.
+   * One checkpoint per run whose usage needed more than one page, and per run that was read to the end
+   * of a settled range, in the order of the runs read.
    */
   runs: WorkItemAgentCostRunCheckpoint[]
 }
