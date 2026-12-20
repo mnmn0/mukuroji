@@ -568,7 +568,8 @@ GitHub が受け取らなかった受け渡しは `failed` にして claim を�
 
 結果を確定できずに `sending` と claim が残ったとき（`failed` の記録まで書けなかったときや、予約の直後に API が止まって
 最初の要求に応答がなかったとき）は、新しい key の要求が `dispatch-pending` で断られる。その場合は 1 分たってから同じ key で再送すると、`failed` にして claim を外し
-`409 AgentDispatchFailed` を返すので、そのあと新しい key で送り直せる（再送しなくても 30 分で claim が切れる）。
+`409 AgentDispatchFailed` を返すので、そのあと新しい key で送り直せる（再送しなくても 30 分で claim が切れる）。この再送ができるのは元の dispatcher だけで、その人が Work Item を編集できなく
+なっていれば、引き継いだ人は claim が切れるまで待つ（`start_task` で Run を始めることはできる）。
 記録から 1 分未満の `sending` への再送と、記録が書けなかった再送は `409 AgentDispatchConflict` で、同じ key のまま少し
 待って再送する。GitHub が受け取ったか書けず `failed` も書けなかった最初の要求も、同じ `409 AgentDispatchConflict` を返す。
 Lambda の残り時間が POST と結果の記録に足りなくなるまでに GitHub に送り始められなければ、送らない。認証や読み取りで
