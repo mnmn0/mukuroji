@@ -1322,8 +1322,9 @@ test('Issue #866: drops a calendar move when a reload makes the card read-only',
   let reads = 0
   await page.route((url) => url.pathname === '/api/work-items', (route) => {
     reads += 1
-    // From the second read on, the viewer may no longer change the roadmap. Its revision stays the same.
-    const served = reads === 1
+    // On the second read the viewer may no longer change the roadmap, and from the third read on
+    // they may again. Its revision stays the same throughout.
+    const served = reads !== 2
       ? workItems
       : workItems.map((workItem) => workItem.id === 'roadmap' ? Object.assign({}, workItem, { viewerCanEdit: false }) : workItem)
     return route.fulfill({ json: { workItems: served } })
@@ -1349,6 +1350,16 @@ test('Issue #866: drops a calendar move when a reload makes the card read-only',
   const saved = calendar.locator('[data-date="2026-12-22"]').getByTestId('plan-calendar-card')
   await expect(saved).toHaveAttribute('draggable', 'false')
   await expect(saved).toBeFocused()
+
+  // When the card becomes editable again, the dropped move does not come back.
+  const readsWhileReadOnly = reads
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(() => reads).toBeGreaterThan(readsWhileReadOnly)
+  await expect(saved).toHaveAttribute('draggable', 'true')
+  await expect(month).toHaveText('2026年12月')
+  await expect(calendar.locator('[data-date="2027-01-05"]')).toHaveCount(0)
+  await saved.focus()
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
   expect(changes.previews).toHaveLength(0)

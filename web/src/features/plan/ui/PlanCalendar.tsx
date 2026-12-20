@@ -70,7 +70,14 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   const draft = storedDraft && rows.some((row) => createPlanRowKey(row) === storedDraft.rowKey && row.workItem.revision === storedDraft.revision && isPlanRowEditable(row))
     ? storedDraft
     : undefined
-  const droppedRowKey = storedDraft && !draft ? storedDraft.rowKey : undefined
+  // A dropped move is cleared for good, so it cannot come back if a later reload makes the card
+  // editable again with the same revision. Only what is needed to give back its month and focus is kept.
+  const [droppedMove, setDroppedMove] = useState<PlanCalendarMove>()
+  if (storedDraft && !draft) {
+    setDraft(undefined)
+    setDroppedMove(storedDraft)
+  }
+  const droppedRowKey = droppedMove?.rowKey
   const layout = createPlanCalendarMonth(rows, month, weekStartDay, draft)
   const editable = onScheduleChange !== undefined
   const weekdays = Array.from({ length: 7 }, (_, index) => planWeekdayKeys[(weekStartDay + index) % 7] ?? 'plan.calendar.day.sun')
@@ -79,14 +86,14 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   // that month is drawn. It is handled once: later month changes are the viewer's own.
   const handledDrop = useRef<PlanCalendarMove | undefined>(undefined)
   useEffect(() => {
-    if (!droppedRowKey || handledDrop.current === storedDraft) return
+    if (!droppedRowKey || handledDrop.current === droppedMove) return
     if (startMonth.current !== month) {
       onMonthChange(startMonth.current)
       return
     }
-    handledDrop.current = storedDraft
+    handledDrop.current = droppedMove
     sectionRef.current?.querySelector<HTMLElement>(`[data-plan-calendar-row="${CSS.escape(droppedRowKey)}"]`)?.focus()
-  }, [droppedRowKey, storedDraft, month, onMonthChange])
+  }, [droppedRowKey, droppedMove, month, onMonthChange])
 
   // The card being moved is drawn in another cell, so focus follows it to its new button, and
   // back to its own day when the move is dropped.
