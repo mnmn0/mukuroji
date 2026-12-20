@@ -32,6 +32,7 @@ import type { GitHubActionsTokenClaims } from '../../modules/github-integration'
 import {
   createTeamIssueAuditEntityId,
   createTeamIssueDeepLink,
+  createWorkItemRevisionConditionCheck,
   isTeamIssueNotFoundError,
   type TeamIssueResponseItem,
 } from '../../modules/work-items'
@@ -40,6 +41,7 @@ import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { developerPlatformDependencies, workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { resolveWorkspaceMemberPrincipal } from '../shared/developer-platform-access'
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
+import { getTeamIssuesTableName } from '../shared/work-item-access'
 
 /** Largest exchange body read; `{ teamId, dispatchId }` needs well under this. */
 export const GITHUB_AGENT_TOKEN_MAX_BODY_BYTES = 1_024
@@ -126,8 +128,7 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   // dispatches the Work Item again.
   const issue = await requireDispatcherMayReceiveCredential(dispatch)
   const expiresAt = new Date(now.getTime() + AGENT_DISPATCH_CREDENTIAL_HOURS * 3_600_000).toISOString()
-  const issued = await issuePersonalApiKey(dispatch, expiresAt)
-  await requireUnchangedAfterIssue(dispatch, issue, issued.apiKey.id)
+  const issued = await issuePersonalApiKey(dispatch, issue, expiresAt)
   const projectId = issue.assignedProjectId
   return {
     token: issued.secret,
@@ -252,15 +253,20 @@ async function resolveDispatcherEligibility(dispatch: StoredAgentDispatch): Prom
 }
 
 /**
- * Issues the dispatcher's personal API key for the agent.
+ * Issues the dispatcher's personal API key for the agent, in a transaction that also requires the
+ * Workspace policy and the Work Item to be as the check read them. Any Work Item change that commits
+ * in between (a reassignment, even one later undone) moves its revision, so the key is never written
+ * for a Work Item the check did not approve.
  *
  * @param dispatch - Consumed dispatch.
+ * @param checked - Work Item as the check read it.
  * @param expiresAt - Expiry of the key.
  * @returns The key and its one-time secret.
- * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` when the Workspace turned
- *   personal keys off after the check, including when the write lost to that policy change.
+ * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` `personal-credentials-disabled`
+ *   when the Workspace turned personal keys off after the check, and `not-assignee` when the Work
+ *   Item changed after the check.
  */
-async function issuePersonalApiKey(dispatch: StoredAgentDispatch, expiresAt: string) {
+async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: TeamIssueResponseItem, expiresAt: string) {
   try {
     return await developerPlatformDependencies.apiKeys.createApiKey({
       workspaceId: dispatch.directoryId,
@@ -271,59 +277,28 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, expiresAt: str
         expiresAt,
       },
       issuance: 'personal',
+      externalConditionChecks: [
+        createWorkItemRevisionConditionCheck(
+          getTeamIssuesTableName(), dispatch.directoryId, dispatch.teamId, dispatch.workItemId,
+          checked.revision, checked.createdAt,
+        ),
+      ],
     })
   } catch (error) {
     if (error instanceof DeveloperPlatformError && error.code === 'PersonalCredentialIssuanceDisabled') {
       throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
     }
-    // The policy row changed between the check and the write; a policy that turned personal keys
-    // off is the same refusal as one the check saw.
+    // A condition failed: tell which of the rows changed between the check and the write.
     if (error instanceof DeveloperPlatformError && error.code === 'DeveloperPlatformConcurrentMutation') {
       const policy = await developerPlatformDependencies.apiKeys.getPersonalCredentialPolicy(dispatch.directoryId)
       if (policy.selfIssuanceEnabled !== true) throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
+      const issue = await readWorkItem(dispatch)
+      if (issue?.revision !== checked.revision || issue.createdAt !== checked.createdAt) {
+        throw createAgentDispatchExchangeForbiddenError('not-assignee')
+      }
     }
     throw error
   }
-}
-
-/**
- * Reads the Work Item again after the key is written and withholds the key unless the Work Item is
- * the same revision the check read. Any change that committed between the check and the key write
- * (a reassignment, even one later undone) moves the revision, and this strongly consistent read sees
- * it, so the key reaches the workflow only if the Work Item the check approved was still current when
- * the key was issued; a later change is the same as one after a successful exchange.
- *
- * @param dispatch - Consumed dispatch.
- * @param checked - Work Item as the check read it.
- * @param apiKeyId - Key just issued.
- * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` `not-assignee` after revoking the key.
- */
-async function requireUnchangedAfterIssue(
-  dispatch: StoredAgentDispatch,
-  checked: TeamIssueResponseItem,
-  apiKeyId: string,
-): Promise<void> {
-  const issue = await readWorkItem(dispatch)
-  if (
-    issue?.assigneeUserId === dispatch.memberId &&
-    issue.revision === checked.revision &&
-    issue.createdAt === checked.createdAt
-  ) return
-  // The secret is never returned, so the key is unusable even if revoking it fails; revoking keeps
-  // the member's key list clean.
-  await developerPlatformDependencies.apiKeys.revokeApiKey({
-    workspaceId: dispatch.directoryId,
-    apiKeyId,
-    actorUserId: dispatch.memberId,
-  }).catch((error: unknown) => {
-    console.warn(JSON.stringify({
-      message: 'Could not revoke the withheld agent dispatch API key',
-      dispatchId: dispatch.dispatchId,
-      apiKeyId,
-      error: error instanceof Error ? error.name : 'unknown',
-    }))
-  })
-  throw createAgentDispatchExchangeForbiddenError('not-assignee')
 }
 
 /**

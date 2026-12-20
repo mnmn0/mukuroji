@@ -52,6 +52,7 @@ import type {
   ConnectorLifecycleSnapshot,
   ConsumeRateLimitRequest,
   CreateApiKeyRequest,
+  ExternalCredentialConditionCheck,
   CreateExternalWorkItemLinkRequest,
   CreateImportJobRequest,
   CreateOAuthAppRequest,
@@ -968,7 +969,10 @@ abstract class DeveloperPlatformStorageKernel {
     auditPut: AuditTransactWriteItem,
   ): Promise<boolean>
 
-  /** Atomically saves credential domain/auth rows, an optional receipt, and an audit event while checking the condition rows. */
+  /**
+   * Atomically saves credential domain/auth rows, an optional receipt, and an audit event while checking
+   * the condition rows, including rows other modules own.
+   */
   protected abstract putCredentialRecord(
     record: DeveloperPlatformRecord,
     condition: PutRecordCondition,
@@ -977,6 +981,7 @@ abstract class DeveloperPlatformStorageKernel {
     completion?: PreparedIdempotencyCompletionRecord,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ): Promise<boolean>
 
   /** OAuth app 利用記録、token domain/auth rows を原子的に保存します。 */
@@ -1124,6 +1129,7 @@ abstract class DeveloperPlatformStorageKernel {
     response: unknown,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ) {
     const completion = idempotency
       ? await this.prepareIdempotencyCompletionRecord(
@@ -1140,6 +1146,7 @@ abstract class DeveloperPlatformStorageKernel {
       completion,
       auditPut,
       conditionCheck,
+      externalConditionChecks,
     )
   }
 
@@ -1598,6 +1605,7 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       { status: 201, body: result },
       auditPut,
       policyCheck,
+      request.externalConditionChecks,
     )) {
       throw persistenceConflict()
     }
@@ -5465,7 +5473,10 @@ export class InMemoryDeveloperPlatformStorage extends RateLimitCapabilityStorage
     return this.putRecord(record, condition)
   }
 
-  /** Commits credential domain/auth rows and the receipt in one memory commit; audit events are not emitted. */
+  /**
+   * Commits credential domain/auth rows and the receipt in one memory commit; audit events are not
+   * emitted and conditions on other modules' rows are not evaluated.
+   */
   protected async putCredentialRecord(
     record: DeveloperPlatformRecord,
     condition: PutRecordCondition,
@@ -5474,6 +5485,7 @@ export class InMemoryDeveloperPlatformStorage extends RateLimitCapabilityStorage
     completion?: PreparedIdempotencyCompletionRecord,
     _auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    _externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ) {
     const recordKey = createMemoryKey(record.workspaceId, record.recordKey)
     const currentRecord = this.records.get(recordKey)
@@ -6595,6 +6607,7 @@ export class DynamoDbDeveloperPlatformStorage extends RateLimitCapabilityStorage
     completion?: PreparedIdempotencyCompletionRecord,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks: readonly ExternalCredentialConditionCheck[] = [],
   ) {
     const recordCondition = condition.ifAbsent
       ? {
@@ -6701,6 +6714,7 @@ export class DynamoDbDeveloperPlatformStorage extends RateLimitCapabilityStorage
                 },
               }]
             : []),
+          ...externalConditionChecks,
         ],
       }))
       return true

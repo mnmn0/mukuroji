@@ -5111,4 +5111,72 @@ describe('personal credential policy guard', () => {
     })
     await expect(client.listApiKeys('workspace-race')).resolves.toEqual([])
   })
+
+  test('writes a key only in the transaction that checks the other modules\' rows the caller fenced it on', async () => {
+    const memory = createMemoryDocumentClient()
+    const workItemCheck = {
+      ConditionCheck: {
+        TableName: 'WorkItemsTable',
+        Key: { directoryTeamId: 'workspace-fence#team-1', issueId: 'task-1' },
+        ConditionExpression: 'revision = :expectedRevision',
+        ExpressionAttributeValues: { ':expectedRevision': 2 },
+      },
+    }
+    let workItemChanged = false
+    const sent: unknown[][] = []
+    const documentClient = {
+      /** Records each transaction and cancels the one carrying the Work Item check once the Work Item changed. */
+      async send(command: Parameters<DynamoDBDocumentClient['send']>[0]) {
+        if (command instanceof TransactWriteCommand) {
+          const items = command.input.TransactItems ?? []
+          sent.push(items)
+          const fenced = items.some((item) => item.ConditionCheck?.TableName === 'WorkItemsTable')
+          if (fenced && workItemChanged) {
+            const error = Object.assign(new Error('Transaction cancelled'), {
+              CancellationReasons: items.map((item) => ({
+                Code: item.ConditionCheck?.TableName === 'WorkItemsTable' ? 'ConditionalCheckFailed' : 'None',
+              })),
+            })
+            error.name = 'TransactionCanceledException'
+            throw error
+          }
+          // The memory client keeps one table, so it is given only the Developer Platform rows.
+          return memory.documentClient.send(new TransactWriteCommand({
+            ...command.input,
+            TransactItems: items.filter((item) => item.ConditionCheck?.TableName !== 'WorkItemsTable'),
+          }))
+        }
+        return memory.documentClient.send(command)
+      },
+    } as unknown as DynamoDBDocumentClient
+    const client = new DynamoDbDeveloperPlatformStorage(
+      'DeveloperPlatformTable',
+      documentClient,
+      new LocalAesGcmSecretProtector(new Uint8Array(32).fill(31)),
+      () => START,
+      'LookupKeyIndex',
+    )
+    await client.updatePersonalCredentialPolicy({
+      workspaceId: 'workspace-fence',
+      updatedByUserId: 'admin-1',
+      input: { selfIssuanceEnabled: true },
+    })
+    const issue = (name: string) => client.createApiKey({
+      workspaceId: 'workspace-fence',
+      createdByUserId: 'member-1',
+      input: { name, scopes: ['work-items:read'], expiresAt },
+      issuance: 'personal',
+      externalConditionChecks: [workItemCheck],
+    })
+
+    const issued = await issue('Work Item unchanged')
+    expect(sent.at(-1)).toContainEqual(workItemCheck)
+    workItemChanged = true
+    await expect(issue('Work Item changed')).rejects.toMatchObject({
+      status: 409,
+      code: 'DeveloperPlatformConcurrentMutation',
+    })
+    await expect(client.listApiKeys('workspace-fence'))
+      .resolves.toEqual([expect.objectContaining({ id: issued.apiKey.id })])
+  })
 })

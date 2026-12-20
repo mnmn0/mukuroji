@@ -307,16 +307,60 @@ describe('GitHub agent token exchange', () => {
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
 
-  test('withholds and revokes the key when the Work Item is reassigned while the key is issued', async () => {
+  test('writes the key only while the Work Item is the revision and creation the check read', async () => {
     const { store, platform } = configureExchange()
     seedDispatch(store)
     const teamIssues = getTestAppDependencies().workItems.teamIssues
     const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+    const checked: { revision: number; createdAt: string }[] = []
     teamIssues.getTeamIssueDetail = async (...args) => {
       const detail = await getTeamIssueDetail(...args)
-      // Someone else became the assignee after the check, before the key was written.
-      const issued = (await platform.apiKeys.listPersonalApiKeys(workspaceId)).length > 0
-      return issued ? { ...detail, issue: { ...detail.issue, assigneeUserId: 'sato@example.com' } } : detail
+      checked.push({ revision: detail.issue.revision, createdAt: detail.issue.createdAt })
+      return detail
+    }
+    const createApiKey = platform.apiKeys.createApiKey.bind(platform.apiKeys)
+    const requests: Parameters<typeof createApiKey>[0][] = []
+    platform.apiKeys.createApiKey = async (request) => {
+      requests.push(request)
+      return createApiKey(request)
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      teamIssues.getTeamIssueDetail = getTeamIssueDetail
+    }
+    expect(response.status).toBe(200)
+    expect(checked).toHaveLength(1)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.externalConditionChecks).toEqual([{
+      ConditionCheck: {
+        TableName: expect.any(String),
+        Key: { directoryTeamId: expect.stringContaining('core-team'), issueId: 'task-1' },
+        ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+        ExpressionAttributeValues: {
+          ':expectedRevision': checked[0]?.revision,
+          ':expectedCreatedAt': checked[0]?.createdAt,
+        },
+      },
+    }])
+  })
+
+  test('refuses as not the assignee when the key write loses to a Work Item change, even one undone', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const teamIssues = getTestAppDependencies().workItems.teamIssues
+    const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+    let changed = false
+    teamIssues.getTeamIssueDetail = async (...args) => {
+      const detail = await getTeamIssueDetail(...args)
+      // Reassigned away and back: the same assignee at a later revision.
+      return changed ? { ...detail, issue: { ...detail.issue, revision: detail.issue.revision + 2 } } : detail
+    }
+    platform.apiKeys.createApiKey = async () => {
+      // The Work Item changed between the check and the write, so the write's Work Item condition failed.
+      changed = true
+      throw new DeveloperPlatformError(409, 'DeveloperPlatformConcurrentMutation', 'Developer platform resource changed.')
     }
     let response: Response
     try {
@@ -329,31 +373,7 @@ describe('GitHub agent token exchange', () => {
     expect(body).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
     expect(body.token).toBeUndefined()
     expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
-    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
-  })
-
-  test('withholds the key when the Work Item was reassigned and back while the key is issued', async () => {
-    const { store, platform } = configureExchange()
-    seedDispatch(store)
-    const teamIssues = getTestAppDependencies().workItems.teamIssues
-    const getTeamIssueDetail = teamIssues.getTeamIssueDetail
-    teamIssues.getTeamIssueDetail = async (...args) => {
-      const detail = await getTeamIssueDetail(...args)
-      // Reassigned away and back after the check: the same assignee at a later revision.
-      const issued = (await platform.apiKeys.listPersonalApiKeys(workspaceId)).length > 0
-      return issued ? { ...detail, issue: { ...detail.issue, revision: detail.issue.revision + 2 } } : detail
-    }
-    let response: Response
-    try {
-      response = await exchange(actionsToken())
-    } finally {
-      teamIssues.getTeamIssueDetail = getTeamIssueDetail
-    }
-    expect(response.status).toBe(403)
-    const body = await response.json() as Record<string, unknown>
-    expect(body).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
-    expect(body.token).toBeUndefined()
-    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
 
   test('refuses as personal keys turned off when the key write loses to that policy change', async () => {
