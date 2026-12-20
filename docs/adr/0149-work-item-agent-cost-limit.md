@@ -388,7 +388,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    error をそのまま上げる。どの世代の印でも ConditionCheck は index 1 なので、読み分けは変わらない。
    どれで落ちても transaction は何も書かないので、世代を確かめられなかった印から
    通知が届くことはない。
-   通知のない印（audit table を設定しない deploy か、知らせる相手がいないとき）は、自分の世代へ書くかぎり条件付き更新 1 件のままでよい。
+   通知のない印（audit table を設定しない deploy か、知らせる相手がいないとき）は、自分の世代へ書くかぎり Work Item 行の
+   ConditionCheck を要らない（Run の ConditionCheck も付かなければ条件付き更新 1 件で送る）。
    その印が後継の行に載っても世代が違うので効かず、`costLimitedWorkItemIds`（決定 5）にも出ず、後継の判定が
    世代をまたぐ置き換えとして上書きする。通知が届かない以上、残るのは効かない印だけだからである。
    判定は Work Item の table 名も key も知らないので、ConditionCheck は `work-items` module が公開する
