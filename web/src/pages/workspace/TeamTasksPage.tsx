@@ -6,7 +6,7 @@ import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
-import { createPlanAssigneeOptions, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
+import { createPlanAssigneeOptions, createPlanTaskViewRowsKey, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
 import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
 import { usePlanTaskView } from '../../features/plan/mutations/usePlanTaskView'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
@@ -59,7 +59,8 @@ export function TeamTasksPage() {
   const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canLoad)
   const workspaceMembers = workspaceAccess.data?.members
   // A member who may not list the Workspace gets 403 and simply filters without names; any other
-  // failure is shown with a retry.
+  // failure is shown with a retry. The error also goes to the page's session handling, which leaves
+  // a plain 403 as it is and sends an ended or expired session to sign-in.
   const membersUnavailable = workspaceAccess.error !== undefined &&
     !(workspaceAccess.error instanceof WorkspaceAccessApiError && workspaceAccess.error.status === 403)
   const personOptions = useMemo(() => resolveWorkItemPersonOptions(workspaceMembers ?? []), [workspaceMembers])
@@ -106,8 +107,8 @@ export function TeamTasksPage() {
     refresh: plan.retry,
     rows: plan.rows,
     // The view's filters, "Include completed" among them, decide which lines show, so they are part
-    // of what the plan shows.
-    viewKey: `${createPlanScopeKey(scope)}\u0000${JSON.stringify(taskView.definition)}`,
+    // of what the plan shows. Columns and sorting are not, so a shared view's update to those keeps it.
+    viewKey: `${createPlanScopeKey(scope)}\u0000${createPlanTaskViewRowsKey(taskView.definition)}`,
     t,
   })
   // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.
@@ -154,7 +155,7 @@ export function TeamTasksPage() {
   }
 
   return (
-    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error]}>
+    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workspaceAccess.error, ...taskView.sessionErrors]}>
       <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
         {layout === 'calendar' && calendarSettings.error ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">

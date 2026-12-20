@@ -93,6 +93,13 @@ export function PlanFilters({
   )
   // A status name can repeat across Work Item Types, so the type is added when there are several.
   const typeNames = new Map(workItemTypes.map((type) => [type.value, type.label]))
+  /**
+   * Labels a status choice, prefixed with its Work Item Type's name when the Team has several types,
+   * so two statuses of the same name can be told apart.
+   *
+   * @param option - Status choice of the Team configuration.
+   * @returns The text shown for the choice.
+   */
   const labelStatus = (option: (typeof statusOptions)[number]) => workItemTypes.length > 1 && teamId
     ? `${typeNames.get(createSearchWorkItemTypeKey(teamId, option.workItemTypeId)) ?? option.workItemTypeId} · ${option.label}`
     : option.label

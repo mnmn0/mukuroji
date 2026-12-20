@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import type { CanonicalWorkItem } from '@mukuroji/contracts'
+import type { CanonicalWorkItem, TaskViewDefinition } from '@mukuroji/contracts'
 import {
   clearPlanTaskViewFilters,
   createPlanAssigneeOptions,
   createPlanBuiltInTaskViewDefinition,
   createPlanTaskViewCapabilities,
+  createPlanTaskViewRowsKey,
   hasPlanTaskViewFilters,
   readPlanIncludeClosed,
   readPlanIncludeCompleted,
@@ -20,6 +21,16 @@ if (!baseWorkItem) throw new Error('Team Work Item fixtures must not be empty.')
 const base: CanonicalWorkItem = baseWorkItem
 
 describe('plan task views (#866)', () => {
+  test('keys a view by what picks its rows, not by its columns or sorting', () => {
+    const view = createPlanBuiltInTaskViewDefinition(resolvePlanTaskViewTarget({ kind: 'team', teamId: 'core' }))
+    const key = createPlanTaskViewRowsKey(view)
+    const resorted: TaskViewDefinition = { ...view, layout: { ...view.layout, sort: [{ field: 'title', direction: 'desc' }], columns: [{ field: 'title' }] } }
+    expect(createPlanTaskViewRowsKey(resorted)).toBe(key)
+    expect(createPlanTaskViewRowsKey({ ...view, filters: { keyword: 'plan' } })).not.toBe(key)
+    expect(createPlanTaskViewRowsKey(writePlanIncludeCompleted(view, true))).not.toBe(key)
+    expect(createPlanTaskViewRowsKey({ ...view, layout: { ...view.layout, displayOptions: { ...view.layout.displayOptions, showSubItems: false } } })).not.toBe(key)
+  })
+
   test('reads the old Team and Project lists views and the viewer own ones', () => {
     expect(resolvePlanTaskViewTarget({ kind: 'team', teamId: 'core' })).toEqual({ surface: 'team', scope: { kind: 'team', teamId: 'core' } })
     expect(resolvePlanTaskViewTarget({ kind: 'project', teamId: 'core', projectId: 'p1' }))
