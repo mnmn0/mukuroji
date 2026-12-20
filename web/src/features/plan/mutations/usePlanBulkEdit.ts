@@ -26,6 +26,12 @@ export type PlanBulkEditOptions = {
    * lines, so two keys are equal only when the same lines would be shown.
    */
   viewKey: string
+  /**
+   * Key of the scope alone, from `createPlanScopeKey`. A request already sent may be sent again
+   * from any view of the scope it was sent in, so a filter changed since, by the person or by a
+   * shared view's update, does not keep them from the stored result.
+   */
+  scopeKey: string
   /** Reads the plan again after a change; settles once it is read. */
   refresh: () => Promise<void>
   /** Translation function for the current locale. */
@@ -61,7 +67,7 @@ export type PlanParentCompletion = {
 export type PlanBulkRequestViews = {
   /** View each request was last previewed in. */
   previewed: Map<string, string>
-  /** Views each request was sent from. */
+  /** Scopes each request was sent in. */
   sent: Map<string, Set<string>>
   /** Operation each request was answered with, so a resume is let through only for its own request. */
   operations: Map<string, string>
@@ -100,7 +106,7 @@ export type PlanBulkHandlers = Omit<BulkOperationHandlers, 'apply'> & {
  * @returns Preview, apply, retry, and undo handlers for the bulk toolbar.
  */
 export function createPlanBulkHandlers(
-  { accessToken, guardEnterpriseSession, parentCompletion, rows, viewKey, refresh, t }: PlanBulkEditOptions,
+  { accessToken, guardEnterpriseSession, parentCompletion, rows, scopeKey, viewKey, refresh, t }: PlanBulkEditOptions,
   runner: MutationRequestRunner,
   views: PlanBulkRequestViews = createPlanBulkRequestViews(),
 ): PlanBulkHandlers {
@@ -192,20 +198,22 @@ export function createPlanBulkHandlers(
     ...handlers,
     apply: async (request, preview, resumedOperation) => {
       // A request sent before may have been saved even if its answer was lost, and the lines it
-      // changed may have left the plan since: from a view it was sent from, it may be sent again to
-      // return the stored operation. A first send must come from the view it was last previewed in,
-      // with every line shown there; a send from any other view could, if the first one never
-      // arrived, change lines or make a move that the view shown now does not offer.
+      // changed may have left the plan since: from any view of a scope it was sent in, it may be
+      // sent again to return the stored operation. Sending it again carries out the change the
+      // person already reviewed and sent, and the server refuses lines changed since by revision,
+      // so a filter changed since, theirs or a shared view's, does not block it. A first send must
+      // come from the view it was last previewed in, with every line shown there; a send from any
+      // other view could change lines or make a move that the view shown now does not offer.
       // A resume skips these checks only when the operation answered this very request.
       const requestKey = createRequestKey(preview.operationToken, request)
       if (!resumedOperation || views.operations.get(requestKey) !== resumedOperation.id) {
-        const sentFrom = views.sent.get(requestKey)
-        if (!sentFrom?.has(viewKey)) {
+        const sentIn = views.sent.get(requestKey)
+        if (!sentIn?.has(scopeKey)) {
           if (views.previewed.get(requestKey) !== viewKey) {
             throw new BulkOperationNotSentError(t('plan.bulk.otherView'))
           }
           requireShown(request.items)
-          views.sent.set(requestKey, new Set([...(sentFrom ?? []), viewKey]))
+          views.sent.set(requestKey, new Set([...(sentIn ?? []), scopeKey]))
         }
       }
       const operation = await handlers.apply(request, preview)
@@ -243,9 +251,9 @@ function createRequestKey(operationToken: string, request: BulkOperationRequest)
 export function usePlanBulkEdit(options: PlanBulkEditOptions): PlanBulkHandlers {
   const [runner] = useState(() => createMutationRequestRunner())
   const [views] = useState(createPlanBulkRequestViews)
-  const { accessToken, guardEnterpriseSession, rows, viewKey, refresh, t } = options
+  const { accessToken, guardEnterpriseSession, rows, scopeKey, viewKey, refresh, t } = options
   return useMemo(
-    () => createPlanBulkHandlers({ accessToken, guardEnterpriseSession, rows, viewKey, refresh, t }, runner, views),
-    [accessToken, guardEnterpriseSession, refresh, rows, runner, viewKey, views, t],
+    () => createPlanBulkHandlers({ accessToken, guardEnterpriseSession, rows, scopeKey, viewKey, refresh, t }, runner, views),
+    [accessToken, guardEnterpriseSession, refresh, rows, runner, scopeKey, viewKey, views, t],
   )
 }
