@@ -9,6 +9,7 @@ import {
   createWorkItemNotificationCandidates,
   createContributorNotificationCandidates,
   DynamoDbTeamIssuesClient,
+  type ExpectedWorkItemGeneration,
 } from './work-item-client'
 import { withWorkItemKeyCounter } from '../../../../api/test-support/work-item-key-allocation'
 import {
@@ -4561,6 +4562,24 @@ test('Work Item change candidates notify only newly added contributors, apart fr
   }, [])).toEqual([{ memberKey: 'new@example.com', reason: 'contributor' }])
 })
 
+/**
+ * Reads the canonical Work Item update of a transaction the client sent, so a test can assert what the
+ * update requires the row to still be at the commit.
+ *
+ * @param input - Input of the `TransactWriteCommand` the client sent.
+ * @returns The `Update` action of the canonical row.
+ * @throws Error when the transaction does not start with that update.
+ */
+function readCanonicalUpdateCondition(input: Record<string, unknown> | undefined): unknown {
+  const items = input?.['TransactItems']
+  if (!Array.isArray(items)) throw new Error('The transaction holds no items.')
+  const first: unknown = items[0]
+  if (typeof first !== 'object' || first === null || !('Update' in first)) {
+    throw new Error('The transaction does not start with the canonical Work Item update.')
+  }
+  return first.Update
+}
+
 test('DynamoDB Work Item client classifies revision CAS transaction conditions', async () => {
   const currentIssue = {
     schemaVersion: WORK_ITEM_SCHEMA_VERSION,
@@ -4597,6 +4616,8 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
   const runUpdate = (
     cancellationReasons: Array<{ Code: string }> | undefined,
     latestIssue: Record<string, unknown> | undefined,
+    expectedGeneration?: ExpectedWorkItemGeneration,
+    readIssue: Record<string, unknown> = currentIssue,
   ) => {
     const sentInputs: Array<Record<string, unknown>> = []
     let issueReads = 0
@@ -4606,7 +4627,7 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
 
         if (command.constructor.name === 'GetCommand') {
           issueReads += 1
-          return { Item: issueReads === 1 ? currentIssue : latestIssue }
+          return { Item: issueReads === 1 ? readIssue : latestIssue }
         }
 
         if (command.constructor.name === 'TransactWriteCommand') {
@@ -4641,6 +4662,7 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
         statusCategory: 'completed',
         customFieldValues: {},
         expectedRevision: 1,
+        ...(expectedGeneration === undefined ? {} : { expectedGeneration }),
       },
       'demo@example.com',
       auditContext,
@@ -4668,6 +4690,55 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
       issueId: 'wireframe',
     },
     ConsistentRead: true,
+  })
+  // A caller that sends no creation generation fences the revision alone.
+  expect(readCanonicalUpdateCondition(stateConflict.sentInputs[1])).toMatchObject({
+    ConditionExpression: 'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND #revision = :expectedRevision',
+  })
+
+  // A Work Item deleted and created again under the same ID starts at revision 1, so a caller whose
+  // write must not land on it sends the creation generation it read as well (ADR 0149). The successor
+  // fails that condition, and the re-read finds the revision the caller expected, so the recreated Work
+  // Item is reported like a revision that moved on and the caller reads the Work Item again. A Work Item
+  // created before keys existed carries none, so its generation is its creation time and the absence of
+  // a key.
+  const recreated = runUpdate(
+    [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }],
+    { ...currentIssue, createdAt: '2026-07-12T02:00:00.000Z', updatedAt: '2026-07-12T02:00:00.000Z' },
+    { createdAt: currentIssue.createdAt },
+  )
+  await expect(recreated.result).rejects.toMatchObject({
+    code: 'WorkItemRevisionConflict',
+    status: 409,
+  })
+  expect(readCanonicalUpdateCondition(recreated.sentInputs[1])).toMatchObject({
+    ConditionExpression:
+      'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND #revision = :expectedRevision' +
+      ' AND createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
+    ExpressionAttributeNames: { '#key': 'key' },
+    ExpressionAttributeValues: { ':expectedCreatedAt': '2026-07-12T00:00:00.000Z' },
+  })
+
+  // Two creates under one ID can share a creation time, so the key the caller read is fenced with it:
+  // only the key tells the Work Item here from the one the caller read. The caller read the row the
+  // first read returns, which carries its key and the same creation time and revision as the row the
+  // re-read finds, so nothing but that re-read key makes this a recreated Work Item.
+  const rekeyed = runUpdate(
+    [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }],
+    { ...currentIssue, key: 'CORE-2' },
+    { createdAt: currentIssue.createdAt, key: 'CORE-1' },
+    { ...currentIssue, key: 'CORE-1' },
+  )
+  await expect(rekeyed.result).rejects.toMatchObject({
+    code: 'WorkItemRevisionConflict',
+    status: 409,
+  })
+  expect(readCanonicalUpdateCondition(rekeyed.sentInputs[1])).toMatchObject({
+    ConditionExpression:
+      'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND #revision = :expectedRevision' +
+      ' AND createdAt = :expectedCreatedAt AND #key = :expectedKey',
+    ExpressionAttributeNames: { '#key': 'key' },
+    ExpressionAttributeValues: { ':expectedCreatedAt': '2026-07-12T00:00:00.000Z', ':expectedKey': 'CORE-1' },
   })
 
   const auditConflict = runUpdate(

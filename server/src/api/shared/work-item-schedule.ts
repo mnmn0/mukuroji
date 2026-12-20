@@ -176,6 +176,7 @@ export function rejectInternalWorkItemUpdateFields(
     'authorizationSnapshot',
     'completionGateOverridden',
     'configurationConditionChecks',
+    'expectedGeneration',
     'origin',
     'originReview',
     // Only a person checks externally written text, through the Web (ADR 0148).

@@ -105,6 +105,7 @@ import {
   listWorkItemMemberIndexKeys,
   normalizeWorkItemMemberIndexKey,
 } from '../../modules/work-items'
+import type { WorkItemGeneration } from '../../modules/agent-runs'
 import { workspaceDependencies as ambientWorkspaceDependencies } from '../shared/app-dependencies'
 import { type DocumentAccessContext, type DocumentClient } from '../../modules/documents'
 import { resolveDocumentCapabilities } from '../../modules/documents/domain/document-access'
@@ -139,6 +140,19 @@ type ApiTestHarnessState = {
   dependencies: AppDependencies
   /** Application rebuilt after each dependency override. */
   application: ReturnType<typeof createApp>
+}
+
+/**
+ * Narrows the creation generation an update fenced on, which the adapter takes as an untrusted value, so
+ * the hook reports it without an assertion (ADR 0149).
+ *
+ * @param value - Value the caller sent as `expectedGeneration`.
+ * @returns True when it is a creation time with an optional Work Item key.
+ */
+function isWorkItemGenerationInput(value: unknown): value is WorkItemGeneration {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const key = Reflect.get(value, 'key')
+  return typeof Reflect.get(value, 'createdAt') === 'string' && (key === undefined || typeof key === 'string')
 }
 
 /**
@@ -1713,6 +1727,8 @@ function configureFakeProjectClients(
       configurationConditionChecks?: UpdateTeamIssueRequestBody['configurationConditionChecks']
       /** Agent Run writes committed with the update. */
       agentRunTransactItems?: UpdateTeamIssueRequestBody['agentRunTransactItems']
+      /** Creation generation the update fences along with the revision, when the caller sends one. */
+      expectedGeneration?: WorkItemGeneration
       /** Every key of the adapter update input, so tests can prove unknown keys never arrive. */
       inputKeys: string[]
     }) => Promise<void> | void
@@ -3638,6 +3654,7 @@ function configureFakeProjectClients(
           authorizationConditionChecks: input.authorizationConditionChecks,
           configurationConditionChecks: input.configurationConditionChecks,
           ...(input.agentRunTransactItems ? { agentRunTransactItems: input.agentRunTransactItems } : {}),
+          ...(isWorkItemGenerationInput(input.expectedGeneration) ? { expectedGeneration: input.expectedGeneration } : {}),
           inputKeys: Object.keys(input),
         })
         if ('acceptanceCriteria' in input) {

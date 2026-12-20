@@ -1,5 +1,6 @@
 import {
   AGENT_SETTINGS_SCHEMA_VERSION,
+  isWorkItemCostLimitMicroUsd,
   type AgentSettings,
   type TeamAgentSettingsResponse,
   type UpdateAgentSettingsRequest,
@@ -91,6 +92,7 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     teamId,
     updatedAt,
     updatedBy,
+    workItemCostLimitMicroUsd,
     workspaceBrief,
   } = value
   const projectBriefs = readProjectBriefs(value.projectBriefs)
@@ -115,6 +117,7 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     // Servers older than pull request verification omit the list, which then reads as any repository.
     (artifactRepositories !== undefined && (!Array.isArray(artifactRepositories) || !artifactRepositories.every(isNonEmptyString))) ||
     (acceptanceCriteriaFieldId !== undefined && !isNonEmptyString(acceptanceCriteriaFieldId)) ||
+    (workItemCostLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(workItemCostLimitMicroUsd)) ||
     (brief !== undefined && typeof brief !== 'string') ||
     !projectBriefs ||
     // Servers older than Workspace defaults omit the inherited brief.
@@ -137,6 +140,7 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     requireAcceptanceCriteria,
     ...(acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId }),
     requireOriginReview,
+    ...(isWorkItemCostLimitMicroUsd(workItemCostLimitMicroUsd) ? { workItemCostLimitMicroUsd } : {}),
     ...(brief === undefined ? {} : { brief }),
     projectBriefs,
     ...(workspaceBrief === undefined ? {} : { workspaceBrief }),

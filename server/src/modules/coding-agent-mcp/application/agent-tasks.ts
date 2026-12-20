@@ -15,6 +15,7 @@ import {
   type AgentPage,
   type AgentRunRecord,
   type AgentRunReportInput,
+  type AgentRunReportResult,
   type AgentSettingsRecord,
   type AgentTask,
   type AgentTaskAttachment,
@@ -57,7 +58,7 @@ export type AgentTaskScope = {
 export type OtherAgentRun = Pick<AgentRunRecord, 'runId' | 'workItemId' | 'runtime' | 'agentName' | 'startedAt' | 'leaseExpiresAt' | 'stalled'>
 
 /** Why a candidate task was not selected. */
-export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked' | 'runtime_not_allowed'
+export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked' | 'runtime_not_allowed' | 'cost_limit_exceeded'
 
 /**
  * Outcomes of a task's newest run that make a started task a resume candidate: the agent paused it,
@@ -102,6 +103,21 @@ const maximumRunPages = 10
  */
 const claimReadBatchSize = 10
 
+/**
+ * Milliseconds the optional cost limit notice of a report may spend reading, both of its reads together
+ * (ADR 0149). The report itself is already saved when they start, so past this the result goes out
+ * without the notice instead of holding the agent's save confirmation for reads that only add guidance:
+ * a Team with no limit, an older server, or an unrelated read failure would otherwise delay it until each
+ * request ends or hits the public API's own 15 second timeout. The notice is best effort either way, and
+ * the next report or get_next_task reads the limit again.
+ */
+const costLimitNoticeTimeoutMs = 3_000
+
+/** Instruction added to a run's report once the run's task reached its AI cost limit (ADR 0149). */
+const costLimitNotice = 'This task reached its AI cost limit: no new Agent Run can start on it, and this run is not stopped. ' +
+  'Reach a safe stopping point, report a handoff with report_progress (kind handoff), finish this run with finish_run outcome=paused, ' +
+  'and tell the user; a manager can raise the limit.'
+
 /** Report idempotency keys this process remembers with the endpoint they were sent to. */
 const maximumRememberedReportKeys = 100
 
@@ -131,9 +147,10 @@ export type AgentBlockers = {
  * Creates coding-agent use cases over the authenticated public API.
  * @param api - Canonical persistence and authorization boundary.
  * @param scope - Operator-selected assignee and optional project restriction.
+ * @param noticeTimeoutMs - Milliseconds a report's optional cost limit notice may spend reading.
  * @returns Task selection, lifecycle, progress, and status operations.
  */
-export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
+export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, noticeTimeoutMs = costLimitNoticeTimeoutMs) {
   /**
    * Endpoint each recent report key was sent to, per task. A retry after a lost response must send
    * the same request to replay its receipt, even if a run closed or started in between; a key reused
@@ -142,6 +159,44 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
    * that run again, and a plain message that meets a newer run falls back to the comment endpoint.
    */
   const reportRoutesByKey = new Map<string, ReportRoute>()
+
+  /**
+   * Adds the cost limit notice to a saved run report when the run's task reached its AI cost limit and
+   * the run is still active. A replayed report carries the run as it was when the report was first
+   * saved, so the run is read again before the notice asks to finish it. The report is already saved,
+   * so an API failure while reading the Team's cost-limited tasks or the run leaves the report without
+   * the notice; the next report or get_next_task reads them again.
+   *
+   * Both reads together are bounded by `noticeTimeoutMs`, measured from the first of them: past it they
+   * are given up, which the API port reports as a retryable failure, and the saved report is returned
+   * without the notice. The agent's save is confirmed on time whether or not the limit could be read.
+   * @param saved - Saved or replayed run report.
+   * @returns The report, with `costLimitNotice` when the run's task is cost-limited and the run is active.
+   */
+  async function withCostLimitNotice(saved: AgentRunReportResult): Promise<AgentRunReportResult & { costLimitNotice?: string }> {
+    const lookup = new AbortController()
+    const timer = setTimeout(() => lookup.abort(), noticeTimeoutMs)
+    try {
+      const limited = await api.costLimitedWorkItemIds(lookup.signal).then(
+        (workItemIds) => workItemIds.includes(saved.run.workItemId),
+        (error: unknown) => {
+          if (error instanceof AgentTaskError) return false
+          throw error
+        },
+      )
+      if (!limited) return saved
+      // A replayed report shows the run as it was when first saved, so a run that cannot be read now
+      // gets no notice rather than a stop step that may no longer apply.
+      const current = await api.getRun(saved.run.runId, lookup.signal).catch((error: unknown) => {
+        if (error instanceof AgentTaskError) return undefined
+        throw error
+      })
+      return current?.state === 'active' ? { ...saved, costLimitNotice } : saved
+    } finally {
+      // The lookup ended, so no timer outlives the report.
+      clearTimeout(timer)
+    }
+  }
 
   /**
    * Remembers where a report key was sent, keeping only the most recent keys.
@@ -538,6 +593,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
       // While the Team does not accept new runs, nothing can be started or resumed.
       if (!settings.acceptNewRuns) return { action: 'none', task: null, blockedCount: 0, skipped: [], acceptingNewRuns: false, ...runSummary }
       const resumableStatusIds = new Set(settings.resumableStatusIds)
+      // The server refuses a new run on a task whose AI cost reached its limit (ADR 0149).
+      const costLimited = new Set(settings.costLimitedWorkItemIds)
       const skipped: { taskId: string; reason: SkippedTaskReason }[] = []
       /**
        * Records a skipped task while the report stays within its size limit.
@@ -581,6 +638,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
         // The server refuses a resume until a person checks text written outside the Workspace.
         if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
+        if (costLimited.has(task.id)) { skip(task.id, 'cost_limit_exceeded'); continue }
         const blockerReads = task.relationIds.filter((relation) => relation.startsWith('blockedBy:')).length
         if (resumeReads + 1 > maximumResumeReads) { skip(task.id, 'resume_unchecked'); break }
         const offer = await rateLimitedAsUndefined(async () => {
@@ -606,6 +664,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
         // The server rejects a start until a person checks text written outside the Workspace.
         if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
+        if (costLimited.has(task.id)) { skip(task.id, 'cost_limit_exceeded'); continue }
         if (settings.requireAcceptanceCriteria && !hasWorkItemAcceptanceCriteria(task, settings.acceptanceCriteriaFieldId)) {
           // The custom field is checked first; only then are the canonical criteria read.
           dependencyReads += 1
@@ -665,6 +724,13 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
     async report(id: string, input: AgentRunReportInput, key: string, runId?: string) {
       await owned(id)
       const rememberedKey = JSON.stringify([id, key])
+      /**
+       * Sends the report to a run's report endpoint.
+       * @param target - Run that receives the report.
+       * @returns The saved or replayed report, with the cost limit notice when the task reached its limit.
+       */
+      const reportToRun = async (target: string) =>
+        withCostLimitNotice(await api.reportRun(target, scope.instanceId, input, key, scope.assignedProjectId))
       if (runId !== undefined) {
         const run = await api.getRun(runId)
         if (run.workItemId !== id) {
@@ -674,7 +740,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
           throw new AgentTaskError('out_of_scope', 'This run belongs to a task outside the configured Project.')
         }
         rememberReportRoute(rememberedKey, { runId, implicit: false })
-        return api.reportRun(runId, scope.instanceId, input, key, scope.assignedProjectId)
+        return reportToRun(runId)
       }
       const structured = (input.kind !== undefined && input.kind !== 'progress') ||
         (input.verifications?.length ?? 0) > 0 || (input.artifacts?.length ?? 0) > 0 || input.changedFileCount !== undefined
@@ -694,7 +760,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
        */
       const sendToActiveRun = async (activeRunId: string) => {
         try {
-          return await api.reportRun(activeRunId, scope.instanceId, input, key, scope.assignedProjectId)
+          return await reportToRun(activeRunId)
         } catch (error) {
           if (structured || !(error instanceof AgentTaskError) || error.code !== 'idempotency_conflict' || error.retryable) throw error
           // Remembered first, so a retry after a transient failure of this request comes back here.
@@ -708,7 +774,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         if ('runId' in remembered) {
           return remembered.implicit
             ? sendToActiveRun(remembered.runId)
-            : api.reportRun(remembered.runId, scope.instanceId, input, key, scope.assignedProjectId)
+            : reportToRun(remembered.runId)
         }
         if (structured) throw rejectStructured()
         return { comment: await sendReportComment(id, input, key, remembered.fence) }

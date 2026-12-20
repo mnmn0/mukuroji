@@ -65,15 +65,26 @@ export type AgentTaskFilters = {
 /** Agent Run as returned by the public API. */
 export type AgentRunRecord = AgentRun
 
-/** Team Agent settings as returned by the public API, with the Project runtime policies of the Team. */
+/**
+ * Team Agent settings as returned by the public API, with the Project runtime policies of the Team
+ * and its cost-limited Work Items. AI cost amounts never reach the agent.
+ */
 export type AgentSettingsRecord =
-  Omit<AgentSettings, 'fileFailedRunsToTriage' | 'fileStalledRunsToTriage' | 'notifyAssigneeOfRunEvents' | 'artifactRepositories'> & {
+  Omit<
+    AgentSettings,
+    'fileFailedRunsToTriage' | 'fileStalledRunsToTriage' | 'notifyAssigneeOfRunEvents' | 'artifactRepositories' | 'workItemCostLimitMicroUsd'
+  > & {
     /**
      * Runtimes each Project allows, per Project ID the credential can view. A Project that is
      * absent allows every runtime; a listed Project rejects any other runtime with
      * `runtime_not_allowed`.
      */
     projectAllowedRuntimes: Record<string, AgentRunRuntime[]>
+    /**
+     * Tasks whose AI cost reached their limit (ADR 0149); starting, resuming, or taking over a run on
+     * them fails with `cost_limit_exceeded`. Empty from a server older than the limit.
+     */
+    costLimitedWorkItemIds: string[]
   }
 
 /** Input that claims a task for this agent instance. */
@@ -249,9 +260,10 @@ export interface AgentWorkItemApi {
   /**
    * Reads one run.
    * @param runId - Run identifier.
+   * @param signal - Gives the read up once aborted, for a caller that bounds its own wait for it.
    * @returns The run.
    */
-  getRun(runId: string): Promise<AgentRunRecord>
+  getRun(runId: string, signal?: AbortSignal): Promise<AgentRunRecord>
   /**
    * Extends a run lease.
    * @param runId - Run identifier.
@@ -273,6 +285,12 @@ export interface AgentWorkItemApi {
    * @returns Current settings or the defaults.
    */
   agentSettings(): Promise<AgentSettingsRecord>
+  /**
+   * Reads only the Team's tasks whose AI cost reached their limit (ADR 0149), without the run settings.
+   * @param signal - Gives the read up once aborted, for a caller that bounds its own wait for it.
+   * @returns Task IDs; empty from a server older than the limit or the agent context.
+   */
+  costLimitedWorkItemIds(signal?: AbortSignal): Promise<string[]>
   /**
    * Reads the acceptance criteria of a task.
    * @param id - Task ID.

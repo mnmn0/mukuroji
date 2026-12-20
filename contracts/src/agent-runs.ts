@@ -53,6 +53,28 @@ export const AGENT_SETTINGS_MAX_RESUMABLE_STATUSES = 50
 /** Maximum UTF-8 size in bytes of one agent brief. */
 export const AGENT_SETTINGS_BRIEF_MAX_BYTES = 16 * 1024
 
+/** Largest AI cost limit per Work Item a Team may set, in millionths of US dollars (1,000,000 USD). */
+export const AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD = 1_000_000_000_000
+
+/**
+ * Step of an AI cost limit per Work Item, in millionths of US dollars (one cent). Limits are whole
+ * cents so the Web form, which edits dollars with two decimals, can show any stored limit unchanged.
+ */
+export const AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD = 10_000
+
+/**
+ * Reports whether a value is a valid AI cost limit per Work Item.
+ *
+ * @param value - Untrusted value.
+ * @returns Whether the value is a positive whole number of cents, in millionths of US dollars,
+ * no larger than {@link AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.
+ */
+export function isWorkItemCostLimitMicroUsd(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 &&
+    value <= AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD &&
+    value % AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD === 0
+}
+
 /**
  * Maximum number of Projects that may carry their own agent brief. MCP builds validate agent context
  * against this count, so raising it needs an MCP API revision that older builds are told to update
@@ -87,6 +109,7 @@ export const AGENT_RUN_PROBLEM_REASONS = [
   'not_ready',
   'not_resumable',
   'runtime_not_allowed',
+  'cost_limit_exceeded',
 ] as const
 
 /** Stable Agent Run fence reason carried in a problem violation code. */
@@ -647,6 +670,12 @@ export type AgentSettings = {
    * `owner/repo` paths. Empty means any repository the Workspace connector can read.
    */
   artifactRepositories: string[]
+  /**
+   * AI cost limit of each Work Item in millionths of US dollars (ADR 0149). Once the estimated cost
+   * of a Work Item's runs reaches it, starting, resuming, or taking over a run on that Work Item fails
+   * with `cost_limit_exceeded`; active runs keep going. Absent means no limit.
+   */
+  workItemCostLimitMicroUsd?: number
   /** Whether another instance of the same assignee may take over a stalled run. */
   allowTakeoverAfterLeaseExpiry: boolean
   /**
@@ -735,7 +764,8 @@ export type UpdateWorkspaceAgentDefaultsRequest = {
 
 /**
  * Response of the Web `GET` and `PUT /api/teams/:teamId/agent-settings`: the Team's settings and
- * whether the caller may change them.
+ * whether the caller may change them. `workItemCostLimitMicroUsd` is returned only when `canManage`
+ * is true, because it is an amount (ADR 0149).
  */
 export type TeamAgentSettingsResponse = AgentSettings & {
   /** Whether the caller may save the Team's Agent settings; the panel is read-only otherwise. */
@@ -785,6 +815,15 @@ export type AgentContext = {
    * `runtime_not_allowed`.
    */
   projectAllowedRuntimes: Record<string, AgentRunRuntime[]>
+  /**
+   * Work Items of the Team whose AI cost reached their limit (ADR 0149). Starting, resuming, or taking
+   * over a run on them fails with `cost_limit_exceeded` until a manager raises the limit. Like
+   * {@link AgentContext.projectBriefs}, only Work Items of Projects the caller can view, and those
+   * without a Project, are listed. Amounts are never included. The list is advisory and holds at most
+   * 1,000 IDs, and only as many as keep the whole JSON response within 2 MiB less 64 KiB: when the marks or a marked Work Item's Project cannot be read, for any reason or within
+   * 3 seconds, it is empty and the context still answers; starting, resuming, and taking over still refuse a Work Item whose cost reached its limit.
+   */
+  costLimitedWorkItemIds: string[]
 }
 
 /** Request body that replaces the Team Agent settings. */
@@ -822,6 +861,11 @@ export type UpdateAgentSettingsRequest = {
   acceptNewRuns?: boolean
   /** Repositories whose pull requests are verified; omitted means none listed, so any readable repository. */
   artifactRepositories?: string[]
+  /**
+   * AI cost limit of each Work Item in millionths of US dollars. `null` removes the limit; omitted
+   * keeps the saved one, so a client that does not know the field cannot remove it (ADR 0149).
+   */
+  workItemCostLimitMicroUsd?: number | null
 }
 
 /** Newest Agent Runs of one Work Item for the Web application. */

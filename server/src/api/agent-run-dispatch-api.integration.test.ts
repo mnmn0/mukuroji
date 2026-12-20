@@ -10,6 +10,7 @@ import {
   createAgentRunCommitConflictError,
   createDefaultAgentSettings,
   readStartAgentRunRequest,
+  type WorkItemGeneration,
 } from '../modules/agent-runs'
 import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
@@ -45,6 +46,12 @@ const workspaceId = 'user#demo@example.com'
 const headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' }
 const optionsUrl = 'http://localhost/api/teams/core-team/work-items/task-1/agent-runs/dispatch-options'
 const dispatchesUrl = 'http://localhost/api/teams/core-team/work-items/task-1/agent-runs/dispatches'
+
+/**
+ * Creation generation of `task-1` as the fake Project clients return it: the creation time and the key
+ * that together name one creation under a reusable Work Item ID (ADR 0149).
+ */
+const workItemGeneration: WorkItemGeneration = { createdAt: '2026-06-08T00:00:00.000Z', key: 'CORE-1' }
 
 /**
  * Builds a repository link of the Workspace.
@@ -326,6 +333,7 @@ function seedActiveRun(store: InMemoryAgentRunStore): void {
     directoryId: workspaceId,
     teamId: 'core-team',
     workItemId: 'task-1',
+    workItemGeneration,
     assigneeUserId: 'demo@example.com',
     start: readStartAgentRunRequest({
       expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop',
@@ -1907,10 +1915,10 @@ describe('Agent dispatch', () => {
     const { store, sent } = configureDispatch()
     const teamIssues = getTestAppDependencies().workItems.teamIssues
     const getTeamIssueDetail = teamIssues.getTeamIssueDetail
-    let read: { revision: number, createdAt: string } | undefined
+    let read: { revision: number, createdAt: string, key?: string } | undefined
     teamIssues.getTeamIssueDetail = async (...args) => {
       const detail = await getTeamIssueDetail(...args)
-      read ??= { revision: detail.issue.revision, createdAt: detail.issue.createdAt }
+      read ??= { revision: detail.issue.revision, createdAt: detail.issue.createdAt, ...(detail.issue.key === undefined ? {} : { key: detail.issue.key }) }
       return detail
     }
     // The successor has the same Team, ID, and revision; only its creation time differs. The commit
@@ -1938,13 +1946,15 @@ describe('Agent dispatch', () => {
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
     expect(sent).toHaveLength(0)
-    // Both must match what the decision read: a check that passed on either one alone would let the
-    // successor through.
+    // Every half must match what the decision read: a check that passed on the revision alone, or on
+    // the creation time alone, would let the successor through.
     expect(read).toBeDefined()
-    expect(workItemCheck?.ConditionExpression).toBe('revision = :expectedRevision AND createdAt = :expectedCreatedAt')
+    expect(workItemCheck?.ConditionExpression)
+      .toBe('revision = :expectedRevision AND createdAt = :expectedCreatedAt AND #key = :expectedKey')
     expect(workItemCheck?.ExpressionAttributeValues).toEqual({
       ':expectedRevision': read?.revision,
       ':expectedCreatedAt': read?.createdAt,
+      ':expectedKey': read?.key,
     })
   })
 })
