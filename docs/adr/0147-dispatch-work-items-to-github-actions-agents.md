@@ -192,8 +192,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
     - sign-in の group（system administrator と、Enterprise の権限が対応づける directory group）は identity provider にあり、
       table の行ではないので書き込みの条件にできない。key を書いた後で group を読み直し、変わっていれば発行資格を決め直す。
       資格がなくなっていれば key を返さずに失効させ、その理由（`member-inactive` / `personal-credentials-disabled`）にする。
-      読み直しより後の group の変更は、交換が済んだ後の変更と同じ扱いになる。失効に失敗しても secret は応答に出ないので
-      key は使えず、6 時間で切れる。
+      group や資格の読み直し自体が失敗したときも key を返さずに失効させ、`503` にする。どちらも secret を渡していない key を
+      残さないためで、後の渡し直しは新しい key を作るだけで前の key に触れない。読み直しより後の group の変更は、交換が済んだ
+      後の変更と同じ扱いになる。失効は一度だけ試み、失敗すれば log に書く。そのときも secret は応答に出ないので誰も使えないが、
+      key は 6 時間後に切れるまで active のまま一覧に残る。
     - key の名前は `GitHub agent <Work Item key>`（key のない Work Item は `dispatchId`）。応答は `Cache-Control: no-store` で、
       token は log にも audit にも書かない。
     - Software factory を外した deploy では既存の gate が `503` で断り、GitHub App のない deploy は webhook と同じく `404` にする。

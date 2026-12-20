@@ -140,7 +140,14 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   const issue = checked.issue
   const expiresAt = new Date(now.getTime() + AGENT_DISPATCH_CREDENTIAL_HOURS * 3_600_000).toISOString()
   const issued = await issuePersonalApiKey(dispatch, checked, expiresAt)
-  await requireSameSignInGroupsAfterIssue(dispatch, checked, issued.apiKey.id)
+  try {
+    await requireSameSignInGroupsAfterIssue(dispatch, checked)
+  } catch (error) {
+    // The secret is never handed out when the post-write check refuses or fails, so the key is
+    // revoked rather than left active and unreachable until it expires.
+    await revokeWithheldApiKey(dispatch, issued.apiKey.id)
+    throw error
+  }
   const projectId = issue.assignedProjectId
   return {
     token: issued.secret,
@@ -370,29 +377,39 @@ function createDispatcherCredentialConditionChecks(
 }
 
 /**
- * Reads the dispatcher's sign-in groups again after the key is written and withholds the key when
- * a change to them removed the eligibility. The groups (system administrator, and the directory
- * groups Enterprise grants map) live in the identity provider, outside any table, so they cannot be
- * a condition of the write. A change after this read is the same as one after a finished exchange.
+ * Reads the dispatcher's sign-in groups again after the key is written and refuses when a change to
+ * them removed the eligibility. The groups (system administrator, and the directory groups
+ * Enterprise grants map) live in the identity provider, outside any table, so they cannot be a
+ * condition of the write. A change after this read is the same as one after a finished exchange.
+ * The caller revokes the key whenever this throws.
  *
  * @param dispatch - Consumed dispatch.
  * @param checked - What the checks read.
- * @param apiKeyId - Key just written.
- * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` naming the reason, after revoking
- *   the key, when the dispatcher is no longer eligible.
+ * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` naming the reason when the
+ *   dispatcher is no longer eligible; a failed read rethrows its error.
  */
 async function requireSameSignInGroupsAfterIssue(
   dispatch: StoredAgentDispatch,
   checked: DispatcherCredentialCheck,
-  apiKeyId: string,
 ): Promise<void> {
   const groups = await authenticationDependencies.cognito.getUserGroups(checked.principal.userKey)
   const before = new Set(checked.principal.groups)
   if (groups.length === before.size && groups.every((group) => before.has(group))) return
   const eligibility = await resolveDispatcherEligibility(dispatch)
   if (!('forbiddenReason' in eligibility) && eligibility.eligibility === 'eligible') return
-  // The secret is never returned, so the key is unusable even if revoking it fails; revoking keeps
-  // the member's key list clean.
+  throw createAgentDispatchExchangeForbiddenError(
+    'forbiddenReason' in eligibility ? eligibility.forbiddenReason : 'personal-credentials-disabled',
+  )
+}
+
+/**
+ * Revokes a key whose secret the exchange withheld. Revoking is best effort: a failure is logged and
+ * the key, whose secret no one received, stays active until it expires.
+ *
+ * @param dispatch - Consumed dispatch.
+ * @param apiKeyId - Key to revoke.
+ */
+async function revokeWithheldApiKey(dispatch: StoredAgentDispatch, apiKeyId: string): Promise<void> {
   await developerPlatformDependencies.apiKeys.revokeApiKey({
     workspaceId: dispatch.directoryId,
     apiKeyId,
@@ -405,9 +422,6 @@ async function requireSameSignInGroupsAfterIssue(
       error: error instanceof Error ? error.name : 'unknown',
     }))
   })
-  throw createAgentDispatchExchangeForbiddenError(
-    'forbiddenReason' in eligibility ? eligibility.forbiddenReason : 'personal-credentials-disabled',
-  )
 }
 
 /**
