@@ -179,9 +179,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       `exchanged` のまま戻さず、member は claim が切れてから渡し直す。
     - 確かめてから key を書くまでの間の変更も拾う。Workspace の policy は key の書き込みと同じ transaction の条件にし、その
       条件で書き込みが負けて policy が個人 API key を止めていれば `personal-credentials-disabled` にする。assignee は key を
-      書いた後で Work Item を強整合で読み直し、dispatcher でなくなっていれば key を返さずに失効させて `not-assignee` にする。
-      key を書く前に終わった担当替えはこの読み直しで見えるので、workflow が key を受け取るのは発行の時点で dispatcher が
-      assignee だったときだけで、それより後の担当替えは交換が済んだ後の担当替えと同じ扱いになる。Work Item は別 module の
+      書いた後で Work Item を強整合で読み直し、確かめたときと revision・作成時刻が違うか dispatcher が assignee でなければ、key を
+      返さずに失効させて `not-assignee` にする。key を書く前に終わった変更は、担当を外して戻した場合も revision が進むので
+      この読み直しで見える。workflow が key を受け取るのは、確かめた Work Item が発行の時点でも変わっていなかったときだけで、
+      それより後の変更は交換が済んだ後の変更と同じ扱いになる。Work Item は別 module の
       table なので、Developer Platform の書き込みの条件には入れない。失効に失敗しても secret は応答に出ないので key は使えず、
       6 時間で切れる。
     - key の名前は `GitHub agent <Work Item key>`（key のない Work Item は `dispatchId`）。応答は `Cache-Control: no-store` で、

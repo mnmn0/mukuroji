@@ -627,7 +627,7 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
 | `200` | `token`（`MUKUROJI_MCP_TOKEN`）、`expiresAt`、`mcp`（`url`・`teamId`・`assigneeId`・`projectId`・`runtime` `claude-code`・`agentName` `github-actions`・`instanceId` = `dispatchId`）、`workItem`（`id`・`key`） |
 | `400 InvalidAgentTokenExchange` | token は正しいが body が `{ teamId, dispatchId }` の形でない |
 | `401 AgentTokenExchangeRejected` | token が不正、dispatch がない、repository や event が違う、`dispatched` でない、期限を過ぎた。どれも同じ応答にし、理由は server の log にだけ書く |
-| `403 AgentTokenExchangeForbidden` | dispatch は消費したが、`reason`（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）のため key を渡さない。確かめてから key を書くまでに policy が個人 API key を止めたときや、担当替えがあったとき（key は失効させる）も同じ。member は claim が切れてから渡し直す |
+| `403 AgentTokenExchangeForbidden` | dispatch は消費したが、`reason`（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）のため key を渡さない。確かめてから key を書くまでに policy が個人 API key を止めたときや、Work Item が変わったとき（担当を外して戻した場合も含む。key は失効させる）も同じ。member は claim が切れてから渡し直す |
 | `404 GitHubAppNotConfigured` | deploy に GitHub App がない |
 | `413` | body が 1 KiB を超える |
 | `503` | Software factory を外した deploy（`SoftwareFactoryNotDeployed`）、origin がない deploy や、token の鍵が使えないとき（`AgentTokenExchangeUnavailable`）。GitHub の鍵を読み直せなくても前に読めた鍵は使い続けるので、`503` になるのは token の鍵を一度も読めていないか、最後に読めてから 1 日を過ぎたときである |
