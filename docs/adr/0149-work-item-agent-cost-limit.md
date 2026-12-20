@@ -300,8 +300,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
      収まらない数を数えた判定は印を付けず、数えている途中として扱う
      （`WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS` は 97）。
      ただし、終わった Run の費用だけで上限に届いた判定は、終わっていない Run を数えていてもその Run を一覧し直さず、
-     ConditionCheck も付けない（`counting` にもならず、印は通知を送るときの 3 件、送らないときは条件付き更新 1 件の
-     ままである）。終わった Run の行はもう
+     ConditionCheck も付けない（`counting` にもならず、印は Run の ConditionCheck を足さない決定 4 の形のまま
+     である）。終わった Run の行はもう
      変わらず、その範囲は行が持つ終了時刻で終わるので、終わっていない Run が lease より前で閉じても、その費用が
      上限を下回ることはないためである。Run が閉じて縮むのはその Run 自身の範囲だけで、確かめるべき範囲は残らない。
      Run の ConditionCheck がないので、書いている最中にその Run が閉じても transaction は取り消されず、印も通知も
@@ -406,7 +406,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    位置の保存と Project の記録で transaction になるのは世代をまたぐ書き込みだけで、ふつうの判定が通る
    「自分の世代へ書く」道は条件付き更新 1 件のままである（通知を伴う印は、自分の世代へ書くときも
    「印の更新・Work Item の ConditionCheck・通知」の 3 件の transaction で、数えた時点で終わっていなかった Run が
-   あればその ConditionCheck（決定 2）がさらに後ろに付く。通知も世代またぎも終わっていない Run もない印だけが
+   あればその ConditionCheck（決定 2）がさらに後ろに付く。ただし終わった Run の費用だけで上限に届いた判定には
+   付かない。通知も世代またぎも終わっていない Run もない印だけが
    条件付き更新 1 件）。世代をまたぐ位置の保存と
    自分の世代へ書く印が item 1 件ぶん増える分だけ書き込み容量は増えるが、印は Work Item 1 つにつき実効上限が
    上がるまで 1 回で、位置の 1 件は削除と作成をまたいだ
@@ -455,7 +456,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    同じ形に直す。通知の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ届く。その transaction には
    Work Item 行の世代の ConditionCheck も必ず入る（決定 4）ので、判定のあいだに同じ ID で作り直された Work Item の
    担当者と manager には届かない。終わった Run の費用だけで上限に届いた判定の transaction は Run の ConditionCheck を
-   持たない（決定 4）ので、書いている最中にその Run が閉じても取り消されず、通知はそのまま届く。
+   持たない（決定 2）ので、書いている最中にその Run が閉じても取り消されず、通知はそのまま届く。
    投影（`readCurrentWorkItemScope`）は Work Item が在ることと今の Project しか見ず、
    世代は見ないので、届かせないのは書き込みの側の役目である。ただし、event を書いたあと投影が読むまでのあいだに
    作り直された Work Item には届きうる。これは Work Item のほかの audit 通知と同じ窓で、ここでは閉じない。宛先の読み取りか transaction が失敗したときは印も付けず、
