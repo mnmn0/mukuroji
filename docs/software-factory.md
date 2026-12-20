@@ -599,7 +599,7 @@ audit の読み取りにも失敗していた要求は、何も記録せずに�
 | `200` | `token`（`MUKUROJI_MCP_TOKEN`）、`expiresAt`、`mcp`（`url`・`teamId`・`assigneeId`・`projectId`・`runtime` `claude-code`・`agentName` `github-actions`・`instanceId` = `dispatchId`）、`workItem`（`id`・`key`） |
 | `400 InvalidAgentTokenExchange` | token は正しいが body が `{ teamId, dispatchId }` の形でない |
 | `401 AgentTokenExchangeRejected` | token が不正、dispatch がない、repository や event が違う、`dispatched` でない、期限を過ぎた。どれも同じ応答にし、理由は server の log にだけ書く |
-| `403 AgentTokenExchangeForbidden` | dispatch は消費したが、`reason`（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）のため key を渡さない。確かめてから key を書くまでに policy が個人 API key を止めたとき、Work Item が変わったとき（担当を外して戻した場合も含む）、member の状態や role、Enterprise の権限が変わったときも、key を書かずに同じ答えを返す。member は claim が切れてから渡し直す |
+| `403 AgentTokenExchangeForbidden` | dispatch は消費したが、`reason`（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）のため key を渡さない。確かめてから key を書くまでに policy が個人 API key を止めたとき、Work Item が変わったとき（担当を外して戻した場合も含む）、member の状態や role、Enterprise の権限が変わったときも、key を書かずに同じ答えを返す。sign-in の group が変わって資格がなくなったときは、書いた key を失効させて同じ答えを返す。member は claim が切れてから渡し直す |
 | `404 GitHubAppNotConfigured` | deploy に GitHub App がない |
 | `413` | body が 1 KiB を超える |
 | `503` | Software factory を外した deploy（`SoftwareFactoryNotDeployed`）、origin がない deploy や、token の鍵が使えないとき（`AgentTokenExchangeUnavailable`）。GitHub の鍵を読み直せなくても前に読めた鍵は使い続けるので、`503` になるのは、読み直せないときに token の鍵が手元の鍵にないか、最後に読めてから 1 日を過ぎたときである。dispatch を消費した後の処理（確認の読み取り、key の発行、競合の後の読み直し）が失敗したときも `503 AgentTokenExchangeUnavailable` になるが、dispatch は `exchanged` のままなので、同じ dispatch で交換し直すと `401` になる。この場合は workflow を再実行せず、claim が切れてから（予約から 30 分）member が渡し直す |

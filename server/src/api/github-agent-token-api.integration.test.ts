@@ -401,6 +401,85 @@ describe('GitHub agent token exchange', () => {
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
 
+  test('fences the key write on the member row as read before the eligibility', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const dependencies = getTestAppDependencies()
+    const workspaceAccess = dependencies.workspace.workspaceAccess
+    const cognito = dependencies.authentication.cognito
+    const createMembership = workspaceAccess.createActiveMemberConditionCheck
+    const getUserGroups = cognito.getUserGroups
+    if (!createMembership) throw new Error('The test harness must fence memberships.')
+    const calls: string[] = []
+    const conditions: unknown[] = []
+    workspaceAccess.createActiveMemberConditionCheck = async (...args) => {
+      calls.push('membership')
+      const condition = await createMembership.apply(workspaceAccess, args)
+      conditions.push(condition?.ConditionCheck)
+      return condition
+    }
+    cognito.getUserGroups = async (...args) => {
+      calls.push('groups')
+      return getUserGroups.apply(cognito, args)
+    }
+    const createApiKey = platform.apiKeys.createApiKey.bind(platform.apiKeys)
+    let fenced: unknown[] = []
+    platform.apiKeys.createApiKey = async (request) => {
+      fenced = [...request.externalConditionChecks ?? []]
+      return createApiKey(request)
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      workspaceAccess.createActiveMemberConditionCheck = createMembership
+      cognito.getUserGroups = getUserGroups
+    }
+    expect(response.status).toBe(200)
+    // The member row is read for the fence before the eligibility reads it and the sign-in groups.
+    expect(calls[0]).toBe('membership')
+    expect(calls).toContain('groups')
+    expect(conditions).toHaveLength(1)
+    const [membership] = conditions
+    if (typeof membership !== 'object' || membership === null || !('Key' in membership)) throw new Error('Expected the member condition.')
+    expect(fenced).toContainEqual(expect.objectContaining({ key: membership.Key }))
+  })
+
+  test('withholds and revokes the key when a sign-in group change after the write removes the eligibility', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const dependencies = getTestAppDependencies()
+    const workspaceAccess = dependencies.workspace.workspaceAccess
+    const cognito = dependencies.authentication.cognito
+    const getActiveMember = workspaceAccess.getActiveMember
+    const getUserGroups = cognito.getUserGroups
+    /**
+     * Reports whether the key has been written yet.
+     *
+     * @returns Whether any personal key exists.
+     */
+    const issued = async () => (await platform.apiKeys.listPersonalApiKeys(workspaceId)).length > 0
+    // Groups the identity provider holds outside any table changed after the write; the access they
+    // gave is gone.
+    cognito.getUserGroups = async (...args) => await issued() ? ['directory-group-removed'] : getUserGroups.apply(cognito, args)
+    workspaceAccess.getActiveMember = async (...args) => {
+      const member = await getActiveMember.apply(workspaceAccess, args)
+      return member && await issued() ? { ...member, role: 'guest' } : member
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      workspaceAccess.getActiveMember = getActiveMember
+      cognito.getUserGroups = getUserGroups
+    }
+    expect(response.status).toBe(403)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'personal-credentials-disabled' })
+    expect(body.token).toBeUndefined()
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
+  })
+
   test('refuses as personal keys turned off when the key write loses to that policy change', async () => {
     const { store, platform } = configureExchange()
     seedDispatch(store)
