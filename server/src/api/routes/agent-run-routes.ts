@@ -165,7 +165,9 @@ export function registerAgentRunRoutes(routeApp: Hono): void {
     if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
     try {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
-      return c.json(await getWebWorkItemAgentCostLimit(principal, c.req.param('teamId'), c.req.param('workItemId')))
+      return c.json(await getWebWorkItemAgentCostLimit(
+        principal, c.req.param('teamId'), c.req.param('workItemId'), c.req.header('X-Correlation-Id')?.trim() || undefined,
+      ))
     } catch (error) {
       return toAgentRunErrorResponse(c, error)
     }
