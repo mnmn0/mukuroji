@@ -1,4 +1,4 @@
-import type { BulkOperation, BulkOperationPreview, BulkOperationRequest, WorkItemConfiguration } from '@mukuroji/contracts'
+import { DEFAULT_WORK_ITEM_PARENT_COMPLETION_POLICY, type BulkOperation, type BulkOperationPreview, type BulkOperationRequest, type WorkItemConfiguration } from '@mukuroji/contracts'
 import { useMemo, useState } from 'react'
 import { BulkOperationNotSentError } from '../../../bulk-operations/api/errors'
 import {
@@ -10,6 +10,7 @@ import { createMutationRequestRunner, type MutationRequestRunner } from '../../.
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { confirmParentCompletion, confirmParentCompletionInBrowser } from '../../../issues/mutations/confirmParentCompletion'
 import { getWorkItemConfiguration } from '../../../work-items/api/configuration'
+import { getWorkItemOpenChildCount } from '../../../work-items/api/hierarchy'
 import { resolveWorkflowStatusDefinition } from '../../../work-items/model/workItemDisplay'
 import type { PlanRow } from '../model/planRows'
 
@@ -140,6 +141,11 @@ export function createPlanBulkHandlers(
       const row = rows.find((candidate) => candidate.workItem.teamId === item.teamId && candidate.workItem.id === item.workItemId)
       return row ? [row.workItem] : []
     })
+    // A request sent again may target lines a changed filter now hides, whose status the plan no
+    // longer knows; their open children are still counted under the Team's policy, so a parent
+    // that left the plan is never completed without the question.
+    const hiddenItems = request.items.filter((item) => !workItems.some((workItem) =>
+      workItem.teamId === item.teamId && workItem.id === item.workItemId))
     const configurations = new Map<string, Promise<WorkItemConfiguration | undefined>>()
     /**
      * Reads a Team's configuration once per request; a read that fails leaves it unknown.
@@ -180,7 +186,19 @@ export function createPlanBulkHandlers(
         ...(asked.countOpenChildren ? { countOpenChildren: asked.countOpenChildren } : {}),
       }).then(() => counted)
     }))
-    const open = counts.filter((count): count is number | null => count !== undefined)
+    const countOpen = asked.countOpenChildren ?? getWorkItemOpenChildCount
+    const hiddenCounts = await Promise.all(hiddenItems.map(async (item): Promise<number | null | undefined> => {
+      const configuration = await readConfiguration(item.teamId)
+      const policy = configuration?.parentCompletionPolicy ?? DEFAULT_WORK_ITEM_PARENT_COMPLETION_POLICY
+      if (policy !== 'warn') return undefined
+      try {
+        const count = await countOpen(item.teamId, item.workItemId, accessToken)
+        return count === 0 ? undefined : count
+      } catch {
+        return null
+      }
+    }))
+    const open = [...counts, ...hiddenCounts].filter((count): count is number | null => count !== undefined)
     if (open.length === 0) return true
     return asked.confirm(open.reduce<number | null>((sum, count) => sum === null || count === null ? null : sum + count, 0))
   }
