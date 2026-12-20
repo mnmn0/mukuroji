@@ -167,7 +167,7 @@ export function createAgentDispatchFailureItems(
 }
 
 /**
- * Builds the write that consumes a dispatch once: the workflow's exchange moves it from
+ * Builds the writes that consume a dispatch once: the workflow's exchange moves it from
  * `dispatched` to `exchanged`. The claim row stays and expires on its own, so the Work Item is not
  * dispatched again while the agent starts its Run.
  *
@@ -175,15 +175,18 @@ export function createAgentDispatchFailureItems(
  * @param partition - Team partition of the dispatch.
  * @param dispatch - Dispatch as read.
  * @param exchangedAt - Exchange time.
- * @returns The state update, conditioned on the dispatch still being `dispatched` before its deadline.
+ * @returns The state update, conditioned on the dispatch still being `dispatched` before its deadline,
+ * then a check that the Work Item's claim still names this reservation. The exchange time is taken
+ * before the write, so the deadline alone could let an exchange that reached the table late commit
+ * after another dispatch took the expired claim.
  */
-export function createAgentDispatchExchangeItem(
+export function createAgentDispatchExchangeItems(
   tableName: string,
   partition: string,
   dispatch: StoredAgentDispatch,
   exchangedAt: Date,
-): DispatchTransactItem {
-  return {
+): DispatchTransactItem[] {
+  return [{
     Update: {
       TableName: tableName,
       Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
@@ -193,7 +196,16 @@ export function createAgentDispatchExchangeItem(
       ExpressionAttributeNames: { '#state': 'state', '#exchangedAt': 'exchangedAt', '#exchangeDeadline': 'exchangeDeadline' },
       ExpressionAttributeValues: { ':exchanged': 'exchanged', ':dispatched': 'dispatched', ':now': exchangedAt.toISOString() },
     },
-  }
+  }, {
+    ConditionCheck: {
+      TableName: tableName,
+      Key: { directoryTeamId: partition, recordKey: agentDispatchClaimRecordKey(dispatch.workItemId) },
+      // The claim's expiry comes from the reservation, so it names this reservation, not a later one.
+      ConditionExpression: '#dispatchId = :dispatchId AND #expiresAt = :expiresAt',
+      ExpressionAttributeNames: { '#dispatchId': 'dispatchId', '#expiresAt': 'expiresAt' },
+      ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId, ':expiresAt': dispatch.exchangeDeadline },
+    },
+  }]
 }
 
 /**

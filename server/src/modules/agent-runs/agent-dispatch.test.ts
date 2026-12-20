@@ -189,19 +189,35 @@ describe('in-memory dispatch store', () => {
     const sending = dispatchAt()
     store.applyTransactItems(store.createDispatchItems(sending))
     const early = new Date('2026-12-15T09:01:00.000Z')
-    expect(() => store.applyTransactItems([store.createDispatchExchangeItem(sending, early)])).toThrow(InMemoryTransactionCanceledError)
+    expect(() => store.applyTransactItems(store.createDispatchExchangeItems(sending, early))).toThrow(InMemoryTransactionCanceledError)
     store.applyTransactItems(store.createDispatchSentItems(sending, sending.repository))
     const dispatch: StoredAgentDispatch = { ...sending, state: 'dispatched' }
     const late = new Date('2026-12-15T09:30:00.000Z')
-    expect(() => store.applyTransactItems([store.createDispatchExchangeItem(dispatch, late)])).toThrow(InMemoryTransactionCanceledError)
+    expect(() => store.applyTransactItems(store.createDispatchExchangeItems(dispatch, late))).toThrow(InMemoryTransactionCanceledError)
 
     const exchangedAt = new Date('2026-12-15T09:05:00.000Z')
-    store.applyTransactItems([store.createDispatchExchangeItem(dispatch, exchangedAt)])
+    store.applyTransactItems(store.createDispatchExchangeItems(dispatch, exchangedAt))
     expect(await store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).toEqual({
       ...dispatch, state: 'exchanged', exchangedAt: exchangedAt.toISOString(),
     })
     expect(await store.getDispatchClaim('workspace-1', 'core', 'task-1')).toMatchObject({ dispatchId: dispatch.dispatchId })
-    expect(() => store.applyTransactItems([store.createDispatchExchangeItem(dispatch, exchangedAt)])).toThrow(InMemoryTransactionCanceledError)
+    expect(() => store.applyTransactItems(store.createDispatchExchangeItems(dispatch, exchangedAt))).toThrow(InMemoryTransactionCanceledError)
+  })
+
+  test('does not exchange a dispatch whose expired claim another dispatch took, even with an earlier exchange time', async () => {
+    const store = new InMemoryAgentRunStore()
+    const sending = dispatchAt()
+    store.applyTransactItems(store.createDispatchItems(sending))
+    store.applyTransactItems(store.createDispatchSentItems(sending, sending.repository))
+    const dispatch: StoredAgentDispatch = { ...sending, state: 'dispatched' }
+    // Another dispatch of the same Work Item reserved after this one's claim expired.
+    const later = dispatchAt({ dispatchId: 'dsp_00000000000000000000000000000009' }, new Date(Date.parse(dispatch.exchangeDeadline) + 1_000))
+    store.applyTransactItems(store.createDispatchItems(later))
+
+    // The exchange read the dispatch, and took its time, before its deadline.
+    const exchangedAt = new Date(Date.parse(dispatch.exchangeDeadline) - 1_000)
+    expect(() => store.applyTransactItems(store.createDispatchExchangeItems(dispatch, exchangedAt))).toThrow(InMemoryTransactionCanceledError)
+    expect(await store.getDispatch('workspace-1', 'core', dispatch.dispatchId)).toMatchObject({ state: 'dispatched' })
   })
 
   test('leaves a later reservation with the same ID to the request that made it', async () => {
@@ -305,7 +321,15 @@ describe('DynamoDB dispatch store', () => {
     const dispatch = dispatchAt()
     const builder = new DynamoDbAgentRunStore(createClient([]).client, 'AgentRuns')
     const exchangedAt = new Date('2026-12-15T09:05:00.000Z')
-    expect(builder.createDispatchExchangeItem(dispatch, exchangedAt).Update).toMatchObject({
+    const [exchangeUpdate, claimCheck] = builder.createDispatchExchangeItems(dispatch, exchangedAt)
+    expect(claimCheck?.ConditionCheck).toEqual({
+      TableName: 'AgentRuns',
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: expect.stringMatching(/^agent-dispatch-claim#/) },
+      ConditionExpression: '#dispatchId = :dispatchId AND #expiresAt = :expiresAt',
+      ExpressionAttributeNames: { '#dispatchId': 'dispatchId', '#expiresAt': 'expiresAt' },
+      ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId, ':expiresAt': dispatch.exchangeDeadline },
+    })
+    expect(exchangeUpdate?.Update).toMatchObject({
       TableName: 'AgentRuns',
       Key: { directoryTeamId: 'workspace-1#team#core', recordKey: `agent-dispatch#${dispatch.dispatchId}` },
       UpdateExpression: 'SET #state = :exchanged, #exchangedAt = :now',

@@ -6714,7 +6714,19 @@ export class DynamoDbDeveloperPlatformStorage extends RateLimitCapabilityStorage
                 },
               }]
             : []),
-          ...externalConditionChecks,
+          ...externalConditionChecks.map((check) => ({
+            ConditionCheck: {
+              TableName: check.tableName,
+              Key: { ...check.key },
+              ConditionExpression: check.conditionExpression,
+              ...(check.expressionAttributeNames
+                ? { ExpressionAttributeNames: { ...check.expressionAttributeNames } }
+                : {}),
+              ...(check.expressionAttributeValues
+                ? { ExpressionAttributeValues: { ...check.expressionAttributeValues } }
+                : {}),
+            },
+          })),
         ],
       }))
       return true

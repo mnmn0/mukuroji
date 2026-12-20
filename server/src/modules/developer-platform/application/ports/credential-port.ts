@@ -8,7 +8,6 @@ import type {
   PersonalCredentialPolicy,
   UpdatePersonalCredentialPolicyInput,
 } from '@mukuroji/contracts'
-import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import type { IdempotentDomainMutationRequest } from './request-control-port'
 
 /** Request used to create an API key. */
@@ -29,8 +28,23 @@ export type CreateApiKeyRequest = IdempotentDomainMutationRequest & {
   externalConditionChecks?: readonly ExternalCredentialConditionCheck[]
 }
 
-/** Transaction item another module builds to fence a credential write on a row it owns. */
-export type ExternalCredentialConditionCheck = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
+/**
+ * Condition on a row another module owns, checked in the same transaction as a credential write. It
+ * names the row and the condition the owning module built, without the storage SDK's types; the
+ * DynamoDB store turns it into a `ConditionCheck`.
+ */
+export type ExternalCredentialConditionCheck = {
+  /** Table that holds the row. */
+  tableName: string
+  /** Primary key of the row. */
+  key: Readonly<Record<string, string | number>>
+  /** Condition the row must meet. */
+  conditionExpression: string
+  /** Attribute names the condition refers to. */
+  expressionAttributeNames?: Readonly<Record<string, string>>
+  /** Attribute values the condition compares with. */
+  expressionAttributeValues?: Readonly<Record<string, string | number | boolean>>
+}
 
 /** API key creation or rotation result containing the one-time secret. */
 export type ApiKeySecretResult = {
