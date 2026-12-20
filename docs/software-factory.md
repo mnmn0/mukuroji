@@ -426,10 +426,13 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   書き込みがその次、Run の ConditionCheck はその後ろ）。
   終わった Run 行はもう変わらず、lease は heartbeat で後ろにしか動かないので、`active` なら範囲は数えたときより
   前では終わっていない。条件で弾かれたら印も通知も残らず、数えている途中として扱う（start・resume・take over は 503）。
-  終わっていない Run を数えた費用はこの transaction でしか確定しないので、transaction が失敗したか待ち時間内に
-  答えなかったときも（条件で弾かれたのかどうかが分からないので）同じく数えている途中として扱い、通知も送らない
-  （start・resume・take over は 503）。
+  終わっていない Run の分まで数えて上限に届いた費用はこの transaction でしか確定しないので、transaction が失敗したか
+  待ち時間内に答えなかったときも（条件で弾かれたのかどうかが分からないので）同じく数えている途中として扱い、
+  通知も送らない（start・resume・take over は 503）。
   すべての Run が終わっていれば範囲はもう動かず、費用は書き込みの前に確定しているので、印が書けなくても `409` で断る。
+  終わった Run の費用だけで上限に届いた判定も同じで、終わっていない Run は一覧し直さず ConditionCheck も付けない
+  （終わった Run の行はもう変わらないので、Run が閉じてもその費用は上限を下回らない）。その印は Run を fence しないので、
+  書いている最中に Run が閉じても取り消されず、通知もそのまま送られる。
   次の判定が今の範囲で数え直し、それでも上限に届いていれば印を付けて通知する。Work Item は claim を1つしか持たないので
   終わっていない Run は最新の1件だけ（引き継ぎの最中に読んだ一覧でもう1件）で、印・Work Item 行の ConditionCheck・
   通知の 3 件と合わせて transaction の 100 件には収まる
@@ -442,7 +445,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （印と位置の行、usage、最新 Run の行、Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
   位置の保存、印と通知の書き込み、印の行の Project の書き直しの失敗は 503 にしない。集計し終えて上限未満なら
   `under`、未読が残るなら `counting`、上限に届いていれば印と通知が書けたかに関わらず `409` で、失敗は warning に
-  残すだけである（「担当者への通知」）。ただし終わっていない Run を数えた費用は印の transaction が運ぶ
+  残すだけである（「担当者への通知」）。ただし終わった Run の費用だけでは上限に届かず、終わっていない Run の分まで
+  数えて届いた費用は印の transaction が運ぶ
   ConditionCheck でしか確定しないので、その transaction が失敗したか待ちきれなければ `counting` で 503 にする
   （上の印の項目）。位置が書けていなければ
   次の判定が同じところから読み直す（上の「行の保存に失敗しても判定の結果はそのまま使う」）。
@@ -475,9 +479,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証ではない。判定の前後の処理が速い request なら、
   判定が予算を使い切っても MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
   数えている途中なら 503。書けていなければ次の判定が同じところから読み直す）、印を
-  待ちきれなければ、すべての Run が終わっていれば費用は上限に届いたままなので `409` で断り、終わっていない Run を
-  数えていればその費用は印の transaction でしか確定しないので `counting` として 503 で断る
-  （確かめられた書き込みだけを「新しく付いた印」とする）。
+  待ちきれなければ、すべての Run が終わっているか、終わった Run の費用だけで上限に届いていれば、費用は上限に
+  届いたままなので `409` で断り、終わっていない Run の分まで数えて届いた費用は印の transaction でしか確定しないので
+  `counting` として 503 で断る（確かめられた書き込みだけを「新しく付いた印」とする）。
   待つのをやめた書き込みは送られたままで、どれも条件付きなので後から届いても同じ行に収束する。印と通知は
   1 つの TransactWrite なので、待ったあとに届いても通知は 1 回だけ。期限の近くで上限に届いた 409 は、この
   待ちのぶんだけ期限より遅れて返ることがある。Run の一覧自体は索引の page 10 回と
@@ -814,10 +818,14 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   Work Item・印の `reachedAt` の hash から決め、金額を入れない。宛先は key から決まる event ID を読めるので、
   金額を key に入れると hash の総当たりで上限が分かるためである。同じ Work Item の別の印が同じミリ秒に付くと key が
   重なり、後の印は event の書き込みで止まって次の判定で付く。通知、title、summary、metadata にも金額を入れない。宛先の読み取りや
-  transaction が失敗したときは印も付けず、金額なしの warning を残す。すべての Run が終わっていれば判定は「届いた」と
-  して start・resume・take over を `409 cost_limit_exceeded` のまま断り、終わっていない Run を数えた費用は
+  transaction が失敗したときは印も付けず、金額なしの warning を残す。すべての Run が終わっているか、終わった Run の
+  費用だけで上限に届いていれば判定は「届いた」と
+  して start・resume・take over を `409 cost_limit_exceeded` のまま断り、終わった Run の費用だけでは上限に届かず、
+  終わっていない Run の分まで数えて届いた費用は
   この transaction の ConditionCheck でしか確定しないので「数えている途中」として 503 で断る（上の印の項目）。
   report はどちらも失敗させない。次の判定で印と通知をやり直す。
+  終わった Run の費用だけで上限に届いた判定の transaction は Run の ConditionCheck を持たないので、書いている最中に
+  その Run が閉じても取り消されず、印と通知はそのまま残る。
   呼び出しは認証済み request の中なので、Workspace が active であることは request の認証で確かめる。
 - Automation trigger、Update Feed の entry、外部 chat 向けの report 要約 renderer は作らない。
   Automation は status と comment の trigger で足り、Update Feed は Project の status report の
