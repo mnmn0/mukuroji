@@ -752,7 +752,7 @@ Run を始めて閉じる。
    `dispatchId` だけで、credential は入れない。
 3. workflow は Actions の OIDC token と `dispatchId` を、dispatcher の個人 API key（6 時間）と MCP の設定に 1 回だけ引き換える
    （後続の変更で追加する）。
-4. agent は `start_task` で Run を始める。assignee の一致、Ready、runtime policy、claim の fence はそのまま効く。
+4. agent は `start_task` で Run を始める。assignee の一致、Ready、runtime policy、claim の fence、Work Item ごとの AI 費用上限（ADR 0149）はそのまま効く。
 
 渡せない理由は次の順に調べ、最初に当たったものを返す（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）。
 
