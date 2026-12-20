@@ -626,7 +626,7 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
 | --- | --- |
 | `200` | `token`（`MUKUROJI_MCP_TOKEN`）、`expiresAt`、`mcp`（`url`・`teamId`・`assigneeId`・`projectId`・`runtime` `claude-code`・`agentName` `github-actions`・`instanceId` = `dispatchId`）、`workItem`（`id`・`key`） |
 | `400 InvalidAgentTokenExchange` | token は正しいが body が `{ teamId, dispatchId }` の形でない |
-| `401 AgentTokenExchangeRejected` | token が不正、dispatch がない、repository や event が違う、`dispatched` でない、期限を過ぎた。どれも同じ応答にし、理由は server の log にだけ書く |
+| `401 AgentTokenExchangeRejected` | token が不正、dispatch がない、repository や event が違う、`dispatched` でない、期限を過ぎた。消費の後、key を書く前に予約の期限が過ぎ、後の予約が claim を取ったとき（dispatch は `exchanged` のまま、key は書かない）も同じ。どれも同じ応答にし、理由は server の log にだけ書く |
 | `403 AgentTokenExchangeForbidden` | dispatch は消費したが、`reason`（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）のため key を渡さない。確かめてから key を書くまでに policy が個人 API key を止めたとき、Work Item が変わったとき（担当を外して戻した場合も含む）、member の状態や role、Enterprise の権限が変わったときも、key を書かずに同じ答えを返す。sign-in の group が変わって資格がなくなったときは、書いた key の失効を試みて同じ答えを返す。失効に失敗しても secret は返さないが、key は期限（6 時間）まで active のまま残り得る。確かめ直しても資格が残り Work Item も変わっていない競合（role が変わったが発行資格は残るなど）は `403` ではなく `503 AgentTokenExchangeUnavailable` になる。member は claim が切れてから渡し直す |
 | `404 GitHubAppNotConfigured` | deploy に GitHub App がない |
 | `413` | body が 1 KiB を超える |

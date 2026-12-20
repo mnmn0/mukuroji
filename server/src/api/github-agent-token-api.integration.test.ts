@@ -346,6 +346,33 @@ describe('GitHub agent token exchange', () => {
     expect(requests[0]?.externalConditionChecks).toContainEqual(expect.objectContaining({
       key: expect.objectContaining({ recordKey: 'MEMBER#demo@example.com' }),
     }))
+    // So is the claim: a later reservation that takes it once this one expires stops the key.
+    const [dispatch] = [...store.state.dispatches.values()]
+    expect(requests[0]?.externalConditionChecks).toContainEqual(expect.objectContaining({
+      conditionExpression: '#dispatchId = :dispatchId AND #expiresAt = :expiresAt',
+      expressionAttributeValues: { ':dispatchId': dispatch?.dispatchId, ':expiresAt': dispatch?.exchangeDeadline },
+    }))
+  })
+
+  test('refuses the exchange when the key write loses to a later reservation that took the expired claim', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    platform.apiKeys.createApiKey = async () => {
+      // The reservation expired during the checks and another dispatch took the claim, so the
+      // write's claim condition failed.
+      for (const [claimKey, claim] of store.state.dispatchClaims) {
+        store.state.dispatchClaims.set(claimKey, {
+          ...claim, dispatchId: 'dsp_ffffffffffffffffffffffffffffffff', expiresAt: '2099-01-01T00:00:00.000Z',
+        })
+      }
+      throw new DeveloperPlatformError(409, 'DeveloperPlatformConcurrentMutation', 'Developer platform resource changed.')
+    }
+    const response = await exchange(actionsToken())
+    expect(response.status).toBe(401)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ code: 'AgentTokenExchangeRejected' })
+    expect(body.token).toBeUndefined()
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
 
   test('refuses as not the assignee when the key write loses to a Work Item change, even one undone', async () => {
@@ -579,8 +606,10 @@ describe('GitHub agent token exchange', () => {
     const failure = logged
       .filter((entry): entry is string => typeof entry === 'string' && entry.includes('Could not revoke'))
       .map((entry) => JSON.parse(entry) as Record<string, unknown>)
-    expect(failure).toEqual([expect.objectContaining({ correlationId: expect.any(String), dispatchId: expect.any(String) })])
-    expect(String(failure[0]?.correlationId).length).toBeGreaterThan(0)
+    // The exchange request's own correlation ID, which the API also answers with.
+    const correlationId = response.headers.get('X-Correlation-Id')
+    expect(correlationId).toBeTruthy()
+    expect(failure).toEqual([expect.objectContaining({ correlationId, dispatchId: expect.any(String) })])
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'active' })])
   })
 
