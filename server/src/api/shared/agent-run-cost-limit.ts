@@ -907,9 +907,10 @@ async function compareAndMarkWorkItemAgentCost(
     }),
     writeWait(),
   )
-  // A mark this check stopped waiting for may still land, and the next check places it otherwise. The
-  // Work Item is reported as marked already rather than newly marked, since only a write known to have
-  // placed the mark may announce it.
+  // A mark this check stopped waiting for may still land. When every counted run had finished, the cost
+  // is settled and the Work Item is reported as `reached` rather than `newly-reached`, since only a write
+  // known to have placed the mark may announce it; over an open range the Work Item is reported as still
+  // counting, and the next check counts again over the ranges the runs hold then.
   if (!marked.settled) {
     console.warn('The AI cost limit mark of a Work Item did not finish writing within its wait.', { correlationId })
     return { check: unconfirmedCheck }
