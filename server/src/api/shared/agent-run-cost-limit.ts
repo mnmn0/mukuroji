@@ -306,8 +306,9 @@ function startCostCheckDeadline(timeoutMs: number): CostCheckDeadline {
  * cost reached it and this check placed a new mark, the cost reached it and the mark was already
  * there, or the cost is not settled yet (`counting`): the cost read so far is under the limit but the
  * page budget or a deadline stopped the read before every run was read to its end, or the cost reached
- * the limit but the ranges of open runs kept changing, or a deadline stopped, while it was being
- * confirmed. A check that is still counting saved how far it read, so the next check reads on from there.
+ * the limit but the ranges of runs that had not finished kept narrowing, or a deadline stopped, while
+ * it was being confirmed. A check that is still counting saved how far it read, so the next check
+ * reads on from there.
  */
 export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached' | 'counting'
 
@@ -341,7 +342,7 @@ export type WorkItemAgentCostRead = {
   /**
    * Whether the cost is not settled yet: the page budget or the caller's signal stopped the read under
    * the limit before every run was read to its end, or the cost reached the limit but the ranges of runs
-   * that had no end kept changing, or the signal stopped their confirmation. The read saved how far it
+   * that had not finished kept narrowing, or the signal stopped their confirmation. The read saved how far it
    * got, so the next read goes on from there.
    */
   unfinished: boolean
