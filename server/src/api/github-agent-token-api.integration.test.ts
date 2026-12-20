@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import type { ExchangeAgentRunDispatchResponse } from '@mukuroji/contracts'
 import { InMemoryAgentRunStore, createAgentDispatch, type StoredAgentDispatch } from '../modules/agent-runs'
@@ -541,6 +541,47 @@ describe('GitHub agent token exchange', () => {
     expect(body).toMatchObject({ code: 'AgentTokenExchangeUnavailable' })
     expect(body.token).toBeUndefined()
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
+  })
+
+  test('logs the correlation ID and leaves the key unreturned when revoking the withheld key fails', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const cognito = getTestAppDependencies().authentication.cognito
+    const getUserGroups = cognito.getUserGroups
+    const revokeApiKey = platform.apiKeys.revokeApiKey
+    /**
+     * Reports whether the key has been written yet.
+     *
+     * @returns Whether any personal key exists.
+     */
+    const issued = async () => (await platform.apiKeys.listPersonalApiKeys(workspaceId)).length > 0
+    cognito.getUserGroups = async (...args) => {
+      if (await issued()) throw new Error('identity provider unavailable')
+      return getUserGroups.apply(cognito, args)
+    }
+    platform.apiKeys.revokeApiKey = async () => {
+      throw new Error('store unavailable')
+    }
+    const warn = spyOn(console, 'warn')
+    let response: Response
+    let logged: unknown[]
+    try {
+      response = await exchange(actionsToken())
+      logged = warn.mock.calls.map((call) => call[0])
+    } finally {
+      warn.mockRestore()
+      cognito.getUserGroups = getUserGroups
+      platform.apiKeys.revokeApiKey = revokeApiKey
+    }
+    expect(response.status).toBe(503)
+    const body = await response.json() as Record<string, unknown>
+    expect(body.token).toBeUndefined()
+    const failure = logged
+      .filter((entry): entry is string => typeof entry === 'string' && entry.includes('Could not revoke'))
+      .map((entry) => JSON.parse(entry) as Record<string, unknown>)
+    expect(failure).toEqual([expect.objectContaining({ correlationId: expect.any(String), dispatchId: expect.any(String) })])
+    expect(String(failure[0]?.correlationId).length).toBeGreaterThan(0)
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'active' })])
   })
 
   test('writes no key when the member row changes while the eligibility is read', async () => {

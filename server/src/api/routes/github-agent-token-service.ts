@@ -113,15 +113,12 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   const rejection = decideAgentDispatchExchange(dispatch, claims, now)
   if (rejection !== undefined || dispatch === undefined) throw createAgentDispatchExchangeRejectedError(rejection ?? 'unknown-dispatch')
 
-  const auditPut = createExchangeAuditPut(
-    input.createAuditContext(
-      { id: `github-actions:${claims.repositoryId}`, displayName: `GitHub Actions ${claims.repository}` },
-      request,
-      `agent-dispatch-exchange:${dispatch.dispatchId}`,
-    ),
-    dispatch,
-    claims,
+  const auditContext = input.createAuditContext(
+    { id: `github-actions:${claims.repositoryId}`, displayName: `GitHub Actions ${claims.repository}` },
+    request,
+    `agent-dispatch-exchange:${dispatch.dispatchId}`,
   )
+  const auditPut = createExchangeAuditPut(auditContext, dispatch, claims)
   try {
     const exchangeItems = store.createDispatchExchangeItems(dispatch, now)
     await store.commit([...exchangeItems, ...(auditPut ? [auditPut] : [])], exchangeItems.length)
@@ -145,7 +142,7 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   } catch (error) {
     // The secret is never handed out when the post-write check refuses or fails, so the key is
     // revoked rather than left active and unreachable until it expires.
-    await revokeWithheldApiKey(dispatch, issued.apiKey.id)
+    await revokeWithheldApiKey(dispatch, issued.apiKey.id, auditContext.correlationId)
     throw error
   }
   const projectId = issue.assignedProjectId
@@ -408,8 +405,9 @@ async function requireSameSignInGroupsAfterIssue(
  *
  * @param dispatch - Consumed dispatch.
  * @param apiKeyId - Key to revoke.
+ * @param correlationId - Correlation ID of the exchange request, logged with a failure.
  */
-async function revokeWithheldApiKey(dispatch: StoredAgentDispatch, apiKeyId: string): Promise<void> {
+async function revokeWithheldApiKey(dispatch: StoredAgentDispatch, apiKeyId: string, correlationId: string): Promise<void> {
   await developerPlatformDependencies.apiKeys.revokeApiKey({
     workspaceId: dispatch.directoryId,
     apiKeyId,
@@ -417,6 +415,7 @@ async function revokeWithheldApiKey(dispatch: StoredAgentDispatch, apiKeyId: str
   }).catch((error: unknown) => {
     console.warn(JSON.stringify({
       message: 'Could not revoke the withheld agent dispatch API key',
+      correlationId,
       dispatchId: dispatch.dispatchId,
       apiKeyId,
       error: error instanceof Error ? error.name : 'unknown',
