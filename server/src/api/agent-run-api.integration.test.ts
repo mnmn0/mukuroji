@@ -6202,8 +6202,9 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(marks).toBe(1)
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
     const settings = await store.getSettings(workspaceId, 'core-team')
+    const subject = { workItemId: 'task-1', generation: workItemGeneration, projectId: 'refero', assigneeUserId: 'demo@example.com' }
     await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
-      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(),
+      workspaceId, 'core-team', subject, settings, new Date(),
     ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
     expect(marks).toBe(2)
 
