@@ -332,6 +332,30 @@ describe('GitHub agent token exchange', () => {
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
   })
 
+  test('withholds the key when the Work Item was reassigned and back while the key is issued', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const teamIssues = getTestAppDependencies().workItems.teamIssues
+    const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+    teamIssues.getTeamIssueDetail = async (...args) => {
+      const detail = await getTeamIssueDetail(...args)
+      // Reassigned away and back after the check: the same assignee at a later revision.
+      const issued = (await platform.apiKeys.listPersonalApiKeys(workspaceId)).length > 0
+      return issued ? { ...detail, issue: { ...detail.issue, revision: detail.issue.revision + 2 } } : detail
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      teamIssues.getTeamIssueDetail = getTeamIssueDetail
+    }
+    expect(response.status).toBe(403)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
+    expect(body.token).toBeUndefined()
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
+  })
+
   test('refuses as personal keys turned off when the key write loses to that policy change', async () => {
     const { store, platform } = configureExchange()
     seedDispatch(store)

@@ -127,7 +127,7 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   const issue = await requireDispatcherMayReceiveCredential(dispatch)
   const expiresAt = new Date(now.getTime() + AGENT_DISPATCH_CREDENTIAL_HOURS * 3_600_000).toISOString()
   const issued = await issuePersonalApiKey(dispatch, expiresAt)
-  await requireStillAssigneeAfterIssue(dispatch, issued.apiKey.id)
+  await requireUnchangedAfterIssue(dispatch, issue, issued.apiKey.id)
   const projectId = issue.assignedProjectId
   return {
     token: issued.secret,
@@ -287,18 +287,28 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, expiresAt: str
 }
 
 /**
- * Reads the Work Item again after the key is written and withholds the key when someone else became
- * the assignee meanwhile. A reassignment that committed before the key did is seen by this strongly
- * consistent read, so the key reaches the workflow only if the dispatcher was the assignee when it
- * was issued; a later reassignment is the same as one after a successful exchange.
+ * Reads the Work Item again after the key is written and withholds the key unless the Work Item is
+ * the same revision the check read. Any change that committed between the check and the key write
+ * (a reassignment, even one later undone) moves the revision, and this strongly consistent read sees
+ * it, so the key reaches the workflow only if the Work Item the check approved was still current when
+ * the key was issued; a later change is the same as one after a successful exchange.
  *
  * @param dispatch - Consumed dispatch.
+ * @param checked - Work Item as the check read it.
  * @param apiKeyId - Key just issued.
  * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` `not-assignee` after revoking the key.
  */
-async function requireStillAssigneeAfterIssue(dispatch: StoredAgentDispatch, apiKeyId: string): Promise<void> {
+async function requireUnchangedAfterIssue(
+  dispatch: StoredAgentDispatch,
+  checked: TeamIssueResponseItem,
+  apiKeyId: string,
+): Promise<void> {
   const issue = await readWorkItem(dispatch)
-  if (issue?.assigneeUserId === dispatch.memberId) return
+  if (
+    issue?.assigneeUserId === dispatch.memberId &&
+    issue.revision === checked.revision &&
+    issue.createdAt === checked.createdAt
+  ) return
   // The secret is never returned, so the key is unusable even if revoking it fails; revoking keeps
   // the member's key list clean.
   await developerPlatformDependencies.apiKeys.revokeApiKey({
