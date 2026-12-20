@@ -899,8 +899,10 @@ type WorkItemAgentCostAddUpResult =
      * True once the cost of the runs that had finished when they were listed reached the limit without
      * any share of a run that had not. A finished run's row no longer changes, so its range stays the one
      * the cost was read over and that cost cannot fall below the limit again: the verdict is settled
-     * before any mark is written, and no open run needs fencing. False while the cost read is under the
-     * limit without a run that had not finished, the reads the budget or the deadline stopped included,
+     * before any mark is written, and no open run needs fencing. A run whose pages were not read, because
+     * the total had reached the limit before them, still adds the cost its checkpoint holds, so the reads
+     * stopping never keeps a finished run's saved cost out of this subtotal. False while the cost read is
+     * under the limit without a run that had not finished, the reads the budget or the deadline stopped included,
      * which only leaves more of them for the next read, and false for a read for display, whose limit no
      * cost reaches.
      */
@@ -1059,7 +1061,11 @@ async function addUpWorkItemAgentCost(
       (previous.bucketStart < range.until || coversWorkItemAgentCostRunRange(previous, range))
       ? previous
       : undefined
-    if (costMicroUsd >= limitMicroUsd) return checkpoint
+    // The cost a kept checkpoint holds is counted even once the total reached the limit: it is already
+    // read, so counting it asks for no page, and leaving it out would keep a finished run's share out of
+    // `finishedCostMicroUsd`, which decides whether the verdict is settled before any mark is written. A
+    // Work Item whose checkpoints were saved under a higher limit would otherwise be answered as still
+    // counting, though the runs that had finished reached the lowered limit between them (ADR 0149).
     let runCostMicroUsd = checkpoint?.costMicroUsd ?? 0
     countCost(run, runCostMicroUsd)
     if (costMicroUsd >= limitMicroUsd) return checkpoint
