@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { AUTOMATION_SCHEMA_VERSION, type BulkOperationRequest } from '@mukuroji/contracts'
+import { AUTOMATION_SCHEMA_VERSION, BULK_OPERATION_MAX_ITEMS, type BulkOperation, type BulkOperationRequest } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   BulkOperationToolbar,
@@ -293,6 +293,37 @@ describe('BulkOperationToolbar', () => {
     expect(html).not.toContain('Undo succeeded items')
   })
 
+  test('offers a settling re-send only for a running operation with nothing left to resume', () => {
+    const t = createTranslator('en')
+    const settledItems = partialOperation.items.map((item) => ({
+      ...item,
+      errorCode: undefined,
+      errorMessage: undefined,
+      retryable: false,
+      status: 'succeeded' as const,
+      undoable: true,
+    }))
+    const finishing = { ...partialOperation, items: settledItems, status: 'running' as const }
+    const render = (operation: BulkOperation, offered: boolean) =>
+      renderToStaticMarkup(
+        <BulkOperationResultPanel
+          operation={operation}
+          t={t}
+          onClose={() => undefined}
+          onConfirmRunning={offered ? () => undefined : undefined}
+          onResume={() => undefined}
+          onUndo={() => undefined}
+        />,
+      )
+
+    expect(render(finishing, true)).toContain('Check the result again')
+    expect(render(finishing, true)).not.toContain('Undo succeeded items')
+    expect(render(finishing, false)).not.toContain('Check the result again')
+    expect(render(runningOperation, true)).not.toContain('Check the result again')
+    expect(render({ ...finishing, status: 'succeeded' }, true))
+      .not.toContain('Check the result again')
+  })
+
   test('does not offer undo when only a failed item is marked undoable', () => {
     const mismatchedUndoOperation = {
       ...partialOperation,
@@ -318,6 +349,7 @@ describe('BulkOperationToolbar', () => {
   test('exposes assign beside move and archive as a canonical bulk entrance', () => {
     const html = renderToStaticMarkup(
       <BulkOperationToolbar
+        projectOptions={[{ id: 'project-2', label: 'Project 2' }]}
         selectedItems={selections.slice(0, 2)}
         t={createTranslator('en')}
         visibleItems={selections}
@@ -337,6 +369,64 @@ describe('BulkOperationToolbar', () => {
     expect(html).toContain('Assign Work Item')
     expect(html).toContain('Bulk archive')
     expect(html).not.toContain('<option value="assigneeUserId">')
+  })
+
+  test('does not send more Work Items than the server takes in one change', () => {
+    const many: BulkOperationSelection[] = Array.from({ length: BULK_OPERATION_MAX_ITEMS + 1 }, (_, index) => ({
+      expectedRevision: 1,
+      label: `Item ${index}`,
+      selectionKey: `refero:core-team:item-${index}`,
+      teamId: 'core-team',
+      workItemId: `item-${index}`,
+    }))
+    const render = (selected: BulkOperationSelection[]) => renderToStaticMarkup(
+      <BulkOperationToolbar
+        selectedItems={selected}
+        t={createTranslator('en')}
+        taskActionRequest={{ actionId: 'archive', projectId: 'refero', requestId: 1 }}
+        visibleItems={many}
+        workspaceId="workspace-1"
+        onApply={async () => partialOperation}
+        onPreview={async () => ({
+          action: { archived: true, type: 'archive' },
+          canApply: true,
+          items: [],
+          operationToken: 'preview-token',
+        })}
+        onVisibleSelectionChange={() => undefined}
+      />,
+    )
+
+    const tooMany = render(many)
+    expect(tooMany).toContain('data-testid="bulk-too-many"')
+    expect(tooMany).toContain(`Up to ${BULK_OPERATION_MAX_ITEMS} Work Items can be changed at once.`)
+    expect(tooMany).toMatch(/<button[^>]*disabled=""[^>]*>Review changes<\/button>/)
+    const atLimit = render(many.slice(0, BULK_OPERATION_MAX_ITEMS))
+    expect(atLimit).not.toContain('data-testid="bulk-too-many"')
+    expect(atLimit).not.toMatch(/<button[^>]*disabled=""[^>]*>Review changes<\/button>/)
+  })
+
+  test('hides bulk move when no destination Project is offered', () => {
+    const html = renderToStaticMarkup(
+      <BulkOperationToolbar
+        selectedItems={selections.slice(0, 2)}
+        t={createTranslator('en')}
+        visibleItems={selections}
+        workspaceId="workspace-1"
+        onApply={async () => partialOperation}
+        onPreview={async () => ({
+          action: { archived: true, type: 'archive' },
+          canApply: true,
+          items: [],
+          operationToken: 'preview-token',
+        })}
+        onVisibleSelectionChange={() => undefined}
+      />,
+    )
+
+    expect(html).not.toContain('Bulk move')
+    expect(html).toContain('Bulk edit')
+    expect(html).toContain('Bulk archive')
   })
 
   test('uses a keyed canonical request as the initial toolbar action', () => {
@@ -377,6 +467,7 @@ describe('BulkOperationToolbar', () => {
 
     const deniedHtml = renderToStaticMarkup(
       <BulkOperationToolbar
+        projectOptions={[{ id: 'project-2', label: 'Project 2' }]}
         selectedItems={selections.slice(0, 2)}
         t={createTranslator('en')}
         visibleItems={selections}

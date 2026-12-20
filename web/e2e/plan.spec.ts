@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import {
+  AUTOMATION_SCHEMA_VERSION,
   createDefaultDueDateWorkItemSchedule,
   createDefaultUnscheduledWorkItemSchedule,
   type CanonicalWorkItem,
@@ -684,4 +685,269 @@ test('Issue #866: drops a calendar move when a reload brings another version of 
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
   expect(changes.previews).toHaveLength(0)
+})
+
+test('Issue #866: selects lines and changes their priority together after a preview', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = structuredClone(workItems)
+  const listQueries = await mockWorkspace(page, served)
+  const requests: { path: string; body: unknown }[] = []
+  /**
+   * Lists the Work Items a bulk request names.
+   *
+   * @param body - Bulk request body.
+   * @returns Team, Work Item, and revision of each target.
+   */
+  const readItems = (body: unknown) => {
+    if (typeof body !== 'object' || body === null || !('items' in body) || !Array.isArray(body.items)) throw new Error('Bulk request has no items.')
+    return body.items.map((item: unknown) => {
+      if (typeof item !== 'object' || item === null || !('workItemId' in item) || !('expectedRevision' in item)) throw new Error('Bulk item is incomplete.')
+      return { expectedRevision: item.expectedRevision, teamId: 'core-team', workItemId: item.workItemId }
+    })
+  }
+  await page.route(/\/api\/bulk-operations\/preview$/u, (route) => {
+    const body: unknown = route.request().postDataJSON()
+    requests.push({ path: 'preview', body })
+    return route.fulfill({
+      json: {
+        action: { type: 'edit', patch: { priority: 'high' } },
+        canApply: true,
+        items: readItems(body).map((item) => ({ ...item, retryable: false, status: 'ready', undoable: false })),
+        operationToken: 'preview-1',
+      },
+    })
+  })
+  await page.route(/\/api\/bulk-operations$/u, (route) => {
+    const body: unknown = route.request().postDataJSON()
+    requests.push({ path: 'apply', body })
+    const items = readItems(body)
+    for (const item of items) {
+      const target = served.find((workItem) => workItem.id === item.workItemId)
+      if (target) Object.assign(target, { priority: 'high', revision: target.revision + 1 })
+    }
+    return route.fulfill({
+      json: {
+        action: { type: 'edit', patch: { priority: 'high' } },
+        actorMemberKey: 'demo@example.com',
+        createdAt: '2026-12-03T01:00:00.000Z',
+        id: 'bulk-operation-1',
+        items: items.map((item) => ({ ...item, resultingRevision: item.expectedRevision + 1, retryable: false, status: 'succeeded', undoable: true })),
+        revision: 1,
+        schemaVersion: AUTOMATION_SCHEMA_VERSION,
+        status: 'succeeded',
+        updatedAt: '2026-12-03T01:00:01.000Z',
+        workspaceId: 'workspace-demo',
+      },
+    })
+  })
+  await page.goto('/teams/core-team/tasks')
+
+  const rows = page.getByTestId('plan-rows').locator('li')
+  await expect(rows).toHaveCount(3)
+  const toolbar = page.getByTestId('bulk-operation-toolbar')
+  await expect(toolbar).toContainText('一括操作するタスクを選択してください。')
+  await rows.filter({ hasText: 'Design the plan screen' }).getByTestId('plan-row-select').check()
+  await rows.filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-select').check()
+  await expect(page.getByTestId('bulk-selected-count')).toHaveText('2件を選択中')
+  // Someone else changes a selected line and the plan is read again: the selection keeps the
+  // revision it was made at, so the server can report the conflict.
+  const design = served.find((workItem) => workItem.id === 'design')
+  const selectedRevision = design?.revision
+  if (design) design.revision += 5
+  const beforeReload = listQueries.length
+  await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
+  await expect.poll(() => listQueries.length).toBeGreaterThan(beforeReload)
+
+  await toolbar.getByRole('combobox', { name: '変更する項目' }).selectOption('priority')
+  await toolbar.getByRole('combobox', { name: '変更後の値' }).selectOption('high')
+  await toolbar.getByRole('button', { name: '変更内容を確認', exact: true }).click()
+  const preview = page.getByRole('region', { name: '一括操作の事前確認' })
+  await expect(preview).toBeVisible()
+  expect(requests.at(-1)).toMatchObject({ path: 'preview', body: { action: { type: 'edit', patch: { priority: 'high' } } } })
+  expect(readItems(requests.at(-1)?.body).map((item) => item.workItemId).sort()).toEqual(['build', 'design'])
+  expect(readItems(requests.at(-1)?.body).find((item) => item.workItemId === 'design')?.expectedRevision).toBe(selectedRevision)
+
+  const reads = listQueries.length
+  await preview.getByRole('button', { name: '適用', exact: true }).click()
+  await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
+  expect(requests.at(-1)?.path).toBe('apply')
+  // The plan is read again, and the lines the change reached are no longer selected.
+  await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
+  await expect(page.getByTestId('plan-row-select').first()).not.toBeChecked()
+  await expect(page.getByTestId('plan-row-select').nth(1)).not.toBeChecked()
+  // The result and its undo survive a trip to the calendar.
+  await page.getByTestId('plan-layout-calendar').click()
+  await expect(page.getByTestId('bulk-operation-toolbar')).toBeHidden()
+  await page.getByTestId('plan-layout-timeline').click()
+  await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
+
+  // The calendar has no checkboxes, and switching the scope clears the selection.
+  await rows.filter({ hasText: 'Update the roadmap' }).getByTestId('plan-row-select').check()
+  await page.getByTestId('plan-scope-mine').click()
+  await expect(rows).toHaveCount(2)
+  await expect(page.getByTestId('bulk-selected-count')).toHaveText('0件を選択中')
+  await page.getByTestId('plan-layout-calendar').click()
+  await expect(page.getByTestId('plan-row-select')).toHaveCount(0)
+  await expect(page.getByTestId('bulk-operation-toolbar')).toBeHidden()
+})
+
+test('Issue #866: sends a bulk apply again when its answer was lost, whatever is selected now', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = structuredClone(workItems)
+  await mockWorkspace(page, served)
+  const applies: unknown[] = []
+  const firstApply = { release: () => {} }
+  const firstApplyHeld = new Promise<void>((resolve) => { firstApply.release = resolve })
+  await page.route(/\/api\/bulk-operations\/preview$/u, (route) => route.fulfill({
+    json: {
+      action: { type: 'move', targetProjectId: 'refero' },
+      canApply: true,
+      items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', retryable: false, status: 'ready', undoable: false }],
+      operationToken: 'preview-1',
+    },
+  }))
+  await page.route(/\/api\/bulk-operations$/u, (route) => {
+    applies.push(route.request().postDataJSON())
+    const roadmap = served.find((workItem) => workItem.id === 'roadmap')
+    if (roadmap && roadmap.assignedProjectId !== 'refero') Object.assign(roadmap, { assignedProjectId: 'refero', revision: roadmap.revision + 1 })
+    // The server saves the move, but the first answer never reaches the browser.
+    if (applies.length === 1) return firstApplyHeld.then(() => route.abort('connectionreset'))
+    return route.fulfill({
+      json: {
+        action: { type: 'move', targetProjectId: 'refero' },
+        actorMemberKey: 'demo@example.com',
+        createdAt: '2026-12-03T01:00:00.000Z',
+        id: 'bulk-operation-1',
+        items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', resultingRevision: 2, retryable: false, status: 'succeeded', undoable: true }],
+        revision: 1,
+        schemaVersion: AUTOMATION_SCHEMA_VERSION,
+        status: 'succeeded',
+        updatedAt: '2026-12-03T01:00:01.000Z',
+        workspaceId: 'workspace-demo',
+      },
+    })
+  })
+  await page.goto('/teams/core-team/tasks?scope=project&projectId=product-roadmap')
+
+  await page.getByTestId('plan-row-select').check()
+  const toolbar = page.getByTestId('bulk-operation-toolbar')
+  await toolbar.getByRole('button', { name: '一括移動', exact: true }).click()
+  await toolbar.getByRole('combobox', { name: '移動先プロジェクト' }).selectOption('refero')
+  await toolbar.getByRole('button', { name: '変更内容を確認', exact: true }).click()
+  const preview = page.getByRole('region', { name: '一括操作の事前確認' })
+  await preview.getByRole('button', { name: '適用', exact: true }).click()
+  await expect.poll(() => applies.length).toBe(1)
+  // While the request is on its way, the controls that would replace it are disabled.
+  await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' })).toBeDisabled()
+  // Closing would drop the request it may need to send again, so it waits for the answer.
+  await expect(preview.getByRole('button', { name: '閉じる', exact: true })).toBeDisabled()
+  // Opening another page while it is on its way asks first too. The dialog is dismissed as soon as
+  // it opens, since the click does not settle while it is up.
+  const leavingWhileSending = page.waitForEvent('dialog').then((dialog) => dialog.dismiss())
+  await page.getByTestId('plan-row').first().click()
+  await leavingWhileSending
+  await expect(page).toHaveURL(/\/teams\/core-team\/tasks/)
+  firstApply.release()
+
+  // The selection no longer builds the same request, but the unconfirmed one can still be sent.
+  await page.getByTestId('plan-row-select').uncheck()
+  await expect(page.getByTestId('bulk-selected-count')).toHaveText('0件を選択中')
+  // No new preview replaces the only copy of the unconfirmed request until it is sent or closed.
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+  await page.getByTestId('plan-row-select').check()
+  await expect(toolbar.getByRole('button', { name: '変更内容を確認', exact: true })).toBeDisabled()
+  // The controls that would replace the request stay disabled too.
+  await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' })).toBeDisabled()
+  await expect(toolbar.getByRole('button', { name: '一括編集', exact: true })).toBeDisabled()
+  await page.getByTestId('plan-row-select').uncheck()
+  // Opening another page asks first, as the request would be lost; staying keeps it.
+  const leaving = page.waitForEvent('dialog').then(async (dialog) => {
+    const message = dialog.message()
+    await dialog.dismiss()
+    return message
+  })
+  await page.getByTestId('plan-row').first().click()
+  expect(await leaving).toContain('適用結果をまだ確かめていません')
+  await expect(page).toHaveURL(/\/teams\/core-team\/tasks/)
+  // Closing would drop it too, so it asks first; staying keeps the request.
+  const closing = page.waitForEvent('dialog').then(async (dialog) => {
+    const message = dialog.message()
+    await dialog.dismiss()
+    return message
+  })
+  await preview.getByRole('button', { name: '閉じる', exact: true }).click()
+  expect(await closing).toContain('保存されている場合があります')
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+  await preview.getByRole('button', { name: '適用', exact: true }).click()
+  await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toHaveCount(0)
+  expect(applies).toHaveLength(2)
+  expect(applies[1]).toEqual(applies[0])
+})
+
+test('Issue #866: keeps the bulk result and its undo when the change empties the plan or the scope changes', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = structuredClone(workItems)
+  await mockWorkspace(page, served)
+  const undone: string[] = []
+  /**
+   * Builds the operation the mocked bulk API returns for the roadmap move.
+   *
+   * @param status - Status of the operation and its item.
+   * @returns A bulk operation record.
+   */
+  const operation = (status: 'succeeded' | 'undone') => ({
+    action: { type: 'move', targetProjectId: 'refero' },
+    actorMemberKey: 'demo@example.com',
+    createdAt: '2026-12-03T01:00:00.000Z',
+    id: 'bulk-operation-1',
+    items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', resultingRevision: 2, retryable: false, status, undoable: status === 'succeeded' }],
+    revision: status === 'succeeded' ? 1 : 2,
+    schemaVersion: AUTOMATION_SCHEMA_VERSION,
+    status,
+    updatedAt: '2026-12-03T01:00:01.000Z',
+    workspaceId: 'workspace-demo',
+  })
+  await page.route(/\/api\/bulk-operations\/preview$/u, (route) => route.fulfill({
+    json: {
+      action: { type: 'move', targetProjectId: 'refero' },
+      canApply: true,
+      items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', retryable: false, status: 'ready', undoable: false }],
+      operationToken: 'preview-1',
+    },
+  }))
+  await page.route(/\/api\/bulk-operations$/u, (route) => {
+    const roadmap = served.find((workItem) => workItem.id === 'roadmap')
+    if (roadmap) Object.assign(roadmap, { assignedProjectId: 'refero', revision: roadmap.revision + 1 })
+    return route.fulfill({ json: operation('succeeded') })
+  })
+  await page.route(/\/api\/bulk-operations\/bulk-operation-1\/undo$/u, (route) => {
+    undone.push('bulk-operation-1')
+    return route.fulfill({ json: operation('undone') })
+  })
+  await page.goto('/teams/core-team/tasks?scope=project&projectId=product-roadmap')
+
+  await expect(page.getByTestId('plan-row')).toHaveCount(1)
+  await page.getByTestId('plan-row-select').check()
+  const toolbar = page.getByTestId('bulk-operation-toolbar')
+  await toolbar.getByRole('button', { name: '一括移動', exact: true }).click()
+  await toolbar.getByRole('combobox', { name: '移動先プロジェクト' }).selectOption('refero')
+  await toolbar.getByRole('button', { name: '変更内容を確認', exact: true }).click()
+  await page.getByRole('region', { name: '一括操作の事前確認' }).getByRole('button', { name: '適用', exact: true }).click()
+
+  // The moved Work Item leaves this Project's plan, but the result and its undo stay.
+  await expect(page.getByTestId('plan-empty')).toBeVisible()
+  const result = page.getByRole('region', { name: '一括操作の実行結果' })
+  await expect(result).toBeVisible()
+  // Switching to the user's own lines, which offer no Project to move to, keeps the result too.
+  await page.getByTestId('plan-scope-mine').click()
+  await expect(result).toBeVisible()
+  await expect(toolbar.getByRole('button', { name: '一括移動', exact: true })).toHaveCount(0)
+  // The move chosen before the switch gives way to editing once a line is selected again.
+  await expect(page.getByTestId('plan-row')).not.toHaveCount(0)
+  await page.getByTestId('plan-row-select').first().check()
+  await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' })).toHaveCount(0)
+  await expect(toolbar.getByRole('button', { name: '一括編集', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await result.getByRole('button', { name: '成功分を取り消す' }).click()
+  await expect.poll(() => undone).toEqual(['bulk-operation-1'])
 })

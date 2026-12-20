@@ -494,6 +494,17 @@ const enterpriseRoutePermissionRules = [
   },
   {
     method: 'GET',
+    pathPattern: '/api/teams/:teamId/work-items/:workItemId/agent-runs/dispatch-options',
+    permission: 'work-items.read',
+  },
+  // A dispatch starts an agent that edits the Work Item with the caller's personal credential.
+  {
+    method: 'POST',
+    pathPattern: '/api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches',
+    permission: 'work-items.write',
+  },
+  {
+    method: 'GET',
     pathPattern: '/api/teams/:teamId/agent-runs',
     permission: 'work-items.read',
   },

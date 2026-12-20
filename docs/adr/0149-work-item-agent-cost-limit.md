@@ -755,5 +755,10 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   二重に数えることになる。件数を変えるなら、receipt の TTL（8 日）のあいだ版をまたぐ再送が起きないようにする
   （切り替えの前に受付を止め、8 日のあいだ両方の版を並べない）か、receipt の単位を bucket ごとにするなど
   「何を受け取ったか」の記録そのものを変える。`usageBucketsPerTransaction` の定義にこの条件を書いておく。
+- Web から GitHub Actions へ Work Item を渡す dispatch（ADR 0147）は Run を始めないので、この判定を通らない。
+  dispatch は上限に達した Work Item でも workflow を起動し、agent の `start_task` がこの判定で `409` を受ける。
+  上限は守られるが、workflow の起動と Actions の実行時間はむだになり、member は失敗を workflow の結果で知る。
+  dispatch を断るには dispatch を断る理由の contract に値を足し、dispatch の commit に印の行の確認を加える
+  必要があり、ADR 0147 の判断に関わるので、この ADR では扱わない。
 - 更新する文書: `docs/software-factory.md`、`docs/coding-agent-mcp.md`、`docs/notifications.md`、
   `docs/guide/coding-agent.md`、`docs/guide/admin.md`、`CHANGELOG.md`（`## [Unreleased]`）、`contracts/openapi/public-api-v1.json`。

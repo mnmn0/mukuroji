@@ -17,6 +17,7 @@ import {
 import { isSameWorkItemGeneration, type WorkItemGeneration } from '../../domain/work-item-generation'
 import { artifactRefreshRecordKey, parseArtifactStatus } from './agent-run-artifact-status-store'
 import { isAgentUsagePartition } from './agent-run-usage-store'
+import { AGENT_DISPATCH_CLAIM_RECORD_KEY_PREFIX, AGENT_DISPATCH_RECORD_KEY_PREFIX } from './agent-dispatch-rows'
 
 /** Version of the Agent Run integrity evidence shape. */
 export const AGENT_RUN_INTEGRITY_SCHEMA_VERSION = 1
@@ -90,6 +91,8 @@ export type AgentRunIntegrityRecordKind =
   | 'work-item-cost-read'
   | 'artifact-status'
   | 'artifact-refresh'
+  | 'agent-dispatch'
+  | 'agent-dispatch-claim'
   | 'unknown'
 
 /** One observed violation of an Agent Run invariant. */
@@ -137,6 +140,11 @@ export type AgentRunIntegrityCounts = {
   settings: number
   /** Pull request artifact status and refresh claim rows (ADR 0103). */
   artifactStatuses: number
+  /**
+   * Dispatch and dispatch claim rows of Work Items handed to GitHub Actions agents (ADR 0147);
+   * counted, not checked. TTL removes them a day after the dispatch.
+   */
+  dispatches: number
   /** Active runs whose Work Item was read from the Work Items table; 0 when that check is off. */
   workItemsChecked: number
 }
@@ -339,6 +347,7 @@ const partitionCountNames = [
   'watermarks',
   'settings',
   'artifactStatuses',
+  'dispatches',
 ] as const satisfies readonly (keyof AgentRunPartitionCheck['counts'])[]
 
 /** Partition separator between the Workspace ID and the Team ID. */
@@ -387,6 +396,8 @@ function classifyRecordKey(recordKey: unknown): AgentRunIntegrityRecordKind {
   if (recordKey.startsWith('work-item-cost-read#')) return 'work-item-cost-read'
   if (recordKey.startsWith('agent-run-artifact-refresh#')) return 'artifact-refresh'
   if (recordKey.startsWith('agent-run-artifact#')) return 'artifact-status'
+  if (recordKey.startsWith(AGENT_DISPATCH_CLAIM_RECORD_KEY_PREFIX)) return 'agent-dispatch-claim'
+  if (recordKey.startsWith(AGENT_DISPATCH_RECORD_KEY_PREFIX)) return 'agent-dispatch'
   return 'unknown'
 }
 
@@ -593,6 +604,7 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
     watermarks: 0,
     settings: 0,
     artifactStatuses: 0,
+    dispatches: 0,
   }
   const runs = new Map<string, StoredAgentRun>()
   const claims = new Map<string, ParsedClaim>()
@@ -668,6 +680,10 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
       case 'artifact-refresh':
         counts.artifactStatuses += 1
         if (!isArtifactRowValid(item, kind, team.directoryId)) findings.push({ code: 'AGENT_RUN_ROW_MALFORMED', sample: at({ recordKind: kind }) })
+        break
+      case 'agent-dispatch':
+      case 'agent-dispatch-claim':
+        counts.dispatches += 1
         break
       case 'unknown':
         findings.push({ code: 'AGENT_RUN_ROW_UNRECOGNIZED', sample: at({ recordKind: kind }) })
@@ -1121,6 +1137,7 @@ export async function runAgentRunsIntegrityCheck(input: AgentRunsIntegrityCheckI
     watermarks: 0,
     settings: 0,
     artifactStatuses: 0,
+    dispatches: 0,
     workItemsChecked: 0,
   }
   const teams = input.teams === undefined

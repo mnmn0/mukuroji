@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(747)
-  expect(new Set(inventory).size).toBe(743)
+  expect(inventory).toHaveLength(749)
+  expect(new Set(inventory).size).toBe(745)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -199,6 +199,9 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/v1/work-item-keys/:key')
   expect(inventory).toContain('GET /api/teams/:teamId/work-items/:workItemId/agent-runs')
   expect(inventory).toContain('GET /api/teams/:teamId/work-items/:workItemId/agent-run-reports')
+  // Hand-off of a Work Item to a coding agent on GitHub Actions (ADR 0147).
+  expect(inventory).toContain('GET /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatch-options')
+  expect(inventory).toContain('POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches')
   expect(inventory).toContain('POST /api/teams/:teamId/work-items/:workItemId/agent-runs/:runId/reports/:sequence/answer')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/agent-run-questions')
   expect(inventory).toContain('GET /api/teams/:teamId/agent-runs')
@@ -307,6 +310,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '658edd6504762b52bb09e47020d326c52e9dbe8c22f75244239b85bb06ca7e00',
+    '2f8cd84267d95c01670628ca2dec023beaa33053403eb091715fe16ece52eb27',
   )
 })

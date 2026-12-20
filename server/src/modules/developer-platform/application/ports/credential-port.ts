@@ -182,10 +182,20 @@ export interface ApiKeyPort {
   ): Promise<AuthenticatedDeveloperCredential>
   /** Reads the Workspace personal credential policy, defaulting to self-issuance enabled. */
   getPersonalCredentialPolicy(workspaceId: string): Promise<PersonalCredentialPolicy>
+  /** Reads the Workspace personal credential policy with the version of its stored row. */
+  readPersonalCredentialPolicySnapshot(workspaceId: string): Promise<PersonalCredentialPolicySnapshot>
   /** Replaces the Workspace personal credential policy. */
   updatePersonalCredentialPolicy(
     request: UpdatePersonalCredentialPolicyRequest,
   ): Promise<PersonalCredentialPolicy>
+}
+
+/** Workspace personal credential policy as read, with the version a later write can check. */
+export type PersonalCredentialPolicySnapshot = {
+  /** Policy; self-issuance is enabled when no row is stored. */
+  policy: PersonalCredentialPolicy
+  /** Version of the stored row; absent when no row is stored. */
+  version?: number
 }
 
 /** Application port for OAuth application and token credentials. */
