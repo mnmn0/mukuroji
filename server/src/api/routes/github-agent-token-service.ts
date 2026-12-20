@@ -119,8 +119,12 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
     `agent-dispatch-exchange:${dispatch.dispatchId}`,
   )
   const auditPut = createExchangeAuditPut(auditContext, dispatch, claims)
+  const exchangeItems = store.createDispatchExchangeItems(dispatch, now)
+  // The same condition that the claim still names this reservation fences the key write, so a
+  // later reservation that took the expired claim in between stops this hand-off before any key.
+  const claimCheck = exchangeItems.find((item) => item.ConditionCheck !== undefined)
+  if (!claimCheck) throw new Error('The dispatch exchange has no claim condition.')
   try {
-    const exchangeItems = store.createDispatchExchangeItems(dispatch, now)
     await store.commit([...exchangeItems, ...(auditPut ? [auditPut] : [])], exchangeItems.length)
   } catch (error) {
     // A concurrent exchange, the deadline, or another dispatch that took the expired claim won the
@@ -136,7 +140,7 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   const checked = await requireDispatcherMayReceiveCredential(dispatch)
   const issue = checked.issue
   const expiresAt = new Date(now.getTime() + AGENT_DISPATCH_CREDENTIAL_HOURS * 3_600_000).toISOString()
-  const issued = await issuePersonalApiKey(dispatch, checked, expiresAt)
+  const issued = await issuePersonalApiKey(dispatch, { ...checked, claim: claimCheck }, expiresAt)
   try {
     await requireSameSignInGroupsAfterIssue(dispatch, checked)
   } catch (error) {
@@ -304,20 +308,28 @@ async function resolveDispatcherEligibility(dispatch: StoredAgentDispatch): Prom
   }
 }
 
+/** What the key write is fenced on: the checks' reads and the claim of the consumed reservation. */
+type FencedDispatcherCredentialCheck = DispatcherCredentialCheck & {
+  /** Condition that the Work Item's claim still names the consumed reservation. */
+  claim: AgentRunTransactItem
+}
+
 /**
  * Issues the dispatcher's personal API key for the agent, in a transaction that also requires every
  * row the checks read to be unchanged: the Workspace policy, the Work Item (any change that commits
  * in between, a reassignment even one later undone, moves its revision), the dispatcher's
- * membership and role, and the Enterprise grants their eligibility came from.
+ * membership and role, the Enterprise grants their eligibility came from, and the claim, which a
+ * later reservation takes once this one expires.
  *
  * @param dispatch - Consumed dispatch.
- * @param checked - What the checks read.
+ * @param checked - What the checks read, with the claim condition.
  * @param expiresAt - Expiry of the key.
  * @returns The key and its one-time secret.
- * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` naming the check that fails now
- *   when a row changed after the check, including `not-assignee` for a Work Item changed and back.
+ * @throws AgentDispatchExchangeError `AgentTokenExchangeRejected` when a later reservation took the
+ *   claim, or `AgentTokenExchangeForbidden` naming the check that fails now when a row changed after
+ *   the check, including `not-assignee` for a Work Item changed and back.
  */
-async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: DispatcherCredentialCheck, expiresAt: string) {
+async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: FencedDispatcherCredentialCheck, expiresAt: string) {
   const externalConditionChecks = createDispatcherCredentialConditionChecks(dispatch, checked)
   try {
     return await developerPlatformDependencies.apiKeys.createApiKey({
@@ -337,6 +349,11 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: Dispa
     }
     // A condition failed: run the checks again to tell which row changed.
     if (error instanceof DeveloperPlatformError && error.code === 'DeveloperPlatformConcurrentMutation') {
+      const claim = await workItemDependencies.agentRuns.getDispatchClaim(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
+      // The same answer as an exchange that loses the claim when it consumes the dispatch.
+      if (claim?.dispatchId !== dispatch.dispatchId || claim.expiresAt !== dispatch.exchangeDeadline) {
+        throw createAgentDispatchExchangeRejectedError('not-dispatched')
+      }
       const { issue } = await requireDispatcherMayReceiveCredential(dispatch)
       if (issue.revision !== checked.issue.revision || issue.createdAt !== checked.issue.createdAt) {
         throw createAgentDispatchExchangeForbiddenError('not-assignee')
@@ -349,18 +366,19 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: Dispa
 /**
  * Builds the conditions the key write is fenced on, from the rows the checks read: the Work Item's
  * revision and creation time, the dispatcher's member row at the version read before the
- * eligibility, and the Enterprise revisions their access was resolved at. The owning modules build
- * each condition.
+ * eligibility, and the Enterprise revisions their access was resolved at, with the claim of the
+ * consumed reservation. The owning modules build each condition.
  *
  * @param dispatch - Consumed dispatch.
- * @param checked - What the checks read.
+ * @param checked - What the checks read, with the claim condition.
  * @returns The conditions.
  */
 function createDispatcherCredentialConditionChecks(
   dispatch: StoredAgentDispatch,
-  checked: DispatcherCredentialCheck,
+  checked: FencedDispatcherCredentialCheck,
 ): ExternalCredentialConditionCheck[] {
   const items: AgentRunTransactItem[] = [
+    checked.claim,
     createWorkItemRevisionConditionCheck(
       getTeamIssuesTableName(), dispatch.directoryId, dispatch.teamId, dispatch.workItemId,
       checked.issue.revision, checked.issue.createdAt,
