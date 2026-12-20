@@ -127,6 +127,7 @@ function canWriteWorkItemAgentCostLimit(principal: WorkspacePrincipal, teamId: s
  * @param seesAmounts - Whether the caller may see the Work Item's whole cost.
  * @param canManage - Whether the caller may change the Work Item's limit.
  * @param now - Time of the read of the cost.
+ * @param correlationId - Correlation ID of the request, logged with a warning of the cost read.
  * @returns The response body.
  */
 async function toWorkItemAgentCostLimitResponse(
@@ -139,6 +140,7 @@ async function toWorkItemAgentCostLimitResponse(
   seesAmounts: boolean,
   canManage: boolean,
   now: Date,
+  correlationId: string | undefined,
 ): Promise<WorkItemAgentCostLimitResponse> {
   const effectiveLimit = settings.workItemCostLimitMicroUsd === undefined ? undefined : resolveWorkItemCostLimit(settings, row)
   const response: WorkItemAgentCostLimitResponse = {
@@ -155,7 +157,9 @@ async function toWorkItemAgentCostLimitResponse(
   // and saves how far it read like a check, so each view and each check goes on from there.
   const spent = effectiveLimit === undefined
     ? undefined
-    : await readWorkItemAgentCost(directoryId, teamId, workItemId, generation, Number.POSITIVE_INFINITY, now)
+    : await readWorkItemAgentCost(
+      directoryId, teamId, workItemId, generation, Number.POSITIVE_INFINITY, now, undefined, undefined, correlationId,
+    )
   return {
     ...response,
     amounts: {
@@ -175,6 +179,7 @@ async function toWorkItemAgentCostLimitResponse(
  * @param principal - Viewer.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
+ * @param correlationId - Correlation ID of the request, logged with every warning of the cost read.
  * @returns Whether a limit applies and was reached, the revision to save against, and the amounts
  * for a caller who may see the Work Item's cost.
  */
@@ -182,6 +187,7 @@ export async function getWebWorkItemAgentCostLimit(
   principal: WorkspacePrincipal,
   teamId: string,
   workItemId: string,
+  correlationId?: string,
 ): Promise<WorkItemAgentCostLimitResponse> {
   const { projectId, generation } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const store = workItemDependencies.agentRuns
@@ -196,6 +202,7 @@ export async function getWebWorkItemAgentCostLimit(
   const canManage = managesProject && canWriteWorkItemAgentCostLimit(principal, teamId, projectId)
   return await toWorkItemAgentCostLimitResponse(
     principal.directoryId, teamId, workItemId, generation, settings, row, managesProject, canManage, new Date(),
+    correlationId,
   )
 }
 
@@ -283,15 +290,18 @@ export async function updateWebWorkItemAgentCostLimit(
   try {
     check = await markWorkItemAgentCostLimitWhenReached(
       principal.directoryId, teamId, { workItemId, generation, projectId, assigneeUserId }, settings, now,
+      undefined, undefined, auditContext.correlationId,
     )
   } catch (error) {
     // The limit is saved; the next start, resume, take over, or report places the mark instead.
-    console.warn('The AI cost limit mark could not be checked after a save.', error instanceof Error ? error.name : 'unknown')
+    console.warn('The AI cost limit mark could not be checked after a save.', {
+      correlationId: auditContext.correlationId, errorName: error instanceof Error ? error.name : typeof error,
+    })
   }
   // A mark placed now, or by a concurrent check, is not in the saved row, so the row is read again.
   const marked = check === 'newly-reached' || check === 'reached'
   const row = marked ? await store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId) ?? saved : saved
   return await toWorkItemAgentCostLimitResponse(
-    principal.directoryId, teamId, workItemId, generation, settings, row, true, true, now,
+    principal.directoryId, teamId, workItemId, generation, settings, row, true, true, now, auditContext.correlationId,
   )
 }

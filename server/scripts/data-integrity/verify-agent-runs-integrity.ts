@@ -258,6 +258,19 @@ function isTimestampAttribute(value: unknown): value is string {
 }
 
 /**
+ * Checks that a value is a timestamp in the canonical millisecond-precision UTC form the canonical Work
+ * Item reader writes, which serializes back to itself.
+ *
+ * @param value - Untrusted attribute value.
+ * @returns True for a string that parses and serializes back unchanged.
+ */
+function isCanonicalTimestampAttribute(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const parsed = new Date(value)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value
+}
+
+/**
  * Creates the Work Item lookup of a check. It reads only the row key, the Work Item key, the creation
  * time, and the archive time of one Work Items row with a strongly consistent Get, so no title or member
  * reaches the check.
@@ -284,9 +297,12 @@ export function createWorkItemLookup(client: AgentRunIntegrityClient, tableName:
       // Unarchiving removes the attribute, so any stored value must be a timestamp.
       if (item.archivedAt !== undefined && !isTimestampAttribute(item.archivedAt)) return { kind: 'malformed' }
       // The creation time and the key are the Work Item's generation, which a run names (ADR 0149). Every
-      // row has a creation time; only a Work Item created before keys existed has no key.
+      // row has a creation time; only a Work Item created before keys existed has no key. The generation
+      // is compared as text, so a creation time that parses but is not the canonical millisecond form
+      // could never match the run that names it: the row reads as malformed rather than being normalized
+      // here, which would report the run's Work Item as deleted.
       const { createdAt } = item
-      if (!isTimestampAttribute(createdAt)) return { kind: 'malformed' }
+      if (!isCanonicalTimestampAttribute(createdAt)) return { kind: 'malformed' }
       if (item.key !== undefined && !isCanonicalWorkItemKey(item.key)) return { kind: 'malformed' }
       return {
         kind: 'present',
