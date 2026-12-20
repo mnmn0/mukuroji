@@ -590,7 +590,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   食い違いが起きないと言えるのは最初の導入のときだけである。この repository はまだ一度も deploy していないので、
   99 bucket で区切った receipt はどこにも保存されておらず、入れる版がそうした receipt を読むことはありえない。
   いったんこの版を deploy したあとで前の版へ戻すなら、`acceptNewRuns` を切るだけでは足りない。それが止めるのは
-  Run の開始・再開・引き継ぎだけで、usage の受信（`POST /v1/agent-telemetry/v1/logs`）は `work-items:write` を
+  Run の開始・再開・引き継ぎだけで、usage の受信（`POST /api/v1/agent-telemetry/v1/logs`）は `work-items:write` を
   持つ member から受け付け続け、offline だった exporter の再送も止まらないからである。受信そのものを止める手段は
   2つある。範囲が狭いのは Software factory の module を落とすことで（CDK context の
   `mukuroji:softwareFactory=false`）、そのとき `/api/v1/agent-telemetry/*` は認証の前に
