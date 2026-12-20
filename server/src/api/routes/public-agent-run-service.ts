@@ -29,6 +29,7 @@ import {
   selectAgentRunReportNotification,
   toAgentRun,
   toAgentRunReport,
+  workItemAgentCostRunBucketRange,
   type AgentAnalyticsWorkItem,
   type ResolvedAgentSettings,
   type StoredAgentRun,
@@ -1132,6 +1133,19 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         : await store.getRun(principal.directoryId, teamId, latestRunId)
       if (latestRunId !== undefined && previous?.workItemId !== workItemId) throw createAgentRunIntegrityError()
       if (previous?.state === 'active') throw createAgentRunConflictError(describeHoldingRun(previous, new Date()), '/instanceId')
+      // The count read the run this resume follows while it had not finished, so its range ended at the
+      // lease it held then. An agent that closed it afterwards past that lease said it held the Work Item
+      // until its finish, which moves the range's end over usage already stored that no page of the count
+      // read, so this resume is refused and its retry counts the run to its finish (ADR 0149). No
+      // condition on the run is committed with the resume: a finished run's range no longer moves, since
+      // every close and every heartbeat requires the run to be `active`, and a run still active is
+      // refused above as the holder.
+      if (
+        admission.counted && admission.unfinishedRunCountedUntil !== undefined && previous !== undefined &&
+        workItemAgentCostRunBucketRange(previous).until > admission.unfinishedRunCountedUntil
+      ) {
+        throw new AgentRunError('conflict', 'The run this resume follows was closed after its lease during the request. Reload the task and retry.')
+      }
       if (input.expectedPreviousRunId !== undefined && previous?.runId !== input.expectedPreviousRunId) {
         // The agent chose to resume after a particular run, such as a paused one it was offered; a run that
         // came after it may have ended in a way that needs a person, so the agent must look again.

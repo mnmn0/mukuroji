@@ -288,10 +288,12 @@ export async function updateWebWorkItemAgentCostLimit(
   // over, or report reads on and places the mark once the count reaches the limit.
   let check: WorkItemAgentCostLimitCheck = 'under'
   try {
-    check = await markWorkItemAgentCostLimitWhenReached(
+    // Only the comparison matters here: the save commits before the check, so no commit of this
+    // request is bound by the ranges the cost was added up over.
+    check = (await markWorkItemAgentCostLimitWhenReached(
       principal.directoryId, teamId, { workItemId, generation, projectId, assigneeUserId }, settings, now,
       undefined, undefined, auditContext.correlationId,
-    )
+    )).check
   } catch (error) {
     // The limit is saved; the next start, resume, take over, or report places the mark instead.
     console.warn('The AI cost limit mark could not be checked after a save.', {
