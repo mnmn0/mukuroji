@@ -235,7 +235,7 @@ export function createPlanBulkHandlers(
       return false
     }
     if (requestKey !== undefined) {
-      views.accepted.set(requestKey, new Map(all.map(([key, count]) => [key, count ?? 0])))
+      views.accepted.set(requestKey, new Map(all.map(([key, count]) => [key, count === undefined ? 0 : count])))
     }
     return true
   }
