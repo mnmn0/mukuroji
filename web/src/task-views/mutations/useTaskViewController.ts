@@ -112,6 +112,8 @@ export type TaskViewController = {
   isLoading: boolean
   /** Whether the saved views could not be read, so only the built-in view is offered. */
   loadFailed: boolean
+  /** Error of the failed saved-view read, for the page's session handling. */
+  loadError?: unknown
   /** Whether a lifecycle mutation is running. */
   isSaving: boolean
   /** URL, storage, permission, and capability migration notices. */
@@ -416,7 +418,11 @@ export function useTaskViewController(
     ...effectiveSanitized.warnings,
     ...missingSelectedWarning,
   ])
-  const canonicalViewId = activeSavedView?.id ?? BUILT_IN_TASK_VIEW_ID
+  // Until the saved views are read, the URL's own view is kept, so a filter changed while they load
+  // still applies on top of that view once it arrives instead of replacing it with the built-in one.
+  const canonicalViewId = savedTaskViewCollection
+    ? activeSavedView?.id ?? BUILT_IN_TASK_VIEW_ID
+    : parsedUrl.state.viewId ?? BUILT_IN_TASK_VIEW_ID
 
   /** Commits task-view-owned URL parameters while retaining all unrelated route state. */
   const commitUrl = (
@@ -602,6 +608,7 @@ export function useTaskViewController(
     isLoading,
     isSaving,
     loadFailed: savedViewsError !== undefined,
+    ...(savedViewsError !== undefined ? { loadError: savedViewsError } : {}),
     migrationWarnings,
     patchPreference: async (viewId, patch) => {
       const view = savedViews.find((candidate) => candidate.id === viewId)

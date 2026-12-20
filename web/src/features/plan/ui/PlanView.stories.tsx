@@ -279,3 +279,16 @@ export const Phone: Story = {
 export const Empty: Story = {
   args: { plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, annotationsLoading: false, retry: fn() } },
 }
+
+/** Filters leave no line: the empty plan says so and offers to clear them. */
+export const EmptyFiltered: Story = {
+  args: {
+    plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, annotationsLoading: false, retry: fn() },
+    onClearFilters: fn(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const clear = await within(canvasElement).findByTestId('plan-empty-clear-filters')
+    await userEvent.click(clear)
+    await expect(args.onClearFilters).toHaveBeenCalledTimes(1)
+  },
+}

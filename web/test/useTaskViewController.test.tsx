@@ -285,6 +285,27 @@ describe('useTaskViewController resolution', () => {
     expect(committed.get('tab')).toBe('activity')
   })
 
+  test('keeps the URL view when a filter changes before the saved views are read', () => {
+    let committed = new URLSearchParams()
+    const searchParams = updateTaskViewUrlState(new URLSearchParams('tab=activity'), identity, { viewId: 'selected-view' })
+    const controller = renderController({
+      ...createInput(searchParams),
+      onSearchParamsChange: (next) => {
+        committed = next
+      },
+    })
+
+    expect(controller.isLoading).toBe(true)
+    controller.setEffectiveDefinition({
+      ...controller.effectiveDefinition,
+      filters: { ...controller.effectiveDefinition.filters, keyword: 'plan' },
+    })
+
+    const parsed = parseTaskViewUrlState(committed, identity)
+    expect(parsed.state.viewId).toBe('selected-view')
+    expect(parsed.state.override).toEqual({ filters: { keyword: 'plan' } })
+  })
+
   test('pins the built-in identifier when its effective definition gains an override', () => {
     let committed = new URLSearchParams()
     const controller = renderController({

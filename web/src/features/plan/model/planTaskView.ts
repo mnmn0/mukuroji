@@ -183,6 +183,24 @@ export function writePlanIncludeCompleted(definition: TaskViewDefinition, includ
 }
 
 /**
+ * Describes the part of a view that decides which Work Items the plan shows: its filters and the
+ * completed, sub-item, and archived display switches. Columns, sorting, and the layout are left out,
+ * so another member updating those on a shared view does not change what the plan shows.
+ *
+ * @param definition - Effective view.
+ * @returns A stable key of the view's row selection.
+ */
+export function createPlanTaskViewRowsKey(definition: TaskViewDefinition): string {
+  const { showArchived, showCompleted, showSubItems } = definition.layout.displayOptions
+  return JSON.stringify({
+    filters: definition.filters,
+    showArchived: showArchived ?? false,
+    showCompleted: showCompleted ?? true,
+    showSubItems: showSubItems ?? true,
+  })
+}
+
+/**
  * Checks whether a view narrows the plan with any filter, including ones the plan's filter bar
  * does not show, such as a date range saved on another screen.
  *

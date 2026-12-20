@@ -74,6 +74,11 @@ export type PlanTaskView = {
   configurationUnavailable: boolean
   /** Reads the Team configuration again. */
   retryConfiguration: () => void
+  /**
+   * Errors of the Team configuration and saved-view reads, for the page's session handling, so an
+   * expired or ended session there leads to sign-in as a failed plan read does.
+   */
+  sessionErrors: readonly unknown[]
   /** Whether the view is known, so the plan reads with the view's completed setting. */
   ready: boolean
 }
@@ -138,6 +143,7 @@ export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
     includeArchived: taskViewDefinitionRequiresArchivedItems(definition),
     configurationUnavailable,
     retryConfiguration: () => void configurationQuery.mutate(),
+    sessionErrors: [configurationQuery.error, controller.loadError],
     ready: options.enabled && (configurationReady || configurationUnavailable) && !controller.isLoading,
   }
 }
