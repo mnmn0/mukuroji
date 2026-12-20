@@ -11,7 +11,7 @@ import type { MessageKey } from '../../../shared/i18n/i18n'
 import { confirmParentCompletion, confirmParentCompletionInBrowser } from '../../../issues/mutations/confirmParentCompletion'
 import { getWorkItemConfiguration } from '../../../work-items/api/configuration'
 import { getWorkItemOpenChildCount } from '../../../work-items/api/hierarchy'
-import { resolveWorkflowStatusDefinition } from '../../../work-items/model/workItemDisplay'
+import { resolveWorkflowStatusDefinition, resolveWorkItemTypeWorkflowStatuses } from '../../../work-items/model/workItemDisplay'
 import type { PlanRow } from '../model/planRows'
 
 /** Options of {@link usePlanBulkEdit}. */
@@ -191,6 +191,12 @@ export function createPlanBulkHandlers(
       const configuration = await readConfiguration(item.teamId)
       const policy = configuration?.parentCompletionPolicy ?? DEFAULT_WORK_ITEM_PARENT_COMPLETION_POLICY
       if (policy !== 'warn') return undefined
+      // The hidden line's type is unknown, so the status counts as completing unless every
+      // workflow that has it says otherwise.
+      const matching = configuration
+        ? resolveWorkItemTypeWorkflowStatuses(configuration).filter((entry) => entry.status.id === workflowStatusId)
+        : []
+      if (matching.length > 0 && matching.every((entry) => entry.status.category !== 'completed')) return undefined
       try {
         const count = await countOpen(item.teamId, item.workItemId, accessToken)
         return count === 0 ? undefined : count

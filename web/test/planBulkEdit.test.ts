@@ -244,27 +244,52 @@ describe('createPlanBulkHandlers', () => {
     expect(asked).toEqual([2])
 
     // Sent again once a filter hides the parent, its open children are still counted and asked about.
-    const resent = statusChange('done')
-    resent.views.sent.set(`${preview.operationToken}\u0000${JSON.stringify(resent.changeRequest)}`, new Set(['team:core-team']))
-    const hidden = createPlanBulkHandlers({
-      accessToken: 'access-token',
-      guardEnterpriseSession: (pending) => pending,
-      parentCompletion: {
-        confirm: (openChildCount) => {
-          asked.push(openChildCount)
-          return false
+    /**
+     * Creates handlers whose plan hides the request's line, for a request already sent in the scope.
+     *
+     * @param workflowStatusId - Status the request moves to.
+     * @param countOpenChildren - Counts the hidden parent's open children.
+     * @returns The handlers and the request.
+     */
+    const createHidden = (workflowStatusId: string, countOpenChildren: () => Promise<number>) => {
+      const resent = statusChange(workflowStatusId)
+      resent.views.sent.set(`${preview.operationToken}\u0000${JSON.stringify(resent.changeRequest)}`, new Set(['team:core-team']))
+      const handlers = createPlanBulkHandlers({
+        accessToken: 'access-token',
+        // The request is not really sent: the answer is treated as lost.
+        guardEnterpriseSession: <Result>(pending: Promise<Result>): Promise<Result> => {
+          pending.catch(() => undefined)
+          return Promise.reject(new Error('The answer was lost.'))
         },
-        countOpenChildren: async () => 3,
-        loadConfiguration: async () => ({ ...agentSettingsConfigurationFixture, parentCompletionPolicy: 'warn' }),
-      },
-      refresh: async () => undefined,
-      rows: [],
-      t: translate,
-      viewKey: 'team:core-team\u0000all',
-      scopeKey: 'team:core-team',
-    }, createMutationRequestRunner(), resent.views)
-    const hiddenDeclined = await failure(hidden.apply(resent.changeRequest, preview))
+        parentCompletion: {
+          confirm: (openChildCount) => {
+            asked.push(openChildCount)
+            return false
+          },
+          countOpenChildren,
+          loadConfiguration: async () => ({ ...agentSettingsConfigurationFixture, parentCompletionPolicy: 'warn' }),
+        },
+        refresh: async () => undefined,
+        rows: [],
+        t: translate,
+        viewKey: 'team:core-team\u0000all',
+        scopeKey: 'team:core-team',
+      }, createMutationRequestRunner(), resent.views)
+      return { handlers, request: resent.changeRequest }
+    }
+    const completingHidden = createHidden('done', async () => 3)
+    const hiddenDeclined = await failure(completingHidden.handlers.apply(completingHidden.request, preview))
     expect(hiddenDeclined).toHaveProperty('message', translate('bulk.apply.cancelled'))
     expect(asked).toEqual([2, 3])
+    // A count that cannot be read still asks, without a count.
+    const uncounted = createHidden('done', async () => {
+      throw new Error('Unavailable')
+    })
+    expect(await failure(uncounted.handlers.apply(uncounted.request, preview))).toHaveProperty('message', translate('bulk.apply.cancelled'))
+    expect(asked).toEqual([2, 3, null])
+    // A status that completes in no workflow sends without asking.
+    const started = createHidden('active', async () => 3)
+    expect(await failure(started.handlers.apply(started.request, preview))).toHaveProperty('message', 'The answer was lost.')
+    expect(asked).toEqual([2, 3, null])
   })
 })
