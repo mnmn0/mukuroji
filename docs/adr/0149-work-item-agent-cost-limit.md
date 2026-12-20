@@ -394,6 +394,13 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    Project のない Work Item は Team を見られる caller に返す。読み直しは印が効いている Work Item の数だけ増える。
    同じ読み直しで作成時刻と key も見て、印の世代と一致する Work Item だけを一覧する。見えるかどうかだけで
    絞ると、削除された Work Item の印が、同じ ID を取った Work Item を上限に達したものとして agent に見せてしまう。
+   この絞り込みは応答を組み立てた時点のもので、一覧が持つのは ID だけなので、MCP が候補を読むまでのあいだに
+   Work Item が同じ ID で作り直されると、後継が上限未満でもその1回の `get_next_task` では
+   `skipped`（`cost_limit_exceeded`）になる。manager が上限を上げた直後に一覧から外れないのと同じ、
+   snapshot のずれである。どちらも次の `agent-context` で直り、断るかどうかを決めるのは Work Item の世代で
+   数え直す開始・再開・引き継ぎの判定のほうなので、一覧は候補を早く外すためだけのものとして ID のままにする
+   （世代を一覧に載せて MCP で突き合わせると、ずれは `get_next_task` 1回分しか縮まないのに Public API と MCP の
+   形を広げることになる）。
 6. **後続の PR で実装する（ADR を足した最初の実装には含まず、今は通知を送らない）。**
    印が新しく付いたとき（印がない、または前の印より上限が上がっていたとき）だけ、担当者と manager（Team manager、
    その Work Item の Project の manager）に `agent-run-cost-limit` の通知を送る。通知と MCP の応答には金額を書かない。
