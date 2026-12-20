@@ -364,10 +364,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   条件にしないので、作り直しをまたいで時計が戻っても後継は印を置き換えられる。世代の違う印と位置を置き換える
   書き込みと、通知を伴う印すべては、Work Item 行がいまも判定の世代であることを確かめる ConditionCheck を
   同じ `TransactWriteItems` に入れて送るので、判定の最中に作り直された Work Item の印と位置を前任の判定が
-  消すことも、その通知が後継の担当者と manager に届くこともない。位置の保存で transaction になるのは
-  世代をまたぐ書き込みだけで、自分の世代へ書くふつうの道は条件付き更新 1 件のままである。印は通知を伴うので
-  「印の更新・Work Item の ConditionCheck・通知」の 3 item で送り、通知のない印（audit table を設定しない
-  deploy か、知らせる相手がいないとき）だけが条件付き更新 1 件になる）。前の Work Item の
+  消すことも、その通知が後継の担当者と manager に届くこともない。位置の保存と Project の記録で transaction に
+  なるのは世代をまたぐ書き込みだけで、自分の世代へ書くふつうの道は条件付き更新 1 件のままである。印は通知を伴うので
+  「印の更新・Work Item の ConditionCheck・通知」の 3 item で送り、数えた時点で終わっていなかった Run があれば
+  その ConditionCheck がさらに後ろに付く。通知も世代またぎも終わっていない Run もない印（audit table を設定しない
+  deploy か、知らせる相手がいないときの、終わった Run だけで数えた印）だけが条件付き更新 1 件になる）。前の Work Item の
   Run は Run 一覧・分析・Project 予算では今までどおり見える。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
@@ -419,6 +420,16 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   読んだおそれがある）、新しい範囲で 1回だけ足し直し、また縮んだら数えている途中として扱う（印を付けず、
   start・resume・take over は 503）。範囲が伸びただけのとき（heartbeat が lease を延ばした、agent が lease より後に
   終えた）は、短い範囲で数えた費用がすでに上限に届いているので足し直さない。
+  一覧し直してから印を書くまでのあいだにも Run は lease より前で閉じられうるので、印は「数えた時点で
+  終わっていなかった Run が今も `active` である」ConditionCheck を Run 1件ずつ同じ `TransactWriteItems` に入れて
+  書く（印の更新が先頭、通知を送るときと世代をまたぐときの Work Item 行の ConditionCheck がその次、通知と監査の
+  書き込みがその次、Run の ConditionCheck はその後ろ）。
+  終わった Run 行はもう変わらず、lease は heartbeat で後ろにしか動かないので、`active` なら範囲は数えたときより
+  前では終わっていない。条件で弾かれたら印も通知も残らず、数えている途中として扱う（start・resume・take over は 503）。
+  次の判定が今の範囲で数え直し、それでも上限に届いていれば印を付けて通知する。Work Item は claim を1つしか持たないので
+  終わっていない Run は最新の1件だけ（引き継ぎの最中に読んだ一覧でもう1件）で、印・Work Item 行の ConditionCheck・
+  通知の 3 件と合わせて transaction の 100 件には収まる
+  （`WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS` は 97）。
 - 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
   届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。15 分より遅れて保存された
   usage（受信側は 7 日前まで受け付ける）は member の通し番号を上げるので、次の判定で数える。遅れた usage を出し続ける
@@ -488,7 +499,10 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   この書き込みの待ちだけで、判定全体ではない。
   同じキーの report の再送は、Run がまだ `active` で、caller が今その Run に新しい report を送れる
   （Work Item の今の担当者である）なら同じ判定（印と通知を含む）をやり直す。担当を外れた元担当者は保存済みの
-  応答だけを受け取り、再送で印を付けることも通知することもできない。やり直す再送は上限のない Team でも
+  応答だけを受け取り、再送で印を付けることも通知することもできない。再送は Run を読んでから Work Item を
+  読むので、そのあいだに Work Item が同じ ID で作り直されていれば、Run の世代と読んだ Work Item の世代が食い違う。
+  その場合も保存済みの応答は返すが、判定はやり直さない（Run は消えた Work Item のもので、後継はその Run を
+  持たないので、後継の担当者と manager にも通知は行かない）。やり直す再送は上限のない Team でも
   Agent settings を読む（上限の有無はそれでしか分からない）。`getSettings` は Team の設定行と Workspace 既定の行を
   並列に強整合で読むので、読み取りは1件ではなく2件である。この読み取りは期限を張ってから始めるが、
   読み取り自体に期限は渡っていない（`getSettings` は `abortSignal` を取らない）ので、遅ければ判定は 5 秒の期限も
