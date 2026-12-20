@@ -189,7 +189,11 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 - dispatch を記録してから結果を書くまでの間に API が落ちると、dispatch は `sending` のまま残る。記録から 1 分たってから同じ key で
   再送すると、送り直さずに `failed` にして claim を外し `409 AgentDispatchFailed` を返すので、利用者はそのあと新しい key で
   渡し直す。1 分未満の再送と、`failed` を書けなかった再送は `409 AgentDispatchConflict` なので、同じ key のまま待って再送する。
-  再送しなければ 30 分後に claim が切れる。
+  再送しなければ 30 分後に claim が切れる。この再送で片付けられるのは、同じ key を使う元の dispatcher だけである（dispatch ID は
+  member と key から導くので、別の member が同じ key を送っても別の dispatch になる）。元の dispatcher がその間に Work Item を
+  編集できなくなると、再送は予約を調べる前に断られるので、担当を引き継いだ人は claim が切れるまで最大 30 分待つ。予約が
+  止まったままになるのは API が予約の直後に止まったときだけで、その上に担当替えが重なるのはまれと見て、他の member が
+  人の予約を片付ける手段は足さない。MCP の `start_task` は別の claim を使うので、この間も Run は始められる。
 - GitHub が受け取ったのに応答を失うと、mukuroji は結果を確定できず、その dispatch は `failed` になって claim が外れる。
   利用者が新しい key で渡し直して GitHub がまた受け取れば、同じ Work Item の workflow が 2 つ起動しうる。最初の dispatch は
   `failed` なので交換で断られ、credential は 1 つしか出ないが、起動した workflow の実行時間は取り消せない。GitHub の
