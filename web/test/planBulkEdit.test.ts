@@ -66,6 +66,7 @@ function createHandlers(views = createPlanBulkRequestViews()) {
     refresh: async () => undefined,
     rows: [],
     viewKey: 'team:core-team',
+    scopeKey: 'team:core-team',
     t: createTranslator('en'),
   }, createMutationRequestRunner(), views)
 }
@@ -118,7 +119,8 @@ describe('createPlanBulkHandlers', () => {
       accessToken: undefined,
       guardEnterpriseSession: <Result>(pending: Promise<Result>) => pending,
       refresh: async () => undefined,
-      viewKey: 'team:core-team',
+      viewKey: 'team:core-team\u0000open',
+      scopeKey: 'team:core-team',
       t: createTranslator('en'),
     }
     const runner = createMutationRequestRunner()
@@ -134,7 +136,7 @@ describe('createPlanBulkHandlers', () => {
     // A request never previewed in the view shown is not sent, even for lines shown there.
     expect(heldByPlan(await send(createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, views)))).toBe(true)
     // Once previewed there, the first send passes the plan's check and fails later, as a lost answer would.
-    views.previewed.set(requestKey, 'team:core-team')
+    views.previewed.set(requestKey, 'team:core-team\u0000open')
     const first = await send(createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, views))
     expect(passedPlan(first)).toBe(true)
 
@@ -144,16 +146,24 @@ describe('createPlanBulkHandlers', () => {
     expect(passedPlan(again)).toBe(true)
     // Another request for a line off the plan is still held back.
     expect(heldByPlan(await failure(reloaded.apply({ ...sentRequest, action: { type: 'archive', archived: false } }, preview)))).toBe(true)
-    // From another view, such as the same scope without completed lines, it is refused, even where
-    // its lines are shown, as its first send may never have arrived.
-    expect(heldByPlan(await send(createPlanBulkHandlers({ ...options, rows: [], viewKey: 'team:core-team:open' }, runner, views)))).toBe(true)
-    expect(heldByPlan(await send(createPlanBulkHandlers({ ...options, rows: [shownRow], viewKey: 'project:core-team:refero' }, runner, views)))).toBe(true)
+    // From another view of the same scope, such as one whose filters a shared view's update
+    // changed, it may be sent again too, as it was already sent in that scope.
+    expect(passedPlan(await send(createPlanBulkHandlers({ ...options, rows: [], viewKey: 'team:core-team\u0000all' }, runner, views)))).toBe(true)
+    // From another scope it is refused, even where its lines are shown, as its first send may never
+    // have arrived and would then write from a scope it was never reviewed in.
+    const otherScope = { ...options, rows: [shownRow], viewKey: 'project:core-team:refero\u0000open', scopeKey: 'project:core-team:refero' }
+    expect(heldByPlan(await send(createPlanBulkHandlers(otherScope, runner, views)))).toBe(true)
+    // A request not yet sent is still held to the view it was previewed in, even in the same scope.
+    const unsent: BulkOperationRequest = { ...sentRequest, action: { type: 'archive', archived: false } }
+    const unsentKey = `${preview.operationToken}\u0000${JSON.stringify(unsent)}`
+    views.previewed.set(unsentKey, 'team:core-team\u0000open')
+    expect(heldByPlan(await failure(createPlanBulkHandlers({ ...options, rows: [shownRow], viewKey: 'team:core-team\u0000all' }, runner, views).apply(unsent, preview)))).toBe(true)
     expect(views.sent.get(requestKey)).toEqual(new Set(['team:core-team']))
 
-    // Previewed again in a view that shows its lines, the same request may be sent there too,
-    // and from the first view still.
-    views.previewed.set(requestKey, 'project:core-team:refero')
-    const reviewed = await send(createPlanBulkHandlers({ ...options, rows: [shownRow], viewKey: 'project:core-team:refero' }, runner, views))
+    // Previewed again in another scope that shows its lines, the same request may be sent there
+    // too, and from the first scope still.
+    views.previewed.set(requestKey, 'project:core-team:refero\u0000open')
+    const reviewed = await send(createPlanBulkHandlers(otherScope, runner, views))
     expect(passedPlan(reviewed)).toBe(true)
     expect(views.sent.get(requestKey)).toEqual(new Set(['team:core-team', 'project:core-team:refero']))
     expect(passedPlan(await send(reloaded))).toBe(true)
@@ -204,6 +214,7 @@ describe('createPlanBulkHandlers', () => {
       rows: [shownRow],
       t: translate,
       viewKey: 'team:core-team',
+      scopeKey: 'team:core-team',
     }, createMutationRequestRunner(), views)
 
     const completing = statusChange('done')
