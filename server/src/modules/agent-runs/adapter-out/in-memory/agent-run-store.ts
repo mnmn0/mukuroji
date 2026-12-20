@@ -28,6 +28,7 @@ import {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from '../../domain/agent-run'
 import type { StoredAgentRunReport } from '../../domain/agent-run-report'
+import type { StoredAgentDispatch, StoredAgentDispatchClaim } from '../../domain/agent-dispatch'
 import {
   isSameWorkItemCostLimitSave,
   WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
@@ -97,6 +98,10 @@ type InMemoryAgentRunState = {
   stallResumes: Map<string, string>
   /** Team the next stall sweep resumes from. */
   triageSweepResumeTeam?: AgentRunTriageTeam
+  /** Dispatches to GitHub Actions agents by `<directoryId>|<teamId>|<dispatchId>` (ADR 0147). */
+  dispatches: Map<string, StoredAgentDispatch>
+  /** Dispatch claims by `<directoryId>|<teamId>|<workItemId>`. */
+  dispatchClaims: Map<string, StoredAgentDispatchClaim>
 }
 
 /** Condition and effect of one transaction item, evaluated against in-memory state. */
@@ -165,6 +170,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     runs: new Map(), claims: new Map(), latestRuns: new Map(), revocations: new Set(), settings: new Map(), workspaceDefaults: new Map(), reports: new Map(),
     triageOutbox: new Set(), triageOutboxDeferrals: new Map(), stallWatermarks: new Map(), stallResumes: new Map(), projectAgentPolicies: new Map(),
     workItemCostLimits: new Map(), workItemCostReads: new Map(),
+    dispatches: new Map(), dispatchClaims: new Map(),
   }
   /** Builder that produces DynamoDB-shaped items. */
   readonly #builder = new DynamoDbAgentRunStore({
@@ -815,6 +821,98 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
+  async getDispatch(directoryId: string, teamId: string, dispatchId: string): Promise<StoredAgentDispatch | undefined> {
+    const dispatch = this.state.dispatches.get(key(directoryId, teamId, dispatchId))
+    return dispatch ? { ...dispatch } : undefined
+  }
+
+  /** @inheritdoc */
+  async getDispatchClaim(directoryId: string, teamId: string, workItemId: string): Promise<StoredAgentDispatchClaim | undefined> {
+    const claim = this.state.dispatchClaims.get(key(directoryId, teamId, workItemId))
+    return claim ? { ...claim } : undefined
+  }
+
+  /** @inheritdoc */
+  createDispatchItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[] {
+    const [dispatchPut, claimPut] = this.#builder.createDispatchItems(dispatch)
+    if (!dispatchPut || !claimPut) throw new Error('The dispatch builder returned an unexpected item count.')
+    const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    const claimKey = key(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
+    return [
+      this.#register(dispatchPut, {
+        check: (state) => !state.dispatches.has(dispatchKey),
+        apply: (state) => { state.dispatches.set(dispatchKey, { ...dispatch }) },
+      }),
+      this.#register(claimPut, {
+        check: (state) => {
+          const claim = state.dispatchClaims.get(claimKey)
+          return claim === undefined || claim.expiresAt <= dispatch.createdAt
+        },
+        apply: (state) => {
+          state.dispatchClaims.set(claimKey, {
+            workItemId: dispatch.workItemId,
+            dispatchId: dispatch.dispatchId,
+            expiresAt: dispatch.exchangeDeadline,
+          })
+        },
+      }),
+    ]
+  }
+
+  /** @inheritdoc */
+  createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[] {
+    const [stateUpdate, claimDelete] = this.#builder.createDispatchFailureItems(dispatch, releaseClaim)
+    if (!stateUpdate || (releaseClaim && !claimDelete)) {
+      throw new Error('The dispatch failure builder returned an unexpected item count.')
+    }
+    const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    const claimKey = key(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
+    return [
+      this.#register(stateUpdate, {
+        check: (state) => isSendingReservation(state.dispatches.get(dispatchKey), dispatch),
+        apply: (state) => {
+          const current = state.dispatches.get(dispatchKey)
+          if (current) state.dispatches.set(dispatchKey, { ...current, state: 'failed' })
+        },
+      }),
+      ...(claimDelete === undefined ? [] : [this.#register(claimDelete, {
+        check: (state) => {
+          const claim = state.dispatchClaims.get(claimKey)
+          return claim?.dispatchId === dispatch.dispatchId && claim.expiresAt === dispatch.exchangeDeadline
+        },
+        apply: (state) => { state.dispatchClaims.delete(claimKey) },
+      })]),
+    ]
+  }
+
+  /** @inheritdoc */
+  createDispatchSentItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
+    const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    return this.#builder.createDispatchSentItems(dispatch, repository).map((item) => this.#register(item, {
+      check: (state) => isSendingReservation(state.dispatches.get(dispatchKey), dispatch),
+      apply: (state) => {
+        const current = state.dispatches.get(dispatchKey)
+        if (current) state.dispatches.set(dispatchKey, { ...current, state: 'dispatched', repository })
+      },
+    }))
+  }
+
+  /** @inheritdoc */
+  createDispatchRepositoryItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
+    const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    return this.#builder.createDispatchRepositoryItems(dispatch, repository).map((item) => this.#register(item, {
+      check: (state) => {
+        const current = state.dispatches.get(dispatchKey)
+        return current?.repository === dispatch.repository && current.createdAt === dispatch.createdAt
+      },
+      apply: (state) => {
+        const current = state.dispatches.get(dispatchKey)
+        if (current) state.dispatches.set(dispatchKey, { ...current, repository })
+      },
+    }))
+  }
+
+  /** @inheritdoc */
   createClaimAbsentCheck(directoryId: string, teamId: string, workItemId: string): AgentRunTransactItem {
     const claimKey = key(directoryId, teamId, workItemId)
     return this.#register(this.#builder.createClaimAbsentCheck(directoryId, teamId, workItemId), {
@@ -1107,4 +1205,16 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
       ...(offset + limit < runs.length ? { nextCursor: String(offset + limit) } : {}),
     }
   }
+}
+
+/**
+ * Reports whether a stored dispatch is the given reservation and still `sending`, as the DynamoDB
+ * conditions on `state` and `createdAt` decide.
+ *
+ * @param stored - Dispatch row as stored, if any.
+ * @param dispatch - Reservation the write was built for.
+ * @returns Whether the write's condition holds.
+ */
+function isSendingReservation(stored: StoredAgentDispatch | undefined, dispatch: StoredAgentDispatch): boolean {
+  return stored?.state === 'sending' && stored.createdAt === dispatch.createdAt
 }

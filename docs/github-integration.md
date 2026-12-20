@@ -21,11 +21,16 @@ deploy する人（Shinji）が1回だけ行います。
 2. **GitHub App を作る**：GitHub の Settings → Developer settings → GitHub Apps → New GitHub App。
    - Homepage URL：アプリの origin
    - Webhook：Active にし、URL は手順 1 の `GitHubAppWebhookUrl`。Secret は 20 文字以上の乱数（例：`openssl rand -hex 32`）
-   - Repository permissions（すべて Read-only）：Pull requests、Issues、Checks、Commit statuses、Contents、Metadata
+   - Repository permissions（すべて Read-only）：Pull requests、Issues、Checks、Commit statuses、Contents、Metadata。
+     Software factory で Work Item を GitHub Actions の coding agent に渡す（[ADR 0147](adr/0147-dispatch-work-items-to-github-actions-agents.md)、
+     [Software factory](software-factory.md#github-actions-の-agent-への受け渡し)）なら、Contents だけを Read and write にします。
+     渡すときに送る `repository_dispatch` に必要な権限で、mukuroji がこの権限で書くのは `repository_dispatch` だけです。
    - Subscribe to events：Pull request、Pull request review、Pull request review comment、Pull request review thread、
      Check run、Check suite、Status、Push、Issues、Issue comment
    - すでに App を作ってある場合は、Issues の権限と Issues・Issue comment の event を足し、install 先の画面で権限の変更を承認します。
      承認するまで issue とコメントは取り込まれません（pull request・レビュー・CI・commit・文書は取り込まれます）。
+   - すでに App を作ってあり、Work Item を GitHub Actions の agent に渡すなら、Contents を Read and write に変えて install 先で承認します。
+     承認するまで、渡す操作は GitHub に拒まれて `502 AgentDispatchGitHubRejected` になります。
    - Where can this GitHub App be installed?：Only on this account
 3. **秘密鍵を作る**：App の画面の「Generate a private key」で PEM をダウンロードします（RSA 鍵）。
 4. **App を install する**：App の「Install App」から、使う repository を選んで install します。

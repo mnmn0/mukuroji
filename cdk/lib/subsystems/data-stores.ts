@@ -568,7 +568,8 @@ export function buildDataStores(
     encryption: dynamodb.TableEncryption.AWS_MANAGED,
     pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
     removalPolicy: cdk.RemovalPolicy.RETAIN,
-    // Only agent telemetry usage rows and their export receipts carry this attribute (ADR 0061).
+    // Agent telemetry usage rows and their export receipts (ADR 0061) and the GitHub Actions dispatch
+    // rows (ADR 0147) carry this attribute; Agent Runs and their settings never expire.
     timeToLiveAttribute: 'usageExpiresAt',
   });
 

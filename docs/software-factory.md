@@ -24,7 +24,9 @@ Phase 1 の範囲は次の 5 つである。
 
 次は Phase 1 の非目標とし、方向だけを「後続 Phase」に記す。
 
-- mukuroji が agent process を起動・停止・再起動すること。接続は pull 型だけである。
+- mukuroji が agent process を起動・停止・再起動すること。接続は pull 型を基本とする。例外は
+  [GitHub Actions の agent への受け渡し](#github-actions-の-agent-への受け渡し)（ADR 0147）で、mukuroji は
+  `repository_dispatch` を送るだけで、process は GitHub Actions が動かし、agent は同じ MCP で pull する。
 - lease 切れを理由にした自動再配車、自動完了、自動 cancel。停滞は人が判断する。
 - agent の成果物（PR、CI、レビュー結果）を mukuroji 自身が外部 provider から検証する Gate。
   Phase 1 は agent の自己申告を保存し、GitHub adapter 実装後に検証を重ねる。
@@ -160,6 +162,8 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `agent-settings-mutation#<key hash>` | Agent settings の保存ごとの receipt。同じ key の再送を判定する |
 | table | `directoryTeamId` | `project-agent-policy#<projectId>` | Project ごとに任せてよい agent runtime（ADR 0137）。`revision` の CAS で保存する |
 | table | `directoryTeamId` | `project-agent-policy-mutation#<key hash>` | Project agent policy の保存ごとの receipt。同じ key の再送を判定する |
+| table | `directoryTeamId` | `agent-dispatch#<dispatchId>` | GitHub Actions の agent への受け渡し（ADR 0147）。`sending` / `dispatched` / `failed` / `exchanged` を持ち、TTL（`usageExpiresAt`）で 1 日後に消える |
+| table | `directoryTeamId` | `agent-dispatch-claim#<sha256(workItemId)>` | 受け渡し中の Work Item に 2 件目を送らない claim。`expiresAt`（30 分後）を過ぎれば次の受け渡しが上書きする |
 | table | `directoryTeamId` | `work-item-cost-limit#<workItemId>` | Work Item ごとの AI 費用上限と超過の印（ADR 0149）。印は条件付き更新で上にだけ動く |
 | table | `directoryTeamId` | `work-item-cost-limit-mutation#<key hash>` | Work Item ごとの AI 費用上限の保存ごとの receipt。同じ key の再送を判定する |
 | table | `directoryTeamId` | `work-item-cost-read#<workItemId>` | Work Item の AI 費用の判定と manager の表示が Run ごとにどこまで usage を読んだか（ADR 0149）。`revision` の条件付き更新で書く |
@@ -831,6 +835,71 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   feed であり Work Item 単位の event を持たないためである。
 - worker の 1 回の処理件数には上限を設け、上限に達した場合は記録して次の実行に続ける。
 
+## GitHub Actions の agent への受け渡し
+
+Work Item の assignee は、Work Item を GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）に
+渡せる（ADR 0147、#931）。今は API（`dispatch-options` と `dispatches`）までで、Web の操作は後続の変更で追加する。mukuroji は GitHub App で `repository_dispatch` を送るだけで、agent はほかの agent と同じ MCP で
+Run を始めて閉じる。
+
+1. Web が `dispatch-options` で渡せるかと候補の repository を読む。候補は Work Item の Team に Project なしで link された
+   repository と、Work Item の Project に link された repository である（[GitHub 連携](github-integration.md)）。
+2. assignee が repository を選ぶと、server は dispatch row と claim row を、Agent Run の claim がないこと・Agent settings と
+   Project agent policy の revision・Work Item の revision・選んだ repository の link の revision の ConditionCheck と 1 つの
+   transaction で書き、GitHub App の installation token で `event_type` `mukuroji-agent-run` を送る。送り先は repository ID が
+   今指す名前で、link が持つ古い名前ではない。`client_payload` は `origin`・`teamId`・`workItemId`・`workItemKey`・
+   `dispatchId` だけで、credential は入れない。
+3. workflow は Actions の OIDC token と `dispatchId` を、dispatcher の個人 API key（6 時間）と MCP の設定に 1 回だけ引き換える
+   （後続の変更で追加する）。
+4. agent は `start_task` で Run を始める。assignee の一致、Ready、runtime policy、claim の fence、Work Item ごとの AI 費用上限（ADR 0149）はそのまま効く。
+
+渡せない理由は次の順に調べ、最初に当たったものを返す（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）。
+
+| `blockedReason` | 条件 |
+| --- | --- |
+| `github-app-not-configured` | deploy に GitHub App がない、または App がこの Workspace のものでない |
+| `web-app-origin-not-configured` | server の `WEB_APP_ORIGINS` が空で、workflow が交換に行く `origin` を渡せない |
+| `no-linked-repository` | 候補の repository がない |
+| `not-assignee` | 呼び出し元が Work Item の assignee でない。agent は dispatcher の個人 API key で動くため |
+| `no-edit-access` | 呼び出し元が Work Item を編集できない（Project の viewer など）。渡す request と同じ権限で判定する |
+| `personal-credentials-disabled` | 呼び出し元が個人 API key を発行できない（Workspace の policy、Guest、Enterprise の権限） |
+| `not-accepting-runs` | Team が新しい Run を受け付けていない |
+| `runtime-not-allowed` | Work Item の Project が `claude-code` を許していない（ADR 0137） |
+| `active-run` | Work Item に `active` Run がある |
+| `not-ready` | `start_task` と同じ Ready の条件を満たさない、または Work Item がアーカイブ済み |
+| `dispatch-pending` | 30 分以内に渡した受け渡しがまだ有効である |
+
+GitHub が受け取らなかった受け渡しは `failed` にして claim を外し、`502 AgentDispatchGitHubRejected`（拒否）または
+`503 AgentDispatchGitHubUnavailable`（到達できない）を返す。`failed` を書けなかったときは claim が残るので、代わりに
+`409 AgentDispatchConflict` を返す（下の「結果を確定できずに」の手順で回復する）。GitHub が受け取ったあと `dispatched` を書けなかった場合も
+`failed` にして claim を外し、`409 AgentDispatchFailed`（受け渡しを確定できなかった）を返す。どちらも `failed` の dispatch
+と同じ `Idempotency-Key` の再送は `409 AgentDispatchFailed` になるので、Web は新しい key で送り直す。
+
+結果を確定できずに `sending` と claim が残ったとき（`failed` の記録まで書けなかったときや、予約の直後に API が止まって
+最初の要求に応答がなかったとき）は、新しい key の要求が `dispatch-pending` で断られる。その場合は 1 分たってから同じ key で再送すると、`failed` にして claim を外し
+`409 AgentDispatchFailed` を返すので、そのあと新しい key で送り直せる（再送しなくても 30 分で claim が切れる）。この再送ができるのは元の dispatcher だけで、その人が Work Item を編集できなく
+なっていれば、引き継いだ人は claim が切れるまで待つ（`start_task` で Run を始めることはできる）。
+記録から 1 分未満の `sending` への再送と、記録が書けなかった再送は `409 AgentDispatchConflict` で、同じ key のまま少し
+待って再送する。GitHub が受け取ったか書けず `failed` も書けなかった最初の要求も、同じ `409 AgentDispatchConflict` を返す。
+Lambda の残り時間が POST と結果の記録に足りなくなるまでに GitHub に送り始められなければ、送らない。認証や読み取りで
+時間を使い切った要求は何も記録せずに `503 AgentDispatchGitHubUnavailable` を返すので、同じ key ですぐ送り直せる（予約前の
+audit の読み取りにも失敗していた要求は、何も記録せずにその読み取りの失敗を返す。どちらの場合も、同じ key の並行要求が先に
+予約していれば、その dispatch を再送として返す）。記録の後で
+間に合わなかった要求は `failed` にして claim を外し、`409 AgentDispatchFailed` を返すので、新しい key で送り直す。送るには GitHub App に Contents の Read and write 権限が要る。
+送ってよいかは予約を記録した時点で決まる。その後の数秒のうちに Work Item の削除や link の解除が終わっても、その event は
+送られる。workflow が key を得る交換では、dispatcher が今も有効な member で、今も assignee で、今も個人 API key を発行できる
+ことを確かめ直す。
+可否の `GET` は、Work Item や Team がないときも見られないときも同じ `404` を返す。同じ key を別の Work Item に使うと
+`409 IdempotencyKeyReused` になる。記録から 1 日たって dispatch が消えた後に同じ key で再送すると `409 IdempotencyKeyExpired`
+になるので、新しい key で送り直す。この区別は audit event の保存期間（`AUDIT_RETENTION_DAYS`、既定 2,555 日）の間だけで、
+それを過ぎた key は新しい要求として扱う。予約を書いたかどうか分からない失敗（接続が切れたなど）では、予約が残っていれば
+送らずに `409 AgentDispatchConflict` を返すので同じ key で再送し、残っていなければ元の失敗を返すので同じ key ですぐ送り直せる。
+再送の応答は repository の今の名前を読み直すが、link が外れたり Work Item に使えない Team・Project へ移ったりした後は記録した名前を返す。
+この受け渡しより前の版へ切り戻すときは、GitHub App の承認と AgentRunsTable の行が残るので運用者が片付ける。旧版の同期は
+読み取り用の token も App の権限すべてで発行するため、Contents の Read and write を承認した installation では、旧版の同期を
+再開する前に GitHub 側で Contents を Read-only に戻して承認する。旧版の Agent Run の整合性検査は dispatch の行を
+`AGENT_RUN_ROW_UNRECOGNIZED` とするので、行が残る間は新版の検査を使うか、TTL の時刻ではなく行が実際に消えたことを
+確かめてから旧版の検査に戻す。
+
 ## Public API
 
 Run は Work Item の sub-resource とし、新しい scope は追加しない。読み取りは `work-items:read`、
@@ -862,6 +931,8 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /api/teams/{teamId}/agent-settings` / `PUT ...` | Agent settings の取得と、Team manager による `revision` CAS 付き更新。保存ごとに `Idempotency-Key` 由来の key の receipt row（`agent-settings-mutation#<key hash>`）を同じ transaction で書き、応答を失った同じ key と同じ値の再送は revision 不一致でも receipt の設定を返す。一度確定した key は、後で別の key の保存があっても、別の値や別の revision で再利用すると `409` にする。 |
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` / `PUT ...` | Work Item ごとの AI 費用上限の取得と、manager による `revision` CAS 付き更新（ADR 0149）。応答は `WorkItemAgentCostLimitResponse`（`workItemId`・`revision`・`limited`・`hasLimit`・`canManage`、費用を見られる人には `amounts`）。保存ごとに `Idempotency-Key` 由来の receipt row（`work-item-cost-limit-mutation#<key hash>`）を同じ transaction で書く。詳細は「Work Item ごとの AI 費用上限」。 |
 | `GET /api/teams/{teamId}/projects/{projectId}/agent-policy` / `PUT ...` | Project ごとの agent runtime policy の取得と、Project manager による `revision` CAS 付き更新（ADR 0137）。応答には閲覧者が保存できるかどうか（`canEdit`）を付ける。保存ごとに `Idempotency-Key` 由来の receipt row（`project-agent-policy-mutation#<key hash>`）を同じ transaction で書き、同じ key と同じ値の再送は revision 不一致でも receipt の policy を返す。 |
+| `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatch-options` | Work Item を GitHub Actions の agent に渡せるか（ADR 0147）。Work Item の viewer に `available`、渡せない最初の理由 `blockedReason`、候補の repository を返す。 |
+| `POST /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatches` | Work Item の assignee が repository を選んで渡す。body は `repositoryId`、`Idempotency-Key` 必須。応答は `201` の `dispatch` と `actionsUrl`。同じ key の再送は記録済みの dispatch を返し、GitHub に送り直さない。 |
 | `GET /api/workspace/agent-defaults` / `PUT ...` | Workspace 管理者（`workspace.manage`）だけが読み書きする Workspace の Agent 既定値（ADR 0099）。`revision` の CAS と receipt は Team 設定と同じ。まだ保存していない Team（revision 0）は lease、take over、受け入れ条件の必須化をここから取り、brief のない Team は既定 brief を agent に渡す。Team 設定の応答は既定 brief を `workspaceBrief` として返す。 |
 
 `ApiProblem.code` の enum は Public API の後方互換性（response enum を広げない）のため変えない。
@@ -965,6 +1036,11 @@ tool は次のとおり変更・追加する。
   member ごとの activity 行に足し、読み取り時に同じ規則で Run に割り当てる。Factory analytics はこれを使って、
   時間のかかった tool と、同じ種類・規模のタスク同士の比較を返す（[ADR 0117](adr/0117-agent-run-time-breakdown-and-peer-comparison.md)）。
   prompt と生成内容は引き続き保存しない。
+- GitHub Actions への受け渡しは entity type `agent-dispatch` の `agent-run.dispatched`（送信前の予約。受け渡しの記録と同じ
+  transaction）、`agent-run.dispatch-confirmed`（GitHub が受け取り `dispatched` にしたとき。同じ transaction）、
+  `agent-run.dispatch-failed`（GitHub が受け取らなかったか、受け取ったかを確定できなかったとき）を記録する。予約だけが残り
+  ほかの 2 つがない受け渡しは、結果を確定する前に止まったものである。actor は渡した member で、`metadata` に
+  `dispatchId`、`repository`、`repositoryId`、`runtime` を持つ。Webhook には配信しない。
 - 外部 chat sync や Update Feed への Run event の配信は行わない。comment は従来どおり既存経路で
   配信され、判断待ちの Run は「担当者への通知」で担当者に届く。
 
@@ -1295,7 +1371,8 @@ AWS の error 本文も出力せず、error 名と `correlationId` だけを返�
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | （`--work-items-table` 指定時）`active` Run の Work Item は archive されていない |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | （`--work-items-table` 指定時）Work Item の row の `issueId` が Run と一致し、`createdAt` が canonical な UTC ISO（ミリ秒付き）として読め、`key` があれば `ABC-123` 形式で、`archivedAt` があれば時刻として読める。`createdAt` がない・canonical でない、または `key` が形式不正のときがこの failure で、key を持たない Work Item（key ができる前に作られたもの）は failure にしない |
 
-report row と Agent settings の row は件数だけを数え、内容は検査しない。
+report row、Agent settings の row、GitHub Actions への受け渡しの row（`agent-dispatch#`・`agent-dispatch-claim#`、件数は
+`dispatches`）は件数だけを数え、内容は検査しない。受け渡しの row は 1 日で TTL が消す。
 
 手動修復は検査の自動処理にせず、運用者が change record に `correlationId` を残して行う。どの修復も、
 対象の row をサンプルの ID で強整合に読み直し、evidence と同じ状態であることを確かめてから、読んだ値を
