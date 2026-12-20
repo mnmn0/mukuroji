@@ -524,7 +524,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   Work Item・settings の読み取り、判定の後に Run の読み取りと commit があり、report では認可・Run の読み取り・report
   の commit が判定の前にある）ので、request 全体が MCP の 15 秒に収まる保証ではない。
 - 費用の帰属は「その Run が Work Item を持っていたあいだ」の member・instance の usage で決まる（決定 2）。
-  agent が終えた Run は終了まで、agent が終えていない Run は lease 切れまでなので、instance が黙ったまま別の
+  agent が終えた Run は終了まで、agent が終えていない Run は終了と lease 切れの早いほうまでなので、instance が黙ったまま別の
   Work Item を始めても、lease が切れたあとの費用は元の Work Item には付かない。ただし lease は heartbeat と
   fence された変更のたびに延び、hooks からの heartbeat（`mcp.mjs --heartbeat`）はその instance が始めた `active` な
   Run をすべて延長するので（`heartbeatOwnRuns`）、Run を閉じないまま別の Work Item を進める instance では元の Run の
