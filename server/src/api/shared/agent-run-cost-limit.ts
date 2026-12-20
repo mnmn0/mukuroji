@@ -371,7 +371,8 @@ export type WorkItemAgentCostRead = {
   /**
    * Exclusive end of the bucket range the cost was added up over for the newest run that had not
    * finished when it was listed, from {@link readUnfinishedRunCountedUntil}; absent when every run read
-   * had finished, whose range no longer moves, and when no run was read at all.
+   * had finished, whose range no longer moves, when no run was read at all, and when a cost that
+   * reached the limit was left unconfirmed, which binds no commit of the caller's.
    */
   unfinishedRunCountedUntil?: string
 }
