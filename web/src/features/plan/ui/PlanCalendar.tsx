@@ -65,8 +65,9 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   // Month shown when the current keyboard move began, shown again when the move is dropped.
   const startMonth = useRef(month)
   // A move is made against the dates the card had when it began: if a reload brings another
-  // version of the Work Item, the move is dropped rather than carried onto the new dates.
-  const draft = storedDraft && rows.some((row) => createPlanRowKey(row) === storedDraft.rowKey && row.workItem.revision === storedDraft.revision)
+  // version of the Work Item, the move is dropped rather than carried onto the new dates. It is
+  // dropped the same way when a reload makes the card read-only for the viewer.
+  const draft = storedDraft && rows.some((row) => createPlanRowKey(row) === storedDraft.rowKey && row.workItem.revision === storedDraft.revision && isPlanRowEditable(row))
     ? storedDraft
     : undefined
   const droppedRowKey = storedDraft && !draft ? storedDraft.rowKey : undefined
@@ -99,9 +100,10 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
 
   /**
    * Gives the card being dragged as it is now, or nothing when a reload brought another version of
-   * its Work Item, so a drag made against old dates is dropped before it is reviewed.
+   * its Work Item or made the card read-only, so a drag made against old dates or rights is
+   * dropped before it is reviewed.
    */
-  const currentDragged = () => dragged && rows.find((row) => createPlanRowKey(row) === createPlanRowKey(dragged) && row.workItem.revision === dragged.workItem.revision)
+  const currentDragged = () => dragged && rows.find((row) => createPlanRowKey(row) === createPlanRowKey(dragged) && row.workItem.revision === dragged.workItem.revision && isPlanRowEditable(row))
 
   /** Hands a finished change over for review. */
   const review = (row: PlanRow, operation: WorkItemScheduleOperation | undefined) => {

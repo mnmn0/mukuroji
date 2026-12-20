@@ -197,8 +197,9 @@ export function PlanView({
   }
 
   // A change is made against the dates the bar had when it began: if a reload brings another
-  // version of the Work Item, the change is dropped rather than moved onto the new dates.
-  if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision)) {
+  // version of the Work Item, the change is dropped rather than moved onto the new dates. It is
+  // dropped the same way when a reload makes the line read-only for the viewer.
+  if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision && isPlanRowEditable(row))) {
     setDraft(undefined)
   }
 

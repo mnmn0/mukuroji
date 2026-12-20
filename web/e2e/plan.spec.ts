@@ -1314,3 +1314,42 @@ test('Issue #866: leaves lines the server lists as read-only out of editing, sel
   await expect(buildCard).toHaveAttribute('draggable', 'false')
   await expect(page.getByTestId('plan-calendar-card').filter({ hasText: 'Design the plan screen' })).toHaveAttribute('draggable', 'true')
 })
+
+test('Issue #866: drops a calendar move when a reload makes the card read-only', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  let reads = 0
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    reads += 1
+    // From the second read on, the viewer may no longer change the roadmap. Its revision stays the same.
+    const served = reads === 1
+      ? workItems
+      : workItems.map((workItem) => workItem.id === 'roadmap' ? Object.assign({}, workItem, { viewerCanEdit: false }) : workItem)
+    return route.fulfill({ json: { workItems: served } })
+  })
+  await page.goto('/teams/core-team/tasks?layout=calendar')
+
+  const calendar = page.getByTestId('plan-calendar')
+  const month = calendar.getByTestId('plan-calendar-month')
+  const card = calendar.getByTestId('plan-calendar-card').filter({ hasText: 'Update the roadmap' })
+  await expect(card).toBeVisible()
+  await card.focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await expect(month).toHaveText('2027年1月')
+
+  const readsBefore = reads
+  // Past the ten seconds a read is reused, regaining focus reads the plan again.
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(() => reads).toBeGreaterThan(readsBefore)
+  // The move is dropped: the month it began in and the saved day come back, and the card can no longer be moved.
+  await expect(month).toHaveText('2026年12月')
+  const saved = calendar.locator('[data-date="2026-12-22"]').getByTestId('plan-calendar-card')
+  await expect(saved).toHaveAttribute('draggable', 'false')
+  await expect(saved).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(changes.previews).toHaveLength(0)
+})
