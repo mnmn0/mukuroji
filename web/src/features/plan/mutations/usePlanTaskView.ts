@@ -81,6 +81,12 @@ export type PlanTaskView = {
   sessionErrors: readonly unknown[]
   /** Whether the view is known, so the plan reads with the view's completed setting. */
   ready: boolean
+  /**
+   * Whether the view's filters may be changed. They wait until the saved views are read: a change
+   * made before, or while a read has failed, would be written against the built-in view and replace
+   * the linked or default view once it arrives.
+   */
+  editable: boolean
 }
 
 /**
@@ -145,5 +151,6 @@ export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
     retryConfiguration: () => void configurationQuery.mutate(),
     sessionErrors: [configurationQuery.error, controller.loadError],
     ready: options.enabled && (configurationReady || configurationUnavailable) && !controller.isLoading,
+    editable: options.enabled && configurationReady && !controller.isLoading && !controller.loadFailed,
   }
 }

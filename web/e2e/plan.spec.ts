@@ -1175,13 +1175,19 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   await page.goto('/teams/core-team/tasks')
 
   const rows = page.getByTestId('plan-row')
+  const keyword = page.getByTestId('plan-filters').getByLabel('キーワード')
   await expect(page.getByTestId('plan-views-load-error')).toContainText('保存ビューを読めなかった')
   await expect(rows).toHaveCount(3)
+  // A change made now would replace the default view once it is read, so the filters wait for the retry.
+  await expect(keyword).toBeDisabled()
+  await expect(page.getByTestId('plan-include-completed')).toBeDisabled()
   viewsFail = false
   await page.getByTestId('plan-views-load-error').getByRole('button', { name: '再読み込み' }).click()
   await expect(page.getByTestId('plan-views-load-error')).toHaveCount(0)
   await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: /進行中/ })).toBeVisible()
   await expect(rows).toHaveCount(1)
+  await expect(keyword).toBeEnabled()
+  await expect(keyword).toHaveValue('build')
 })
 
 test('Issue #866: keeps saved views closed while the Team settings cannot be read, and opens them after a retry', async ({ page }) => {
@@ -1212,13 +1218,18 @@ test('Issue #866: keeps saved views closed while the Team settings cannot be rea
   await page.goto('/teams/core-team/tasks')
 
   const rows = page.getByTestId('plan-row')
+  const keyword = page.getByTestId('plan-filters').getByLabel('キーワード')
   await expect(page.getByTestId('plan-views-configuration-error')).toContainText('保存ビューを開けません')
   await expect(rows).toHaveCount(3)
+  await expect(keyword).toBeDisabled()
+  await expect(page.getByTestId('plan-include-completed')).toBeDisabled()
   configurationFails = false
   await page.getByTestId('plan-views-configuration-error').getByRole('button', { name: '再読み込み' }).click()
   await expect(page.getByTestId('plan-views-configuration-error')).toHaveCount(0)
   await expect(page.getByTestId('task-view-toolbar').getByRole('button', { name: /進行中/ })).toBeVisible()
   await expect(rows).toHaveCount(1)
+  await expect(keyword).toBeEnabled()
+  await expect(keyword).toHaveValue('build')
 })
 
 test('Issue #866: downloads the plan as a table and an image, and prints only the plan', async ({ page }) => {
