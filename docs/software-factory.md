@@ -462,7 +462,14 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   数えた Run より後に Run が作られていないことは commit まで確かめる。start は Work Item の revision、take over は
   停滞した Run の claim が条件なので別の Run を挟めない。resume は Work Item の revision を上げないので、費用を
   数える前に最新 Run の行を読み、commit をその Run で条件づけて、判定のあとに始まって終わった Run を最新として
-  受け入れない（`409 conflict`「request 中に別の Run が始まった」）。
+  受け入れない（`409 conflict`「request 中に別の Run が始まった」）。数えた Run の範囲が伸びていないことも resume は
+  確かめる。終わっていない Run の範囲はそのときの lease で終わるので、agent が lease より後の時刻で自分で閉じると
+  範囲がそこまで伸び、判定が読まなかった保存済みの usage が入る。判定は数えた範囲の終わりも返し、resume は
+  たどる Run を読み直してより後で終わっていれば `409 conflict`「request 中に lease より後で閉じられた」で断る
+  （再試行の判定はその Run を終了まで数える）。終わった Run の範囲はもう動かない（close も heartbeat も `active` を
+  条件にする）ので commit に Run の条件は足さない。start は active な Run があれば判定より前の claim の読み取りで
+  断り、take over は取り上げる Run が commit まで `active` で claim を持つことが条件で、その Run の範囲は lease で
+  終わったままなので、どちらも範囲は伸びない。
 - Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。

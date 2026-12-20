@@ -381,6 +381,16 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    revision を上げず、最新 Run の行だけが動くので、費用を数える前にその行を読み、commit がその Run を条件にする。
    `expectedPreviousRunId` を送らない caller でも、判定のあとに始まって終わった（usage を残した）Run を最新として
    受け入れず、既存の「request 中に別の Run が始まった」conflict で断る。
+   同じく「数えた Run の範囲が commit までに伸びていないこと」も再開では確かめる。終わっていない Run の範囲は
+   そのときの lease で終わるが、agent が lease より後の時刻で自分で Run を閉じると（決定 2 の「agent 自身の終了は
+   その時刻まで Work Item を持っていたという申告」）範囲の終わりがそこまで伸び、判定がどの page でも読まなかった
+   保存済みの usage が範囲に入る。Work Item は active な Run を1つしか持たない（claim）ので伸びうるのは最新 Run の
+   範囲だけなので、判定は数えた範囲の終わりも返し、再開はたどる Run を読み直してその範囲がより後で終わっていれば
+   「request 中に lease より後で閉じられた」conflict で断る。再試行の判定はその Run を終了まで数える。
+   終わった Run の範囲はもう動かない（close も heartbeat も Run が `active` であることを条件にする）ので、
+   読み直した時点で確定しており、commit に Run の条件は足さない。開始は active な Run があれば claim の衝突で断り
+   （claim は判定より前に読む）、引き継ぎは停滞した Run が commit まで `active` で claim を持ち続けることが条件で、
+   取り上げた Run の範囲は lease で終わったままなので、どちらも数えた範囲は伸びない。
 9. Agent Run の整合性検査は、この行を `work-item-cost-limit`、決定 2 の読んだ位置の行を `work-item-cost-read`
    として見分け、Team の Agent settings と同じ「数えるが検査しない」扱いにする。Run 行については、決定 2 の
    世代（`workItemCreatedAt`）を他の timestamp と同じ必須の値として読むので、持たない Run 行は壊れた row になる。
