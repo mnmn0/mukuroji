@@ -14,7 +14,7 @@ const labels = createAgentRunReportChipsLabels('en').answerBrief
  * @returns Spy save action.
  */
 function saveWith(result: AgentRunAnswerBriefResult) {
-  return fn(async (_target: AgentRunAnswerBriefTarget, _entry: string): Promise<AgentRunAnswerBriefResult> => result)
+  return fn(async (...args: [AgentRunAnswerBriefTarget, string]): Promise<AgentRunAnswerBriefResult> => (args[1] === '' ? 'failed' : result))
 }
 
 /** Metadata of the brief form stories. */
