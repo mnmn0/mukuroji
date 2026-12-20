@@ -515,6 +515,34 @@ describe('GitHub agent token exchange', () => {
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
   })
 
+  test('revokes the key and answers 503 when the sign-in groups cannot be read after the write', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const cognito = getTestAppDependencies().authentication.cognito
+    const getUserGroups = cognito.getUserGroups
+    /**
+     * Reports whether the key has been written yet.
+     *
+     * @returns Whether any personal key exists.
+     */
+    const issued = async () => (await platform.apiKeys.listPersonalApiKeys(workspaceId)).length > 0
+    cognito.getUserGroups = async (...args) => {
+      if (await issued()) throw new Error('identity provider unavailable')
+      return getUserGroups.apply(cognito, args)
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      cognito.getUserGroups = getUserGroups
+    }
+    expect(response.status).toBe(503)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ code: 'AgentTokenExchangeUnavailable' })
+    expect(body.token).toBeUndefined()
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
+  })
+
   test('writes no key when the member row changes while the eligibility is read', async () => {
     const { store, platform } = configureExchange()
     seedDispatch(store)
