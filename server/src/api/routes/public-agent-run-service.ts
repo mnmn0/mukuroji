@@ -788,12 +788,20 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
      * check only runs for a caller who could send a new report for this run now, which a report also
      * requires the Work Item to be assigned to. A former assignee of a reassigned Work Item still
      * receives the response of the report they did send, and places no mark and tells nobody with it.
+     *
+     * The run is read before the Work Item, so a Work Item deleted and created again under the same ID
+     * between the two reads leaves the run and the Work Item of two creations. The run then belongs to a
+     * Work Item nobody can read any more, and the successor has none of its runs, so the replay returns
+     * the stored response without touching the successor's admission state: the check runs only for the
+     * run's own generation, so the successor's assignee and managers are never told of a limit its runs
+     * never reached (ADR 0149).
      */
     async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId, correlationId) {
       const principal = await resolveWriter(credential, teamId)
       const { run, workItemAssigneeUserId, workItemProjectId, workItemGeneration } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
       if (run.state !== 'active' || workItemAssigneeUserId !== principal.userKey) return
+      if (!isSameWorkItemGeneration(run.workItemGeneration, workItemGeneration)) return
       await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
         workItemId: run.workItemId, generation: workItemGeneration, projectId: workItemProjectId,
         assigneeUserId: workItemAssigneeUserId,
