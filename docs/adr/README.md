@@ -167,6 +167,7 @@
 | [0143](0143-outlook-user-lookup-permission.md) | Outlook の休暇読み取りの app には、利用者を探すために application 権限 `User.Read.All` を求める | 提案 |
 | [0144](0144-document-version-reviewer-read-check.md) | Document version の承認依頼で、各レビュアーが Document を読めるかを server で確かめる | 提案 |
 | [0145](0145-team-configuration-manage-permissions.md) | Enterprise の Work Item 設定の保存に管理権限を求め、Team 設定の読み取りで編集できるかを返す | 提案 |
+| [0147](0147-dispatch-work-items-to-github-actions-agents.md) | Work Item を GitHub Actions 上の coding agent に `repository_dispatch` で渡し、agent の個人 API key は Actions の OIDC token と 1 回だけ引き換える | 提案 |
 | [0150](0150-analytics-investment-categories.md) | Analytics の投資区分の metric は query のたびに Team 全体を管理する Team の工数を読み、その Team で snapshot を固定する | 提案 |
 | [0151](0151-document-element-work-item-conversion-reservation.md) | ドキュメントの項目ごとに Work Item への変換を予約し、2 人目には予約済みの Work Item を返す | 提案 |
 | [0152](0152-work-item-approval-reviewer-approve-permission.md) | Work Item の承認でも、レビュアーの選出時に `files.approve` を確かめ、選べる人の一覧を返す | 提案 |
