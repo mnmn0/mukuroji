@@ -591,10 +591,17 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   99 bucket で区切った receipt はどこにも保存されておらず、入れる版がそうした receipt を読むことはありえない。
   いったんこの版を deploy したあとで前の版へ戻すなら、`acceptNewRuns` を切るだけでは足りない。それが止めるのは
   Run の開始・再開・引き継ぎだけで、usage の受信（`POST /v1/agent-telemetry/v1/logs`）は `work-items:write` を
-  持つ member から受け付け続け、offline だった exporter の再送も止まらないからである。戻すなら、切り替えの前に
-  usage の受信そのものを止める（agent の exporter を止め、telemetry を送る資格情報を失効させる）ところまでやり、
-  保存済みの receipt が TTL（8 日）で消えてから切り替える。それができないなら戻さない。版をまたぐ再送を止められない
-  まま切り替えると、同じ bucket を二重に足すか飛ばすからである。
+  持つ member から受け付け続け、offline だった exporter の再送も止まらないからである。受信そのものを止める手段は
+  この repository では Software factory の module を落とすことだけで（CDK の `softwareFactoryEnabled: false`、
+  API の Lambda の `SOFTWARE_FACTORY=disabled`）、そのとき `/api/v1/agent-telemetry/*` は認証の前に
+  `503 SoftwareFactoryNotDeployed` を返すので、exporter が再送しても usage も receipt も保存されない
+  （`software-factory-middleware.ts`）。telemetry の受信だけを止める switch はなく、資格情報の失効は
+  上限のある Team の member 全員分を失効させないかぎり再送を止めない。module を落とすあいだは Web の Factory 画面も
+  開始・再開・引き継ぎも使えないので、切り戻しは環境を止めて行う作業になる。
+  順序は、受信を止める → この版が書いた receipt が TTL（8 日）で消えるのを待つ → 前の版へ切り替える →
+  前の版のあいだも受信は止めたままにする → この版へ戻す → そのあとで受信を再開する、である。
+  前の版のあいだに受信を戻すと、前の版が 99 bucket の区切りで receipt を書き、この版へ戻したあとの再送が
+  その receipt を読むので、同じ bucket を二重に足すか飛ばす。受信を止めたままにできないなら戻さない。
   区切りの件数を将来また変えるときは、receipt の key に件数を持たせても足りない。相手の版は件数を持たない（または
   別の件数の）key を書くので、版をまたぐ再送は共通の receipt を1つも見つけられず、全 bucket を足し直して丸ごと
   二重に数えることになる。件数を変えるなら、receipt の TTL（8 日）のあいだ版をまたぐ再送が起きないようにする
