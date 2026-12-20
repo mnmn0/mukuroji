@@ -115,15 +115,27 @@ describe('createPlanBulkHandlers', () => {
     }
     const requestKey = `${preview.operationToken}\u0000${JSON.stringify(sentRequest)}`
     const views = createPlanBulkRequestViews()
+    // Each send leaves and its answer is lost, so the plan counts it as sent.
+    const lostAnswer = 'The answer was lost.'
     const options = {
-      accessToken: undefined,
-      guardEnterpriseSession: <Result>(pending: Promise<Result>) => pending,
+      accessToken: 'access-token',
+      guardEnterpriseSession: <Result>(pending: Promise<Result>): Promise<Result> => {
+        pending.catch(() => undefined)
+        return Promise.reject(new Error(lostAnswer))
+      },
       refresh: async () => undefined,
       viewKey: 'team:core-team\u0000open',
       scopeKey: 'team:core-team',
       t: createTranslator('en'),
     }
     const runner = createMutationRequestRunner()
+    /**
+     * Tells whether a request passed the plan's own check and left, losing only its answer.
+     *
+     * @param error - What the request failed with.
+     * @returns Whether it was sent.
+     */
+    const sentOut = (error: unknown) => error instanceof Error && !(error instanceof BulkOperationNotSentError) && error.message === lostAnswer
     /**
      * Sends the request and returns what it failed with.
      *
@@ -138,17 +150,17 @@ describe('createPlanBulkHandlers', () => {
     // Once previewed there, the first send passes the plan's check and fails later, as a lost answer would.
     views.previewed.set(requestKey, 'team:core-team\u0000open')
     const first = await send(createPlanBulkHandlers({ ...options, rows: [shownRow] }, runner, views))
-    expect(passedPlan(first)).toBe(true)
+    expect(sentOut(first)).toBe(true)
 
     // The plan is read again without the line, yet the same request may still be sent from that view.
     const reloaded = createPlanBulkHandlers({ ...options, rows: [] }, runner, views)
     const again = await send(reloaded)
-    expect(passedPlan(again)).toBe(true)
+    expect(sentOut(again)).toBe(true)
     // Another request for a line off the plan is still held back.
     expect(heldByPlan(await failure(reloaded.apply({ ...sentRequest, action: { type: 'archive', archived: false } }, preview)))).toBe(true)
     // From another view of the same scope, such as one whose filters a shared view's update
     // changed, it may be sent again too, as it was already sent in that scope.
-    expect(passedPlan(await send(createPlanBulkHandlers({ ...options, rows: [], viewKey: 'team:core-team\u0000all' }, runner, views)))).toBe(true)
+    expect(sentOut(await send(createPlanBulkHandlers({ ...options, rows: [], viewKey: 'team:core-team\u0000all' }, runner, views)))).toBe(true)
     // From another scope it is refused, even where its lines are shown, as its first send may never
     // have arrived and would then write from a scope it was never reviewed in.
     const otherScope = { ...options, rows: [shownRow], viewKey: 'project:core-team:refero\u0000open', scopeKey: 'project:core-team:refero' }
@@ -164,9 +176,9 @@ describe('createPlanBulkHandlers', () => {
     // too, and from the first scope still.
     views.previewed.set(requestKey, 'project:core-team:refero\u0000open')
     const reviewed = await send(createPlanBulkHandlers(otherScope, runner, views))
-    expect(passedPlan(reviewed)).toBe(true)
+    expect(sentOut(reviewed)).toBe(true)
     expect(views.sent.get(requestKey)).toEqual(new Set(['team:core-team', 'project:core-team:refero']))
-    expect(passedPlan(await send(reloaded))).toBe(true)
+    expect(sentOut(await send(reloaded))).toBe(true)
   })
 
   test('asks, as the Team list does, before a status change completes parents with open children', async () => {
@@ -194,9 +206,10 @@ describe('createPlanBulkHandlers', () => {
      * Creates handlers that ask through the test instead of a browser dialog.
      *
      * @param views - Views the request was previewed in.
+     * @param viewKey - View the handlers are created in.
      * @returns The plan's bulk handlers.
      */
-    const createAsking = (views: ReturnType<typeof createPlanBulkRequestViews>) => createPlanBulkHandlers({
+    const createAsking = (views: ReturnType<typeof createPlanBulkRequestViews>, viewKey = 'team:core-team') => createPlanBulkHandlers({
       accessToken: 'access-token',
       guardEnterpriseSession: (pending) => pending,
       parentCompletion: {
@@ -213,7 +226,7 @@ describe('createPlanBulkHandlers', () => {
       refresh: async () => undefined,
       rows: [shownRow],
       t: translate,
-      viewKey: 'team:core-team',
+      viewKey,
       scopeKey: 'team:core-team',
     }, createMutationRequestRunner(), views)
 
@@ -223,5 +236,11 @@ describe('createPlanBulkHandlers', () => {
     expect(declined).toHaveProperty('message', translate('bulk.apply.cancelled'))
     expect(asked).toEqual([2])
     expect(loaded).toEqual([shownRow.workItem.teamId])
+    // The declined request never left, so it is not counted as sent: from another view of the same
+    // scope it is still held to the view it was previewed in.
+    expect(completing.views.sent.size).toBe(0)
+    const otherView = await failure(createAsking(completing.views, 'team:core-team\u0000all').apply(completing.changeRequest, preview))
+    expect(otherView).toHaveProperty('message', translate('plan.bulk.otherView'))
+    expect(asked).toEqual([2])
   })
 })

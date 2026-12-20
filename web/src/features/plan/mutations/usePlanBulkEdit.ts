@@ -205,18 +205,32 @@ export function createPlanBulkHandlers(
       // come from the view it was last previewed in, with every line shown there; a send from any
       // other view could change lines or make a move that the view shown now does not offer.
       // A resume skips these checks only when the operation answered this very request.
+      // A send refused before it left, such as a declined confirmation, takes back the scope it
+      // added, so a first send stays held to the view it was previewed in.
       const requestKey = createRequestKey(preview.operationToken, request)
+      let sentBefore: ReadonlySet<string> | undefined
+      let addedScope = false
       if (!resumedOperation || views.operations.get(requestKey) !== resumedOperation.id) {
-        const sentIn = views.sent.get(requestKey)
-        if (!sentIn?.has(scopeKey)) {
+        sentBefore = views.sent.get(requestKey)
+        if (!sentBefore?.has(scopeKey)) {
           if (views.previewed.get(requestKey) !== viewKey) {
             throw new BulkOperationNotSentError(t('plan.bulk.otherView'))
           }
           requireShown(request.items)
-          views.sent.set(requestKey, new Set([...(sentIn ?? []), scopeKey]))
+          views.sent.set(requestKey, new Set([...(sentBefore ?? []), scopeKey]))
+          addedScope = true
         }
       }
-      const operation = await handlers.apply(request, preview)
+      let operation: BulkOperation
+      try {
+        operation = await handlers.apply(request, preview)
+      } catch (error) {
+        if (addedScope && error instanceof BulkOperationNotSentError) {
+          if (sentBefore) views.sent.set(requestKey, new Set(sentBefore))
+          else views.sent.delete(requestKey)
+        }
+        throw error
+      }
       views.operations.set(requestKey, operation.id)
       return operation
     },
