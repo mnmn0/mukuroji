@@ -138,6 +138,11 @@ describe('createWorkItemLookup', () => {
     // The creation time is half the generation a run names, so a row without a usable one cannot be judged.
     expect((await read({ issueId: 'task-1' })).state).toEqual({ kind: 'malformed' })
     expect((await read({ issueId: 'task-1', createdAt: 'not a time' })).state).toEqual({ kind: 'malformed' })
+    // A creation time that parses but is not the canonical millisecond form can never match the run that
+    // names it, since the generation is compared as text, so the row is malformed instead of normalized
+    // here, which would report the Work Item of an active run as deleted.
+    expect((await read({ issueId: 'task-1', createdAt: '2026-06-08T00:00:00Z' })).state).toEqual({ kind: 'malformed' })
+    expect((await read({ issueId: 'task-1', createdAt: '2026-06-08T09:00:00.000+09:00' })).state).toEqual({ kind: 'malformed' })
     // Only a Work Item created before keys existed has no key; a stored value must be a canonical one.
     expect((await read({ issueId: 'task-1', createdAt, key: 'core-1' })).state).toEqual({ kind: 'malformed' })
   })

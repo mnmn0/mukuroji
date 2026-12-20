@@ -382,7 +382,12 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
       ) return 'rejected'
     } else if (
       current?.workItemGeneration === undefined ||
-      !isSameWorkItemGeneration(current.workItemGeneration, expectedGeneration)
+      // A concurrent check that read the same predecessor and found a lower limit reached may have
+      // replaced the mark already, so this generation's own lower mark is raised here too, exactly as the
+      // DynamoDB store's condition allows; any other generation and an equal or higher own mark are kept.
+      !(isSameWorkItemGeneration(current.workItemGeneration, expectedGeneration) ||
+        (isSameWorkItemGeneration(current.workItemGeneration, generation) &&
+          current.reachedLimitMicroUsd !== undefined && current.reachedLimitMicroUsd < limitMicroUsd))
     ) {
       return 'rejected'
     }

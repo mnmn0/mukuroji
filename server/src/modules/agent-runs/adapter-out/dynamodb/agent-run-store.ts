@@ -115,6 +115,38 @@ const runRereadAttempts = 3
 /** First wait before reading unprocessed run keys again; it doubles on each attempt. */
 const runRereadBackoffMs = 50
 
+/**
+ * Waits for a backoff, and no longer than the caller's deadline. A wait that is not watched would hold
+ * the caller until it ran out even though the reads it leads to can no longer be made, so the wait ends
+ * as soon as the signal fires and reports the signal's own reason, like every read the deadline stopped.
+ *
+ * @param delayMs - Milliseconds of the backoff.
+ * @param signal - Deadline of the caller, if any.
+ * @returns A promise that resolves once the backoff passed.
+ * @throws The signal's reason when it is or becomes aborted, with the timer cleared.
+ */
+async function waitUnlessAborted(delayMs: number, signal: AbortSignal | undefined): Promise<void> {
+  signal?.throwIfAborted()
+  if (signal === undefined) {
+    await new Promise<void>((resolve) => setTimeout(resolve, delayMs))
+    return
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  /** Ends the wait with the deadline's reason once it fires. */
+  let abort = (): void => undefined
+  try {
+    await new Promise<void>((resolve, reject) => {
+      timer = setTimeout(resolve, delayMs)
+      abort = () => reject(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+    })
+  } finally {
+    // Neither the timer nor the listener outlives the wait, however it ended.
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 /** Minimal DynamoDB command boundary used by the Agent Run store. */
 export type AgentRunDocumentClient = {
   /**
@@ -1241,10 +1273,30 @@ function storedTimestamp(item: Record<string, unknown>, name: string): string {
 }
 
 /**
+ * Reads a required UTC timestamp that is compared as text, so it must be stored exactly as the canonical
+ * reader writes it: a millisecond-precision UTC ISO 8601 string that serializes back to itself.
+ *
+ * @param item - Stored row.
+ * @param name - Attribute name.
+ * @returns The timestamp.
+ */
+function storedCanonicalTimestamp(item: Record<string, unknown>, name: string): string {
+  const value = storedString(item, name)
+  const parsed = new Date(value)
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString() !== value) throw createAgentRunIntegrityError()
+  return value
+}
+
+/**
  * Reads the Work Item generation of a stored AI cost row: a run, a mark, or saved reading progress
  * (ADR 0149). A key is kept only when it is a canonical Work Item key, so a malformed one fails the row
  * closed instead of being read as a generation of its own; only a row of a Work Item created before keys
  * existed has none.
+ *
+ * The creation time is compared with the canonical Work Item's as text, so a value that parses but is
+ * not the canonical form, such as one without milliseconds, could never match the generation it was
+ * meant to name and would read as a deleted Work Item. Such a row is malformed rather than normalized
+ * here, which would hide the row that wrote it.
  *
  * @param item - Stored row.
  * @returns The generation the row names.
@@ -1253,7 +1305,7 @@ function storedWorkItemGeneration(item: Record<string, unknown>): WorkItemGenera
   const key = item.workItemKey
   if (key !== undefined && !isCanonicalWorkItemKey(key)) throw createAgentRunIntegrityError()
   return {
-    createdAt: storedTimestamp(item, 'workItemCreatedAt'),
+    createdAt: storedCanonicalTimestamp(item, 'workItemCreatedAt'),
     ...(typeof key === 'string' ? { key } : {}),
   }
 }
@@ -2375,9 +2427,15 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     // every start on it was refused.
     const replacesAnotherGeneration = expectedGeneration !== undefined &&
       !isSameWorkItemGeneration(expectedGeneration, generation)
+    // A check that read another generation's mark may also find this generation's own mark in the row:
+    // a concurrent check that read the same predecessor and found a lower limit reached wrote first.
+    // Raising it is allowed, as it is for a check that read no mark, or the row would keep a mark below
+    // the limit in effect, which is not in effect at all, and the agent context would leave the Work Item
+    // out of its cost-limited list while every start on it was refused.
+    const raisesOwnGeneration = `${storedWorkItemGenerationCondition(generation, 'own')} AND #reached < :limit`
     const markCondition = replacesAnotherGeneration
-      ? storedWorkItemGenerationCondition(expectedGeneration, 'expected')
-      : `attribute_not_exists(#reached) OR (${storedWorkItemGenerationCondition(generation, 'own')} AND #reached < :limit)`
+      ? `(${storedWorkItemGenerationCondition(expectedGeneration, 'expected')}) OR (${raisesOwnGeneration})`
+      : `attribute_not_exists(#reached) OR (${raisesOwnGeneration})`
     const update = {
       TableName: this.#tableName,
       Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
@@ -2673,8 +2731,9 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * unprocessed, which DynamoDB does when the response reached its 16 MB limit or the table's
    * throughput was exceeded, is read again after a short wait; a chunk still unread after
    * {@link runRereadAttempts} attempts fails as retryable, since a run left unread cannot be judged
-   * against the index. Every request carries the caller's deadline, so a deadline that passes between
-   * attempts stops the re-read at the next one.
+   * against the index. Every request carries the caller's deadline, and the wait between attempts is
+   * watched by it as well, so a deadline that passes while the backoff runs ends the re-read at once
+   * with the deadline's own reason instead of holding the caller for the rest of that wait.
    *
    * The checks are the ones the strong read of each run made: a key the batch answered with no item,
    * as a missing run row does, and a run row of another Work Item both fail the page's integrity, and
@@ -2703,7 +2762,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         .map((run) => ({ directoryTeamId: partition, recordKey: runRecordKey(run.runId) }))
       for (let attempt = 0; keys.length > 0; attempt += 1) {
         if (attempt >= runRereadAttempts) throw createAgentRunStorageUnavailableError()
-        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, runRereadBackoffMs * 2 ** (attempt - 1)))
+        if (attempt > 0) await waitUnlessAborted(runRereadBackoffMs * 2 ** (attempt - 1), signal)
         const response = await this.#sendRead(new BatchGetCommand({
           RequestItems: { [this.#tableName]: { Keys: keys, ConsistentRead: true } },
         }), signal)
