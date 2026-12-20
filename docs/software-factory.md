@@ -24,7 +24,9 @@ Phase 1 の範囲は次の 5 つである。
 
 次は Phase 1 の非目標とし、方向だけを「後続 Phase」に記す。
 
-- mukuroji が agent process を起動・停止・再起動すること。接続は pull 型だけである。
+- mukuroji が agent process を起動・停止・再起動すること。接続は pull 型を基本とする。例外は
+  [GitHub Actions の agent への受け渡し](#github-actions-の-agent-への受け渡し)（ADR 0147）で、mukuroji は
+  `repository_dispatch` を送るだけで、process は GitHub Actions が動かし、agent は同じ MCP で pull する。
 - lease 切れを理由にした自動再配車、自動完了、自動 cancel。停滞は人が判断する。
 - agent の成果物（PR、CI、レビュー結果）を mukuroji 自身が外部 provider から検証する Gate。
   Phase 1 は agent の自己申告を保存し、GitHub adapter 実装後に検証を重ねる。
@@ -160,6 +162,10 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `agent-settings-mutation#<key hash>` | Agent settings の保存ごとの receipt。同じ key の再送を判定する |
 | table | `directoryTeamId` | `project-agent-policy#<projectId>` | Project ごとに任せてよい agent runtime（ADR 0137）。`revision` の CAS で保存する |
 | table | `directoryTeamId` | `project-agent-policy-mutation#<key hash>` | Project agent policy の保存ごとの receipt。同じ key の再送を判定する |
+| table | `directoryTeamId` | `agent-dispatch#<dispatchId>` | GitHub Actions の agent への受け渡し（ADR 0147）。`sending` / `dispatched` / `failed` / `exchanged` を持ち、TTL（`usageExpiresAt`）で 1 日後に消える |
+| table | `directoryTeamId` | `agent-dispatch-claim#<sha256(workItemId)>` | 受け渡し中の Work Item に 2 件目を送らない claim。`expiresAt`（30 分後）を過ぎれば次の受け渡しが上書きする |
+| table | `directoryTeamId` | `work-item-cost-limit#<workItemId>` | Work Item ごとの AI 費用上限と超過の印（ADR 0149）。印は条件付き更新で上にだけ動く |
+| table | `directoryTeamId` | `work-item-cost-read#<workItemId>` | Work Item の AI 費用の判定が Run ごとにどこまで usage を読んだか（ADR 0149）。`revision` の条件付き更新で書く |
 | table | `<directoryId>#workspace` | `agent-defaults` | Workspace の Agent 既定値（ADR 0099）。Team 設定の読み取り時に重ねる |
 | table | `<directoryId>#workspace` | `agent-defaults-mutation#<key hash>` | Workspace の Agent 既定値の保存ごとの receipt |
 | `WorkItemRunIndex` | `directoryTeamId#<workItemId>` | `<startedAt>#<runId>` | Work Item 詳細の Run 履歴 |
@@ -287,6 +293,7 @@ Team ごとの設定を Work Item configuration とは別の `agent-settings` co
 | `leaseMinutes` | `30` | 新しい Run の lease。 |
 | `allowTakeoverAfterLeaseExpiry` | `false` | `true` なら停滞 Run を同じ assignee の別 instance が `take_over_task` で引き継げる。 |
 | `resumableStatusIds[]` | `[]` | `active` Run のない Work Item を resume してよい `started` category の status ID（最大 50 件）。`get_next_task` はこの status の Work Item だけを再開候補として示す。空の場合は明示的な resume がどの `started` status でもでき、`get_next_task` は再開候補を示さない。 |
+| `workItemCostLimitMicroUsd` | なし | Work Item 1 件あたりの AI 費用の上限（micro USD、1 セント = 10,000 の倍数、0.01〜1,000,000 USD、ADR 0149）。なしは上限なし。Web の読み取りでは設定を保存できる人（`canManage`）にだけ返す。保存で省略すると保存済みの値を残し、`null` で消す。 |
 | `brief` | なし | Team の agent brief。Markdown、最大 16 KiB。 |
 | `projectBriefs{}` | `{}` | Project ID ごとの brief。Team brief の後に連結して返す。 |
 | `acceptanceCriteriaFieldId` | なし | 受け入れ条件の代替 custom field。 |
@@ -317,6 +324,216 @@ Agent Run の開始・再開・引き継ぎは Public API の application 層 1 
 
 許可の一覧は `GET /v1/agent-context` の `projectAllowedRuntimes`（caller が見られる Project のうち、runtime を絞って
 いる Project だけ）として返し、MCP は `get_configuration` の `agentSettings.projectAllowedRuntimes` に出す。
+
+### Work Item ごとの AI 費用上限
+
+Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で新しい Run を始めない（ADR 0149、#935）。
+上限は Team の Agent settings の `workItemCostLimitMicroUsd` に USD のまま持つ（ADR 0119）。上限のない Team では
+以下の読み取りを何もしない。
+
+- 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage（ADR 0061 と同じ割り当て）の
+  推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めないので、長い Run の
+  新しい usage も数える。1 Run の範囲は「その Run が Work Item を持っていたあいだ」とし、開始から、agent 自身が
+  終えた Run は終了まで、agent が終えていない Run は終了と lease 切れの早いほうまでとする（`active`・停滞のまま、
+  lease が切れてから release・引き継ぎされた Run は lease 切れまで、lease が切れる前に人が release した Run は
+  release まで）。usage は member・instance・時刻でしか絞れないので、終わりのない範囲は
+  同じ member・instance の後の Run（別の Work Item のこともある）の usage まで飲み込み、放置された元の Work Item に
+  その費用で印が付いてしまうためである。lease は heartbeat と fence された変更のたびに延びるので、動いている Run の
+  usage は落とさない。黙ったまま release・引き継ぎで閉じられた Run の lease 切れ以降の分は数えないままになり、
+  その Work Item の費用は下限になる。
+  member の partition を範囲で Query してから instance で絞るので、同じ member の他の instance と model の行も読む。
+  範囲の終わり（exclusive）は「終わりの bucket」と「開始の bucket の次」の大きい方にして、開始と終わりが同じ 10 秒の
+  bucket に入る短い Run も数える（ADR 0061 の範囲だと空になり、短い Run をいくら重ねても数えない）。多く数えるのは
+  終わりの bucket 1つ分だけで、上限には安全側に倒れる。Run 一覧と分析の割り当ては ADR 0061 の範囲のまま。
+  1つの instance が2つの Work Item の Run を lease が切れないうちに並行して持つと、その重なりの費用は両方の
+  Work Item に数える（usage は Work Item を持たないので読み取り時には分けられない）。
+- 数えるのはその Work Item 自身の Run だけである。どの Work Item の Run かは Run 行が持つ作成世代
+  （Run を作るときに強整合で読んだ Work Item の `createdAt` と key。行では `workItemCreatedAt` と `workItemKey`）で決め、
+  いまの Work Item の世代と一致する Run だけを数える。Work Item の ID は使い回せるためである。
+  世代を `createdAt` だけにしないのは、削除と作成が同じ millisecond に入ると両方の世代が同じ時刻になるためで、
+  key だけにしないのは、key ができる前に作られた Work Item が key を持たないためである。key は作成のたびに
+  割り当てて使い回さないので、組にすれば同じ millisecond の作り直しも区別でき、key のない Work Item では
+  `createdAt` だけで比べる挙動になる。Public API の削除は canonical row をそのまま消し、作成は
+  どの経路でも caller の冪等キーか Triage Entry から ID を決める（`web-`・`api-`・`import-`・`triage-`）ので、
+  削除のあとに同じ冪等キーで作り直すと同じ ID の別の Work Item ができ、消えた Work Item の Run はその Run 一覧に残る。
+  作成と開始は別の Lambda が時刻を付けるので、時刻の前後では世代を決めない（時計がずれると、後継の Run を
+  数え落とすか、前任の費用を後継に数える）。一覧も `createdAt` より前に始まった Run で止めず、読む Run の数
+  （1,000 件）だけで区切る。ID を使い回した Work Item ではその 1,000 件を消えた Work Item の Run と分け合うので、
+  前任の Run が多いと後継の費用はその分の下限になる。超過の印と位置の行もこの世代を持ち、
+  世代の違う行は効かない（印の条件付き更新は判定が読んだ世代に対する CAS で、読んだときに印がないか自分の世代なら
+  「印がない、または同じ世代で上限が低い」、違う世代なら「世代が読んだままである、または同じ世代で上限が低い」を
+  条件にする（後者に「同じ世代で上限が低い」を含めるのは、同じ前任の印を読んだ後継の判定のうち低い上限の方が先に
+  書いたときに、高い上限の判定が弾かれて効かない印が残るのを防ぐためである）。作成時刻の前後は
+  条件にしないので、作り直しをまたいで時計が戻っても後継は印を置き換えられる。世代の違う印と位置を置き換える
+  書き込みは、Work Item 行がいまも判定の世代であることを確かめる ConditionCheck を同じ `TransactWriteItems` に
+  入れて送るので、判定の最中に作り直された Work Item の印と位置を前任の判定が消すことはない。位置の保存と
+  Project の記録は、自分の世代へ書く道では条件付き更新 1 件のままである。印は、世代をまたぐときか、数えた時点で
+  終わっていなかった Run が今も終わっていないことを確かめるときに transaction になる）。前の Work Item の
+  Run は Run 一覧・分析・Project 予算では今までどおり見える。
+- 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
+  読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
+  （`WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES`、1 page 1 MB）までとする。
+- 判定は Run ごとに、次に読み始める bucket の開始、その bucket の途中から読み始めるときは直前まで読んだ行の
+  sort key、そこまでに数えた Run の費用を `work-item-cost-read#<workItemId>` 行に残し、次の判定はそこから
+  読み進める。位置は、後ろにまだ行がある page の最後の行（どの instance の行でもよい）に置く。sort key は
+  bucket 開始で始まるので、その行までと、その bucket より前の bucket の行はすべて読んでいる。残せるのは判定の
+  15 分前までに終わった bucket までで（`WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES`）、それを満たす
+  いちばん新しい位置を残す。それより新しい行は毎回読み直す。新しい行には同じ bucket への足し込みや遅れた export がまだ届き、時計が進んだ他の instance は
+  最大 5 分先の行を書くため（最後の page が1行のことや、後ろに行がなくても `LastEvaluatedKey` が返ることがあるので、
+  page の数では幅にならない）。読み直す行は instance と model の組1つで約 120 行なので、20 page の予算を使い切る
+  ことはない。新しい行しかない Run と、1 page に収まり範囲が境目より前に収まらない（終わっていないか終わって間もない）
+  Run は残さないので、そうした Run だけの Work Item では行を書かない。
+  行は読んだときの `revision` を条件に書くので、並んだ判定の片方は書けずに終わるが、残るのは古い位置だけで
+  二重には数えない。位置の bucket が Run の範囲の外（開始の bucket より前か、計算した範囲の終わり（exclusive）
+  以後）になった Run は、最初から読み直す。usage の Query は強整合で読む（位置より前の足し込みが読み取りに抜けると取り戻せないため）。
+- page の最後の行の bucket が 15 分前の境目「より前」に始まっていれば、位置にその行の sort key を持たせ、次の判定は
+  `ExclusiveStartKey` でその key の次から読む（読んだ行は読み直さない）。bucket の途中に位置を置けるのは、その
+  bucket への後からの保存が遅れた usage の通し番号を上げ、番号の違う位置が捨てられるからである。境目の bucket
+  そのものには key を持たせず、位置をその bucket の開始に置いて読み直す（判定が page を読む最大 1 分前に受信時刻を
+  取った export は、その bucket に保存しても番号を上げないため）。これで 1 page より多くの行を持つ bucket も
+  1 回の判定が 1 page ずつ進む。sort key は model 名を含んで最大約 470 byte になるので、位置に持たせるのは
+  160 byte（`WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES`）までとし、超える行で切れた bucket では位置を
+  bucket の開始に置く。位置1件は Run ID、bucket 開始、費用、遅れた usage の通し番号、sort key で最大約 300 byte
+  なので、新しい 1,000 件すべての位置が約 301 KB の1行に収まる。行の保存に失敗しても判定の結果はそのまま使う。
+- Run の範囲（終わりは exclusive）がまるごと 15 分前の境目より前にあり、その範囲を最後まで読み切ったら、
+  位置をその範囲の終わりに sort key なしで置き、費用をその Run の全額にする。範囲のどの bucket も境目より前なので、
+  後からその範囲に入る usage はすべて member の通し番号を上げる。範囲の終わりと一致し sort key を持たない位置だけが
+  この「読み切った」位置で、次の判定はその Run の page を1つも読まずに位置の費用を足す。これで usage が 1 page に
+  収まる Run ばかりの Work Item も、判定のたびに同じ最初の page を読み直さない。範囲の終わりが動いた Run では
+  読み切った位置ではなくなり、その bucket から続きを読むか、位置が範囲の外に出ていれば最初から読み直す。
+- 受信側は、受信時刻に 1 分（受信中に始まった判定の分の余裕）を足した時刻の 15 分前までに終わった bucket（処理中の判定も含め、位置が先へ進んでいるかもしれない bucket）に usage を保存する
+  transaction で、member の usage partition の `#late-usage-sequence` 行の `lateUsageSequence`（遅れた usage の
+  通し番号）に 1 を足す。export receipt と同じ transaction なので、再送された export は番号を上げない（usage の
+  bucket は1 transaction に 98 件まで）。`#` は数字より前に並ぶので、usage の範囲の Query には入らない。行は TTL を
+  持たない（数え直しで保存済みの番号に戻らないように）。判定は page を読む前に、読む Run の member ごとに番号を
+  強整合で読み（行がなければ 0）、位置にそのとき読んだ番号を持たせる。保存済みの位置の番号が今の番号と違えば
+  （番号のない位置も）、位置を捨てて Run を最初から読むので、遅れて保存された usage も次の判定で数える。
+  期限を過ぎた判定は番号も新しく読まず、送信中の番号の読み取りも打ち切る。番号を読めなかった member の Run は位置も
+  usage も使わずに数えている途中とする（番号を 0 とみなして位置を信じない）。
+- 20 page を使い切っても上限に届かなければ、上限未満とは決めない。start・resume・take over は
+  `503 temporarily_unavailable`（retryable、金額を含まない）で失敗し、再試行のたびに続きから 20 page ずつ読む。
+  直近 15 分の行だけで 20 page を超えると、時間がたって位置を残せるようになるまで 503 が続く。sort key が
+  160 byte を超える行で page が切れる大きな bucket も、1回の判定で読み切れない限り 503 が続く。
+  report のあとの判定は位置を残すだけで、印を付けず report も失敗させない。
+- 上限に届いた判定で、終わっていない Run があれば、印を付ける前に Run を一覧し直す。その Run の範囲が縮んでいれば
+  （lease より前で終わった、一覧から消えた、開始が変わった。同じ instance の他の Work Item の次の Run の usage まで
+  読んだおそれがある）、新しい範囲で 1回だけ足し直し、また縮んだら数えている途中として扱う（印を付けず、
+  start・resume・take over は 503）。範囲が伸びただけのとき（heartbeat が lease を延ばした、agent が lease より後に
+  終えた）は、短い範囲で数えた費用がすでに上限に届いているので足し直さない。
+  一覧し直してから印を書くまでのあいだにも Run は lease より前で閉じられうるので、印は「数えた時点で
+  終わっていなかった Run が今も `active` である」ConditionCheck を Run 1件ずつ同じ `TransactWriteItems` に入れて
+  書く（印の更新が先頭、世代をまたぐときの Work Item 行の ConditionCheck がその次、Run の ConditionCheck はその後ろ）。
+  終わった Run 行はもう変わらず、lease は heartbeat で後ろにしか動かないので、`active` なら範囲は数えたときより
+  前では終わっていない。条件で弾かれたら印は付けず、数えている途中として扱う（start・resume・take over は 503）。
+  終わっていない Run の分まで数えて上限に届いた費用はこの書き込みでしか確定しないので、印が失敗したか待ち時間内に
+  答えなかったときも（条件で弾かれたのかどうかが分からないので）同じく数えている途中として扱う
+  （start・resume・take over は 503）。
+  すべての Run が終わっていれば範囲はもう動かず、費用は書き込みの前に確定しているので、印が書けなくても `409` で断る。
+  終わった Run の費用だけで上限に届いた判定も同じで、終わっていない Run は一覧し直さず ConditionCheck も付けない
+  （終わった Run の行はもう変わらないので、Run が閉じてもその費用は上限を下回らない）。
+  次の判定が今の範囲で数え直し、それでも上限に届いていれば印を付ける。Work Item は claim を1つしか持たないので
+  終わっていない Run は最新の1件だけ（引き継ぎの最中に読んだ一覧でもう1件）で、transaction の 100 件には収まる。
+- 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
+  届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。15 分より遅れて保存された
+  usage（受信側は 7 日前まで受け付ける）は member の通し番号を上げるので、次の判定で数える。遅れた usage を出し続ける
+  member の Run は毎回最初から読むので、20 page を超える Run があると数え終わるまで 503 が続く。
+- 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
+  （印と位置の行、usage、最新 Run の行、Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
+  位置の保存の失敗は 503 にしない。集計し終えて上限未満なら `under`、未読が残るなら `counting`、
+  上限に届いていれば `409` で、失敗は warning に残すだけである。ただし終わった Run の費用だけでは上限に届かず、
+  終わっていない Run の分まで数えて届いた費用は印の ConditionCheck でしか確定しないので、印の書き込みが失敗したか
+  待ちきれなければ `counting` で 503 にする（上の印の項目）。位置が書けていなければ次の判定が同じところから読み直す
+  （上の「行の保存に失敗しても判定の結果はそのまま使う」）。
+  bucket の開始が 10 秒の境目にない usage 行は、位置に残しても次の判定が読めない壊れた行なので、読み飛ばさず
+  同じ 503 で fail-closed にする。
+- start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
+  `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
+  Team の上限は設定 row の revision の ConditionCheck で守られる。判定の読み取りは 10 秒
+  （`WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS`）で区切る。20 page の予算は各 Run の最初の page と Run の一覧を
+  含まず、Run が 1,000 件あるとその最初の page だけで 5〜10 秒（推定）かかるので、Lambda の 20 秒の timeout で
+  何も答えず位置も残さないより、期限で 503 を返して読んだ分の位置を残す。1 page に収まる Run も、終わっていて
+  範囲が境目より前なら読み切った位置を残すので、再試行のたびに読む Run が減り、数回で判定が出る。
+  期限は最初の読み取り（最新 Run の行）より前に始め、判定が送るすべての読み取り（最新 Run の行、Run の一覧の
+  索引 Query と各 page の Run の強整合の `BatchGetItem`、位置の行、member の通し番号、usage の page）に渡して、
+  AWS SDK の `abortSignal` で送信中の request も打ち切る。打ち切られた読み取りは期限の reason を投げ、判定は 500 ではなく
+  数えている途中として 503 にする（打ち切りは一時障害の判定より先に見る）。期限は reason を付けずに `abort()` する
+  `AbortController` で作る。`AbortSignal.timeout` の `TimeoutError` は SDK の中断 error の `cause` として一時障害と
+  みなされ、打ち切った読み取りごとに 3 attempt まで再試行されて、container 共有の再試行 quota 500 を 20 ずつ減らす
+  （並列 10 の判定 3 回で 0 になる）。位置の保存と印の書き込みには期限を渡さず（送信中に打ち切ると書けたかどうかが
+  分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
+  合計予算（予算を始めた時点から「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
+  残りのうち短い方だけ待つ。世代の違う行へ書くときは Work Item を読み直さず、判定の世代から組み立てた
+  ConditionCheck を印または位置の更新と同じ `TransactWriteItems` に入れて送る（上の世代の項目）ので、
+  読み取りも待ちも増えず、予算から引くのは transaction 1 件分の待ちだけである。1 回の判定の書き込みは
+  最大 3 件（位置の保存 2 件と印 1 件）だが、合計予算により判定が期限に足すのは 1 件分だけになる。
+  start・resume・take over は期限を自分のすべての読み取りに渡し、書き込みも同じ予算の終わりを
+  共有するので、判定そのものが最初の読み取りから 12 秒で終わる。この 12 秒は判定だけの上限で、判定の前の認可と Work Item・settings の読み取りも、
+  判定の後の Run の読み取りと commit も含まないので、request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証では
+  ない。判定の前後の処理が速い request なら、判定が予算を使い切っても MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
+  数えている途中なら 503。書けていなければ次の判定が同じところから読み直す）、印を
+  待ちきれなければ、すべての Run が終わっているか、終わった Run の費用だけで上限に届いていれば、費用は上限に
+  届いたままなので `409` で断り、終わっていない Run の分まで数えて届いた費用は印でしか確定しないので `counting` と
+  して 503 で断る（確かめられた書き込みだけを「新しく付いた印」とする）。
+  待つのをやめた書き込みは送られたままで、どれも条件付きなので後から届いても同じ行に収束する。
+  Run の一覧自体は索引の page 10 回と
+  page ごとに 1 回の `BatchGetItem`（100 件の key、`ConsistentRead`）10 回、最初の page の最新 Run の読み取り 2 回の
+  合計 22 request で 1〜2 秒（推定）なので期限に収まる。1 件ずつ並列 10 で読み直すと 100 回の往復で 5〜11 秒（推定）に
+  なり、上限に近い Work Item は一覧だけで期限を使い切る。一覧できた Run だけ読んで位置を残す案は
+  採らない（費用は全 Run の合計なので、全部を一覧できない判定は上限未満と決められず、次の判定も最新の Run から
+  一覧し直す）。
+  数えた Run より後に Run が作られていないことは commit まで確かめる。start は Work Item の revision、take over は
+  停滞した Run の claim が条件なので別の Run を挟めない。resume は Work Item の revision を上げないので、費用を
+  数える前に最新 Run の行を読み、commit をその Run で条件づけて、判定のあとに始まって終わった Run を最新として
+  受け入れない（`409 conflict`「request 中に別の Run が始まった」）。数えた Run の範囲が伸びていないことも resume は
+  確かめる。終わっていない Run の範囲はそのときの lease で終わるので、agent が lease より後の時刻で自分で閉じると
+  範囲がそこまで伸び、判定が読まなかった保存済みの usage が入る。判定は数えた範囲の終わりも返し、resume は
+  たどる Run を読み直してより後で終わっていれば `409 conflict`「request 中に lease より後で閉じられた」で断る
+  （再試行の判定はその Run を終了まで数える）。終わった Run の範囲はもう動かない（close も heartbeat も `active` を
+  条件にする）ので commit に Run の条件は足さない。start は active な Run があれば判定より前の claim の読み取りで
+  断り、take over は取り上げる Run が commit まで `active` で claim を持つことが条件で、その Run の範囲は lease で
+  終わったままなので、どちらも範囲は伸びない。
+- Work Item 1 件 1 行の `work-item-cost-limit#<workItemId>` 行に、断ったときと report のあとに費用が上限に
+  届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
+  新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
+  report の応答がこの判定を書き込みも含めて待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
+  判定は次の page を新しく読みにいかず、送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
+  印を付けない（打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた費用が上限に
+  届いていれば、印と位置が応答のあとに書かれることがある。合計予算の 7 秒が区切るのはこの書き込みの待ちだけで、
+  判定全体ではない。同じキーの report の再送は、Run がまだ `active` で、
+  caller が今その Run に新しい report を送れる（Work Item の今の担当者である）なら判定をやり直す。担当を外れた
+  元担当者は保存済みの応答だけを受け取り、再送で印を付けることはできない。再送は Run を読んでから Work Item を
+  読むので、そのあいだに Work Item が同じ ID で作り直されていれば、Run の世代と読んだ Work Item の世代が食い違う。
+  その場合も保存済みの応答は返すが、判定はやり直さない（Run は消えた Work Item のもので、後継はその Run を持たない）。
+  やり直す再送は上限のない Team でも
+  Agent settings を読む（上限の有無はそれでしか分からない）。`getSettings` は Team の設定行と Workspace 既定の行を
+  並列に強整合で読むので、読み取りは1件ではなく2件である。この読み取りは期限を張ってから始めるが、
+  読み取り自体に期限は渡っていない（`getSettings` は `abortSignal` を取らない）ので、遅ければ判定は 5 秒の期限も
+  7 秒の合計予算も過ぎてから、打ち切られた期限の下で何も読まずに終わる。応答が待つのは 5 秒までで変わらない。
+- 印は「いまの実効上限 ≤ 印の上限」かつ「印の世代 = いまの Work Item の世代」のあいだだけ
+  効く。Team manager が上限を上げると、行を消さなくても外れる。Work Item を同じ ID で作り直したときも外れる。
+  印が効いている Work Item は Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直す。
+  この書き直しは「印の上限が読んだときのまま」「世代が読んだときのまま」かつ
+  「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」を条件にする。書き込みには期限がなく、
+  判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
+  Project を持つ遅れた書き込みが、後の判定が書いた移動後の Project を上書きしうるためである。条件で弾かれた
+  書き込みは何も書かず、判定は印のとおり `409` で断る（error にはしない）。
+- `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
+  一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
+  Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
+  同じ読み直しで `createdAt` と key も見て、印の世代と一致する Work Item だけを返す（一致しなければ、
+  印は同じ ID を取る前に削除された Work Item のものなので返さない）。
+  MCP の `get_next_task` はこれに入る候補を `skipped`（`cost_limit_exceeded`）にし、Run の report のあとに
+  自分のタスクが入っていて Run がまだ `active` なら、結果の `costLimitNotice` で handoff を report して Run を終えるよう
+  案内する（best-effort）。Run を読み直せないときは案内しない。MCP 側のこの読み取り（一覧と Run の読み直しの
+  両方を合わせて）は 3 秒で区切り、超えたら送信中の request も打ち切って案内なしで report の結果を返す
+  （report は保存済みなので、上限のない Team や古い server でも保存の確認を待たせない）。印の行や印の付いた Work Item の Project の読み取りが
+  どんな理由で失敗しても、3秒の期限を過ぎても、一覧を空にして `agent-context` を返す（開始・再開・引き継ぎは
+  自分で判定するので、候補選定だけが遅れて分かる。保持中の Run や別 Team の候補選定は止めない）。一覧は最大
+  1,000 件で切り、さらに応答全体（UTF-8 の JSON）が MCP が読む上限（2 MiB）から 64 KiB を残した大きさに収まる分だけを
+  載せる（一覧以外の部分は削らない）。
+- 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
+- 行の `limitMicroUsd`（Work Item だけの上限、Team の上限より優先）と `revision` は、manager が Work Item ごとに
+  上限を変える route（ADR 0149 の決定 7）のための項目で、まだ書く経路はない。
 
 ### Definition of Ready
 
@@ -520,6 +737,71 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   feed であり Work Item 単位の event を持たないためである。
 - worker の 1 回の処理件数には上限を設け、上限に達した場合は記録して次の実行に続ける。
 
+## GitHub Actions の agent への受け渡し
+
+Work Item の assignee は、Work Item を GitHub Actions 上の Claude Code（`anthropics/claude-code-action@v1`）に
+渡せる（ADR 0147、#931）。今は API（`dispatch-options` と `dispatches`）までで、Web の操作は後続の変更で追加する。mukuroji は GitHub App で `repository_dispatch` を送るだけで、agent はほかの agent と同じ MCP で
+Run を始めて閉じる。
+
+1. Web が `dispatch-options` で渡せるかと候補の repository を読む。候補は Work Item の Team に Project なしで link された
+   repository と、Work Item の Project に link された repository である（[GitHub 連携](github-integration.md)）。
+2. assignee が repository を選ぶと、server は dispatch row と claim row を、Agent Run の claim がないこと・Agent settings と
+   Project agent policy の revision・Work Item の revision・選んだ repository の link の revision の ConditionCheck と 1 つの
+   transaction で書き、GitHub App の installation token で `event_type` `mukuroji-agent-run` を送る。送り先は repository ID が
+   今指す名前で、link が持つ古い名前ではない。`client_payload` は `origin`・`teamId`・`workItemId`・`workItemKey`・
+   `dispatchId` だけで、credential は入れない。
+3. workflow は Actions の OIDC token と `dispatchId` を、dispatcher の個人 API key（6 時間）と MCP の設定に 1 回だけ引き換える
+   （後続の変更で追加する）。
+4. agent は `start_task` で Run を始める。assignee の一致、Ready、runtime policy、claim の fence、Work Item ごとの AI 費用上限（ADR 0149）はそのまま効く。
+
+渡せない理由は次の順に調べ、最初に当たったものを返す（contract の `AGENT_RUN_DISPATCH_BLOCKED_REASONS`）。
+
+| `blockedReason` | 条件 |
+| --- | --- |
+| `github-app-not-configured` | deploy に GitHub App がない、または App がこの Workspace のものでない |
+| `web-app-origin-not-configured` | server の `WEB_APP_ORIGINS` が空で、workflow が交換に行く `origin` を渡せない |
+| `no-linked-repository` | 候補の repository がない |
+| `not-assignee` | 呼び出し元が Work Item の assignee でない。agent は dispatcher の個人 API key で動くため |
+| `no-edit-access` | 呼び出し元が Work Item を編集できない（Project の viewer など）。渡す request と同じ権限で判定する |
+| `personal-credentials-disabled` | 呼び出し元が個人 API key を発行できない（Workspace の policy、Guest、Enterprise の権限） |
+| `not-accepting-runs` | Team が新しい Run を受け付けていない |
+| `runtime-not-allowed` | Work Item の Project が `claude-code` を許していない（ADR 0137） |
+| `active-run` | Work Item に `active` Run がある |
+| `not-ready` | `start_task` と同じ Ready の条件を満たさない、または Work Item がアーカイブ済み |
+| `dispatch-pending` | 30 分以内に渡した受け渡しがまだ有効である |
+
+GitHub が受け取らなかった受け渡しは `failed` にして claim を外し、`502 AgentDispatchGitHubRejected`（拒否）または
+`503 AgentDispatchGitHubUnavailable`（到達できない）を返す。`failed` を書けなかったときは claim が残るので、代わりに
+`409 AgentDispatchConflict` を返す（下の「結果を確定できずに」の手順で回復する）。GitHub が受け取ったあと `dispatched` を書けなかった場合も
+`failed` にして claim を外し、`409 AgentDispatchFailed`（受け渡しを確定できなかった）を返す。どちらも `failed` の dispatch
+と同じ `Idempotency-Key` の再送は `409 AgentDispatchFailed` になるので、Web は新しい key で送り直す。
+
+結果を確定できずに `sending` と claim が残ったとき（`failed` の記録まで書けなかったときや、予約の直後に API が止まって
+最初の要求に応答がなかったとき）は、新しい key の要求が `dispatch-pending` で断られる。その場合は 1 分たってから同じ key で再送すると、`failed` にして claim を外し
+`409 AgentDispatchFailed` を返すので、そのあと新しい key で送り直せる（再送しなくても 30 分で claim が切れる）。この再送ができるのは元の dispatcher だけで、その人が Work Item を編集できなく
+なっていれば、引き継いだ人は claim が切れるまで待つ（`start_task` で Run を始めることはできる）。
+記録から 1 分未満の `sending` への再送と、記録が書けなかった再送は `409 AgentDispatchConflict` で、同じ key のまま少し
+待って再送する。GitHub が受け取ったか書けず `failed` も書けなかった最初の要求も、同じ `409 AgentDispatchConflict` を返す。
+Lambda の残り時間が POST と結果の記録に足りなくなるまでに GitHub に送り始められなければ、送らない。認証や読み取りで
+時間を使い切った要求は何も記録せずに `503 AgentDispatchGitHubUnavailable` を返すので、同じ key ですぐ送り直せる（予約前の
+audit の読み取りにも失敗していた要求は、何も記録せずにその読み取りの失敗を返す。どちらの場合も、同じ key の並行要求が先に
+予約していれば、その dispatch を再送として返す）。記録の後で
+間に合わなかった要求は `failed` にして claim を外し、`409 AgentDispatchFailed` を返すので、新しい key で送り直す。送るには GitHub App に Contents の Read and write 権限が要る。
+送ってよいかは予約を記録した時点で決まる。その後の数秒のうちに Work Item の削除や link の解除が終わっても、その event は
+送られる。workflow が key を得る交換では、dispatcher が今も有効な member で、今も assignee で、今も個人 API key を発行できる
+ことを確かめ直す。
+可否の `GET` は、Work Item や Team がないときも見られないときも同じ `404` を返す。同じ key を別の Work Item に使うと
+`409 IdempotencyKeyReused` になる。記録から 1 日たって dispatch が消えた後に同じ key で再送すると `409 IdempotencyKeyExpired`
+になるので、新しい key で送り直す。この区別は audit event の保存期間（`AUDIT_RETENTION_DAYS`、既定 2,555 日）の間だけで、
+それを過ぎた key は新しい要求として扱う。予約を書いたかどうか分からない失敗（接続が切れたなど）では、予約が残っていれば
+送らずに `409 AgentDispatchConflict` を返すので同じ key で再送し、残っていなければ元の失敗を返すので同じ key ですぐ送り直せる。
+再送の応答は repository の今の名前を読み直すが、link が外れたり Work Item に使えない Team・Project へ移ったりした後は記録した名前を返す。
+この受け渡しより前の版へ切り戻すときは、GitHub App の承認と AgentRunsTable の行が残るので運用者が片付ける。旧版の同期は
+読み取り用の token も App の権限すべてで発行するため、Contents の Read and write を承認した installation では、旧版の同期を
+再開する前に GitHub 側で Contents を Read-only に戻して承認する。旧版の Agent Run の整合性検査は dispatch の行を
+`AGENT_RUN_ROW_UNRECOGNIZED` とするので、行が残る間は新版の検査を使うか、TTL の時刻ではなく行が実際に消えたことを
+確かめてから旧版の検査に戻す。
+
 ## Public API
 
 Run は Work Item の sub-resource とし、新しい scope は追加しない。読み取りは `work-items:read`、
@@ -532,7 +814,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /v1/agent-runs/{runId}` | Run 1 件。 |
 | `GET /v1/agent-runs?teamId=&state=&instanceId=&assigneeUserId=&workItemId=` | Team の Run 一覧。`state` は `active`（既定、lease の早い順）または `finished`。`instanceId` は hash 前の値を送り、server が hash して照合する。`workItemId` を指定すると index ではなく claim row を強整合で読み、その Work Item を claim している Run だけを返す（`state=active` のみ）。閲覧できない Work Item の Run は返さない。 |
 | `GET /v1/agent-settings?teamId=` | Team の Agent settings（lease と take over）。MCP の `get_configuration` が使う。 |
-| `GET /v1/agent-context?teamId=` | Ready status、agent brief、Project ごとに許された runtime（`projectAllowedRuntimes`、ADR 0137）。閉じた `AgentSettings` schema を広げないための別 path。MCP の `get_configuration` と `get_next_task` が使う。 |
+| `GET /v1/agent-context?teamId=` | Ready status、agent brief、Project ごとに許された runtime（`projectAllowedRuntimes`、ADR 0137）、AI 費用が上限に届いた Work Item（`costLimitedWorkItemIds`、ADR 0149）。閉じた `AgentSettings` schema を広げないための別 path。MCP の `get_configuration` と `get_next_task` が使う。 |
 | `GET /v1/work-items/{workItemId}/key?teamId=` | Work Item の `ABC-123` 形式の key。閉じた `WorkItem` schema を広げないための別 path。MCP の `get_task` が使い、この path がない古い server や key のない Work Item では key なしとして動く。応答の `createdAt` が取得したタスクと違えば（間に削除と同じ ID での作成があった）、retryable な `conflict` を返す。 |
 | `POST /v1/agent-runs/{runId}/heartbeat` | lease 延長。body は Run 開始時と同じ `instanceId`。 |
 | `POST /v1/agent-runs/{runId}/reports` | 構造化 report と comment の保存。 |
@@ -550,6 +832,8 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `POST /api/teams/{teamId}/agent-runs/{runId}/release` | `active` Run の解放。Run を開始した member、Work Item の現在の assignee、または Team manager に限る。解放済みへの再送は現在の Run を返す。 |
 | `GET /api/teams/{teamId}/agent-settings` / `PUT ...` | Agent settings の取得と、Team manager による `revision` CAS 付き更新。保存ごとに `Idempotency-Key` 由来の key の receipt row（`agent-settings-mutation#<key hash>`）を同じ transaction で書き、応答を失った同じ key と同じ値の再送は revision 不一致でも receipt の設定を返す。一度確定した key は、後で別の key の保存があっても、別の値や別の revision で再利用すると `409` にする。 |
 | `GET /api/teams/{teamId}/projects/{projectId}/agent-policy` / `PUT ...` | Project ごとの agent runtime policy の取得と、Project manager による `revision` CAS 付き更新（ADR 0137）。応答には閲覧者が保存できるかどうか（`canEdit`）を付ける。保存ごとに `Idempotency-Key` 由来の receipt row（`project-agent-policy-mutation#<key hash>`）を同じ transaction で書き、同じ key と同じ値の再送は revision 不一致でも receipt の policy を返す。 |
+| `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatch-options` | Work Item を GitHub Actions の agent に渡せるか（ADR 0147）。Work Item の viewer に `available`、渡せない最初の理由 `blockedReason`、候補の repository を返す。 |
+| `POST /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatches` | Work Item の assignee が repository を選んで渡す。body は `repositoryId`、`Idempotency-Key` 必須。応答は `201` の `dispatch` と `actionsUrl`。同じ key の再送は記録済みの dispatch を返し、GitHub に送り直さない。 |
 | `GET /api/workspace/agent-defaults` / `PUT ...` | Workspace 管理者（`workspace.manage`）だけが読み書きする Workspace の Agent 既定値（ADR 0099）。`revision` の CAS と receipt は Team 設定と同じ。まだ保存していない Team（revision 0）は lease、take over、受け入れ条件の必須化をここから取り、brief のない Team は既定 brief を agent に渡す。Team 設定の応答は既定 brief を `workspaceBrief` として返す。 |
 
 `ApiProblem.code` の enum は Public API の後方互換性（response enum を広げない）のため変えない。
@@ -566,6 +850,7 @@ Run 固有の理由は既存の `conflict` / `forbidden` に対応する problem
 | `409` | `conflict` | `invalid_transition` | start 対象が `backlog` / `unstarted` でない、遷移先が `started` でない、または resume 対象が `started` でない |
 | `409` | `conflict` | `not_ready` | start 対象が Agent settings の Ready 条件を満たさない（Slice 3） |
 | `409` | `conflict` | `not_resumable` | resume 対象の status が Agent settings の `resumableStatusIds` に含まれない |
+| `409` | `conflict` | `cost_limit_exceeded` | start・resume・take over 対象の Work Item の AI 費用が上限に届いている（ADR 0149） |
 | `400` | `validation_failed` | `invalid_artifact_url` | report の URL が許可形式でない |
 
 Run と claim の行が食い違う場合は修復せず `503 temporarily_unavailable` とする。
@@ -652,6 +937,11 @@ tool は次のとおり変更・追加する。
   member ごとの activity 行に足し、読み取り時に同じ規則で Run に割り当てる。Factory analytics はこれを使って、
   時間のかかった tool と、同じ種類・規模のタスク同士の比較を返す（[ADR 0117](adr/0117-agent-run-time-breakdown-and-peer-comparison.md)）。
   prompt と生成内容は引き続き保存しない。
+- GitHub Actions への受け渡しは entity type `agent-dispatch` の `agent-run.dispatched`（送信前の予約。受け渡しの記録と同じ
+  transaction）、`agent-run.dispatch-confirmed`（GitHub が受け取り `dispatched` にしたとき。同じ transaction）、
+  `agent-run.dispatch-failed`（GitHub が受け取らなかったか、受け取ったかを確定できなかったとき）を記録する。予約だけが残り
+  ほかの 2 つがない受け渡しは、結果を確定する前に止まったものである。actor は渡した member で、`metadata` に
+  `dispatchId`、`repository`、`repositoryId`、`runtime` を持つ。Webhook には配信しない。
 - 外部 chat sync や Update Feed への Run event の配信は行わない。comment は従来どおり既存経路で
   配信され、判断待ちの Run は「担当者への通知」で担当者に届く。
 
@@ -938,7 +1228,8 @@ page の間に Run が終わると claim のない Run に見えることがあ�
 列挙の読み取りも同じ上限に数える。
 
 `--work-items-table <WorkItemsTable の名前>` を付けると、判定した partition の `active` Run ごとに、その
-Work Item の row を強整合の GetItem で読む（射影は `issueId`・`archivedAt` だけ）。Work Item の
+Work Item の row を強整合の GetItem で読む（射影は `issueId`・`key`・`createdAt`・`archivedAt` だけ。
+key と `createdAt` は Run 行の作成世代と突き合わせるため、ADR 0149）。Work Item の
 削除・archive は同じ transaction で `active` Run を解放するため、削除・archive 済みの Work Item に `active` Run が
 残っていれば解放漏れである。Work Item を読んだ後に Run row を強整合でもう一度読み、まだ同じ Run が `active`
 のときだけ failure にする（Run は `active` から `finished` へ一方向にしか変わらないため、Work Item を読んだ
@@ -977,11 +1268,12 @@ AWS の error 本文も出力せず、error 名と `correlationId` だけを返�
 | `AGENT_RUN_LATEST_RUN_INVALID` | `agent-run-latest` row は同じ Work Item の Run を指し、`active` Run があればそれを指す |
 | `AGENT_RUN_WATERMARK_INVALID` | 停滞走査の watermark / resume は `<leaseExpiresAt>#<runId>` で、partition の Run を指し、その Run の lease より後ろにない |
 | `AGENT_RUN_ROW_MALFORMED` / `AGENT_RUN_ROW_UNRECOGNIZED` / `AGENT_RUN_PARTITION_UNRESOLVED` | row が strict reader と同じ形で読め、既知の種類で、partition key が `<workspaceId>#team#<teamId>` |
-| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` | （`--work-items-table` 指定時）`active` Run の Work Item が存在する。削除後に同じ ID で作り直された Work Item に古い Run が残る場合は検出できない（Run と Work Item の世代を結ぶ値がなく、`createdAt` と `startedAt` は別の server の時計なので前後で判定しない） |
+| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` | （`--work-items-table` 指定時）`active` Run の Work Item が存在し、その `createdAt` と key が Run 行の作成世代（`workItemCreatedAt` と `workItemKey`、ADR 0149）と一致する。削除後に同じ ID で作り直された Work Item に古い Run が残る場合も、世代が違うので「削除済み」として検出する（`createdAt` と `startedAt` の前後では判定しない）。Work Item 行の `createdAt` が canonical な UTC ISO として読めないか、key があって `ABC-123` 形式でなければ `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` にする |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | （`--work-items-table` 指定時）`active` Run の Work Item は archive されていない |
-| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | （`--work-items-table` 指定時）Work Item の row の `issueId` が Run と一致し、`archivedAt` があれば時刻として読める |
+| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | （`--work-items-table` 指定時）Work Item の row の `issueId` が Run と一致し、`createdAt` が canonical な UTC ISO（ミリ秒付き）として読め、`key` があれば `ABC-123` 形式で、`archivedAt` があれば時刻として読める。`createdAt` がない・canonical でない、または `key` が形式不正のときがこの failure で、key を持たない Work Item（key ができる前に作られたもの）は failure にしない |
 
-report row と Agent settings の row は件数だけを数え、内容は検査しない。
+report row、Agent settings の row、GitHub Actions への受け渡しの row（`agent-dispatch#`・`agent-dispatch-claim#`、件数は
+`dispatches`）は件数だけを数え、内容は検査しない。受け渡しの row は 1 日で TTL が消す。
 
 手動修復は検査の自動処理にせず、運用者が change record に `correlationId` を残して行う。どの修復も、
 対象の row をサンプルの ID で強整合に読み直し、evidence と同じ状態であることを確かめてから、読んだ値を
@@ -999,7 +1291,7 @@ report row と Agent settings の row は件数だけを数え、内容は検査
 | `AGENT_RUN_LATEST_RUN_INVALID` | `active` Run があればその Run、なければ `WorkItemRunIndex` で最も新しい Run を指すよう、`runId = <読んだ値>` 条件で書き直す |
 | `AGENT_RUN_WATERMARK_INVALID` | watermark row を削除する。次の停滞走査は先頭から読み直し、起票済みの Run は Triage の source claim で重複しない |
 | `AGENT_RUN_ROW_MALFORMED` / `AGENT_RUN_ROW_UNRECOGNIZED` / `AGENT_RUN_PARTITION_UNRESOLVED` | 自動の手順はない。書き込んだ経路を特定し、PITR の時点と比べてから個別に直す |
-| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` / `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | Work Item が削除・archive 済みであることを強整合で読み直してから、`AGENT_RUN_ACTIVE_RUN_UNCLAIMED` と同じ 1 つの transaction で Run を `released` として閉じ、revocation row を put し、claim row があれば `runId = <サンプルの runId>` 条件で削除する。Work Item の削除・archive 時と同じ結果になる。解放しなかった削除・archive の経路も特定する |
+| `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED` / `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED` | Work Item が削除・archive 済み（または同じ ID の別の世代に替わっていること）を強整合で読み直してから、`AGENT_RUN_ACTIVE_RUN_UNCLAIMED` と同じ 1 つの transaction で Run を `released` として閉じ、revocation row を put し、claim row があれば `runId = <サンプルの runId>` 条件で削除する。Work Item の削除・archive 時と同じ結果になる。解放しなかった削除・archive の経路も特定する |
 | `AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE` | 自動の手順はない。Work Items 側の検査（`work-items:integrity`）で row を確かめてから個別に直す |
 
 ## 後続 Phase

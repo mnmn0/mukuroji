@@ -15,10 +15,33 @@ import {
   summarizeFactoryUsage,
   UNKNOWN_AGENT_INSTANCE_HASH,
 } from './domain/agent-run-usage'
-import { AGENT_USAGE_BATCH_RECEIPT_DAYS, DynamoDbAgentRunUsageStore, type AgentRunUsageDocumentClient } from './adapter-out/dynamodb/agent-run-usage-store'
+import {
+  AGENT_USAGE_BATCH_RECEIPT_DAYS,
+  agentUsageRecordKey,
+  DynamoDbAgentRunUsageStore,
+  type AgentRunUsageDocumentClient,
+  type AgentUsageCostPage,
+} from './adapter-out/dynamodb/agent-run-usage-store'
 import { InMemoryAgentRunUsageStore } from './adapter-out/in-memory/agent-run-usage-store'
+import {
+  isLateForWorkItemAgentCostCheckpoints,
+  WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS,
+  workItemAgentCostCheckpointBound,
+} from './domain/work-item-agent-cost-limit'
 
 const now = new Date('2026-11-22T18:00:00.000Z')
+
+/**
+ * Reads every page a store yields.
+ *
+ * @param pages - Pages of a usage cost read.
+ * @returns The pages in the order they came.
+ */
+async function collectPages(pages: AsyncIterable<AgentUsageCostPage>): Promise<AgentUsageCostPage[]> {
+  const read: AgentUsageCostPage[] = []
+  for await (const page of pages) read.push(page)
+  return read
+}
 
 /**
  * Converts a time to the OTLP nanosecond string.
@@ -349,11 +372,154 @@ describe('agent usage stores', () => {
         },
         {},
         {},
+        // The buckets ended almost an hour before the export arrived, so it raises the late usage sequence.
+        {
+          Update: {
+            Key: { directoryTeamId: 'ws#agent-usage#member#member', recordKey: '#late-usage-sequence' },
+            UpdateExpression: 'SET #entityType = :entityType, #workspaceId = :workspaceId, #memberKey = :memberKey ADD #lateUsageSequence :one',
+            ExpressionAttributeValues: { ':entityType': 'agent-usage-late-sequence', ':workspaceId': 'ws', ':memberKey': 'member', ':one': 1 },
+          },
+        },
       ],
     })
     expect(JSON.stringify(input)).toContain('ADD #inputTokens :inputTokens')
     conflict = true
     expect(await store.recordBatch('ws', 'member', 'batch', buckets, now)).toBe('duplicate')
+  })
+
+  test('raises the late usage sequence only for buckets a cost checkpoint may have passed, and only when the export is stored', async () => {
+    // The last bucket starts at 17:05:20 and ends at 17:05:30, so a check may pass it 15 minutes after that; usage in
+    // it is late once received within the request slack of a minute before that check.
+    const fresh = new Date('2026-11-22T17:19:29.000Z')
+    const late = new Date('2026-11-22T17:19:30.000Z')
+    const sent: unknown[] = []
+    const client: AgentRunUsageDocumentClient = {
+      /**
+       * Records the command and answers with an empty response.
+       *
+       * @param command - Command the store sends.
+       * @returns An empty response.
+       */
+      async send(command) {
+        sent.push(command.input)
+        return {}
+      },
+    }
+    const dynamo = new DynamoDbAgentRunUsageStore(client, 'runs')
+    await dynamo.recordBatch('ws', 'member', 'fresh', buckets.slice(2), fresh)
+    await dynamo.recordBatch('ws', 'member', 'late', buckets.slice(2), late)
+    /**
+     * Tells whether a transaction raises the late usage sequence.
+     *
+     * @param input - The transaction the store sent.
+     * @returns True when one of its items updates the sequence row.
+     */
+    const raises = (input: unknown) => JSON.stringify(input).includes('#late-usage-sequence')
+    expect(sent.map(raises)).toEqual([false, true])
+    // The update shares the transaction of the conditional receipt, so a replayed export adds nothing to it.
+    expect(sent[1]).toMatchObject({ TransactItems: [{ Put: { ConditionExpression: 'attribute_not_exists(recordKey)' } }, {}, {}] })
+
+    const memory = new InMemoryAgentRunUsageStore()
+    expect(await memory.readLateUsageSequence('ws', 'member')).toBe(0)
+    expect(await memory.recordBatch('ws', 'member', 'fresh', buckets.slice(2), fresh)).toBe('recorded')
+    expect(await memory.readLateUsageSequence('ws', 'member')).toBe(0)
+    expect(await memory.recordBatch('ws', 'member', 'late', buckets.slice(2), late)).toBe('recorded')
+    expect(await memory.readLateUsageSequence('ws', 'member')).toBe(1)
+    expect(await memory.recordBatch('ws', 'member', 'late', buckets.slice(2), late)).toBe('duplicate')
+    expect(await memory.readLateUsageSequence('ws', 'member')).toBe(1)
+    expect(await memory.readLateUsageSequence('ws', 'other')).toBe(0)
+  })
+
+  test('classifies usage as late when a check made before its request can end may pass its bucket', () => {
+    const bucketStart = '2026-11-22T17:05:20Z'
+    // A check at 17:20:30 is the first to pass the bucket. A request received a minute before it may still be
+    // committing then, so its usage is late; one received earlier has ended before any check can pass the bucket.
+    expect(workItemAgentCostCheckpointBound(new Date('2026-11-22T17:20:29.000Z')) > bucketStart).toBe(false)
+    expect(workItemAgentCostCheckpointBound(new Date('2026-11-22T17:20:30.000Z')) > bucketStart).toBe(true)
+    expect(WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS).toBe(60_000)
+    expect(isLateForWorkItemAgentCostCheckpoints(bucketStart, new Date('2026-11-22T17:19:29.999Z'))).toBe(false)
+    expect(isLateForWorkItemAgentCostCheckpoints(bucketStart, new Date('2026-11-22T17:19:30.000Z'))).toBe(true)
+    // Without the slack, usage received at 17:19:30 would not be late although a check at 17:20:30 passes its bucket.
+    expect(bucketStart < workItemAgentCostCheckpointBound(new Date('2026-11-22T17:19:30.000Z'))).toBe(false)
+  })
+
+  test('the DynamoDB store splits a late export into transactions of 98 buckets, each with its receipt and the late usage update', async () => {
+    const start = Date.parse('2026-11-22T17:00:00.000Z')
+    const many = groupAgentUsageBuckets(parseAgentTelemetryLogs(exportOf(
+      Array.from({ length: 100 }, (_, index) => apiRequest(new Date(start + index * 10_000).toISOString())),
+    ), now).events)
+    expect(many).toHaveLength(100)
+    const sent: unknown[] = []
+    const client: AgentRunUsageDocumentClient = {
+      /**
+       * Records the command and answers with an empty response.
+       *
+       * @param command - Command the store sends.
+       * @returns An empty response.
+       */
+      async send(command) {
+        sent.push(command.input)
+        return {}
+      },
+    }
+    expect(await new DynamoDbAgentRunUsageStore(client, 'runs').recordBatch('ws', 'member', 'batch', many, now)).toBe('recorded')
+    /**
+     * Reads the items of a transaction the store sent.
+     *
+     * @param input - The transaction input.
+     * @returns Its items, or an empty list when it has none.
+     */
+    const itemsOf = (input: unknown): unknown[] => {
+      if (typeof input !== 'object' || input === null || !('TransactItems' in input) || !Array.isArray(input.TransactItems)) return []
+      return input.TransactItems
+    }
+    expect(sent.map((input) => itemsOf(input).length)).toEqual([100, 4])
+    expect(sent.every((input) => itemsOf(input).length <= 100)).toBe(true)
+    expect(sent.map((input) => itemsOf(input)[0])).toMatchObject([
+      { Put: { Item: { recordKey: 'batch#0' } } },
+      { Put: { Item: { recordKey: 'batch#1' } } },
+    ])
+    // Slot 98 is the first bucket of chunk 1.
+    const slot98 = `${many[98]?.bucketStart}#${hashAgentInstanceId('laptop')}#claude-sonnet-5-5`
+    expect(JSON.stringify(itemsOf(sent[0]))).not.toContain(slot98)
+    expect(itemsOf(sent[1])[1]).toMatchObject({ Update: { Key: { recordKey: slot98 } } })
+    // Each chunk stores usage a checkpoint may have passed, so each carries the late usage update last.
+    for (const input of sent) {
+      expect(itemsOf(input).at(-1)).toMatchObject({ Update: { Key: { recordKey: '#late-usage-sequence' } } })
+    }
+  })
+
+  test('the DynamoDB store reads the late usage sequence strongly, as 0 before any late usage, and fails closed on a corrupt row', async () => {
+    let item: Record<string, unknown> | undefined
+    const sent: unknown[] = []
+    const client: AgentRunUsageDocumentClient = {
+      /**
+       * Records the command and answers with the current row.
+       *
+       * @param command - Command the store sends.
+       * @returns The row as `Item`, or an empty response while there is no row.
+       */
+      async send(command) {
+        sent.push(command.input)
+        return item === undefined ? {} : { Item: item }
+      },
+    }
+    const store = new DynamoDbAgentRunUsageStore(client, 'runs')
+    expect(await store.readLateUsageSequence('ws', 'member')).toBe(0)
+    expect(sent[0]).toEqual({
+      TableName: 'runs',
+      Key: { directoryTeamId: 'ws#agent-usage#member#member', recordKey: '#late-usage-sequence' },
+      ConsistentRead: true,
+    })
+    const row = { entityType: 'agent-usage-late-sequence', workspaceId: 'ws', memberKey: 'member', lateUsageSequence: 3 }
+    item = row
+    expect(await store.readLateUsageSequence('ws', 'member')).toBe(3)
+    for (const corrupt of [{ entityType: 'agent-usage' }, { workspaceId: 'other' }, { memberKey: 'other' }, { lateUsageSequence: -1 }, { lateUsageSequence: '3' }]) {
+      item = { ...row, ...corrupt }
+      await expect(store.readLateUsageSequence('ws', 'member')).rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    }
+    // The sequence row sorts before every bucket start, so no usage range read reaches it.
+    expect('#late-usage-sequence' < formatUsageBucketStart(0)).toBe(true)
   })
 
   test('the DynamoDB store reports throttling and competing transactions as retryable, and passes other failures on', async () => {
@@ -427,6 +593,210 @@ describe('agent usage stores', () => {
     // With a limit of 1 the read passes over at most 5 rows; 6 rows of another instance stop it as partial.
     items = [0, 10, 20, 30, 40, 50].map((second) => item(second, other))
     expect(await store.listMemberBuckets('ws', 'member', own, '2026-11-22T17:05:00Z', undefined, 1)).toEqual({ buckets: [], hasMore: true })
+  })
+
+  test('the DynamoDB store reads the cost of a range page by page for one instance, querying a page only when asked', async () => {
+    const own = hashAgentInstanceId('laptop')
+    const other = hashAgentInstanceId('desktop')
+    /**
+     * Builds a stored usage row.
+     *
+     * @param bucketStart - Bucket start.
+     * @param instance - Instance hash.
+     * @param costMicroUsd - Estimated cost.
+     * @returns The row.
+     */
+    const item = (bucketStart: string, instance: string, costMicroUsd: number) => ({
+      directoryTeamId: 'ws#agent-usage#member#member',
+      recordKey: `${bucketStart}#${instance}#m`,
+      bucketStart, instanceIdHash: instance, model: 'm',
+      inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, costMicroUsd, requestCount: 1,
+    })
+    const partition = 'ws#agent-usage#member#member'
+    const firstPageEnd = `2026-11-22T17:05:10Z#${other}#m`
+    let pages: Array<Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>> = [
+      // The page ends in the bucket of 17:05:10, at a row of another instance, so only the cost of the
+      // bucket before it is settled; the instance's row of 17:05:10 is read again by a read from there.
+      {
+        Items: [item('2026-11-22T17:05:00Z', own, 3), item('2026-11-22T17:05:00Z', other, 100), item('2026-11-22T17:05:10Z', own, 5), item('2026-11-22T17:05:10Z', other, 100)],
+        LastEvaluatedKey: { directoryTeamId: partition, recordKey: firstPageEnd },
+      },
+      // A later page still counts; a bucket that starts at the end of the range does not.
+      { Items: [item('2026-11-22T17:05:20Z', own, 4), item('2026-11-22T17:06:00Z', own, 1_000)] },
+    ]
+    const queries: unknown[] = []
+    const client: AgentRunUsageDocumentClient = {
+      /**
+       * Records the query and answers with the page its start key names.
+       *
+       * @param command - Query the store sends.
+       * @returns The first page, or the second when the query continues from the first.
+       */
+      async send(command) {
+        queries.push(command.input)
+        return ('ExclusiveStartKey' in command.input ? pages[1] : pages[0]) ?? {}
+      },
+    }
+    const store = new DynamoDbAgentRunUsageStore(client, 'runs')
+    const firstPage = { costMicroUsd: 8, resumeFrom: { bucketStart: '2026-11-22T17:05:10Z', costBeforeMicroUsd: 3, recordKey: firstPageEnd } }
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:06:00Z')))
+      .toEqual([firstPage, { costMicroUsd: 4 }])
+    expect(queries).toHaveLength(2)
+    expect(queries[0]).toMatchObject({
+      ExpressionAttributeValues: { ':partition': partition, ':from': '2026-11-22T17:05:00Z', ':until': '2026-11-22T17:06:00Z' },
+      // The buckets before a page's last one can be kept as read and never read again, so the page is read strongly.
+      ConsistentRead: true,
+    })
+    expect(queries[1]).toMatchObject({ ConsistentRead: true })
+    expect(queries[0]).not.toHaveProperty('Limit')
+    expect(queries[0]).not.toHaveProperty('ExclusiveStartKey')
+    expect(queries[1]).toMatchObject({ ExclusiveStartKey: { directoryTeamId: partition, recordKey: firstPageEnd } })
+    // A caller that stops after the first page sends no second query.
+    for await (const page of store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:06:00Z')) {
+      expect(page).toEqual(firstPage)
+      break
+    }
+    expect(queries).toHaveLength(3)
+    // A read that continues an earlier one at a bucket start, with no start key, reads the rows of that
+    // bucket again, strongly.
+    pages = [{ Items: [item('2026-11-22T17:05:10Z', own, 5), item('2026-11-22T17:05:10Z', other, 100), item('2026-11-22T17:05:20Z', own, 4)] }]
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', own, firstPage.resumeFrom.bucketStart, '2026-11-22T17:06:00Z')))
+      .toEqual([{ costMicroUsd: 9 }])
+    expect(queries).toHaveLength(4)
+    expect(queries[3]).toMatchObject({
+      ExpressionAttributeValues: { ':partition': partition, ':from': '2026-11-22T17:05:10Z', ':until': '2026-11-22T17:06:00Z' },
+      ConsistentRead: true,
+    })
+    expect(queries[3]).not.toHaveProperty('ExclusiveStartKey')
+    // A read that continues after the sort key the earlier one stopped at starts inside that bucket, so
+    // the rows up to that key are not read again.
+    // The fake answers a query that carries a start key with the second page.
+    pages = [{}, { Items: [item('2026-11-22T17:05:20Z', own, 4)] }]
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', own, firstPage.resumeFrom.bucketStart, '2026-11-22T17:06:00Z', firstPageEnd)))
+      .toEqual([{ costMicroUsd: 4 }])
+    expect(queries).toHaveLength(5)
+    expect(queries[4]).toMatchObject({
+      ExpressionAttributeValues: { ':partition': partition, ':from': '2026-11-22T17:05:10Z', ':until': '2026-11-22T17:06:00Z' },
+      ExclusiveStartKey: { directoryTeamId: partition, recordKey: firstPageEnd },
+      ConsistentRead: true,
+    })
+    // A page that holds only rows of one bucket, or only rows of other instances, settles none of its cost
+    // before that bucket; its own last key still carries the rows read.
+    pages = [{ Items: [item('2026-11-22T17:05:10Z', own, 5), item('2026-11-22T17:05:10Z', other, 100)], LastEvaluatedKey: { directoryTeamId: partition, recordKey: firstPageEnd } }]
+    for await (const page of store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:10Z', '2026-11-22T17:06:00Z')) {
+      expect(page).toEqual({ costMicroUsd: 5, resumeFrom: { bucketStart: '2026-11-22T17:05:10Z', costBeforeMicroUsd: 0, recordKey: firstPageEnd } })
+      break
+    }
+    pages = [{ Items: [item('2026-11-22T17:05:00Z', other, 100), item('2026-11-22T17:05:10Z', other, 100)], LastEvaluatedKey: { directoryTeamId: partition, recordKey: firstPageEnd } }]
+    for await (const page of store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:06:00Z')) {
+      expect(page).toEqual({ costMicroUsd: 0, resumeFrom: { bucketStart: '2026-11-22T17:05:10Z', costBeforeMicroUsd: 0, recordKey: firstPageEnd } })
+      break
+    }
+    // An empty range reads nothing.
+    const sent = queries.length
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', '2026-11-22T17:05:00Z'))).toEqual([])
+    expect(queries).toHaveLength(sent)
+    // A page that ends on a key of another partition, without a sort key, on a key without a bucket
+    // start, or on a bucket start off the bucket boundary, cannot be read on from: a check would save
+    // that start as its progress, which the reader of the progress row rejects (ADR 0149).
+    for (const LastEvaluatedKey of [
+      { directoryTeamId: 'ws#agent-usage#member#other', recordKey: firstPageEnd },
+      { directoryTeamId: partition },
+      { directoryTeamId: partition, recordKey: 'no-bucket' },
+      { directoryTeamId: partition, recordKey: `#${other}#m` },
+      { directoryTeamId: partition, recordKey: `2026-11-22T17:05:05Z#${other}#m` },
+      { directoryTeamId: partition, recordKey: `2026-11-22T17:05:10.000Z#${other}#m` },
+    ]) {
+      pages = [{ Items: [], LastEvaluatedKey }]
+      await expect(collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', undefined)))
+        .rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    }
+    // A row of the instance whose own bucket start is off the boundary is not counted either: the next
+    // read would resume from a bucket start the progress row cannot hold.
+    pages = [{ Items: [item('2026-11-22T17:05:05Z', own, 5)] }]
+    await expect(collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', undefined)))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable' })
+  })
+
+  test('the DynamoDB store reports a cost read that may pass on retry as retryable, and passes other failures on', async () => {
+    let failure: unknown
+    const client: AgentRunUsageDocumentClient = {
+      /**
+       * Fails every request with the failure the test set.
+       *
+       * @returns Never; always rejects.
+       */
+      async send() {
+        throw failure
+      },
+    }
+    const store = new DynamoDbAgentRunUsageStore(client, 'runs')
+    const own = hashAgentInstanceId('laptop')
+    failure = Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
+    await expect(collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', undefined)))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    failure = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
+    await expect(collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', undefined)))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    failure = Object.assign(new Error('bad request'), { name: 'ValidationException' })
+    await expect(collectPages(store.readMemberCostPages('ws', 'member', own, '2026-11-22T17:05:00Z', undefined))).rejects.toBe(failure)
+  })
+
+  test('the in-memory store reads the cost of the whole range for one instance in one page, unlike a bounded read', async () => {
+    const store = new InMemoryAgentRunUsageStore()
+    const laptop = hashAgentInstanceId('laptop')
+    const others = groupAgentUsageBuckets(parseAgentTelemetryLogs(exportOf([apiRequest('2026-11-22T17:05:01Z')], 'desktop'), now).events)
+    expect(await store.recordBatch('ws', 'member', 'own', buckets)).toBe('recorded')
+    expect(await store.recordBatch('ws', 'member', 'others', others)).toBe('recorded')
+    const perBucket = buckets[0]?.costMicroUsd ?? 0
+    expect(perBucket).toBeGreaterThan(0)
+    // A bounded read of one bucket stops early; the sum still counts all three.
+    expect((await store.listMemberBuckets('ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined, 1)).hasMore).toBe(true)
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined)))
+      .toEqual([{ costMicroUsd: 3 * perBucket }])
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:00Z', '2026-11-22T17:05:20Z')))
+      .toEqual([{ costMicroUsd: 2 * perBucket }])
+    // A read that continues from a later bucket counts only the rows from it.
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:10Z', undefined)))
+      .toEqual([{ costMicroUsd: 2 * perBucket }])
+    // A read that continues after a sort key inside that bucket leaves that row out too.
+    const continued = buckets[0] === undefined ? undefined : agentUsageRecordKey({ ...buckets[0], bucketStart: '2026-11-22T17:05:10Z' })
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:10Z', undefined, continued)))
+      .toEqual([{ costMicroUsd: perBucket }])
+    expect(await collectPages(store.readMemberCostPages('ws', 'other', laptop, '2026-11-22T17:05:00Z', undefined)))
+      .toEqual([{ costMicroUsd: 0 }])
+    expect(await collectPages(store.readMemberCostPages('ws', 'member', laptop, '2026-11-22T17:05:00Z', '2026-11-22T17:05:00Z'))).toEqual([])
+  })
+
+  test('the in-memory store continues after a sort key in the UTF-8 byte order DynamoDB resumes by', async () => {
+    const store = new InMemoryAgentRunUsageStore()
+    const laptop = hashAgentInstanceId('laptop')
+    /**
+     * Builds a bucket of one model in the one bucket the test uses.
+     *
+     * @param model - Model ID of the row.
+     * @param costMicroUsd - Estimated cost of the row.
+     * @returns The bucket.
+     */
+    const bucket = (model: string, costMicroUsd: number) => ({
+      bucketStart: '2026-11-22T17:05:00Z',
+      instanceIdHash: laptop,
+      model,
+      inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, costMicroUsd, requestCount: 1, durationMs: 0,
+    })
+    // A model name outside the basic multilingual plane sorts after one in the private use area by UTF-8
+    // bytes, and before it by the UTF-16 code units JavaScript compares strings with.
+    const privateUse = bucket('m\uE000', 100)
+    const astral = bucket('m\u{10000}', 7)
+    expect(await store.recordBatch('ws', 'member', 'both', [privateUse, astral], now)).toBe('recorded')
+    expect(astral.model < privateUse.model).toBe(true)
+    // A read that continues after the private use row still counts the row DynamoDB serves after it.
+    expect(await collectPages(store.readMemberCostPages(
+      'ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined, agentUsageRecordKey(privateUse),
+    ))).toEqual([{ costMicroUsd: 7 }])
+    expect(await collectPages(store.readMemberCostPages(
+      'ws', 'member', laptop, '2026-11-22T17:05:00Z', undefined, agentUsageRecordKey(astral),
+    ))).toEqual([{ costMicroUsd: 0 }])
   })
 })
 

@@ -203,6 +203,7 @@ import {
   selectTeamProjectScopeAccesses,
   type WorkspacePrincipal,
 } from '../shared/project-access'
+import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import { createCanonicalPublicAskService } from './workspace-ask-routes'
 import {
@@ -542,25 +543,6 @@ async function authenticateDeveloperManagement(
     },
     personalCredentialEligibility: resolvePersonalCredentialEligibility(principal),
   }
-}
-
-/**
- * Decides whether a member's own access lets them issue a personal API key. It mirrors the
- * `work-items.write` rule that guards issuance in Enterprise-managed Workspaces.
- *
- * @param principal - Authenticated Workspace principal.
- * @returns Eligibility before the Workspace policy is applied.
- */
-function resolvePersonalCredentialEligibility(
-  principal: WorkspacePrincipal,
-): NonNullable<DeveloperManagementPrincipal['personalCredentialEligibility']> {
-  if (principal.isSystemAdmin) return 'eligible'
-  if (principal.workspaceRole === 'guest') return 'guest'
-  if (
-    principal.enterprisePermissions !== undefined &&
-    !hasEnterpriseWorkspacePermission(principal, 'work-items.write')
-  ) return 'missing-permission'
-  return 'eligible'
 }
 
 /**
@@ -1455,6 +1437,9 @@ export async function updateCanonicalPublicWorkItem(
         ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
         ...effortChange,
         expectedRevision,
+        // An extension that reads the Work Item's creation generation fences it here, so the update
+        // cannot land on a Work Item created again under the same ID (ADR 0149).
+        ...(prepared?.expectedGeneration === undefined ? {} : { expectedGeneration: prepared.expectedGeneration }),
         authorizationSnapshot,
         ...(prepared && prepared.transactItems.length > 0
           ? { agentRunTransactItems: prepared.transactItems }

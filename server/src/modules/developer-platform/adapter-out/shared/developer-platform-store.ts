@@ -93,6 +93,7 @@ import type {
   RevokeOAuthAppRequest,
   RotateApiKeyRequest,
   UpdatePersonalCredentialPolicyRequest,
+  PersonalCredentialPolicySnapshot,
   RotateOAuthClientSecretRequest,
   RotateWebhookSecretRequest,
   SecretProtector,
@@ -110,6 +111,7 @@ import type {
   WorkItemDeletionFenceTransactWrite,
 } from '../dynamodb/developer-platform-transaction-port'
 import { API_SCOPES } from '../../domain/credential-policy'
+import { PERSONAL_CREDENTIAL_POLICY_RECORD_KEY } from '../dynamodb/personal-credential-policy-fence'
 import {
   createId,
   createPublicIdentifier,
@@ -1873,6 +1875,24 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       throw persistenceInvalid('Developer credential-policy row is invalid.')
     }
     return clone(policy)
+  }
+
+  /**
+   * Returns the Workspace personal API key policy with the version of its row, so a write elsewhere
+   * can check in its transaction that the policy has not changed since.
+   *
+   * @param workspaceIdValue - Workspace ID.
+   * @returns The policy, and the row version; no version when none is stored.
+   */
+  async readPersonalCredentialPolicySnapshot(workspaceIdValue: string): Promise<PersonalCredentialPolicySnapshot> {
+    const workspaceId = readDeveloperWorkspaceId(workspaceIdValue)
+    const record = await this.getRecord(workspaceId, PERSONAL_CREDENTIAL_POLICY_RECORD_KEY)
+    if (!record) return { policy: { selfIssuanceEnabled: true } }
+    const policy = readRecordValue<PersonalCredentialPolicy>(record, 'credential-policy')
+    if (typeof policy.selfIssuanceEnabled !== 'boolean') {
+      throw persistenceInvalid('Developer credential-policy row is invalid.')
+    }
+    return { policy: clone(policy), version: record.version }
   }
 
   /** Replaces the Workspace personal API key policy and records the change in the audit outbox. */
@@ -7846,8 +7866,6 @@ function withoutStoredCredential(
   return sanitized
 }
 
-/** Workspace partition 内の自分用 API key policy row です。 */
-const PERSONAL_CREDENTIAL_POLICY_RECORD_KEY = 'POLICY#PERSONALCREDENTIALS'
 
 function createApiKeyRecordKey(id: string) {
   return `APIKEY#${id}`

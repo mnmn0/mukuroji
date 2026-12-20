@@ -594,6 +594,21 @@ export function formatUsageBucketStart(epochMs: number): string {
 }
 
 /**
+ * Tells whether a value is a bucket start as {@link formatUsageBucketStart} writes it: a UTC time on a
+ * {@link AGENT_USAGE_BUCKET_SECONDS} boundary, spelled the one way the rows and the saved read progress
+ * of the Work Item AI cost checks agree on (ADR 0149). Readers that resume from a bucket start compare
+ * it with that progress, so a row whose key begins with any other spelling is rejected where it is read.
+ *
+ * @param value - Untrusted value.
+ * @returns True for the start of a usage bucket.
+ */
+export function isUsageBucketStart(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const epochMs = Date.parse(value)
+  return Number.isFinite(epochMs) && formatUsageBucketStart(epochMs) === value
+}
+
+/**
  * Adds usage events together by agent instance, model, and bucket.
  *
  * @param events - Accepted usage events.
