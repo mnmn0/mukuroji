@@ -51,8 +51,10 @@ import { isUsageBucketStart } from '../../domain/agent-run-usage'
 import {
   fitsWorkItemAgentCostCheckpointRecordKey,
   WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+  WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
   WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostMarkResult,
   type WorkItemAgentCostReadProgress,
   type WorkItemAgentCostRunCheckpoint,
   type WorkItemAgentCostWriteResult,
@@ -502,8 +504,16 @@ export interface AgentRunStore {
    *
    * A caller that replaces the mark of another generation also passes a `ConditionCheck` on the
    * canonical Work Item row, which the write commits with as one transaction, so a Work Item deleted and
-   * created again while the check ran keeps this write out of its successor's row. Without one the mark
-   * is a single conditional update, which is the same-generation path every ordinary check takes.
+   * created again while the check ran keeps this write out of its successor's row. Without one, and
+   * without a run to fence, the mark is a single conditional update, which is the same-generation path
+   * every ordinary check of a Work Item whose runs have all finished takes.
+   *
+   * The runs the cost was added up for while they had not finished are fenced as well: each of them is
+   * committed with a `ConditionCheck` that the run row is still `active`, so a run closed before its
+   * lease between the count and this write, whose range then ends at its finish instead of at the lease
+   * the count read it to, leaves the mark out. The next check adds the cost up over the narrower ranges
+   * and marks the Work Item if it still reaches the limit, instead of a mark standing on usage that is no
+   * longer the Work Item's and being trusted ahead of every later count (ADR 0149).
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
@@ -516,10 +526,17 @@ export interface AgentRunStore {
    * @param workItemGenerationCheck - Condition check on the canonical Work Item row, committed with the
    * mark, that asserts the Work Item still carries `generation`. Built by the caller, which owns the Work
    * Item table name and key, as the condition checks of a run commit are.
+   * @param activeRunIds - Runs the cost was added up for while they had not finished, each of which the
+   * mark requires to be `active` still. The store owns the run rows, so it builds these checks itself.
+   * At most {@link WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS}, which keeps the transaction within
+   * DynamoDB's item limit.
    * @returns `written` when the mark is new: the row still had no mark, a lower one of this generation,
    * or still the generation the caller read as another one. `rejected` when the row's own condition did
    * not hold. `generation-not-confirmed` when the Work Item no longer carries `generation`.
+   * `active-run-not-confirmed` when one of `activeRunIds` has finished since it was counted.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
+   * @throws RangeError when more than {@link WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS} runs are
+   * fenced, which the caller bounds before it writes.
    */
   markWorkItemCostLimitReached(
     directoryId: string,
@@ -531,7 +548,8 @@ export interface AgentRunStore {
     limitMicroUsd: number,
     now: Date,
     workItemGenerationCheck?: AgentRunTransactItem,
-  ): Promise<WorkItemAgentCostWriteResult>
+    activeRunIds?: readonly string[],
+  ): Promise<WorkItemAgentCostMarkResult>
   /**
    * Replaces the Project recorded with a mark that is still at the given limit, still belongs to the
    * same creation generation, and still records the Project the caller read, so the record follows a
@@ -1821,6 +1839,31 @@ function classifyWorkItemCostTransactionFailure(
 }
 
 /**
+ * Classifies the cancellation of the transaction that writes a Work Item's AI cost mark (ADR 0149). The
+ * items are the row's own conditional update, then the condition check on the canonical Work Item row
+ * when the mark replaces another generation's, then one check per run the cost was added up for while it
+ * had not finished. Each of the three is told apart by its own index, so an item added between them
+ * keeps the classification right.
+ *
+ * @param error - Value the command threw.
+ * @param workItemGenerationCheck - The Work Item check sent with the mark, if any.
+ * @param activeRunChecks - The run checks sent with the mark, in transaction order.
+ * @returns How the write ended.
+ * @throws The error unchanged when it was not one of these cancellations.
+ */
+function classifyWorkItemCostMarkFailure(
+  error: unknown,
+  workItemGenerationCheck: AgentRunTransactItem | undefined,
+  activeRunChecks: readonly AgentRunTransactItem[],
+): WorkItemAgentCostMarkResult {
+  const generationItems = workItemGenerationCheck === undefined ? [] : [workItemGenerationCheck]
+  if (isConditionCheckFailure(error, 1, generationItems)) return 'generation-not-confirmed'
+  if (isConditionCheckFailure(error, 1 + generationItems.length, activeRunChecks)) return 'active-run-not-confirmed'
+  if (generationItems.length + activeRunChecks.length > 0 && isLeadingConditionalFailure(error, 1)) return 'rejected'
+  throw error
+}
+
+/**
  * Checks whether a transaction was cancelled by one of the caller-supplied condition checks.
  *
  * @param error - Thrown value.
@@ -2411,7 +2454,11 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     limitMicroUsd: number,
     now: Date,
     workItemGenerationCheck?: AgentRunTransactItem,
-  ): Promise<WorkItemAgentCostWriteResult> {
+    activeRunIds: readonly string[] = [],
+  ): Promise<WorkItemAgentCostMarkResult> {
+    if (activeRunIds.length > WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS) {
+      throw new RangeError('More runs are fenced with a Work Item AI cost mark than one transaction holds.')
+    }
     // The mark is a compare-and-set on the generation the caller read, so no condition compares the two
     // creation times: a check that read no mark of its own generation marks the row while it still has
     // none or still carries a lower mark of that generation, and any other generation read is replaced.
@@ -2491,16 +2538,47 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         ...(projectId === undefined ? {} : { ':projectId': projectId }),
       },
     }
+    // The row's own write leads, the Work Item check keeps the place it has always had, and the run
+    // checks follow, so a cancellation names which of the three failed by its own index.
+    const activeRunChecks = activeRunIds.map((runId) => this.#activeRunCheck(directoryId, teamId, runId))
+    const items: AgentRunTransactItem[] = [
+      { Update: update },
+      ...(workItemGenerationCheck === undefined ? [] : [workItemGenerationCheck]),
+      ...activeRunChecks,
+    ]
     try {
-      if (workItemGenerationCheck === undefined) {
+      if (items.length === 1) {
         await this.#sendCostLimitCommand(new UpdateCommand(update))
       } else {
-        await this.#sendCostLimitCommand(new TransactWriteCommand({ TransactItems: [{ Update: update }, workItemGenerationCheck] }))
+        await this.#sendCostLimitCommand(new TransactWriteCommand({ TransactItems: items }))
       }
       return 'written'
     } catch (error) {
       if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return 'rejected'
-      return classifyWorkItemCostTransactionFailure(error, workItemGenerationCheck)
+      return classifyWorkItemCostMarkFailure(error, workItemGenerationCheck, activeRunChecks)
+    }
+  }
+
+  /**
+   * Builds the check that a run is still `active`, which a mark of a cost added up over that run's open
+   * range commits with (ADR 0149). A finished run's row never changes again, so the range of a run this
+   * check finds active still ends no earlier than the count read it to: only a heartbeat moves its lease,
+   * and only forward.
+   *
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param runId - Run that must still be active.
+   * @returns ConditionCheck on the run row.
+   */
+  #activeRunCheck(directoryId: string, teamId: string, runId: string): AgentRunTransactItem {
+    return {
+      ConditionCheck: {
+        TableName: this.#tableName,
+        Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: runRecordKey(runId) },
+        ConditionExpression: '#state = :active',
+        ExpressionAttributeNames: { '#state': 'state' },
+        ExpressionAttributeValues: { ':active': 'active' },
+      },
     }
   }
 

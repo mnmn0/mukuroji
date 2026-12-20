@@ -5614,6 +5614,44 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(await checkCost(store)).toBe('under')
   })
 
+  test('places no mark when a run counted as open closes before its lease while the mark is written (ADR 0149)', async () => {
+    const { store, usage } = await configureSpentWorkItem(0)
+    // The run is still open while the cost is added up and while the runs are listed again to confirm
+    // it, so its range ends at the lease it holds, 20 minutes ago.
+    const open = seedRunOfFirstInstance(store, 'task-1', 50, undefined)
+    const next = seedRunOfFirstInstance(store, 'task-2', 40, undefined)
+    store.state.claims.delete(`${workspaceId}|core-team|task-2`)
+    // The limit is only reached by the usage the same instance spent on the other Work Item, inside the
+    // open range but after the finish the agent is about to record.
+    await usage.recordBatch(workspaceId, 'demo@example.com', 'race', [createUsageBucket(next.stored, 5_000_000, 600)])
+    limitTeamCost(store, 5_000_000)
+    const mark = store.markWorkItemCostLimitReached.bind(store)
+    /**
+     * Closes the run before its lease, as the agent does between the confirmation listing and the mark.
+     *
+     * @param args - The mark's arguments, the runs it fences included.
+     * @returns How the mark ended.
+     */
+    store.markWorkItemCostLimitReached = async (...args: Parameters<typeof mark>) => {
+      store.seed(finishAgentRun(open.active, 'paused', 'agent', new Date(Date.now() - 45 * 60_000)))
+      return await mark(...args)
+    }
+
+    // The mark is committed with a condition check on the run it was counted over, so the finish keeps it
+    // out and the cost is not settled: it is counted again rather than refusing the Work Item for usage
+    // that the narrower range does not hold.
+    expect(await checkCost(store)).toBe('counting')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    store.markWorkItemCostLimitReached = mark
+    // Read as it is now, the run's range holds none of the other Work Item's usage, so the next check
+    // finds the cost under the limit and a start is let through.
+    expect(await checkCost(store)).toBe('under')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    store.state.claims.delete(`${workspaceId}|core-team|task-1`)
+    expect((await start('after-close-before-lease')).run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+    expect(await costLimitedWorkItemIds()).toEqual([])
+  })
+
   test('refuses a start without counting again when a renewed lease only widened the range of a run read as active (ADR 0149)', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     // The run's lease had run out five minutes before the check listed it; a heartbeat of the instance

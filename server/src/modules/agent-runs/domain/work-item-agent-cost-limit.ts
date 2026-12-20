@@ -29,6 +29,30 @@ export type WorkItemAgentCostWriteResult =
   | 'generation-not-confirmed'
 
 /**
+ * Outcome of a mark write (ADR 0149), which also fences the runs the cost was added up for while they
+ * had not finished: each of them is sent with a `ConditionCheck` that it is still `active`, so a run
+ * closed before its lease while the mark was being written, whose range therefore ends earlier than the
+ * count read it to, leaves the mark out instead of fixing a cost the next check would no longer find.
+ */
+export type WorkItemAgentCostMarkResult =
+  | WorkItemAgentCostWriteResult
+  /**
+   * A run the cost was added up for as unfinished is no longer `active`, so the range it was counted
+   * over may have narrowed and the mark was left out. The caller counts again rather than marking: a
+   * cost that still reaches the limit over the narrower ranges is marked by the next check.
+   */
+  | 'active-run-not-confirmed'
+
+/**
+ * Most runs one mark write fences as still `active` (ADR 0149). A Work Item holds one claim, so only its
+ * newest run can be unfinished and a check normally fences one run; a listing read while a take over
+ * commits can show one more. DynamoDB commits at most 100 items in one transaction, and the mark and the
+ * condition check on the canonical Work Item row take two of them, so this leaves room for the rest. A
+ * check that counted more unfinished runs than this marks nothing and counts again.
+ */
+export const WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS = 98
+
+/**
  * AI cost limit state of one Work Item (ADR 0149): the limit a manager set for it alone, and the mark
  * left when its cost was found to have reached a limit. Amounts are millionths of US dollars.
  */

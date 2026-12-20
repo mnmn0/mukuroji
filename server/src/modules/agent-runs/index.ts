@@ -54,6 +54,7 @@ export {
   fitsWorkItemAgentCostCheckpointRecordKey,
   isWorkItemCostLimitReached,
   resolveWorkItemCostLimit,
+  WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
   workItemAgentCostCheckpointBound,
   workItemAgentCostRunBucketRange,
   type WorkItemAgentCostLimit,

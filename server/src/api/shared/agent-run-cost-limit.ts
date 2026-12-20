@@ -8,6 +8,7 @@ import {
   resolveWorkItemCostLimit,
   type AgentRunTransactItem,
   type StoredAgentRun,
+  WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
   workItemAgentCostCheckpointBound,
   workItemAgentCostRunBucketRange,
   type WorkItemAgentCostRunCheckpoint,
@@ -265,8 +266,8 @@ function startCostCheckDeadline(timeoutMs: number): CostCheckDeadline {
  * cost reached it and this check placed a new mark, the cost reached it and the mark was already
  * there, or the cost is not settled yet (`counting`): the cost read so far is under the limit but the
  * page budget stopped the read before every run was read to its end, or the cost reached the limit but
- * the ranges of open runs kept changing while it was being confirmed. A check that is still counting
- * saved how far it read, so the next check reads on from there.
+ * the ranges of open runs kept changing while it was being confirmed or while its mark was written. A
+ * check that is still counting saved how far it read, so the next check reads on from there.
  */
 export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached' | 'counting'
 
@@ -283,6 +284,21 @@ export type WorkItemAgentCostCheckResult = {
    * moves, and when no run was counted at all.
    */
   unfinishedRunCountedUntil?: string
+}
+
+/**
+ * What adding up a Work Item's AI cost found, inside the check: the comparison the caller is given, and
+ * the runs whose ranges the cost stands on, which a mark of that cost is committed with (ADR 0149). The
+ * runs are not reported outside the check: a caller's commit confirms the range of the one run it adopts,
+ * from {@link WorkItemAgentCostCheckResult.unfinishedRunCountedUntil}.
+ */
+type WorkItemAgentCostCountResult = WorkItemAgentCostCheckResult & {
+  /**
+   * Runs the cost was added up for while they had not finished, newest first, from
+   * {@link readCountedUnfinishedRunIds}; empty for a cost no range of which can still move and for one
+   * that is still being counted.
+   */
+  countedUnfinishedRunIds: readonly string[]
 }
 
 /**
@@ -350,6 +366,11 @@ async function listCostedWorkItemRuns(
  * reached the limit. A cost under the limit needs no confirmation either, since a range read too long
  * only adds cost.
  *
+ * The confirmation leaves a window of its own: a run can close before its lease after the runs were
+ * listed again and before the mark is committed. So the runs whose ranges the cost stands on are
+ * reported with it, and the mark is committed with a condition check that each of them is still `active`
+ * ({@link markWorkItemAgentCostLimitWhenReached}).
+ *
  * Saved progress stays consistent with a range that later ended: a checkpoint holds only the cost of
  * the rows it covers, and one whose bucket falls outside the run's range, a checkpoint that covered a
  * range ending elsewhere included, is dropped, so the run is read from its start.
@@ -366,7 +387,8 @@ async function listCostedWorkItemRuns(
  * @returns `reached` once the cost reached the limit with confirmed ranges, `under` when every run was
  * read to its end under it, and `counting` when the page budget or the signal stopped the read under it
  * or the ranges kept changing, with the end of the range the cost was added up over for a run that had
- * not finished, from {@link readUnfinishedRunCountedUntil}.
+ * not finished, from {@link readUnfinishedRunCountedUntil}, and the runs whose ranges can still move,
+ * from {@link readCountedUnfinishedRunIds}.
  */
 async function compareWorkItemAgentCost(
   directoryId: string,
@@ -378,7 +400,7 @@ async function compareWorkItemAgentCost(
   signal: AbortSignal | undefined,
   writeWait: CostCheckWriteWait,
   correlationId: string | undefined,
-): Promise<WorkItemAgentCostCheckResult> {
+): Promise<WorkItemAgentCostCountResult> {
   let runs = await listCostedWorkItemRuns(directoryId, teamId, workItemId, generation, signal)
   // Both additions share one page budget, so a confirmed check reads no more pages than any other.
   const budget = { followUpPagesLeft: WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES }
@@ -389,15 +411,31 @@ async function compareWorkItemAgentCost(
     // The ranges this cost was added up over are what the caller's commit must still find, so the end of
     // the one range that can still move is reported with the comparison.
     const until = readUnfinishedRunCountedUntil(runs)
+    // The ranges that can still move are also what a mark of this cost stands on, so the runs they
+    // belong to are reported with it.
+    const countedUnfinishedRunIds = readCountedUnfinishedRunIds(runs)
     // Every run had finished, so no range the cost was added up over moves again and none needs confirming.
-    if (until === undefined) return { check }
-    if (check !== 'reached') return { check, unfinishedRunCountedUntil: until }
-    if (signal?.aborted === true) return { check: 'counting' }
+    if (until === undefined) return { check, countedUnfinishedRunIds }
+    if (check !== 'reached') return { check, unfinishedRunCountedUntil: until, countedUnfinishedRunIds }
+    if (signal?.aborted === true) return { check: 'counting', countedUnfinishedRunIds: [] }
     const listed = await listCostedWorkItemRuns(directoryId, teamId, workItemId, generation, signal)
-    if (!hasNarrowedUnfinishedRunRange(runs, listed)) return { check, unfinishedRunCountedUntil: until }
-    if (confirmations > 0) return { check: 'counting' }
+    if (!hasNarrowedUnfinishedRunRange(runs, listed)) return { check, unfinishedRunCountedUntil: until, countedUnfinishedRunIds }
+    if (confirmations > 0) return { check: 'counting', countedUnfinishedRunIds: [] }
     runs = listed
   }
+}
+
+/**
+ * Reads the runs a cost was added up for while they had not finished (ADR 0149), whose ranges therefore
+ * end at the lease each of them held then. A run closed before its lease after it was counted holds a
+ * shorter range, which may leave out usage the cost counted, so a mark of that cost is committed with a
+ * condition check that each of these runs is still `active`.
+ *
+ * @param runs - The Work Item's own runs, newest first, as the cost was added up from them.
+ * @returns The IDs of those runs, newest first; empty when every counted run had finished.
+ */
+function readCountedUnfinishedRunIds(runs: readonly StoredAgentRun[]): string[] {
+  return runs.filter((run) => run.finishedAt === undefined).map((run) => run.runId)
 }
 
 /**
@@ -697,6 +735,13 @@ async function addUpWorkItemAgentCost(
  * one transaction with a condition check that the Work Item still carries the generation this check
  * counted for, so a check whose Work Item was replaced while it ran leaves the successor's rows alone.
  *
+ * A new mark is committed with a condition check that every run the cost was added up for over an open
+ * range is still `active`, so the ranges the mark stands on are the ranges the runs still hold. A run
+ * closed before its lease while the mark was being written leaves it out and the check is still
+ * `counting`: the next check adds the cost up over the narrower ranges, and marks the Work Item if it
+ * still reaches the limit. Without that check a mark could stand on usage of the same instance's next run
+ * on another Work Item, and it would then be trusted ahead of every later count (ADR 0149).
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
@@ -805,10 +850,16 @@ async function compareAndMarkWorkItemAgentCost(
     }
     return { check: 'reached' }
   }
-  const counted = await compareWorkItemAgentCost(
+  const { countedUnfinishedRunIds, ...counted } = await compareWorkItemAgentCost(
     directoryId, teamId, workItemId, generation, limit, now, signal, writeWait, correlationId,
   )
   if (counted.check !== 'reached') return counted
+  if (countedUnfinishedRunIds.length > WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS) {
+    // One transaction cannot fence this many runs, so the cost cannot be marked as it stands. A Work Item
+    // holds one claim, so this needs more runs listed as unfinished than a take over can leave behind.
+    console.warn('The AI cost limit mark of a Work Item fences more unfinished runs than one transaction holds.', { correlationId })
+    return { check: 'counting' }
+  }
   // A mark of another generation is this check's to replace only while the generation it counted for is
   // still the Work Item's own, which the condition check committed with the mark asserts. Without it, a
   // check of a Work Item deleted and created again under the same ID while it ran would pass the
@@ -821,9 +872,13 @@ async function compareAndMarkWorkItemAgentCost(
     // The generation of the mark this check read is the compare-and-set the write stands on, so it
     // replaces that mark and no other, whichever way the clocks that stamped the two creates ran. Within
     // this Work Item's own generation it only raises the mark, so a concurrent check that found a lower
-    // limit reached cannot leave a mark below the limit in effect.
+    // limit reached cannot leave a mark below the limit in effect. The runs the cost was added up for
+    // while they had not finished are fenced with it: one closed before its lease since holds a shorter
+    // range, so the cost may hold usage that is no longer the Work Item's, and a mark is not placed from
+    // it (ADR 0149).
     store.markWorkItemCostLimitReached(
       directoryId, teamId, workItemId, generation, row?.workItemGeneration, projectId, limit, now, fence,
+      countedUnfinishedRunIds,
     ).catch((error: unknown): undefined => {
       // The cost reached the limit, so the refusal is settled; a write that failed, as a throttled one
       // does, is logged and the next check places the mark instead of the refusal becoming a retryable
@@ -846,6 +901,16 @@ async function compareAndMarkWorkItemAgentCost(
   if (marked.value === 'generation-not-confirmed') {
     console.warn('The AI cost limit mark of a Work Item was not written over the mark of another creation generation.', { correlationId })
     return { check: 'reached' }
+  }
+  if (marked.value === 'active-run-not-confirmed') {
+    // A run the cost was added up for over its open range closed before its lease while the mark was
+    // being written, so the range it was counted over ends earlier now and the cost may hold usage of the
+    // same instance's next run on another Work Item. The cost is not settled: it is counted again over
+    // the ranges the runs hold now, and the next check marks the Work Item if it still reaches the limit.
+    // Were the mark written, it would be trusted ahead of every later count and refuse the Work Item for
+    // usage that is not its own (ADR 0149).
+    console.warn('The AI cost limit mark of a Work Item was not written because a counted run is no longer active.', { correlationId })
+    return { check: 'counting' }
   }
   return { check: marked.value === 'written' ? 'newly-reached' : 'reached' }
 }

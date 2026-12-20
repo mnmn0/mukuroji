@@ -27,11 +27,13 @@ import {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from '../../domain/agent-run'
 import type { StoredAgentRunReport } from '../../domain/agent-run-report'
-import type {
-  WorkItemAgentCostLimit,
-  WorkItemAgentCostReadProgress,
-  WorkItemAgentCostRunCheckpoint,
-  WorkItemAgentCostWriteResult,
+import {
+  WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
+  type WorkItemAgentCostLimit,
+  type WorkItemAgentCostMarkResult,
+  type WorkItemAgentCostReadProgress,
+  type WorkItemAgentCostRunCheckpoint,
+  type WorkItemAgentCostWriteResult,
 } from '../../domain/work-item-agent-cost-limit'
 import { isSameWorkItemGeneration, type WorkItemGeneration } from '../../domain/work-item-generation'
 import {
@@ -360,11 +362,21 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     limitMicroUsd: number,
     now: Date,
     workItemGenerationCheck?: AgentRunTransactItem,
-  ): Promise<WorkItemAgentCostWriteResult> {
+    activeRunIds: readonly string[] = [],
+  ): Promise<WorkItemAgentCostMarkResult> {
     // The check on the canonical Work Item row is evaluated by its own table's writer; this store holds
     // no Work Items, so it accepts the item unchanged, as the condition checks of a run commit are
     // accepted. A test that needs the generation to fail its check replaces this method.
     void workItemGenerationCheck
+    if (activeRunIds.length > WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS) {
+      throw new RangeError('More runs are fenced with a Work Item AI cost mark than one transaction holds.')
+    }
+    // The run rows are this store's own, so the checks the DynamoDB store commits with the mark are
+    // evaluated here. They are read before the row's own condition, as the real store's classification
+    // reports a run that is no longer active ahead of a row another writer holds.
+    if (activeRunIds.some((runId) => this.state.runs.get(key(directoryId, teamId, runId))?.state !== 'active')) {
+      return 'active-run-not-confirmed'
+    }
     const rowKey = key(directoryId, teamId, workItemId)
     const current = this.state.workItemCostLimits.get(rowKey)
     // Like the conditional update of the DynamoDB store, the mark is a compare-and-set on the generation
