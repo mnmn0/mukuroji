@@ -1947,14 +1947,12 @@ function removeClause(names: readonly string[]): string {
 }
 
 /**
- * Classifies the cancellation of the transaction that writes an AI cost row (ADR 0149): the row's own
- * conditional update first, then the condition check on the canonical Work Item row a write over the row
- * of another generation carries, then whatever the caller commits with a new mark, such as the event that
- * announces it. A cancellation the Work Item's check caused means the Work Item no longer carries the
- * generation the cost check counted for, so the write was left out rather than refused; the caller treats
- * it as a write it skipped, and the next check writes the row instead. A cancellation any other item
- * caused is raised, since nothing was written and the caller decides what an announcement that failed
- * means.
+ * Classifies the cancellation of the two-item transaction that saves an AI cost reading position over the
+ * row of another Work Item generation (ADR 0149): the row's own conditional update first, then the
+ * condition check on the canonical Work Item row. A cancellation the Work Item's check caused means the
+ * Work Item no longer carries the generation the cost check counted for, so the write was left out rather
+ * than refused; the caller treats it as a write it skipped, and the next check writes the row instead.
+ * Marks are classified by `classifyWorkItemCostMarkFailure`, which also knows the items a mark carries.
  *
  * @param error - Value the command threw.
  * @param workItemGenerationCheck - The check sent with the write, if any, which is always its item at
