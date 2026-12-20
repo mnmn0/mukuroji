@@ -65,8 +65,8 @@ export type WorkItemAgentCostLimit = {
 
 /**
  * Run fields that decide which usage a Work Item's AI cost limit charges to one run (ADR 0149): the
- * window the run list reads, and the lease, which ends the range of a run that never said when it
- * stopped.
+ * window the run list reads, and the lease, which ends the range of a run the agent did not close
+ * unless the run was released before it.
  */
 export type WorkItemAgentCostRunWindow = AgentUsageRunWindow & {
   /**
@@ -82,8 +82,8 @@ export type WorkItemAgentCostRunWindow = AgentUsageRunWindow & {
 /**
  * Usage bucket range read for one run when a Work Item's AI cost is compared with its limit (ADR 0149).
  * A run is charged with its member and instance's usage only for the time it held the Work Item: from
- * the bucket of its start up to, but not including, the bucket of the earlier of its finish and its
- * lease expiry.
+ * the bucket of its start up to, but not including, the bucket of its finish when the agent closed it,
+ * and otherwise of the earlier of its finish and its lease expiry.
  *
  * The range of {@link agentUsageRunBucketRange}, which the run list and the analytics use, is adjusted
  * in two ways, and both leave what each run is shown to have spent unchanged.
@@ -114,7 +114,8 @@ export type WorkItemAgentCostRunWindow = AgentUsageRunWindow & {
  */
 export function workItemAgentCostRunBucketRange(run: WorkItemAgentCostRunWindow): { from: string; until: string } {
   // A run the agent closed is charged to the end the agent gave; one it never closed is charged to the
-  // lease, which a release or a take over after the lease ran out says nothing about.
+  // earlier of its finish and its lease, since a release or a take over after the lease ran out says
+  // nothing about when the instance stopped.
   const heldUntil = run.finishedAt !== undefined &&
     (run.finishedBy === 'agent' || Date.parse(run.finishedAt) <= Date.parse(run.leaseExpiresAt))
     ? run.finishedAt
