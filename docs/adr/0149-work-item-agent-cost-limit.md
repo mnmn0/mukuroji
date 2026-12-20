@@ -440,6 +440,16 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    revision を上げず、最新 Run の行だけが動くので、費用を数える前にその行を読み、commit がその Run を条件にする。
    `expectedPreviousRunId` を送らない caller でも、判定のあとに始まって終わった（usage を残した）Run を最新として
    受け入れず、既存の「request 中に別の Run が始まった」conflict で断る。
+   同じく「数えた Run の範囲が commit までに伸びていないこと」も再開では確かめる。終わっていない Run の範囲は
+   そのときの lease で終わるが、agent が lease より後の時刻で自分で Run を閉じると（決定 2 の「agent 自身の終了は
+   その時刻まで Work Item を持っていたという申告」）範囲の終わりがそこまで伸び、判定がどの page でも読まなかった
+   保存済みの usage が範囲に入る。Work Item は active な Run を1つしか持たない（claim）ので伸びうるのは最新 Run の
+   範囲だけなので、判定は数えた範囲の終わりも返し、再開はたどる Run を読み直してその範囲がより後で終わっていれば
+   「request 中に lease より後で閉じられた」conflict で断る。再試行の判定はその Run を終了まで数える。
+   終わった Run の範囲はもう動かない（close も heartbeat も Run が `active` であることを条件にする）ので、
+   読み直した時点で確定しており、commit に Run の条件は足さない。開始は active な Run があれば claim の衝突で断り
+   （claim は判定より前に読む）、引き継ぎは停滞した Run が commit まで `active` で claim を持ち続けることが条件で、
+   取り上げた Run の範囲は lease で終わったままなので、どちらも数えた範囲は伸びない。
 9. Agent Run の整合性検査は、この行を `work-item-cost-limit`、決定 2 の読んだ位置の行を `work-item-cost-read`
    として見分け、Team の Agent settings と同じ「数えるが検査しない」扱いにする。Run 行については、決定 2 の
    世代（`workItemCreatedAt`）を他の timestamp と同じ必須の値として読むので、持たない Run 行は壊れた row になる。
@@ -661,7 +671,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   食い違いが起きないと言えるのは最初の導入のときだけである。この repository はまだ一度も deploy していないので、
   99 bucket で区切った receipt はどこにも保存されておらず、入れる版がそうした receipt を読むことはありえない。
   いったんこの版を deploy したあとで前の版へ戻すなら、`acceptNewRuns` を切るだけでは足りない。それが止めるのは
-  Run の開始・再開・引き継ぎだけで、usage の受信（`POST /v1/agent-telemetry/v1/logs`）は `work-items:write` を
+  Run の開始・再開・引き継ぎだけで、usage の受信（`POST /api/v1/agent-telemetry/v1/logs`）は `work-items:write` を
   持つ member から受け付け続け、offline だった exporter の再送も止まらないからである。受信そのものを止める手段は
   2つある。範囲が狭いのは Software factory の module を落とすことで（CDK context の
   `mukuroji:softwareFactory=false`）、そのとき `/api/v1/agent-telemetry/*` は認証の前に
@@ -675,10 +685,15 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   すべて止める。telemetry の受信だけを止める switch はなく、資格情報の失効は上限のある Team の member 全員分を
   失効させないかぎり再送を止めない。どちらの手段でも Factory の開始・再開・引き継ぎは使えないので、切り戻しは
   環境を止めて行う作業になる。
-  順序は、受信を止める → この版が書いた receipt が TTL（8 日）で消えるのを待つ → 前の版へ切り替える →
-  前の版のあいだも受信は止めたままにする → この版へ戻す → そのあとで受信を再開する、である。
+  順序は、受信を止める → 前の版へ切り替える → 前の版のあいだも受信は止めたままにする → この版へ戻す →
+  そのあとで受信を再開する、である。この版が書いた receipt が TTL（8 日）で消えるのを待つ必要はない。
+  受信を止めているあいだ前の版は receipt を1件も読み書きしないので、前の版がこの版の 98 bucket の区切りの
+  receipt を読むことはなく、受信を再開したあとこの版が読むのは自分が書いた receipt だけだからである。
   前の版のあいだに受信を戻すと、前の版が 99 bucket の区切りで receipt を書き、この版へ戻したあとの再送が
   その receipt を読むので、同じ bucket を二重に足すか飛ばす。受信を止めたままにできないなら戻さない。
+  受信を止めているあいだに exporter が再送をあきらめた usage と、受信を再開した時点で event の時刻が 7 日より
+  古くなった usage は戻らない（受信側が断る）。その分だけ費用の推定と上限は少なく数えるので、止めている時間は
+  短くする。切り戻しは例外的な運用なので、この取りこぼしは受け入れる。
   区切りの件数を将来また変えるときは、receipt の key に件数を持たせても足りない。相手の版は件数を持たない（または
   別の件数の）key を書くので、版をまたぐ再送は共通の receipt を1つも見つけられず、全 bucket を足し直して丸ごと
   二重に数えることになる。件数を変えるなら、receipt の TTL（8 日）のあいだ版をまたぐ再送が起きないようにする
