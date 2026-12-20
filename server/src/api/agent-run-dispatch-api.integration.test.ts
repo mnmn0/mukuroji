@@ -1892,13 +1892,18 @@ describe('Agent dispatch', () => {
     // The successor has the same Team, ID, and revision; only its creation time differs. The commit
     // honors the Work Item check the way DynamoDB does, since the in-memory store accepts it unchanged.
     const successorCreatedAt = '2099-01-01T00:00:00.000Z'
+    const successorRevision = 1
     const commit = store.commit.bind(store)
     store.commit = async (items, fenceItemCount) => {
       store.commit = commit
       for (const item of items) {
         const check = item.ConditionCheck
         if (check?.Key?.['issueId'] !== 'task-1') continue
-        if (check.ConditionExpression?.includes('createdAt') && check.ExpressionAttributeValues?.[':expectedCreatedAt'] !== successorCreatedAt) {
+        // Both must match: a check that passed on either one would let the successor through.
+        expect(check.ConditionExpression).toBe('revision = :expectedRevision AND createdAt = :expectedCreatedAt')
+        expect(check.ExpressionAttributeValues?.[':expectedRevision']).toBe(successorRevision)
+        expect(check.ExpressionAttributeValues?.[':expectedCreatedAt']).toEqual(expect.any(String))
+        if (check.ExpressionAttributeValues?.[':expectedCreatedAt'] !== successorCreatedAt) {
           throw createAgentRunCommitConflictError()
         }
       }

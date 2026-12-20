@@ -573,6 +573,9 @@ Lambda の残り時間が POST と結果の記録に足りなくなるまでに 
 audit の読み取りにも失敗していた要求は、何も記録せずにその読み取りの失敗を返す。どちらの場合も、同じ key の並行要求が先に
 予約していれば、その dispatch を再送として返す）。記録の後で
 間に合わなかった要求は `failed` にして claim を外し、`409 AgentDispatchFailed` を返すので、新しい key で送り直す。送るには GitHub App に Contents の Read and write 権限が要る。
+送ってよいかは予約を記録した時点で決まる。その後の数秒のうちに Work Item の削除や link の解除が終わっても、その event は
+送られる。workflow が key を得る交換では、dispatcher が今も有効な member で、今も assignee で、今も個人 API key を発行できる
+ことを確かめ直す。
 可否の `GET` は、Work Item や Team がないときも見られないときも同じ `404` を返す。同じ key を別の Work Item に使うと
 `409 IdempotencyKeyReused` になる。記録から 1 日たって dispatch が消えた後に同じ key で再送すると `409 IdempotencyKeyExpired`
 になるので、新しい key で送り直す。この区別は audit event の保存期間（`AUDIT_RETENTION_DAYS`、既定 2,555 日）の間だけで、
