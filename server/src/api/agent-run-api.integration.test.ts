@@ -5984,6 +5984,113 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
+  test('answers as still counting when the mark of a cost counted over an open range is never confirmed (ADR 0149)', async () => {
+    const { store, usage } = await configureSpentWorkItem(0)
+    // The run stays open through the count and the confirmation listing, so the cost is added up over the
+    // range its lease gives it, which only a mark the run's own condition check lets through confirms.
+    seedRunOfFirstInstance(store, 'task-1', 50, undefined)
+    const next = seedRunOfFirstInstance(store, 'task-2', 40, undefined)
+    store.state.claims.delete(`${workspaceId}|core-team|task-2`)
+    // The limit is only reached by the usage the same instance spent on the other Work Item, inside the
+    // open range but after the finish the agent could record at any moment.
+    await usage.recordBatch(workspaceId, 'demo@example.com', 'race', [createUsageBucket(next.stored, 5_000_000, 600)])
+    limitTeamCost(store, 5_000_000)
+    const mark = store.markWorkItemCostLimitReached.bind(store)
+    let marks = 0
+    /**
+     * Fails like throttled storage, so the check never learns whether the run it fenced is still active.
+     *
+     * @returns Never; always rejects.
+     */
+    store.markWorkItemCostLimitReached = async () => {
+      marks += 1
+      throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+    }
+    // A write that failed may be one the fence cancelled, so the cost is not settled: it is counted again
+    // rather than refusing the Work Item for usage a narrower range would not hold.
+    expect(await checkCost(store)).toBe('counting')
+    expect(marks).toBe(1)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    const subject = { workItemId: 'task-1', generation: workItemGeneration, projectId: 'refero', assigneeUserId: 'demo@example.com' }
+    await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', subject, settings, new Date(), 10_000, 30,
+    ))).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+
+    /**
+     * Never answers, like a conditional update the table left in flight, which the fence may yet cancel.
+     *
+     * @returns Never; the promise stays pending.
+     */
+    store.markWorkItemCostLimitReached = async () => {
+      marks += 1
+      return await new Promise<never>(() => undefined)
+    }
+    await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', subject, settings, new Date(), 10_000, 30,
+    ))).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    expect(marks).toBe(3)
+
+    // A write that answers settles it: the run still holds the range the cost was added up over, so the
+    // mark is placed and the start is refused as over the limit.
+    store.markWorkItemCostLimitReached = mark
+    expect(await checkCost(store)).toBe('newly-reached')
+    await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', subject, settings, new Date(),
+    ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+  })
+
+  test('tells nobody and counts again when the transaction of a mark over an open range fails (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store, usage } = await configureSpentWorkItem(0)
+      // The run stays open through the count and the confirmation listing, so the cost is added up over
+      // the range its lease gives it, which only the run's own condition check in the mark confirms.
+      seedRunOfFirstInstance(store, 'task-1', 50, undefined)
+      const next = seedRunOfFirstInstance(store, 'task-2', 40, undefined)
+      store.state.claims.delete(`${workspaceId}|core-team|task-2`)
+      // The limit is only reached by the usage the same instance spent on the other Work Item, inside the
+      // open range but after the finish the agent could record at any moment.
+      await usage.recordBatch(workspaceId, 'demo@example.com', 'race', [createUsageBucket(next.stored, 5_000_000, 600)])
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      const announcing = store.markWorkItemCostLimitReached.bind(store)
+      let announced = 0
+      /**
+       * Fails the whole transaction like throttled storage, counting the events it would have committed.
+       *
+       * @param args - The mark's arguments, the events that announce it included.
+       * @returns Never; always rejects.
+       */
+      store.markWorkItemCostLimitReached = async (...args: Parameters<typeof announcing>) => {
+        announced += (args[9] ?? []).length
+        throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+      }
+
+      // The transaction carried the announcement and committed none of its items, so nobody was told, and
+      // a transaction that failed may be one the run's check cancelled: the cost is counted again rather
+      // than refusing the Work Item for usage a narrower range would not hold.
+      expect(await checkCost(store)).toBe('counting')
+      expect(announced).toBe(1)
+      expect(announcements).toEqual([])
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const subject = { workItemId: 'task-1', generation: workItemGeneration, projectId: 'refero', assigneeUserId: 'demo@example.com' }
+      await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+        workspaceId, 'core-team', subject, settings, new Date(), 10_000, 30,
+      ))).rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+
+      // A transaction that commits settles it: the run still holds the range the cost was added up over,
+      // so the mark is placed, the assignee and the managers are told once, and the start is refused.
+      store.markWorkItemCostLimitReached = announcing
+      expect(await checkCost(store)).toBe('newly-reached')
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ eventType: 'agent-run.cost-limit-reached', metadata: { issueId: 'task-1' } })
+      await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+        workspaceId, 'core-team', subject, settings, new Date(),
+      ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    })
+  })
+
   test('refuses a start without counting again when a renewed lease only widened the range of a run read as active (ADR 0149)', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     // The run's lease had run out five minutes before the check listed it; a heartbeat of the instance
