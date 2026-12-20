@@ -5754,6 +5754,50 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
   })
 
+  test('refuses a start over a cost the finished runs reached the limit with, whatever the mark write finds (ADR 0149)', async () => {
+    const { store } = await configureSpentWorkItem(5_000_000)
+    // The Work Item's open run spent nothing inside the range its lease gives it, so the finished run's
+    // cost reaches the limit on its own and no range the cost stands on can still move.
+    const open = seedActiveRun(store, 10)
+    limitTeamCost(store, 5_000_000)
+    const mark = store.markWorkItemCostLimitReached.bind(store)
+    let marks = 0
+    /**
+     * Fails like throttled storage, so the check never learns whether its mark landed.
+     *
+     * @returns Never; always rejects.
+     */
+    store.markWorkItemCostLimitReached = async () => {
+      marks += 1
+      throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+    }
+    // The cost was settled before the write, so a mark that failed leaves the refusal standing rather
+    // than counting again: a start is refused as over the limit, not as still counting.
+    expect(await checkCost(store)).toBe('reached')
+    expect(marks).toBe(1)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+      workspaceId, 'core-team', 'task-1', workItemGeneration, 'refero', settings, new Date(),
+    ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+
+    /**
+     * Closes the open run before its lease, as the agent may between the count and the mark.
+     *
+     * @param args - The mark's arguments, the runs it fences included.
+     * @returns How the mark ended.
+     */
+    store.markWorkItemCostLimitReached = async (...args: Parameters<typeof mark>) => {
+      store.seed(finishAgentRun(open, 'paused', 'agent', new Date(Date.now() - 5 * 60_000)))
+      return await mark(...args)
+    }
+    // The cost stands on no open range, so the mark fences no run and the finish cannot cancel it.
+    expect(await checkCost(store)).toBe('newly-reached')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration })
+    expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+  })
+
   test('refuses a start without counting again when a renewed lease only widened the range of a run read as active (ADR 0149)', async () => {
     const { store, earlier } = await configureSpentWorkItem(0)
     // The run's lease had run out five minutes before the check listed it; a heartbeat of the instance
