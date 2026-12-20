@@ -62,7 +62,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 3. claim row は sort key `agent-dispatch-claim#<sha256(workItemId)>`、`expiresAt` は `exchangeDeadline` と同じで、
    「行がない、または `expiresAt` を過ぎた」条件で put する。Agent Run の claim（`agent-run-claim#`）とは別の行にし、dispatch は
    Run の claim を取らない。Run を始めるのは agent の `start_task` である。dispatch row・claim row・Agent Run の claim がない
-   ことの ConditionCheck・Team の Agent settings の revision・Project agent policy の revision・Work Item の revision・選んだ
+   ことの ConditionCheck・Team の Agent settings の revision・Project agent policy の revision・Work Item の revision と作成時刻（同じ ID・revision で作り直された Work Item を区別する）・選んだ
    repository の link（Planning table の `GITHUB_REPOSITORY#<repositoryId>`）の revision・呼び出した人の権限（Work Item の
    コメントと同じ fence: Team・Project の有効性、Workspace の member 行、Project の member 行または Enterprise の付与）・
    Workspace の個人 API key の方針（Developer Platform table の `POLICY#PERSONALCREDENTIALS` の version、行がなければ

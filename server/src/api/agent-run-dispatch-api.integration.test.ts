@@ -1220,30 +1220,40 @@ describe('Agent dispatch', () => {
       const info = spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
         logged.push(args[1])
       })
-      const { store } = configureDispatch({
-        /** Resends the request a minute after the first one recorded its dispatch. */
-        async send() {
-          advanceClockPastSettle()
-          expect((await postDispatch('key-1')).status).toBe(409)
-        },
-      })
-      getTestAppDependencies().workspace.auditEvents.getEvent = async () => undefined
       const events: AuditEventV1[] = []
-      const commit = store.commit.bind(store)
-      store.commit = async (items, fenceItemCount) => {
-        await commit(items, fenceItemCount)
-        for (const item of items) {
-          if (item.Put?.TableName === 'AuditEvents') events.push(normalizeAuditEvent(item.Put.Item))
+      try {
+        const { store } = configureDispatch({
+          /** Resends the request a minute after the first one recorded its dispatch. */
+          async send() {
+            advanceClockPastSettle()
+            expect((await postDispatch('key-1')).status).toBe(409)
+          },
+        })
+        getTestAppDependencies().workspace.auditEvents.getEvent = async () => undefined
+        const commit = store.commit.bind(store)
+        store.commit = async (items, fenceItemCount) => {
+          await commit(items, fenceItemCount)
+          for (const item of items) {
+            if (item.Put?.TableName === 'AuditEvents') events.push(normalizeAuditEvent(item.Put.Item))
+          }
         }
+        expect((await postDispatch('key-1')).status).toBe(409)
+      } finally {
+        info.mockRestore()
       }
-      expect((await postDispatch('key-1')).status).toBe(409)
       expect(events.map((event) => event.eventType)).toEqual(['agent-run.dispatched', 'agent-run.dispatch-failed'])
       // The replay recorded the failure under the first request's correlation ID, not its own.
-      expect(events[1]?.correlationId).toBe(events[0]?.correlationId)
-      info.mockRestore()
+      const reservationCorrelationId = events[0]?.correlationId
+      expect(reservationCorrelationId).toEqual(expect.any(String))
+      expect(events[1]?.correlationId).toBe(reservationCorrelationId)
       const replayLog = logged.find((entry) => typeof entry === 'object' && entry !== null && 'dispatchCorrelationId' in entry)
-      expect(replayLog).toMatchObject({ dispatchCorrelationId: events[0]?.correlationId })
-      expect(replayLog).not.toMatchObject({ correlationId: events[0]?.correlationId })
+      expect(replayLog).toMatchObject({ dispatchCorrelationId: reservationCorrelationId })
+      // The log names the replay's own request too, so both requests can be traced.
+      const replayCorrelationId = typeof replayLog === 'object' && replayLog !== null && 'correlationId' in replayLog
+        ? replayLog.correlationId
+        : undefined
+      expect(typeof replayCorrelationId === 'string' && replayCorrelationId.length > 0).toBe(true)
+      expect(replayCorrelationId).not.toBe(reservationCorrelationId)
     } finally {
       if (previousAuditTable === undefined) delete process.env.AUDIT_EVENTS_TABLE_NAME
       else process.env.AUDIT_EVENTS_TABLE_NAME = previousAuditTable
@@ -1875,5 +1885,28 @@ describe('Agent dispatch', () => {
 
     expect((await postDispatch('key-2')).status).toBe(201)
     expect(sent).toHaveLength(1)
+  })
+
+  test('does not send a dispatch when the Work Item is deleted and created again with the same revision', async () => {
+    const { store, sent } = configureDispatch()
+    // The successor has the same Team, ID, and revision; only its creation time differs. The commit
+    // honors the Work Item check the way DynamoDB does, since the in-memory store accepts it unchanged.
+    const successorCreatedAt = '2099-01-01T00:00:00.000Z'
+    const commit = store.commit.bind(store)
+    store.commit = async (items, fenceItemCount) => {
+      store.commit = commit
+      for (const item of items) {
+        const check = item.ConditionCheck
+        if (check?.Key?.['issueId'] !== 'task-1') continue
+        if (check.ConditionExpression?.includes('createdAt') && check.ExpressionAttributeValues?.[':expectedCreatedAt'] !== successorCreatedAt) {
+          throw createAgentRunCommitConflictError()
+        }
+      }
+      return commit(items, fenceItemCount)
+    }
+    const response = await postDispatch('key-1')
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
+    expect(sent).toHaveLength(0)
   })
 })
