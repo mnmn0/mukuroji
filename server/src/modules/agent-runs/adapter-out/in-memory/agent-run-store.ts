@@ -29,6 +29,15 @@ import {
 import type { StoredAgentRunReport } from '../../domain/agent-run-report'
 import type { StoredAgentDispatch, StoredAgentDispatchClaim } from '../../domain/agent-dispatch'
 import {
+  WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
+  type WorkItemAgentCostLimit,
+  type WorkItemAgentCostMarkResult,
+  type WorkItemAgentCostReadProgress,
+  type WorkItemAgentCostRunCheckpoint,
+  type WorkItemAgentCostWriteResult,
+} from '../../domain/work-item-agent-cost-limit'
+import { isSameWorkItemGeneration, type WorkItemGeneration } from '../../domain/work-item-generation'
+import {
   AgentRunError,
   createAgentRunCommitConflictError,
   createAgentRunIntegrityError,
@@ -43,6 +52,7 @@ import {
   type AgentRunFinishedPage,
   type AgentRunPage,
   type AgentRunReportPage,
+  type AgentSettingsReceipt,
   type AgentRunStore,
   type AgentRunTransactItem,
   type AgentRunTriageOutboxEntry,
@@ -67,6 +77,10 @@ type InMemoryAgentRunState = {
   settings: Map<string, AgentSettings>
   /** Project agent runtime policies by `<directoryId>|<teamId>|<projectId>`. */
   projectAgentPolicies: Map<string, ProjectAgentPolicy>
+  /** Work Item AI cost limit rows by `<directoryId>|<teamId>|<workItemId>`. */
+  workItemCostLimits: Map<string, WorkItemAgentCostLimit>
+  /** Progress of the Work Item AI cost reads by `<directoryId>|<teamId>|<workItemId>`. */
+  workItemCostReads: Map<string, WorkItemAgentCostReadProgress>
   /** Workspace agent defaults by `<directoryId>`. */
   workspaceDefaults: Map<string, WorkspaceAgentDefaults>
   /** Structured reports by `<directoryId>|<teamId>|<runId>|<sequence>`. */
@@ -152,6 +166,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   readonly state: InMemoryAgentRunState = {
     runs: new Map(), claims: new Map(), latestRuns: new Map(), revocations: new Set(), settings: new Map(), workspaceDefaults: new Map(), reports: new Map(),
     triageOutbox: new Set(), triageOutboxDeferrals: new Map(), stallWatermarks: new Map(), stallResumes: new Map(), projectAgentPolicies: new Map(),
+    workItemCostLimits: new Map(), workItemCostReads: new Map(),
     dispatches: new Map(), dispatchClaims: new Map(),
   }
   /** Builder that produces DynamoDB-shaped items. */
@@ -162,8 +177,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }, 'in-memory-agent-runs')
   /** Effects of the items this store produced. */
   readonly #effects = new WeakMap<AgentRunTransactItem, InMemoryEffect>()
-  /** Settings each committed save key produced, by Team and key. */
-  readonly #settingsReceipts = new Map<string, AgentSettings>()
+  /** Receipt of each committed settings save key: the settings it produced and whether it omitted the limit, by Team and key. */
+  readonly #settingsReceipts = new Map<string, AgentSettingsReceipt>()
   /** Workspace defaults each committed save key produced, by Workspace and key. */
   readonly #workspaceDefaultsReceipts = new Map<string, WorkspaceAgentDefaults>()
   /** Project agent policy each committed save key produced, by Team and key. */
@@ -190,7 +205,9 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getRun(directoryId: string, teamId: string, runId: string): Promise<StoredAgentRun | undefined> {
+  async getRun(directoryId: string, teamId: string, runId: string, signal?: AbortSignal): Promise<StoredAgentRun | undefined> {
+    // Like the DynamoDB store, a read the caller's deadline stopped reports the signal's own reason.
+    signal?.throwIfAborted()
     const run = this.state.runs.get(key(directoryId, teamId, runId))
     return run ? structuredClone(run) : undefined
   }
@@ -202,7 +219,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async getLatestRunId(directoryId: string, teamId: string, workItemId: string): Promise<string | undefined> {
+  async getLatestRunId(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<string | undefined> {
+    signal?.throwIfAborted()
     return this.state.latestRuns.get(key(directoryId, teamId, workItemId))
   }
 
@@ -262,16 +280,19 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const receiptKey = `${settingsKey}|${mutationKey}`
     const receipt = this.#settingsReceipts.get(receiptKey)
     if (receipt) {
-      if (isSameSettingsSave(receipt, update)) return structuredClone(receipt)
+      if (isSameSettingsSave(receipt, update)) return structuredClone(receipt.settings)
       throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different settings save.')
     }
-    const current = await this.getSettings(directoryId, teamId)
-    if (current.revision !== update.expectedRevision) {
+    // No await between the receipt and revision checks and the write, so concurrent saves see each
+    // other, as the conditional update of the DynamoDB store does. The Workspace defaults the resolved
+    // settings apply do not change the revision, so the saved row's own revision decides.
+    const currentRevision = this.state.settings.get(settingsKey)?.revision ?? 0
+    if (currentRevision !== update.expectedRevision) {
       throw new AgentRunError('conflict', 'Agent settings changed. Reload them before saving.', { pointer: '/expectedRevision' })
     }
     const settings = createSavedAgentSettings(teamId, update, actorMemberKey, now)
     this.state.settings.set(settingsKey, settings)
-    this.#settingsReceipts.set(receiptKey, settings)
+    this.#settingsReceipts.set(receiptKey, { settings, workItemCostLimitKept: update.keptWorkItemCostLimit === true })
     return structuredClone(settings)
   }
 
@@ -318,6 +339,140 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     this.state.projectAgentPolicies.set(policyKey, policy)
     this.#projectAgentPolicyReceipts.set(receiptKey, policy)
     return structuredClone(policy)
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostLimit(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<WorkItemAgentCostLimit | undefined> {
+    signal?.throwIfAborted()
+    const row = this.state.workItemCostLimits.get(key(directoryId, teamId, workItemId))
+    return row ? structuredClone(row) : undefined
+  }
+
+  /** @inheritdoc */
+  async listWorkItemCostLimits(directoryId: string, teamId: string): Promise<WorkItemAgentCostLimit[]> {
+    const prefix = key(directoryId, teamId, '')
+    return [...this.state.workItemCostLimits.entries()]
+      .filter(([rowKey]) => rowKey.startsWith(prefix))
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([, row]) => structuredClone(row))
+  }
+
+  /** @inheritdoc */
+  async markWorkItemCostLimitReached(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: WorkItemGeneration,
+    expectedGeneration: WorkItemGeneration | undefined,
+    projectId: string | undefined,
+    limitMicroUsd: number,
+    now: Date,
+    workItemGenerationCheck?: AgentRunTransactItem,
+    activeRunIds: readonly string[] = [],
+  ): Promise<WorkItemAgentCostMarkResult> {
+    // The check on the canonical Work Item row is evaluated by its own table's writer; this store holds
+    // no Work Items, so it accepts the item unchanged, as the condition checks of a run commit are
+    // accepted. A test that needs the generation to fail its check replaces this method.
+    void workItemGenerationCheck
+    if (activeRunIds.length > WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS) {
+      throw new RangeError('More runs are fenced with a Work Item AI cost mark than one transaction holds.')
+    }
+    // The run rows are this store's own, so the checks the DynamoDB store commits with the mark are
+    // evaluated here. They are read before the row's own condition, as the real store's classification
+    // reports a run that is no longer active ahead of a row another writer holds.
+    if (activeRunIds.some((runId) => this.state.runs.get(key(directoryId, teamId, runId))?.state !== 'active')) {
+      return 'active-run-not-confirmed'
+    }
+    const rowKey = key(directoryId, teamId, workItemId)
+    const current = this.state.workItemCostLimits.get(rowKey)
+    // Like the conditional update of the DynamoDB store, the mark is a compare-and-set on the generation
+    // the caller read: a check that read no mark of its own generation marks the row while it still has
+    // none or still carries a lower mark of that generation, and any other generation read is replaced.
+    // The order of the two creation times is never read, so a successor whose creation time sorts lower
+    // marks all the same. A check that read no mark takes the same rule as one that read its own, so that
+    // two checks of one generation which both read no mark leave the higher limit's mark, not the lower.
+    if (expectedGeneration === undefined || isSameWorkItemGeneration(expectedGeneration, generation)) {
+      if (
+        current?.reachedLimitMicroUsd !== undefined &&
+        (current.workItemGeneration === undefined ||
+          !isSameWorkItemGeneration(current.workItemGeneration, generation) ||
+          current.reachedLimitMicroUsd >= limitMicroUsd)
+      ) return 'rejected'
+    } else if (
+      current?.workItemGeneration === undefined ||
+      // A concurrent check that read the same predecessor and found a lower limit reached may have
+      // replaced the mark already, so this generation's own lower mark is raised here too, exactly as the
+      // DynamoDB store's condition allows; any other generation and an equal or higher own mark are kept.
+      !(isSameWorkItemGeneration(current.workItemGeneration, expectedGeneration) ||
+        (isSameWorkItemGeneration(current.workItemGeneration, generation) &&
+          current.reachedLimitMicroUsd !== undefined && current.reachedLimitMicroUsd < limitMicroUsd))
+    ) {
+      return 'rejected'
+    }
+    const { projectId: _previousProjectId, ...row } = current ?? { teamId, workItemId, revision: 0 }
+    this.state.workItemCostLimits.set(rowKey, {
+      ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), workItemGeneration: { ...generation },
+      ...(projectId === undefined ? {} : { projectId }),
+    })
+    return 'written'
+  }
+
+  /** @inheritdoc */
+  async recordWorkItemCostLimitProject(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: WorkItemGeneration,
+    reachedLimitMicroUsd: number,
+    expectedProjectId: string | undefined,
+    projectId: string | undefined,
+  ): Promise<void> {
+    const rowKey = key(directoryId, teamId, workItemId)
+    const current = this.state.workItemCostLimits.get(rowKey)
+    // Like the conditional update of the DynamoDB store, the mark, its Work Item generation, and the
+    // recorded Project must still be the ones the caller read, so a late write cannot undo the Project a
+    // later check recorded, nor touch the mark of a Work Item created under the same ID.
+    if (
+      current?.reachedLimitMicroUsd !== reachedLimitMicroUsd ||
+      current.workItemGeneration === undefined ||
+      !isSameWorkItemGeneration(current.workItemGeneration, generation) ||
+      current.projectId !== expectedProjectId
+    ) return
+    const { projectId: _previousProjectId, ...row } = current
+    this.state.workItemCostLimits.set(rowKey, { ...row, ...(projectId === undefined ? {} : { projectId }) })
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostReadProgress(directoryId: string, teamId: string, workItemId: string, signal?: AbortSignal): Promise<WorkItemAgentCostReadProgress | undefined> {
+    signal?.throwIfAborted()
+    const progress = this.state.workItemCostReads.get(key(directoryId, teamId, workItemId))
+    return progress ? structuredClone(progress) : undefined
+  }
+
+  /** @inheritdoc */
+  async saveWorkItemCostReadProgress(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: WorkItemGeneration,
+    runs: readonly WorkItemAgentCostRunCheckpoint[],
+    expectedRevision: number,
+    now: Date,
+    workItemGenerationCheck?: AgentRunTransactItem,
+  ): Promise<WorkItemAgentCostWriteResult> {
+    // As in {@link markWorkItemCostLimitReached}, the check on the canonical Work Item row belongs to a
+    // table this store does not hold, so it is accepted unchanged; the save time is only recorded by the
+    // stored row, which this store does not keep.
+    void now
+    void workItemGenerationCheck
+    const rowKey = key(directoryId, teamId, workItemId)
+    // Like the conditional update of the DynamoDB store, only a save from the stored revision lands,
+    // which is also what keeps a late save of an earlier Work Item generation from replacing this one.
+    if ((this.state.workItemCostReads.get(rowKey)?.revision ?? 0) !== expectedRevision) return 'rejected'
+    this.state.workItemCostReads.set(rowKey, {
+      revision: expectedRevision + 1, workItemGeneration: { ...generation }, runs: structuredClone([...runs]),
+    })
+    return 'written'
   }
 
   /** @inheritdoc */
@@ -411,7 +566,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunPage> {
+  async listWorkItemRuns(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number, signal?: AbortSignal): Promise<AgentRunPage> {
+    signal?.throwIfAborted()
     const runs = [...this.state.runs.values()]
       .filter((run) => run.directoryId === directoryId && run.teamId === teamId && run.workItemId === workItemId)
       .sort((left, right) => `${right.startedAt}#${right.runId}`.localeCompare(`${left.startedAt}#${left.runId}`))

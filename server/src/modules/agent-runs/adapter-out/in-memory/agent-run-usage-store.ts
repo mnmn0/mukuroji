@@ -1,4 +1,5 @@
 import { type AgentUsageBucket } from '../../domain/agent-run-usage'
+import { isLateForWorkItemAgentCostCheckpoints } from '../../domain/work-item-agent-cost-limit'
 import { agentActivityRowKey, type AgentActivityRow, type AgentSessionCursor } from '../../domain/agent-run-activity'
 import {
   agentActivityPartition,
@@ -10,8 +11,10 @@ import {
   agentUsagePartition,
   agentUsageRecordKey,
   AGENT_USAGE_MAX_SCANNED_BUCKETS_FACTOR,
+  compareAgentUsageRecordKeys,
   type AgentRunUsageStore,
   type AgentUsageBucketPage,
+  type AgentUsageCostPage,
 } from '../dynamodb/agent-run-usage-store'
 
 /** In-memory usage store for tests and local composition without DynamoDB. */
@@ -22,16 +25,29 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
   readonly activity = new Map<string, AgentActivityRow>()
   /** Session cursors by partition and session key. */
   readonly sessionCursors = new Map<string, number>()
+  /** Late usage sequences by usage partition; absent while no late usage was stored. */
+  readonly lateUsageSequences = new Map<string, number>()
   /** Runs noted for the daily analytics export, by UTC start day. */
   readonly analyticsWatches = new Map<string, AgentAnalyticsWatch[]>()
   /** Export receipts by partition and record key. */
   readonly #receipts = new Set<string>()
 
   /** @inheritdoc */
-  async recordBatch(directoryId: string, memberKey: string, batchId: string, buckets: readonly (AgentUsageBucket | undefined)[]): Promise<'recorded' | 'duplicate'> {
+  async recordBatch(
+    directoryId: string,
+    memberKey: string,
+    batchId: string,
+    buckets: readonly (AgentUsageBucket | undefined)[],
+    now = new Date(),
+  ): Promise<'recorded' | 'duplicate'> {
     const receipt = `${directoryId}|${memberKey}|${batchId}`
     if (this.#receipts.has(receipt)) return 'duplicate'
     this.#receipts.add(receipt)
+    // Like the DynamoDB store, a batch that stores usage a checkpoint may have passed raises the sequence.
+    if (buckets.some((bucket) => bucket !== undefined && isLateForWorkItemAgentCostCheckpoints(bucket.bucketStart, now))) {
+      const partition = agentUsagePartition(directoryId, memberKey)
+      this.lateUsageSequences.set(partition, (this.lateUsageSequences.get(partition) ?? 0) + 1)
+    }
     for (const bucket of buckets) {
       if (!bucket) continue
       const key = `${agentUsagePartition(directoryId, memberKey)}|${agentUsageRecordKey(bucket)}`
@@ -53,6 +69,13 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
+  async readLateUsageSequence(directoryId: string, memberKey: string, signal?: AbortSignal): Promise<number> {
+    // Like the DynamoDB store, a read the caller's deadline stopped reports the signal's own reason.
+    signal?.throwIfAborted()
+    return this.lateUsageSequences.get(agentUsagePartition(directoryId, memberKey)) ?? 0
+  }
+
+  /** @inheritdoc */
   async listMemberBuckets(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, limit: number): Promise<AgentUsageBucketPage> {
     const prefix = `${agentUsagePartition(directoryId, memberKey)}|`
     const inRange = [...this.buckets.entries()]
@@ -70,6 +93,24 @@ export class InMemoryAgentRunUsageStore implements AgentRunUsageStore {
       buckets.push({ ...bucket })
     }
     return { buckets, hasMore: false }
+  }
+
+  /** @inheritdoc */
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string, signal?: AbortSignal): AsyncGenerator<AgentUsageCostPage> {
+    // Like the DynamoDB store, a page the caller's deadline stopped reports the signal's own reason.
+    signal?.throwIfAborted()
+    if (until !== undefined && until <= from) return
+    // One page holds the rest of the range, like a DynamoDB page of a range under 1 MB.
+    const prefix = `${agentUsagePartition(directoryId, memberKey)}|`
+    let costMicroUsd = 0
+    for (const [key, bucket] of this.buckets) {
+      if (!key.startsWith(prefix) || bucket.instanceIdHash !== instanceIdHash) continue
+      // Like a read that continues after a start key, the rows up to that key are left out, in the
+      // UTF-8 byte order DynamoDB resumes a query by.
+      if (afterRecordKey !== undefined && compareAgentUsageRecordKeys(key.slice(prefix.length), afterRecordKey) <= 0) continue
+      if (bucket.bucketStart >= from && (until === undefined || bucket.bucketStart < until)) costMicroUsd += bucket.costMicroUsd
+    }
+    yield { costMicroUsd }
   }
 
   /** @inheritdoc */

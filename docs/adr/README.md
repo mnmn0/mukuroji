@@ -82,7 +82,7 @@
 | [0058](0058-team-project-shared-work-calendars.md) | Team・Project の稼働カレンダーを tenant administration table の Workspace partition に置き、Work Item は共有カレンダーの写しを持って変更時に書き換える | 提案 |
 | [0059](0059-cycle-schedule-baselines.md) | Cycle ごとの名前付き schedule baseline を、一覧の行と baseline ごとの行で Planning table に置く | 提案 |
 | [0060](0060-project-default-task-view.md) | Project の既定ビューを、その Project の管理者だけが設定できる共有の既定として持つ | 提案 |
-| [0061](0061-agent-token-usage-over-otlp.md) | Coding agent のトークン使用量を OTLP/HTTP JSON で受け取り、読み取り時に時刻で Run に割り当てる | 一部を置き換え済み（0111） |
+| [0061](0061-agent-token-usage-over-otlp.md) | Coding agent のトークン使用量を OTLP/HTTP JSON で受け取り、読み取り時に時刻で Run に割り当てる | 一部を置き換え済み（0111、0149） |
 | [0062](0062-analytics-project-report-visibility.md) | Analytics report の共有範囲に Project を足し、Team と Project の組で読み書きを判定する | 提案 |
 | [0063](0063-planning-milestone-watcher-key.md) | Milestone の watcher を Collaboration table の `planning-entity` namespace に置き、通知の再確認は注入した reader で行う | 提案 |
 | [0064](0064-analytics-recipient-delivery-index.md) | Analytics の定期配信を受信者ごとの索引行で持ち、「自分への配信」を 1 回の Query で読む | 提案 |
@@ -168,6 +168,7 @@
 | [0144](0144-document-version-reviewer-read-check.md) | Document version の承認依頼で、各レビュアーが Document を読めるかを server で確かめる | 提案 |
 | [0145](0145-team-configuration-manage-permissions.md) | Enterprise の Work Item 設定の保存に管理権限を求め、Team 設定の読み取りで編集できるかを返す | 提案 |
 | [0147](0147-dispatch-work-items-to-github-actions-agents.md) | Work Item を GitHub Actions 上の coding agent に `repository_dispatch` で渡し、agent の個人 API key は Actions の OIDC token と 1 回だけ引き換える | 提案 |
+| [0149](0149-work-item-agent-cost-limit.md) | Work Item ごとの AI 費用の上限を Team の Agent settings に持ち、Run の開始・再開・引き継ぎで断る | 提案 |
 | [0150](0150-analytics-investment-categories.md) | Analytics の投資区分の metric は query のたびに Team 全体を管理する Team の工数を読み、その Team で snapshot を固定する | 提案 |
 | [0151](0151-document-element-work-item-conversion-reservation.md) | ドキュメントの項目ごとに Work Item への変換を予約し、2 人目には予約済みの Work Item を返す | 提案 |
 | [0152](0152-work-item-approval-reviewer-approve-permission.md) | Work Item の承認でも、レビュアーの選出時に `files.approve` を確かめ、選べる人の一覧を返す | 提案 |
