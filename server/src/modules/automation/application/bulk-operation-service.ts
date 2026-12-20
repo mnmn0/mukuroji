@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
   AUTOMATION_SCHEMA_VERSION,
+  BULK_OPERATION_MAX_ITEMS,
   type BulkOperation,
   type BulkOperationItemResult,
   type BulkOperationPreview,
@@ -369,9 +370,9 @@ function validateBulkOperationRequest(value: unknown): BulkOperationRequest {
   if (
     !Array.isArray(request.items) ||
     request.items.length === 0 ||
-    request.items.length > 100
+    request.items.length > BULK_OPERATION_MAX_ITEMS
   ) {
-    throw invalidInput('Bulk operation must contain between 1 and 100 items.')
+    throw invalidInput(`Bulk operation must contain between 1 and ${BULK_OPERATION_MAX_ITEMS} items.`)
   }
   const items = request.items.map((value) => {
     const item = requireRecord(value, 'Bulk operation item')
