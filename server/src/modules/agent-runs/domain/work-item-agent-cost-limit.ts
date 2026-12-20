@@ -101,8 +101,10 @@ export type WorkItemAgentCostRunWindow = AgentUsageRunWindow & {
  * have the cost of whatever it did next charged to the Work Item it left, and a mark placed from that
  * cost refuses new runs on it until a manager raises the limit. A run the agent closed itself therefore
  * ends where the agent said it ended, however long after its lease that was, and a run the agent never
- * closed — one still open, or one a person released or another instance took over — ends at the lease,
- * which is the last time the system knew the Work Item to be that instance's. Usage of a quiet run past
+ * closed ends at the earlier of its finish and its lease: one still open, or one a person released or
+ * another instance took over after its lease ran out, ends at the lease, which is the last time the
+ * system knew the Work Item to be that instance's, and one a person released before its lease ran out
+ * ends at the release. Usage of a quiet run past
  * its lease is counted as soon as a heartbeat, a report, or the agent's own finish moves the range's
  * end; usage of a run that went quiet and was then released or taken over is not counted at all, which
  * leaves the Work Item's cost a lower bound, as it is past the run cap.

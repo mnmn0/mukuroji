@@ -330,8 +330,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - 費用は Work Item の Run を新しい順に最大 1,000 件読み、各 Run に割り当てた usage（ADR 0061 と同じ割り当て）の
   推定費用を足した値とする。Run 一覧の `usageTotal` と違い、1 Run の usage を 2,000 bucket で止めないので、長い Run の
   新しい usage も数える。1 Run の範囲は「その Run が Work Item を持っていたあいだ」とし、開始から、agent 自身が
-  終えた Run は終了まで、agent が終えていない Run（`active`・停滞のまま、人が release した、他の instance が
-  引き継いだ）は lease 切れまでとする。usage は member・instance・時刻でしか絞れないので、終わりのない範囲は
+  終えた Run は終了まで、agent が終えていない Run は終了と lease 切れの早いほうまでとする（`active`・停滞のまま、
+  lease が切れてから release・引き継ぎされた Run は lease 切れまで、lease が切れる前に人が release した Run は
+  release まで）。usage は member・instance・時刻でしか絞れないので、終わりのない範囲は
   同じ member・instance の後の Run（別の Work Item のこともある）の usage まで飲み込み、放置された元の Work Item に
   その費用で印が付いてしまうためである。lease は heartbeat と fence された変更のたびに延びるので、動いている Run の
   usage は落とさない。黙ったまま release・引き継ぎで閉じられた Run の lease 切れ以降の分は数えないままになり、

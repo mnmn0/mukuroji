@@ -63,11 +63,11 @@ export const WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS = 5_000
  * first of them: a query the check is waiting on is given up here, so one slow read cannot push the
  * answer past it. Past this the run is refused as still counting, with the progress of the runs read
  * saved, rather than left to the API Lambda's 20 second timeout, which would answer nothing and save
- * nothing. The writes lie outside the deadline, and {@link startCostCheckWriteWait} bounds them with it
- * in one total budget of 12 seconds, so they add at most one write wait rather than one each. Each run
- * whose range ended before the margin bound, which is the finish of a run the agent closed and the lease
- * of one it did not, and which the check read to that end, is saved as read, so the next check sends no
- * query for it and the retries reach a verdict.
+ * nothing. The writes lie outside the deadline, and {@link startCostCheckWriteWait} bounds them with
+ * it in one total budget of 12 seconds, so they add at most one write wait rather than one each. Each
+ * run whose range ended before the margin bound, which is the finish of a run the agent closed and the
+ * earlier of the finish and the lease of one it did not, and which the check read to that end, is
+ * saved as read, so the next check sends no query for it and the retries reach a verdict.
  *
  * The listing of the runs, which every retry repeats from the newest run, fits well inside this: a Work
  * Item at the run cap reads ten index pages of 100 runs one after another, and re-reads each page's runs

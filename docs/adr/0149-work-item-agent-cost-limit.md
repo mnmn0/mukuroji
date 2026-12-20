@@ -64,8 +64,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    `bucketStart#instanceIdHash#model` の順で並ぶので、1 Run の範囲を読むと、同じ member の他の instance と
    model の行もすべて読んでから instance で絞る。
    範囲は「その Run が Work Item を持っていたあいだ」とし、開始の bucket から、agent 自身が終えた Run では
-   終了の時刻の bucket まで、agent が終えていない Run（`active`・停滞のまま、人が release した、他の instance が
-   引き継いだ）では lease 切れの時刻の bucket まで（exclusive）とする。usage は member・instance・時刻でしか
+   終了の時刻の bucket まで、agent が終えていない Run では終了と lease 切れの早いほうの時刻の bucket まで
+   （exclusive）とする。`active`・停滞のままの Run と、lease が切れてから人が release した・他の instance が
+   引き継いだ Run は lease 切れまで、lease が切れる前に人が release した Run は release の時刻までになる。usage は member・instance・時刻でしか
    絞れないので、終わりのない範囲は同じ member・instance の後の Run の usage もすべて含む。その Run が別の
    Work Item のものなら、instance が放置した元の Work Item にその費用が付き、印が付けば manager が上限を上げるまで
    新しい Run を断り続ける。lease は heartbeat と fence された変更のたびに延びるので、まだ動いている Run は usage を
