@@ -112,6 +112,7 @@ function seedHeldRun(store: InMemoryAgentRunStore, instanceId: string, startedAt
     directoryId: workspaceId,
     teamId: 'core-team',
     workItemId: 'task-1',
+    workItemGeneration: { createdAt: '2026-06-08T00:00:00.000Z' },
     assigneeUserId: 'demo@example.com',
     start: readStartAgentRunRequest({
       expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId,

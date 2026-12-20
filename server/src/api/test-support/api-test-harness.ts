@@ -104,6 +104,7 @@ import {
   listWorkItemMemberIndexKeys,
   normalizeWorkItemMemberIndexKey,
 } from '../../modules/work-items'
+import type { WorkItemGeneration } from '../../modules/agent-runs'
 import { workspaceDependencies as ambientWorkspaceDependencies } from '../shared/app-dependencies'
 import { type DocumentAccessContext, type DocumentClient } from '../../modules/documents'
 import { resolveDocumentCapabilities } from '../../modules/documents/domain/document-access'
@@ -138,6 +139,19 @@ type ApiTestHarnessState = {
   dependencies: AppDependencies
   /** Application rebuilt after each dependency override. */
   application: ReturnType<typeof createApp>
+}
+
+/**
+ * Narrows the creation generation an update fenced on, which the adapter takes as an untrusted value, so
+ * the hook reports it without an assertion (ADR 0149).
+ *
+ * @param value - Value the caller sent as `expectedGeneration`.
+ * @returns True when it is a creation time with an optional Work Item key.
+ */
+function isWorkItemGenerationInput(value: unknown): value is WorkItemGeneration {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const key = Reflect.get(value, 'key')
+  return typeof Reflect.get(value, 'createdAt') === 'string' && (key === undefined || typeof key === 'string')
 }
 
 /**
@@ -856,6 +870,8 @@ function createDocumentFake(
     listBacklinks: unsupported,
     exportDocument: unsupported,
     prepareWorkItemDeletionFenceTransactWrite: unsupported,
+    findWorkItemConversion: unsupported,
+    prepareWorkItemConversionTransactWrite: unsupported,
     ...overrides,
   } satisfies Required<DocumentClient>
 }
@@ -1671,7 +1687,10 @@ function configureFakeProjectClients(
     /** Team key prefix states by Team ID; a change replaces the Team's state. */
     teamWorkItemKeyPrefixes?: Record<string, TeamWorkItemKeyPrefixState>
     /** Canonical Work Item create transaction 直前の競合を再現する hook です。 */
-    issueCreateHook?: (input: CreateTeamIssueRequestBody) => Promise<void> | void
+    issueCreateHook?: (
+      input: CreateTeamIssueRequestBody,
+      auditContext?: MutationAuditContext,
+    ) => Promise<void> | void
     /** Work Item an earlier create stored under a deterministic ID, returned to a retry. */
     idempotentCreateReplay?: (input: {
       /** Deterministic Work Item ID derived from the Idempotency-Key. */
@@ -1705,6 +1724,8 @@ function configureFakeProjectClients(
       configurationConditionChecks?: UpdateTeamIssueRequestBody['configurationConditionChecks']
       /** Agent Run writes committed with the update. */
       agentRunTransactItems?: UpdateTeamIssueRequestBody['agentRunTransactItems']
+      /** Creation generation the update fences along with the revision, when the caller sends one. */
+      expectedGeneration?: WorkItemGeneration
       /** Every key of the adapter update input, so tests can prove unknown keys never arrive. */
       inputKeys: string[]
     }) => Promise<void> | void
@@ -3553,8 +3574,8 @@ function configureFakeProjectClients(
       async findIdempotentTeamIssueCreate(_directoryId, _teamId, issueId, requestDigest) {
         return options.idempotentCreateReplay?.({ issueId, requestDigest })
       },
-      async createTeamIssue(directoryId, teamId, input, actorUserId) {
-        await options.issueCreateHook?.(input)
+      async createTeamIssue(directoryId, teamId, input, actorUserId, auditContext) {
+        await options.issueCreateHook?.(input, auditContext)
         calls.issueCreates.push({
           actorUserId,
           assignedProjectId: input.assignedProjectId,
@@ -3629,6 +3650,7 @@ function configureFakeProjectClients(
           authorizationConditionChecks: input.authorizationConditionChecks,
           configurationConditionChecks: input.configurationConditionChecks,
           ...(input.agentRunTransactItems ? { agentRunTransactItems: input.agentRunTransactItems } : {}),
+          ...(isWorkItemGenerationInput(input.expectedGeneration) ? { expectedGeneration: input.expectedGeneration } : {}),
           inputKeys: Object.keys(input),
         })
         if ('acceptanceCriteria' in input) {

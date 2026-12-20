@@ -17,6 +17,7 @@ import type {
   DocumentRelationTarget,
   DocumentScope,
   DocumentVersion,
+  DocumentWorkItemSource,
   WhiteboardContent,
 } from '@mukuroji/contracts'
 import type { MutationAuditContext } from '../audit'
@@ -887,6 +888,39 @@ export type DocumentManagerLifecycleSnapshot = {
   authorizationRevision: number
   /** First private document that would lose its final manager. */
   blockingDocumentId?: string
+}
+
+/**
+ * Request to reserve one Document element for the Work Item made from it (ADR 0151).
+ */
+export type PrepareDocumentWorkItemConversionRequest = {
+  /** Canonical Workspace ID. */
+  workspaceId: string
+  /** Checklist item or Whiteboard note being converted. */
+  source: DocumentWorkItemSource
+  /** Creator's access; they must be able to edit the Document. */
+  access: DocumentAccessContext
+  /** Team of the Work Item the element is reserved for. */
+  teamId: string
+  /** Team-local ID of that Work Item. */
+  workItemId: string
+  /** Canonical creation instant. */
+  createdAt: string
+  /**
+   * Reservation to replace, when it names a Work Item that no longer exists. Without it, the
+   * reservation is only written when the element has none.
+   */
+  replacing?: DocumentWorkItemConversion
+}
+
+/**
+ * Work Item that one Document element was converted into.
+ */
+export type DocumentWorkItemConversion = {
+  /** Team of the Work Item. */
+  teamId: string
+  /** Team-local Work Item ID. */
+  workItemId: string
 }
 
 /**

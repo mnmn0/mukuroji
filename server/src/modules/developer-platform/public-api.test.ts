@@ -55,7 +55,7 @@ import {
   type PublicDirectoryService,
   type PublicWorkItemService,
 } from './public-api'
-import { AgentRunError, createAgentRunConflictError, hashAgentInstanceId } from '../agent-runs'
+import { AgentRunError, createAgentRunConflictError, createAgentRunCostStillCountingError, hashAgentInstanceId } from '../agent-runs'
 
 const NOW = new Date('2026-07-18T00:00:00.000Z')
 /** API key expiry one year after the real clock, because key creation rejects an expiry in the past. */
@@ -4381,12 +4381,14 @@ describe('public Agent Run routes', () => {
   test('starts idempotently, hashes the instance ID, and reports a held claim with a stable reason', async () => {
     let starts = 0
     let conflict = false
+    let counting = false
     const { platform, router } = createTestRouter({ agentRuns: createAgentRunService({
       async start(_credential, teamId, workItemId, input) {
         expect([teamId, workItemId]).toEqual(['team-1', 'work-item-1'])
         expect(input.instanceIdHash).toBe(hashAgentInstanceId('laptop-1'))
         expect(JSON.stringify(input)).not.toContain('laptop-1')
         if (conflict) throw createAgentRunConflictError()
+        if (counting) throw createAgentRunCostStillCountingError()
         starts += 1
         return { run: agentRunFixture, workItem: createWorkItem('work-item-1') }
       },
@@ -4409,6 +4411,15 @@ describe('public Agent Run routes', () => {
     expect(await created.json()).toMatchObject({ run: { runId: agentRunFixture.runId } })
     expect((await send('start-1')).headers.get('Idempotency-Replayed')).toBe('true')
     expect(starts).toBe(1)
+    // A start whose Work Item AI cost is still being counted can be retried with the same key.
+    counting = true
+    const stillCounting = await send('start-counting')
+    expect(stillCounting.status).toBe(503)
+    expect(stillCounting.headers.get('Retry-After')).toBe('5')
+    expect(await stillCounting.json()).toMatchObject({ code: 'temporarily_unavailable', retryable: true })
+    counting = false
+    expect((await send('start-counting')).status).toBe(201)
+    expect(starts).toBe(2)
     conflict = true
     const held = await send('start-2')
     expect(held.status).toBe(409)
@@ -4542,11 +4553,27 @@ describe('public Agent Run routes', () => {
 
   test('saves a structured report idempotently and rejects an unsafe artifact URL before any write', async () => {
     const calls: unknown[] = []
+    const authorizations: unknown[] = []
     const { platform, router } = createTestRouter({ agentRuns: createAgentRunService({
       /**
-       * Accepts every report authorization in this test.
+       * Records a replay authorization and accepts it.
+       *
+       * @param _credential - Ignored credential.
+       * @param teamId - Team ID.
+       * @param runId - Reporting run.
+       * @param instanceIdHash - Hash of the instance ID that started the run.
+       * @param assignedProjectId - Requested Project, if any.
+       * @param correlationId - Correlation ID of the replayed request, if any.
        */
-      async authorizeReport() {},
+      async authorizeReport(_credential, teamId, runId, instanceIdHash, assignedProjectId, correlationId) {
+        authorizations.push({
+          teamId,
+          runId,
+          instanceIdHash,
+          ...(assignedProjectId ? { assignedProjectId } : {}),
+          ...(correlationId ? { correlationId } : {}),
+        })
+      },
       /**
        * Returns a saved report for the requested run.
        *
@@ -4591,8 +4618,27 @@ describe('public Agent Run routes', () => {
     }
     const saved = await send('report-1', body)
     expect(saved.status).toBe(201)
-    expect(await saved.json()).toMatchObject({ report: { sequence: 1, kind: 'verification' }, run: { reportCount: 1 } })
-    expect((await send('report-1', body)).headers.get('Idempotency-Replayed')).toBe('true')
+    const savedBody = await saved.json()
+    expect(savedBody).toMatchObject({ report: { sequence: 1, kind: 'verification' }, run: { reportCount: 1 } })
+    expect(authorizations).toEqual([])
+    // A replay revalidates the report and returns the stored response instead of reporting again.
+    const replayed = await router.request(
+      `/v1/agent-runs/${agentRunFixture.runId}/reports?teamId=team-1`,
+      {
+        method: 'POST',
+        headers: { ...headers, 'Idempotency-Key': 'report-1', 'X-Correlation-Id': 'corr-1' },
+        body: JSON.stringify(body),
+      },
+    )
+    expect(replayed.headers.get('Idempotency-Replayed')).toBe('true')
+    expect(replayed.status).toBe(201)
+    expect(await replayed.json()).toEqual(savedBody)
+    expect(authorizations).toEqual([{
+      teamId: 'team-1',
+      runId: agentRunFixture.runId,
+      instanceIdHash: hashAgentInstanceId('laptop-1'),
+      correlationId: 'corr-1',
+    }])
     expect(calls).toEqual([{
       teamId: 'team-1', runId: agentRunFixture.runId,
       request: {
@@ -4603,6 +4649,9 @@ describe('public Agent Run routes', () => {
     }])
     expect((await send('report-scoped', body, '&assignedProjectId=project-1')).status).toBe(201)
     expect(calls.at(-1)).toMatchObject({ assignedProjectId: 'project-1' })
+    // The replay of a Project-scoped report revalidates it against the same Project.
+    expect((await send('report-scoped', body, '&assignedProjectId=project-1')).headers.get('Idempotency-Replayed')).toBe('true')
+    expect(authorizations.at(-1)).toMatchObject({ assignedProjectId: 'project-1' })
     const unsafe = await send('report-2', { ...body, artifacts: [{ type: 'url', url: 'https://user:secret@example.test/log' }] })
     expect(unsafe.status).toBe(400)
     const problem = await unsafe.json()

@@ -35,7 +35,8 @@ import {
   type GitHubIssueReference,
 } from '../../domain/activity'
 import { GitHubIntegrationError } from '../../domain/github-integration-error'
-import { createGitHubRepositoryLinkRecordKey, GITHUB_REPOSITORY_LINK_ENTRY_TYPE } from '../../domain/notification-scope'
+import { createGitHubRepositoryLinkRecordKey } from '../../domain/notification-scope'
+import { createGitHubRepositoryLinkRevisionConditionCheck } from './github-integration-store'
 
 /** Answers in a row that return no rows before a batch read of copies gives up. */
 const BATCH_GET_IDLE_ATTEMPTS = 5
@@ -285,15 +286,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    * @returns The condition check, always the second item of a write transaction.
    */
   private linkCheck(workspaceId: string, repositoryId: string, linkRevision: number): TransactItem {
-    return {
-      ConditionCheck: {
-        TableName: this.tableName,
-        Key: { workspaceId, recordKey: createGitHubRepositoryLinkRecordKey(repositoryId) },
-        ConditionExpression: 'entryType = :linkType AND #revision = :revision',
-        ExpressionAttributeNames: { '#revision': 'revision' },
-        ExpressionAttributeValues: { ':linkType': GITHUB_REPOSITORY_LINK_ENTRY_TYPE, ':revision': linkRevision },
-      },
-    }
+    return createGitHubRepositoryLinkRevisionConditionCheck(this.tableName, workspaceId, repositoryId, linkRevision)
   }
 
   /**

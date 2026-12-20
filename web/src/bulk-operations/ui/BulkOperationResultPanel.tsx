@@ -35,10 +35,19 @@ export type BulkOperationResultPanelProps = {
   onRetry?: () => void
   /** Running operation の未完了 item を同じ apply request で再開する callback です。 */
   onResume?: () => void
+  /**
+   * Sends the same apply request again for a running operation whose items are all done, so the
+   * server can settle it; offered only where the surface keeps such an apply until it is settled.
+   */
+  onConfirmRunning?: () => void
   /** 成功済み item を undo する callback です。 */
   onUndo?: () => void
   /** Review/result を閉じる callback です。 */
   onClose: () => void
+  /** Whether closing is held back, such as while an apply that must be kept is on its way. */
+  closeDisabled?: boolean
+  /** Whether apply, resume, retry, and undo are held back, such as while the viewer cannot edit. */
+  actionsDisabled?: boolean
 }
 
 /**
@@ -56,8 +65,11 @@ export function BulkOperationResultPanel({
   onApply,
   onRetry,
   onResume,
+  onConfirmRunning,
   onUndo,
   onClose,
+  closeDisabled = false,
+  actionsDisabled = false,
 }: BulkOperationResultPanelProps) {
   const retryableItems = operation ? getRetryableBulkOperationItems(operation) : []
   const resumableItems = operation ? getResumableBulkOperationItems(operation) : []
@@ -89,6 +101,7 @@ export function BulkOperationResultPanel({
         </div>
         <button
           className="workbench-button-secondary h-8 px-3 text-xs"
+          disabled={closeDisabled}
           onClick={onClose}
           type="button"
         >
@@ -109,7 +122,7 @@ export function BulkOperationResultPanel({
         {!operation && preview && onApply ? (
           <button
             className="workbench-button-primary h-9 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={isApplying || !preview.canApply}
+            disabled={isApplying || !preview.canApply || actionsDisabled}
             onClick={onApply}
             type="button"
           >
@@ -120,7 +133,7 @@ export function BulkOperationResultPanel({
           <button
             className="workbench-button-secondary h-9 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
             data-testid="bulk-resume"
-            disabled={isResuming || isRetrying || isUndoing}
+            disabled={isResuming || isRetrying || isUndoing || actionsDisabled}
             onClick={onResume}
             type="button"
           >
@@ -128,11 +141,22 @@ export function BulkOperationResultPanel({
               .replace('{count}', String(resumableItems.length))}
           </button>
         ) : null}
+        {operation?.status === 'running' && onConfirmRunning && resumableItems.length === 0 ? (
+          <button
+            className="workbench-button-secondary h-9 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            data-testid="bulk-confirm-running"
+            disabled={isResuming || isRetrying || isUndoing || actionsDisabled}
+            onClick={onConfirmRunning}
+            type="button"
+          >
+            {t(isResuming ? 'bulk.confirmingRunning' : 'bulk.confirmRunning')}
+          </button>
+        ) : null}
         {operation && operation.status !== 'running' && onRetry && retryableItems.length > 0 ? (
           <button
             className="workbench-button-secondary h-9 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
             data-testid="bulk-retry-failed"
-            disabled={isRetrying || isResuming || isUndoing}
+            disabled={isRetrying || isResuming || isUndoing || actionsDisabled}
             onClick={onRetry}
             type="button"
           >
@@ -144,7 +168,7 @@ export function BulkOperationResultPanel({
           <button
             className="workbench-button-secondary h-9 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
             data-testid="bulk-undo"
-            disabled={isUndoing || isRetrying || isResuming}
+            disabled={isUndoing || isRetrying || isResuming || actionsDisabled}
             onClick={onUndo}
             type="button"
           >

@@ -1,11 +1,12 @@
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { useEffect, useMemo, useState } from 'react'
+import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-router'
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
-import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
 import { PlanView } from '../../features/plan/ui/PlanView'
@@ -29,6 +30,16 @@ export function TeamTasksPage() {
   const [includeCompleted, setIncludeCompleted] = useState(false)
   const { data: currentUser } = useCurrentUser(workspace.accessToken)
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
+  // asks first; switching the scope or layout keeps the page and its toolbar.
+  const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
+  const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
+    bulkApplyUnconfirmed && currentLocation.pathname !== nextLocation.pathname)
+  useEffect(() => {
+    if (leaveBlocker.state !== 'blocked') return
+    if (globalThis.window.confirm(t('plan.bulk.leaveUnconfirmed'))) leaveBlocker.proceed()
+    else leaveBlocker.reset()
+  }, [leaveBlocker, t])
   const team = workspace.teams.find((candidate) => candidate.id === teamId)
   const projects = useMemo(
     () => (team?.projects ?? []).map((project) => ({ id: project.id, name: project.name })),
@@ -44,6 +55,25 @@ export function TeamTasksPage() {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: plan.retry,
   })
+  const bulkHandlers = usePlanBulkEdit({
+    accessToken: workspace.accessToken,
+    guardEnterpriseSession: workspace.guardEnterpriseSession,
+    refresh: plan.retry,
+    rows: plan.rows,
+    // Completed lines come and go with the toggle, so it is part of what the plan shows.
+    viewKey: `${createPlanScopeKey(scope)}\u0000${includeCompleted ? 'with-completed' : 'open'}`,
+    t,
+  })
+  // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.
+  const bulkProjectOptions = useMemo(
+    () => scope.kind === 'mine' ? [] : projects.map((project) => ({ id: project.id, label: project.name })),
+    [projects, scope.kind],
+  )
+  const canEdit = Boolean(team) && canMutateWorkspaceContent(currentUser)
+  // Once offered, the bulk toolbar stays for this page even if editing is lost, read-only, so a
+  // result it shows, and its undo once editing is back, are not dropped with it.
+  const [bulkOffered, setBulkOffered] = useState(canEdit)
+  if (canEdit && !bulkOffered) setBulkOffered(true)
   const layout = readPlanLayout(searchParams)
   const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData && layout === 'calendar')
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
@@ -97,7 +127,12 @@ export function TeamTasksPage() {
           includeCompleted={includeCompleted}
           onIncludeCompletedChange={setIncludeCompleted}
           onOpenWorkItem={workspace.onOpenTask}
-          {...(team && canMutateWorkspaceContent(currentUser) ? { onCreate: startCreate, scheduleChange } : {})}
+          {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
+          // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
+          // viewer loses the right to edit, so it can be sent again once the right comes back.
+          {...((canEdit || bulkApplyUnconfirmed || bulkOffered) && workspace.workspaceId
+            ? { bulkEdit: { handlers: bulkHandlers, onUnconfirmedApplyChange: setBulkApplyUnconfirmed, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId, writable: canEdit } }
+            : {})}
           layout={layout}
           onLayoutChange={changeLayout}
           onScopeChange={changeScope}

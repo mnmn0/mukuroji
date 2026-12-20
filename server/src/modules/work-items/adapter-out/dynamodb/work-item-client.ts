@@ -111,6 +111,7 @@ import {
   deriveWorkItemBaselineSlipChange,
   WORK_ITEM_BASELINE_SLIP_NOTIFICATION_DAYS,
   createDefaultWorkItemHierarchyRank,
+  isCanonicalWorkItemKey,
   isWorkItemEffortMinutes,
   isWorkItemProgressPercent,
   parseWorkItemKey,
@@ -1125,15 +1126,100 @@ export type CreateTeamIssueRequestBody = PublicCreateTeamIssueRequestBody & {
   idempotentIssueId?: string
   /** 既存 row と同一 request か検証する SHA-256 digest です。 */
   idempotentRequestDigest?: string
+  /**
+   * Reservation of the Document element the Work Item is made from, first, then the creator's
+   * Document access guards (ADR 0151). A failed reservation is reported as
+   * `DocumentWorkItemSourceConverted` so the caller can return the Work Item reserved first.
+   */
+  documentConversionTransactItems?: NonNullable<TransactWriteCommandInput['TransactItems']>
+  /**
+   * Condition check, written right after the Document element reservation items, that this Work
+   * Item ID was never deleted. Its failure is reported as 404 `DocumentWorkItemDeleted`.
+   */
+  documentConversionDeletedWorkItemGuard?: NonNullable<TransactWriteCommandInput['TransactItems']>[number]
+}
+
+/**
+ * Creation generation of a canonical Work Item as a caller's strong read observed it: the pair that
+ * names one creation under a reusable Work Item ID (ADR 0149). A Work Item created again under a deleted
+ * one's ID can carry the same `createdAt`, stamped in the same millisecond, so the key is what tells the
+ * two apart; a Work Item created before keys existed has none, and then the creation time stands alone.
+ */
+export type ExpectedWorkItemGeneration = {
+  /** `createdAt` observed on the canonical row. */
+  createdAt: string
+  /** `key` observed on the same row, absent when the Work Item has none. */
+  key?: string
+}
+
+/**
+ * Builds the condition fragment that holds while the canonical Work Item row carries one generation.
+ *
+ * @param generation - Generation the caller read.
+ * @returns The fragment over `createdAt` and `#key`, with the values it reads.
+ */
+function createWorkItemGenerationCondition(generation: ExpectedWorkItemGeneration): {
+  /** Condition fragment. */
+  expression: string
+  /** Attribute name placeholders the fragment uses. */
+  names: Record<string, string>
+  /** Values the fragment reads. */
+  values: Record<string, string>
+} {
+  const createdAt = readRequiredString(generation.createdAt, 'Work Item createdAt is invalid.')
+  if (generation.key === undefined) {
+    return {
+      expression: 'createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
+      names: { '#key': 'key' },
+      values: { ':expectedCreatedAt': createdAt },
+    }
+  }
+  if (!isCanonicalWorkItemKey(generation.key)) {
+    throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item key is invalid.')
+  }
+  return {
+    expression: 'createdAt = :expectedCreatedAt AND #key = :expectedKey',
+    names: { '#key': 'key' },
+    values: { ':expectedCreatedAt': createdAt, ':expectedKey': generation.key },
+  }
+}
+
+/**
+ * Validates the creation generation an untrusted update body fences on (ADR 0149).
+ *
+ * @param value - Value the caller sent.
+ * @returns The generation, or undefined when the caller fences none.
+ * @throws ProjectDataError 400 when the value is not a creation time with an optional canonical key.
+ */
+function readExpectedWorkItemGeneration(value: unknown): ExpectedWorkItemGeneration | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item generation is invalid.')
+  }
+  const key = Reflect.get(value, 'key')
+  if (key !== undefined && !isCanonicalWorkItemKey(key)) {
+    throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item key is invalid.')
+  }
+  return {
+    createdAt: readRequiredString(Reflect.get(value, 'createdAt'), 'Work Item createdAt is invalid.'),
+    ...(typeof key === 'string' ? { key } : {}),
+  }
 }
 
 /** Creates a revision fence for an existing canonical Work Item reference.
+ *
+ * A Work Item ID is reusable, and a Work Item created again under a deleted one's ID starts at
+ * revision 1, so the revision alone does not say that the row is still the Work Item that was read.
+ * A caller whose write must not land on a successor passes the generation it read as well; the check
+ * then names the Work Item's creation too (ADR 0149).
  *
  * @param tableName - Canonical Work Item table name.
  * @param directoryId - Owning Workspace directory identifier.
  * @param teamId - Work Item Team identifier.
  * @param workItemId - Canonical Work Item identifier.
  * @param expectedRevision - Revision observed by the caller's strong read.
+ * @param expectedGeneration - Creation generation observed by the same read, for a caller that also
+ * fences it; omitted, only the revision is checked.
  * @returns A DynamoDB condition check composable with a larger transaction.
  */
 export function createWorkItemRevisionConditionCheck(
@@ -1142,11 +1228,8 @@ export function createWorkItemRevisionConditionCheck(
   teamId: string,
   workItemId: string,
   expectedRevision: number,
+  expectedGeneration?: ExpectedWorkItemGeneration,
 ): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
-  const normalizedTableName = readRequiredString(tableName, 'Work Item table name is required.')
-  const normalizedDirectoryId = readRequiredString(directoryId, 'Workspace ID is required.')
-  const normalizedTeamId = readRequiredString(teamId, 'Team ID is required.')
-  const normalizedWorkItemId = readRequiredString(workItemId, 'Work Item ID is required.')
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
     throw new ProjectDataError(
       400,
@@ -1154,15 +1237,81 @@ export function createWorkItemRevisionConditionCheck(
       'Work Item revision is invalid.',
     )
   }
+  const generation = expectedGeneration === undefined ? undefined : createWorkItemGenerationCondition(expectedGeneration)
   return {
     ConditionCheck: {
-      TableName: normalizedTableName,
-      Key: {
-        directoryTeamId: createDirectoryTeamId(normalizedDirectoryId, normalizedTeamId),
-        issueId: normalizedWorkItemId,
+      ...createWorkItemConditionCheckTarget(tableName, directoryId, teamId, workItemId),
+      ConditionExpression: generation === undefined
+        ? 'revision = :expectedRevision'
+        : `revision = :expectedRevision AND ${generation.expression}`,
+      ...(generation === undefined ? {} : { ExpressionAttributeNames: generation.names }),
+      ExpressionAttributeValues: {
+        ':expectedRevision': expectedRevision,
+        ...generation?.values,
       },
-      ConditionExpression: 'revision = :expectedRevision',
-      ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
+    },
+  }
+}
+
+/**
+ * Creates a fence on the creation generation of a canonical Work Item alone, for a write whose caller
+ * read the Work Item's generation but not its revision (ADR 0149). The AI cost limit writes its mark and
+ * its saved reading progress with one of these when they land on the row of another generation, so a
+ * Work Item deleted and created again under the same ID while a check ran keeps that check out of its
+ * successor's rows.
+ *
+ * @param tableName - Canonical Work Item table name.
+ * @param directoryId - Owning Workspace directory identifier.
+ * @param teamId - Work Item Team identifier.
+ * @param workItemId - Canonical Work Item identifier.
+ * @param expectedGeneration - Creation generation the caller read.
+ * @returns A DynamoDB condition check composable with a larger transaction.
+ */
+export function createWorkItemGenerationConditionCheck(
+  tableName: string,
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  expectedGeneration: ExpectedWorkItemGeneration,
+): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
+  const generation = createWorkItemGenerationCondition(expectedGeneration)
+  return {
+    ConditionCheck: {
+      ...createWorkItemConditionCheckTarget(tableName, directoryId, teamId, workItemId),
+      ConditionExpression: generation.expression,
+      ExpressionAttributeNames: generation.names,
+      ExpressionAttributeValues: generation.values,
+    },
+  }
+}
+
+/**
+ * Validates the table and the canonical key a Work Item condition check names.
+ *
+ * @param tableName - Canonical Work Item table name.
+ * @param directoryId - Owning Workspace directory identifier.
+ * @param teamId - Work Item Team identifier.
+ * @param workItemId - Canonical Work Item identifier.
+ * @returns The table name and key of the check.
+ */
+function createWorkItemConditionCheckTarget(
+  tableName: string,
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+): {
+  /** Canonical Work Item table name. */
+  TableName: string
+  /** Primary key of the canonical row. */
+  Key: Record<string, string>
+} {
+  const normalizedDirectoryId = readRequiredString(directoryId, 'Workspace ID is required.')
+  const normalizedTeamId = readRequiredString(teamId, 'Team ID is required.')
+  return {
+    TableName: readRequiredString(tableName, 'Work Item table name is required.'),
+    Key: {
+      directoryTeamId: createDirectoryTeamId(normalizedDirectoryId, normalizedTeamId),
+      issueId: readRequiredString(workItemId, 'Work Item ID is required.'),
     },
   }
 }
@@ -1402,6 +1551,13 @@ export type UpdateTeamIssueRequestBody = PublicUpdateTeamIssueRequestBody & {
    * A conditional failure in these items is reported as an Agent Run fence conflict.
    */
   agentRunTransactItems?: NonNullable<TransactWriteCommandInput['TransactItems']>
+  /**
+   * Creation generation the caller read, added to the canonical row's condition by a caller whose write
+   * must not land on a Work Item created again under the same ID. A recreated Work Item starts at
+   * revision 1 and may carry the same `createdAt`, stamped in the same millisecond, so neither the
+   * revision nor the creation time alone tells it from the Work Item that was read (ADR 0149).
+   */
+  expectedGeneration?: unknown
 }
 
 /**
@@ -2871,6 +3027,9 @@ export class DynamoDbTeamIssuesClient {
       entry.transactWriteItem
     )
     let requestConversionItemCount = 0
+    const documentConversionTransactItems = input.documentConversionTransactItems ?? []
+    const documentConversionDeletedWorkItemGuard = input.documentConversionDeletedWorkItemGuard
+    let documentConversionStartIndex = -1
 
     try {
       const sourceRequestIssueId = sourceRequestId
@@ -3029,6 +3188,13 @@ export class DynamoDbTeamIssuesClient {
         ),
         planningFenceEntry,
       )
+      documentConversionStartIndex = resolveConfigurationConditionStartIndex(2, auditPut) +
+        configurationConditionChecks.length +
+        authorizationConditionChecks.length +
+        (newWorkItemProjectConditionCheck ? 1 : 0) +
+        requestConversionItems.length +
+        (planningRevisionMutation ? 1 : 0) +
+        (triageAcceptance?.transactItems.length ?? 0)
       await this.documentClient.send(
         new TransactWriteCommand({
           TransactItems: [
@@ -3058,6 +3224,8 @@ export class DynamoDbTeamIssuesClient {
             ...requestConversionItems,
             ...(planningRevisionMutation ? [planningRevisionMutation] : []),
             ...(triageAcceptance?.transactItems ?? []),
+            ...documentConversionTransactItems,
+            ...(documentConversionDeletedWorkItemGuard ? [documentConversionDeletedWorkItemGuard] : []),
             // Last, so the indexes callers use to classify cancellations stay unchanged.
             ...(key
               ? [createWorkItemKeyReservationPut(
@@ -3100,6 +3268,66 @@ export class DynamoDbTeamIssuesClient {
       )
       const authorizationConditionStartIndex =
         configurationConditionStartIndex + configurationConditionChecks.length
+      // A racing conversion of the same Document element also bumps the Planning revision this
+      // create fences, so a taken reservation wins over that Planning failure: the caller returns
+      // the Work Item reserved first after checking access again. A failed membership, Enterprise,
+      // or OrgUnit fence still means this member's access changed, so it is reported first.
+      // The Work Item ID was deleted after the reservation step read it; whatever else failed with
+      // it, this attempt is over and the caller converts the element again under a new key. A
+      // changed membership or Enterprise access is still reported first.
+      if (
+        documentConversionDeletedWorkItemGuard &&
+        isTransactionConditionalFailureAt(
+          error,
+          documentConversionStartIndex + documentConversionTransactItems.length,
+        )
+      ) {
+        throwAuthorizationConditionFailureIfPresent(
+          error,
+          authorizationConditionStartIndex,
+          authorizationConditionEntries,
+        )
+        throw new ProjectDataError(
+          404,
+          'DocumentWorkItemDeleted',
+          'The Work Item this request created was deleted. Convert the element again.',
+        )
+      }
+      if (
+        documentConversionTransactItems.length > 0 &&
+        isTransactionConditionalFailureAt(error, documentConversionStartIndex)
+      ) {
+        throwAuthorizationConditionFailureIfPresent(
+          error,
+          authorizationConditionStartIndex,
+          authorizationConditionEntries,
+        )
+        // The Document and ancestor guards follow the reservation. If one failed too, the
+        // creator's Document access changed, so even their own racing create is not replayed.
+        if (documentConversionTransactItems.some((_, index) =>
+          index > 0 && isTransactionConditionalFailureAt(error, documentConversionStartIndex + index)
+        )) {
+          throw new ProjectDataError(
+            409,
+            'DocumentAuthorizationChanged',
+            'Document access changed while the Work Item was created. Reload and try again.',
+          )
+        }
+        if (idempotentIssueId && idempotentRequestDigest) {
+          const replayed = await this.findIdempotentTeamIssueCreate(
+            directoryId,
+            teamId,
+            idempotentIssueId,
+            idempotentRequestDigest,
+          )
+          if (replayed) return { ...replayed, idempotentReplay: true }
+        }
+        throw new ProjectDataError(
+          409,
+          'DocumentWorkItemSourceConverted',
+          'The Document element was converted into a Work Item meanwhile.',
+        )
+      }
       throwAuthorizationConditionFailureIfPresent(
         error,
         authorizationConditionStartIndex,
@@ -3144,6 +3372,15 @@ export class DynamoDbTeamIssuesClient {
             idempotentRequestDigest,
           )
           if (replayed) return { ...replayed, idempotentReplay: true }
+        }
+        if (documentConversionTransactItems.some((_, index) =>
+          index > 0 && isTransactionConditionalFailureAt(error, documentConversionStartIndex + index)
+        )) {
+          throw new ProjectDataError(
+            409,
+            'DocumentAuthorizationChanged',
+            'Document access changed while the Work Item was created. Reload and try again.',
+          )
         }
         if (sourceRequestId) {
           const existingSourceIssue = await this.findTeamIssueItem(
@@ -3567,6 +3804,13 @@ export class DynamoDbTeamIssuesClient {
     let auditPut: ReturnType<typeof createMutationAuditEventPut> = undefined
     const expectedRevision = readWorkItemExpectedRevision(input.expectedRevision)
     const nextRevision = expectedRevision + 1
+    // A caller that also fences the creation generation it read; a Work Item created again under the
+    // same ID starts at revision 1 and may share its creation time, so neither alone would keep this
+    // update off it (ADR 0149).
+    const expectedGeneration = readExpectedWorkItemGeneration(input.expectedGeneration)
+    const generationCondition = expectedGeneration === undefined
+      ? undefined
+      : createWorkItemGenerationCondition(expectedGeneration)
     if (input.authorizationSnapshot && input.planningRevisionFence) {
       throw new ProjectDataError(
         500,
@@ -3600,6 +3844,8 @@ export class DynamoDbTeamIssuesClient {
       '#schemaVersion': 'schemaVersion',
       '#revision': 'revision',
       '#updatedAt': 'updatedAt',
+      // Only named when the condition uses them: DynamoDB rejects an unused name.
+      ...generationCondition?.names,
     }
     const updatedAt = new Date().toISOString()
     const expressionAttributeValues: Record<string, unknown> = {
@@ -3607,6 +3853,7 @@ export class DynamoDbTeamIssuesClient {
       ':expectedRevision': expectedRevision,
       ':nextRevision': nextRevision,
       ':updatedAt': updatedAt,
+      ...generationCondition?.values,
     }
     const setExpressions = [
       '#schemaVersion = :schemaVersion',
@@ -4016,7 +4263,8 @@ export class DynamoDbTeamIssuesClient {
                 ExpressionAttributeValues: expressionAttributeValues,
                 ConditionExpression:
                   'attribute_exists(directoryTeamId) AND attribute_exists(issueId) AND ' +
-                  '#revision = :expectedRevision',
+                  '#revision = :expectedRevision' +
+                  (generationCondition === undefined ? '' : ` AND ${generationCondition.expression}`),
               },
             },
             {
@@ -4133,7 +4381,14 @@ export class DynamoDbTeamIssuesClient {
           throw toProjectDataError(readError)
         }
 
-        if (latestIssue.revision !== expectedRevision) {
+        // A Work Item created again under this ID is another Work Item, whatever revision it carries,
+        // so the caller must read it again; that is the answer a revision that moved on gives, and the
+        // only one a caller of the generation fence can act on (ADR 0149).
+        if (
+          latestIssue.revision !== expectedRevision ||
+          (expectedGeneration !== undefined &&
+            (latestIssue.createdAt !== expectedGeneration.createdAt || latestIssue.key !== expectedGeneration.key))
+        ) {
           throw createWorkItemRevisionConflictError()
         }
 
