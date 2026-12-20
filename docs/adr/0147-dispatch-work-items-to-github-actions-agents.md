@@ -177,14 +177,13 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       を確かめる。どれかが外れれば `403 AgentTokenExchangeForbidden` と `reason`（`member-inactive` / `not-assignee` /
       `personal-credentials-disabled`。contract の `AGENT_RUN_DISPATCH_EXCHANGE_FORBIDDEN_REASONS`）を返す。dispatch は
       `exchanged` のまま戻さず、member は claim が切れてから渡し直す。
-    - 確かめてから key を書くまでの間の変更も拾う。Workspace の policy は key の書き込みと同じ transaction の条件にし、その
-      条件で書き込みが負けて policy が個人 API key を止めていれば `personal-credentials-disabled` にする。assignee は key を
-      書いた後で Work Item を強整合で読み直し、確かめたときと revision・作成時刻が違うか dispatcher が assignee でなければ、key を
-      返さずに失効させて `not-assignee` にする。key を書く前に終わった変更は、担当を外して戻した場合も revision が進むので
-      この読み直しで見える。workflow が key を受け取るのは、確かめた Work Item が発行の時点でも変わっていなかったときだけで、
-      それより後の変更は交換が済んだ後の変更と同じ扱いになる。Work Item は別 module の
-      table なので、Developer Platform の書き込みの条件には入れない。失効に失敗しても secret は応答に出ないので key は使えず、
-      6 時間で切れる。
+    - 確かめてから key を書くまでの間の変更も拾う。Workspace の policy と Work Item の revision・作成時刻を、key の書き込みと
+      同じ transaction の条件にする。Work Item の条件は別 module の table の行なので、Work Item 側の
+      `createWorkItemRevisionConditionCheck` が作った ConditionCheck を Developer Platform の書き込みに渡す（予約の transaction で
+      Developer Platform の policy の ConditionCheck を使うのと同じ向きの借り方）。担当を外して戻した場合も revision が進むので、
+      どちらかが変わっていれば key は書かれない。条件で負けたら policy と Work Item を読み直し、policy が個人 API key を止めていれば
+      `personal-credentials-disabled`、Work Item が違えば `not-assignee` にする。どちらも変わっていなければ元のエラーを返す。
+      key の書き込みより後の変更は、交換が済んだ後の変更と同じ扱いになる。in-memory の store は他 module の条件を評価しない。
     - key の名前は `GitHub agent <Work Item key>`（key のない Work Item は `dispatchId`）。応答は `Cache-Control: no-store` で、
       token は log にも audit にも書かない。
     - Software factory を外した deploy では既存の gate が `503` で断り、GitHub App のない deploy は webhook と同じく `404` にする。

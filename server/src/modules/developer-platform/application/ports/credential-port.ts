@@ -8,6 +8,7 @@ import type {
   PersonalCredentialPolicy,
   UpdatePersonalCredentialPolicyInput,
 } from '@mukuroji/contracts'
+import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import type { IdempotentDomainMutationRequest } from './request-control-port'
 
 /** Request used to create an API key. */
@@ -20,7 +21,16 @@ export type CreateApiKeyRequest = IdempotentDomainMutationRequest & {
   input: CreateApiKeyInput
   /** Issuance path recorded on the key; omitted means a Workspace key issued by an administrator. */
   issuance?: ApiKeyIssuance
+  /**
+   * Conditions on rows other modules own, checked in the same transaction as the key write: the key
+   * is not written when one fails, and the write fails with `DeveloperPlatformConcurrentMutation`.
+   * The in-memory store does not evaluate them.
+   */
+  externalConditionChecks?: readonly ExternalCredentialConditionCheck[]
 }
+
+/** Transaction item another module builds to fence a credential write on a row it owns. */
+export type ExternalCredentialConditionCheck = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
 
 /** API key creation or rotation result containing the one-time secret. */
 export type ApiKeySecretResult = {
