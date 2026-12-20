@@ -159,6 +159,27 @@ describe('GitHub Actions OIDC token verifier', () => {
     expect(await warm.verifier.verify(later, audience)).toMatchObject({ valid: true })
     expect(warm.reads.count).toBe(2)
   })
+
+  test('stops trusting keys read earlier once the last successful JWKS read is a day old', async () => {
+    const outage = new Error('connect ETIMEDOUT')
+    const { verifier, reads, clock } = createVerifier([jwks(signingKey.publicKey), outage])
+    expect(await verifier.verify(signToken(validClaims), audience)).toMatchObject({ valid: true })
+
+    const tokenAt = (offsetSeconds: number) => signToken({
+      ...validClaims,
+      iat: nowSeconds + offsetSeconds,
+      nbf: nowSeconds + offsetSeconds,
+      exp: nowSeconds + offsetSeconds + 300,
+    })
+    const almostADay = 24 * 60 * 60 - 60
+    clock.now += almostADay * 1_000
+    expect(await verifier.verify(tokenAt(almostADay), audience)).toMatchObject({ valid: true })
+    clock.now += 60_000
+    const error = await verifier.verify(tokenAt(almostADay + 60), audience).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(GitHubIntegrationError)
+    expect(error).toMatchObject({ category: 'unavailable', code: 'GitHubActionsKeysUnavailable' })
+    expect(reads.count).toBe(3)
+  })
   test('refuses an oversized JWKS response as unavailable without reading all of it', async () => {
     const originalFetch = globalThis.fetch
     let pulled = 0

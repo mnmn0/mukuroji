@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import type { ExchangeAgentRunDispatchResponse } from '@mukuroji/contracts'
 import { InMemoryAgentRunStore, createAgentDispatch, type StoredAgentDispatch } from '../modules/agent-runs'
+import { DeveloperPlatformError } from '../modules/developer-platform'
 import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import {
   GITHUB_ACTIONS_OIDC_ISSUER,
@@ -303,6 +304,47 @@ describe('GitHub agent token exchange', () => {
     expect(response.status).toBe(403)
     expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'personal-credentials-disabled' })
     expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
+  })
+
+  test('withholds and revokes the key when the Work Item is reassigned while the key is issued', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const teamIssues = getTestAppDependencies().workItems.teamIssues
+    const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+    teamIssues.getTeamIssueDetail = async (...args) => {
+      const detail = await getTeamIssueDetail(...args)
+      // Someone else became the assignee after the check, before the key was written.
+      const issued = (await platform.apiKeys.listPersonalApiKeys(workspaceId)).length > 0
+      return issued ? { ...detail, issue: { ...detail.issue, assigneeUserId: 'sato@example.com' } } : detail
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      teamIssues.getTeamIssueDetail = getTeamIssueDetail
+    }
+    expect(response.status).toBe(403)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
+    expect(body.token).toBeUndefined()
+    expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
+  })
+
+  test('refuses as personal keys turned off when the key write loses to that policy change', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    platform.apiKeys.createApiKey = async () => {
+      // The policy changed between the check and the write, so the write's policy condition failed.
+      await platform.apiKeys.updatePersonalCredentialPolicy({
+        workspaceId, updatedByUserId: 'admin@example.com', input: { selfIssuanceEnabled: false },
+      })
+      throw new DeveloperPlatformError(409, 'DeveloperPlatformConcurrentMutation', 'Developer platform resource changed.')
+    }
+    const response = await exchange(actionsToken())
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'personal-credentials-disabled' })
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
 
