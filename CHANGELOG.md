@@ -25,6 +25,23 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 ### Added
 
 - `get_task` の `completionGate` と Public API の `GET /api/v1/work-items/{workItemId}/completion-gate` に、報告した pull request の条件 `pull-requests-merged`・`pull-request-checks`・`pull-request-reviews` が出るようになりました。`required` の Team では、条件を満たさないと `complete_task` が `gate_not_satisfied` で拒否されます。connector で確かめられない pull request があると `unavailable` です。`get_task` の pull request の結果は前に読んだもので古いことがあり、`complete_task` は完了のときに pull request を読み直して判定し、Gate で拒否したときはエラーに満たしていない条件の ID を出します（#929、ADR 0146）。
+- `get_next_task` は、AI の費用が Team の上限に届いたタスクを開始・再開の候補から外し、`skipped` に `cost_limit_exceeded`
+  として返します。そのタスクの `start_task`・`resume_task`・`take_over_task` は `cost_limit_exceeded` で失敗します。費用を数えている途中は
+  再試行できる `unavailable` で失敗します。MCP の instructions は、`retryAfterSeconds` 待って同じ引数と `idempotencyKey` でやり直し、数回やり直しても失敗するときはユーザーに伝えるよう案内します（#935、ADR 0149）。
+  数えるのは、Run が着手したときに覚えたタスク（作成時刻とタスクの key の組で表す作成世代）がそのタスク自身である Run だけです。
+  タスクを削除して同じ ID で
+  作り直すと、同じ millisecond に作り直しても別のタスクになるので、前のタスクの Run の費用は入りませんが、
+  読む Run の上限（新しい順に 1,000 件）は
+  前のタスクの Run と分け合います（#935、ADR 0149）。
+- `report_progress` は、Run のタスクの AI の費用が上限に届いていて Run がまだ動いていれば、結果に `costLimitNotice`（区切りのよいところで handoff を
+  report し、`finish_run` を `outcome=paused` で呼ぶ案内）を付けます。通知は best-effort で、金額は返しません。
+  report は先に保存されるので、通知のための上限の読み取りが3秒で終わらないときは読み取りを打ち切り、通知なしで保存結果を返します（#935、ADR 0149）。
+- server API: `GET /api/v1/agent-context` の response に `costLimitedWorkItemIds`（AI の費用が上限に届いた Team の Work Item の ID。
+  金額は含まない）を追加しました。一覧は目安で、最大 1,000 件、かつ応答全体が 2 MiB から 64 KiB を残した大きさに収まる分だけです。印や Work Item の Project を理由を問わず読めないときや3秒で読み終わらないときは空のまま `200` を返します。その場合も開始・再開・引き継ぎは
+  上限に届いた Work Item を断ります。`POST /api/v1/work-items/{workItemId}/agent-runs`・`.../agent-runs/resume`・
+  `.../agent-runs/{runId}/take-over` は、そうした Work Item を `409 conflict` の `errors[].code` `cost_limit_exceeded` で拒みます。
+  費用を数え終えていないあいだは再試行できる `503 temporarily_unavailable` を返し、保存した位置が有効なあいだは再試行のたびにその続きから数えます。
+  位置より前に遅れた usage が届いたときは次の判定が先頭から読み直すので、その再試行も `503` になることがあります（#935、ADR 0149）。
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を
   呼ぶと `runtime_not_allowed` で失敗します（#872、ADR 0137）。
@@ -188,6 +205,10 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Fixed
 
+- MCP: `400`・`403`・`409` の problem body の読み取りを request の期限（15 秒、caller がより短い期限を渡したときはそれ）が
+  打ち切ったとき、status だけを根拠に再試行できない `invalid_request`・`forbidden`・`conflict` として返していました。
+  打ち切られた request と同じ再試行できる `transport` で失敗するようになり、agent は status を server の判断と
+  取り違えずに再試行します（#935）。
 - server API: Workspace ID に `#` を含む環境（deploy の既定値 `workspace#production`、Floci の
   `workspace#mukuroji-local`）で、**agent を接続** の表示と自分用 token の発行・認証が 400 で失敗していました。
 

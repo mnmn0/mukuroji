@@ -270,8 +270,14 @@ function fixture(initial: AgentTask[] = [task()], overrides: Partial<AgentWorkIt
       return api.getRun(runId)
     },
     async agentSettings() {
-      return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {} }
+      return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [] }
     },
+    /**
+     * Reads the Team's tasks whose AI cost reached their limit, as the MCP does after a report.
+     *
+     * @returns No tasks, so no report carries a cost limit notice unless a test overrides this.
+     */
+    async costLimitedWorkItemIds() { return [] },
     async acceptanceCriteria() { return [] },
     async effort() { return undefined },
     async actualDates() { return undefined },
@@ -305,7 +311,7 @@ describe('agent task lifecycle', () => {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
           readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
-          projectAllowedRuntimes: { locked: ['codex'] },
+          projectAllowedRuntimes: { locked: ['codex'] }, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -327,7 +333,7 @@ describe('agent task lifecycle', () => {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
           readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
-          projectAllowedRuntimes: { locked: ['codex'] },
+          projectAllowedRuntimes: { locked: ['codex'] }, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -338,13 +344,121 @@ describe('agent task lifecycle', () => {
     })
   })
 
+  test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {
+    const settings = fixture().api.agentSettings
+    let costLimitedWorkItemIds: string[] = []
+    const rows = [task('paused', { priority: 'high' }), task('limited', { priority: 'high' }), task('open', { priority: 'low' })]
+    const { service } = fixture(rows, {
+      /**
+       * Reads the Team Agent settings and agent context that `get_next_task` uses to pick a task.
+       *
+       * @returns Settings that offer `coding` tasks for resume, with the cost-limited tasks the test set so far.
+       */
+      async agentSettings() { return { ...(await settings()), resumableStatusIds: ['coding'], costLimitedWorkItemIds } },
+    })
+    const started = await service.transition('paused', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000501')
+    if (!('run' in started)) throw new Error('start_task must return a run.')
+    await service.finishRun(started.run.runId, 'paused', '00000000-0000-4000-8000-000000000502')
+    expect(await service.next({})).toMatchObject({ action: 'resume', task: { id: 'paused' } })
+    // The server would refuse both, so neither is offered and both are reported.
+    costLimitedWorkItemIds = ['paused', 'limited']
+    expect(await service.next({})).toMatchObject({
+      action: 'start',
+      task: { id: 'open' },
+      skipped: [{ taskId: 'paused', reason: 'cost_limit_exceeded' }, { taskId: 'limited', reason: 'cost_limit_exceeded' }],
+    })
+  })
+
+  test('tells the agent to hand off and finish once its run\'s task reached the AI cost limit (ADR 0149)', async () => {
+    let costLimitedWorkItemIds: string[] = []
+    let contextUnavailable = false
+    const { service, api } = fixture([task('one')], {
+      /**
+       * Reads the cost-limited tasks the MCP checks after a report, apart from the run settings.
+       *
+       * @returns The cost-limited tasks the test set so far.
+       * @throws AgentTaskError `unavailable` once the test makes the agent context unreadable.
+       */
+      async costLimitedWorkItemIds() {
+        if (contextUnavailable) throw new AgentTaskError('unavailable', 'Down', true)
+        return costLimitedWorkItemIds
+      },
+    })
+    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000601')
+    if (!('run' in started)) throw new Error('start_task must return a run.')
+    expect(await service.report('one', { message: 'Halfway' }, '00000000-0000-4000-8000-000000000602', started.run.runId))
+      .not.toHaveProperty('costLimitNotice')
+    costLimitedWorkItemIds = ['one']
+    expect(await service.report('one', { message: 'Tests pass', kind: 'verification' }, '00000000-0000-4000-8000-000000000603'))
+      .toMatchObject({ report: { sequence: 2 }, costLimitNotice: expect.stringContaining('handoff') })
+    // The report is saved before the limit is read, so an unreadable context only drops the notice.
+    contextUnavailable = true
+    const saved = await service.report('one', { message: 'Still going' }, '00000000-0000-4000-8000-000000000604', started.run.runId)
+    expect(saved).toMatchObject({ report: { sequence: 3 } })
+    expect(saved).not.toHaveProperty('costLimitNotice')
+
+    // A report replayed after its run finished is only acknowledged: the run no longer needs stopping.
+    contextUnavailable = false
+    await service.finishRun(started.run.runId, 'paused', '00000000-0000-4000-8000-000000000605')
+    const replayed = await service.report('one', { message: 'Tests pass', kind: 'verification' }, '00000000-0000-4000-8000-000000000603', started.run.runId)
+    expect(replayed).toMatchObject({ report: { sequence: 2 } })
+    expect(replayed).not.toHaveProperty('costLimitNotice')
+    // A replay still shows the run active as first saved, so a run that cannot be read now gets no stop step.
+    const readRun = api.getRun
+    let runReads = 0
+    /**
+     * Reads the run for the report's own checks, then fails the read made after the replay.
+     * @param runId - Run to read.
+     * @returns The run while the report checks it.
+     */
+    api.getRun = async (runId) => {
+      runReads += 1
+      if (runReads > 1) throw new AgentTaskError('unavailable', 'Down', true)
+      return readRun(runId)
+    }
+    const unreadable = await service.report('one', { message: 'Tests pass', kind: 'verification' }, '00000000-0000-4000-8000-000000000603', started.run.runId)
+    expect(unreadable).toMatchObject({ report: { sequence: 2 }, run: { state: 'active' } })
+    expect(unreadable).not.toHaveProperty('costLimitNotice')
+  })
+
+  test('confirms a saved report without the notice when the AI cost limit is not read within its bound (ADR 0149)', async () => {
+    let givenUp = false
+    const { api } = fixture([task('one')], {
+      /**
+       * Answers only once the notice's own bound gives the read up, like an agent context read that
+       * outlasts it, and then fails the way the API port reports a request it gave up.
+       *
+       * @param signal - Bound of the notice's reads.
+       * @returns Never; it rejects as retryable once the bound aborts the read.
+       */
+      async costLimitedWorkItemIds(signal?: AbortSignal) {
+        return await new Promise<string[]>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            givenUp = true
+            reject(new AgentTaskError('transport', 'The API request failed or timed out.', true))
+          }, { once: true })
+        })
+      },
+    })
+    const service = createAgentTasks(api, baseScope, 20)
+    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000701')
+    if (!('run' in started)) throw new Error('start_task must return a run.')
+    const askedAt = Date.now()
+    const saved = await service.report('one', { message: 'Halfway' }, '00000000-0000-4000-8000-000000000702', started.run.runId)
+    // The report is saved before the limit is read, so the agent's confirmation does not wait for it.
+    expect(saved).toMatchObject({ report: { sequence: 1 } })
+    expect(saved).not.toHaveProperty('costLimitNotice')
+    expect(givenUp).toBe(true)
+    expect(Date.now() - askedAt).toBeLessThan(1_000)
+  })
+
   test('offers a paused started task for resume before new work and resumes it with a linked run', async () => {
     const rows = [task('paused', { priority: 'low' }), task('fresh', { priority: 'high' })]
     const { service, records } = fixture(rows, {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -408,7 +522,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -459,7 +573,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {},
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -515,7 +629,7 @@ describe('agent task lifecycle', () => {
   test('offers only tasks in a ready status and returns the Team and Project briefs', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, brief: 'Run bun test.', projectBriefs: { web: 'Add a story.' }, projectAllowedRuntimes: {},
+      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, brief: 'Run bun test.', projectBriefs: { web: 'Add a story.' }, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     }
     const rows = [task('todo-first', { priority: 'high' }), task('ready-later', { workflowStatusId: 'ready', priority: 'low' })]
     const { api, service } = fixture(rows, { async agentSettings() { return settings } })
@@ -570,7 +684,7 @@ describe('agent task lifecycle', () => {
   test('skips tasks without acceptance criteria when the Team requires them and marks criteria by ID', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'acceptance', projectBriefs: {}, projectAllowedRuntimes: {},
+      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'acceptance', projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     }
     const criteria = [
       { id: 'a'.repeat(32), text: 'Tests pass', satisfied: false },
