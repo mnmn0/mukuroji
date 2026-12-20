@@ -9,6 +9,7 @@ const expectedCapabilityMethods = {
     'getPersonalCredentialPolicy',
     'listApiKeys',
     'listPersonalApiKeys',
+    'readPersonalCredentialPolicySnapshot',
     'revokeApiKey',
     'rotateApiKey',
     'updatePersonalCredentialPolicy',

@@ -66,6 +66,21 @@ export {
   type WorkItemGeneration,
 } from './domain/work-item-generation'
 export {
+  AGENT_DISPATCH_EVENT_TYPE,
+  AGENT_DISPATCH_RUNTIME,
+  AgentDispatchError,
+  createAgentDispatch,
+  createAgentDispatchBlockedError,
+  decideAgentDispatchBlock,
+  deriveAgentDispatchId,
+  isAgentDispatchPending,
+  isWorkItemReadyForAgentRun,
+  toAgentRunDispatch,
+  type AgentDispatchErrorCode,
+  type AgentDispatchFacts,
+  type StoredAgentDispatch,
+} from './domain/agent-dispatch'
+export {
   calculateFactoryAnalytics,
   classifyAgentRunOutcomes,
   selectLatestVerifiedPullRequests,
