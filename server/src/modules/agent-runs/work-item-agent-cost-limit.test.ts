@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import type { AttributeValue } from '@aws-sdk/client-dynamodb'
+import { QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   DynamoDbAgentRunStore,
   workItemCostLimitRecordKey,
@@ -66,39 +67,45 @@ function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient
 }
 
 /**
- * Builds the stored item, as DynamoDB attribute values, that a progress save writes.
+ * Builds the stored item, as DynamoDB attribute values, that a progress save writes: its key, and every
+ * attribute the save's own `SET` clause assigns. The row is read from the command rather than listed
+ * here, so an attribute or a key the save adds is measured with the rest.
  *
- * @param values - Expression attribute values of the save.
- * @returns The item with its keys and every saved attribute.
+ * @param input - Input of the save's conditional update.
+ * @returns The item with its key attributes and every attribute the save sets.
  */
-function storedProgressItem(values: Record<string, unknown>) {
-  const runs = values[':runs']
-  if (!Array.isArray(runs)) throw new Error('The save holds no checkpoints.')
-  /**
-   * Converts a saved string attribute.
-   *
-   * @param name - Expression attribute value name.
-   * @returns The string attribute value.
-   */
-  const text = (name: string) => {
-    const value = values[name]
-    if (typeof value !== 'string') throw new Error(`${name} is not a string.`)
-    return { S: value }
+function storedProgressItem(input: UpdateCommand['input']): Record<string, AttributeValue> {
+  const key = input.Key
+  if (key === undefined) throw new Error('The save has no key.')
+  const names = input.ExpressionAttributeNames ?? {}
+  const values = input.ExpressionAttributeValues ?? {}
+  const assignments = /SET (?<assignments>.*?)(?: REMOVE .*)?$/u.exec(input.UpdateExpression ?? '')?.groups?.assignments
+  if (assignments === undefined) throw new Error('The save sets no attribute.')
+  const item: Record<string, AttributeValue> = Object.fromEntries(
+    Object.entries(key).map(([name, value]) => [name, storedAttributeValue(value)]))
+  for (const assignment of assignments.split(', ')) {
+    const [namePlaceholder, valuePlaceholder] = assignment.split(' = ')
+    const name = names[namePlaceholder ?? '']
+    if (name === undefined) throw new Error(`${assignment} names no attribute.`)
+    if (valuePlaceholder === undefined || !Object.hasOwn(values, valuePlaceholder)) {
+      throw new Error(`${assignment} holds no value.`)
+    }
+    item[name] = storedAttributeValue(values[valuePlaceholder])
   }
-  return {
-    directoryTeamId: { S: 'workspace-1#team#core' },
-    recordKey: { S: 'work-item-cost-read#task-1' },
-    entityType: text(':entityType'),
-    schemaVersion: { N: String(values[':schemaVersion']) },
-    workspaceId: text(':workspaceId'),
-    teamId: text(':teamId'),
-    workItemId: text(':workItemId'),
-    workItemCreatedAt: text(':ownCreatedAt'),
-    workItemKey: text(':ownKey'),
-    revision: { N: String(values[':revision']) },
-    updatedAt: text(':updatedAt'),
-    runs: { L: runs.map((entry: unknown) => ({ M: storedCheckpointAttributes(entry) })) },
-  }
+  return item
+}
+
+/**
+ * Converts one saved value, as DynamoDB stores it, so the measured row holds whatever the save writes.
+ *
+ * @param value - Value of a key or of an expression attribute.
+ * @returns The value as a DynamoDB attribute value.
+ */
+function storedAttributeValue(value: unknown): AttributeValue {
+  if (typeof value === 'string') return { S: value }
+  if (typeof value === 'number') return { N: String(value) }
+  if (Array.isArray(value)) return { L: value.map((entry: unknown) => ({ M: storedCheckpointAttributes(entry) })) }
+  throw new Error('The saved value is of a type the row size is not measured for.')
 }
 
 /**
@@ -108,13 +115,9 @@ function storedProgressItem(values: Record<string, unknown>) {
  * @param entry - One checkpoint of the save's `:runs` value.
  * @returns The checkpoint's attributes as DynamoDB attribute values.
  */
-function storedCheckpointAttributes(entry: unknown) {
+function storedCheckpointAttributes(entry: unknown): Record<string, AttributeValue> {
   if (typeof entry !== 'object' || entry === null) throw new Error('A checkpoint is malformed.')
-  return Object.fromEntries(Object.entries(entry).map(([name, value]) => {
-    if (typeof value === 'string') return [name, { S: value }]
-    if (typeof value === 'number') return [name, { N: String(value) }]
-    throw new Error(`The checkpoint attribute ${name} is neither a string nor a number.`)
-  }))
+  return Object.fromEntries(Object.entries(entry).map(([name, value]) => [name, storedAttributeValue(value)]))
 }
 
 /** Stored row of a Work Item that was only marked. */
@@ -439,8 +442,10 @@ describe('DynamoDB Work Item AI cost limit store', () => {
      * @returns The row, with its sort key and Work Item ID set to that Work Item.
      */
     const row = (workItemId: string) => ({ ...markedRow, recordKey: workItemCostLimitRecordKey(workItemId), workItemId })
+    // DynamoDB returns the whole key of the last row read, so the next page must start from all of it.
+    const lastKey = { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#alpha' }
     const paged = createClient([
-      { Items: [row('alpha')], LastEvaluatedKey: { recordKey: 'work-item-cost-limit#alpha' } },
+      { Items: [row('alpha')], LastEvaluatedKey: lastKey },
       { Items: [row('beta')] },
     ])
     expect((await new DynamoDbAgentRunStore(paged.client, 'AgentRuns').listWorkItemCostLimits('workspace-1', 'core'))
@@ -449,7 +454,9 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       ExpressionAttributeValues: { ':partition': 'workspace-1#team#core', ':prefix': 'work-item-cost-limit#' },
       ConsistentRead: true,
     })
-    expect(paged.commands[1]?.input).toMatchObject({ ExclusiveStartKey: { recordKey: 'work-item-cost-limit#alpha' } })
+    const nextPage = paged.commands[1]
+    if (!(nextPage instanceof QueryCommand)) throw new Error('Each page must be a query.')
+    expect(nextPage.input.ExclusiveStartKey).toEqual(lastKey)
   })
 
   test('marks under a compare-and-set on the generation it read, and reports an existing mark as not new', async () => {
@@ -778,7 +785,7 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     const values = fullSave.input.ExpressionAttributeValues ?? {}
     expect(values[':runs']).toEqual(largest)
     expect(largest[0]?.recordKey).toHaveLength(WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES)
-    expect(calculateDynamoDbItemSize(storedProgressItem(values))).toBeLessThan(DYNAMODB_MAX_ITEM_SIZE_BYTES * 4 / 5)
+    expect(calculateDynamoDbItemSize(storedProgressItem(fullSave.input))).toBeLessThan(DYNAMODB_MAX_ITEM_SIZE_BYTES * 4 / 5)
 
     // A concurrent check saved first, so this save writes nothing and reports so without an error.
     const raced = createClient([() => {

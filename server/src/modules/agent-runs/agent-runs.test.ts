@@ -945,11 +945,13 @@ describe('DynamoDB Agent Run store', () => {
     const sentLimit = createClient([cancelled, { Item: keptReceipt }])
     await expect(new DynamoDbAgentRunStore(sentLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-3', []))
       .rejects.toThrow('already used for a different settings save')
-    // A receipt saved before the limit existed has no flag and counts as a save that omitted the limit.
-    const oldReceipt = Object.fromEntries(Object.entries(keptReceipt ?? {}).filter(([name]) => name !== 'workItemCostLimitKept'))
+    // A receipt saved before the limit existed has neither the flag nor a limit, and counts as a save
+    // that omitted the limit: the replay answers what that save committed, not the limit set since.
+    const omittedNames = new Set(['workItemCostLimitKept', 'workItemCostLimitMicroUsd'])
+    const oldReceipt = Object.fromEntries(Object.entries(keptReceipt ?? {}).filter(([name]) => !omittedNames.has(name)))
     const oldReplay = createClient([cancelled, { Item: oldReceipt }])
     expect(await new DynamoDbAgentRunStore(oldReplay.client, 'AgentRuns').saveSettings('workspace-1', 'core', kept, 'member-1', now, 'key-3', []))
-      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+      .not.toHaveProperty('workItemCostLimitMicroUsd')
     const oldSent = createClient([cancelled, { Item: oldReceipt }])
     await expect(new DynamoDbAgentRunStore(oldSent.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-3', []))
       .rejects.toThrow('already used for a different settings save')

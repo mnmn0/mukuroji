@@ -35,6 +35,7 @@ import {
 import { createAgentRunFenceConflictError } from '../modules/work-items/adapter-out/dynamodb/work-item-client'
 import { GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import {
+  agentUsagePartition,
   agentUsageRecordKey,
   compareAgentUsageRecordKeys,
   DynamoDbAgentRunUsageStore,
@@ -2225,40 +2226,83 @@ describe('Agent Run reports', () => {
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
   })
 
+  /**
+   * Fails the cost check of the next report alone, as an unavailable usage table does, and serves the
+   * usage of every check after it. The report itself still commits: only the check that follows it is
+   * lost, which is what leaves a Work Item over its limit unmarked.
+   *
+   * @param usage - Usage store the check reads.
+   */
+  function failNextCostRead(usage: InMemoryAgentRunUsageStore) {
+    const readPages = usage.readMemberCostPages.bind(usage)
+    let failing = true
+    usage.readMemberCostPages = (...args: Parameters<typeof readPages>) => {
+      if (!failing) return readPages(...args)
+      failing = false
+      /**
+       * Fails while the first page is fetched, which is how the store's own pages fail.
+       *
+       * @yields Nothing; the first page fetch throws.
+       */
+      const failingPages = async function* () {
+        yield* []
+        throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
+      }
+      return failingPages()
+    }
+  }
+
   test('checks the cost again when a report of a still active run replays, and not once the run finished (ADR 0149)', async () => {
-    const { store, held, service } = configureReport()
+    const { store, held, report, service } = configureReport()
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage })
     await usage.recordBatch(workspaceId, held.assigneeUserId, 'spent', [createUsageBucket(held, 5_000_000)])
     limitTeamCost(store, 5_000_000)
+    // The report is saved and only its cost check fails, which is what leaves the Work Item over its
+    // limit unmarked: the mark is placed by the next send of the same report, if there is one.
+    failNextCostRead(usage)
+    expect(await report({ message: 'Tests pass' }, 'report-replay')).toMatchObject({ report: { sequence: 1 } })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    expect(store.state.reports.size).toBe(1)
+
+    // The run closed before the sender sent the report again, so no new report can follow it and the
+    // replay of the saved response checks nothing. The replay saves no second report either.
     store.seed(finishAgentRun(held, 'paused', 'agent', new Date()))
     await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    expect(store.state.reports.size).toBe(1)
 
-    // The first check after the report failed, so the replay of the same report places the mark.
+    // The run is active again, so the sender could still send a new report, and the replay of the same
+    // report places the mark the lost check did not.
     store.seed(held)
     await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+    expect(store.state.reports.size).toBe(1)
   })
 
   test('replays a report for a caller who could not send a new one, and marks nothing with it (ADR 0149)', async () => {
-    const { store, held, service, projectOptions } = configureReport()
+    const { store, held, report, service, projectOptions } = configureReport()
     const usage = new InMemoryAgentRunUsageStore()
     setTestAppDependencies({ agentRunUsage: usage })
     await usage.recordBatch(workspaceId, held.assigneeUserId, 'spent', [createUsageBucket(held, 5_000_000)])
     limitTeamCost(store, 5_000_000)
+    failNextCostRead(usage)
+    expect(await report({ message: 'Tests pass' }, 'report-reassigned')).toMatchObject({ report: { sequence: 1 } })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
 
     // The Work Item was reassigned while the run stayed active, so a new report of it is refused. The
     // stored response of the report that was sent is still replayed, and changes nothing.
     projectOptions.detailAssigneeUserId = 'other@example.com'
     await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    expect(store.state.reports.size).toBe(1)
 
     // Once the Work Item is the caller's again, a new report would be taken, so the same replay checks
     // the cost and places the mark.
     projectOptions.detailAssigneeUserId = held.assigneeUserId
     await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+    expect(store.state.reports.size).toBe(1)
   })
 
   test('stops waiting for a report\'s cost check at its deadline and reads no page after it (ADR 0149)', async () => {
@@ -4305,9 +4349,15 @@ function updateString(values: Record<string, unknown>, name: string): string {
  * work once while the next page is being served.
  */
 function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: readonly number[] }[]) {
+  // Usage lives in the partition of the member who ran the agent, so every row carries that partition
+  // and is found, ordered and resumed by it together with the sort key, as DynamoDB does.
   const rows = served
-    .flatMap(({ run, pageCosts }) => pageCosts.map((costMicroUsd, index) => createUsageBucket(run, costMicroUsd, 20 + index * 10)))
-    .map((bucket) => ({ ...bucket, recordKey: agentUsageRecordKey(bucket) }))
+    .flatMap(({ run, pageCosts }) => pageCosts.map((costMicroUsd, index) => ({
+      memberKey: run.assigneeUserId, bucket: createUsageBucket(run, costMicroUsd, 20 + index * 10),
+    })))
+    .map(({ memberKey, bucket }) => ({
+      ...bucket, directoryTeamId: agentUsagePartition(workspaceId, memberKey), recordKey: agentUsageRecordKey(bucket),
+    }))
   const queries: Record<string, unknown>[] = []
   const servedKeys: string[] = []
   /** Runs once, after the next page is taken and before it is returned, as a racing export would. */
@@ -4341,9 +4391,10 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
       costMicroUsd: updateNumber(values, ':costMicroUsd'),
       requestCount: updateNumber(values, ':requestCount'),
       durationMs: updateNumber(values, ':durationMs'),
+      directoryTeamId: partition,
       recordKey,
     }
-    const saved = rows.find((row) => row.recordKey === recordKey)
+    const saved = rows.find((row) => row.directoryTeamId === partition && row.recordKey === recordKey)
     if (saved === undefined) {
       rows.push(added)
       return
@@ -4382,13 +4433,20 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
       queries.push({ ...command.input })
       const values: Record<string, unknown> = command.input.ExpressionAttributeValues ?? {}
       const startKey: Record<string, unknown> = command.input.ExclusiveStartKey ?? {}
-      const { ':from': from, ':until': until } = values
+      const { ':from': from, ':until': until, ':partition': partition } = values
       if (typeof from !== 'string' || typeof until !== 'string') throw new Error('The query names no key range.')
+      if (typeof partition !== 'string') throw new Error('The query names no partition.')
+      // A page is resumed by the whole key, so a start key of another partition would read another
+      // member's rows: DynamoDB rejects it, and so does this.
+      if (startKey.recordKey !== undefined && startKey.directoryTeamId !== partition) {
+        throw new Error('The start key names another partition.')
+      }
       const after = typeof startKey.recordKey === 'string' ? startKey.recordKey : undefined
       // DynamoDB orders and resumes by the UTF-8 bytes of the sort key, which a model name with a
       // character outside the basic multilingual plane orders differently from JavaScript's own order.
       const [row, ...rest] = rows
-        .filter((candidate) => compareAgentUsageRecordKeys(candidate.recordKey, from) >= 0 &&
+        .filter((candidate) => candidate.directoryTeamId === partition &&
+          compareAgentUsageRecordKeys(candidate.recordKey, from) >= 0 &&
           compareAgentUsageRecordKeys(candidate.recordKey, until) <= 0 &&
           (after === undefined || compareAgentUsageRecordKeys(candidate.recordKey, after) > 0))
         .sort((left, right) => compareAgentUsageRecordKeys(left.recordKey, right.recordKey))
@@ -4396,7 +4454,7 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
       servedKeys.push(row.recordKey)
       const page = {
         Items: [{ ...row }],
-        ...(rest.length > 0 ? { LastEvaluatedKey: { directoryTeamId: values[':partition'], recordKey: row.recordKey } } : {}),
+        ...(rest.length > 0 ? { LastEvaluatedKey: { directoryTeamId: partition, recordKey: row.recordKey } } : {}),
       }
       const served = afterPage
       afterPage = undefined
@@ -4407,14 +4465,16 @@ function serveUsagePages(served: readonly { run: StoredAgentRun; pageCosts: read
   const usage = new DynamoDbAgentRunUsageStore(client, 'DeveloperPlatformTable')
   setTestAppDependencies({ agentRunUsage: usage })
   /**
-   * Stores one more usage row.
+   * Stores one more usage row, as a later export would.
    *
    * @param bucket - Usage bucket of the row.
+   * @param memberKey - Member whose partition holds the row; the assignee of the Work Item's runs by
+   * default.
    * @returns The row's sort key.
    */
-  const addRow = (bucket: ReturnType<typeof createUsageBucket>) => {
+  const addRow = (bucket: ReturnType<typeof createUsageBucket>, memberKey = 'demo@example.com') => {
     const recordKey = agentUsageRecordKey(bucket)
-    rows.push({ ...bucket, recordKey })
+    rows.push({ ...bucket, directoryTeamId: agentUsagePartition(workspaceId, memberKey), recordKey })
     return recordKey
   }
   /**
@@ -4956,14 +5016,17 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     ))).toBe('reached')
     // Each write across generations commits with a condition check that asserts the canonical Work Item
     // row still carries the generation the check counted for, so the successor's rows keep their values.
+    // The whole check is compared: a check of the Work Item of this ID in another Team, or one that
+    // compares another attribute, guards the wrong row and is no fence at all.
     const expectedCheck = {
+      TableName: 'mukuroji-team-issues-local',
+      Key: { directoryTeamId: `${workspaceId}#team#core-team`, issueId: 'task-1' },
       ConditionExpression: 'createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
+      ExpressionAttributeNames: { '#key': 'key' },
       ExpressionAttributeValues: { ':expectedCreatedAt': deletedGeneration.createdAt },
     }
-    expect(workItemRowConditions(progressChecks.flatMap((check) => check === undefined ? [] : [check]), 'task-1'))
-      .toEqual([expectedCheck])
-    expect(workItemRowConditions(markChecks.flatMap((check) => check === undefined ? [] : [check]), 'task-1'))
-      .toEqual([expectedCheck])
+    expect(progressChecks.map((check) => check?.ConditionCheck)).toEqual([expectedCheck])
+    expect(markChecks.map((check) => check?.ConditionCheck)).toEqual([expectedCheck])
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
       .toMatchObject({ reachedLimitMicroUsd: 6_000_000, workItemGeneration, projectId: 'refero' })
     expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1'))
@@ -5290,6 +5353,29 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     addRow(createUsageBucket({ ...active, startedAt: new Date().toISOString() }, 5_000_000, 0))
     expect(await checkCost(store)).toBe('newly-reached')
     expect(queries.slice(before).map((query) => queryFrom(query))).toContain(settledBucket)
+  })
+
+  test('counts and adds usage in the member\'s own partition when another member holds a row of the same key', async () => {
+    const { store } = await configureSpentWorkItem(0)
+    const active = seedActiveRun(store, 20)
+    const { addRow, usage } = serveUsagePages([{ run: active, pageCosts: [100_000] }])
+    // A sort key holds the bucket, the instance and the model, none of which names the member, so
+    // another member's row of the same instance ID and bucket carries the key of this run's row. Only
+    // the partition tells the two apart.
+    const sharedBucket = createUsageBucket(active, 5_000_000, 20)
+    expect(addRow(sharedBucket, 'sato@example.com')).toBe(usageRowKey(active, 20))
+    limitTeamCost(store, 5_000_000)
+    expect(await checkCost(store)).toBe('under')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // An export of this member's usage adds to this member's row, and leaves the row of the same key
+    // next door as it was.
+    expect(await usage.recordBatch(workspaceId, active.assigneeUserId, 'batch-1', [createUsageBucket(active, 900_000, 20)], new Date()))
+      .toBe('recorded')
+    const own = await usage.listMemberBuckets(workspaceId, active.assigneeUserId, active.instanceIdHash, sharedBucket.bucketStart, undefined, 10)
+    expect(own.buckets.map((bucket) => bucket.costMicroUsd)).toEqual([1_000_000])
+    const neighbour = await usage.listMemberBuckets(workspaceId, 'sato@example.com', active.instanceIdHash, sharedBucket.bucketStart, undefined, 10)
+    expect(neighbour.buckets.map((bucket) => bucket.costMicroUsd)).toEqual([5_000_000])
   })
 
   test('reads a run again from its start once it closed before its checkpoint, and drops checkpoints of runs it no longer lists', async () => {
