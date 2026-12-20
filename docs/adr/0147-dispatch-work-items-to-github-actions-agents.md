@@ -210,6 +210,12 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 - repository の名前を変えても、dispatch は送る直前に repository ID で読んだ名前に送る。古い名前を別の repository が使って
   いても、そちらには送らない。名前を読んでから POST までの間に改名されると POST は失敗することがあり、その dispatch は `failed` になる。
   installation が repository ID を読めなければ送らずに `502 AgentDispatchGitHubRejected` で断る。
+- この版より前へ切り戻すときは、GitHub と DynamoDB に残るものを運用者が片付ける。API を止めても戻らない。
+  旧版の同期は読み取り用の token も App の権限すべてで発行するので、Contents の Read and write を承認した installation
+  では、旧版の同期を再開する前に GitHub 側で Contents を Read-only に戻して承認する。旧版の Agent Run の整合性検査は
+  dispatch の 2 種類の行を知らずに `AGENT_RUN_ROW_UNRECOGNIZED` とするので、行が残る間は新版の検査を使い続けるか、
+  TTL の時刻ではなく行が実際に消えたことを確かめてから旧版の検査に戻す。まだ一度も deploy していないので、
+  この切り戻しの手順は文書に書くだけにして、仕組みは足さない。
 - PR 1 は Public API と MCP の tool を変えないので `CHANGELOG.md` は更新しない。PR 2 の交換 endpoint は `/api/v1` の外に置き、
   OIDC token で認証する。PR 3 で利用者ガイドを更新する。
 - 更新した文書: `docs/software-factory.md`、`docs/github-integration.md`、`docs/architecture.md`。

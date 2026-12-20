@@ -583,6 +583,11 @@ audit の読み取りにも失敗していた要求は、何も記録せずに�
 それを過ぎた key は新しい要求として扱う。予約を書いたかどうか分からない失敗（接続が切れたなど）では、予約が残っていれば
 送らずに `409 AgentDispatchConflict` を返すので同じ key で再送し、残っていなければ元の失敗を返すので同じ key ですぐ送り直せる。
 再送の応答は repository の今の名前を読み直すが、link が外れたり Work Item に使えない Team・Project へ移ったりした後は記録した名前を返す。
+この受け渡しより前の版へ切り戻すときは、GitHub App の承認と AgentRunsTable の行が残るので運用者が片付ける。旧版の同期は
+読み取り用の token も App の権限すべてで発行するため、Contents の Read and write を承認した installation では、旧版の同期を
+再開する前に GitHub 側で Contents を Read-only に戻して承認する。旧版の Agent Run の整合性検査は dispatch の行を
+`AGENT_RUN_ROW_UNRECOGNIZED` とするので、行が残る間は新版の検査を使うか、TTL の時刻ではなく行が実際に消えたことを
+確かめてから旧版の検査に戻す。
 
 ## Public API
 
