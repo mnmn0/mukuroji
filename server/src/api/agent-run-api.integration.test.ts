@@ -2305,6 +2305,53 @@ describe('Agent Run reports', () => {
     expect(store.state.reports.size).toBe(1)
   })
 
+  test('replays a report of a run whose Work Item was replaced under its ID, and marks the successor with nothing (ADR 0149)', async () => {
+    const { store, held, report, service, projectOptions } = configureReport()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage })
+    limitTeamCost(store, 5_000_000)
+    // The run's own Work Item spent nothing, so the report's own check places no mark.
+    expect(await report({ message: 'Tests pass' }, 'report-replaced-work-item')).toMatchObject({ report: { sequence: 1 } })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+
+    // The Work Item was deleted and created again under the same ID after the replay read the run, in the
+    // same millisecond, so only the key tells the two creations apart. The successor is assigned to the
+    // same member and has a finished run of its own whose usage reaches the limit.
+    const successorKey = 'CORE-2'
+    const successor: WorkItemGeneration = { createdAt: workItemCreatedAt, key: successorKey }
+    projectOptions.detailKeys = { 'task-1': successorKey }
+    const successorRun = finishAgentRun(createActiveAgentRun({
+      directoryId: workspaceId,
+      teamId: 'core-team',
+      workItemId: 'task-1',
+      workItemGeneration: successor,
+      assigneeUserId: held.assigneeUserId,
+      start: readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-9',
+      }),
+      credentialId: 'agent-key',
+      startRevision: 2,
+      leaseMinutes: 30,
+      now: new Date(Date.now() - 40 * 60_000),
+    }), 'paused', 'agent', new Date(Date.now() - 30 * 60_000))
+    store.seed(successorRun)
+    await usage.recordBatch(workspaceId, successorRun.assigneeUserId, 'successor', [createUsageBucket(successorRun, 5_000_000)])
+
+    // The replay returns the stored response of the report that was sent, and leaves the successor's
+    // admission state alone: the run it reports on is the deleted Work Item's, not this one's.
+    await runWithTestAppDependencies(() => service.authorizeReport(credential, 'core-team', held.runId, held.instanceIdHash))
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+    expect(store.state.reports.size).toBe(1)
+
+    // The successor's own cost still reaches the limit, so its own check marks it.
+    const settings = await store.getSettings(workspaceId, 'core-team')
+    expect((await runWithTestAppDependencies(() => markWorkItemAgentCostLimitWhenReached(
+      workspaceId, 'core-team', 'task-1', successor, 'refero', settings, new Date(),
+    ))).check).toBe('newly-reached')
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration: successor })
+  })
+
   test('stops waiting for a report\'s cost check at its deadline and reads no page after it (ADR 0149)', async () => {
     const { store, held } = configureReport()
     const usage = new InMemoryAgentRunUsageStore()
