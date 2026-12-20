@@ -90,6 +90,8 @@ export type PlanViewProps = {
   includeCompleted: boolean
   /** Changes whether completed Work Items stay in the plan. */
   onIncludeCompletedChange: (includeCompleted: boolean) => void
+  /** Whether "Include completed" waits for the saved view to be read, as the filters do. */
+  includeCompletedDisabled?: boolean
   /** Opens one Work Item. */
   onOpenWorkItem: (workItem: CanonicalWorkItem) => void
   /** Starts a new Work Item in the scope; without it the create button is hidden. */
@@ -143,6 +145,7 @@ export function PlanView({
   plan,
   includeCompleted,
   onIncludeCompletedChange,
+  includeCompletedDisabled = false,
   onOpenWorkItem,
   onCreate,
   describeWorkItem,
@@ -391,6 +394,7 @@ export function PlanView({
           <input
             checked={includeCompleted}
             data-testid="plan-include-completed"
+            disabled={includeCompletedDisabled}
             onChange={(event) => onIncludeCompletedChange(event.target.checked)}
             type="checkbox"
           />

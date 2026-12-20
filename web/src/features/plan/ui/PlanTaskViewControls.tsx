@@ -40,6 +40,8 @@ export type PlanTaskViewControlsProps = {
   locale: Locale
   /** Translation function for the current locale. */
   t: (key: MessageKey) => string
+  /** Whether the filters wait for the saved view to be read. */
+  filtersDisabled?: boolean
 }
 
 /**
@@ -67,6 +69,7 @@ export function PlanTaskViewControls({
   onRetryMembers,
   locale,
   t,
+  filtersDisabled = false,
 }: PlanTaskViewControlsProps) {
   return (
     <div className="grid gap-2" data-testid="plan-views">
@@ -130,6 +133,7 @@ export function PlanTaskViewControls({
         assigneeOptions={assigneeOptions}
         {...(configuration ? { configuration } : {})}
         definition={definition}
+        disabled={filtersDisabled}
         locale={locale}
         onChange={onDefinitionChange}
         onClear={onClearFilters}
