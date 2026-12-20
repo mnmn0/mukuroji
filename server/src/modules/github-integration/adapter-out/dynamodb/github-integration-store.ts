@@ -66,6 +66,34 @@ const SNAPSHOT_PAGES_MAX = 10
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
 
 /**
+ * Builds the transaction check that a repository's link still has the revision a caller read.
+ * Every change of a link raises its revision, and a link made again continues past the removed
+ * one's, so the check also fails when the link was removed or moved to another Team or Project.
+ *
+ * @param tableName - Planning table.
+ * @param workspaceId - Workspace.
+ * @param repositoryId - Repository ID.
+ * @param revision - Link revision the caller read.
+ * @returns A condition check composable with a larger transaction.
+ */
+export function createGitHubRepositoryLinkRevisionConditionCheck(
+  tableName: string,
+  workspaceId: string,
+  repositoryId: string,
+  revision: number,
+): TransactItem {
+  return {
+    ConditionCheck: {
+      TableName: tableName,
+      Key: { workspaceId, recordKey: createGitHubRepositoryLinkRecordKey(repositoryId) },
+      ConditionExpression: 'entryType = :linkType AND #revision = :revision',
+      ExpressionAttributeNames: { '#revision': 'revision' },
+      ExpressionAttributeValues: { ':linkType': GITHUB_REPOSITORY_LINK_ENTRY_TYPE, ':revision': revision },
+    },
+  }
+}
+
+/**
  * Builds the record key of a pull request snapshot.
  *
  * @param repositoryId - Repository ID.

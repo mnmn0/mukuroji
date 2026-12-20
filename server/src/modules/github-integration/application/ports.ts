@@ -105,6 +105,48 @@ export interface GitHubAppGateway {
   ): Promise<GitHubOpenPullRequestReadResult>
 }
 
+/** Limits on sending one `repository_dispatch` event. */
+export type GitHubRepositoryDispatchOptions = {
+  /**
+   * Latest time the POST may start, so the caller keeps time to record whether GitHub took the
+   * event. Past it nothing is sent and a retryable `GitHubDispatchNotSent` error is thrown.
+   */
+  sendBefore?: Date
+}
+
+/** Sends `repository_dispatch` events through the App's installation tokens (ADR 0147). */
+export interface GitHubRepositoryDispatcher {
+  /**
+   * Sends one `repository_dispatch` event, which starts the default branch workflows that listen
+   * for its event type. The App needs the Contents write permission on the repository.
+   *
+   * @param reference - Repository, and the installation whose token sends the event. The event
+   *   goes to the name read for this ID just before sending, never to the stored name; a rename
+   *   between that read and the POST can make the POST fail.
+   * @param eventType - `event_type` the workflow filters on.
+   * @param clientPayload - At most 10 string properties. Anyone who can read the repository's
+   *   Actions runs sees them, so they never carry a secret.
+   * @param options - Latest time the POST may start.
+   * @returns `owner/repo` the event went to: the name read for the repository ID.
+   * @throws GitHubIntegrationError `not-configured` without an App; `unavailable` with code
+   *   `GitHubDispatchRejected` and no retry when GitHub refuses the event (a missing permission or
+   *   a repository ID the installation no longer reads), or retryable for a transient failure.
+   */
+  dispatchRepositoryEvent(
+    reference: GitHubRepositoryReference,
+    eventType: string,
+    clientPayload: Readonly<Record<string, string>>,
+    options?: GitHubRepositoryDispatchOptions,
+  ): Promise<string>
+  /**
+   * Reads the current name of a repository by its ID, without sending anything.
+   *
+   * @param reference - Installation and repository ID.
+   * @returns `owner/repo`, or `null` when the installation cannot read the repository.
+   */
+  readRepositoryName(reference: GitHubRepositoryReference): Promise<string | null>
+}
+
 /** Link of a repository to the Team its pull requests belong to. */
 export type GitHubRepositoryLinkRecord = GitHubInstallationRepository & {
   /** Linked Team. */

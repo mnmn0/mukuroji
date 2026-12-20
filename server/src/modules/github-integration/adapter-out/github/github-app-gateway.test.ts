@@ -168,6 +168,326 @@ test('looks up a repository by its current name without following a rename', asy
   expect(requests).toHaveLength(4)
 })
 
+test('sends a repository dispatch with its own scoped token and classifies GitHub\'s refusals', async () => {
+  let answer: Response = new Response(null, { status: 204 })
+  const requests: { method: string | undefined, url: string, authorization: string | null, body: unknown }[] = []
+  const minted: unknown[] = []
+  const revoked: (string | null)[] = []
+  /**
+   * Answers the token, repository, revocation, and dispatch requests of one dispatch, recording each.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) {
+      const scope: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+      minted.push(scope)
+      // The installation itself can write Contents; a narrowed token gets what it asked for.
+      if (scope === undefined) {
+        return json(201, {
+          token: 'ghs_granted', expires_at: '2026-11-28T02:00:00Z',
+          permissions: { contents: 'write', metadata: 'read', pull_requests: 'read' },
+        })
+      }
+      const dispatching = typeof scope === 'object' && scope !== null && 'repository_ids' in scope
+      return json(201, { token: dispatching ? 'ghs_dispatch' : 'ghs_read', expires_at: '2026-11-28T02:00:00Z' })
+    }
+    if (init.method === 'DELETE') {
+      revoked.push(new Headers(init.headers).get('Authorization'))
+      return new Response(null, { status: 204 })
+    }
+    if (new URL(url).pathname === '/repositories/42') {
+      expect(new Headers(init.headers).get('Authorization')).toBe('token ghs_read')
+      return json(200, { id: 42, full_name: 'acme/app', private: true })
+    }
+    requests.push({
+      method: init.method,
+      url,
+      authorization: new Headers(init.headers).get('Authorization'),
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+    })
+    return answer
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  const payload = { teamId: 'core', workItemId: 'task-1', dispatchId: 'dsp_1' }
+  await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', payload)
+  expect(requests).toEqual([{
+    method: 'POST',
+    url: 'https://api.github.com/repos/acme/app/dispatches',
+    authorization: 'token ghs_dispatch',
+    body: { event_type: 'mukuroji-agent-run', client_payload: payload },
+  }])
+  // Reads use a cached read-only token; the dispatch token names one repository and is revoked.
+  expect(minted).toEqual([
+    undefined,
+    { permissions: { contents: 'read', metadata: 'read', pull_requests: 'read' } },
+    { repository_ids: [42], permissions: { contents: 'write', metadata: 'read' } },
+  ])
+  // The dispatch token is revoked without the caller waiting on it.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(revoked).toEqual(['token ghs_granted', 'token ghs_dispatch'])
+
+  // An App without the Contents write permission, or a repository it cannot read, is refused for good.
+  for (const status of [403, 404, 422]) {
+    answer = json(status, { message: 'Resource not accessible by integration' })
+    await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', payload))
+      .rejects.toMatchObject({ code: 'GitHubDispatchRejected', retryable: false })
+  }
+  answer = json(502, {})
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', payload))
+    .rejects.toMatchObject({ code: 'GitHubRequestRejected', retryable: true })
+  answer = new Response('{}', { status: 403, headers: { 'retry-after': '60' } })
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', payload))
+    .rejects.toMatchObject({ code: 'GitHubRateLimited', retryable: true })
+
+  // GitHub accepts at most 10 payload properties, so a larger payload is not sent.
+  const sent = requests.length
+  const large = Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`p${index}`, 'x']))
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', large))
+    .rejects.toMatchObject({ code: 'GitHubDispatchPayloadInvalid' })
+  expect(requests).toHaveLength(sent)
+})
+
+test('returns a dispatch GitHub took without waiting for the token to be revoked', async () => {
+  /**
+   * Answers a dispatch whose token revocation never completes.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    // GitHub never answers the revocation.
+    if (init.method === 'DELETE') return await new Promise<Response>(() => undefined)
+    if (new URL(url).pathname === '/repositories/42') return json(200, { id: 42, full_name: 'acme/app', private: true })
+    return new Response(null, { status: 204 })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+
+  expect(await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' })).toBe('acme/app')
+})
+
+test('starts no step of a dispatch once the time to start it has passed', async () => {
+  const posted: string[] = []
+  const requested: string[] = []
+  /**
+   * Answers the reads of a dispatch, recording every request and the POSTs.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    requested.push(`${init.method ?? 'GET'} ${new URL(url).pathname}`)
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    if (init.method === 'DELETE') return new Response(null, { status: 204 })
+    if (new URL(url).pathname === '/repositories/42') return json(200, { id: 42, full_name: 'acme/app', private: true })
+    posted.push(url)
+    return new Response(null, { status: 204 })
+  }
+  const now = Date.parse('2026-11-28T01:00:00Z')
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => now)
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' }, { sendBefore: new Date(now - 1) }))
+    .rejects.toMatchObject({ code: 'GitHubDispatchNotSent', retryable: true })
+  // Neither the name is read nor a token minted, so there is nothing to revoke.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(requested).toEqual([])
+
+  expect(await gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_2' }, { sendBefore: new Date(now) }))
+    .toBe('acme/app')
+  expect(posted).toEqual(['https://api.github.com/repos/acme/app/dispatches'])
+})
+
+test('stops waiting for the steps before a dispatch at its deadline, and revokes a token minted too late', async () => {
+  const posted: string[] = []
+  const revoked: (string | null)[] = []
+  let hangRead = true
+  /**
+   * Answers a dispatch whose name read hangs, or whose scoped token arrives late.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) {
+      if (typeof init.body === 'string' && init.body.includes('repository_ids')) {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        return json(201, { token: 'ghs_late', expires_at: '2026-11-28T02:00:00Z' })
+      }
+      return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    }
+    if (init.method === 'DELETE') {
+      revoked.push(new Headers(init.headers).get('Authorization'))
+      return new Response(null, { status: 204 })
+    }
+    if (new URL(url).pathname === '/repositories/42') {
+      if (hangRead) return await new Promise<Response>(() => undefined)
+      return json(200, { id: 42, full_name: 'acme/app', private: true })
+    }
+    posted.push(url)
+    return new Response(null, { status: 204 })
+  }
+  const now = Date.parse('2026-11-28T01:00:00Z')
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => now)
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+
+  // The name read never answers.
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_1' }, { sendBefore: new Date(now + 20) }))
+    .rejects.toMatchObject({ code: 'GitHubDispatchNotSent', retryable: true })
+  // The token that could send arrives after the deadline.
+  hangRead = false
+  await expect(gateway.dispatchRepositoryEvent(reference, 'mukuroji-agent-run', { dispatchId: 'dsp_2' }, { sendBefore: new Date(now + 20) }))
+    .rejects.toMatchObject({ code: 'GitHubDispatchNotSent', retryable: true })
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  expect(posted).toEqual([])
+  expect(revoked).toContain('token ghs_late')
+})
+
+test('revokes the installation token that can write when the read token cannot be minted', async () => {
+  const revoked: (string | null)[] = []
+  /**
+   * Answers a scoped read token mint with a 502, recording revocations.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) {
+      if (typeof init.body === 'string') return json(502, {})
+      return json(201, { token: 'ghs_granted', expires_at: '2026-11-28T02:00:00Z', permissions: { contents: 'write' } })
+    }
+    if (init.method === 'DELETE') {
+      revoked.push(new Headers(init.headers).get('Authorization'))
+      return new Response(null, { status: 204 })
+    }
+    return json(200, { id: 42, full_name: 'acme/app', private: true })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+
+  await expect(gateway.readRepositoryName({ installationId: '7', repositoryId: '42', repository: 'acme/app' }))
+    .rejects.toMatchObject({ code: 'GitHubRequestRejected' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(revoked).toEqual(['token ghs_granted'])
+})
+
+test('mints later read tokens with read permissions directly, learning them again when they stop working', async () => {
+  let now = Date.parse('2026-11-28T01:00:00Z')
+  let grantedPermissions: Record<string, string> = { contents: 'write', metadata: 'read' }
+  const minted: unknown[] = []
+  /**
+   * Answers token mints with the permissions granted at the current time, recording each mint.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) {
+      const scope: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+      minted.push(scope)
+      const asked = typeof scope === 'object' && scope !== null && 'permissions' in scope && typeof scope.permissions === 'object'
+        ? scope.permissions
+        : undefined
+      // GitHub refuses a permission the installation no longer has.
+      if (asked !== null && asked !== undefined && Object.keys(asked).some((name) => !(name in grantedPermissions))) {
+        return json(422, { message: 'The permissions requested are not granted to this installation.' })
+      }
+      return json(201, {
+        token: scope === undefined ? 'ghs_granted' : 'ghs_read',
+        expires_at: new Date(now + 60 * 60_000).toISOString(),
+        permissions: scope === undefined ? grantedPermissions : asked,
+      })
+    }
+    if (init.method === 'DELETE') return new Response(null, { status: 204 })
+    return json(200, { id: 42, full_name: 'acme/app', private: true })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => now)
+  const reference = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([undefined, { permissions: { contents: 'read', metadata: 'read' } }])
+
+  // Once the cached token expires, the next read token is minted with read permissions only.
+  minted.length = 0
+  now += 2 * 60 * 60_000
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([{ permissions: { contents: 'read', metadata: 'read' } }])
+
+  // After six hours the permissions are learned again, so one the installation gained is read too.
+  minted.length = 0
+  now += 7 * 60 * 60_000
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([undefined, { permissions: { contents: 'read', metadata: 'read' } }])
+
+  // After the installation gives up a permission, the permissions are learned again.
+  minted.length = 0
+  now += 2 * 60 * 60_000
+  grantedPermissions = { metadata: 'read', issues: 'write' }
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([
+    { permissions: { contents: 'read', metadata: 'read' } },
+    undefined,
+    { permissions: { metadata: 'read', issues: 'read' } },
+  ])
+
+  // `workflows` has no read level, so the read token leaves it out rather than fail to be minted.
+  minted.length = 0
+  now += 7 * 60 * 60_000
+  grantedPermissions = { contents: 'write', metadata: 'read', workflows: 'write' }
+  await gateway.readRepositoryName(reference)
+  expect(minted).toEqual([undefined, { permissions: { contents: 'read', metadata: 'read' } }])
+})
+
+test('sends a repository dispatch to the name its repository ID has now', async () => {
+  let identity: Response = json(200, { id: 42, full_name: 'acme/app', private: true })
+  const posted: string[] = []
+  /**
+   * Answers a dispatch through a repository renamed since it was linked.
+   *
+   * @param url - Requested URL.
+   * @param init - Request options.
+   * @returns The fake GitHub response.
+   */
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    const { pathname } = new URL(url)
+    if (pathname === '/repositories/42') return identity
+    if (init.method === 'POST') posted.push(pathname)
+    return new Response(null, { status: 204 })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const payload = { teamId: 'core', workItemId: 'task-1', dispatchId: 'dsp_1' }
+
+  // The link still has the old name of a renamed repository.
+  expect(await gateway.dispatchRepositoryEvent({ installationId: '7', repositoryId: '42', repository: 'acme/old-app' }, 'mukuroji-agent-run', payload))
+    .toBe('acme/app')
+  expect(posted).toEqual(['/repos/acme/app/dispatches'])
+
+  // The repository was renamed and another repository took its old name, which the link still has.
+  identity = json(200, { id: 42, full_name: 'acme/app-v2', private: true })
+  posted.length = 0
+  await gateway.dispatchRepositoryEvent({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'mukuroji-agent-run', payload)
+  expect(posted).toEqual(['/repos/acme/app-v2/dispatches'])
+
+  // A repository ID the installation cannot read any more is refused for good, and nothing is sent.
+  posted.length = 0
+  for (const status of [403, 404]) {
+    identity = json(status, { message: 'Not Found' })
+    await expect(gateway.dispatchRepositoryEvent({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'mukuroji-agent-run', payload))
+      .rejects.toMatchObject({ code: 'GitHubDispatchRejected', retryable: false })
+  }
+  expect(posted).toEqual([])
+})
+
 test('classifies a response body that fails while it is read', async () => {
   const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
     ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
