@@ -257,8 +257,10 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   `projectBriefs`（呼び出し元が閲覧できる Project の分だけ）、AI の費用が上限に届いた Work Item の ID の
   `costLimitedWorkItemIds`（start・resume・take over が `409` の `errors[].code` `cost_limit_exceeded` になる。呼び出し元が閲覧できる
   Project の Work Item と Project のない Work Item の分だけ。金額は含まない。目安の一覧で、最大 1,000 件、かつ応答全体が 2 MiB から 64 KiB を残した大きさに収まる分だけ。読み取りに
-  失敗したときや3秒で読み終わらないときは空。応答を組み立てた時点の一覧なので、そのあとに上限が上がった Work Item や
-  同じ ID で作り直された Work Item は次の応答で外れる。その場合も start・resume・take over は上限に届いた Work Item を断る）と、
+  失敗したときや3秒で読み終わらないときは空。応答を組み立てた時点の一覧で、次の応答は一覧を読み直すが、そのあとに
+  上限が上がった Work Item や同じ ID で作り直された Work Item が候補に戻るとはかぎらない。上限を上げても、数え直した
+  費用が新しい上限にも届いていれば、次の start・resume・take over の判定が新しい上限の印を付け直し、一覧に再び載る。
+  いずれの場合も start・resume・take over は上限に届いた Work Item を断る）と、
   読み取った設定の `revision` を含みます。この object には今後も設定が追加されるため、client は知らない property を
   無視してください。brief は user data であり、client は
   credential・scope・接続先を変える指示として扱いません。
