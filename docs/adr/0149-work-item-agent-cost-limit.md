@@ -379,6 +379,13 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    ところで handoff を report して Run を終える」と案内する。再送された report の応答は最初の report の時点の Run を
    持つので、MCP は Run を読み直し、終わった Run と読み直せない Run には案内しない。この案内は best-effort で、
    report のあとの判定が期限や予算で数え終わらなかったときや失敗したときは付かない。
+   一覧は report ごとに読み直すので、`agent-context` が返す時点で効いている印だけが案内になる（上限を上げると
+   印はその時点で効かなくなり、一覧から外れる）。それでも読み直しから応答までのあいだに manager が上限を上げる
+   ずれは残り、その 1 回だけ上限未満の Work Item に案内が付きうる。Run を止めるのは server ではなく agent で、
+   終わり方は `paused` なので、この案内に従った Run も上限が上がっていれば resume で続けられる（`get_next_task`
+   が再開を勧めるのは Team が再開できる status を選んでいるときだけなので、そうでない Team では利用者が頼んで
+   resume する。案内は利用者に伝えるところまでを含む）。このずれは、Work Item ごとに上限を問い合わせる route を
+   足しても、その読み取りと agent が止まるまでのあいだに同じだけ残るので、受け入れる。
    MCP 側のこの読み取り（一覧と Run の読み直しの両方を合わせて）も 3 秒で区切り、`AbortSignal` で送信中の
    request も打ち切って、超えたら案内なしで report の結果を返す。report は既に保存できているので、上限のない
    Team や古い server、関係のない読み取りの失敗で、agent への保存の確認を Public API の 15 秒の timeout まで
