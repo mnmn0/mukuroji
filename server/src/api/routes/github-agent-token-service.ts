@@ -40,7 +40,12 @@ import {
 } from '../../modules/work-items'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
-import { developerPlatformDependencies, workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
+import {
+  authenticationDependencies,
+  developerPlatformDependencies,
+  workItemDependencies,
+  workspaceDependencies,
+} from '../shared/app-dependencies'
 import { resolveWorkspaceMemberPrincipal } from '../shared/developer-platform-access'
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
 import { createEnterpriseAuthorizationConditionChecks, type WorkspacePrincipal } from '../shared/project-access'
@@ -135,6 +140,7 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   const issue = checked.issue
   const expiresAt = new Date(now.getTime() + AGENT_DISPATCH_CREDENTIAL_HOURS * 3_600_000).toISOString()
   const issued = await issuePersonalApiKey(dispatch, checked, expiresAt)
+  await requireSameSignInGroupsAfterIssue(dispatch, checked, issued.apiKey.id)
   const projectId = issue.assignedProjectId
   return {
     token: issued.secret,
@@ -194,6 +200,8 @@ type DispatcherCredentialCheck = {
   issue: TeamIssueResponseItem
   /** Dispatcher's access as resolved. */
   principal: WorkspacePrincipal
+  /** Condition that the dispatcher's member row is still the version read before the eligibility. */
+  membership: AgentRunTransactItem
 }
 
 /**
@@ -205,8 +213,10 @@ type DispatcherCredentialCheck = {
  * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` naming the first check that fails.
  */
 async function requireDispatcherMayReceiveCredential(dispatch: StoredAgentDispatch): Promise<DispatcherCredentialCheck> {
-  const member = await workspaceDependencies.workspaceAccess.getActiveMember(dispatch.directoryId, dispatch.memberId)
-  if (!member) throw createAgentDispatchExchangeForbiddenError('member-inactive')
+  // The member row is read, and its version fenced, before the eligibility reads it again, so any
+  // change after this read fails the key write.
+  const membership = await readDispatcherMembershipCondition(dispatch)
+  if (!membership) throw createAgentDispatchExchangeForbiddenError('member-inactive')
   const issue = await readWorkItem(dispatch)
   if (issue?.assigneeUserId !== dispatch.memberId) throw createAgentDispatchExchangeForbiddenError('not-assignee')
   const [eligibility, policy] = await Promise.all([
@@ -217,7 +227,24 @@ async function requireDispatcherMayReceiveCredential(dispatch: StoredAgentDispat
   if (!decidePersonalCredentialIssuance(eligibility.eligibility, policy).canIssue) {
     throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
   }
-  return { issue, principal: eligibility.principal }
+  return { issue, principal: eligibility.principal, membership }
+}
+
+/**
+ * Reads the dispatcher's member row as a condition that it is still active at the version read.
+ *
+ * @param dispatch - Consumed dispatch.
+ * @returns The condition, or undefined when the dispatcher is not an active member.
+ * @throws AgentDispatchExchangeError `AgentTokenExchangeUnavailable` when the membership cannot be fenced.
+ */
+async function readDispatcherMembershipCondition(dispatch: StoredAgentDispatch): Promise<AgentRunTransactItem | undefined> {
+  const workspaceAccess = workspaceDependencies.workspaceAccess
+  if (!workspaceAccess.createActiveMemberConditionCheck) {
+    throw new AgentDispatchExchangeError('AgentTokenExchangeUnavailable', 'The agent token exchange is not configured.', {
+      detail: 'membership fencing is unavailable',
+    })
+  }
+  return workspaceAccess.createActiveMemberConditionCheck(dispatch.directoryId, normalizeProjectMemberKey(dispatch.memberId))
 }
 
 /**
@@ -287,7 +314,7 @@ async function resolveDispatcherEligibility(dispatch: StoredAgentDispatch): Prom
  *   when a row changed after the check, including `not-assignee` for a Work Item changed and back.
  */
 async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: DispatcherCredentialCheck, expiresAt: string) {
-  const externalConditionChecks = await createDispatcherCredentialConditionChecks(dispatch, checked)
+  const externalConditionChecks = createDispatcherCredentialConditionChecks(dispatch, checked)
   try {
     return await developerPlatformDependencies.apiKeys.createApiKey({
       workspaceId: dispatch.directoryId,
@@ -317,48 +344,71 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: Dispa
 
 /**
  * Builds the conditions the key write is fenced on, from the rows the checks read: the Work Item's
- * revision and creation time, and for a dispatcher who is not a system administrator, their active
- * membership in a role that may issue personal keys and the Enterprise revisions their grants were
- * resolved at when Enterprise authorization applies. The owning modules build each condition.
+ * revision and creation time, the dispatcher's member row at the version read before the
+ * eligibility, and the Enterprise revisions their grants were resolved at when Enterprise
+ * authorization applies. The owning modules build each condition.
  *
  * @param dispatch - Consumed dispatch.
  * @param checked - What the checks read.
  * @returns The conditions.
- * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` when the membership changed since
- *   the check, and `AgentTokenExchangeUnavailable` when the membership cannot be fenced.
  */
-async function createDispatcherCredentialConditionChecks(
+function createDispatcherCredentialConditionChecks(
   dispatch: StoredAgentDispatch,
   checked: DispatcherCredentialCheck,
-): Promise<ExternalCredentialConditionCheck[]> {
+): ExternalCredentialConditionCheck[] {
   const items: AgentRunTransactItem[] = [
     createWorkItemRevisionConditionCheck(
       getTeamIssuesTableName(), dispatch.directoryId, dispatch.teamId, dispatch.workItemId,
       checked.issue.revision, checked.issue.createdAt,
     ),
+    checked.membership,
   ]
-  if (!checked.principal.isSystemAdmin) {
-    const workspaceAccess = workspaceDependencies.workspaceAccess
-    if (!workspaceAccess.createActiveMemberConditionCheck) {
-      throw new AgentDispatchExchangeError('AgentTokenExchangeUnavailable', 'The agent token exchange is not configured.', {
-        detail: 'membership fencing is unavailable',
-      })
-    }
-    const membership = await workspaceAccess.createActiveMemberConditionCheck(
-      dispatch.directoryId, normalizeProjectMemberKey(dispatch.memberId), { allowedRoles: ['owner', 'admin', 'member'] },
-    )
-    if (!membership) {
-      // The member left or became a guest after the check; the checks name which.
-      await requireDispatcherMayReceiveCredential(dispatch)
-      throw createAgentDispatchExchangeForbiddenError('member-inactive')
-    }
-    items.push(membership)
-  }
   // Enterprise grants decided the eligibility only for a principal they resolved, as at the reservation.
   if (checked.principal.enterprisePermissions !== undefined) {
     items.push(...createEnterpriseAuthorizationConditionChecks(checked.principal))
   }
   return items.map(toExternalCredentialConditionCheck)
+}
+
+/**
+ * Reads the dispatcher's sign-in groups again after the key is written and withholds the key when
+ * a change to them removed the eligibility. The groups (system administrator, and the directory
+ * groups Enterprise grants map) live in the identity provider, outside any table, so they cannot be
+ * a condition of the write. A change after this read is the same as one after a finished exchange.
+ *
+ * @param dispatch - Consumed dispatch.
+ * @param checked - What the checks read.
+ * @param apiKeyId - Key just written.
+ * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` naming the reason, after revoking
+ *   the key, when the dispatcher is no longer eligible.
+ */
+async function requireSameSignInGroupsAfterIssue(
+  dispatch: StoredAgentDispatch,
+  checked: DispatcherCredentialCheck,
+  apiKeyId: string,
+): Promise<void> {
+  const groups = await authenticationDependencies.cognito.getUserGroups(checked.principal.userKey)
+  const before = new Set(checked.principal.groups)
+  if (groups.length === before.size && groups.every((group) => before.has(group))) return
+  const eligibility = await resolveDispatcherEligibility(dispatch)
+  if (!('forbiddenReason' in eligibility) && eligibility.eligibility === 'eligible') return
+  // The secret is never returned, so the key is unusable even if revoking it fails; revoking keeps
+  // the member's key list clean.
+  await developerPlatformDependencies.apiKeys.revokeApiKey({
+    workspaceId: dispatch.directoryId,
+    apiKeyId,
+    actorUserId: dispatch.memberId,
+  }).catch((error: unknown) => {
+    console.warn(JSON.stringify({
+      message: 'Could not revoke the withheld agent dispatch API key',
+      dispatchId: dispatch.dispatchId,
+      apiKeyId,
+      error: error instanceof Error ? error.name : 'unknown',
+    }))
+  })
+  throw createAgentDispatchExchangeForbiddenError(
+    'forbiddenReason' in eligibility ? eligibility.forbiddenReason : 'personal-credentials-disabled',
+  )
 }
 
 /**

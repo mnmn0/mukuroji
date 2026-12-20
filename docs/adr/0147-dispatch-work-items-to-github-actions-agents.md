@@ -180,15 +180,20 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       `personal-credentials-disabled`。contract の `AGENT_RUN_DISPATCH_EXCHANGE_FORBIDDEN_REASONS`）を返す。dispatch は
       `exchanged` のまま戻さず、member は claim が切れてから渡し直す。
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
-      Workspace の policy、Work Item の revision・作成時刻、dispatcher の member 行（有効で、role が owner・admin・member の
-      どれかで、version が同じ）、発行資格を決めた Enterprise の CONTROL・OrgUnit の revision である（system administrator は
-      member 行と Enterprise を見ない）。policy 以外は別 module の table の行なので、それぞれの module が作った条件を
+      Workspace の policy、Work Item の revision・作成時刻、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。
+      role の変更も version を進めるので、資格を読んだ後の変更はすべて書き込みを止める）、発行資格を決めた Enterprise の
+      CONTROL・OrgUnit の revision（Enterprise の権限で決まる principal のとき）である。policy 以外は別 module の table の行なので、それぞれの module が作った条件を
       Developer Platform の書き込みに渡す（予約の transaction で Developer Platform の policy の条件を使うのと同じ向きの借り方）。
       Developer Platform の port は SDK の型を持たない条件（table・key・式・値）で受け、DynamoDB の store が `ConditionCheck`
       にする。担当を外して戻した場合も revision が進むので、どれかが変わっていれば key は書かれない。条件で負けたら確認を
       やり直して、外れた理由（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）を返す。確認が通っても
       Work Item の revision・作成時刻が違えば `not-assignee` にし、何も変わっていなければ元のエラーを返す。key の書き込みより
       後の変更は、交換が済んだ後の変更と同じ扱いになる。in-memory の store は他 module の条件を評価しない。
+    - sign-in の group（system administrator と、Enterprise の権限が対応づける directory group）は identity provider にあり、
+      table の行ではないので書き込みの条件にできない。key を書いた後で group を読み直し、変わっていれば発行資格を決め直す。
+      資格がなくなっていれば key を返さずに失効させ、その理由（`member-inactive` / `personal-credentials-disabled`）にする。
+      読み直しより後の group の変更は、交換が済んだ後の変更と同じ扱いになる。失効に失敗しても secret は応答に出ないので
+      key は使えず、6 時間で切れる。
     - key の名前は `GitHub agent <Work Item key>`（key のない Work Item は `dispatchId`）。応答は `Cache-Control: no-store` で、
       token は log にも audit にも書かない。
     - Software factory を外した deploy では既存の gate が `503` で断り、GitHub App のない deploy は webhook と同じく `404` にする。
