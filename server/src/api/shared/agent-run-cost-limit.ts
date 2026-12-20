@@ -265,9 +265,11 @@ function startCostCheckDeadline(timeoutMs: number): CostCheckDeadline {
  * Comparison of a Work Item's AI cost with its limit: no limit applies or the cost is under it, the
  * cost reached it and this check placed a new mark, the cost reached it and the mark was already
  * there, or the cost is not settled yet (`counting`): the cost read so far is under the limit but the
- * page budget stopped the read before every run was read to its end, or the cost reached the limit but
- * the ranges of open runs kept changing while it was being confirmed or while its mark was written. A
- * check that is still counting saved how far it read, so the next check reads on from there.
+ * page budget stopped the read before every run was read to its end, the ranges of open runs kept
+ * changing while a cost that reached the limit was being confirmed, or that cost stood on the open range
+ * of a run and the mark that fences the run as still `active` was cancelled by that fence, failed, or
+ * outlasted its wait. A check that is still counting saved how far it read, so the next check reads on
+ * from there.
  */
 export type WorkItemAgentCostLimitCheck = 'under' | 'newly-reached' | 'reached' | 'counting'
 
@@ -742,6 +744,11 @@ async function addUpWorkItemAgentCost(
  * still reaches the limit. Without that check a mark could stand on usage of the same instance's next run
  * on another Work Item, and it would then be trusted ahead of every later count (ADR 0149).
  *
+ * That write is therefore what settles a cost standing on an open range, so a check that never learned
+ * how it ended, because it failed or outlasted its wait, is still `counting` as well. A cost added up
+ * only over ranges that can no longer move is settled before the write, and that check answers `reached`
+ * however the write ended, since the next check places the mark.
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
@@ -868,6 +875,15 @@ async function compareAndMarkWorkItemAgentCost(
   const fence = row?.workItemGeneration !== undefined && !isSameWorkItemGeneration(row.workItemGeneration, generation)
     ? createCostCheckWorkItemGenerationFence(directoryId, teamId, workItemId, generation)
     : undefined
+  // What a mark write whose outcome the check never learned leaves it with. A cost added up only over
+  // ranges that can no longer move is settled before the write, so the refusal stands whether or not the
+  // mark landed and the next check places it. A cost that stands on the open range of a run is settled
+  // only by the write itself, whose condition check confirms that run is still active: a write that
+  // failed or outlasted its wait may be one that condition cancelled, in which case the cost holds usage
+  // of a range the run no longer has, which can be the same instance's next run on another Work Item. So
+  // the Work Item is answered as still counting, and the next check adds the cost up over the ranges the
+  // runs hold then and marks the Work Item if it still reaches the limit (ADR 0149).
+  const unconfirmedCheck: WorkItemAgentCostLimitCheck = countedUnfinishedRunIds.length === 0 ? 'reached' : 'counting'
   const marked = await waitWithinCostCheckBudget(
     // The generation of the mark this check read is the compare-and-set the write stands on, so it
     // replaces that mark and no other, whichever way the clocks that stamped the two creates ran. Within
@@ -880,9 +896,10 @@ async function compareAndMarkWorkItemAgentCost(
       directoryId, teamId, workItemId, generation, row?.workItemGeneration, projectId, limit, now, fence,
       countedUnfinishedRunIds,
     ).catch((error: unknown): undefined => {
-      // The cost reached the limit, so the refusal is settled; a write that failed, as a throttled one
-      // does, is logged and the next check places the mark instead of the refusal becoming a retryable
-      // failure. Only the reads the verdict rests on fail the check.
+      // A write that failed, as a throttled one does, is logged rather than failing the check; only the
+      // reads the verdict rests on do that. The next check places the mark, and over ranges that can no
+      // longer move the refusal is settled without it, so the failure never turns it into a retryable
+      // one; over an open range the write is what settles it, which `unconfirmedCheck` answers for.
       console.warn('The AI cost limit mark of a Work Item could not be written.', {
         correlationId, errorName: error instanceof Error ? error.name : typeof error,
       })
@@ -890,15 +907,20 @@ async function compareAndMarkWorkItemAgentCost(
     }),
     writeWait(),
   )
-  // The cost reached the limit whether or not the mark was written, so the run is refused all the same;
-  // a mark this check stopped waiting for may still land, and the next check places it otherwise. It is
-  // reported as an existing mark rather than a new one, since only a write known to have placed the mark
-  // may announce it.
+  // A mark this check stopped waiting for may still land, and the next check places it otherwise. The
+  // Work Item is reported as marked already rather than newly marked, since only a write known to have
+  // placed the mark may announce it.
   if (!marked.settled) {
     console.warn('The AI cost limit mark of a Work Item did not finish writing within its wait.', { correlationId })
-    return { check: 'reached' }
+    return { check: unconfirmedCheck }
   }
+  if (marked.value === undefined) return { check: unconfirmedCheck }
   if (marked.value === 'generation-not-confirmed') {
+    // The Work Item the cost was counted for was deleted while the check ran, so the refusal is about a
+    // Work Item nobody can read any more and the caller's own commit would refuse its request anyway. The
+    // answer stays a refusal even for a cost counted over an open range, whose fence this cancellation
+    // leaves unread: the Work Item created under the ID since has none of these runs, so the next check
+    // of it counts nothing and the successor is never refused for them (ADR 0149).
     console.warn('The AI cost limit mark of a Work Item was not written over the mark of another creation generation.', { correlationId })
     return { check: 'reached' }
   }
@@ -1022,9 +1044,11 @@ export type WorkItemAgentCostAdmission =
  * The deadline starts before the first read and is carried to every one of them, the reads in flight
  * included, so no slow read can push the answer past it. The writes carry no deadline, but each of them is
  * waited for at most {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} and only while the total budget
- * of {@link startCostCheckWriteWait} lasts, so none that never answers can hold back the refusal either:
+ * of {@link startCostCheckWriteWait} lasts, so none that never answers can hold back the answer either:
  * a progress save given up this way only leaves more to read next time, and a mark given up this way
- * still refuses the run, since the cost reached the limit.
+ * still refuses the run when the cost that reached the limit was added up over ranges that can no longer
+ * move. A cost that stands on the open range of a run is settled by that write alone, so a run whose mark
+ * failed or was given up fails the retryable way instead, and the next check writes the mark.
  *
  * The check as a whole therefore answers within 12 seconds of its first read. That bounds the check, not
  * the request: the caller authorizes the credential and reads the Work Item and the settings before it,
