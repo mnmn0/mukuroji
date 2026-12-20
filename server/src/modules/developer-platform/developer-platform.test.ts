@@ -5120,7 +5120,15 @@ describe('personal credential policy guard', () => {
       conditionExpression: 'revision = :expectedRevision',
       expressionAttributeValues: { ':expectedRevision': 2 },
     }
+    const memberCheck = {
+      tableName: 'WorkspaceAccessTable',
+      key: { workspaceId: 'workspace-fence', recordKey: 'MEMBER#member-1' },
+      conditionExpression: '#status = :active AND #version = :version',
+      expressionAttributeNames: { '#status': 'status', '#version': 'version' },
+      expressionAttributeValues: { ':active': 'active', ':version': 4 },
+    }
     let workItemChanged = false
+    let memberChanged = false
     const sent: unknown[][] = []
     const documentClient = {
       /** Records each transaction and cancels the one carrying the Work Item check once the Work Item changed. */
@@ -5128,11 +5136,18 @@ describe('personal credential policy guard', () => {
         if (command instanceof TransactWriteCommand) {
           const items = command.input.TransactItems ?? []
           sent.push(items)
-          const fenced = items.some((item) => item.ConditionCheck?.TableName === 'WorkItemsTable')
-          if (fenced && workItemChanged) {
+          /**
+           * Reports whether a condition on another module's row fails now.
+           *
+           * @param table - Table of the condition.
+           * @returns Whether it fails.
+           */
+          const fails = (table: string | undefined) =>
+            table === 'WorkItemsTable' ? workItemChanged : table === 'WorkspaceAccessTable' ? memberChanged : false
+          if (items.some((item) => fails(item.ConditionCheck?.TableName))) {
             const error = Object.assign(new Error('Transaction cancelled'), {
               CancellationReasons: items.map((item) => ({
-                Code: item.ConditionCheck?.TableName === 'WorkItemsTable' ? 'ConditionalCheckFailed' : 'None',
+                Code: fails(item.ConditionCheck?.TableName) ? 'ConditionalCheckFailed' : 'None',
               })),
             })
             error.name = 'TransactionCanceledException'
@@ -5141,7 +5156,8 @@ describe('personal credential policy guard', () => {
           // The memory client keeps one table, so it is given only the Developer Platform rows.
           return memory.documentClient.send(new TransactWriteCommand({
             ...command.input,
-            TransactItems: items.filter((item) => item.ConditionCheck?.TableName !== 'WorkItemsTable'),
+            TransactItems: items.filter((item) =>
+              item.ConditionCheck?.TableName !== 'WorkItemsTable' && item.ConditionCheck?.TableName !== 'WorkspaceAccessTable'),
           }))
         }
         return memory.documentClient.send(command)
@@ -5170,7 +5186,7 @@ describe('personal credential policy guard', () => {
       createdByUserId: 'member-1',
       input: { name, scopes: ['work-items:read'], expiresAt },
       issuance: 'personal',
-      externalConditionChecks: [workItemCheck],
+      externalConditionChecks: [workItemCheck, memberCheck],
     })
 
     const issued = await issue('Work Item unchanged')
@@ -5182,6 +5198,21 @@ describe('personal credential policy guard', () => {
         ExpressionAttributeValues: { ':expectedRevision': 2 },
       },
     })
+    expect(sent.at(-1)).toContainEqual({
+      ConditionCheck: {
+        TableName: 'WorkspaceAccessTable',
+        Key: { workspaceId: 'workspace-fence', recordKey: 'MEMBER#member-1' },
+        ConditionExpression: '#status = :active AND #version = :version',
+        ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+        ExpressionAttributeValues: { ':active': 'active', ':version': 4 },
+      },
+    })
+    memberChanged = true
+    await expect(issue('Member changed')).rejects.toMatchObject({
+      status: 409,
+      code: 'DeveloperPlatformConcurrentMutation',
+    })
+    memberChanged = false
     workItemChanged = true
     await expect(issue('Work Item changed')).rejects.toMatchObject({
       status: 409,
