@@ -60,10 +60,16 @@ function createRun(overrides: Partial<StoredAgentRun> = {}): StoredAgentRun {
 /**
  * Captures commands and returns queued responses.
  *
- * @param responses - Responses returned in order; a function may throw.
+ * @param responses - Responses returned in order; a function builds its response when the command is
+ * sent, or throws.
  * @returns Fake client and the captured commands.
  */
-function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient['send']>> | (() => never)> = []) {
+function createClient(
+  responses: Array<
+    | Awaited<ReturnType<AgentRunDocumentClient['send']>>
+    | (() => Awaited<ReturnType<AgentRunDocumentClient['send']>>)
+  > = [],
+) {
   const commands: Parameters<AgentRunDocumentClient['send']>[0][] = []
   const client: AgentRunDocumentClient = {
     async send(command) {
@@ -627,9 +633,12 @@ describe('DynamoDB Agent Run store', () => {
     expect(commands).toHaveLength(3)
     const reread = commands[1]
     if (!(reread instanceof BatchGetCommand)) throw new Error('The page must be re-read in one batch.')
-    const keys = reread.input.RequestItems?.AgentRuns?.Keys
-    expect(keys).toHaveLength(100)
-    expect(keys?.[0]).toEqual({ directoryTeamId: 'workspace-1#team#core', recordKey: `agent-run#${page.runs[0]?.runId ?? ''}` })
+    // Every key of the page is asked for, strongly: a run the batch was not asked about would not come
+    // back, and the page would then fail its integrity check rather than show the index's stale row.
+    expect(reread.input.RequestItems?.AgentRuns).toEqual({
+      Keys: items.map((item) => ({ directoryTeamId: item.directoryTeamId, recordKey: item.recordKey })),
+      ConsistentRead: true,
+    })
   })
 
   /**
@@ -675,6 +684,28 @@ describe('DynamoDB Agent Run store', () => {
       .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
     // The index query and three batch attempts; the fourth unread response is never asked for.
     expect(commands.filter((command) => command instanceof BatchGetCommand)).toHaveLength(3)
+  })
+
+  test('ends a history re-read at the caller\'s deadline while it waits to ask for unprocessed keys again', async () => {
+    const items = historyItems(2)
+    const keys = items.map((item) => ({ directoryTeamId: item.directoryTeamId, recordKey: item.recordKey }))
+    const controller = new AbortController()
+    const stopped = new Error('read deadline')
+    const { client, commands } = createClient([
+      { Items: items },
+      // The deadline fires while the backoff before the next attempt runs, so the wait, not the next
+      // request, is what the listing is stopped in.
+      () => {
+        setTimeout(() => controller.abort(stopped), 0)
+        return { UnprocessedKeys: { AgentRuns: { Keys: keys } } }
+      },
+      rereadResponse(items),
+    ])
+    await expect(new DynamoDbAgentRunStore(client, 'AgentRuns')
+      .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20, controller.signal))
+      .rejects.toBe(stopped)
+    // The waiting attempt is given up, so the unprocessed keys are never asked for again.
+    expect(commands.filter((command) => command instanceof BatchGetCommand)).toHaveLength(1)
   })
 
   test('fails history integrity when the batch has no row for a listed run or a row of another Work Item', async () => {
@@ -914,11 +945,13 @@ describe('DynamoDB Agent Run store', () => {
     const sentLimit = createClient([cancelled, { Item: keptReceipt }])
     await expect(new DynamoDbAgentRunStore(sentLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-3', []))
       .rejects.toThrow('already used for a different settings save')
-    // A receipt saved before the limit existed has no flag and counts as a save that omitted the limit.
-    const oldReceipt = Object.fromEntries(Object.entries(keptReceipt ?? {}).filter(([name]) => name !== 'workItemCostLimitKept'))
+    // A receipt saved before the limit existed has neither the flag nor a limit, and counts as a save
+    // that omitted the limit: the replay answers what that save committed, not the limit set since.
+    const omittedNames = new Set(['workItemCostLimitKept', 'workItemCostLimitMicroUsd'])
+    const oldReceipt = Object.fromEntries(Object.entries(keptReceipt ?? {}).filter(([name]) => !omittedNames.has(name)))
     const oldReplay = createClient([cancelled, { Item: oldReceipt }])
     expect(await new DynamoDbAgentRunStore(oldReplay.client, 'AgentRuns').saveSettings('workspace-1', 'core', kept, 'member-1', now, 'key-3', []))
-      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+      .not.toHaveProperty('workItemCostLimitMicroUsd')
     const oldSent = createClient([cancelled, { Item: oldReceipt }])
     await expect(new DynamoDbAgentRunStore(oldSent.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-3', []))
       .rejects.toThrow('already used for a different settings save')

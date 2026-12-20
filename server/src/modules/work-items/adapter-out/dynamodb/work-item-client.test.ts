@@ -4567,6 +4567,7 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
     cancellationReasons: Array<{ Code: string }> | undefined,
     latestIssue: Record<string, unknown> | undefined,
     expectedGeneration?: ExpectedWorkItemGeneration,
+    readIssue: Record<string, unknown> = currentIssue,
   ) => {
     const sentInputs: Array<Record<string, unknown>> = []
     let issueReads = 0
@@ -4576,7 +4577,7 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
 
         if (command.constructor.name === 'GetCommand') {
           issueReads += 1
-          return { Item: issueReads === 1 ? currentIssue : latestIssue }
+          return { Item: issueReads === 1 ? readIssue : latestIssue }
         }
 
         if (command.constructor.name === 'TransactWriteCommand') {
@@ -4669,11 +4670,14 @@ test('DynamoDB Work Item client classifies revision CAS transaction conditions',
   })
 
   // Two creates under one ID can share a creation time, so the key the caller read is fenced with it:
-  // only the key tells the Work Item here from the one the caller read.
+  // only the key tells the Work Item here from the one the caller read. The caller read the row the
+  // first read returns, which carries its key and the same creation time and revision as the row the
+  // re-read finds, so nothing but that re-read key makes this a recreated Work Item.
   const rekeyed = runUpdate(
     [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }],
     { ...currentIssue, key: 'CORE-2' },
     { createdAt: currentIssue.createdAt, key: 'CORE-1' },
+    { ...currentIssue, key: 'CORE-1' },
   )
   await expect(rekeyed.result).rejects.toMatchObject({
     code: 'WorkItemRevisionConflict',

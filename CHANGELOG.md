@@ -37,7 +37,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
   金額は含まない）を追加しました。一覧は目安で、最大 1,000 件、かつ応答全体が 2 MiB から 64 KiB を残した大きさに収まる分だけです。印や Work Item の Project を理由を問わず読めないときや3秒で読み終わらないときは空のまま `200` を返します。その場合も開始・再開・引き継ぎは
   上限に届いた Work Item を断ります。`POST /api/v1/work-items/{workItemId}/agent-runs`・`.../agent-runs/resume`・
   `.../agent-runs/{runId}/take-over` は、そうした Work Item を `409 conflict` の `errors[].code` `cost_limit_exceeded` で拒みます。
-  費用を数え終えていないあいだは再試行できる `503 temporarily_unavailable` を返し、再試行のたびに読んだ位置の続きから数えます（#935、ADR 0149）。
+  費用を数え終えていないあいだは再試行できる `503 temporarily_unavailable` を返し、保存した位置が有効なあいだは再試行のたびにその続きから数えます。
+  位置より前に遅れた usage が届いたときは次の判定が先頭から読み直すので、その再試行も `503` になることがあります（#935、ADR 0149）。
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を
   呼ぶと `runtime_not_allowed` で失敗します（#872、ADR 0137）。

@@ -557,7 +557,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
               await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
                 workItemId, generation: readWorkItemGeneration(current), projectId: current.assignedProjectId,
                 assigneeUserId: current.assigneeUserId,
-              }, settings, now)
+              }, settings, now, undefined, undefined, context.correlationId)
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
               // fails this start if another run starts meanwhile.
@@ -788,7 +788,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
      * requires the Work Item to be assigned to. A former assignee of a reassigned Work Item still
      * receives the response of the report they did send, and places no mark and tells nobody with it.
      */
-    async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId) {
+    async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId, correlationId) {
       const principal = await resolveWriter(credential, teamId)
       const { run, workItemAssigneeUserId, workItemProjectId, workItemGeneration } = await requireOwnRun(principal, teamId, runId, instanceIdHash)
       requireRequestedProject(workItemProjectId, assignedProjectId)
@@ -796,7 +796,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
         workItemId: run.workItemId, generation: workItemGeneration, projectId: workItemProjectId,
         assigneeUserId: workItemAssigneeUserId,
-      }, async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId))
+      }, async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
+      undefined, undefined, correlationId)
     },
 
     /** Saves a structured report, its comment, and the run's renewed lease in one transaction. */
@@ -923,7 +924,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
         workItemId: run.workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
         assigneeUserId: detail.issue.assigneeUserId,
-      }, async () => settings)
+      }, async () => settings, undefined, undefined, context.correlationId)
       return response
     },
 
@@ -958,7 +959,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
         workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
         assigneeUserId: detail.issue.assigneeUserId,
-      }, settings, new Date())
+      }, settings, new Date(), undefined, undefined, context.correlationId)
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
           reason: 'invalid_transition',
@@ -1110,7 +1111,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const admission = await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
         workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
         assigneeUserId: detail.issue.assigneeUserId,
-      }, settings, new Date())
+      }, settings, new Date(), undefined, undefined, context.correlationId)
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
       if (holder) throw createAgentRunConflictError(describeHoldingRun(holder, new Date()), '/instanceId')
@@ -1264,7 +1265,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
     },
 
     /** Reads the Ready statuses, briefs, Project runtime policies, and cost-limited Work Items for a Team the caller can see. */
-    async getContext(credential, teamId) {
+    async getContext(credential, teamId, correlationId) {
       const principal = await resolveReader(credential, teamId)
       const permission = await requireTeamPermission(principal, teamId, 'viewer')
       const [resolved, policies] = await Promise.all([
@@ -1284,6 +1285,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
           return workItem !== null && isSameWorkItemGeneration(workItem.generation, generation) &&
             canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer')
         },
+        undefined, correlationId,
       )
       // Like the Project briefs, only Projects the caller can view are named. A Project that allows
       // every runtime is left out, so the map stays the list of Projects that narrow their runtimes.

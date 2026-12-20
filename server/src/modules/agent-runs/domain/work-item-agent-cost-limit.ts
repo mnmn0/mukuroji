@@ -132,23 +132,66 @@ export function isSameWorkItemCostLimitSave(
 }
 
 /**
- * Usage bucket range read for one run when a Work Item's AI cost is compared with its limit (ADR 0149).
- * It is the range of {@link agentUsageRunBucketRange}, which the run list and the analytics use, widened
- * so that it always holds the bucket the run started in: that range ends before the bucket of the run's
- * finish, so a run that started and finished inside one bucket would have an empty range and its stored
- * cost would never count toward the limit, however many such runs a Work Item has. The end stays
- * exclusive and moves to one bucket past the start, so the only cost counted twice is that of the
- * bucket the run ends in, shared with the next run of the same instance; for a limit that is the safe
- * side. The run list and the analytics keep the unwidened range, so what each run is shown to have
- * spent does not change.
- *
- * @param run - Run window.
- * @returns First bucket start and the exclusive end bucket start, when the run finished.
+ * Run fields that decide which usage a Work Item's AI cost limit charges to one run (ADR 0149): the
+ * window the run list reads, and the lease, which ends the range of a run the agent did not close
+ * unless the run was released before it.
  */
-export function workItemAgentCostRunBucketRange(run: AgentUsageRunWindow): { from: string; until?: string } {
-  const range = agentUsageRunBucketRange(run)
-  if (range.until === undefined || range.until > range.from) return range
-  return { from: range.from, until: formatUsageBucketStart(Date.parse(range.from) + AGENT_USAGE_BUCKET_SECONDS * 1_000) }
+export type WorkItemAgentCostRunWindow = AgentUsageRunWindow & {
+  /**
+   * Time the run's lease expires, renewed by every heartbeat and fenced mutation of the run. Past it the
+   * Work Item is no longer the instance's to work on, so it bounds the usage of a run whose agent never
+   * said when it stopped.
+   */
+  leaseExpiresAt: string
+  /** `agent` when the agent closed the run itself, otherwise the member who released or took it over. */
+  finishedBy?: string
+}
+
+/**
+ * Usage bucket range read for one run when a Work Item's AI cost is compared with its limit (ADR 0149).
+ * A run is charged with its member and instance's usage only for the time it held the Work Item: from
+ * the bucket of its start up to, but not including, the bucket of its finish when the agent closed it,
+ * and otherwise of the earlier of its finish and its lease expiry.
+ *
+ * The range of {@link agentUsageRunBucketRange}, which the run list and the analytics use, is adjusted
+ * in two ways, and both leave what each run is shown to have spent unchanged.
+ *
+ * It always holds the bucket the run started in: that range ends before the bucket of the run's finish,
+ * so a run that started and finished inside one bucket would have an empty range and its stored cost
+ * would never count toward the limit, however many such runs a Work Item has. The end stays exclusive
+ * and moves to one bucket past the start, so the only cost counted twice is that of the bucket the run
+ * ends in, shared with the next run of the same instance; for a limit that is the safe side.
+ *
+ * It also ends where the agent stopped holding the Work Item, instead of having no end at all for a run
+ * that has not finished. Usage is attributed by member, instance, and time, so a range without an end
+ * holds the usage of every later run of the same member and instance, which may be on another Work Item:
+ * an instance that leaves a run open, or whose stalled run another instance took over, would otherwise
+ * have the cost of whatever it did next charged to the Work Item it left, and a mark placed from that
+ * cost refuses new runs on it until a manager raises the limit. A run the agent closed itself therefore
+ * ends where the agent said it ended, however long after its lease that was, and a run the agent never
+ * closed ends at the earlier of its finish and its lease: one still open, or one a person released or
+ * another instance took over after its lease ran out, ends at the lease, which is the last time the
+ * system knew the Work Item to be that instance's, and one a person released before its lease ran out
+ * ends at the release. Usage of a quiet run past
+ * its lease is counted as soon as a heartbeat, a report, or the agent's own finish moves the range's
+ * end; usage of a run that went quiet and was then released or taken over is not counted at all, which
+ * leaves the Work Item's cost a lower bound, as it is past the run cap.
+ *
+ * @param run - Run window, lease, and who closed the run.
+ * @returns First bucket start and the exclusive end bucket start.
+ */
+export function workItemAgentCostRunBucketRange(run: WorkItemAgentCostRunWindow): { from: string; until: string } {
+  // A run the agent closed is charged to the end the agent gave; one it never closed is charged to the
+  // earlier of its finish and its lease, since a release or a take over after the lease ran out says
+  // nothing about when the instance stopped.
+  const heldUntil = run.finishedAt !== undefined &&
+    (run.finishedBy === 'agent' || Date.parse(run.finishedAt) <= Date.parse(run.leaseExpiresAt))
+    ? run.finishedAt
+    : run.leaseExpiresAt
+  const { from } = agentUsageRunBucketRange(run)
+  const until = formatUsageBucketStart(Date.parse(heldUntil))
+  if (until > from) return { from, until }
+  return { from, until: formatUsageBucketStart(Date.parse(from) + AGENT_USAGE_BUCKET_SECONDS * 1_000) }
 }
 
 /**
@@ -240,11 +283,11 @@ export function fitsWorkItemAgentCostCheckpointRecordKey(recordKey: string): boo
  * run's range in the buckets before {@link WorkItemAgentCostRunCheckpoint.bucketStart}, and the rows of
  * that bucket up to and including {@link WorkItemAgentCostRunCheckpoint.recordKey} when it is kept, as
  * stored when the member's late usage sequence was
- * {@link WorkItemAgentCostRunCheckpoint.lateUsageSequence}. A checkpoint at the exclusive end of a
- * finished run's range therefore covers the whole run; {@link coversWorkItemAgentCostRunRange} tells it
- * apart. Every field has a bounded length, so the checkpoints of all the runs a check reads fit in one
- * row: a run ID of 40 characters, a bucket start of 20, a cost and a sequence of at most 16 digits each,
- * and a sort key of at most {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES} bytes take at
+ * {@link WorkItemAgentCostRunCheckpoint.lateUsageSequence}. A checkpoint at the exclusive end of a run's
+ * range therefore covers the whole run; {@link coversWorkItemAgentCostRunRange} tells it apart. Every
+ * field has a bounded length, so the checkpoints of all the runs a check reads fit in one row: a run ID
+ * of 40 characters, a bucket start of 20, a cost and a sequence of at most 16 digits each, and a sort
+ * key of at most {@link WORK_ITEM_AGENT_COST_CHECKPOINT_MAX_RECORD_KEY_BYTES} bytes take at
  * most about 300 bytes as DynamoDB counts them with their attribute names, about 301 KB for 1,000 runs,
  * under its 400 KB item limit. A checkpoint that covers a whole range keeps no sort key, so it is smaller.
  */
@@ -254,9 +297,9 @@ export type WorkItemAgentCostRunCheckpoint = {
   /**
    * Start of the usage bucket the next read of the run starts at, inclusive. It is the bucket of the
    * last row, of any instance, of a page that had more rows after it, or the exclusive end of the range
-   * of a finished run that was read to its end, which leaves nothing to read. Without a `recordKey` the
-   * rows of this bucket are read again, and the bucket started no later than the margin before the check
-   * that saved it, so every earlier bucket ended long enough before that check that usage stored into it
+   * of a run that was read to its end, which leaves nothing to read. Without a `recordKey` the rows of
+   * this bucket are read again, and the bucket started no later than the margin before the check that
+   * saved it, so every earlier bucket ended long enough before that check that usage stored into it
    * later raises the member's late usage sequence.
    */
   bucketStart: string
@@ -285,10 +328,14 @@ export type WorkItemAgentCostRunCheckpoint = {
  * Tells whether a checkpoint holds the whole usage of a run's range (ADR 0149): it stands at the
  * range's exclusive end, so every bucket of the range lies before it and its cost is the run's whole
  * cost, and it keeps no {@link WorkItemAgentCostRunCheckpoint.recordKey}, which would count rows of a
- * bucket outside the range. Only a check that read a finished run to the end of a range whose buckets
- * had all ended before its margin bound saves one, so usage stored into the range afterwards raises the
- * member's late usage sequence and the checkpoint is dropped. A run whose range no longer ends there is
- * read again, since the checkpoint says nothing about the rows of another range.
+ * bucket outside the range. Only a check that read a run to the end of a range whose buckets had all
+ * ended before its margin bound saves one, so usage stored into the range afterwards raises the
+ * member's late usage sequence and the checkpoint is dropped. The run need not have finished: the range
+ * of one that never said when it stopped ends at its lease, so a run whose lease ran out that long ago
+ * is read to its end like a finished one, while a run still being worked on has a lease past the check
+ * and leaves no such checkpoint. A run whose range no longer ends there is read again, since the
+ * checkpoint says nothing about the rows of another range: a run whose lease moved on, or that finished
+ * elsewhere than its lease, ends at another bucket than the one the checkpoint stands at.
  *
  * @param checkpoint - Saved checkpoint of the run.
  * @param range - The run's bucket range, from {@link workItemAgentCostRunBucketRange}.
@@ -296,9 +343,9 @@ export type WorkItemAgentCostRunCheckpoint = {
  */
 export function coversWorkItemAgentCostRunRange(
   checkpoint: Pick<WorkItemAgentCostRunCheckpoint, 'bucketStart' | 'recordKey'>,
-  range: { from: string; until?: string },
+  range: { from: string; until: string },
 ): boolean {
-  return checkpoint.recordKey === undefined && range.until !== undefined && checkpoint.bucketStart === range.until
+  return checkpoint.recordKey === undefined && checkpoint.bucketStart === range.until
 }
 
 /**
@@ -317,8 +364,8 @@ export type WorkItemAgentCostReadProgress = {
    */
   workItemGeneration: WorkItemGeneration
   /**
-   * One checkpoint per run whose usage needed more than one page, and per finished run that was read to
-   * the end of a settled range, in the order of the runs read.
+   * One checkpoint per run whose usage needed more than one page, and per run that was read to the end
+   * of a settled range, in the order of the runs read.
    */
   runs: WorkItemAgentCostRunCheckpoint[]
 }
