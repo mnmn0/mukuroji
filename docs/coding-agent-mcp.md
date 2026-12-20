@@ -334,6 +334,11 @@ Run とそのタスクに積み上がります（[ADR 0061](adr/0061-agent-token
   skill は `Skill` にまとまります。
 - 承認待ちと指示待ちは、人が tool を承認・拒否した `tool_decision` と次の `user_prompt` について、同じ session の
   直前の event からの間隔で推定します。2 時間を超える間隔は数えません。
+- 受け付けたのにどの Run にも積み上がらない export には、応答の `partialSuccess` に `rejectedLogRecords: "0"` と
+  警告の `errorMessage` を付けます。exporter は再送しません。警告になるのは、export のどの record も上の event では
+  ない場合（Claude Code 以外の runtime や、OpenInference・OTel GenAI など別の形式の telemetry）と、受け付けた
+  event に `mukuroji.agent_instance` がない場合です。Claude Code の exporter はこの警告を OpenTelemetry の診断ログに
+  出すことがあります。設定を試すときは、同じ endpoint に `curl` で送って応答を見ると確かめられます。
 - 同じ instance ID の session を同時に 2 つ動かし、それぞれ別のタスクに着手すると、その間の usage は両方の Run に
   数えられます。同時に動かす session には別の instance ID を指定します（プロジェクトの
   `.claude/settings.local.json` と `.mcp.json` で分けるなど）。

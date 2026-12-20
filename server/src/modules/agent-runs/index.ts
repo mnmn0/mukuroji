@@ -124,6 +124,7 @@ export {
   agentUsageRunBucketRange,
   combineAgentRunUsage,
   deriveAgentTelemetryBatchId,
+  describeAgentTelemetryWarning,
   formatUsageBucketStart,
   groupAgentUsageBuckets,
   isAgentUsageBucketInRun,
