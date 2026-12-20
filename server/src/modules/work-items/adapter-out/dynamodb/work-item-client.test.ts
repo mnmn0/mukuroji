@@ -2957,6 +2957,151 @@ test('DynamoDB Work Item client classifies configuration conflicts from the actu
   }
 })
 
+test('DynamoDB Work Item client reports a taken Document element reservation apart from a Document access change', async () => {
+  await withTestEnvironment({
+    WORKSPACE_ACCESS_TABLE_NAME: 'WorkspaceAccessTable',
+    PLANNING_TABLE_NAME: 'PlanningTable',
+  }, async () => {
+    const documentConversionTransactItems: NonNullable<TransactWriteCommandInput['TransactItems']> = [
+      {
+        Put: {
+          TableName: 'DocumentsTable',
+          Item: { workspaceId: 'workspace-1', recordKey: 'DOCUMENT_WORK_ITEM#minutes#item:actions:item-1' },
+          ConditionExpression: 'attribute_not_exists(recordKey)',
+        },
+      },
+      {
+        ConditionCheck: {
+          TableName: 'DocumentsTable',
+          Key: { workspaceId: 'workspace-1', recordKey: 'DOCUMENT#minutes' },
+          ConditionExpression: 'revision = :revision',
+          ExpressionAttributeValues: { ':revision': 3 },
+        },
+      },
+    ]
+    /**
+     * Reads the table an item of the create transaction writes or checks.
+     *
+     * @param item - Transaction item.
+     * @returns Its table name.
+     */
+    const tableOf = (item: unknown): unknown => {
+      if (typeof item !== 'object' || item === null) return undefined
+      for (const operation of ['Put', 'Update', 'ConditionCheck', 'Delete']) {
+        const body: unknown = Reflect.get(item, operation)
+        if (typeof body === 'object' && body !== null) return Reflect.get(body, 'TableName')
+      }
+      return undefined
+    }
+    const documentConversionDeletedWorkItemGuard = {
+      ConditionCheck: {
+        TableName: 'DocumentsTable',
+        Key: { workspaceId: 'workspace-1', recordKey: 'BACKLINK_TARGET_FENCE#work-item#new' },
+        ConditionExpression: 'attribute_not_exists(deletedAt)',
+      },
+    }
+    const reservation = documentConversionTransactItems[0]
+    const documentGuard = documentConversionTransactItems[1]
+    // A racing conversion also bumps the Planning revision, and the taken reservation still
+    // decides the outcome; a failed membership fence is reported as an access change.
+    for (const [failsItem, code] of [
+      [(item: unknown) => item === reservation, 'DocumentWorkItemSourceConverted'],
+      [(item: unknown) => item === documentGuard, 'DocumentAuthorizationChanged'],
+      [
+        (item: unknown) => item === reservation || tableOf(item) === 'PlanningTable',
+        'DocumentWorkItemSourceConverted',
+      ],
+      [
+        (item: unknown) => item === reservation || tableOf(item) === 'WorkspaceAccessTable',
+        'WorkItemAuthorizationChanged',
+      ],
+      // A Document guard failing with the reservation means the creator's Document access changed.
+      [(item: unknown) => item === reservation || item === documentGuard, 'DocumentAuthorizationChanged'],
+      // The Work Item ID was deleted after the reservation step read it: converted again under a
+      // new key, also when the reservation or an access guard failed with it.
+      [(item: unknown) => item === documentConversionDeletedWorkItemGuard, 'DocumentWorkItemDeleted'],
+      [
+        (item: unknown) =>
+          item === documentConversionDeletedWorkItemGuard || item === reservation || item === documentGuard,
+        'DocumentWorkItemDeleted',
+      ],
+      [
+        (item: unknown) =>
+          item === documentConversionDeletedWorkItemGuard || tableOf(item) === 'WorkspaceAccessTable',
+        'WorkItemAuthorizationChanged',
+      ],
+    ] as const) {
+      let committedItems: unknown[] = []
+      const documentClient = {
+        async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
+          if (command.constructor.name === 'QueryCommand') return { Items: [] }
+          if (command.constructor.name === 'GetCommand') return {}
+          if (command.constructor.name === 'TransactWriteCommand') {
+            const transactItems = command.input.TransactItems as unknown[]
+            committedItems = transactItems
+            const error = new Error('Transaction was canceled.')
+            error.name = 'TransactionCanceledException'
+            Object.assign(error, {
+              CancellationReasons: transactItems.map((_, index) => ({
+                Code: failsItem(transactItems[index]) ? 'ConditionalCheckFailed' : 'None',
+              })),
+            })
+            throw error
+          }
+          return {}
+        },
+      } as unknown as DynamoDBDocumentClient
+      const client = new DynamoDbTeamIssuesClient(
+        'IssuesTable',
+        'IssueEventsTable',
+        withWorkItemKeyCounter(documentClient),
+        {} as DynamoDBClient,
+        false,
+        'AuditTable',
+      )
+
+      await expect(client.createTeamIssue(
+        'workspace-1',
+        'core-team',
+        {
+          title: 'Send the minutes',
+          assigneeUserId: 'sato@example.com',
+          workflowSchemaVersion: 1,
+          workflowStatusId: 'todo',
+          statusCategory: 'unstarted',
+          customFieldValues: {},
+          schedule: createDueDateSchedule('2026-07-20'),
+          priority: 'medium',
+          idempotentIssueId: `web-${'a'.repeat(48)}`,
+          idempotentRequestDigest: 'b'.repeat(64),
+          documentConversionTransactItems,
+          documentConversionDeletedWorkItemGuard,
+          // The creator's Planning fence is the Planning revision increment a racing conversion bumps.
+          authorizationSnapshot: {
+            workspaceId: 'workspace-1',
+            memberKey: 'demo@example.com',
+            workspaceMemberVersion: 7,
+            planningRevision: 0,
+          },
+        },
+        'demo@example.com',
+        createMutationAuditContext({
+          workspaceId: 'workspace-1',
+          actor: { id: 'demo@example.com', kind: 'user' },
+          idempotencyKey: 'document-conversion',
+          occurredAt: '2026-07-12T00:00:00.000Z',
+          request: { method: 'POST', path: '/api/teams/core-team/issues' },
+          source: { kind: 'api', requestId: 'document-conversion' },
+        }),
+      )).rejects.toMatchObject({ status: code === 'DocumentWorkItemDeleted' ? 404 : 409, code })
+      expect(committedItems).toEqual(expect.arrayContaining([
+        ...documentConversionTransactItems,
+        documentConversionDeletedWorkItemGuard,
+      ]))
+    }
+  })
+})
+
 test('DynamoDB Work Item client compiles authorization snapshots inside the adapter', async () => {
   await withTestEnvironment({
     WORKSPACE_ACCESS_TABLE_NAME: 'WorkspaceAccessTable',

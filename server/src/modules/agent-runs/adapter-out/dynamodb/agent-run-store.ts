@@ -50,6 +50,17 @@ import {
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
 } from '../../domain/agent-run-error'
+import type { StoredAgentDispatch, StoredAgentDispatchClaim } from '../../domain/agent-dispatch'
+import {
+  agentDispatchClaimRecordKey,
+  agentDispatchRecordKey,
+  createAgentDispatchFailureItems,
+  createAgentDispatchRepositoryItems,
+  createAgentDispatchSentItems,
+  createAgentDispatchItems,
+  parseAgentDispatch,
+  parseAgentDispatchClaim,
+} from './agent-dispatch-rows'
 
 /** How far before a run's start the lookup of one of its reports begins, in milliseconds. */
 const reportLookupStartMarginMilliseconds = 60_000
@@ -397,6 +408,51 @@ export interface AgentRunStore {
     projectId: string,
     revision: number,
   ): AgentRunTransactItem
+  /**
+   * Strongly reads one hand-off of a Work Item to a GitHub Actions agent (ADR 0147).
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param dispatchId - Dispatch ID.
+   * @returns The dispatch, or undefined when it does not exist or TTL removed it.
+   */
+  getDispatch(directoryId: string, teamId: string, dispatchId: string): Promise<StoredAgentDispatch | undefined>
+  /**
+   * Strongly reads the dispatch claim of one Work Item, expired or not.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @returns The claim, or undefined when no dispatch claimed the Work Item or TTL removed the claim.
+   */
+  getDispatchClaim(directoryId: string, teamId: string, workItemId: string): Promise<StoredAgentDispatchClaim | undefined>
+  /**
+   * Builds the writes that record a new dispatch and claim its Work Item while it is pending.
+   * @param dispatch - New dispatch in the `dispatched` state.
+   * @returns The dispatch put, which fails when the dispatch exists, then the claim put, which fails
+   * while the claim of another dispatch has not expired.
+   */
+  createDispatchItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[]
+  /**
+   * Builds the writes that mark a dispatch GitHub refused, or never confirmed, as failed and release its claim.
+   * @param dispatch - Dispatch as recorded.
+   * @param releaseClaim - Whether the claim names the dispatch as read.
+   * @returns The state update conditioned on the dispatch still being `sending`, then, when
+   * releasing, the claim delete conditioned on the claim still naming the dispatch.
+   */
+  createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[]
+  /**
+   * Builds the write that marks a dispatch GitHub took as `dispatched`, with the name the event went to.
+   * @param dispatch - Dispatch as recorded.
+   * @param repository - `owner/repo` the event went to.
+   * @returns The update, conditioned on the dispatch still being `sending`.
+   */
+  createDispatchSentItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[]
+  /**
+   * Builds the write that records the current name of a dispatch's repository.
+   * @param dispatch - Dispatch as recorded.
+   * @param repository - `owner/repo` the event went to.
+   * @returns The update, conditioned on the row still holding the name recorded in `dispatch`.
+   */
+  createDispatchRepositoryItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[]
   /**
    * Lists one Work Item's runs, newest first.
    * @param directoryId - Workspace ID.
@@ -2470,6 +2526,52 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       },
       this.#claimCheck(input),
     ]
+  }
+
+  /** @inheritdoc */
+  async getDispatch(directoryId: string, teamId: string, dispatchId: string): Promise<StoredAgentDispatch | undefined> {
+    const response = await this.#client.send(new GetCommand({
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: agentDispatchRecordKey(dispatchId) },
+      ConsistentRead: true,
+    }))
+    return response.Item === undefined ? undefined : parseAgentDispatch(response.Item, { directoryId, teamId, dispatchId })
+  }
+
+  /** @inheritdoc */
+  async getDispatchClaim(directoryId: string, teamId: string, workItemId: string): Promise<StoredAgentDispatchClaim | undefined> {
+    const response = await this.#client.send(new GetCommand({
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: agentDispatchClaimRecordKey(workItemId) },
+      ConsistentRead: true,
+    }))
+    return response.Item === undefined ? undefined : parseAgentDispatchClaim(response.Item, { directoryId, teamId, workItemId })
+  }
+
+  /** @inheritdoc */
+  createDispatchItems(dispatch: StoredAgentDispatch): AgentRunTransactItem[] {
+    return createAgentDispatchItems(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch)
+  }
+
+  /** @inheritdoc */
+  createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[] {
+    return createAgentDispatchFailureItems(
+      this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, releaseClaim,
+    )
+  }
+
+  /** @inheritdoc */
+  createDispatchSentItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
+    return createAgentDispatchSentItems(
+      this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, repository,
+    )
+  }
+
+  /** @inheritdoc */
+  createDispatchRepositoryItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
+    return createAgentDispatchRepositoryItems(
+      this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, repository,
+    )
   }
 
   /** @inheritdoc */

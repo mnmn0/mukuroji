@@ -25,6 +25,7 @@ import {
   type GitHubAppGateway,
   type GitHubIntegrationStore,
   type GitHubPullRequestNotificationSink,
+  type GitHubRepositoryDispatcher,
   type GitHubSyncQueue,
 } from '../../modules/github-integration'
 
@@ -38,6 +39,8 @@ export type GitHubIntegrationDependencies = {
   credentials: GitHubAppCredentialSource
   /** GitHub reads. */
   gateway: GitHubAppGateway
+  /** Sends the `repository_dispatch` that hands a Work Item to a GitHub Actions agent (ADR 0147). */
+  dispatcher: GitHubRepositoryDispatcher
   /** Sync job queue. */
   queue: GitHubSyncQueue
   /** Ingested copies of GitHub items and the GitHub reads behind them (ADR 0112). */
@@ -81,6 +84,7 @@ export function createProductionGitHubIntegrationDependencies(): GitHubIntegrati
     ),
     credentials,
     gateway,
+    dispatcher: gateway,
     queue: queueUrl ? new SqsGitHubSyncQueue(createSqsClient(), queueUrl) : unavailableQueue,
     activity: { store: new DynamoDbGitHubActivityStore(tableName, client, createActiveTenantWriteCheck()), gateway, clock: () => new Date() },
   }
@@ -113,6 +117,7 @@ export function createTestGitHubIntegrationDependencies(): GitHubIntegrationDepe
     store,
     credentials,
     gateway,
+    dispatcher: gateway,
     queue: new InMemoryGitHubSyncQueue(),
     activity: {
       store: InMemoryGitHubActivityStore.forLinks(store),
