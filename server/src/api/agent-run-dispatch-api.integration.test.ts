@@ -1889,29 +1889,46 @@ describe('Agent dispatch', () => {
 
   test('does not send a dispatch when the Work Item is deleted and created again with the same revision', async () => {
     const { store, sent } = configureDispatch()
+    const teamIssues = getTestAppDependencies().workItems.teamIssues
+    const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+    let read: { revision: number, createdAt: string } | undefined
+    teamIssues.getTeamIssueDetail = async (...args) => {
+      const detail = await getTeamIssueDetail(...args)
+      read ??= { revision: detail.issue.revision, createdAt: detail.issue.createdAt }
+      return detail
+    }
     // The successor has the same Team, ID, and revision; only its creation time differs. The commit
     // honors the Work Item check the way DynamoDB does, since the in-memory store accepts it unchanged.
     const successorCreatedAt = '2099-01-01T00:00:00.000Z'
-    const successorRevision = 1
+    let workItemCheck: NonNullable<Parameters<typeof store.commit>[0][number]['ConditionCheck']> | undefined
     const commit = store.commit.bind(store)
     store.commit = async (items, fenceItemCount) => {
       store.commit = commit
-      for (const item of items) {
-        const check = item.ConditionCheck
-        if (check?.Key?.['issueId'] !== 'task-1') continue
-        // Both must match: a check that passed on either one would let the successor through.
-        expect(check.ConditionExpression).toBe('revision = :expectedRevision AND createdAt = :expectedCreatedAt')
-        expect(check.ExpressionAttributeValues?.[':expectedRevision']).toBe(successorRevision)
-        expect(check.ExpressionAttributeValues?.[':expectedCreatedAt']).toEqual(expect.any(String))
-        if (check.ExpressionAttributeValues?.[':expectedCreatedAt'] !== successorCreatedAt) {
-          throw createAgentRunCommitConflictError()
-        }
+      workItemCheck = items.find((item) => item.ConditionCheck?.Key?.['issueId'] === 'task-1')?.ConditionCheck
+      const values = workItemCheck?.ExpressionAttributeValues
+      const conditions = workItemCheck?.ConditionExpression?.split(' AND ') ?? []
+      // A successor passes only conditions that do not look at its creation time.
+      if (conditions.includes('createdAt = :expectedCreatedAt') && values?.[':expectedCreatedAt'] !== successorCreatedAt) {
+        throw createAgentRunCommitConflictError()
       }
       return commit(items, fenceItemCount)
     }
-    const response = await postDispatch('key-1')
+    let response: Response
+    try {
+      response = await postDispatch('key-1')
+    } finally {
+      teamIssues.getTeamIssueDetail = getTeamIssueDetail
+    }
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ code: 'AgentDispatchConflict' })
     expect(sent).toHaveLength(0)
+    // Both must match what the decision read: a check that passed on either one alone would let the
+    // successor through.
+    expect(read).toBeDefined()
+    expect(workItemCheck?.ConditionExpression).toBe('revision = :expectedRevision AND createdAt = :expectedCreatedAt')
+    expect(workItemCheck?.ExpressionAttributeValues).toEqual({
+      ':expectedRevision': read?.revision,
+      ':expectedCreatedAt': read?.createdAt,
+    })
   })
 })
