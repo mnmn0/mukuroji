@@ -333,6 +333,7 @@ test('lists the review inbox of a Team the member reads through a Team-scoped gr
         store,
         credentials: { async read() { return { appId: '1', privateKey: 'unused', webhookSecrets: ['webhook-secret-of-at-least-20-characters'] } } },
         gateway,
+        dispatcher: new GitHubAppHttpGateway({ async read() { return null } }),
         queue: new InMemoryGitHubSyncQueue(),
         activity: { store: InMemoryGitHubActivityStore.forLinks(store), gateway: new GitHubAppHttpGateway({ async read() { return null } }) },
       },
