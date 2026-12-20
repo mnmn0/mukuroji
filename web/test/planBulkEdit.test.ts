@@ -249,11 +249,16 @@ describe('createPlanBulkHandlers', () => {
      *
      * @param workflowStatusId - Status the request moves to.
      * @param countOpenChildren - Counts the hidden parent's open children.
+     * @param accepted - Open children accepted when the request was let through before, if it was.
      * @returns The handlers and the request.
      */
-    const createHidden = (workflowStatusId: string, countOpenChildren: () => Promise<number>) => {
+    const createHidden = (workflowStatusId: string, countOpenChildren: () => Promise<number>, accepted?: number | null) => {
       const resent = statusChange(workflowStatusId)
-      resent.views.sent.set(`${preview.operationToken}\u0000${JSON.stringify(resent.changeRequest)}`, new Set(['team:core-team']))
+      const resentKey = `${preview.operationToken}\u0000${JSON.stringify(resent.changeRequest)}`
+      resent.views.sent.set(resentKey, new Set(['team:core-team']))
+      if (accepted !== undefined) {
+        resent.views.accepted.set(resentKey, new Map([[`${shownRow.workItem.teamId}\u0000${shownRow.workItem.id}`, accepted]]))
+      }
       const handlers = createPlanBulkHandlers({
         accessToken: 'access-token',
         // The request is not really sent: the answer is treated as lost.
@@ -291,5 +296,62 @@ describe('createPlanBulkHandlers', () => {
     const started = createHidden('active', async () => 3)
     expect(await failure(started.handlers.apply(started.request, preview))).toHaveProperty('message', 'The answer was lost.')
     expect(asked).toEqual([2, 3, null])
+
+    // Sent again after the person accepted its open children, it does not ask again for the same
+    // children: the first send may be saved, and only the stored result is left to read.
+    const acceptedBefore = createHidden('done', async () => 3, 3)
+    expect(await failure(acceptedBefore.handlers.apply(acceptedBefore.request, preview))).toHaveProperty('message', 'The answer was lost.')
+    expect(asked).toEqual([2, 3, null])
+    // A count accepted as unknown does not ask again either.
+    const acceptedUnknown = createHidden('done', async () => 5, null)
+    expect(await failure(acceptedUnknown.handlers.apply(acceptedUnknown.request, preview))).toHaveProperty('message', 'The answer was lost.')
+    expect(asked).toEqual([2, 3, null])
+    // Children reopened since it was accepted ask again, and so does a count that cannot be read now.
+    const reopened = createHidden('done', async () => 4, 3)
+    expect(await failure(reopened.handlers.apply(reopened.request, preview))).toHaveProperty('message', translate('bulk.apply.cancelled'))
+    expect(asked).toEqual([2, 3, null, 4])
+    const unreadable = createHidden('done', async () => {
+      throw new Error('Unavailable')
+    }, 3)
+    expect(await failure(unreadable.handlers.apply(unreadable.request, preview))).toHaveProperty('message', translate('bulk.apply.cancelled'))
+    expect(asked).toEqual([2, 3, null, 4, null])
+  })
+
+  test('keeps the open children the person accepted, so the same request sent again does not ask again', async () => {
+    const shownRow = planRowFixtures.find((row) => row.workItem.statusCategory !== 'completed')
+    if (!shownRow) throw new Error('The plan fixtures have no open line.')
+    const changeRequest: BulkOperationRequest = {
+      action: { type: 'edit', patch: { workflowStatusId: 'done' } },
+      items: [{ teamId: shownRow.workItem.teamId, workItemId: shownRow.workItem.id, expectedRevision: shownRow.workItem.revision }],
+      workspaceId: 'workspace-demo',
+    }
+    const views = createPlanBulkRequestViews()
+    views.previewed.set(`${preview.operationToken}\u0000${JSON.stringify(changeRequest)}`, 'team:core-team')
+    const asked: Array<number | null> = []
+    const handlers = createPlanBulkHandlers({
+      accessToken: 'access-token',
+      guardEnterpriseSession: <Result>(pending: Promise<Result>): Promise<Result> => {
+        pending.catch(() => undefined)
+        return Promise.reject(new Error('The answer was lost.'))
+      },
+      parentCompletion: {
+        confirm: (openChildCount) => {
+          asked.push(openChildCount)
+          return true
+        },
+        countOpenChildren: async () => 2,
+        loadConfiguration: async () => ({ ...agentSettingsConfigurationFixture, parentCompletionPolicy: 'warn' }),
+      },
+      refresh: async () => undefined,
+      rows: [shownRow],
+      t: translate,
+      viewKey: 'team:core-team',
+      scopeKey: 'team:core-team',
+    }, createMutationRequestRunner(), views)
+
+    expect(await failure(handlers.apply(changeRequest, preview))).toHaveProperty('message', 'The answer was lost.')
+    expect(asked).toEqual([2])
+    expect(await failure(handlers.apply(changeRequest, preview))).toHaveProperty('message', 'The answer was lost.')
+    expect(asked).toEqual([2])
   })
 })

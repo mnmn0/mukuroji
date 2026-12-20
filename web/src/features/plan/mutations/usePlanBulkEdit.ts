@@ -72,6 +72,12 @@ export type PlanBulkRequestViews = {
   sent: Map<string, Set<string>>
   /** Operation each request was answered with, so a resume is let through only for its own request. */
   operations: Map<string, string>
+  /**
+   * Open children of each target that the person accepted, or that needed no question, when the
+   * request was last let through; `null` when a target could not be counted. Sending the request
+   * again asks only when a target now has more open children than was accepted.
+   */
+  accepted: Map<string, Map<string, number | null>>
 }
 
 /**
@@ -80,7 +86,7 @@ export type PlanBulkRequestViews = {
  * @returns Records with no request in them.
  */
 export function createPlanBulkRequestViews(): PlanBulkRequestViews {
-  return { operations: new Map(), previewed: new Map(), sent: new Map() }
+  return { accepted: new Map(), operations: new Map(), previewed: new Map(), sent: new Map() }
 }
 
 /** Bulk handlers of the plan; an apply that resumes an existing operation passes that operation. */
@@ -112,6 +118,8 @@ export function createPlanBulkHandlers(
   views: PlanBulkRequestViews = createPlanBulkRequestViews(),
 ): PlanBulkHandlers {
   const shown = new Set(rows.map((row) => `${row.workItem.teamId}\u0000${row.workItem.id}`))
+  // Key of the request being applied, so its accepted counts can be read and kept.
+  let applying: string | undefined
 
   /**
    * Refuses a new request for a Work Item that is no longer on the plan.
@@ -125,6 +133,9 @@ export function createPlanBulkHandlers(
 
   /**
    * Asks, as the Team's list does, before a status change completes parents with open children.
+   * A request sent again asks only when a target has more open children than the person accepted
+   * when it was let through before: the first send may already be saved, and a question about a
+   * change they already accepted would only keep them from its stored result.
    *
    * @param request - Request about to be sent.
    * @returns Whether to send it.
@@ -172,9 +183,9 @@ export function createPlanBulkHandlers(
           : 'completed' as const,
       }
     }))
-    const counts = await Promise.all(targets.map((target) => {
+    const counts = await Promise.all(targets.map(async (target): Promise<[string, number | null | undefined]> => {
       let counted: number | null | undefined
-      return confirmParentCompletion({
+      await confirmParentCompletion({
         accessToken,
         configuration: target.configuration,
         confirm: (openChildCount) => {
@@ -184,29 +195,49 @@ export function createPlanBulkHandlers(
         nextStatusCategory: target.nextStatusCategory,
         workItem: target.workItem,
         ...(asked.countOpenChildren ? { countOpenChildren: asked.countOpenChildren } : {}),
-      }).then(() => counted)
+      })
+      return [`${target.workItem.teamId}\u0000${target.workItem.id}`, counted]
     }))
     const countOpen = asked.countOpenChildren ?? getWorkItemOpenChildCount
-    const hiddenCounts = await Promise.all(hiddenItems.map(async (item): Promise<number | null | undefined> => {
+    const hiddenCounts = await Promise.all(hiddenItems.map(async (item): Promise<[string, number | null | undefined]> => {
+      const key = `${item.teamId}\u0000${item.workItemId}`
       const configuration = await readConfiguration(item.teamId)
       const policy = configuration?.parentCompletionPolicy ?? DEFAULT_WORK_ITEM_PARENT_COMPLETION_POLICY
-      if (policy !== 'warn') return undefined
+      if (policy !== 'warn') return [key, undefined]
       // The hidden line's type is unknown, so the status counts as completing unless every
       // workflow that has it says otherwise.
       const matching = configuration
         ? resolveWorkItemTypeWorkflowStatuses(configuration).filter((entry) => entry.status.id === workflowStatusId)
         : []
-      if (matching.length > 0 && matching.every((entry) => entry.status.category !== 'completed')) return undefined
+      if (matching.length > 0 && matching.every((entry) => entry.status.category !== 'completed')) return [key, undefined]
       try {
         const count = await countOpen(item.teamId, item.workItemId, accessToken)
-        return count === 0 ? undefined : count
+        return [key, count === 0 ? undefined : count]
       } catch {
-        return null
+        return [key, null]
       }
     }))
-    const open = [...counts, ...hiddenCounts].filter((count): count is number | null => count !== undefined)
-    if (open.length === 0) return true
-    return asked.confirm(open.reduce<number | null>((sum, count) => sum === null || count === null ? null : sum + count, 0))
+    const requestKey = applying
+    const accepted = requestKey === undefined ? undefined : views.accepted.get(requestKey)
+    const all = [...counts, ...hiddenCounts]
+    const open = all.flatMap(([, count]) => count === undefined ? [] : [count])
+    // A target asks again only with more open children than accepted, or with an unknown count
+    // where a known one was accepted.
+    const asks = accepted
+      ? all.some(([key, count]) => {
+        if (count === undefined) return false
+        const before = accepted.get(key)
+        if (count === null) return before !== null
+        return before !== null && count > (before ?? 0)
+      })
+      : open.length > 0
+    if (asks && !asked.confirm(open.reduce<number | null>((sum, count) => sum === null || count === null ? null : sum + count, 0))) {
+      return false
+    }
+    if (requestKey !== undefined) {
+      views.accepted.set(requestKey, new Map(all.map(([key, count]) => [key, count ?? 0])))
+    }
+    return true
   }
 
   const handlers = createBulkOperationHandlers({
@@ -246,6 +277,7 @@ export function createPlanBulkHandlers(
         }
       }
       let operation: BulkOperation
+      applying = requestKey
       try {
         operation = await handlers.apply(request, preview)
       } catch (error) {
@@ -254,6 +286,8 @@ export function createPlanBulkHandlers(
           else views.sent.delete(requestKey)
         }
         throw error
+      } finally {
+        applying = undefined
       }
       views.operations.set(requestKey, operation.id)
       return operation
