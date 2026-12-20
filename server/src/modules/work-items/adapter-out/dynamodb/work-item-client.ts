@@ -1145,6 +1145,8 @@ export type CreateTeamIssueRequestBody = PublicCreateTeamIssueRequestBody & {
  * @param teamId - Work Item Team identifier.
  * @param workItemId - Canonical Work Item identifier.
  * @param expectedRevision - Revision observed by the caller's strong read.
+ * @param expectedCreatedAt - Creation time observed by the read, when a Work Item deleted and
+ * created again with the same ID and revision must also fail the check.
  * @returns A DynamoDB condition check composable with a larger transaction.
  */
 export function createWorkItemRevisionConditionCheck(
@@ -1153,6 +1155,7 @@ export function createWorkItemRevisionConditionCheck(
   teamId: string,
   workItemId: string,
   expectedRevision: number,
+  expectedCreatedAt?: string,
 ): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
   const normalizedTableName = readRequiredString(tableName, 'Work Item table name is required.')
   const normalizedDirectoryId = readRequiredString(directoryId, 'Workspace ID is required.')
@@ -1172,8 +1175,18 @@ export function createWorkItemRevisionConditionCheck(
         directoryTeamId: createDirectoryTeamId(normalizedDirectoryId, normalizedTeamId),
         issueId: normalizedWorkItemId,
       },
-      ConditionExpression: 'revision = :expectedRevision',
-      ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
+      ...(expectedCreatedAt === undefined
+        ? {
+            ConditionExpression: 'revision = :expectedRevision',
+            ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
+          }
+        : {
+            ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+            ExpressionAttributeValues: {
+              ':expectedRevision': expectedRevision,
+              ':expectedCreatedAt': readRequiredString(expectedCreatedAt, 'Work Item creation time is required.'),
+            },
+          }),
     },
   }
 }
