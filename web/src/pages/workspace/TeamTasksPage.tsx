@@ -109,6 +109,7 @@ export function TeamTasksPage() {
     // The view's filters, "Include completed" among them, decide which lines show, so they are part
     // of what the plan shows. Columns and sorting are not, so a shared view's update to those keeps it.
     viewKey: `${createPlanScopeKey(scope)}\u0000${createPlanTaskViewRowsKey(taskView.definition)}`,
+    scopeKey: createPlanScopeKey(scope),
     t,
   })
   // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.
