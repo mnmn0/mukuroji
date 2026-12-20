@@ -592,12 +592,18 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   いったんこの版を deploy したあとで前の版へ戻すなら、`acceptNewRuns` を切るだけでは足りない。それが止めるのは
   Run の開始・再開・引き継ぎだけで、usage の受信（`POST /v1/agent-telemetry/v1/logs`）は `work-items:write` を
   持つ member から受け付け続け、offline だった exporter の再送も止まらないからである。受信そのものを止める手段は
-  この repository では Software factory の module を落とすことだけで（CDK の `softwareFactoryEnabled: false`、
-  API の Lambda の `SOFTWARE_FACTORY=disabled`）、そのとき `/api/v1/agent-telemetry/*` は認証の前に
+  2つある。範囲が狭いのは Software factory の module を落とすことで（CDK context の
+  `mukuroji:softwareFactory=false`）、そのとき `/api/v1/agent-telemetry/*` は認証の前に
   `503 SoftwareFactoryNotDeployed` を返すので、exporter が再送しても usage も receipt も保存されない
-  （`software-factory-middleware.ts`）。telemetry の受信だけを止める switch はなく、資格情報の失効は
-  上限のある Team の member 全員分を失効させないかぎり再送を止めない。module を落とすあいだは Web の Factory 画面も
-  開始・再開・引き継ぎも使えないので、切り戻しは環境を止めて行う作業になる。
+  （`software-factory-middleware.ts`）。API の Lambda の `SOFTWARE_FACTORY=disabled` を手で書き換えても、次の
+  CDK deploy が context から書き戻すので、前の版への切り替えとこの版へ戻す deploy のどちらでも context を
+  false のままにする。`mukuroji:agentAnalytics` を有効にした環境では Software factory を落とすと synth が失敗し、
+  agent analytics も外すと Firehose・Glue・Athena の resource が消えて分析用の bucket（RETAIN）が残り、戻しても
+  新しい bucket になる。その場合はもう1つの手段、runtime control（ADR 0034）の `read-only` か `disabled` を使う。
+  これは受信を含む POST を `503`（`Retry-After`）で断り、版の deploy に関係なく保たれるが、ほかの書き込みも
+  すべて止める。telemetry の受信だけを止める switch はなく、資格情報の失効は上限のある Team の member 全員分を
+  失効させないかぎり再送を止めない。どちらの手段でも Factory の開始・再開・引き継ぎは使えないので、切り戻しは
+  環境を止めて行う作業になる。
   順序は、受信を止める → この版が書いた receipt が TTL（8 日）で消えるのを待つ → 前の版へ切り替える →
   前の版のあいだも受信は止めたままにする → この版へ戻す → そのあとで受信を再開する、である。
   前の版のあいだに受信を戻すと、前の版が 99 bucket の区切りで receipt を書き、この版へ戻したあとの再送が
