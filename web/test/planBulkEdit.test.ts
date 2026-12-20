@@ -353,5 +353,44 @@ describe('createPlanBulkHandlers', () => {
     expect(asked).toEqual([2])
     expect(await failure(handlers.apply(changeRequest, preview))).toHaveProperty('message', 'The answer was lost.')
     expect(asked).toEqual([2])
+
+    // An unknown count the person accepted stays unknown, so a count still unreadable or now known
+    // does not ask again.
+    const unknownViews = createPlanBulkRequestViews()
+    unknownViews.previewed.set(`${preview.operationToken}\u0000${JSON.stringify(changeRequest)}`, 'team:core-team')
+    const counts: Array<() => Promise<number>> = [
+      async () => {
+        throw new Error('Unavailable')
+      },
+      async () => {
+        throw new Error('Unavailable')
+      },
+      async () => 4,
+    ]
+    const unknownAsked: Array<number | null> = []
+    const unknownHandlers = createPlanBulkHandlers({
+      accessToken: 'access-token',
+      guardEnterpriseSession: <Result>(pending: Promise<Result>): Promise<Result> => {
+        pending.catch(() => undefined)
+        return Promise.reject(new Error('The answer was lost.'))
+      },
+      parentCompletion: {
+        confirm: (openChildCount) => {
+          unknownAsked.push(openChildCount)
+          return true
+        },
+        countOpenChildren: () => (counts.shift() ?? (async () => 0))(),
+        loadConfiguration: async () => ({ ...agentSettingsConfigurationFixture, parentCompletionPolicy: 'warn' }),
+      },
+      refresh: async () => undefined,
+      rows: [shownRow],
+      t: translate,
+      viewKey: 'team:core-team',
+      scopeKey: 'team:core-team',
+    }, createMutationRequestRunner(), unknownViews)
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect(await failure(unknownHandlers.apply(changeRequest, preview))).toHaveProperty('message', 'The answer was lost.')
+    }
+    expect(unknownAsked).toEqual([null])
   })
 })
