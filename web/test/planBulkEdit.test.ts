@@ -242,5 +242,29 @@ describe('createPlanBulkHandlers', () => {
     const otherView = await failure(createAsking(completing.views, 'team:core-team\u0000all').apply(completing.changeRequest, preview))
     expect(otherView).toHaveProperty('message', translate('plan.bulk.otherView'))
     expect(asked).toEqual([2])
+
+    // Sent again once a filter hides the parent, its open children are still counted and asked about.
+    const resent = statusChange('done')
+    resent.views.sent.set(`${preview.operationToken}\u0000${JSON.stringify(resent.changeRequest)}`, new Set(['team:core-team']))
+    const hidden = createPlanBulkHandlers({
+      accessToken: 'access-token',
+      guardEnterpriseSession: (pending) => pending,
+      parentCompletion: {
+        confirm: (openChildCount) => {
+          asked.push(openChildCount)
+          return false
+        },
+        countOpenChildren: async () => 3,
+        loadConfiguration: async () => ({ ...agentSettingsConfigurationFixture, parentCompletionPolicy: 'warn' }),
+      },
+      refresh: async () => undefined,
+      rows: [],
+      t: translate,
+      viewKey: 'team:core-team\u0000all',
+      scopeKey: 'team:core-team',
+    }, createMutationRequestRunner(), resent.views)
+    const hiddenDeclined = await failure(hidden.apply(resent.changeRequest, preview))
+    expect(hiddenDeclined).toHaveProperty('message', translate('bulk.apply.cancelled'))
+    expect(asked).toEqual([2, 3])
   })
 })
