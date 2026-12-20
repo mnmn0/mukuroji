@@ -1364,3 +1364,47 @@ test('Issue #866: drops a calendar move when a reload makes the card read-only',
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
   expect(changes.previews).toHaveLength(0)
 })
+
+test('Issue #866: keeps the filters waiting until the saved view in the link is read', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const savedViews: SavedTaskView[] = [{
+    schemaVersion: 1,
+    id: 'build-view',
+    name: 'ビルド',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'build' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: false, isPersonalDefault: false, isTeamDefault: false, isProjectDefault: false },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }]
+  await mockTaskViews(page, savedViews)
+  let releaseViews: () => void = () => undefined
+  const viewsHeld = new Promise<void>((resolve) => {
+    releaseViews = resolve
+  })
+  await page.route((url) => url.pathname === '/api/task-views', async (route) => {
+    await viewsHeld
+    await route.fallback()
+  })
+  await page.goto('/teams/core-team/tasks?view=build-view')
+
+  // While the view is read, a change would replace its filters, so the filters and the completed switch wait.
+  const keyword = page.getByTestId('plan-filters').getByLabel('キーワード')
+  await expect(keyword).toBeDisabled()
+  await expect(page.getByTestId('plan-include-completed')).toBeDisabled()
+  releaseViews()
+  await expect(keyword).toBeEnabled()
+  await expect(keyword).toHaveValue('build')
+  await expect(page.getByTestId('plan-include-completed')).toBeEnabled()
+  await expect(page.getByTestId('plan-row')).toHaveCount(1)
+  await expect(page).toHaveURL(/view=build-view/u)
+})
