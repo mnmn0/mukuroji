@@ -1,10 +1,12 @@
-import type {
-  BulkOperation,
-  BulkOperationPreview,
-  BulkOperationRequest,
+import {
+  BULK_OPERATION_MAX_ITEMS,
+  type BulkOperation,
+  type BulkOperationPreview,
+  type BulkOperationRequest,
 } from '@mukuroji/contracts'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { MessageKey } from '../../shared/i18n/i18n'
+import { BulkOperationNotSentError, BulkOperationsApiError } from '../api/errors'
 import { BulkOperationResultPanel } from './BulkOperationResultPanel'
 import {
   bulkEditFields,
@@ -110,6 +112,24 @@ export type BulkOperationToolbarProps = {
   onUndo?: (operationId: string, operation?: BulkOperation) => Promise<BulkOperation>
   /** Checks the exact target before apply, retry, resume, or undo dispatch. */
   onBeforeMutation?: (context: BulkOperationMutationContext) => boolean
+  /**
+   * Keeps the preview of an apply whose answer never arrived, whatever is selected now, so the same
+   * request can be sent again and the server returns the operation it stored. While it is kept, no
+   * new preview replaces it and leaving the page asks first. Off by default: a failed apply is then
+   * offered only while the selection still matches it.
+   */
+  keepUnconfirmedApply?: boolean
+  /**
+   * Reports whether a kept request is on its way or an apply whose answer never arrived is kept,
+   * so the page can guard leaving it.
+   */
+  onUnconfirmedApplyChange?: (unconfirmed: boolean) => void
+  /**
+   * Asks before closing drops an apply whose answer never arrived; defaults to a browser dialog.
+   *
+   * @returns Whether to close anyway.
+   */
+  confirmDiscardUnconfirmedApply?: () => boolean
   /** Operation 更新後に selection と親 cache を同期します。 */
   onOperationComplete?: (operation: BulkOperation) => void
   /** Returns an applied operation to the exact canonical request that opened this toolbar. */
@@ -150,6 +170,9 @@ export function BulkOperationToolbar({
   onRetry,
   onUndo,
   onBeforeMutation,
+  keepUnconfirmedApply = false,
+  onUnconfirmedApplyChange,
+  confirmDiscardUnconfirmedApply,
   onOperationComplete,
   onTaskActionOperationComplete,
   onTaskActionMutationStart,
@@ -163,10 +186,10 @@ export function BulkOperationToolbar({
   const valueId = useId()
   const targetProjectId = useId()
   const selectAllRef = useRef<HTMLInputElement>(null)
-  const [action, setAction] = useState<BulkOperationToolbarAction>(
+  const [chosenAction, setAction] = useState<BulkOperationToolbarAction>(
     taskActionRequest?.actionId ?? 'edit',
   )
-  const [editField, setEditField] = useState<BulkEditField>(
+  const [chosenEditField, setEditField] = useState<BulkEditField>(
     taskActionRequest?.actionId === 'assign' ? 'assigneeUserId' : 'workflowStatusId',
   )
   const [editValue, setEditValue] = useState('')
@@ -176,6 +199,11 @@ export function BulkOperationToolbar({
   const [operation, setOperation] = useState<BulkOperation | undefined>(initialOperation)
   const [activeTaskActionRequest, setActiveTaskActionRequest] = useState(taskActionRequest)
   const [errorMessage, setErrorMessage] = useState<string>()
+  // An apply whose answer never arrived may have been saved. Where the surface keeps it, its preview
+  // stays offered whatever is selected now, so the same request can be sent again and the server
+  // can return the stored operation instead of the selection having to rebuild it.
+  const [unconfirmedApply, setUnconfirmedApply] = useState(false)
+  const unconfirmedNoteId = useId()
   const [busyState, setBusyState] = useState<
     'preview' | 'apply' | 'resume' | 'retry' | 'undo'
   >()
@@ -187,23 +215,63 @@ export function BulkOperationToolbar({
     visibleItems.every((item) => selectedKeySet.has(item.selectionKey))
   const someVisibleSelected = visibleItems.some((item) => selectedKeySet.has(item.selectionKey))
 
+  // Leaving the page would drop the only copy of a request that is on its way or whose answer never
+  // arrived, so the browser and the page ask first while one is kept. An apply, a resume, a retry,
+  // or an undo may each change Work Items on the server before its answer comes back.
+  const sendingKept = keepUnconfirmedApply && busyState !== undefined && busyState !== 'preview'
+  const guardingApply = unconfirmedApply || sendingKept
+  /**
+   * Keeps or drops the unconfirmed apply and tells the owning page whether to keep guarding it.
+   *
+   * @param next - Whether an apply whose answer never arrived is still kept.
+   */
+  const markUnconfirmedApply = useCallback((next: boolean) => {
+    setUnconfirmedApply(next)
+    onUnconfirmedApplyChange?.(next)
+  }, [onUnconfirmedApplyChange])
+  /** Tells the owning page that a kept request is on its way, before its answer can arrive. */
+  const markKeptSending = () => {
+    if (keepUnconfirmedApply) onUnconfirmedApplyChange?.(true)
+  }
+  /**
+   * Tells the owning page, once a kept retry or undo has settled, that only an unconfirmed apply
+   * still needs guarding; these requests leave the unconfirmed apply as it was.
+   */
+  const markKeptSettled = () => {
+    if (keepUnconfirmedApply) onUnconfirmedApplyChange?.(unconfirmedApply)
+  }
+  useEffect(() => {
+    if (!guardingApply) return undefined
+    /** Asks the browser to confirm leaving the page. */
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [guardingApply])
+
   useEffect(() => {
     if (selectAllRef.current) {
       selectAllRef.current.indeterminate = someVisibleSelected && !allVisibleSelected
     }
   }, [allVisibleSelected, someVisibleSelected])
 
+  // Moving is not offered without a Project to move to, so when the options run out, such as after
+  // the plan switches to the user's own lines, the toolbar falls back to editing.
+  const action: BulkOperationToolbarAction = chosenAction === 'move' && projectOptions.length === 0 ? 'edit' : chosenAction
+  const editField: BulkEditField = action === 'edit' && chosenEditField === 'assigneeUserId' ? 'workflowStatusId' : chosenEditField
+  // A target picked from options that are no longer offered, such as another Team's Project,
+  // is not sent.
+  const offeredMoveProjectId = projectOptions.some((project) => project.id === moveProjectId) ? moveProjectId : ''
   const request = createBulkOperationRequest(
     workspaceId,
     action,
     selectedItems,
     editField,
     editValue,
-    moveProjectId,
+    offeredMoveProjectId,
   )
   const isPreviewRequestCurrent = !previewedRequest ||
     isBulkOperationPreviewRequestCurrent(previewedRequest, request)
-  const activePreview = isPreviewRequestCurrent ? preview : undefined
+  const activePreview = isPreviewRequestCurrent || unconfirmedApply ? preview : undefined
   const requestReady = request !== undefined
   const mutationsAvailable = !readOnly && Boolean(onPreview && onApply)
 
@@ -212,10 +280,16 @@ export function BulkOperationToolbar({
     setPreviewedRequest(undefined)
     setOperation(undefined)
     setErrorMessage(undefined)
-  }, [])
+    markUnconfirmedApply(false)
+  }, [markUnconfirmedApply])
 
   /** Dismisses preview state and cancels an accepted action that has not applied. */
   const closeReview = useCallback(() => {
+    // Closing drops the only copy of an apply that may have been saved, so it is asked first.
+    if (unconfirmedApply) {
+      const discard = confirmDiscardUnconfirmedApply ?? (() => window.confirm(t('bulk.unconfirmedApply.discard')))
+      if (!discard()) return
+    }
     onTaskActionInterrupted?.({
       kind: 'cancelled',
       ...(activeTaskActionRequest
@@ -224,7 +298,7 @@ export function BulkOperationToolbar({
     })
     setActiveTaskActionRequest(undefined)
     resetReview()
-  }, [activeTaskActionRequest, onTaskActionInterrupted, resetReview])
+  }, [activeTaskActionRequest, confirmDiscardUnconfirmedApply, onTaskActionInterrupted, resetReview, t, unconfirmedApply])
 
   /** Activates one toolbar mode after its canonical entrance has been accepted. */
   const activateAction = useCallback((nextAction: BulkOperationToolbarAction) => {
@@ -269,7 +343,7 @@ export function BulkOperationToolbar({
   }
 
   const handlePreview = async () => {
-    if (!request || !requestReady || !onPreview) {
+    if (busyState !== undefined || !request || !requestReady || !onPreview) {
       return
     }
 
@@ -280,6 +354,7 @@ export function BulkOperationToolbar({
       setPreviewedRequest(request)
       setPreview(nextPreview)
       setOperation(undefined)
+      markUnconfirmedApply(false)
       if (!nextPreview.canApply && activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           kind: 'preview-rejected',
@@ -307,7 +382,7 @@ export function BulkOperationToolbar({
 
   /** Applies the preview after the owning surface approves the exact targets. */
   const handleApply = async () => {
-    if (!previewedRequest || !activePreview || !onApply) {
+    if (busyState !== undefined || !previewedRequest || !activePreview || !onApply) {
       return
     }
     if (onBeforeMutation && !onBeforeMutation({ kind: 'apply', request: previewedRequest })) return
@@ -322,10 +397,14 @@ export function BulkOperationToolbar({
     }
 
     setBusyState('apply')
+    markKeptSending()
     setErrorMessage(undefined)
     try {
       const nextOperation = await onApply(previewedRequest, activePreview)
       setOperation(nextOperation)
+      // A running answer may come from a concurrent send of the same request that has not settled
+      // yet; if that send stops, only sending this request again lets the server settle it.
+      markUnconfirmedApply(keepUnconfirmedApply && nextOperation.status === 'running')
       if (activeTaskActionRequest) {
         onTaskActionOperationComplete?.(activeTaskActionRequest, nextOperation)
         setActiveTaskActionRequest(undefined)
@@ -333,6 +412,14 @@ export function BulkOperationToolbar({
       onOperationComplete?.(nextOperation)
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
+      // A request refused before it was sent has no answer to wait for, so an earlier unconfirmed
+      // apply stays as it was. A first send the server refused was not saved. A re-send stays
+      // unconfirmed even when refused, as the server checks the session and permissions before it
+      // looks for a saved operation, so the first send may still have been saved. Any other
+      // failure may have been saved without its answer.
+      markUnconfirmedApply(error instanceof BulkOperationNotSentError
+        ? unconfirmedApply
+        : keepUnconfirmedApply && (unconfirmedApply || !isAnsweredRefusal(error)))
       if (activeTaskActionRequest) {
         onTaskActionInterrupted?.({
           error,
@@ -349,13 +436,14 @@ export function BulkOperationToolbar({
 
   /** Retries only the durable operation items approved by the owning surface. */
   const handleRetry = async () => {
-    if (!operation || !onRetry) {
+    if (busyState !== undefined || !operation || !onRetry) {
       return
     }
 
     if (onBeforeMutation && !onBeforeMutation({ kind: 'retry', operation })) return
 
     setBusyState('retry')
+    markKeptSending()
     setErrorMessage(undefined)
     try {
       const nextOperation = await onRetry(operation.id, operation)
@@ -365,25 +453,30 @@ export function BulkOperationToolbar({
       setErrorMessage(toBulkErrorMessage(error, t))
     } finally {
       setBusyState(undefined)
+      markKeptSettled()
     }
   }
 
   /** Resumes the current durable operation after the owning surface approves it. */
   const handleResume = async () => {
-    if (!operation || !previewedRequest || !preview || !onApply) {
+    if (busyState !== undefined || !operation || !previewedRequest || !preview || !onApply) {
       return
     }
 
     if (onBeforeMutation && !onBeforeMutation({ kind: 'resume', operation, request: previewedRequest })) return
 
     setBusyState('resume')
+    markKeptSending()
     setErrorMessage(undefined)
     try {
       const nextOperation = await onApply(previewedRequest, preview, operation)
       setOperation(nextOperation)
+      if (keepUnconfirmedApply) markUnconfirmedApply(nextOperation.status === 'running')
       onOperationComplete?.(nextOperation)
     } catch (error) {
       setErrorMessage(toBulkErrorMessage(error, t))
+      // A resume that failed leaves the unconfirmed apply as it was.
+      markKeptSettled()
     } finally {
       setBusyState(undefined)
     }
@@ -391,7 +484,7 @@ export function BulkOperationToolbar({
 
   /** Undoes the current durable operation after the owning surface approves it. */
   const handleUndo = async () => {
-    if (!operation || !onUndo) {
+    if (busyState !== undefined || !operation || !onUndo) {
       return
     }
     const undoToken = resolveBulkOperationTaskActionUndoToken(operation)
@@ -400,6 +493,7 @@ export function BulkOperationToolbar({
     if (onBeforeMutation && !onBeforeMutation({ kind: 'undo', operation })) return
 
     setBusyState('undo')
+    markKeptSending()
     setErrorMessage(undefined)
     try {
       const nextOperation = await onUndo(undoToken, operation)
@@ -409,6 +503,7 @@ export function BulkOperationToolbar({
       setErrorMessage(toBulkErrorMessage(error, t))
     } finally {
       setBusyState(undefined)
+      markKeptSettled()
     }
   }
 
@@ -433,7 +528,13 @@ export function BulkOperationToolbar({
         <span className="workbench-badge-primary" data-testid="bulk-selected-count">
           {t('bulk.selectedCount').replace('{count}', String(selectedItems.length))}
         </span>
-        {(['edit', 'move', 'assign', 'archive'] as const).map((candidate) => (
+        {selectedItems.length > BULK_OPERATION_MAX_ITEMS ? (
+          <p className="basis-full text-sm font-semibold text-fg-amber-800" data-testid="bulk-too-many" role="status">
+            {t('bulk.tooManySelected').replaceAll('{max}', String(BULK_OPERATION_MAX_ITEMS))}
+          </p>
+        ) : null}
+        {/* Moving needs a Project to move to, so it is not offered when there is none. */}
+        {(['edit', 'move', 'assign', 'archive'] as const).filter((candidate) => candidate !== 'move' || projectOptions.length > 0).map((candidate) => (
           <button
             aria-pressed={action === candidate}
             className={`min-h-9 max-[720px]:min-h-11 rounded-md border px-3 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${selectedItems.length === 0 ? 'max-[760px]:hidden' : ''} ${
@@ -442,7 +543,7 @@ export function BulkOperationToolbar({
                 : 'border-[var(--workbench-border)] bg-surface text-[var(--workbench-text)] hover:border-[var(--workbench-primary)]'
             }`}
             disabled={
-              !mutationsAvailable || selectedItems.length === 0 || busyState !== undefined
+              !mutationsAvailable || selectedItems.length === 0 || busyState !== undefined || unconfirmedApply
             }
             key={candidate}
             onClick={() => void selectAction(candidate)}
@@ -460,7 +561,13 @@ export function BulkOperationToolbar({
       ) : selectedItems.length === 0 ? (
         <p className="mt-2 text-sm font-medium text-[var(--workbench-muted)] max-[760px]:hidden">{t('bulk.noSelection')}</p>
       ) : (
-        <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-[var(--workbench-border)] pt-3">
+        // While a request is being sent, or an apply's answer is unknown, the request is the only
+        // copy, so the controls that would replace it stay disabled until it settles, is sent again,
+        // or is closed.
+        <fieldset
+          className="mt-3 flex min-w-0 flex-wrap items-end gap-3 border-t border-[var(--workbench-border)] pt-3"
+          disabled={unconfirmedApply || busyState !== undefined}
+        >
           {action === 'edit' ? (
             <>
               <label className="grid min-w-48 gap-1 text-xs font-semibold text-[var(--workbench-muted)]" htmlFor={fieldId}>
@@ -539,7 +646,7 @@ export function BulkOperationToolbar({
                   setMoveProjectId(event.target.value)
                   resetReview()
                 }}
-                value={moveProjectId}
+                value={offeredMoveProjectId}
               >
                 <option value="">{t('bulk.move.targetPlaceholder')}</option>
                 {projectOptions.map((project) => (
@@ -555,14 +662,21 @@ export function BulkOperationToolbar({
           ) : null}
           <button
             className="workbench-button-primary h-9 px-4 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!requestReady || busyState !== undefined}
+            aria-describedby={unconfirmedApply ? unconfirmedNoteId : undefined}
+            disabled={!requestReady || busyState !== undefined || unconfirmedApply}
             onClick={() => void handlePreview()}
             type="button"
           >
             {t(busyState === 'preview' ? 'bulk.previewing' : 'bulk.preview')}
           </button>
-        </div>
+        </fieldset>
       )}
+
+      {unconfirmedApply ? (
+        <p className="text-sm font-semibold text-fg-amber-800" data-testid="bulk-unconfirmed-apply" id={unconfirmedNoteId}>
+          {t(operation?.status === 'running' ? 'bulk.unconfirmedRunning' : 'bulk.unconfirmedApply')}
+        </p>
+      ) : null}
 
       {activePreview || operation || errorMessage ? (
         <BulkOperationResultPanel
@@ -575,8 +689,17 @@ export function BulkOperationToolbar({
           preview={activePreview}
           t={t}
           onApply={activePreview && onApply ? () => void handleApply() : undefined}
+          // While a kept request is on its way, closing would drop the result it may bring back and
+          // the request it may need to send again.
+          closeDisabled={sendingKept}
+          // A read-only toolbar keeps its result to show, but sends nothing from it. One request is
+          // sent at a time, so a preview's answer cannot settle or replace an apply still on its way.
+          actionsDisabled={readOnly || busyState !== undefined}
           onClose={closeReview}
           onResume={operation && previewedRequest && preview && onApply
+            ? () => void handleResume()
+            : undefined}
+          onConfirmRunning={keepUnconfirmedApply && operation && previewedRequest && preview && onApply
             ? () => void handleResume()
             : undefined}
           onRetry={operation && onRetry ? () => void handleRetry() : undefined}
@@ -595,7 +718,8 @@ function createBulkOperationRequest(
   editValue: string,
   moveProjectId: string,
 ): BulkOperationRequest | undefined {
-  if (selectedItems.length === 0) {
+  // The server takes at most this many Work Items in one change, so a larger selection is not sent.
+  if (selectedItems.length === 0 || selectedItems.length > BULK_OPERATION_MAX_ITEMS) {
     return undefined
   }
 
@@ -656,6 +780,20 @@ function resolveBulkOperationActionLabel(
   if (action === 'edit') return t('bulk.action.edit')
   if (action === 'move') return t('bulk.action.move')
   return t('bulk.action.archive')
+}
+
+/**
+ * Tells whether the server answered a request with a refusal, such as a stale revision, so that
+ * the request was not saved; a server failure or a lost connection is not one.
+ *
+ * @param error - Error the request failed with.
+ * @returns Whether the server refused the request.
+ */
+function isAnsweredRefusal(error: unknown): boolean {
+  // A revision conflict can come after the operation was created, when another send of the same
+  // apply resumed it, so it does not show that nothing was saved.
+  return error instanceof BulkOperationsApiError && error.status >= 400 && error.status < 500 &&
+    error.code !== 'BulkOperationRevisionConflict'
 }
 
 function toBulkErrorMessage(error: unknown, t: (key: MessageKey) => string) {

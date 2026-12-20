@@ -1,14 +1,23 @@
 import type {
+  BulkOperation,
   CanonicalWorkItem,
   WorkItemScheduleChangePreview,
   WorkItemScheduleOperation,
   WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
+import {
+  createBulkItemIdentity,
+  updateBulkItemSelection,
+  type BulkOperationSelection,
+} from '../../../bulk-operations/model/bulkOperation'
+import type { PlanBulkHandlers } from '../mutations/usePlanBulkEdit'
+import { BulkOperationToolbar, type BulkOperationProjectOption } from '../../../bulk-operations/ui/BulkOperationToolbar'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import {
   countDaysBetween,
+  createPlanScopeKey,
   placePlanBar,
   planScopeKinds,
   resolvePlanWindow,
@@ -19,6 +28,7 @@ import {
   type PlanRowsState,
   type PlanScopeKind,
 } from '../model/planRows'
+import { releaseFinishedPlanBulkSelection, type PlanBulkSelection } from '../model/planBulkSelection'
 import {
   applyPlanBarDraft,
   canResizePlanBar,
@@ -43,6 +53,24 @@ export type PlanProjectOption = {
   id: string
   /** Project name. */
   name: string
+}
+
+/** Bulk changes to the selected lines of the plan: status, priority, assignee, Project, or archive. */
+export type PlanBulkEdit = {
+  /** Workspace the bulk requests are scoped to. */
+  workspaceId: string
+  /** Preview, apply, retry, and undo of a bulk operation. */
+  handlers: PlanBulkHandlers
+  /** Projects the selected lines can be moved to; none hides the move. */
+  projectOptions: readonly BulkOperationProjectOption[]
+  /** Reports whether an apply whose answer never arrived is kept, so the page can guard leaving it. */
+  onUnconfirmedApplyChange?: (unconfirmed: boolean) => void
+  /**
+   * Whether the viewer may change Work Items now; defaults to `true`. A page keeps the bulk edit
+   * with `false` while an apply's answer is unknown and the viewer has lost the right to edit, so
+   * the request is still there to send again once the right comes back.
+   */
+  writable?: boolean
 }
 
 /** Props of {@link PlanView}. */
@@ -72,6 +100,11 @@ export type PlanViewProps = {
    * bars are drawn only.
    */
   scheduleChange?: PlanScheduleChange
+  /**
+   * Selects lines with a checkbox and changes them together, with a server preview first; without
+   * it the lines have no checkbox.
+   */
+  bulkEdit?: PlanBulkEdit
   /** Whether the plan is drawn on a timeline or on a month calendar; the timeline when omitted. */
   layout?: PlanLayout
   /** Switches the layout; without it the layout switch is hidden. */
@@ -106,6 +139,7 @@ export function PlanView({
   onCreate,
   describeWorkItem,
   scheduleChange,
+  bulkEdit,
   layout = 'timeline',
   onLayoutChange,
   weekStartDay = 1,
@@ -135,8 +169,12 @@ export function PlanView({
    */
   const focusAfterReview = useRef<{ rowKey: string; keepWhileReloading: boolean; operation: WorkItemScheduleOperation } | undefined>(undefined)
   const reviewing = pending !== undefined
-  const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
+  const scopeKey = createPlanScopeKey(scope)
   const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
+  const [bulkSelection, setBulkSelection] = useState<PlanBulkSelection>({ scopeVisit: 0, items: [] })
+  const selectedItems = bulkSelection.items
+  /** Last result reported for each bulk operation, so a retry or undo releases only what it changed. */
+  const reportedBulkOperations = useRef(new Map<string, BulkOperation>())
 
   // A change belongs to the scope it was made in: switching the scope drops it, so a late preview
   // of the old scope can never be confirmed in the new one.
@@ -144,12 +182,38 @@ export function PlanView({
     setEditedScopeKey(scopeKey)
     setDraft(undefined)
     setPending(undefined)
+    setBulkSelection((current) => ({ scopeVisit: current.scopeVisit + 1, items: [] }))
   }
 
   // A change is made against the dates the bar had when it began: if a reload brings another
   // version of the Work Item, the change is dropped rather than moved onto the new dates.
   if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision)) {
     setDraft(undefined)
+  }
+
+  // A selected line keeps the revision it had when it was selected, so a change someone else made
+  // since then is reported as a conflict instead of being overwritten. Lines that left the plan are
+  // not sent.
+  const visibleBulkItems = useMemo(() => plan.rows.map(createPlanBulkSelection), [plan.rows])
+  const selectedBulkItems = useMemo(() => {
+    const shown = new Set(visibleBulkItems.map((item) => item.selectionKey))
+    return selectedItems.filter((item) => shown.has(item.selectionKey))
+  }, [selectedItems, visibleBulkItems])
+  const selectedKeys = useMemo(() => new Set(selectedItems.map((item) => item.selectionKey)), [selectedItems])
+  const bulkWritable = bulkEdit?.writable ?? true
+  const bulkSelectable = Boolean(bulkEdit) && bulkWritable && layout === 'timeline'
+
+  /**
+   * Selects or clears lines for a bulk change.
+   *
+   * @param keys - Selection keys of the lines.
+   * @param selected - Whether they become selected.
+   */
+  const changeBulkSelection = (keys: string[], selected: boolean) => {
+    setBulkSelection((current) => ({
+      scopeVisit: current.scopeVisit,
+      items: updateBulkItemSelection([...current.items], visibleBulkItems, keys, selected),
+    }))
   }
 
   // Focus moves into the review when it opens.
@@ -370,6 +434,42 @@ export function PlanView({
           {t('plan.annotationsLoading')}
         </p>
       ) : null}
+      {/*
+        The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope
+        changes, so a sent change keeps its result, retry and undo; the calendar only hides it, as
+        its lines have no checkboxes. A preview of the old scope cannot be applied, as the new
+        scope starts with no lines selected and only lines on the plan are sent.
+      */}
+      {bulkEdit ? (
+        <div className={layout === 'timeline' ? undefined : 'hidden'} data-testid="plan-bulk-toolbar">
+        <BulkOperationToolbar
+          onApply={bulkEdit.handlers.apply}
+          // Apply, retry, resume and undo all report here. The visit is the one this toolbar was
+          // drawn in, so a late completion from a scope the user has left, even one they have
+          // since come back to, does not touch the selection made after it.
+          onOperationComplete={(operation) => {
+            const previous = reportedBulkOperations.current.get(operation.id)
+            reportedBulkOperations.current.set(operation.id, operation)
+            setBulkSelection((current) => releaseFinishedPlanBulkSelection(current, bulkSelection.scopeVisit, operation, previous))
+          }}
+          onPreview={bulkEdit.handlers.preview}
+          onRetry={bulkEdit.handlers.retry}
+          onUndo={bulkEdit.handlers.undo}
+          onVisibleSelectionChange={changeBulkSelection}
+          projectOptions={[...bulkEdit.projectOptions]}
+          // A schedule change under review owns the Work Items' revisions until it closes, so no bulk
+          // change is sent meanwhile, not even from a preview opened before the review.
+          keepUnconfirmedApply
+          onUnconfirmedApplyChange={bulkEdit.onUnconfirmedApplyChange}
+          onBeforeMutation={() => !reviewing && bulkWritable}
+          readOnly={reviewing || !bulkWritable}
+          selectedItems={selectedBulkItems}
+          t={t}
+          visibleItems={visibleBulkItems}
+          workspaceId={bulkEdit.workspaceId}
+        />
+        </div>
+      ) : null}
       {plan.error ? (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-4 py-2 text-app-meta text-[var(--workbench-danger)]"
@@ -404,7 +504,7 @@ export function PlanView({
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
             aria-hidden="true"
-            className="grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] px-3 py-2 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden"
+            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14' : 'ps-3'}`}
           >
             <span>{t('plan.column.wbs')}</span>
             <span>{t('plan.column.title')}</span>
@@ -418,7 +518,21 @@ export function PlanView({
               const editable = Boolean(scheduleChange && row.planned && !pending)
               return (
                 // The scope is part of the key, so a drag begun in another scope never carries over.
-                <li className="border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
+                <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
+                  {bulkSelectable ? (
+                    <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center">
+                      <input
+                        aria-label={`${t('bulk.selectItem')}: ${row.workItem.title}`}
+                        checked={selectedKeys.has(createBulkItemIdentity(row.workItem.teamId, row.workItem.id))}
+                        className="h-4 w-4"
+                        data-testid="plan-row-select"
+                        disabled={reviewing}
+                        onChange={(event) => changeBulkSelection([createBulkItemIdentity(row.workItem.teamId, row.workItem.id)], event.target.checked)}
+                        type="checkbox"
+                      />
+                    </label>
+                  ) : null}
+                  <div className="min-w-0 flex-1">
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
@@ -434,6 +548,7 @@ export function PlanView({
                       },
                     } : {})}
                   />
+                  </div>
                 </li>
               )
             })}
@@ -442,6 +557,22 @@ export function PlanView({
       )}
     </section>
   )
+}
+
+/**
+ * Describes one plan line for the bulk toolbar.
+ *
+ * @param row - Plan line.
+ * @returns The line's bulk target at the revision shown.
+ */
+function createPlanBulkSelection(row: PlanRow): BulkOperationSelection {
+  return {
+    expectedRevision: row.workItem.revision,
+    label: row.workItem.title,
+    selectionKey: createBulkItemIdentity(row.workItem.teamId, row.workItem.id),
+    teamId: row.workItem.teamId,
+    workItemId: row.workItem.id,
+  }
 }
 
 /** Bar editing of one plan line. */
