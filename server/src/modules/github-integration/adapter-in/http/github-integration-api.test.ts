@@ -64,6 +64,7 @@ function installGitHub(configured: boolean): {
       store,
       credentials,
       gateway,
+      dispatcher: new GitHubAppHttpGateway(credentials),
       queue,
       activity: { store: activity, gateway: new GitHubAppHttpGateway(credentials) },
     },

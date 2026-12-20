@@ -24,6 +24,7 @@ ApiFunction ── TransactWriteItems ──▶ DynamoDB（業務 table ＋ Audi
 EventBridge（毎分）→ ScheduledJobsFunction（Automation・Triage・Agent Run・Slack・Analytics・通知）
 
 Coding agent ── stdio ── MCP server（mcp.mjs）── HTTPS ──▶ Public API（/api/v1）
+ApiFunction ── HTTPS（GitHub App の installation token）──▶ GitHub repository_dispatch ──▶ GitHub Actions の coding agent（同じ MCP で Public API へ）
 ```
 
 - AWS 上の CloudFormation stack は `Mukuroji` の1つだけです（`cdk/bin/cdk.ts`、`cdk/lib/stacks/mukuroji-stack.ts`）。

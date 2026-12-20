@@ -48,6 +48,21 @@ export {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from './domain/agent-run'
 export {
+  AGENT_DISPATCH_EVENT_TYPE,
+  AGENT_DISPATCH_RUNTIME,
+  AgentDispatchError,
+  createAgentDispatch,
+  createAgentDispatchBlockedError,
+  decideAgentDispatchBlock,
+  deriveAgentDispatchId,
+  isAgentDispatchPending,
+  isWorkItemReadyForAgentRun,
+  toAgentRunDispatch,
+  type AgentDispatchErrorCode,
+  type AgentDispatchFacts,
+  type StoredAgentDispatch,
+} from './domain/agent-dispatch'
+export {
   calculateFactoryAnalytics,
   classifyAgentRunOutcomes,
   selectLatestVerifiedPullRequests,
