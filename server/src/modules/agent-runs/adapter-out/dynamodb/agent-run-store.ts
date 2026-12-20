@@ -798,9 +798,34 @@ export interface AgentRunStore {
    * @param report - Report numbered `run.reportCount + 1`, created at `now`.
    * @param now - Report time the lease is renewed from.
    * @returns Run update conditioned on the run still being active for the same instance and report
-   * count with no newer heartbeat, the check that the run still holds its claim, and the report put.
+   * count with no newer heartbeat, the check that the run still holds its claim, the report put, and,
+   * for a report that names a pull request, the update of the Work Item's pull request report generation.
    */
   createReportItems(run: StoredAgentRun, report: StoredAgentRunReport, now: Date): AgentRunTransactItem[]
+  /**
+   * Reads how many reports named a pull request on a Work Item, with a strongly consistent read. A
+   * completion Gate reads it before the reports, so a report written after the Gate read them changes
+   * it (ADR 0146).
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @returns The generation, `0` when no report named a pull request.
+   */
+  getPullRequestReportGeneration(directoryId: string, teamId: string, workItemId: string): Promise<number>
+  /**
+   * Builds a check that no report named a pull request on a Work Item since its generation was read.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param generation - Generation as read.
+   * @returns ConditionCheck on the generation row.
+   */
+  createPullRequestReportGenerationCheck(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: number,
+  ): AgentRunTransactItem
   /**
    * Builds the write that records a person's answer on a `blocker` or `handoff` report. It fails when
    * the report is gone or its answer changed since it was read, so two people never overwrite each
@@ -926,6 +951,16 @@ export function claimRecordKey(workItemId: string): string {
  */
 export function latestRunRecordKey(workItemId: string): string {
   return `agent-run-latest#${workItemId}`
+}
+
+/**
+ * Builds the key of the row that counts a Work Item's reports naming a pull request.
+ *
+ * @param workItemId - Work Item ID.
+ * @returns Sort key.
+ */
+export function pullRequestReportGenerationRecordKey(workItemId: string): string {
+  return `agent-run-pr-reports#${workItemId}`
 }
 
 /**
@@ -3399,7 +3434,74 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           ConditionExpression: 'attribute_not_exists(recordKey)',
         },
       },
+      ...(report.artifacts.some((artifact) => artifact.type === 'pull-request')
+        ? [{
+            // A completion Gate commits only while this generation is the one it read (ADR 0146).
+            Update: {
+              TableName: this.#tableName,
+              Key: { directoryTeamId: partition, recordKey: pullRequestReportGenerationRecordKey(run.workItemId) },
+              UpdateExpression: 'SET #entityType = :entityType, #workspaceId = :workspaceId, #workItemId = :workItemId ADD #generation :one',
+              ExpressionAttributeNames: {
+                '#entityType': 'entityType',
+                '#workspaceId': 'workspaceId',
+                '#workItemId': 'workItemId',
+                '#generation': 'generation',
+              },
+              ExpressionAttributeValues: {
+                ':entityType': 'agent-run-pr-reports',
+                ':workspaceId': run.directoryId,
+                ':workItemId': run.workItemId,
+                ':one': 1,
+              },
+            },
+          }]
+        : []),
     ]
+  }
+
+  /** @inheritdoc */
+  async getPullRequestReportGeneration(directoryId: string, teamId: string, workItemId: string): Promise<number> {
+    const response = await this.#client.send(new GetCommand({
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: pullRequestReportGenerationRecordKey(workItemId) },
+      ConsistentRead: true,
+    }))
+    const item = response.Item
+    if (item === undefined) return 0
+    if (item.entityType !== 'agent-run-pr-reports' || item.workItemId !== workItemId || item.workspaceId !== directoryId) {
+      throw createAgentRunIntegrityError()
+    }
+    const generation = storedInteger(item, 'generation')
+    if (generation < 1) throw createAgentRunIntegrityError()
+    return generation
+  }
+
+  /** @inheritdoc */
+  createPullRequestReportGenerationCheck(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: number,
+  ): AgentRunTransactItem {
+    const Key = { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: pullRequestReportGenerationRecordKey(workItemId) }
+    return generation === 0
+      ? {
+          ConditionCheck: {
+            TableName: this.#tableName,
+            Key,
+            ConditionExpression: 'attribute_not_exists(#recordKey)',
+            ExpressionAttributeNames: { '#recordKey': 'recordKey' },
+          },
+        }
+      : {
+          ConditionCheck: {
+            TableName: this.#tableName,
+            Key,
+            ConditionExpression: '#generation = :generation',
+            ExpressionAttributeNames: { '#generation': 'generation' },
+            ExpressionAttributeValues: { ':generation': generation },
+          },
+        }
   }
 
   /** @inheritdoc */

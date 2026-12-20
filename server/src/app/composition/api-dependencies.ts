@@ -62,6 +62,7 @@ import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
 import {
   createCanonicalPublicAgentRunService,
   createCanonicalPublicWorkItemService,
+  requireConfiguredConnectorSyncEngine,
   shouldEnableWorkspaceSearchProjection,
   testEnterpriseIdentityProviderConnection,
 } from '../../api/api-router'
@@ -289,6 +290,8 @@ import {
 import { createGoogleCalendarPorts, LOCAL_DEVELOPMENT_CALENDAR_CREDENTIAL_KEY, type GoogleCalendarPorts } from './google-calendar-ports'
 import { createConfiguredAuditExportService } from './audit-export'
 import { listTeamWorkItemEffort } from '../../api/shared/work-item-effort'
+import { createConnectorPullRequestStatusReader } from '../../api/shared/agent-run-artifact-status-access'
+import { developerPlatformDependencies } from '../../api/shared/app-dependencies'
 
 /**
  * Projects shared idempotency reservation and transaction-completion capabilities
@@ -844,6 +847,10 @@ export function createProductionWorkItemDependencies(
       createDynamoDbDocumentClient(),
       loadServerConfig().environment.AGENT_RUNS_TABLE_NAME ?? 'mukuroji-agent-runs-local',
     ),
+    pullRequestStatusReader: createConnectorPullRequestStatusReader({
+      listConnectors: (workspaceId) => developerPlatformDependencies.connectors.listConnectors(workspaceId),
+      getEngine: requireConfiguredConnectorSyncEngine,
+    }),
     focusState: createFocusStateClient(),
     workspaceSearch: new DynamoDbWorkspaceSearchClient(),
     documents: new DynamoDbDocumentsClient(),
@@ -2284,6 +2291,8 @@ export function createTestAppDependencies(): AppDependencies {
       agentRunUsage: new InMemoryAgentRunUsageStore(),
       agentTelemetryAnalytics: disabledAgentTelemetryAnalyticsSink,
       agentRunArtifactStatuses: new InMemoryAgentRunArtifactStatusStore(),
+      // Tests never reach a provider; a test that needs pull request states overrides this reader.
+      pullRequestStatusReader: async () => ({ kind: 'unverified', reason: 'no-connector' }),
       requestIntake,
     },
     automation,
@@ -2394,6 +2403,7 @@ export function overrideAppDependencies(
       ...(overrides.agentRunUsage ? { agentRunUsage: overrides.agentRunUsage } : {}),
       ...(overrides.agentTelemetryAnalytics ? { agentTelemetryAnalytics: overrides.agentTelemetryAnalytics } : {}),
       ...(overrides.agentRunArtifactStatuses ? { agentRunArtifactStatuses: overrides.agentRunArtifactStatuses } : {}),
+      ...(overrides.pullRequestStatusReader ? { pullRequestStatusReader: overrides.pullRequestStatusReader } : {}),
       ...(overrides.focusState ? { focusState: overrides.focusState } : {}),
       ...(overrides.workspaceSearch
         ? { workspaceSearch: overrides.workspaceSearch }
