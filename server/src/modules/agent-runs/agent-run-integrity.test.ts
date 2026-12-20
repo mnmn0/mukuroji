@@ -342,7 +342,7 @@ describe('checkAgentRunPartition', () => {
     const result = checkAgentRunPartition(team, [...healthyRows(), dispatchRow, claimRow])
     expect(result.findings).toEqual([])
     expect(result.counts.dispatches).toBe(2)
-    expect(result.counts.rows).toBe(17)
+    expect(result.counts.rows).toBe(18)
   })
 
   test('accepts pull request artifact status and refresh rows, and checks them against their keys', () => {
