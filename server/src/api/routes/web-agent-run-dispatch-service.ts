@@ -1,6 +1,7 @@
 import {
   hasWorkItemAcceptanceCriteria,
   isProjectAgentRuntimeAllowed,
+  isWorkItemOriginUnreviewed,
   parseCreateAgentRunDispatchRequest,
   type AgentRunDispatchOptionsResponse,
   type AgentRunDispatchRepository,
@@ -1265,11 +1266,13 @@ async function readAgentDispatchContext(
       runtimeAllowed: policy === undefined || isProjectAgentRuntimeAllowed(policy, AGENT_DISPATCH_RUNTIME),
       activeRun: claim !== undefined,
       // An archived Work Item is out of the plan; its revision fences an archive that races the dispatch.
+      // External text nobody checked is not ready while the Team requires a check, as start_task
+      // would refuse it (ADR 0148); the revision also fences a check that races the dispatch.
       ready: issue.archivedAt === undefined && isWorkItemReadyForAgentRun({
         statusCategory: issue.statusCategory,
         ...(issue.workflowStatusId === undefined ? {} : { workflowStatusId: issue.workflowStatusId }),
         hasAcceptanceCriteria: hasWorkItemAcceptanceCriteria(issue, settings.acceptanceCriteriaFieldId),
-      }, settings),
+      }, settings) && !(settings.requireOriginReview && isWorkItemOriginUnreviewed(issue.origin)),
       dispatchPending: isAgentDispatchPending(dispatchClaim, now),
     },
     links: candidates,
