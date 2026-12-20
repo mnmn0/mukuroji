@@ -54,7 +54,7 @@ import type { StoredAgentDispatch, StoredAgentDispatchClaim } from '../../domain
 import {
   agentDispatchClaimRecordKey,
   agentDispatchRecordKey,
-  createAgentDispatchExchangeItem,
+  createAgentDispatchExchangeItems,
   createAgentDispatchFailureItems,
   createAgentDispatchRepositoryItems,
   createAgentDispatchSentItems,
@@ -441,12 +441,13 @@ export interface AgentRunStore {
    */
   createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[]
   /**
-   * Builds the write that consumes a dispatch once for the agent's credential.
+   * Builds the writes that consume a dispatch once for the agent's credential.
    * @param dispatch - Dispatch as read.
    * @param now - Exchange time.
-   * @returns The state update conditioned on the dispatch still being `dispatched` before its deadline.
+   * @returns The state update conditioned on the dispatch still being `dispatched` before its
+   *   deadline, then a check that the Work Item's claim still names this reservation.
    */
-  createDispatchExchangeItem(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem
+  createDispatchExchangeItems(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem[]
   /**
    * Builds the write that marks a dispatch GitHub took as `dispatched`, with the name the event went to.
    * @param dispatch - Dispatch as recorded.
@@ -2566,8 +2567,8 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  createDispatchExchangeItem(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem {
-    return createAgentDispatchExchangeItem(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, now)
+  createDispatchExchangeItems(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem[] {
+    return createAgentDispatchExchangeItems(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, now)
   }
 
   /** @inheritdoc */

@@ -5115,12 +5115,10 @@ describe('personal credential policy guard', () => {
   test('writes a key only in the transaction that checks the other modules\' rows the caller fenced it on', async () => {
     const memory = createMemoryDocumentClient()
     const workItemCheck = {
-      ConditionCheck: {
-        TableName: 'WorkItemsTable',
-        Key: { directoryTeamId: 'workspace-fence#team-1', issueId: 'task-1' },
-        ConditionExpression: 'revision = :expectedRevision',
-        ExpressionAttributeValues: { ':expectedRevision': 2 },
-      },
+      tableName: 'WorkItemsTable',
+      key: { directoryTeamId: 'workspace-fence#team-1', issueId: 'task-1' },
+      conditionExpression: 'revision = :expectedRevision',
+      expressionAttributeValues: { ':expectedRevision': 2 },
     }
     let workItemChanged = false
     const sent: unknown[][] = []
@@ -5161,6 +5159,12 @@ describe('personal credential policy guard', () => {
       updatedByUserId: 'admin-1',
       input: { selfIssuanceEnabled: true },
     })
+    /**
+     * Issues a personal key fenced on the Work Item row.
+     *
+     * @param name - Key name.
+     * @returns The issued key.
+     */
     const issue = (name: string) => client.createApiKey({
       workspaceId: 'workspace-fence',
       createdByUserId: 'member-1',
@@ -5170,7 +5174,14 @@ describe('personal credential policy guard', () => {
     })
 
     const issued = await issue('Work Item unchanged')
-    expect(sent.at(-1)).toContainEqual(workItemCheck)
+    expect(sent.at(-1)).toContainEqual({
+      ConditionCheck: {
+        TableName: 'WorkItemsTable',
+        Key: { directoryTeamId: 'workspace-fence#team-1', issueId: 'task-1' },
+        ConditionExpression: 'revision = :expectedRevision',
+        ExpressionAttributeValues: { ':expectedRevision': 2 },
+      },
+    })
     workItemChanged = true
     await expect(issue('Work Item changed')).rejects.toMatchObject({
       status: 409,

@@ -25,9 +25,11 @@ import {
 import {
   DeveloperPlatformError,
   decidePersonalCredentialIssuance,
+  type ExternalCredentialConditionCheck,
   type PersonalCredentialEligibility,
 } from '../../modules/developer-platform'
 import { PublicApiServiceError } from '../../modules/developer-platform/public-api'
+import { normalizeProjectMemberKey } from '../../modules/directory'
 import type { GitHubActionsTokenClaims } from '../../modules/github-integration'
 import {
   createTeamIssueAuditEntityId,
@@ -41,6 +43,7 @@ import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { developerPlatformDependencies, workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { resolveWorkspaceMemberPrincipal } from '../shared/developer-platform-access'
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
+import { createEnterpriseAuthorizationConditionChecks, type WorkspacePrincipal } from '../shared/project-access'
 import { getTeamIssuesTableName } from '../shared/work-item-access'
 
 /** Largest exchange body read; `{ teamId, dispatchId }` needs well under this. */
@@ -115,9 +118,11 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
     claims,
   )
   try {
-    await store.commit([store.createDispatchExchangeItem(dispatch, now), ...(auditPut ? [auditPut] : [])], 1)
+    const exchangeItems = store.createDispatchExchangeItems(dispatch, now)
+    await store.commit([...exchangeItems, ...(auditPut ? [auditPut] : [])], exchangeItems.length)
   } catch (error) {
-    // A concurrent exchange or the deadline won the race; the read above saw an older state.
+    // A concurrent exchange, the deadline, or another dispatch that took the expired claim won the
+    // race; the read above saw an older state.
     if (error instanceof AgentRunError && error.reason === 'agent_run_not_active') {
       throw createAgentDispatchExchangeRejectedError('not-dispatched')
     }
@@ -126,9 +131,10 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
 
   // The dispatch is consumed from here on: a refusal below leaves it exchanged, and the member
   // dispatches the Work Item again.
-  const issue = await requireDispatcherMayReceiveCredential(dispatch)
+  const checked = await requireDispatcherMayReceiveCredential(dispatch)
+  const issue = checked.issue
   const expiresAt = new Date(now.getTime() + AGENT_DISPATCH_CREDENTIAL_HOURS * 3_600_000).toISOString()
-  const issued = await issuePersonalApiKey(dispatch, issue, expiresAt)
+  const issued = await issuePersonalApiKey(dispatch, checked, expiresAt)
   const projectId = issue.assignedProjectId
   return {
     token: issued.secret,
@@ -182,15 +188,23 @@ function readExchangeRequest(body: Uint8Array): ExchangeAgentRunDispatchRequest 
   }
 }
 
+/** What the checks before the key write read, which the write is fenced on. */
+type DispatcherCredentialCheck = {
+  /** Work Item as read. */
+  issue: TeamIssueResponseItem
+  /** Dispatcher's access as resolved. */
+  principal: WorkspacePrincipal
+}
+
 /**
  * Re-checks, after the dispatch is consumed, that the dispatcher is still an active member, still
  * the Work Item's assignee, and may still issue personal API keys.
  *
  * @param dispatch - Consumed dispatch.
- * @returns The Work Item as read now.
+ * @returns The Work Item and the dispatcher's access as read now.
  * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` naming the first check that fails.
  */
-async function requireDispatcherMayReceiveCredential(dispatch: StoredAgentDispatch): Promise<TeamIssueResponseItem> {
+async function requireDispatcherMayReceiveCredential(dispatch: StoredAgentDispatch): Promise<DispatcherCredentialCheck> {
   const member = await workspaceDependencies.workspaceAccess.getActiveMember(dispatch.directoryId, dispatch.memberId)
   if (!member) throw createAgentDispatchExchangeForbiddenError('member-inactive')
   const issue = await readWorkItem(dispatch)
@@ -199,11 +213,11 @@ async function requireDispatcherMayReceiveCredential(dispatch: StoredAgentDispat
     resolveDispatcherEligibility(dispatch),
     developerPlatformDependencies.apiKeys.getPersonalCredentialPolicy(dispatch.directoryId),
   ])
-  if (typeof eligibility !== 'string') throw createAgentDispatchExchangeForbiddenError(eligibility.forbiddenReason)
-  if (!decidePersonalCredentialIssuance(eligibility, policy).canIssue) {
+  if ('forbiddenReason' in eligibility) throw createAgentDispatchExchangeForbiddenError(eligibility.forbiddenReason)
+  if (!decidePersonalCredentialIssuance(eligibility.eligibility, policy).canIssue) {
     throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
   }
-  return issue
+  return { issue, principal: eligibility.principal }
 }
 
 /**
@@ -230,9 +244,15 @@ async function readWorkItem(dispatch: StoredAgentDispatch): Promise<TeamIssueRes
  * signed-in `POST /api/developer/me/api-keys` decides it: `work-items.write` at the Workspace.
  *
  * @param dispatch - Consumed dispatch.
- * @returns The eligibility, or the forbidden reason of a member the directory deprovisioned.
+ * @returns The eligibility with the access it was decided from, or the reason the dispatcher cannot
+ *   receive any credential.
  */
-async function resolveDispatcherEligibility(dispatch: StoredAgentDispatch): Promise<PersonalCredentialEligibility | {
+async function resolveDispatcherEligibility(dispatch: StoredAgentDispatch): Promise<{
+  /** Whether the dispatcher may issue personal keys. */
+  eligibility: PersonalCredentialEligibility
+  /** Dispatcher's access the eligibility was decided from. */
+  principal: WorkspacePrincipal
+} | {
   /** Reason the dispatcher cannot receive any credential. */
   forbiddenReason: AgentRunDispatchExchangeForbiddenReason
 }> {
@@ -240,33 +260,34 @@ async function resolveDispatcherEligibility(dispatch: StoredAgentDispatch): Prom
     const principal = await resolveWorkspaceMemberPrincipal(dispatch.directoryId, dispatch.memberId, {
       permission: 'work-items.write',
     })
-    return resolvePersonalCredentialEligibility(principal)
+    return { eligibility: resolvePersonalCredentialEligibility(principal), principal }
   } catch (error) {
     if (error instanceof PublicApiServiceError && error.status === 403) return { forbiddenReason: 'member-inactive' }
     if (error instanceof WorkspaceAccessError && error.status === 403) {
+      // An access error leaves no principal to issue for; it is the same refusal as a missing permission.
       return error.code === 'WorkspaceDirectoryMemberDeprovisioned'
         ? { forbiddenReason: 'member-inactive' }
-        : 'missing-permission'
+        : { forbiddenReason: 'personal-credentials-disabled' }
     }
     throw error
   }
 }
 
 /**
- * Issues the dispatcher's personal API key for the agent, in a transaction that also requires the
- * Workspace policy and the Work Item to be as the check read them. Any Work Item change that commits
- * in between (a reassignment, even one later undone) moves its revision, so the key is never written
- * for a Work Item the check did not approve.
+ * Issues the dispatcher's personal API key for the agent, in a transaction that also requires every
+ * row the checks read to be unchanged: the Workspace policy, the Work Item (any change that commits
+ * in between, a reassignment even one later undone, moves its revision), the dispatcher's
+ * membership and role, and the Enterprise grants their eligibility came from.
  *
  * @param dispatch - Consumed dispatch.
- * @param checked - Work Item as the check read it.
+ * @param checked - What the checks read.
  * @param expiresAt - Expiry of the key.
  * @returns The key and its one-time secret.
- * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` `personal-credentials-disabled`
- *   when the Workspace turned personal keys off after the check, and `not-assignee` when the Work
- *   Item changed after the check.
+ * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` naming the check that fails now
+ *   when a row changed after the check, including `not-assignee` for a Work Item changed and back.
  */
-async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: TeamIssueResponseItem, expiresAt: string) {
+async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: DispatcherCredentialCheck, expiresAt: string) {
+  const externalConditionChecks = await createDispatcherCredentialConditionChecks(dispatch, checked)
   try {
     return await developerPlatformDependencies.apiKeys.createApiKey({
       workspaceId: dispatch.directoryId,
@@ -277,27 +298,88 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: TeamI
         expiresAt,
       },
       issuance: 'personal',
-      externalConditionChecks: [
-        createWorkItemRevisionConditionCheck(
-          getTeamIssuesTableName(), dispatch.directoryId, dispatch.teamId, dispatch.workItemId,
-          checked.revision, checked.createdAt,
-        ),
-      ],
+      externalConditionChecks,
     })
   } catch (error) {
     if (error instanceof DeveloperPlatformError && error.code === 'PersonalCredentialIssuanceDisabled') {
       throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
     }
-    // A condition failed: tell which of the rows changed between the check and the write.
+    // A condition failed: run the checks again to tell which row changed.
     if (error instanceof DeveloperPlatformError && error.code === 'DeveloperPlatformConcurrentMutation') {
-      const policy = await developerPlatformDependencies.apiKeys.getPersonalCredentialPolicy(dispatch.directoryId)
-      if (policy.selfIssuanceEnabled !== true) throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
-      const issue = await readWorkItem(dispatch)
-      if (issue?.revision !== checked.revision || issue.createdAt !== checked.createdAt) {
+      const { issue } = await requireDispatcherMayReceiveCredential(dispatch)
+      if (issue.revision !== checked.issue.revision || issue.createdAt !== checked.issue.createdAt) {
         throw createAgentDispatchExchangeForbiddenError('not-assignee')
       }
     }
     throw error
+  }
+}
+
+/**
+ * Builds the conditions the key write is fenced on, from the rows the checks read: the Work Item's
+ * revision and creation time, and for a dispatcher who is not a system administrator, their active
+ * membership in a role that may issue personal keys and the Enterprise revisions their grants were
+ * resolved at when Enterprise authorization applies. The owning modules build each condition.
+ *
+ * @param dispatch - Consumed dispatch.
+ * @param checked - What the checks read.
+ * @returns The conditions.
+ * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` when the membership changed since
+ *   the check, and `AgentTokenExchangeUnavailable` when the membership cannot be fenced.
+ */
+async function createDispatcherCredentialConditionChecks(
+  dispatch: StoredAgentDispatch,
+  checked: DispatcherCredentialCheck,
+): Promise<ExternalCredentialConditionCheck[]> {
+  const items: AgentRunTransactItem[] = [
+    createWorkItemRevisionConditionCheck(
+      getTeamIssuesTableName(), dispatch.directoryId, dispatch.teamId, dispatch.workItemId,
+      checked.issue.revision, checked.issue.createdAt,
+    ),
+  ]
+  if (!checked.principal.isSystemAdmin) {
+    const workspaceAccess = workspaceDependencies.workspaceAccess
+    if (!workspaceAccess.createActiveMemberConditionCheck) {
+      throw new AgentDispatchExchangeError('AgentTokenExchangeUnavailable', 'The agent token exchange is not configured.', {
+        detail: 'membership fencing is unavailable',
+      })
+    }
+    const membership = await workspaceAccess.createActiveMemberConditionCheck(
+      dispatch.directoryId, normalizeProjectMemberKey(dispatch.memberId), { allowedRoles: ['owner', 'admin', 'member'] },
+    )
+    if (!membership) {
+      // The member left or became a guest after the check; the checks name which.
+      await requireDispatcherMayReceiveCredential(dispatch)
+      throw createAgentDispatchExchangeForbiddenError('member-inactive')
+    }
+    items.push(membership)
+  }
+  // Enterprise grants decided the eligibility only for a principal they resolved, as at the reservation.
+  if (checked.principal.enterprisePermissions !== undefined) {
+    items.push(...createEnterpriseAuthorizationConditionChecks(checked.principal))
+  }
+  return items.map(toExternalCredentialConditionCheck)
+}
+
+/**
+ * Restates a condition another module built as a transaction item in the form the Developer
+ * Platform write accepts.
+ *
+ * @param item - Condition check item.
+ * @returns The condition.
+ * @throws Error when the item is not a condition check, which is a programming error.
+ */
+function toExternalCredentialConditionCheck(item: AgentRunTransactItem): ExternalCredentialConditionCheck {
+  const check = item.ConditionCheck
+  if (check?.TableName === undefined || check.Key === undefined || check.ConditionExpression === undefined) {
+    throw new Error('A credential write can only be fenced on a condition check.')
+  }
+  return {
+    tableName: check.TableName,
+    key: check.Key,
+    conditionExpression: check.ConditionExpression,
+    ...(check.ExpressionAttributeNames === undefined ? {} : { expressionAttributeNames: check.ExpressionAttributeNames }),
+    ...(check.ExpressionAttributeValues === undefined ? {} : { expressionAttributeValues: check.ExpressionAttributeValues }),
   }
 }
 

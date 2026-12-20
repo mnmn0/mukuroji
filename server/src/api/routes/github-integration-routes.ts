@@ -40,7 +40,6 @@ import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { enforceActiveTenantForWorkspace } from '../shared/workspace-access'
 import { exchangeGitHubAgentToken, GITHUB_AGENT_TOKEN_MAX_BODY_BYTES } from './github-agent-token-service'
 
-/** HTTP status of each GitHub integration error category. */
 /** HTTP status of each agent token exchange failure; the domain error carries only the code. */
 const AGENT_TOKEN_EXCHANGE_STATUS_BY_CODE = {
   InvalidAgentTokenExchange: 400,
@@ -49,6 +48,7 @@ const AGENT_TOKEN_EXCHANGE_STATUS_BY_CODE = {
   AgentTokenExchangeUnavailable: 503,
 } as const satisfies Record<AgentDispatchExchangeErrorCode, number>
 
+/** HTTP status of each GitHub integration error category. */
 const CATEGORY_STATUS = {
   'invalid-input': 400,
   'not-found': 404,

@@ -165,6 +165,12 @@ describe('GitHub Actions OIDC token verifier', () => {
     const { verifier, reads, clock } = createVerifier([jwks(signingKey.publicKey), outage])
     expect(await verifier.verify(signToken(validClaims), audience)).toMatchObject({ valid: true })
 
+    /**
+     * Signs a valid token issued at an offset from the test's start.
+     *
+     * @param offsetSeconds - Seconds after the start.
+     * @returns The signed token.
+     */
     const tokenAt = (offsetSeconds: number) => signToken({
       ...validClaims,
       iat: nowSeconds + offsetSeconds,

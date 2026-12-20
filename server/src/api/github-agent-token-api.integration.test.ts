@@ -333,17 +333,19 @@ describe('GitHub agent token exchange', () => {
     expect(response.status).toBe(200)
     expect(checked).toHaveLength(1)
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.externalConditionChecks).toEqual([{
-      ConditionCheck: {
-        TableName: expect.any(String),
-        Key: { directoryTeamId: expect.stringContaining('core-team'), issueId: 'task-1' },
-        ConditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
-        ExpressionAttributeValues: {
-          ':expectedRevision': checked[0]?.revision,
-          ':expectedCreatedAt': checked[0]?.createdAt,
-        },
+    expect(requests[0]?.externalConditionChecks).toContainEqual({
+      tableName: expect.any(String),
+      key: { directoryTeamId: expect.stringContaining('core-team'), issueId: 'task-1' },
+      conditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+      expressionAttributeValues: {
+        ':expectedRevision': checked[0]?.revision,
+        ':expectedCreatedAt': checked[0]?.createdAt,
       },
-    }])
+    })
+    // The dispatcher's membership in a role that may issue personal keys is fenced too.
+    expect(requests[0]?.externalConditionChecks).toContainEqual(expect.objectContaining({
+      key: expect.objectContaining({ recordKey: 'MEMBER#demo@example.com' }),
+    }))
   })
 
   test('refuses as not the assignee when the key write loses to a Work Item change, even one undone', async () => {
@@ -373,6 +375,29 @@ describe('GitHub agent token exchange', () => {
     expect(body).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
     expect(body.token).toBeUndefined()
     expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
+  })
+
+  test('refuses as an inactive member when the key write loses to the dispatcher leaving the Workspace', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const workspaceAccess = getTestAppDependencies().workspace.workspaceAccess
+    const getActiveMember = workspaceAccess.getActiveMember
+    let left = false
+    workspaceAccess.getActiveMember = async (...args) => left ? undefined : getActiveMember.apply(workspaceAccess, args)
+    platform.apiKeys.createApiKey = async () => {
+      // The membership changed between the check and the write, so the write's membership condition failed.
+      left = true
+      throw new DeveloperPlatformError(409, 'DeveloperPlatformConcurrentMutation', 'Developer platform resource changed.')
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      workspaceAccess.getActiveMember = getActiveMember
+    }
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'member-inactive' })
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
 
