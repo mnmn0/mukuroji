@@ -219,6 +219,13 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   利用者が新しい key で渡し直して GitHub がまた受け取れば、同じ Work Item の workflow が 2 つ起動しうる。最初の dispatch は
   `failed` なので交換で断られ、credential は 1 つしか出ないが、起動した workflow の実行時間は取り消せない。GitHub の
   `repository_dispatch` に重複を除く仕組みがないため、この頻度の低い二重起動は受け入れる。
+- 送ってよいかは予約の commit で確定する。予約の後、GitHub に送り始めるまで（長くても送信期限までの数秒）に Work Item の削除、
+  link の解除、assignee や権限の変更が終わっても、その送信は止めず、予約に書いた宛先と識別子を送る。送った event には
+  credential がなく、workflow が使える key は交換で初めて出る。交換は消費の後で dispatcher が今も有効な member で、今も
+  Work Item の assignee で、今も個人 API key を発行できることを確かめるので、削除や担当替えの後の workflow は key を得られ
+  ない（PR 2）。link の解除は交換では見ないが、event を受けた repository の workflow ができるのは、dispatcher 本人の key
+  での Work Item の操作だけである。送信の前にもう一度読み直しても、読んでから POST までの間の変更は同じく止められないので、
+  読み直しは足さない。管理者が止めたい workflow は GitHub 側で止める（workflow の無効化か App の権限を外す）。
 - workflow が GitHub の応答より先に交換を試すと、まだ `sending` なので断られる。workflow の起動には通常数秒以上かかり、
   `dispatched` への更新は応答の直後に書くため、頻度は低いと見て受け入れる。
 - repository の名前を変えても、dispatch は送る直前に repository ID で読んだ名前に送る。古い名前を別の repository が使って
