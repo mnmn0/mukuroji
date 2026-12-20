@@ -176,3 +176,4 @@
 | [0154](0154-onprem-dynamodb-compatibility-layer.md) | onprem の DynamoDB は PostgreSQL 上の互換層を DynamoDBClient の requestHandler に差し込んで動かす | 提案 |
 | [0155](0155-onprem-helm-deployment.md) | onprem は Helm chart で Kubernetes に配布する | 提案 |
 | [0156](0156-onprem-dynamodb-compat-postgres-storage.md) | DynamoDB 互換層は PostgreSQL の3つの表に保存し、key ごとの advisory lock と1つの transaction で書く | 提案 |
+| [0159](0159-agent-permission-requests.md) | 許可や完了 Gate で断られた agent が Work Item ごとに許可を申請し、人の承認で続ける | 提案 |
