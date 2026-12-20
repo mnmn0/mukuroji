@@ -351,9 +351,10 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    世代の違う行でも読んだ `revision` は使うので、この判定の保存がその行を置き換え、古い世代の遅れた保存は
    revision の条件で落ちる。保存は `revision` だけの CAS で世代を見ないため、世代の違う位置を置き換えるときは、
    印と同じく Work Item 行の ConditionCheck を同じ `TransactWriteItems` に入れて送る。
-   transaction になるのは世代をまたぐ書き込みだけで、ふつうの判定が通る「自分の世代へ書く」道は条件付き更新
-   1 件のままである。世代をまたぐ書き込みが 2 件の transaction になる分だけ書き込み容量は増えるが、それは
-   削除と作成をまたいだ判定だけに起きる。
+   読み取り位置の保存と Project の記録は、自分の世代へ書く道では条件付き更新 1 件のままである。印は、世代を
+   またぐときか、数えた時点で終わっていなかった Run を ConditionCheck で確かめるとき（決定 2）に transaction に
+   なり、終わった Run だけで数えた自分の世代の印だけが条件付き更新 1 件で済む。transaction の item は書き込み
+   容量を 2 倍使うので、増える容量は削除と作成をまたいだ判定と、終わっていない Run を数えた印の両方に起きる。
    in-memory の store は他 table の ConditionCheck を評価できないので、その store は commit の ConditionCheck と
    同じくこの item をそのまま受け取り、transaction の形と `CancellationReasons` の読み分けは DynamoDB adapter の
    test で確かめる。
