@@ -418,11 +418,7 @@ export function useTaskViewController(
     ...effectiveSanitized.warnings,
     ...missingSelectedWarning,
   ])
-  // Until the saved views are read, the URL's own view is kept, so a filter changed while they load
-  // still applies on top of that view once it arrives instead of replacing it with the built-in one.
-  const canonicalViewId = savedTaskViewCollection
-    ? activeSavedView?.id ?? BUILT_IN_TASK_VIEW_ID
-    : parsedUrl.state.viewId ?? BUILT_IN_TASK_VIEW_ID
+  const canonicalViewId = activeSavedView?.id ?? BUILT_IN_TASK_VIEW_ID
 
   /** Commits task-view-owned URL parameters while retaining all unrelated route state. */
   const commitUrl = (

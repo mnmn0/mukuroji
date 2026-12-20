@@ -46,6 +46,11 @@ export type PlanFiltersProps = {
   locale: Locale
   /** Translation function for the current locale. */
   t: (key: MessageKey) => string
+  /**
+   * Whether the filters wait for the saved view to be read. A change made before then would replace
+   * the view's own filters instead of adding to them, so the bar is disabled meanwhile.
+   */
+  disabled?: boolean
 }
 
 /**
@@ -68,6 +73,7 @@ export function PlanFilters({
   personOptions,
   locale,
   t,
+  disabled = false,
 }: PlanFiltersProps) {
   const id = useId()
   const state = taskViewDefinitionToProjectState(definition)
@@ -113,11 +119,11 @@ export function PlanFilters({
   const labelClass = 'grid min-w-[150px] gap-1 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:min-w-0 max-[980px]:flex-1'
 
   return (
-    <div
+    <fieldset
       aria-label={t('plan.filters.label')}
-      className="workbench-toolbar flex flex-wrap items-end gap-2 px-3 py-2"
+      className="workbench-toolbar m-0 flex min-w-0 flex-wrap items-end gap-2 border-0 px-3 py-2"
       data-testid="plan-filters"
-      role="group"
+      disabled={disabled}
     >
       <label className={labelClass} htmlFor={`${id}-keyword`}>
         {t('plan.filters.keyword')}
@@ -243,6 +249,6 @@ export function PlanFilters({
           {t('plan.filters.clear')}
         </button>
       ) : null}
-    </div>
+    </fieldset>
   )
 }

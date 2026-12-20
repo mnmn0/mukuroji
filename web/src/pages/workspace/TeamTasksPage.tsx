@@ -172,6 +172,9 @@ export function TeamTasksPage() {
         <PlanView
           describeWorkItem={describeWorkItem}
           includeCompleted={taskView.includeCompleted}
+          // A change made before the saved view is read would replace its filters instead of adding
+          // to them, so the view's settings wait for it.
+          includeCompletedDisabled={!taskView.ready}
           onIncludeCompletedChange={taskView.changeIncludeCompleted}
           {...(taskView.filtered ? { onClearFilters: taskView.clearFilters } : {})}
           viewControls={(
@@ -185,6 +188,7 @@ export function TeamTasksPage() {
               {...(taskView.configuration ? { configuration: taskView.configuration } : {})}
               controller={taskView.controller}
               definition={taskView.definition}
+              filtersDisabled={!taskView.ready}
               locale={workspace.locale}
               onClearFilters={taskView.clearFilters}
               onDefinitionChange={taskView.changeDefinition}
