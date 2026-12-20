@@ -127,6 +127,7 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   const issue = await requireDispatcherMayReceiveCredential(dispatch)
   const expiresAt = new Date(now.getTime() + AGENT_DISPATCH_CREDENTIAL_HOURS * 3_600_000).toISOString()
   const issued = await issuePersonalApiKey(dispatch, expiresAt)
+  await requireStillAssigneeAfterIssue(dispatch, issued.apiKey.id)
   const projectId = issue.assignedProjectId
   return {
     token: issued.secret,
@@ -257,7 +258,7 @@ async function resolveDispatcherEligibility(dispatch: StoredAgentDispatch): Prom
  * @param expiresAt - Expiry of the key.
  * @returns The key and its one-time secret.
  * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` when the Workspace turned
- *   personal keys off after the check.
+ *   personal keys off after the check, including when the write lost to that policy change.
  */
 async function issuePersonalApiKey(dispatch: StoredAgentDispatch, expiresAt: string) {
   try {
@@ -275,8 +276,44 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, expiresAt: str
     if (error instanceof DeveloperPlatformError && error.code === 'PersonalCredentialIssuanceDisabled') {
       throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
     }
+    // The policy row changed between the check and the write; a policy that turned personal keys
+    // off is the same refusal as one the check saw.
+    if (error instanceof DeveloperPlatformError && error.code === 'DeveloperPlatformConcurrentMutation') {
+      const policy = await developerPlatformDependencies.apiKeys.getPersonalCredentialPolicy(dispatch.directoryId)
+      if (policy.selfIssuanceEnabled !== true) throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
+    }
     throw error
   }
+}
+
+/**
+ * Reads the Work Item again after the key is written and withholds the key when someone else became
+ * the assignee meanwhile. A reassignment that committed before the key did is seen by this strongly
+ * consistent read, so the key reaches the workflow only if the dispatcher was the assignee when it
+ * was issued; a later reassignment is the same as one after a successful exchange.
+ *
+ * @param dispatch - Consumed dispatch.
+ * @param apiKeyId - Key just issued.
+ * @throws AgentDispatchExchangeError `AgentTokenExchangeForbidden` `not-assignee` after revoking the key.
+ */
+async function requireStillAssigneeAfterIssue(dispatch: StoredAgentDispatch, apiKeyId: string): Promise<void> {
+  const issue = await readWorkItem(dispatch)
+  if (issue?.assigneeUserId === dispatch.memberId) return
+  // The secret is never returned, so the key is unusable even if revoking it fails; revoking keeps
+  // the member's key list clean.
+  await developerPlatformDependencies.apiKeys.revokeApiKey({
+    workspaceId: dispatch.directoryId,
+    apiKeyId,
+    actorUserId: dispatch.memberId,
+  }).catch((error: unknown) => {
+    console.warn(JSON.stringify({
+      message: 'Could not revoke the withheld agent dispatch API key',
+      dispatchId: dispatch.dispatchId,
+      apiKeyId,
+      error: error instanceof Error ? error.name : 'unknown',
+    }))
+  })
+  throw createAgentDispatchExchangeForbiddenError('not-assignee')
 }
 
 /**

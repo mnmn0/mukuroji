@@ -18,6 +18,11 @@ const GITHUB_ACTIONS_JWKS_URL = `${GITHUB_ACTIONS_OIDC_ISSUER}/.well-known/jwks`
 const TOKEN_MAX_LENGTH = 8_192
 /** How long fetched signing keys are reused before the JWKS is read again. */
 const JWKS_CACHE_MILLISECONDS = 60 * 60 * 1_000
+/**
+ * Longest time keys from the last successful JWKS read are trusted while reading the JWKS again fails,
+ * so a key GitHub removed stops verifying tokens within this time even through an outage.
+ */
+const JWKS_MAX_STALE_MILLISECONDS = 24 * 60 * 60 * 1_000
 /** Shortest interval between two JWKS reads, so unknown key IDs cannot make every request wait on GitHub. */
 const JWKS_REFETCH_INTERVAL_MILLISECONDS = 60 * 1_000
 /** Timeout of one JWKS request. */
@@ -39,7 +44,8 @@ type Rejection = Extract<GitHubActionsTokenVerification, { valid: false }>['reas
 
 /**
  * Verifies GitHub Actions OIDC tokens locally with the RS256 keys GitHub publishes, caching the keys
- * and reading them again at most once a minute when a token names a key ID the cache lacks.
+ * and reading them again at most once a minute when a token names a key ID the cache lacks. While the
+ * JWKS cannot be read, keys read earlier stay trusted for up to a day.
  */
 export class GitHubActionsOidcTokenVerifier implements GitHubActionsTokenVerifier {
   /** Reads the JWKS document. */
@@ -109,7 +115,8 @@ export class GitHubActionsOidcTokenVerifier implements GitHubActionsTokenVerifie
    *
    * @param keyId - `kid` from the token header.
    * @returns The RSA public key, or undefined when GitHub does not publish it.
-   * @throws GitHubIntegrationError `unavailable` when the key is not cached and the JWKS cannot be read.
+   * @throws GitHubIntegrationError `unavailable` when the key is not cached and the JWKS cannot be read,
+   *   or when the last successful read is a day old.
    */
   async #getSigningKey(keyId: string): Promise<KeyObject | undefined> {
     if (this.#pendingFetch && !this.#keys.has(keyId)) {
@@ -127,6 +134,7 @@ export class GitHubActionsOidcTokenVerifier implements GitHubActionsTokenVerifie
         if (!this.#keys.has(keyId)) throw error
       }
     }
+    if (this.#now() - this.#keysFetchedAt >= JWKS_MAX_STALE_MILLISECONDS) throw keysUnavailable()
     const key = this.#keys.get(keyId)
     if (!key && this.#lastFetchFailed) throw keysUnavailable()
     return key

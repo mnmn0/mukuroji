@@ -158,7 +158,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 10. 交換（PR 2）は Cognito も API key も使わない公開 endpoint で、要求全体を信頼しない。
     - OIDC token は server が手元で検証する。署名は RS256 だけを受け付け、鍵は
       `https://token.actions.githubusercontent.com/.well-known/jwks` から読んで 1 時間使い回す。知らない `kid` の token が来たら
-      読み直すが、読み直しは 1 分に 1 回まで、1 回 5 秒で打ち切る。`iss` は完全一致、`aud` は deploy の正規 origin
+      読み直すが、読み直しは 1 分に 1 回まで、1 回 5 秒で打ち切る。読み直しに失敗しても、前に読めた鍵は使い続ける。ただし最後に
+      読めてから 1 日を過ぎた鍵は使わず、`503` で断る（GitHub が外した鍵は、読み直せない間も 1 日で効かなくなる）。`iss` は完全一致、`aud` は deploy の正規 origin
       （`WEB_APP_ORIGINS` の先頭。PR 1 が `client_payload` の `origin` に入れる値）で、origin がない deploy はすべて `503` で断る。
       `exp`・`nbf`・`iat` は 30 秒のずれを許す。`repository_id`・`repository`・`event_name`・`run_id`・`actor` がない token は断る。
     - dispatch は deploy の Workspace（`MUKUROJI_WORKSPACE_DIRECTORY_ID`）の、body の `teamId` の Team partition だけで探す。
@@ -176,6 +177,13 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       を確かめる。どれかが外れれば `403 AgentTokenExchangeForbidden` と `reason`（`member-inactive` / `not-assignee` /
       `personal-credentials-disabled`。contract の `AGENT_RUN_DISPATCH_EXCHANGE_FORBIDDEN_REASONS`）を返す。dispatch は
       `exchanged` のまま戻さず、member は claim が切れてから渡し直す。
+    - 確かめてから key を書くまでの間の変更も拾う。Workspace の policy は key の書き込みと同じ transaction の条件にし、その
+      条件で書き込みが負けて policy が個人 API key を止めていれば `personal-credentials-disabled` にする。assignee は key を
+      書いた後で Work Item を強整合で読み直し、dispatcher でなくなっていれば key を返さずに失効させて `not-assignee` にする。
+      key を書く前に終わった担当替えはこの読み直しで見えるので、workflow が key を受け取るのは発行の時点で dispatcher が
+      assignee だったときだけで、それより後の担当替えは交換が済んだ後の担当替えと同じ扱いになる。Work Item は別 module の
+      table なので、Developer Platform の書き込みの条件には入れない。失効に失敗しても secret は応答に出ないので key は使えず、
+      6 時間で切れる。
     - key の名前は `GitHub agent <Work Item key>`（key のない Work Item は `dispatchId`）。応答は `Cache-Control: no-store` で、
       token は log にも audit にも書かない。
     - Software factory を外した deploy では既存の gate が `503` で断り、GitHub App のない deploy は webhook と同じく `404` にする。
