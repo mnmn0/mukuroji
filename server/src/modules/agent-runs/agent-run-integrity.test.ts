@@ -21,6 +21,7 @@ import {
   serializeRun,
   stallWatermarkRecordKey,
 } from './adapter-out/dynamodb/agent-run-store'
+import { createAgentDispatch } from './domain/agent-dispatch'
 import {
   createActiveAgentRun,
   finishAgentRun,
@@ -205,6 +206,7 @@ describe('checkAgentRunPartition', () => {
       watermarks: 1,
       settings: 4,
       artifactStatuses: 0,
+      dispatches: 0,
     })
   })
 
@@ -329,6 +331,20 @@ describe('checkAgentRunPartition', () => {
     expect(codes([...healthyRows(), { ...row, workItemId: 'task-2' }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
     expect(codes([...healthyRows(), { ...row, generation: 0 }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
     expect(codes([...healthyRows(), { ...row, workspaceId: 'other-workspace' }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+  })
+
+  test('counts the rows of a dispatch to a GitHub Actions agent without reporting them as unrecognized', () => {
+    const dispatch = createAgentDispatch({
+      directoryId: team.directoryId, teamId: team.teamId, dispatchId: 'dsp_0123456789abcdef0123456789abcdef',
+      workItemId: 'task-4', workItemKey: 'ABC-4', memberId: 'member-secret-1', repositoryId: '42',
+      installationId: '7', repository: 'org/repo', correlationId: 'request-1', now: startedAt,
+    })
+    const [dispatchRow, claimRow] = builder.createDispatchItems(dispatch).map(putItem)
+    if (dispatchRow === undefined || claimRow === undefined) throw new Error('Expected the dispatch and claim rows.')
+    const result = checkAgentRunPartition(team, [...healthyRows(), dispatchRow, claimRow])
+    expect(result.findings).toEqual([])
+    expect(result.counts.dispatches).toBe(2)
+    expect(result.counts.rows).toBe(15)
   })
 
   test('accepts pull request artifact status and refresh rows, and checks them against their keys', () => {

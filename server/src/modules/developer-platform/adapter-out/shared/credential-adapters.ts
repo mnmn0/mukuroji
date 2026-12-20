@@ -57,6 +57,11 @@ export class ApiKeyAdapter implements ApiKeyPort {
     return this.#source.getPersonalCredentialPolicy(workspaceId)
   }
 
+  /** Reads the personal credential policy with the version of its row. */
+  readPersonalCredentialPolicySnapshot(workspaceId: string) {
+    return this.#source.readPersonalCredentialPolicySnapshot(workspaceId)
+  }
+
   /** Replaces the personal credential policy. */
   updatePersonalCredentialPolicy(request: UpdatePersonalCredentialPolicyRequest) {
     return this.#source.updatePersonalCredentialPolicy(request)

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import {
   createDefaultDueDateWorkItemSchedule,
   createDefaultUnscheduledWorkItemSchedule,
-  type CreateWorkItemInput,
+  type WebCreateWorkItemInput,
 } from '@mukuroji/contracts'
 import { TeamIssuesApiError } from '../../issues/api/errors'
 import { createTeamIssue } from '../../issues/api/workItems'
@@ -29,7 +29,7 @@ export type RetainedChecklistWorkItemCreate = {
   /** Team the request was sent to. */
   teamId: string
   /** Request body as first sent, built from the Team configuration of that time. */
-  request: CreateWorkItemInput
+  request: WebCreateWorkItemInput
 }
 
 /**
@@ -73,11 +73,19 @@ export type UseChecklistWorkItemCreationOptions = {
  * create, so a transient error cannot turn a supported backlog capture into a required-field
  * rejection; submitting again reads the configuration again.
  *
+ * The request names the element, so the server returns the Work Item already made from it,
+ * by anyone, instead of creating a second one (ADR 0151).
+ *
  * @param accessToken - Workspace API token.
+ * @param source - Checklist item or Whiteboard note the Work Item is made from.
  * @param input - Team, Project, title, owner, and optional deadline.
  * @returns The request body.
  */
-async function buildRequest(accessToken: string, input: ChecklistWorkItemInput): Promise<CreateWorkItemInput> {
+async function buildRequest(
+  accessToken: string,
+  source: DocumentWorkItemSource,
+  input: ChecklistWorkItemInput,
+): Promise<WebCreateWorkItemInput> {
   const configuration = await getWorkItemConfiguration(accessToken, {
     kind: 'team',
     teamId: input.teamId,
@@ -92,6 +100,7 @@ async function buildRequest(accessToken: string, input: ChecklistWorkItemInput):
   return {
     assignedProjectId: input.projectId,
     assigneeUserId: input.assigneeUserId,
+    documentSource: source,
     priority: 'medium',
     schedule: input.dueDate
       ? createDefaultDueDateWorkItemSchedule(input.dueDate)
@@ -143,13 +152,25 @@ export function useChecklistWorkItemCreation({
     const operationKey = checklistWorkItemCreateKey(source)
     const retained = retainedRequests?.get(operationKey)
     const sent = retained ?? {
-      request: await buildRequest(accessToken, input),
+      request: await buildRequest(accessToken, source, input),
       teamId: input.teamId,
     }
     if (shouldSend && !shouldSend()) throw new Error(errorMessage)
     // Kept before sending, so an attempt made while this one is still unanswered, even from a
     // remounted dialog, sends the same request under the same idempotency key.
     retainedRequests?.set(operationKey, sent)
+    /**
+     * Tells whether a refusal shows that the create made nothing, whether it was a first send or a
+     * retry. A retry is answered with the Work Item its first send stored before the request is
+     * checked again, so a refusal as invalid, or as a resend whose own Work Item was deleted
+     * (404 DocumentWorkItemDeleted), means nothing was made under this idempotency key.
+     *
+     * @param error - Failure of the create.
+     * @returns Whether the next attempt may start over under a new idempotency key.
+     */
+    const refusedAfterReplayCheck = (error: unknown): boolean =>
+      error instanceof TeamIssuesApiError &&
+      (error.status === 400 || error.status === 404 || error.status === 422)
     const workItemId = await mutationRunner.run(
       operationKey,
       JSON.stringify([sent.teamId, sent.request]),
@@ -165,16 +186,16 @@ export function useChecklistWorkItemCreation({
         if (!id) throw new Error(errorMessage)
         return id
       },
+      // Such a refusal drops the idempotency key too; otherwise the same request rebuilt from
+      // unchanged settings would be sent under the same key and refused the same way again.
+      // Any other failure keeps the key, since the create may have been made.
+      (error) => !refusedAfterReplayCheck(error),
     ).catch((error: unknown) => {
-      // A first attempt refused with a 4xx is known to have made nothing. A retry is answered
-      // with the Work Item its first send stored before the request is checked again, so a retry
-      // refused as invalid (such as for a Work Item Type archived meanwhile) also made nothing,
-      // and its request is dropped to be built again from the current settings. Other refusals of
-      // a retry, such as an expired sign-in, do not settle it, so its request is kept.
+      // A first attempt refused with any 4xx is known to have made nothing; a retry is settled
+      // only by a refusal after the replay check. Other refusals of a retry, such as an expired
+      // sign-in, keep its request. A dropped request is built again from the current settings.
       const refused = error instanceof TeamIssuesApiError && error.status >= 400 && error.status < 500
-      const refusedAfterReplayCheck = error instanceof TeamIssuesApiError &&
-        (error.status === 400 || error.status === 404 || error.status === 422)
-      if (retained ? refusedAfterReplayCheck : refused) retainedRequests?.delete(operationKey)
+      if (retained ? refusedAfterReplayCheck(error) : refused) retainedRequests?.delete(operationKey)
       throw error
     })
     retainedRequests?.delete(operationKey)
