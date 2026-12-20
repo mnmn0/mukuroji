@@ -5487,6 +5487,22 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     expect(new Set(servedKeys).size).toBe(2)
   })
 
+  test('shows a manager the whole cost of a Work Item whose finished runs reached the limit on their own (ADR 0149)', async () => {
+    const { store, usage, projectOptions } = await configureSpentWorkItem(5_000_000)
+    // The finished run reached the limit without the open run, which settles a check before its mark is
+    // written. A view sets no limit, so no cost of it reaches one: every run is read and the amount shown
+    // holds the open run's share as well.
+    const open = seedActiveRun(store, 10)
+    await usage.recordBatch(workspaceId, 'demo@example.com', 'open', [createUsageBucket(open, 2_000_000)])
+    limitTeamCost(store, 5_000_000)
+    expect(await checkCost(store)).toBe('newly-reached')
+
+    expect(await viewAsManager(projectOptions)).toMatchObject({
+      limited: true,
+      amounts: { effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 7_000_000, spentIsLowerBound: false },
+    })
+  })
+
   test('shows a manager a lower bound while a start is told the cost is still being counted, and each view reads on until the cost is whole', async () => {
     const { store, earlier, projectOptions } = await configureSpentWorkItem(0)
     limitTeamCost(store, 50_000_000)
@@ -5951,12 +5967,13 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
 
   test('tells nobody when a run counted as open closes before its lease while the mark is written (ADR 0149)', async () => {
     await withAuditTable(async () => {
-      const { store } = await configureSpentWorkItem(5_000_000)
+      const { store, usage } = await configureSpentWorkItem(0)
       limitTeamCost(store, 5_000_000)
       const announcements = captureCostLimitAnnouncements(store)
-      // The Work Item's finished run already spent the limit, so the cost reaches it however the open
-      // run's range ends; the open run is only what the mark fences.
+      // The limit is reached by the open run's own usage alone, so the cost stands on the range its lease
+      // gives it and the mark fences the run; the finished run spent nothing.
       const open = seedRunOfFirstInstance(store, 'task-1', 50, undefined)
+      await usage.recordBatch(workspaceId, 'demo@example.com', 'open', [createUsageBucket(open.active, 5_000_000)])
       const mark = store.markWorkItemCostLimitReached.bind(store)
       /**
        * Closes the run before its lease, as the agent does between the confirmation listing and the mark.
@@ -5975,8 +5992,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
       expect(announcements).toEqual([])
 
-      // Every range has settled now and the cost still reaches the limit, so the next check marks the
-      // Work Item and tells them once.
+      // The run's own usage lies inside the narrower range it holds now, so the cost still reaches the
+      // limit, every range has settled, and the next check marks the Work Item and tells them once.
       store.markWorkItemCostLimitReached = mark
       expect(await checkCost(store)).toBe('newly-reached')
       expect(announcements).toHaveLength(1)
@@ -6088,6 +6105,68 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
         workspaceId, 'core-team', subject, settings, new Date(),
       ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+    })
+  })
+
+  test('refuses a start over a cost the finished runs reached the limit with, whatever the mark write finds (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000)
+      // The Work Item's open run spent nothing inside the range its lease gives it, so the finished run's
+      // cost reaches the limit on its own and no range the cost stands on can still move.
+      const open = seedActiveRun(store, 10)
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      const announcing = store.markWorkItemCostLimitReached.bind(store)
+      let announced = 0
+      /** Runs each mark write fenced as still active, in the order the marks were written. */
+      const fenced: (readonly string[])[] = []
+      /**
+       * Fails the whole transaction like throttled storage, counting the events and the run fences it
+       * would have committed.
+       *
+       * @param args - The mark's arguments, the events that announce it and the runs it fences included.
+       * @returns Never; always rejects.
+       */
+      store.markWorkItemCostLimitReached = async (...args: Parameters<typeof announcing>) => {
+        announced += (args[9] ?? []).length
+        fenced.push(args[10] ?? [])
+        throw new AgentRunError('temporarily_unavailable', 'Agent Run storage is temporarily unavailable.')
+      }
+      // The cost was settled before the write, so a mark that failed leaves the refusal standing rather
+      // than counting again: a start is refused as over the limit, not as still counting. The transaction
+      // carried the announcement and committed none of its items, so nobody was told of it yet.
+      expect(await checkCost(store)).toBe('reached')
+      expect(announced).toBe(1)
+      expect(fenced).toEqual([[]])
+      expect(announcements).toEqual([])
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toBeUndefined()
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const subject = { workItemId: 'task-1', generation: workItemGeneration, projectId: 'refero', assigneeUserId: 'demo@example.com' }
+      await expect(runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+        workspaceId, 'core-team', subject, settings, new Date(),
+      ))).rejects.toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+
+      /**
+       * Closes the open run before its lease, as the agent may between the count and the mark, and then
+       * writes the mark as the store would.
+       *
+       * @param args - The mark's arguments, the runs it fences included.
+       * @returns How the mark ended.
+       */
+      store.markWorkItemCostLimitReached = async (...args: Parameters<typeof announcing>) => {
+        fenced.push(args[10] ?? [])
+        store.seed(finishAgentRun(open, 'paused', 'agent', new Date(Date.now() - 5 * 60_000)))
+        return await announcing(...args)
+      }
+      // The cost stands on no open range, so the mark fences no run and the finish cannot cancel it: the
+      // mark is placed and the assignee and the managers are told once.
+      expect(await checkCost(store)).toBe('newly-reached')
+      expect(fenced[fenced.length - 1]).toEqual([])
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ eventType: 'agent-run.cost-limit-reached', metadata: { issueId: 'task-1' } })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+        .toMatchObject({ reachedLimitMicroUsd: 5_000_000, workItemGeneration })
+      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
     })
   })
 
