@@ -182,7 +182,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
       Workspace の policy、Work Item の revision・作成時刻、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。
       role の変更も version を進めるので、資格を読んだ後の変更はすべて書き込みを止める）、発行資格を決めた Enterprise の
-      CONTROL・OrgUnit の revision（Enterprise の権限で決まる principal のとき）である。policy 以外は別 module の table の行なので、それぞれの module が作った条件を
+      CONTROL・OrgUnit の revision（従来の Workspace role で決まる member でも、読んだ後に Enterprise の割り当てが足されれば資格が変わるので付ける）である。policy 以外は別 module の table の行なので、それぞれの module が作った条件を
       Developer Platform の書き込みに渡す（予約の transaction で Developer Platform の policy の条件を使うのと同じ向きの借り方）。
       Developer Platform の port は SDK の型を持たない条件（table・key・式・値）で受け、DynamoDB の store が `ConditionCheck`
       にする。担当を外して戻した場合も revision が進むので、どれかが変わっていれば key は書かれない。条件で負けたら確認を

@@ -345,8 +345,8 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: Dispa
 /**
  * Builds the conditions the key write is fenced on, from the rows the checks read: the Work Item's
  * revision and creation time, the dispatcher's member row at the version read before the
- * eligibility, and the Enterprise revisions their grants were resolved at when Enterprise
- * authorization applies. The owning modules build each condition.
+ * eligibility, and the Enterprise revisions their access was resolved at. The owning modules build
+ * each condition.
  *
  * @param dispatch - Consumed dispatch.
  * @param checked - What the checks read.
@@ -363,10 +363,9 @@ function createDispatcherCredentialConditionChecks(
     ),
     checked.membership,
   ]
-  // Enterprise grants decided the eligibility only for a principal they resolved, as at the reservation.
-  if (checked.principal.enterprisePermissions !== undefined) {
-    items.push(...createEnterpriseAuthorizationConditionChecks(checked.principal))
-  }
+  // The Enterprise state is read for every member, also one the legacy Workspace role authorizes: a
+  // role assignment added after the read could otherwise leave the eligibility it decided stale.
+  items.push(...createEnterpriseAuthorizationConditionChecks(checked.principal))
   return items.map(toExternalCredentialConditionCheck)
 }
 

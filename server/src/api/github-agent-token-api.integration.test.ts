@@ -480,6 +480,77 @@ describe('GitHub agent token exchange', () => {
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
   })
 
+  test('withholds and revokes the key when only losing the system administrator group removes the eligibility', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const dependencies = getTestAppDependencies()
+    const workspaceAccess = dependencies.workspace.workspaceAccess
+    const cognito = dependencies.authentication.cognito
+    const getActiveMember = workspaceAccess.getActiveMember
+    const getUserGroups = cognito.getUserGroups
+    /**
+     * Reports whether the key has been written yet.
+     *
+     * @returns Whether any personal key exists.
+     */
+    const issued = async () => (await platform.apiKeys.listPersonalApiKeys(workspaceId)).length > 0
+    // A guest may issue personal keys only as a system administrator.
+    workspaceAccess.getActiveMember = async (...args) => {
+      const member = await getActiveMember.apply(workspaceAccess, args)
+      return member ? { ...member, role: 'guest' } : member
+    }
+    // The group is removed in the identity provider after the write; nothing in a table changes.
+    cognito.getUserGroups = async () => await issued() ? [] : ['mukuroji-system-admins']
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      workspaceAccess.getActiveMember = getActiveMember
+      cognito.getUserGroups = getUserGroups
+    }
+    expect(response.status).toBe(403)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'personal-credentials-disabled' })
+    expect(body.token).toBeUndefined()
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([expect.objectContaining({ status: 'revoked' })])
+  })
+
+  test('writes no key when the member row changes while the eligibility is read', async () => {
+    const { store, platform } = configureExchange()
+    seedDispatch(store)
+    const dependencies = getTestAppDependencies()
+    const workspaceAccess = dependencies.workspace.workspaceAccess
+    const cognito = dependencies.authentication.cognito
+    const getActiveMember = workspaceAccess.getActiveMember
+    const getUserGroups = cognito.getUserGroups
+    let demoted = false
+    // The member becomes a guest after the fence read the row, while the eligibility reads the groups.
+    cognito.getUserGroups = async (...args) => {
+      demoted = true
+      return getUserGroups.apply(cognito, args)
+    }
+    workspaceAccess.getActiveMember = async (...args) => {
+      const member = await getActiveMember.apply(workspaceAccess, args)
+      return member && demoted ? { ...member, role: 'guest' } : member
+    }
+    const createApiKey = platform.apiKeys.createApiKey.bind(platform.apiKeys)
+    platform.apiKeys.createApiKey = async (request) => {
+      // The fenced member row is no longer the version read, so the write's condition fails, as in DynamoDB.
+      if (demoted) throw new DeveloperPlatformError(409, 'DeveloperPlatformConcurrentMutation', 'Developer platform resource changed.')
+      return createApiKey(request)
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      workspaceAccess.getActiveMember = getActiveMember
+      cognito.getUserGroups = getUserGroups
+    }
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'personal-credentials-disabled' })
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
+  })
+
   test('refuses as personal keys turned off when the key write loses to that policy change', async () => {
     const { store, platform } = configureExchange()
     seedDispatch(store)
