@@ -510,7 +510,8 @@ export interface AgentRunStore {
    * passes a `ConditionCheck` on the canonical Work Item row, so a Work Item deleted and created again
    * while the check ran keeps this write out of its successor's row. The mark, that check, and the
    * writes that announce a new mark commit as one transaction, so nobody is told of a mark that was not
-   * placed. Without `extraItems` and without that check the mark is a single conditional update, which a
+   * placed. Without `extraItems`, without that check, and without `activeRunIds` the mark is a single
+   * conditional update, which a
    * mark of another generation that lands on a successor's row leaves inert: it limits nobody and the
    * successor's own check replaces it. A mark of a Work Item whose runs have all finished, announcing
    * nothing and replacing no other generation's mark, therefore stays that single conditional update.
