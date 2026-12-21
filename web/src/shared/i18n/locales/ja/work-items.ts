@@ -1008,4 +1008,5 @@ export const workItemsMessages = {
   'workItems.origin.markReviewed': '本文を確かめた',
   'workItems.origin.markFailed': '記録できませんでした。再読み込みしてからもう一度お試しください。',
   'workItems.origin.markUnsaved': '保存していない変更があります。タイトルと説明を保存してから、もう一度押してください。',
+  'workItems.origin.markTextChanged': '読んでいるあいだにタイトルか説明が変わりました。新しい本文を読んでから、もう一度押してください。',
 } as const

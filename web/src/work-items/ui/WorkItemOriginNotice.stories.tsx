@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { useState, type ComponentProps } from 'react'
+import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { WorkItemOriginNotice, type WorkItemOriginReviewResult } from './WorkItemOriginNotice'
 
@@ -10,6 +12,7 @@ const meta = {
     onMarkReviewed: async (): Promise<WorkItemOriginReviewResult> => 'sent',
     origin: { kind: 'external-request', channel: 'form' },
     t: createTranslator('ja'),
+    text: '問い合わせ\nフォームからの依頼本文',
   },
   decorators: [
     (Story) => <div className="mx-auto w-full max-w-xl bg-surface px-5 py-4"><Story /></div>,
@@ -54,4 +57,41 @@ export const SaveFailed: Story = {
 /** English labels. */
 export const English: Story = {
   args: { t: createTranslator('en') },
+}
+
+/** Records the checks {@link TextChangedWhileReading} sends. */
+const onCheckAfterTextChange = fn(async (): Promise<WorkItemOriginReviewResult> => 'sent')
+
+/**
+ * Shows the notice with a control that replaces the text as a connector sync would while the person reads.
+ *
+ * @param props - Story args passed to the notice.
+ * @returns The notice and the control that changes its text.
+ */
+function NoticeWithSyncedText(props: ComponentProps<typeof WorkItemOriginNotice>) {
+  const [text, setText] = useState(props.text)
+  return (
+    <div className="grid gap-2">
+      <WorkItemOriginNotice {...props} text={text} />
+      <button className="workbench-button-secondary min-h-11 px-3 text-sm" onClick={() => setText('問い合わせ\n同期で書き換わった本文')} type="button">
+        同期で本文を書き換える
+      </button>
+    </div>
+  )
+}
+
+/** Text that changed after the notice appeared needs one more press after the person reads it. */
+export const TextChangedWhileReading: Story = {
+  args: { onMarkReviewed: onCheckAfterTextChange },
+  render: (args) => <NoticeWithSyncedText {...args} />,
+  play: async ({ canvasElement }) => {
+    onCheckAfterTextChange.mockClear()
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: '同期で本文を書き換える' }))
+    await userEvent.click(canvas.getByTestId('work-item-origin-mark-reviewed'))
+    await expect(await canvas.findByRole('alert')).toHaveTextContent('新しい本文を読んでから')
+    await expect(onCheckAfterTextChange).not.toHaveBeenCalled()
+    await userEvent.click(canvas.getByTestId('work-item-origin-mark-reviewed'))
+    await expect(onCheckAfterTextChange).toHaveBeenCalledTimes(1)
+  },
 }

@@ -40,6 +40,8 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
   - 確かめるのは読んだ版に対してなので、`expectedRevision` が今の revision と違えば `409 WorkItemRevisionConflict`。
     同じ更新でタイトルか説明も送ると、確かめていない新しい本文が確かめた扱いで保存されうるので、保存済みと同じ値でも `400 InvalidWorkItemOriginReview`。
     Web の汎用の元に戻す・やり直しの対象にもしない（確かめた記録は取り消せない）。
+    Web の確認ボタンは表示したときのタイトルと説明を覚え、押す前に連携の同期などで変わっていれば送らずに新しい本文を読むよう求め、
+    もう一度押したときに送る（送る revision は画面が今持っている版なので、読んだ本文と確かめる版が食い違わない）。
   - service account（agent が使う）からは `403`。Public API と MCP の更新は `originReviewed`・`origin` を server 所有の項目として
     `400` で断るので、agent が自分の作業を確かめた扱いにはできない。
   - メンバーが書いた Work Item には `409 WorkItemOriginNotExternal`。すでに確かめた Work Item をもう一度確かめても、最初の記録を残す。

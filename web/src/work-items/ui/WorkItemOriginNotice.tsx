@@ -19,6 +19,12 @@ export type WorkItemOriginNoticeProps = {
    * The notice shows the check as done only once the refreshed origin carries it.
    */
   onMarkReviewed?: () => Promise<WorkItemOriginReviewResult>
+  /**
+   * Saved title and description as shown. When they change after the notice appeared, for example
+   * because a connector sync replaced them, the first press only asks the person to read the new text,
+   * so a check never vouches for text the person did not see.
+   */
+  text: string
   /** Translator for the notice. */
   t: (key: MessageKey) => string
 }
@@ -30,14 +36,20 @@ export type WorkItemOriginNoticeProps = {
  * @param props - Origin, the check action, and the translator.
  * @returns The notice, or nothing for text a member wrote.
  */
-export function WorkItemOriginNotice({ origin, onMarkReviewed, t }: WorkItemOriginNoticeProps) {
-  const [state, setState] = useState<'idle' | 'saving' | 'failed' | 'unsaved-edits'>('idle')
+export function WorkItemOriginNotice({ origin, onMarkReviewed, text, t }: WorkItemOriginNoticeProps) {
+  const [state, setState] = useState<'idle' | 'saving' | 'failed' | 'unsaved-edits' | 'text-changed'>('idle')
+  const [readText, setReadText] = useState(text)
   if (origin === undefined || origin.kind === 'member') return null
   const reviewed = origin.review !== undefined
 
   /** Saves the check once and reports a failure next to the button. */
   async function markReviewed() {
     if (!onMarkReviewed || state === 'saving') return
+    if (text !== readText) {
+      setReadText(text)
+      setState('text-changed')
+      return
+    }
     setState('saving')
     try {
       setState(await onMarkReviewed() === 'sent' ? 'idle' : 'unsaved-edits')
@@ -80,9 +92,11 @@ export function WorkItemOriginNotice({ origin, onMarkReviewed, t }: WorkItemOrig
               </button>
             </div>
           ) : null}
-          {state === 'failed' || state === 'unsaved-edits' ? (
+          {state === 'failed' || state === 'unsaved-edits' || state === 'text-changed' ? (
             <p className="text-xs font-semibold text-[var(--workbench-danger)]" role="alert">
-              {t(state === 'failed' ? 'workItems.origin.markFailed' : 'workItems.origin.markUnsaved')}
+              {t(state === 'failed'
+                ? 'workItems.origin.markFailed'
+                : state === 'unsaved-edits' ? 'workItems.origin.markUnsaved' : 'workItems.origin.markTextChanged')}
             </p>
           ) : null}
         </>

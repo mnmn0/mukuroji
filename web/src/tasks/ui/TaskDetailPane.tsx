@@ -1829,9 +1829,11 @@ export function TaskDetailPane({
         </div>
         {issue && !isRetainedDetail ? (
           <WorkItemOriginNotice
+            key={issue.id}
             onMarkReviewed={onUpdateIssue && !isReadOnly && !isWorkItemMutationPending ? markOriginReviewed : undefined}
             origin={issue.origin}
             t={t}
+            text={`${issue.title}\n${issue.description ?? ''}`}
           />
         ) : null}
         {issue && !isRetainedDetail && softwareFactoryEnabled ? (

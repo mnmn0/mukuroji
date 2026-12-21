@@ -1008,4 +1008,5 @@ export const workItemsMessages = {
   'workItems.origin.markReviewed': 'Text checked',
   'workItems.origin.markFailed': 'The check could not be saved. Reload and try again.',
   'workItems.origin.markUnsaved': 'You have unsaved changes. Save the title and description, then press it again.',
+  'workItems.origin.markTextChanged': 'The title or description changed while you were reading. Read the new text, then press it again.',
 } as const
