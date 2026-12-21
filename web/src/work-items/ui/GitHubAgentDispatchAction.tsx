@@ -18,6 +18,8 @@ export type GitHubAgentDispatchOptionsState =
       status: 'loaded'
       /** Options as the server returned them. */
       value: AgentRunDispatchOptionsResponse
+      /** Whether they answer an earlier revision while the current one loads; they cannot be sent then. */
+      stale?: boolean
     }
 
 /** Inputs for the hand-off of a Work Item to a GitHub Actions agent. */
@@ -197,6 +199,7 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
         <a
           className="w-fit text-sm font-medium text-[var(--workbench-primary-text)] underline underline-offset-2"
           href={result.actionsUrl}
+          ref={focusOnMount}
           rel="noopener noreferrer"
           target="_blank"
         >
@@ -241,7 +244,7 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
           aria-describedby={blockedKey ? reasonId : undefined}
           className="workbench-button-secondary min-h-[44px] px-3"
           data-testid="github-agent-dispatch-action"
-          disabled={!value.available || !selected || sending}
+          disabled={!value.available || !selected || sending || options.stale === true}
           onClick={() => {
             if (selected) void send(selected.repositoryId, false)
           }}

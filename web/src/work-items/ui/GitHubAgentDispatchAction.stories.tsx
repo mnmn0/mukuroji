@@ -6,14 +6,25 @@ import { agentRunDispatchRepositoryFixtures } from '../agentRunFixtures'
 import type { AgentRunDispatchOutcome } from '../mutations/useDispatchWorkItemToAgent'
 import { GitHubAgentDispatchAction, type GitHubAgentDispatchActionProps } from './GitHubAgentDispatchAction'
 
-const [webRepository] = agentRunDispatchRepositoryFixtures
 const actionsUrl = 'https://github.com/acme/onboarding-web/actions'
+
+/**
+ * Answers a hand-off as GitHub would for the chosen repository.
+ *
+ * @param repositoryId - Repository the request names.
+ * @returns The hand-off to that repository and its Actions page.
+ */
+async function dispatchToFixture(repositoryId: string): Promise<AgentRunDispatchOutcome> {
+  const repository = agentRunDispatchRepositoryFixtures.find((candidate) => candidate.repositoryId === repositoryId)
+  if (!repository) return { status: 'failed', reason: 'changed' }
+  return { status: 'dispatched', repository: repository.repository, actionsUrl: `https://github.com/${repository.repository}/actions` }
+}
 
 const meta = {
   title: 'Application/Work Items/GitHubAgentDispatchAction',
   component: GitHubAgentDispatchAction,
   args: {
-    onDispatch: fn(async (): Promise<AgentRunDispatchOutcome> => ({ status: 'dispatched', repository: webRepository?.repository ?? '', actionsUrl })),
+    onDispatch: fn(dispatchToFixture),
     onRetry: fn(),
     options: { status: 'loaded', value: { available: true, repositories: agentRunDispatchRepositoryFixtures.slice(0, 1) } },
     t: createTranslator('ja'),
@@ -42,6 +53,10 @@ export const ChooseRepository: Story = {
     await expect(action).toBeDisabled()
     await userEvent.click(canvas.getByRole('radio', { name: 'acme/onboarding-api' }))
     await expect(action).toBeEnabled()
+    await userEvent.click(action)
+    const link = canvas.getByRole('link', { name: 'GitHub Actions で進み具合を見る（新しいタブ）' })
+    await expect(link).toHaveAttribute('href', 'https://github.com/acme/onboarding-api/actions')
+    await expect(link).toHaveFocus()
   },
 }
 
@@ -93,7 +108,7 @@ export const Dispatched: Story = {
 /** GitHub refused the event, usually because the GitHub App lacks Contents write. */
 export const GitHubRejected: Story = {
   args: {
-    onDispatch: fn(async (): Promise<AgentRunDispatchOutcome> => ({ status: 'failed', reason: 'github-rejected' })),
+    onDispatch: fn(async (_repositoryId: string): Promise<AgentRunDispatchOutcome> => ({ status: 'failed', reason: 'github-rejected' })),
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -174,6 +189,20 @@ export const DispatchedThenLoadFailed: Story = {
     await expect(link).toHaveFocus()
     await userEvent.click(canvas.getByRole('button', { name: '渡せるかをもう一度確認' }))
     await expect(args.onRetry).toHaveBeenCalledTimes(1)
+  },
+}
+
+/**
+ * The task changed and its options are being read again; the earlier options stay on screen but
+ * cannot be sent until the new ones arrive.
+ */
+export const StaleWhileReading: Story = {
+  args: {
+    options: { status: 'loaded', value: { available: true, repositories: agentRunDispatchRepositoryFixtures.slice(0, 1) }, stale: true },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('button', { name: 'GitHub の agent に渡す' })).toBeDisabled()
   },
 }
 

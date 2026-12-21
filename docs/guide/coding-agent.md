@@ -176,6 +176,8 @@ workflow で実装して pull request を開き、ほかの agent と同じ MCP 
   （下の「報告された pull request の状態を確かめる」）。
 - agent はあなたの個人 API key で動きます。key は workflow が 1 回だけ受け取り、6 時間で切れます。**agent を接続** の
   「発行済みの token」に `GitHub agent <タスクの key>` の名前で出るので、止めたいときは **失効** できます。
+  key はこのタスクに限らず、あなたが読み書きできるタスクすべてに使えます。workflow の中で agent が走らせる
+  build や test からも読めるので、code を信頼できる repository にだけ渡してください。
 - 同じタスクは 30 分に 1 回だけ渡せます。workflow が始まらなかったときは、workflow のファイルと secret を確かめ、
   30 分たってから渡し直します。
 
@@ -200,7 +202,9 @@ workflow で実装して pull request を開き、ほかの agent と同じ MCP 
 
 通信が切れて応答が届かなかったときや、直前の依頼をまだ送っている最中だったときは、渡せたかどうか分からない旨と **同じ依頼を送り直す** だけが出ます。押すと
 同じ repository に同じ依頼を送り直し、渡せていれば **GitHub Actions で進み具合を見る** のリンクが出ます。
-届いていなかった依頼はこのとき渡されます。どちらの場合も二重には渡りません。
+依頼が Mukuroji に届いていなかったときは、このとき渡されます。依頼は届いていたのに GitHub へ送る前に止まっていた
+ときは、送り直しても渡されず、**渡せたことを確かめられなかった** と出ます（直前の依頼が送信中なら、1 分ほど
+待ってから送り直します）。そのときは改めて **GitHub の agent に渡す** を押してください。どの場合も二重には渡りません。
 
 ### タスクにかかったトークンを見る
 
@@ -453,4 +457,5 @@ Run だけです。1 つの Team で読める Run には上限があります。
 | タスクが提示されない | 上の「着手できないとき」。Team のエージェント設定 |
 | 止まったタスクが再開候補に出ない | Team の「再開できるステータス」にタスクの状態が含まれるか。直前の Run が失敗・解放で終わっていないか |
 | GitHub の agent に渡したのに workflow が始まらない | repository の default branch に workflow のファイルがあるか。`MUKUROJI_ORIGIN`・`MUKUROJI_GITHUB_APP_BOT`・`MUKUROJI_MCP_SHA256` と secret。Actions の log の `::error::`（Mukuroji から渡した run が `This run was started by <actor>` で止まったら、その `<actor>` を `MUKUROJI_GITHUB_APP_BOT` に書く） |
+| pull request を開いた後で workflow が止まった | agent は pull request を開いたらすぐ報告するので、多くはタスクの報告に出ています。続けるには、止まった Run を **解放** し、タスクをエージェントが着手できる状態に戻してから渡し直します。次の agent は同じ branch と pull request から続けます |
 | workflow が「Mukuroji refused the exchange」で止まる | 渡してから 30 分を過ぎた、同じ依頼をもう引き換えた、担当や個人 API key の権限が変わった。30 分たってから渡し直す |

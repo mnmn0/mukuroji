@@ -9,6 +9,10 @@
 # を run: に直接書かず、env で渡して形を確かめてから使います。
 #
 # dispatch を引き換えられるのは 1 回だけです。設定の誤りで止まる確認は、引き換えより前に置きます。
+#
+# 引き換えた担当者の個人 API key は、この job の中で agent が走らせる build・test の command からも読めます。
+# key はその担当者が読み書きできる Work Item すべてに使え、6 時間で失効します。repository の code と
+# MUKUROJI_CHECK_TOOLS の command を担当者が信頼できる repository でだけ使ってください。
 name: Mukuroji agent
 
 on:
@@ -20,9 +24,10 @@ permissions:
   pull-requests: write # pull request を開く
   id-token: write # Mukuroji と Claude GitHub App に渡す OIDC token
 
-# 同じ Work Item の 2 つ目の run は、先の run が終わるまで待たせる。
+# 同じ Work Item の 2 つ目の run は、先の run が終わるまで待たせる。group に actor を入れるので、
+# Mukuroji の bot 以外が送った event は、bot の run の待ち（GitHub は待ちを 1 つしか残さない）を押し出せない。
 concurrency:
-  group: mukuroji-agent-${{ github.event.client_payload.workItemId }}
+  group: mukuroji-agent-${{ github.actor }}-${{ github.event.client_payload.workItemId }}
 
 jobs:
   agent:
@@ -41,7 +46,8 @@ jobs:
       MUKUROJI_MCP_RELEASE_REPOSITORY: mnmn0/mukuroji
       # agent が変更を確かめる install・build・test の command。この repository で使うものに書き換える。
       # ここにない command は断られ、agent は変更を確かめられない（claude-code-action は allowed_bots を
-      # 使うと、許可にない tool を断る）。例は npm の repository。
+      # 使うと、許可にない tool を断る。file の編集に使う Edit・Write も --allowedTools に書いてある）。
+      # 例は npm の repository。
       MUKUROJI_CHECK_TOOLS: Bash(npm ci),Bash(npm run build:*),Bash(npm run lint:*),Bash(npm test:*)
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -117,7 +123,7 @@ jobs:
           # claude_args は shell と同じく空白で区切られるので、空白を含む Bash(...) の並びは --allowedTools の値全体を引用符で囲む。
           claude_args: |
             --mcp-config ${{ runner.temp }}/mukuroji-mcp.json
-            --allowedTools "mcp__mukuroji__get_configuration,mcp__mukuroji__get_task,mcp__mukuroji__list_progress,mcp__mukuroji__list_task_questions,mcp__mukuroji__list_task_documents,mcp__mukuroji__read_document,mcp__mukuroji__start_task,mcp__mukuroji__heartbeat,mcp__mukuroji__report_progress,mcp__mukuroji__update_task,mcp__mukuroji__move_task,mcp__mukuroji__complete_task,mcp__mukuroji__finish_run,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),${{ env.MUKUROJI_CHECK_TOOLS }}"
+            --allowedTools "Edit,Write,mcp__mukuroji__get_configuration,mcp__mukuroji__get_task,mcp__mukuroji__list_progress,mcp__mukuroji__list_task_questions,mcp__mukuroji__list_task_documents,mcp__mukuroji__read_document,mcp__mukuroji__start_task,mcp__mukuroji__heartbeat,mcp__mukuroji__report_progress,mcp__mukuroji__update_task,mcp__mukuroji__move_task,mcp__mukuroji__complete_task,mcp__mukuroji__finish_run,Bash(git:*),Bash(gh pr create:*),Bash(gh pr view:*),${{ env.MUKUROJI_CHECK_TOOLS }}"
           prompt: |
             You are working on the Mukuroji Work Item ${{ env.MUKUROJI_WORK_ITEM_KEY }} with the mukuroji MCP server.
             Its ID is ${{ env.MUKUROJI_WORK_ITEM_ID }}: pass the ID, not the key, as taskId to the mukuroji tools.
@@ -129,16 +135,18 @@ jobs:
             2. Call start_task with the task's revision, a workflowStatusId of the started category from
                get_configuration, and a new UUID idempotencyKey. If it fails (for example not_ready or
                runtime_not_allowed), report why with report_progress and stop.
-            3. Create a branch named after the key, such as agent/${{ env.MUKUROJI_WORK_ITEM_KEY }}, implement the
-               change, and run the checks this repository uses. Call heartbeat during long steps.
+            3. Work on the branch agent/${{ env.MUKUROJI_WORK_ITEM_KEY }}. If it or an open pull request for it
+               already exists (an earlier run stopped part way), continue from it instead of starting over.
+               Implement the change and run the checks this repository uses. Call heartbeat during long steps.
             4. Commit, push the branch, and open a pull request whose title starts with
-               "${{ env.MUKUROJI_WORK_ITEM_KEY }}: ".
+               "${{ env.MUKUROJI_WORK_ITEM_KEY }}: ", or reuse the open one. Right away, call report_progress
+               with kind "artifact" and the pull request as an artifact of type "pull-request" with its URL,
+               so the pull request shows on the Work Item even if this run stops.
             5. For each acceptance criterion your change and checks meet, mark it with update_task
                acceptanceCriteria [{ id, satisfied: true }] and the task's revision. Use update_task for nothing
                else; only people add, remove, or reword criteria.
             6. Call report_progress with kind "verification", the commands you ran and their results in
-               verifications, and the pull request as an artifact of type "pull-request" with its URL, so the
-               pull request shows on the Work Item.
+               verifications, and the pull request as an artifact of type "pull-request" with its URL.
             7. Follow the Team's workflow: move_task to the review status if it has one, or complete_task when
                the acceptance criteria are met. If a person must decide something, report_progress with kind
                "blocker" and finish_run with outcome "paused".

@@ -4,6 +4,7 @@ import type { AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import { createAgentRunDispatch, getAgentRunDispatchOptions } from '../src/work-items/api/agentRuns'
 import { agentRunDispatchRepositoryFixtures } from '../src/work-items/agentRunFixtures'
 import { dispatchWorkItemToAgent } from '../src/work-items/mutations/useDispatchWorkItemToAgent'
+import { pendingRefreshInterval } from '../src/work-items/queries/useAgentRunDispatchOptions'
 import { GitHubAgentDispatchAction, type GitHubAgentDispatchOptionsState } from '../src/work-items/ui/GitHubAgentDispatchAction'
 import { toGitHubAgentDispatchOptionsState } from '../src/work-items/ui/gitHubAgentDispatchOptionsState'
 import { TaskHandoffPanel } from '../src/work-items/ui/TaskHandoffPanel'
@@ -241,5 +242,19 @@ describe('GitHub agent dispatch options state', () => {
     expect(toGitHubAgentDispatchOptionsState(kept, new Error('offline'))).toEqual({ status: 'failed' })
     expect(toGitHubAgentDispatchOptionsState(kept, undefined)).toEqual({ status: 'loaded', value: kept })
     expect(toGitHubAgentDispatchOptionsState(undefined, undefined)).toEqual({ status: 'loading' })
+  })
+
+  test('marks options kept from an earlier revision stale while the current one loads, and they cannot be sent', () => {
+    const kept: AgentRunDispatchOptionsResponse = { available: true, repositories: agentRunDispatchRepositoryFixtures.slice(0, 1) }
+    const state = toGitHubAgentDispatchOptionsState(kept, undefined, true)
+    expect(state).toEqual({ status: 'loaded', value: kept, stale: true })
+    expect(renderAction(state)).toMatch(/<button[^>]*data-testid="github-agent-dispatch-action"[^>]*disabled=""[^>]*>Hand off to the GitHub agent<\/button>/)
+  })
+
+  test('reads the options again every minute only while a hand-off is pending', () => {
+    expect(pendingRefreshInterval({ available: false, blockedReason: 'dispatch-pending', repositories: [] })).toBe(60_000)
+    expect(pendingRefreshInterval({ available: false, blockedReason: 'not-ready', repositories: [] })).toBe(0)
+    expect(pendingRefreshInterval({ available: true, repositories: [] })).toBe(0)
+    expect(pendingRefreshInterval(undefined)).toBe(0)
   })
 })

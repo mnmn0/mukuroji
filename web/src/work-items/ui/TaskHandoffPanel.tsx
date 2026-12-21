@@ -80,7 +80,7 @@ export function TaskHandoffPanel({ accessToken, onMoveToStatus, ...props }: Task
     teamId: task.teamId,
     workItemId: task.id,
   })
-  const dispatchOptionsState = toGitHubAgentDispatchOptionsState(dispatchOptions.data, dispatchOptions.error)
+  const dispatchOptionsState = toGitHubAgentDispatchOptionsState(dispatchOptions.data, dispatchOptions.error, dispatchOptions.isLoading)
   const brief = createTaskHandoffBrief({ ...props, agentRuns, documents })
   // The disclosure stays outside the keyed snapshot so a background run or Document refresh does not close it.
   return (

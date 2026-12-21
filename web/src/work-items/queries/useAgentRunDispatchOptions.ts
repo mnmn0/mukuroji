@@ -1,10 +1,26 @@
 import useSWR from 'swr'
+import type { AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import { getAgentRunDispatchOptions } from '../api/agentRuns'
+
+/** How often the options are read again while an earlier hand-off is pending. */
+const pendingRefreshMilliseconds = 60_000
+
+/**
+ * Reads the options again every minute while an earlier hand-off is pending, and not otherwise.
+ *
+ * @param options - Options from the last read, if any.
+ * @returns Refresh interval in milliseconds; 0 turns it off.
+ */
+export function pendingRefreshInterval(options: AgentRunDispatchOptionsResponse | undefined): number {
+  return options && !options.available && options.blockedReason === 'dispatch-pending' ? pendingRefreshMilliseconds : 0
+}
 
 /**
  * Reads whether the signed-in member can hand a Work Item to a coding agent on GitHub Actions
  * (ADR 0147). The Work Item revision is part of the key, so a saved change to its status, assignee,
- * or Project reads the options again; the previous answer stays on screen while it loads.
+ * or Project reads the options again; the previous answer stays on screen while it loads, and
+ * `isLoading` tells that it is not yet the answer for this revision. While a hand-off is pending the
+ * options are read again every minute, so the action comes back once the server's 30-minute claim ends.
  *
  * @param accessToken - Session access token; reading is skipped without it.
  * @param teamId - Team that owns the Work Item.
@@ -21,6 +37,6 @@ export function useAgentRunDispatchOptions(
   return useSWR(
     accessToken ? ['work-item-agent-dispatch-options', accessToken, teamId, workItemId, revision] as const : null,
     ([, token, currentTeamId, currentWorkItemId]) => getAgentRunDispatchOptions(token, currentTeamId, currentWorkItemId),
-    { keepPreviousData: true, shouldRetryOnError: false },
+    { keepPreviousData: true, refreshInterval: pendingRefreshInterval, shouldRetryOnError: false },
   )
 }
