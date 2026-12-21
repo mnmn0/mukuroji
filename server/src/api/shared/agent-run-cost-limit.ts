@@ -1722,6 +1722,20 @@ type OwedWorkItemCostLimitAnnouncement = {
 }
 
 /**
+ * A mark past the bound of the cost-limited list that still owes its announcement (ADR 0149). The list
+ * never checked whether the caller may view its Work Item, so it is only a candidate: the announcement
+ * goes out only once a read made for this listing's caller authorizes the Work Item.
+ */
+type OwingMarkPastCostLimitedList = {
+  /** Work Item ID of the mark. */
+  workItemId: string
+  /** Generation the mark recorded, which the authorizing read compares with the Work Item's own. */
+  generation: WorkItemGeneration
+  /** Limit and time of the mark as the listing read it. */
+  owes: { reachedLimitMicroUsd: number; reachedAt: string }
+}
+
+/**
  * Most announcements one cost-limited listing makes good on (ADR 0149). The listing reads every mark row
  * of the Team anyway, so it is the one ordinary Team activity that finds an owed announcement without
  * anybody touching the Work Item itself: once a mark is placed, agents skip the Work Item, its run is
@@ -1756,8 +1770,10 @@ export const WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS = 2
  * otherwise.
  * @param signal - Stops starting new visibility checks once aborted; the checks in flight finish.
  * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} visible Work Item IDs, in sort key order,
- * without any amount, and the owed announcements found among them. The cut is made after the visibility
- * check, and the checks stop once it is reached.
+ * without any amount, the owed announcements found among them, and the marks past the bound that still
+ * owe one. The cut is made after the visibility check, and the checks stop once it is reached; the marks
+ * past it are not checked here, so their IDs stay off the list and only an authorizing read made after
+ * the answer lets their announcements out.
  */
 async function listCostLimitedWorkItemIds(
   directoryId: string,
@@ -1770,8 +1786,10 @@ async function listCostLimitedWorkItemIds(
   workItemIds: string[]
   /** The announcements the visible marks still owe, bounded for one listing. */
   owed: OwedWorkItemCostLimitAnnouncement[]
+  /** Marks past the list's bound, never checked for the caller, that still owe their announcement. */
+  owingPastList: OwingMarkPastCostLimitedList[]
 }> {
-  if (settings.workItemCostLimitMicroUsd === undefined) return { workItemIds: [], owed: [] }
+  if (settings.workItemCostLimitMicroUsd === undefined) return { workItemIds: [], owed: [], owingPastList: [] }
   const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
   // The rows alone do not say which Work Item holds each ID now, so the generation each mark names is
   // carried to the read below and compared there. A row without a mark names no generation and can
@@ -1816,28 +1834,11 @@ async function listCostLimitedWorkItemIds(
     })
   }
   // The list stops at its bound, but an announcement owed past it must not wait for an operation on that
-  // Work Item: the marks the list left unchecked are read on for the ones that still owe one, which are
-  // few, until the bound of one listing is filled or the caller stops waiting. Their IDs stay off the list.
-  const owingPastList = marked.slice(start).filter((row) => row.owes !== undefined)
-  for (
-    let next = 0;
-    next < owingPastList.length && owed.length < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS && signal?.aborted !== true;
-    next += usageReadConcurrency
-  ) {
-    const batch = owingPastList.slice(next, next + usageReadConcurrency)
-    const allowed = await Promise.all(batch.map((row) => readVisibleMarkedWorkItem(row.workItemId, row.generation)))
-    batch.forEach((row, index) => {
-      const workItem = allowed[index]
-      if (workItem === undefined || row.owes === undefined) return
-      if (owed.length < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS) {
-        owed.push({
-          workItem: { workItemId: row.workItemId, generation: row.generation, ...workItem },
-          ...row.owes,
-        })
-      }
-    })
-  }
-  return { workItemIds: visible.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS), owed }
+  // Work Item, so the marks the list left unchecked that still owe one, which are few, are handed back to
+  // be authorized and announced once the answer is decided, where nothing they do can change it.
+  const owingPastList = marked.slice(start).flatMap(({ workItemId, generation, owes }) =>
+    owes === undefined ? [] : [{ workItemId, generation, owes }])
+  return { workItemIds: visible.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS), owed, owingPastList }
 }
 
 /**
@@ -1890,6 +1891,9 @@ export const WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS = 1_500
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param owed - Announcements the listing found owed, already bounded and authorized.
+ * @param owingPastList - Marks past the list's bound that still owe their announcement, not yet
+ * authorized for the caller; read with `readVisibleMarkedWorkItem` while the bound has room left.
+ * @param readVisibleMarkedWorkItem - The listing's own visibility read, which authorizes those marks.
  * @param timeoutMs - Milliseconds to wait for all of them together: what is left until
  * {@link WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS} from the listing's start, or 0 to send them
  * without waiting.
@@ -1900,14 +1904,50 @@ async function announceOwedMarksOfCostLimitedListing(
   directoryId: string,
   teamId: string,
   owed: readonly OwedWorkItemCostLimitAnnouncement[],
+  owingPastList: readonly OwingMarkPastCostLimitedList[],
+  readVisibleMarkedWorkItem: (workItemId: string, generation: WorkItemGeneration) => Promise<VisibleMarkedWorkItem | undefined>,
   timeoutMs: number,
   correlationId: string | undefined,
 ): Promise<void> {
-  if (owed.length === 0) return
+  const room = WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS - owed.length
+  if (owed.length === 0 && (room <= 0 || owingPastList.length === 0)) return
+  const stopAt = Date.now() + timeoutMs
+  /**
+   * Sends one announcement the listing makes good on.
+   *
+   * @param mark - Owed announcement of an authorized Work Item.
+   * @returns Resolves once the announcement settled.
+   */
+  const announce = async (mark: OwedWorkItemCostLimitAnnouncement) => await announceOwedWorkItemCostLimitMark(
+    directoryId, teamId, mark.workItem, mark.reachedLimitMicroUsd, mark.reachedAt, correlationId,
+  )
+  /**
+   * Authorizes the marks past the list's bound for the caller a batch at a time and announces those it
+   * may view, up to the room the listing has left, starting no new batch past the wait. A read that
+   * fails only leaves its mark for the next listing.
+   *
+   * @returns Resolves once the announcements it sent settled.
+   */
+  const announcePastList = async () => {
+    const found: OwedWorkItemCostLimitAnnouncement[] = []
+    for (
+      let next = 0;
+      next < owingPastList.length && found.length < room && (next === 0 || Date.now() < stopAt);
+      next += usageReadConcurrency
+    ) {
+      const batch = owingPastList.slice(next, next + usageReadConcurrency)
+      const allowed = await Promise.all(batch.map(async (row) =>
+        await readVisibleMarkedWorkItem(row.workItemId, row.generation).catch(() => undefined)))
+      batch.forEach((row, index) => {
+        const workItem = allowed[index]
+        if (workItem === undefined || found.length >= room) return
+        found.push({ workItem: { workItemId: row.workItemId, generation: row.generation, ...workItem }, ...row.owes })
+      })
+    }
+    await Promise.all(found.map(announce))
+  }
   const announced = await waitWithinCostCheckBudget(
-    Promise.all(owed.map(async (mark) => await announceOwedWorkItemCostLimitMark(
-      directoryId, teamId, mark.workItem, mark.reachedLimitMicroUsd, mark.reachedAt, correlationId,
-    ))),
+    Promise.all([...owed.map(announce), room > 0 ? announcePastList() : Promise.resolve()]),
     timeoutMs,
   )
   if (!announced.settled) {
@@ -1929,6 +1969,9 @@ async function announceOwedMarksOfCostLimitedListing(
  * from the listing's start, and never past `timeoutMs`, so the whole listing still answers within its
  * timeout. A listing the deadline stopped reports no owed mark at all, so it announces nothing and
  * the next listing finds them again.
+ * Marks past the list's bound that still owe their announcement are authorized for the caller only then,
+ * after the answer and within the same wait, with a read that fails leaving its mark for the next
+ * listing, so neither their reads nor their failures can change, empty, or fail the list.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -1955,19 +1998,19 @@ export async function listCostLimitedWorkItemIdsForAgents(
   // first part of the listing's own budget instead of adding a wait of their own to it.
   const startedAt = Date.now()
   const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
-  let result: { workItemIds: string[]; owed: OwedWorkItemCostLimitAnnouncement[] } | undefined
+  let result: Awaited<ReturnType<typeof listCostLimitedWorkItemIds>> | undefined
   try {
     const timedOut = new Promise<undefined>((resolve) => {
       deadline.addEventListener('abort', () => resolve(undefined), { once: true })
     })
     const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, readVisibleMarkedWorkItem, deadline)
-      .catch((error: unknown): { workItemIds: string[]; owed: OwedWorkItemCostLimitAnnouncement[] } => {
+      .catch((error: unknown): Awaited<ReturnType<typeof listCostLimitedWorkItemIds>> => {
         // Only how the read failed is logged, never the error itself: it carries the marks and the Work
         // Items the visibility check read, which the agent context must not leak into the log.
         console.warn('The cost-limited Work Items could not be listed for the agent context.', {
           correlationId, errorName: error instanceof Error ? error.name : typeof error,
         })
-        return { workItemIds: [], owed: [] }
+        return { workItemIds: [], owed: [], owingPastList: [] }
       })
     result = await Promise.race([listed, timedOut])
   } finally {
@@ -1982,7 +2025,7 @@ export async function listCostLimitedWorkItemIdsForAgents(
   // they are waited for only until the horizon of the listing's own budget. Within it they are waited for
   // rather than left behind, so the Lambda is not frozen with a transaction of theirs in flight.
   await announceOwedMarksOfCostLimitedListing(
-    directoryId, teamId, result.owed,
+    directoryId, teamId, result.owed, result.owingPastList, readVisibleMarkedWorkItem,
     Math.max(0, startedAt + Math.min(WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS, timeoutMs) - Date.now()),
     correlationId,
   )
