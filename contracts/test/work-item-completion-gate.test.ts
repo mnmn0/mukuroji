@@ -164,6 +164,12 @@ test('fails pull request conditions closed when a pull request cannot be verifie
 })
 
 test('requires every acceptance criterion to be marked met by a person for the by-person condition', () => {
+  /**
+   * Evaluates a Gate that requires the by-person condition for the given acceptance criteria.
+   *
+   * @param acceptanceCriteria - Criteria the Work Item holds.
+   * @returns The conditions the Gate reports as not satisfied.
+   */
   const evaluate = (acceptanceCriteria: Parameters<typeof evaluateWorkItemCompletionGate>[1]['acceptanceCriteria']) =>
     evaluateWorkItemCompletionGate({ acceptanceCriteriaByPerson: 'required' }, { acceptanceCriteria, approvalSummary: undefined })
   expect(evaluate([])).toEqual([])

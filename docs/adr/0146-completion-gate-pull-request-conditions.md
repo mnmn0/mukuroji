@@ -91,8 +91,10 @@ agent の自己申告だけで Work Item を完了にできる。
   pull request の条件が `unavailable` になり、`required` なら manager の override が要る。
 - Public API の `WorkItemCompletionGateConditionStatus.condition` の enum が広がる（説明に「条件は増える」と書いてある）。
   受け入れ条件の応答（`WorkItemAcceptanceCriterion`）に `satisfiedBy` が増える。
-- pull request の条件を扱わない版（#929 より前）は切り戻し先にしない。新しい条件のキーを一度保存した
-  Work Item configuration の行は、値を `off` にしてもキーが残り、その版では読めない（未 deploy なので互換は持たせない）。
+- pull request の条件を扱わない版（#929 より前）と、受け入れ条件の印の主体を扱わない版（#929 の 1 本目だけの版）は
+  切り戻し先にしない。新しい条件のキー（`acceptanceCriteriaByPerson` を含む）を一度保存した Work Item configuration の
+  行は、値を `off` にしてもキーが残り、その版では設定全体が読めない。`satisfiedBy` を保存した受け入れ条件を持つ
+  Work Item の行も、その版では行全体が読めず、Gate を `off` に戻しても直らない（未 deploy なので互換は持たせない）。
 - 既存の受け入れ条件には `satisfiedBy` がなく、`acceptance-criteria-by-person` を満たさない。未 deploy なので移行はしない。
 - `required` か `warn` の pull request 条件がある Team では、完了の更新のたびに provider を読み、その分だけ遅くなる
   （1 回 8 秒まで、ADR 0103）。provider の rate limit への影響は、完了の回数に比例する分と、表示・Web の照会で
