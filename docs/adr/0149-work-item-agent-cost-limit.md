@@ -552,7 +552,8 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    同じ primary key に結び付けるので、この強整合の読み取りより前に確定した archive は、認可の読み取り
    （`getProjectDirectory` は既定で結果整合）が見落としたものも認可のあとのものも `404`（見えない Project と同じ）で断り、
    読み取りのあと commit までに確定した archive は transaction を取り消して `409` になる。この読み取りが throttling・
-   timeout・service の内部エラーで失敗したときは、共通の対応表の `502` でなく再試行できる `503` で答える。
+   timeout・service の内部エラーで失敗したときは、再試行できる `503`（`temporarily_unavailable`）で答える
+   （共通の対応表では timeout と内部エラーが `502` になる）。不正な directory データなどほかの失敗は共通の対応表に任せる。
    Project のない Work Item は Team で認可するので、Team 行だけを確かめる。
    開始・再開・引き継ぎと同じ Planning revision の ConditionCheck（`FENCE#<workspaceId>` の `META` 行）は使わない。
    その revision は Workspace のどの canonical Work Item の書き込みでも上がる（`docs/planning.md`）ので、保存の
