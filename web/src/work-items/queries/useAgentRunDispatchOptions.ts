@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import useSWR from 'swr'
 import type { AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import { getAgentRunDispatchOptions } from '../api/agentRuns'
@@ -16,11 +17,33 @@ export function pendingRefreshInterval(options: AgentRunDispatchOptionsResponse 
 }
 
 /**
+ * Retries a failed read on the pending schedule while an earlier hand-off is pending, because SWR
+ * skips interval reads while an error is cached. Other failures are not retried; the action offers
+ * to read again.
+ *
+ * @param lastOptions - Options from the last read that answered, if any.
+ * @param revalidate - Reads the options again.
+ * @param schedule - Runs the retry after a delay.
+ * @returns Whether a retry was scheduled.
+ */
+export function retryWhilePending(
+  lastOptions: AgentRunDispatchOptionsResponse | undefined,
+  revalidate: () => unknown,
+  schedule: (run: () => void, delayMilliseconds: number) => unknown = setTimeout,
+): boolean {
+  const interval = pendingRefreshInterval(lastOptions)
+  if (interval === 0) return false
+  schedule(() => void revalidate(), interval)
+  return true
+}
+
+/**
  * Reads whether the signed-in member can hand a Work Item to a coding agent on GitHub Actions
  * (ADR 0147). The Work Item revision is part of the key, so a saved change to its status, assignee,
  * or Project reads the options again; the previous answer stays on screen while it loads, and
  * `isLoading` tells that it is not yet the answer for this revision. While a hand-off is pending the
- * options are read again every minute, so the action comes back once the server's 30-minute claim ends.
+ * options are read again every minute, also after a failed read, so the action comes back once the
+ * server's 30-minute claim ends.
  *
  * @param accessToken - Session access token; reading is skipped without it.
  * @param teamId - Team that owns the Work Item.
@@ -34,9 +57,21 @@ export function useAgentRunDispatchOptions(
   workItemId: string,
   revision: number,
 ) {
-  return useSWR(
+  const lastOptions = useRef<AgentRunDispatchOptionsResponse>(undefined)
+  const swr = useSWR(
     accessToken ? ['work-item-agent-dispatch-options', accessToken, teamId, workItemId, revision] as const : null,
     ([, token, currentTeamId, currentWorkItemId]) => getAgentRunDispatchOptions(token, currentTeamId, currentWorkItemId),
-    { keepPreviousData: true, refreshInterval: pendingRefreshInterval, shouldRetryOnError: false },
+    {
+      keepPreviousData: true,
+      onErrorRetry: (_error, _key, _config, revalidate) => {
+        retryWhilePending(lastOptions.current, revalidate)
+      },
+      refreshInterval: pendingRefreshInterval,
+    },
   )
+  const { data } = swr
+  useEffect(() => {
+    lastOptions.current = data
+  }, [data])
+  return swr
 }

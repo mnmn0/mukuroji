@@ -1,4 +1,4 @@
-import { useCallback, useId, useState, type ReactNode } from 'react'
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
 import type { AgentRunDispatchBlockedReason, AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import type { AgentRunDispatchFailure, AgentRunDispatchOutcome } from '../mutations/useDispatchWorkItemToAgent'
@@ -92,8 +92,14 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
   const [chosenRepositoryId, setChosenRepositoryId] = useState<string>()
   const [result, setResult] = useState<GitHubAgentDispatchProgress>({ status: 'idle' })
   // The button that had focus is gone after the request, so focus moves to the link or button that
-  // replaces it. A stable callback runs only when that element mounts, so later renders do not take focus again.
-  const focusOnMount = useCallback((node: HTMLElement | null) => node?.focus(), [])
+  // replaces it, once per answer: a link that mounts again later (an options refresh moves it to
+  // another branch) does not take focus from where the member is.
+  const focusPending = useRef(false)
+  const focusOnMount = useCallback((node: HTMLElement | null) => {
+    if (!node || !focusPending.current) return
+    focusPending.current = false
+    node.focus()
+  }, [])
   const sending = result.status === 'sending'
 
   /**
@@ -105,7 +111,9 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
   async function send(repositoryId: string, resending: boolean) {
     if (sending) return
     setResult({ status: 'sending', repositoryId, resending })
-    setResult(await onDispatch(repositoryId))
+    const outcome = await onDispatch(repositoryId)
+    focusPending.current = outcome.status !== 'failed'
+    setResult(outcome)
   }
 
   const unansweredRepositoryId = result.status === 'unanswered' || (result.status === 'sending' && result.resending)

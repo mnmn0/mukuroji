@@ -4,7 +4,7 @@ import type { AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import { createAgentRunDispatch, getAgentRunDispatchOptions } from '../src/work-items/api/agentRuns'
 import { agentRunDispatchRepositoryFixtures } from '../src/work-items/agentRunFixtures'
 import { dispatchWorkItemToAgent } from '../src/work-items/mutations/useDispatchWorkItemToAgent'
-import { pendingRefreshInterval } from '../src/work-items/queries/useAgentRunDispatchOptions'
+import { pendingRefreshInterval, retryWhilePending } from '../src/work-items/queries/useAgentRunDispatchOptions'
 import { GitHubAgentDispatchAction, type GitHubAgentDispatchOptionsState } from '../src/work-items/ui/GitHubAgentDispatchAction'
 import { toGitHubAgentDispatchOptionsState } from '../src/work-items/ui/gitHubAgentDispatchOptionsState'
 import { TaskHandoffPanel } from '../src/work-items/ui/TaskHandoffPanel'
@@ -256,5 +256,19 @@ describe('GitHub agent dispatch options state', () => {
     expect(pendingRefreshInterval({ available: false, blockedReason: 'not-ready', repositories: [] })).toBe(0)
     expect(pendingRefreshInterval({ available: true, repositories: [] })).toBe(0)
     expect(pendingRefreshInterval(undefined)).toBe(0)
+  })
+
+  test('keeps reading every minute after a failed read only while a hand-off is pending', () => {
+    const scheduled: number[] = []
+    let reads = 0
+    const schedule = (run: () => void, delay: number) => {
+      scheduled.push(delay)
+      run()
+    }
+    expect(retryWhilePending({ available: false, blockedReason: 'dispatch-pending', repositories: [] }, () => { reads += 1 }, schedule)).toBe(true)
+    expect(retryWhilePending({ available: false, blockedReason: 'not-ready', repositories: [] }, () => { reads += 1 }, schedule)).toBe(false)
+    expect(retryWhilePending(undefined, () => { reads += 1 }, schedule)).toBe(false)
+    expect(scheduled).toEqual([60_000])
+    expect(reads).toBe(1)
   })
 })
