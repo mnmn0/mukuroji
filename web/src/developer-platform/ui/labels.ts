@@ -439,6 +439,20 @@ export function createDeveloperPlatformLabels(
           ? '1 行に 1 条件。「[x]」で始まる行は達成済みです。'
           : 'One condition per line; a line starting with "[x]" is met.',
       },
+      {
+        value: 'origin.kind',
+        label: ja ? '出どころ' : 'Origin',
+        description: ja
+          ? 'member、external-request、imported のいずれかです。確かめた印は移らないので、移動先で確かめ直します。'
+          : 'member, external-request, or imported. A check does not move with it, so check the text again here.',
+      },
+      {
+        value: 'origin.channel',
+        label: ja ? '出どころの経路' : 'Origin channel',
+        description: ja
+          ? '社外の出どころが届いた経路(form、email、connector など)です。'
+          : 'Channel that carried external text in, such as form, email, or connector.',
+      },
     ],
     tableHeaders: {
       account: ja ? 'Account' : 'Account',

@@ -132,6 +132,7 @@ export const triageMessages = {
   'triage.agent.blocked': 'このままでは任せられません。',
   'triage.agent.blocked.notAcceptingRuns': 'チームのエージェント設定で、新しい Run の受け付けが止まっています。',
   'triage.agent.blocked.noAcceptanceCriteria': 'エージェント設定で受け入れ条件が必須ですが、下書きが空です。',
+  'triage.agent.blocked.originUnreviewed': '社外から届いた依頼です。チームのエージェント設定で、人が本文を確かめるまで agent は着手しません。起票後に Work Item の画面で「本文を確かめた」を押してください。',
   'triage.agent.blocked.initialStatusNotCandidate': '起票したときの「{initial}」は着手前の状態ではありません。',
   'triage.agent.blocked.noTransition': '起票したときの状態から、エージェント設定の Ready status へ移せる遷移がありません。',
   'triage.agent.blocked.startStatusRestricted': 'フォームが振り分けた状態に入れられるのは担当者だけで、起票の前には担当者がいないため起票できません。',

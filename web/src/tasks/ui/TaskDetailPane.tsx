@@ -111,6 +111,8 @@ import {
 } from '../model/taskSchedule'
 import { TaskPriorityBadge } from './TaskViewPrimitives'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
+import { WorkItemOriginNotice, type WorkItemOriginReviewResult } from '../../work-items/ui/WorkItemOriginNotice'
+import { hasUnsavedEditorText } from '../../work-items/ui/unsavedEditorText'
 import { WorkItemExternalLinksPanelContainer } from '../../work-items/ui/WorkItemExternalLinksPanel'
 import { WorkItemWebLinksPanelContainer } from '../../work-items/ui/WorkItemWebLinksPanel'
 import { WorkItemGitHubActivityPanelContainer } from '../../features/github-reviews/ui/WorkItemGitHubActivityPanel'
@@ -866,6 +868,39 @@ export function TaskDetailPane({
     setIsIssueSaving(true)
     try {
       await onUpdateIssue(task.teamId, task.id, { workflowStatusId })
+    } finally {
+      isIssueSavingRef.current = false
+      setIsIssueSaving(false)
+    }
+  }
+
+  /**
+   * Records that the viewer checked the externally written text, at the revision on screen.
+   *
+   * @returns `sent` once the screen's save ran (it reports its own failure), or `unsaved-edits` without saving while the title or description has unsaved edits.
+   */
+  async function markOriginReviewed(): Promise<WorkItemOriginReviewResult> {
+    if (
+      isReadOnly ||
+      !task ||
+      !task.teamId ||
+      !onUpdateIssue ||
+      isIssueSavingRef.current ||
+      isHistoryRestorePending ||
+      isAiPlanningOperationPendingRef.current ||
+      isAiSummaryOperationPendingRef.current
+    ) {
+      throw new Error('Another Work Item change is in progress.')
+    }
+    // The check vouches for the saved text, so edits on screen must be saved first.
+    if (hasUnsavedEditorText(editorFormId, { title, description: issue?.description ?? '' })) {
+      return 'unsaved-edits'
+    }
+    isIssueSavingRef.current = true
+    setIsIssueSaving(true)
+    try {
+      await onUpdateIssue(task.teamId, task.id, { originReviewed: true })
+      return 'sent'
     } finally {
       isIssueSavingRef.current = false
       setIsIssueSaving(false)
@@ -1792,6 +1827,17 @@ export function TaskDetailPane({
             ) : null}
           </div>
         </div>
+        {issue && !isRetainedDetail ? (
+          <WorkItemOriginNotice
+            description={issue.description ?? ''}
+            descriptionShown={hasDescriptionSection}
+            key={issue.id}
+            onMarkReviewed={onUpdateIssue && !isReadOnly && !isWorkItemMutationPending ? markOriginReviewed : undefined}
+            origin={issue.origin}
+            t={t}
+            title={issue.title}
+          />
+        ) : null}
         {issue && !isRetainedDetail && softwareFactoryEnabled ? (
           <TaskHandoffPanel
             accessToken={accessToken}

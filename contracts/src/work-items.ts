@@ -3,6 +3,7 @@ import {
   type CustomFieldValue,
   type WorkflowStatusCategory,
 } from './work-item-configuration'
+import type { WorkItemOrigin } from './work-item-origin'
 import type {
   WorkItemAffectedProject,
   WorkItemScheduleDependencyConflict,
@@ -584,6 +585,11 @@ export type CanonicalWorkItem = {
   sourceRequestId?: string
   /** Team Triage から作成された場合の source Entry ID です。 */
   sourceTriageEntryId?: string
+  /**
+   * Where the title and description came from, and whether a person checked text written outside
+   * the Workspace. Absent means a member wrote it.
+   */
+  origin?: WorkItemOrigin
   /** Canonical Work Item は legacy の担当者 literal を持ちません。 */
   assignee?: never
   /** Canonical Work Item は legacy の担当者表示文言 key を持ちません。 */
@@ -729,6 +735,20 @@ export type WebCreateWorkItemInput = CreateWorkItemInput & {
    * that Work Item instead of creating another (ADR 0151).
    */
   documentSource?: DocumentWorkItemSource
+  /**
+   * Work Item this one duplicates. When its text came from outside the Workspace, the new Work
+   * Item keeps that origin's kind and channel, without the check, so a copy never turns external
+   * text into a member's (ADR 0148). The creator must be able to read it.
+   */
+  duplicateOf?: WorkItemDuplicateSource
+}
+
+/** Work Item a Web create duplicates. */
+export type WorkItemDuplicateSource = {
+  /** Team that owns the source Work Item. */
+  teamId: string
+  /** Team-local ID of the source Work Item. */
+  workItemId: string
 }
 
 /**
@@ -805,6 +825,11 @@ export type UpdateWorkItemInput = WorkItemPatch & {
    * Item while a required condition is unmet. Only the Team API accepts it; the reason is audited.
    */
   completionGateOverride?: import('./work-item-completion-gate').WorkItemCompletionGateOverrideRequest
+  /**
+   * `true` records that the signed-in person read the externally written title and description
+   * (ADR 0148). Only the Team API accepts it, from a person, at the revision they read.
+   */
+  originReviewed?: true
 }
 
 /**

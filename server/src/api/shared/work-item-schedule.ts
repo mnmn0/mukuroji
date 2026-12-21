@@ -177,6 +177,10 @@ export function rejectInternalWorkItemUpdateFields(
     'completionGateOverridden',
     'configurationConditionChecks',
     'expectedGeneration',
+    'origin',
+    'originReview',
+    // Only a person checks externally written text, through the Web (ADR 0148).
+    'originReviewed',
     'planningRevisionFence',
     'statusCategory',
     'workflowSchemaVersion',
@@ -201,6 +205,7 @@ export function rejectInternalWorkItemCreateFields(
     'idempotencyResourceId',
     'idempotentIssueId',
     'idempotentRequestDigest',
+    'importedOrigin',
     'newWorkItemProjectConditionCheck',
     'statusCategory',
     'workflowSchemaVersion',

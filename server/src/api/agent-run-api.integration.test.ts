@@ -289,7 +289,7 @@ describe('public Agent Run service', () => {
     expect([...usage.analyticsWatches.values()].flat()).toEqual([{ directoryId: workspaceId, teamId: 'core-team', runId: started.run.runId }])
     // A replay must return the 201 start response, not the bare Work Item.
     expect(receipts).toHaveLength(1)
-    expect(receipts[0]).toMatchObject({ status: 201, body: { run: started.run, workItem: { id: 'task-1', revision: 2 } } })
+    expect(receipts[0]).toMatchObject({ status: 201, body: { run: started.run, workItem: { id: 'task-1', revision: 2, origin: { kind: 'member' } } } })
 
     const other = await runWithTestAppDependencies(() => service.start(
       credential, 'core-team', 'task-1',
@@ -1076,8 +1076,49 @@ describe('public Agent Run service', () => {
     expect(await start('start-field')).toMatchObject({ run: { state: 'active' } })
   })
 
+  test('starts external text only after a person checked it when the Team requires it', async () => {
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem()
+    setTestAppDependencies({
+      agentRuns: store,
+      transactions: {
+        /**
+         * Returns a receipt write for the transaction.
+         *
+         * @returns The receipt write.
+         */
+        async prepareIdempotencyCompletionTransactWrite() {
+          return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+        },
+      },
+    })
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    const service = createCanonicalPublicAgentRunService()
+    /**
+     * Starts the Work Item from one laptop.
+     *
+     * @param key - Idempotency key, distinct for each attempt.
+     * @returns The start response.
+     */
+    const start = (key: string) => runWithTestAppDependencies(() => service.start(
+      credential, 'core-team', 'task-1',
+      readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1' }),
+      { requestId: key, idempotencyKey: key },
+      { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+    projectOptions.detailOrigin = { kind: 'external-request', channel: 'form' }
+    await expect(start('start-unchecked')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    expect(store.state.claims.size).toBe(0)
+    projectOptions.detailOrigin = {
+      kind: 'external-request', channel: 'form', review: { reviewedBy: 'manager@example.com', reviewedAt: '2026-06-08T01:00:00.000Z' },
+    }
+    expect(await start('start-checked')).toMatchObject({ run: { state: 'active' } })
+  })
+
   test('takes over a stalled run of another instance only when the Team allows it', async () => {
-    const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     // The stalled run started on a server whose clock is ahead of this one.
     const stalled = {
       ...createHeldRun('task-1', 'laptop-1'),
@@ -1124,6 +1165,18 @@ describe('public Agent Run service', () => {
       { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: 'fp', reservationId: 'reservation' },
     ))
     await expect(takeOver('laptop-2', 'take-over-0')).rejects.toMatchObject({ reason: 'agent_run_takeover_disabled' })
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    // A take over starts a new run on the text, so it waits for a person's check like a start (ADR 0148).
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true, requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    projectOptions.detailOrigin = { kind: 'external-request', channel: 'email' }
+    await expect(takeOver('laptop-2', 'take-over-unchecked')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    delete projectOptions.detailOrigin
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true,
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
@@ -1490,12 +1543,20 @@ describe('public Agent Run service', () => {
     await expect(resume('unstarted')).rejects.toMatchObject({ reason: 'invalid_transition' })
     configureUnstartedAssignedWorkItem({ statusCategory: 'started', assigneeUserId: 'sato@example.com' })
     await expect(resume('other-assignee')).rejects.toMatchObject({ reason: 'agent_run_forbidden' })
-    const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 1, resumableStatusIds: ['review'],
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
     })
     await expect(resume('not-resumable')).rejects.toMatchObject({ reason: 'not_resumable' })
+    // A resume starts a new run on the text, so it waits for a person's check like a start (ADR 0148).
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 2, resumableStatusIds: ['in-progress'], requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    projectOptions.detailOrigin = { kind: 'imported', channel: 'connector' }
+    await expect(resume('unchecked-origin')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    delete projectOptions.detailOrigin
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 2, resumableStatusIds: ['in-progress'],
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
@@ -2960,39 +3021,39 @@ describe('Web Agent Run routes', () => {
     expect(await read.json()).toMatchObject({ revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false })
     const keyed = { ...headers, 'Idempotency-Key': 'settings-1' }
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(saved.status).toBe(200)
     const savedBody = await saved.json()
     expect(savedBody).toMatchObject({ revision: 1, leaseMinutes: 60 })
     // A retry after a lost response replays the committed save.
     const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toEqual(savedBody)
     const changedRetry = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(changedRetry.status).toBe(409)
     // Reusing the key for a different save against the current revision is a conflict, not a second save.
     const reusedKey = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(reusedKey.status).toBe(409)
     const stale = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(stale.status).toBe(409)
     // An older key stays spent after a later save with another key.
     const later = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-2' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 90, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 90, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(later.status).toBe(200)
     const olderKey = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, requireOriginReview: false }),
     })
     expect(olderKey.status).toBe(409)
     const current = await app.request('http://localhost/api/teams/core-team/agent-settings', { headers })
@@ -3002,7 +3063,7 @@ describe('Web Agent Run routes', () => {
   test('saves ready statuses and briefs and returns them to agents', async () => {
     configureUnstartedAssignedWorkItem({ role: 'manager' })
     const body = {
-      expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
+      expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false,
       readyStatusIds: ['ready'], brief: 'Run bun test before a PR.', projectBriefs: { refero: 'Add a story for each UI change.' },
     }
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
@@ -3017,7 +3078,7 @@ describe('Web Agent Run routes', () => {
     const cleared = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-clear' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     const clearedBody = await cleared.json()
     expect(clearedBody).toMatchObject({ revision: 2, readyStatusIds: [], projectBriefs: {} })
@@ -3026,6 +3087,12 @@ describe('Web Agent Run routes', () => {
       method: 'PUT', headers, body: JSON.stringify({ ...body, expectedRevision: 2, readyStatusIds: ['ready', 'ready'] }),
     })
     expect(invalid.status).toBe(400)
+    // A save that leaves out the origin check is refused, so a screen that does not know it cannot turn it off.
+    const withoutOriginReview = await app.request('http://localhost/api/teams/core-team/agent-settings', {
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+    })
+    expect(withoutOriginReview.status).toBe(400)
+    expect(await withoutOriginReview.json()).toMatchObject({ code: 'validation_failed', message: 'requireOriginReview must be a boolean.' })
   })
 
   test('lets only a Workspace administrator read and save the Workspace agent defaults', async () => {
@@ -3075,7 +3142,7 @@ describe('Web Agent Run routes', () => {
     const own = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'team-own' },
-      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, brief: 'Team rules.' }),
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, brief: 'Team rules.' }),
     })
     expect(await own.json()).toMatchObject({ revision: 1, leaseMinutes: 20, brief: 'Team rules.', workspaceBrief: brief })
     expect(await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))
@@ -3083,7 +3150,7 @@ describe('Web Agent Run routes', () => {
     await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'team-no-brief' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))
       .toMatchObject({ brief, revision: 2 })
@@ -3101,7 +3168,7 @@ describe('Web Agent Run routes', () => {
     expect(await read.json()).toMatchObject({ brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, canManage: true })
     const service = createCanonicalPublicAgentRunService()
     expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))).toEqual({
-      schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false,
+      schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false,
       brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     })
     // The closed run-settings schema keeps its original fields.
@@ -3111,7 +3178,7 @@ describe('Web Agent Run routes', () => {
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-visible' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(saved.status).toBe(200)
     expect((await saved.json()).projectBriefs).toEqual({ refero: 'Edited brief' })
@@ -3123,19 +3190,19 @@ describe('Web Agent Run routes', () => {
     const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-visible' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toMatchObject({ revision: 2, projectBriefs: { refero: 'Edited brief' } })
     if (current) store.state.settings.set(`${workspaceId}|core-team`, current)
     const denied = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { secret: 'Overwrite' } }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { secret: 'Overwrite' } }),
     })
     expect(denied.status).toBe(403)
     expect(store.state.settings.get(`${workspaceId}|core-team`)?.projectBriefs.secret).toBe('Hidden brief')
     // Briefs must name a Project of the Team, and briefs of Projects that left the Team are dropped.
     const outside = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { elsewhere: 'Brief' } }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { elsewhere: 'Brief' } }),
     })
     expect(outside.status).toBe(400)
     const stale = store.state.settings.get(`${workspaceId}|core-team`)
@@ -3143,7 +3210,7 @@ describe('Web Agent Run routes', () => {
     const dropped = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-drop' },
-      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(dropped.status).toBe(200)
     expect(store.state.settings.get(`${workspaceId}|core-team`)?.projectBriefs).toEqual({ refero: 'Edited brief', secret: 'Hidden brief' })
@@ -3155,7 +3222,7 @@ describe('Web Agent Run routes', () => {
     expect(read.status).toBe(200)
     expect(await read.json()).toMatchObject({ canManage: false })
     const response = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(response.status).toBe(403)
   })
@@ -4869,7 +4936,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'keep-cost-limit' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd: 5_000_000 }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, workItemCostLimitMicroUsd: 5_000_000 }),
     })
     expect(saved.status).toBe(200)
     expect(await saved.json()).toMatchObject({ revision: 2, leaseMinutes: 20, workItemCostLimitMicroUsd: 5_000_000, canManage: true })
@@ -4886,7 +4953,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       const response = await app.request('http://localhost/api/teams/core-team/agent-settings', {
         method: 'PUT',
         headers: { ...headers, 'Idempotency-Key': `cost-limit-${expectedRevision}` },
-        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, ...limit }),
+        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, ...limit }),
       })
       expect(response.status).toBe(200)
       return manager.store.state.settings.get(`${workspaceId}|core-team`)?.workItemCostLimitMicroUsd
@@ -4899,7 +4966,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'cost-limit-2' },
-      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toMatchObject({ revision: 3, workItemCostLimitMicroUsd: 5_000_000 })
@@ -4916,7 +4983,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       (await app.request('http://localhost/api/teams/core-team/agent-settings', {
         method: 'PUT',
         headers: { ...headers, 'Idempotency-Key': `cost-limit-${expectedRevision}` },
-        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, ...limit }),
+        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, ...limit }),
       })).status
     expect(await saveWith(4, { workItemCostLimitMicroUsd: 9_000_000 })).toBe(9_000_000)
     expect(await reused(3, {})).toBe(409)
@@ -6576,7 +6643,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
   test('fits the cost-limited list into the room the rest of the agent context leaves, counting UTF-8 bytes', () => {
     const context: AgentContext = {
       schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: ['todo'],
-      resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+      resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {},
       projectAllowedRuntimes: { refero: ['codex'] }, costLimitedWorkItemIds: [],
     }
     /**

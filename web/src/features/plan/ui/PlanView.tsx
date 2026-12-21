@@ -5,7 +5,7 @@ import type {
   WorkItemScheduleOperation,
   WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
 import {
   createBulkItemIdentity,
   updateBulkItemSelection,
@@ -89,6 +89,8 @@ export type PlanViewProps = {
   includeCompleted: boolean
   /** Changes whether completed Work Items stay in the plan. */
   onIncludeCompletedChange: (includeCompleted: boolean) => void
+  /** Whether "Include completed" waits for the saved view to be read, as the filters do. */
+  includeCompletedDisabled?: boolean
   /** Opens one Work Item. */
   onOpenWorkItem: (workItem: CanonicalWorkItem) => void
   /** Starts a new Work Item in the scope; without it the create button is hidden. */
@@ -111,6 +113,13 @@ export type PlanViewProps = {
   onLayoutChange?: (layout: PlanLayout) => void
   /** Day the Workspace week starts on, for the calendar; Monday when omitted. */
   weekStartDay?: WorkspaceWeekStartDay
+  /** Saved views and filters, shown under the scope switch; none on a plan without views. */
+  viewControls?: ReactNode
+  /**
+   * Removes the view's filters; given while some filter is set, so an empty plan says that the
+   * filters hide its tasks and offers to clear them.
+   */
+  onClearFilters?: () => void
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
   today: string
   /** Translation function for the current locale. */
@@ -135,6 +144,7 @@ export function PlanView({
   plan,
   includeCompleted,
   onIncludeCompletedChange,
+  includeCompletedDisabled = false,
   onOpenWorkItem,
   onCreate,
   describeWorkItem,
@@ -143,6 +153,8 @@ export function PlanView({
   layout = 'timeline',
   onLayoutChange,
   weekStartDay = 1,
+  viewControls,
+  onClearFilters,
   today,
   t,
 }: PlanViewProps) {
@@ -378,6 +390,7 @@ export function PlanView({
           <input
             checked={includeCompleted}
             data-testid="plan-include-completed"
+            disabled={includeCompletedDisabled}
             onChange={(event) => onIncludeCompletedChange(event.target.checked)}
             type="checkbox"
           />
@@ -395,6 +408,7 @@ export function PlanView({
           </button>
         ) : null}
       </div>
+      {viewControls}
       {onScopeChange && projects.length === 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-no-projects">{t('plan.noProjects')}</p>
       ) : null}
@@ -484,9 +498,14 @@ export function PlanView({
       ) : plan.isLoading ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-loading" role="status">{t('plan.loading')}</p>
       ) : plan.rows.length === 0 ? (
-        <p className="workbench-panel px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
-          {t('plan.empty')}
-        </p>
+        <div className="workbench-panel flex flex-wrap items-center gap-2 px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
+          <span>{t(onClearFilters ? 'plan.emptyFiltered' : 'plan.empty')}</span>
+          {onClearFilters ? (
+            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-testid="plan-empty-clear-filters" onClick={onClearFilters} type="button">
+              {t('plan.filters.clear')}
+            </button>
+          ) : null}
+        </div>
       ) : layout === 'calendar' ? (
         <PlanCalendar
           key={scopeKey}
