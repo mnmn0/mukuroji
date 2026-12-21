@@ -1832,22 +1832,22 @@ export const WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS = 3_000
 export const WORK_ITEM_COST_LIMITED_LIST_MAX_IDS = 1_000
 
 /**
- * Most milliseconds of one cost-limited listing's own {@link WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS} that
- * the announcements it makes good on may spend together (ADR 0149). They are sent after the list is
- * decided, so none of them can change the answer, empty it at the deadline, or fail it, and they are
- * waited for only while that same budget lasts: the listing as a whole still answers within its timeout,
- * so nothing that reads the agent context under a bound of its own, such as the notice a report adds,
- * loses time to them. They also share one wait rather than taking one each, and a listing with nothing
- * owed, which is every listing of a Team whose recipient reads never failed, waits for nothing at all.
- * Two seconds are the wait of a cost check's own writes
- * ({@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}), which leaves the document client room for its own
- * retries of a throttled write, and a listing of a handful of marked Work Items takes a small part of its
- * timeout, so that much is normally left. A listing that spent its budget on the marks sends nothing and
- * the next one tries again. Like those writes, this is a wait and not a deadline: the announcement
- * carries no signal, so one the listing stopped waiting for may still land, with the one event its
- * transaction holds.
+ * Milliseconds from the start of one cost-limited listing until which the announcements it makes good on
+ * are waited for (ADR 0149). They are sent after the list is decided, so none of them can change the
+ * answer, empty it at the deadline, or fail it. They are waited for only until this point of the listing,
+ * which is half of {@link WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS}: a listing that decided its list sooner
+ * answers by then at the latest, and one that took longer sends them without waiting. So the announcements
+ * never hold a listing past what its own reads already took or past this point, and whatever reads the
+ * agent context under a bound of its own, such as the notice a report adds within the MCP's 3 seconds,
+ * keeps at least the other half of the listing's budget for the request and the reads around it. They
+ * still take part of that bound when the list is decided early, so on a slow request an owed announcement
+ * can make one such notice miss its bound, which the next report gives again. They share one wait rather
+ * than taking one each, and a listing with nothing owed, which is every listing of a Team whose recipient
+ * reads never failed, waits for nothing at all. This is a wait and not a deadline: the announcement
+ * carries no signal, so one the listing stopped waiting for, or sent without waiting, may still land with
+ * the one event its transaction holds, and when it does not, the next listing tries again.
  */
-export const WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS = WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS
+export const WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS = 1_500
 
 /**
  * Makes good on the announcements the marks of one listing still owe (ADR 0149), so a mark whose
@@ -1867,8 +1867,9 @@ export const WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS = WORK_ITEM_AGE
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param owed - Announcements the listing found owed, already bounded and authorized.
- * @param timeoutMs - Milliseconds to wait for all of them together: what the listing's own budget has
- * left, capped at {@link WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS}.
+ * @param timeoutMs - Milliseconds to wait for all of them together: what is left until
+ * {@link WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS} from the listing's start, or 0 to send them
+ * without waiting.
  * @param correlationId - Correlation ID of the agent context request, logged with a warning.
  * @returns Resolves once they were committed, found no longer owed, failed, or outlasted the wait.
  */
@@ -1901,9 +1902,9 @@ async function announceOwedMarksOfCostLimitedListing(
  * A listing whose rows show marks still owing their announcement makes good on up to
  * {@link WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS} of them once the list is decided, so the
  * announcements cannot change it, empty it at the deadline, or fail it: they are sent after the answer
- * and waited for only within what `timeoutMs` has left, at most
- * {@link WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS}, so the whole listing still answers within
- * its timeout. A listing the deadline stopped reports no owed mark at all, so it announces nothing and
+ * and waited for only until {@link WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS}
+ * from the listing's start, and never past `timeoutMs`, so the whole listing still answers within its
+ * timeout. A listing the deadline stopped reports no owed mark at all, so it announces nothing and
  * the next listing finds them again.
  *
  * @param directoryId - Workspace ID.
@@ -1927,9 +1928,9 @@ export async function listCostLimitedWorkItemIdsForAgents(
   correlationId?: string,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
-  // Taken with the deadline, so the announcements that follow the list share the listing's own budget
-  // instead of adding a wait of their own to it.
-  const endsAt = Date.now() + timeoutMs
+  // Taken with the deadline, so the announcements that follow the list are waited for only within the
+  // first part of the listing's own budget instead of adding a wait of their own to it.
+  const startedAt = Date.now()
   const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
   let result: { workItemIds: string[]; owed: OwedWorkItemCostLimitAnnouncement[] } | undefined
   try {
@@ -1955,11 +1956,11 @@ export async function listCostLimitedWorkItemIdsForAgents(
     return []
   }
   // The answer is decided here, so the announcements that follow can neither change it nor fail it, and
-  // they are waited for only within what the listing's own budget has left. They are waited for rather
-  // than left behind, so the Lambda is not frozen with a transaction of theirs in flight.
+  // they are waited for only until the horizon of the listing's own budget. Within it they are waited for
+  // rather than left behind, so the Lambda is not frozen with a transaction of theirs in flight.
   await announceOwedMarksOfCostLimitedListing(
     directoryId, teamId, result.owed,
-    Math.max(0, Math.min(WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS, endsAt - Date.now())),
+    Math.max(0, startedAt + Math.min(WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS, timeoutMs) - Date.now()),
     correlationId,
   )
   return result.workItemIds
