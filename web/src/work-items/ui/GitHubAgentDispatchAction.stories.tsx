@@ -108,7 +108,7 @@ export const Dispatched: Story = {
 /** GitHub refused the event, usually because the GitHub App lacks Contents write. */
 export const GitHubRejected: Story = {
   args: {
-    onDispatch: fn(async (_repositoryId: string): Promise<AgentRunDispatchOutcome> => ({ status: 'failed', reason: 'github-rejected' })),
+    onDispatch: fn<GitHubAgentDispatchActionProps['onDispatch']>(async () => ({ status: 'failed', reason: 'github-rejected' })),
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
