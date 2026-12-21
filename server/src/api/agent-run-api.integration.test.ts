@@ -8057,6 +8057,48 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect(row).not.toHaveProperty('limitMicroUsd')
   })
 
+  test('commits a saved limit only against the Planning revision the Team and Project archive state was read at', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    let planningRevision = 3
+    /** Revisions the save read, so the read's place against the authorizing reads is visible. */
+    const reads: number[] = []
+    const planning = getTestAppDependencies().workItems.planning
+    planning.getAuthorizationRevision = async () => {
+      reads.push(planningRevision)
+      return planningRevision
+    }
+    setTestAppDependencies({ planning })
+    const saves: AgentRunTransactItem[][] = []
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems) => {
+      saves.push([...extraItems])
+      // An archive landing after the authorizing reads moves the revision, which the commit no longer
+      // reads: the fence it already carries is the one the caller was authorized at.
+      planningRevision += 1
+      return saveLimit(directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems)
+    }
+
+    const set = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'planning-fenced')
+    expect(set.status).toBe(200)
+    // Read once, before the reads that authorize the save, so an archive is either seen by those reads
+    // or left to the fence.
+    expect(reads).toEqual([3])
+    const fences = (saves[0] ?? []).filter((item) => item.ConditionCheck?.Key?.recordKey === 'META')
+    // DynamoDB rejects a transaction that names one row twice, so the fence row is named exactly once.
+    expect(fences).toHaveLength(1)
+    expect(fences[0]?.ConditionCheck?.Key).toEqual({ workspaceId: `FENCE#${workspaceId}`, recordKey: 'META' })
+    expect(Object.values(fences[0]?.ConditionCheck?.ExpressionAttributeValues ?? {}))
+      .toEqual(expect.arrayContaining(['planning-meta', 3]))
+
+    // An archive landing before those reads needs no fence: the Project leaves the active directory, so
+    // the caller no longer reaches the Work Item at all.
+    projectOptions.teamProjects = []
+    const archived = await save({ expectedRevision: 1, limitMicroUsd: 2_000_000 }, 'planning-archived')
+    expect(archived.status).toBe(404)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ limitMicroUsd: 3_000_000 })
+  })
+
   test('offers an Enterprise Project manager the change only while their roles also write Work Items, as the save requires', async () => {
     const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
     projectOptions.teamProjects = [

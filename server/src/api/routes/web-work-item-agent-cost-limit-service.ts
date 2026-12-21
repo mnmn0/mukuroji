@@ -15,7 +15,10 @@ import {
   type WorkItemGeneration,
 } from '../../modules/agent-runs'
 import { ProjectDataError } from '../../modules/directory'
-import { createWorkItemProjectConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
+import {
+  createPlanningRevisionFenceConditionChecks,
+  createWorkItemProjectConditionCheck,
+} from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
 import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
 import {
   markWorkItemAgentCostLimitWhenReached,
@@ -213,9 +216,10 @@ export async function getWebWorkItemAgentCostLimit(
  * effective limit rises above it. The body is validated only after the caller is authorized.
  *
  * The save commits only while what authorized it still holds: the caller's membership and Enterprise
- * control, the Work Item's Project and creation generation, and, for a save that sets a limit, the Team
- * Agent settings the Team limit was read from. Any of them changed meanwhile answers `conflict`, which
- * asks the caller to reload the limit and try again.
+ * control, the Planning revision the Team and Project archive state was read at, the Work Item's Project
+ * and creation generation, and, for a save that sets a limit, the Team Agent settings the Team limit was
+ * read from. Any of them changed meanwhile answers `conflict`, which asks the caller to reload the limit
+ * and try again.
  *
  * @param principal - Manager.
  * @param teamId - Team ID.
@@ -232,6 +236,13 @@ export async function updateWebWorkItemAgentCostLimit(
   auditContext: MutationAuditContext,
 ): Promise<WorkItemAgentCostLimitResponse> {
   requireWorkspaceBusinessWrite(principal)
+  // Read before the reads that authorize the save, so the fence below cannot hold at a revision an
+  // archive already moved. An archive that lands before these reads leaves the Team or the Project out
+  // of the active directory, so they refuse the caller themselves; one that lands after them moves the
+  // revision, so the save cannot commit. The Work Item's own row says nothing about this: archiving
+  // neither deletes it nor clears its Project, and the caller's membership and Enterprise checks do not
+  // cover it either, because Planning owns the archive state (ADR 0149).
+  const planningRevision = await workItemDependencies.planning.getAuthorizationRevision(principal.directoryId)
   const { projectId, assigneeUserId, generation } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const costAccess = await readAgentRunCostAccess(principal, teamId)
   // Only managing the Project is left to check: the route's `work-items.write` grant narrows the caller's
@@ -287,6 +298,13 @@ export async function updateWebWorkItemAgentCostLimit(
   const extraItems: AgentRunTransactItem[] = [
     // The caller's membership and Enterprise control must still hold when the limit commits.
     ...createPlanningCallerAuthorizationConditionChecks(principal, [], principal.principalKind !== 'service-account'),
+    // Archiving the Work Item's Team or Project takes it out of the active directory the caller was
+    // authorized against, and bumps the Planning revision, so the same fence a start, a resume, and a
+    // take over commit with keeps a save authorized before an archive from committing after it. It is
+    // added for a Work Item without a Project too: such a Work Item is authorized against its Team,
+    // whose archive bumps the same revision. The check names the isolated Planning fence row, which the
+    // caller authorization checks above leave out, so no row of this transaction is named twice.
+    ...createPlanningRevisionFenceConditionChecks(principal.directoryId, planningRevision),
     // The caller was authorized as a manager of this Project, so the Work Item must still be in it, and
     // must still be the creation they were authorized for: a Work Item deleted and created again under
     // the same ID while the save ran is another Work Item, whose limit this save would otherwise set and
