@@ -42,6 +42,7 @@ import {
   type AgentRunUsageDocumentClient,
 } from '../modules/agent-runs/adapter-out/dynamodb/agent-run-usage-store'
 import { CognitoServiceError } from '../modules/authentication'
+import { ProjectDataError } from '../modules/directory'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { createAuditEventId, createMutationAuditContext } from '../modules/audit/audit'
 import {
@@ -7707,7 +7708,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
   async function configureLimitedWorkItem(
     spentMicroUsd: number,
     teamLimitMicroUsd: number | undefined,
-    workspaceRole?: 'member' | 'guest',
+    workspaceRole?: 'member' | 'admin' | 'guest',
   ) {
     const { store, projectOptions } = configureUnstartedAssignedWorkItem(workspaceRole === undefined ? {} : { workspaceRole })
     const usage = new InMemoryAgentRunUsageStore()
@@ -8055,6 +8056,60 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     const row = await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')
     expect(row).toMatchObject({ revision: 2 })
     expect(row).not.toHaveProperty('limitMicroUsd')
+  })
+
+  test('commits a saved limit only while the Work Item\'s Team and Project are still active', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const saves: AgentRunTransactItem[][] = []
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems) => {
+      saves.push([...extraItems])
+      return saveLimit(directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems)
+    }
+
+    const set = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'active-scope')
+    expect(set.status).toBe(200)
+    // Each row is named with its own key, so archiving the Team or the Project cancels the save and a
+    // Work Item write elsewhere in the Workspace does not. The Team row is named exactly once, as
+    // DynamoDB rejects a transaction that names one row twice.
+    expect((saves[0] ?? []).filter((item) => item.ConditionCheck?.TableName === 'DirectoryTable')
+      .map((item) => item.ConditionCheck?.Key?.entryKey))
+      .toEqual(['TEAM#core-team', 'PROJECT#refero'])
+
+    // The reads that authorize the save read the directory with eventual consistency, so an archive that
+    // committed just before them can still look active to them. The checks come from a strongly
+    // consistent read of the same rows, which sees it and answers like a Project the caller cannot reach.
+    const directory = getTestAppDependencies().workspace.projectDirectory
+    const createChecks = directory.createActiveReferenceConditionChecks?.bind(directory)
+    directory.createActiveReferenceConditionChecks = async (workspace, teamId, projectId) => {
+      if (projectId !== undefined) throw new ProjectDataError(404, 'ProjectNotFound', 'The Project was not found.')
+      if (!createChecks) throw new Error('The directory has no active reference checks.')
+      return createChecks(workspace, teamId, projectId)
+    }
+    const archived = await save({ expectedRevision: 1, limitMicroUsd: 2_000_000 }, 'archived-project')
+    expect(archived.status).toBe(404)
+    expect(saves).toHaveLength(1)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ limitMicroUsd: 3_000_000 })
+  })
+
+  test('commits a saved limit against the Team alone for a Work Item without a Project', async () => {
+    // A Work Item in no Project is authorized against its Team, which only a Workspace administrator or
+    // a Team manager reaches, so only the Team row is left to check.
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000, 'admin')
+    projectOptions.unassignedIssue = true
+    const saves: AgentRunTransactItem[][] = []
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems) => {
+      saves.push([...extraItems])
+      return saveLimit(directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems)
+    }
+
+    const set = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'team-only-scope')
+    expect(set.status).toBe(200)
+    expect((saves[0] ?? []).filter((item) => item.ConditionCheck?.TableName === 'DirectoryTable')
+      .map((item) => item.ConditionCheck?.Key?.entryKey))
+      .toEqual(['TEAM#core-team'])
   })
 
   test('offers an Enterprise Project manager the change only while their roles also write Work Items, as the save requires', async () => {

@@ -491,15 +491,33 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    ConditionCheck には認可時の Project だけでなく読んだ世代（決定 2）も入れる。ID は使い回せるので、Project が同じまま
    同じ ID で作り直された Work Item は Project だけの条件を通ってしまい、その manager が認可されていない後継に上限が
    付き、保存のあとの判定が前任の費用で後継に印を付けうるからである。
+   認可は active な directory で判定するため archive された Team・Project の Work Item には上限を保存できないが、
+   Work Item 行は archive で消えも Project を失いもせず、membership と Enterprise 制御の条件も archive を写さないので、
+   Team 行と、Project のある Work Item ではその Project 行が archive されていないこと
+   （`createActiveReferenceConditionChecks`）の ConditionCheck も入れる。この条件はその行を強整合で読んでから
+   同じ primary key に結び付けるので、認可の読み取り（`getProjectDirectory` は既定で結果整合）が見落とした archive も
+   ここで見つけて `404`（見えない Project と同じ）で断り、認可のあとに commit した archive は transaction を取り消す。
+   Project のない Work Item は Team で認可するので、Team 行だけを確かめる。
+   開始・再開・引き継ぎと同じ Planning revision の ConditionCheck（`FENCE#<workspaceId>` の `META` 行）は使わない。
+   その revision は Workspace のどの canonical Work Item の書き込みでも上がる（`docs/planning.md`）ので、保存の
+   あいだに無関係な Work Item が書かれただけで `409` になり、しかも認可の読み取りが結果整合である以上、revision を
+   先に読んでも archive を見落とす窓は閉じないからである。行そのものを条件にすればこの窓は閉じ、Workspace の
+   ほかの書き込みでは取り消されない。caller の membership・Enterprise 制御の ConditionCheck は workspace-access
+   table と Enterprise identity table を指し、OrgUnit 構造の条件だけが同じ directory table の
+   `ORG_STRUCTURE#<workspaceId>` という専用 partition を指すので、1 transaction が同じ行を 2 度扱うことはない。
    上限を設定する保存（`null` で外す保存を除く）には、読んだ Team の Agent settings の revision の ConditionCheck
    （決定 8 の既存の仕組み）も入れる。Work Item の上限は Team に上限があるときだけ効くので、読んだあとに Team の上限が
    消えると、効かない上限と receipt だけが残るからである。Team が settings を保存していなければ Team の上限もないので、
    その保存はこの ConditionCheck の前に `409`（pointer `/limitMicroUsd`）で断られ、確かめるのは Team の settings 行だけになる。
    この `409` で断るのは、まだ commit しうる保存だけである。保存の前に `Idempotency-Key` の receipt を読み、
-   その key ですでに commit した保存があれば断らずに保存へ進み、receipt のとおりに replay する。
+   その key ですでに commit した保存があれば断らずに保存へ進む。
    receipt は `attribute_not_exists` で書くので、key にすでに receipt のある request はどれも commit できない。
-   同じ変更なら receipt のとおりに replay し、違う変更なら `409`（key の使い回し）で断る。Team の上限が消えた
-   あとに届いた再送に、最初の送信が受け取らなかった `409` を返す理由はないからである。
+   receipt が決めるのは再送を受け付けるかどうかだけで、同じ変更なら受け付け、違う変更なら `409`（key の使い回し）で
+   断る。Team の上限が消えたあとに届いた再送に、最初の送信が受け取らなかった `409` を返す理由はないからである。
+   受け付けた再送の応答は、receipt に保存した値ではなく、そのときの行の状態とそこから計算した `limited`・`hasLimit`・
+   `amounts` とする。最初の保存のあとに印が付くことも、別の key の保存が上限を変えることもあるので、receipt の値を
+   返すと client は古い状態を受け取るからである。応答は replay かどうかを示さない。client に要るのは今の状態だけで、
+   保存し直すための `revision` もそこに入っている。
    どの条件が落ちたときも `409`（読み直して保存し直す）で答える。Agent settings の別の値を同時に保存した Team manager の
    変更でもこの `409` になるが、Agent settings の保存はまれなので、条件を field 単位に細かくはしない。
    印には触れず、保存のあとに開始前と同じ判定をして、上限を費用以下に
@@ -753,6 +771,14 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   決定 7 の `GET` の応答（`limited`）と agent の `cost_limit_exceeded` で分かり、manager が上限を印の上限より上げて
   費用がその新しい上限に届けば、次の判定が上限の上がった印を「新しい印」として置き換えて通知する（決定 6。
   上限を下げるだけでは印が効いたままなので通知は出ない）。
+- 逆に、この版の API が書いた上限到達の event を前の版の投影が読むと、宛先が決定 6 の範囲より広がりうる。前の版の
+  投影はこの event type を知らず、宛先の再確認を一般の閲覧権限だけで済ませるので、認可の時点から Project の manager
+  権限を失った候補にも届けてしまう（決定 6 の「少ないのは可、多いのは不可」に反する側）。API と投影
+  （`CollaborationProjectionFunction`）は同じ stack（`MukurojiStack`）にあり 1 回の CDK deploy で入れ替わるが、
+  投影は DynamoDB stream の consumer なので、入れ替えの途中に commit した event を前の版の投影が読む窓は残る。
+  ここでは閉じない。この repository はまだ一度も deploy しておらず、前の版の投影が読む保存済みの event はない。
+  上限に達するにはこの版の API が入ってから Team の上限が設定され費用が積み上がる必要があるので、最初の deploy の
+  入れ替えの窓にこの event が commit されることはない。前の版へ戻す運用はそもそも支えない（下の項目）。
 - manager が上限を上げた直後に、上げる前の判定の通知が届くことがある。判定は読んだ実効上限で費用を数え、印の
   transaction は行の `revision`（決定 7）も Team の Agent settings の revision も条件にしないので、数えている
   あいだに上限が上がっても、その判定は印と通知を書ける。印そのものは実効上限がその印の上限以下のときだけ効く
