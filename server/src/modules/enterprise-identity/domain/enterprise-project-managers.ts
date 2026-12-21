@@ -52,6 +52,8 @@ function holdsByDirectRoles(
   required: readonly EnterprisePermissionId[],
   resource: { kind: 'team'; targetId: string } | { kind: 'project'; targetId: string; parentTeamId: string },
 ): boolean {
+  // Nothing further is required, so the member's assignments need not be gone through at all.
+  if (required.length === 0) return true
   const assignments = snapshot.roleAssignments.filter((assignment) => assignment.principalKind === 'member')
   return required.every((permission) => evaluateEnterpriseAccess({
     permission,

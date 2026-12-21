@@ -486,7 +486,18 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    （Team の上限に戻す）ことができる。route は Web の `GET` / `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`
    で、Software factory を外した deploy では他の factory route と同じ gate で断る。`PUT` が行の `limitMicroUsd`
    （Team の上限と同じく 1 セント単位）と `revision` を書き、`revision` の CAS、`Idempotency-Key` の receipt、
-   audit event を同じ transaction に入れる。印には触れず、保存のあとに開始前と同じ判定をして、上限を費用以下に
+   audit event を同じ transaction に入れる。
+   認可の根拠は commit まで確かめる。caller の membership と Enterprise 制御の ConditionCheck に加えて、Work Item 行の
+   ConditionCheck には認可時の Project だけでなく読んだ世代（決定 2）も入れる。ID は使い回せるので、Project が同じまま
+   同じ ID で作り直された Work Item は Project だけの条件を通ってしまい、その manager が認可されていない後継に上限が
+   付き、保存のあとの判定が前任の費用で後継に印を付けうるからである。
+   上限を設定する保存（`null` で外す保存を除く）には、読んだ Team の Agent settings の revision の ConditionCheck
+   （決定 8 の既存の仕組み）も入れる。Work Item の上限は Team に上限があるときだけ効くので、読んだあとに Team の上限が
+   消えると、効かない上限と receipt だけが残るからである。Team が settings を保存していなければ Team の上限もないので、
+   その保存はこの ConditionCheck の前に `409`（pointer `/limitMicroUsd`）で断られ、確かめるのは Team の settings 行だけになる。
+   どの条件が落ちたときも `409`（読み直して保存し直す）で答える。Agent settings の別の値を同時に保存した Team manager の
+   変更でもこの `409` になるが、Agent settings の保存はまれなので、条件を field 単位に細かくはしない。
+   印には触れず、保存のあとに開始前と同じ判定をして、上限を費用以下に
    下げていればその場で印を付ける（通知は決定 6 のとおり）。判定が数えている途中なら、report のあとと同じく
    位置を残すだけで印は付けず、保存は成功させて今の印のとおりに `limited` を返す。
    `GET` も `PUT` も、すでに読んでいる Work Item の `createdAt` と key を世代（決定 2）として使う。`limited` はその世代の印だけで
@@ -727,6 +738,15 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   縮める仕組みは足さない。
 - Public API の error reason が1つ増え、開始・再開・引き継ぎは費用を数えている途中に `503` を返すことがある。
   `agent-context` は追加 field なので古い MCP は無視する。
+- 通知を書かない版が付けた印は、通知のないまま残る。通知は印と同じ transaction でしか書かず（決定 6）、判定は
+  効いている印を読むとそこで止めて印を付け直さないので、通知を伴わない版（この版より前の版、deploy の途中で版が
+  混ざっているあいだ、受信を止めずに前の版へ戻しているあいだ）が付けた印を、この版は「同じ世代・同じ実効上限の
+  効いている印」として読み、担当者と manager には何も届かない。印に「知らせ済み」の field を足し、持たない印は
+  未通知とみなして同じ transaction で通知ごと置き換える手も取れるが、ここでは受け入れる。この repository はまだ一度も
+  deploy しておらず、保存された印はどこにもないので、最初の deploy より前に通知のない印が作られることはなく、
+  前の版へ戻す運用はそもそも支えない（次の項目）からである。通知が届かないあいだも、上限に達したことは Web の
+  Work Item の上限の欄（決定 7）と agent の `cost_limit_exceeded` で分かり、manager が上限を上げ下げして費用が
+  新しい上限に届けば、次の判定が上限の違う印を「新しい印」として置き換えて通知する。
 - この ADR より前の版へ戻す運用は支えない。前の版は遅れた usage の通し番号を上げないので、この版が残した位置より
   前（位置が読み終えた bucket と key までの行）に usage を保存でき、また進めたあとの判定はその分を数え落とす。
   前の版は上限そのものを判定しないので戻しているあいだ Run は上限に関わらず始まり、前の版が Agent settings を保存すると

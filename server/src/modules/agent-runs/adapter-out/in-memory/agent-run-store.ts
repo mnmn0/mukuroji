@@ -436,7 +436,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     actorMemberKey: string,
     now: Date,
     mutationKey: string,
-    _extraItems: readonly AgentRunTransactItem[],
+    extraItems: readonly AgentRunTransactItem[],
   ): Promise<WorkItemAgentCostLimit> {
     const rowKey = key(directoryId, teamId, workItemId)
     const receiptKey = `${directoryId}|${teamId}|${mutationKey}`
@@ -455,6 +455,16 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
       throw new AgentRunError('conflict', 'The Work Item AI cost limit changed. Reload it before saving.', {
         pointer: '/expectedRevision',
       })
+    }
+    // The checks this store registered, such as the Team Agent settings revision a saved limit was read
+    // against, are evaluated like the items of the DynamoDB store's transaction. They are read after the
+    // row's own revision, as the real store reports a stale revision ahead of them. Items from other
+    // writers, the Work Item row's check and the audit write among them, are accepted unchanged.
+    if (extraItems.some((item) => !this.#holdsRegisteredCheck(item))) {
+      throw new AgentRunError(
+        'conflict',
+        'Your access to this Work Item, the Work Item itself, or the Team AI cost limit changed during the save. Reload it and try again.',
+      )
     }
     // Like the DynamoDB store, only the manager's fields change, so the mark is kept.
     const saved: WorkItemAgentCostLimit = {
@@ -1214,6 +1224,16 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   #register(item: AgentRunTransactItem, effect: InMemoryEffect): AgentRunTransactItem {
     this.#effects.set(item, effect)
     return item
+  }
+
+  /**
+   * Tells whether a transaction item this store registered still holds, for a write that commits items
+   * the caller built. An item from another writer carries no effect here and is accepted unchanged.
+   * @param item - Transaction item of the caller's transaction.
+   * @returns Whether its condition holds against the current state.
+   */
+  #holdsRegisteredCheck(item: AgentRunTransactItem): boolean {
+    return this.#effects.get(item)?.check(this.state) ?? true
   }
 
   /**

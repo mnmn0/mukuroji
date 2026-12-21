@@ -142,6 +142,13 @@ const runPageSize = 100
 const usageReadConcurrency = 10
 
 /**
+ * Concurrent reads of the manager rows of a Team's Projects, for a Work Item without a Project. Each
+ * read goes over the Workspace's whole directory partition, so a Team with many Projects would otherwise
+ * send one unbounded burst of them.
+ */
+const projectManagerReadConcurrency = 8
+
+/**
  * Reads the creation generation of a Work Item from a canonical read of it (ADR 0149): the creation time
  * and the immutable key, which together name one creation under a reusable Work Item ID. Every route
  * that starts a run, reports on one, or lists the marked Work Items takes the generation from its own
@@ -469,11 +476,13 @@ async function readEveryProjectManagerRowKeys(
 ): Promise<string[]> {
   const projectIds = (await workspaceDependencies.projectDirectory.getProjectDirectory(directoryId, 'ja')).teams
     .find((team) => team.id === teamId)?.projects.map((project) => project.id) ?? []
-  const rowSets = await Promise.all(projectIds.map(async (projectId) =>
+  // Each Project's rows are read on its own, and each read goes over the whole directory partition, so
+  // the reads are bounded instead of sent all at once.
+  const rowSets = await mapInOrderWithConcurrency(projectIds, projectManagerReadConcurrency, async (projectId) =>
     new Set((await readProjectManagerRowKeys(directoryId, teamId, projectId)).map(normalizeMemberKey).filter((memberKey) => {
       const status = evaluateEnterpriseProjectManager(snapshot, memberKey, teamId, projectId)
       return status === 'not-governed' || status === 'unknown'
-    }))))
+    })))
   const [first = new Set<string>(), ...others] = rowSets
   return [...first].filter((memberKey) => others.every((rowSet) => rowSet.has(memberKey)))
 }

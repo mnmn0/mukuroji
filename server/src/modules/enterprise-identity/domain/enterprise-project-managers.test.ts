@@ -124,6 +124,13 @@ test('evaluates a member against the Enterprise roles that govern them', () => {
   expect(evaluateEnterpriseProjectManager(snapshot([assignment('a@example.com', { roleId: 'project:viewer' })]), 'a@example.com', 't', 'p')).toBe('not-manager')
   expect(evaluateEnterpriseProjectManager(snapshot([assignment('a@example.com')]), 'a@example.com', 'other', 'p')).toBe('not-manager')
   // A further required permission is checked on its own, so another role of the member may grant it.
+  /**
+   * Builds a snapshot where the member holds a custom role that manages the Project without writing its
+   * Work Items.
+   *
+   * @param extra - Further role assignments of the Workspace.
+   * @returns The snapshot.
+   */
   const steward = (extra: EnterpriseRoleAssignment[]): EnterpriseIdentitySnapshot => ({
     ...snapshot([assignment('a@example.com', { roleId: 'custom:steward' }), ...extra]),
     customRoles: [{ workspaceId: 'w', roleId: 'custom:steward', name: 'Steward', permissions: ['projects.read', 'projects.manage'],

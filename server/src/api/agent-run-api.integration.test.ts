@@ -7954,9 +7954,11 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
         changes: [{ field: 'limitMicroUsd', before: null, after: 6_000_000 }],
         metadata: { teamId: 'core-team', issueId: 'task-1', projectId: 'refero', beforeRevision: 0 },
       })
-      // The save commits only while the Work Item stays in the Project the manager was authorized for.
+      // The save commits only while the Work Item stays in the Project the manager was authorized for,
+      // and is still the creation they read (ADR 0149).
       expect(saves[0]?.some((item) => isRecord(item.ConditionCheck) &&
-        item.ConditionCheck.ConditionExpression === 'attribute_exists(issueId) AND assignedProjectId = :assignedProjectId')).toBe(true)
+        item.ConditionCheck.ConditionExpression ===
+          'attribute_exists(issueId) AND assignedProjectId = :assignedProjectId AND createdAt = :expectedCreatedAt AND attribute_not_exists(#key)')).toBe(true)
 
       // A retry with the same key replays the save; the same key with another change, or a stale revision, conflicts.
       const replayed = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'raise')
@@ -8013,6 +8015,48 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     const invalid = await save({ expectedRevision: 1, limitMicroUsd: 0 }, 'invalid')
     expect(invalid.status).toBe(400)
   })
+
+  test('commits a saved limit only against the Team limit and the Work Item creation it was read with', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const saves: AgentRunTransactItem[][] = []
+    /** Runs between the read of the Team settings and the commit of the save, as another request would. */
+    let duringSave: (() => void) | undefined
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems) => {
+      saves.push([...extraItems])
+      duringSave?.()
+      return saveLimit(directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems)
+    }
+
+    // Setting a limit fences the Work Item's Project and creation generation, so a Work Item deleted and
+    // created again in the same Project does not receive it, and the Team limit it adjusts.
+    const set = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'fenced')
+    expect(set.status).toBe(200)
+    expect(saves[0]?.find((item) => item.ConditionCheck?.Key?.issueId === 'task-1')?.ConditionCheck).toMatchObject({
+      ConditionExpression:
+        'attribute_exists(issueId) AND assignedProjectId = :assignedProjectId AND createdAt = :expectedCreatedAt AND attribute_not_exists(#key)',
+      ExpressionAttributeValues: { ':assignedProjectId': 'refero', ':expectedCreatedAt': workItemCreatedAt },
+    })
+    expect(saves[0]?.find((item) => item.ConditionCheck?.Key?.recordKey === 'agent-settings')?.ConditionCheck)
+      .toMatchObject({ ExpressionAttributeValues: { ':revision': 1 } })
+
+    // Removing the Work Item's own limit does not depend on the Team limit, so it is not fenced on it.
+    const removed = await save({ expectedRevision: 1, limitMicroUsd: null }, 'unfenced')
+    expect(removed.status).toBe(200)
+    expect(saves[1]?.some((item) => item.ConditionCheck?.Key?.recordKey === 'agent-settings')).toBe(false)
+
+    // A Team limit removed after the read would leave a Work Item limit and a receipt that can never
+    // apply, so the save is refused and the row keeps the limit it had.
+    duringSave = () => limitTeamCost(store, undefined, { revision: 2 })
+    const refused = await save({ expectedRevision: 2, limitMicroUsd: 3_000_000 }, 'team-limit-removed')
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ code: 'conflict' })
+    const row = await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')
+    expect(row).toMatchObject({ revision: 2 })
+    expect(row).not.toHaveProperty('limitMicroUsd')
+  })
+
   test('offers an Enterprise Project manager the change only while their roles also write Work Items, as the save requires', async () => {
     const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
     projectOptions.teamProjects = [
