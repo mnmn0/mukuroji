@@ -20,11 +20,18 @@ export type WorkItemOriginNoticeProps = {
    */
   onMarkReviewed?: () => Promise<WorkItemOriginReviewResult>
   /**
-   * Saved title and description as shown. When they change after the notice appeared, for example
+   * Saved title as shown. When it or the description changes after the notice appeared, for example
    * because a connector sync replaced them, the first press only asks the person to read the new text,
    * so a check never vouches for text the person did not see.
    */
-  text: string
+  title: string
+  /** Saved description as shown; compared apart from the title so no split of the text can collide. */
+  description: string
+  /**
+   * Whether the screen shows the description. When the Work Item type hides it and it is not empty,
+   * the check is withheld, because the person could not read all of the text the check vouches for.
+   */
+  descriptionShown: boolean
   /** Translator for the notice. */
   t: (key: MessageKey) => string
 }
@@ -36,17 +43,25 @@ export type WorkItemOriginNoticeProps = {
  * @param props - Origin, the check action, and the translator.
  * @returns The notice, or nothing for text a member wrote.
  */
-export function WorkItemOriginNotice({ origin, onMarkReviewed, text, t }: WorkItemOriginNoticeProps) {
+export function WorkItemOriginNotice({
+  description,
+  descriptionShown,
+  origin,
+  onMarkReviewed,
+  t,
+  title,
+}: WorkItemOriginNoticeProps) {
   const [state, setState] = useState<'idle' | 'saving' | 'failed' | 'unsaved-edits' | 'text-changed'>('idle')
-  const [readText, setReadText] = useState(text)
+  const [readText, setReadText] = useState({ description, title })
   if (origin === undefined || origin.kind === 'member') return null
   const reviewed = origin.review !== undefined
+  const descriptionHidden = !descriptionShown && description.trim() !== ''
 
   /** Saves the check once and reports a failure next to the button. */
   async function markReviewed() {
     if (!onMarkReviewed || state === 'saving') return
-    if (text !== readText) {
-      setReadText(text)
+    if (title !== readText.title || description !== readText.description) {
+      setReadText({ description, title })
       setState('text-changed')
       return
     }
@@ -79,7 +94,12 @@ export function WorkItemOriginNotice({ origin, onMarkReviewed, text, t }: WorkIt
       ) : (
         <>
           <p className="text-xs leading-5 text-[var(--workbench-text)]">{t('workItems.origin.unreviewed')}</p>
-          {onMarkReviewed ? (
+          {onMarkReviewed && descriptionHidden ? (
+            <p className="text-xs text-[var(--workbench-muted)]" data-testid="work-item-origin-description-hidden">
+              {t('workItems.origin.descriptionHidden')}
+            </p>
+          ) : null}
+          {onMarkReviewed && !descriptionHidden ? (
             <div>
               <button
                 className="workbench-button-secondary min-h-11 px-3 text-sm font-semibold"

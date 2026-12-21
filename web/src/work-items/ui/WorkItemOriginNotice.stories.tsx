@@ -12,7 +12,9 @@ const meta = {
     onMarkReviewed: async (): Promise<WorkItemOriginReviewResult> => 'sent',
     origin: { kind: 'external-request', channel: 'form' },
     t: createTranslator('ja'),
-    text: '問い合わせ\nフォームからの依頼本文',
+    description: 'フォームからの依頼本文',
+    descriptionShown: true,
+    title: '問い合わせ',
   },
   decorators: [
     (Story) => <div className="mx-auto w-full max-w-xl bg-surface px-5 py-4"><Story /></div>,
@@ -49,6 +51,11 @@ export const Connector: Story = {
   args: { origin: { kind: 'imported', channel: 'connector' } },
 }
 
+/** A type that hides the description cannot record the check for text the person cannot read. */
+export const DescriptionHidden: Story = {
+  args: { descriptionShown: false },
+}
+
 /** A failed save of the check. */
 export const SaveFailed: Story = {
   args: { onMarkReviewed: async () => { throw new Error('conflict') } },
@@ -69,11 +76,11 @@ const onCheckAfterTextChange = fn(async (): Promise<WorkItemOriginReviewResult> 
  * @returns The notice and the control that changes its text.
  */
 function NoticeWithSyncedText(props: ComponentProps<typeof WorkItemOriginNotice>) {
-  const [text, setText] = useState(props.text)
+  const [description, setDescription] = useState(props.description)
   return (
     <div className="grid gap-2">
-      <WorkItemOriginNotice {...props} text={text} />
-      <button className="workbench-button-secondary min-h-11 px-3 text-sm" onClick={() => setText('問い合わせ\n同期で書き換わった本文')} type="button">
+      <WorkItemOriginNotice {...props} description={description} />
+      <button className="workbench-button-secondary min-h-11 px-3 text-sm" onClick={() => setDescription('同期で書き換わった本文')} type="button">
         同期で本文を書き換える
       </button>
     </div>

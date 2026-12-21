@@ -1445,11 +1445,13 @@ function IssueDetailContent({
   const renderAssistancePanels = (): ReactNode => (
     <>
     <WorkItemOriginNotice
+      description={issue.description ?? ''}
+      descriptionShown={hasDescriptionSection}
       key={issue.id}
       onMarkReviewed={onUpdateIssue && !isIssueUpdatePending && !isAiSummaryOperationPending ? markOriginReviewed : undefined}
       origin={issue.origin}
       t={t}
-      text={`${issue.title}\n${issue.description ?? ''}`}
+      title={issue.title}
     />
     {softwareFactoryEnabled ? (
       <TaskHandoffPanel

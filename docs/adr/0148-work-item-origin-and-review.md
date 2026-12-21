@@ -42,6 +42,12 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
     Web の汎用の元に戻す・やり直しの対象にもしない（確かめた記録は取り消せない）。
     Web の確認ボタンは表示したときのタイトルと説明を覚え、押す前に連携の同期などで変わっていれば送らずに新しい本文を読むよう求め、
     もう一度押したときに送る（送る revision は画面が今持っている版なので、読んだ本文と確かめる版が食い違わない）。
+    タイトルと説明は別々に比べる。Work Item の種類が説明欄を表示せず説明が空でないときは、読めない本文を確かめた扱いにしないよう
+    ボタンを出さない。
+- Web の複製は、元が社外の出どころなら作成（`POST /api/teams/:teamId/issues`）に `duplicateOf`（Team と Work Item の ID）を送る。
+  server は作る人が元を読めることを確かめ、元の出どころの種類と channel だけを新しい Work Item に保存する（`review` は移さない）。
+  元がなければ `404 WorkItemDuplicateSourceNotFound`、形が違えば `400 InvalidWorkItemDuplicateSource`。
+  `duplicateOf` は冪等性の digest に入り、同じ Idempotency-Key で元を変えると別の依頼として断る。
   - service account（agent が使う）からは `403`。Public API と MCP の更新は `originReviewed`・`origin` を server 所有の項目として
     `400` で断るので、agent が自分の作業を確かめた扱いにはできない。
   - メンバーが書いた Work Item には `409 WorkItemOriginNotExternal`。すでに確かめた Work Item をもう一度確かめても、最初の記録を残す。

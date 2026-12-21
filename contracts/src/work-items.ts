@@ -735,6 +735,20 @@ export type WebCreateWorkItemInput = CreateWorkItemInput & {
    * that Work Item instead of creating another (ADR 0151).
    */
   documentSource?: DocumentWorkItemSource
+  /**
+   * Work Item this one duplicates. When its text came from outside the Workspace, the new Work
+   * Item keeps that origin's kind and channel, without the check, so a copy never turns external
+   * text into a member's (ADR 0148). The creator must be able to read it.
+   */
+  duplicateOf?: WorkItemDuplicateSource
+}
+
+/** Work Item a Web create duplicates. */
+export type WorkItemDuplicateSource = {
+  /** Team that owns the source Work Item. */
+  teamId: string
+  /** Team-local ID of the source Work Item. */
+  workItemId: string
 }
 
 /**

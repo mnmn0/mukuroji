@@ -34,6 +34,8 @@ import {
   type ProjectWorkItemListPage,
   type TeamWorkItemListPage,
   type DocumentWorkItemSource,
+  type ExternalWorkItemOrigin,
+  type WorkItemDuplicateSource,
   type WorkItemKeyLookupResponse,
   type WorkItemKeyPrefixesResponse,
   type WorkItemOpenChildCountResponse,
@@ -4951,13 +4953,15 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       // Built from public fields only; the raw body never reaches the adapter input.
       const requestBody = readPublicWorkItemCreateBody(rawRequestBody)
       const documentSource = readWebWorkItemCreateDocumentSource(rawRequestBody)
+      const duplicateSource = readWebWorkItemCreateDuplicateSource(rawRequestBody)
       const idempotentCreate = deriveWebWorkItemCreateIdentity({
         workspaceId: principal.directoryId,
         actorUserId: principal.userKey,
         idempotencyKey: readWebWorkItemCreateIdempotencyKey(c.req.header('Idempotency-Key'), requestBody),
         teamId,
         ...(documentSource ? { documentSourceKey: stableDigestStringify(documentSource) } : {}),
-        input: requestBody,
+        // The same key with another source is another request, refused like any other body change.
+        input: duplicateSource ? { ...requestBody, duplicateOf: duplicateSource } : requestBody,
       })
       if (documentSource && !idempotentCreate) {
         throw new ProjectDataError(
@@ -5066,6 +5070,10 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
+      // A copy of external text stays external; the check is not copied (ADR 0148).
+      const importedOrigin = duplicateSource
+        ? await readDuplicatedWorkItemOrigin(principal, duplicateSource)
+        : undefined
       /**
        * Prepares the element reservation from the Document access at the current Planning
        * revision and creates the Work Item with it.
@@ -5090,6 +5098,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             assigneeUserId,
             ...withContributorAssignmentChange(configuredBody, contributorChange),
             acceptanceCriteria,
+            ...(importedOrigin ? { importedOrigin } : {}),
             ...(idempotentCreate
               ? {
                   idempotentIssueId: idempotentCreate.issueId,
@@ -6620,6 +6629,66 @@ function readWebWorkItemCreateDocumentSource(rawBody: unknown) {
   } catch (error) {
     throw toDocumentConversionProjectDataError(error)
   }
+}
+
+/**
+ * Reads the optional `duplicateOf` of a Web Work Item create body.
+ *
+ * @param rawBody - Untrusted create body.
+ * @returns The Work Item the create duplicates, or undefined when the body names none.
+ * @throws ProjectDataError 400 when `duplicateOf` is not a Team ID and a Work Item ID.
+ */
+function readWebWorkItemCreateDuplicateSource(rawBody: unknown): WorkItemDuplicateSource | undefined {
+  if (!isRecord(rawBody) || rawBody.duplicateOf === undefined) return undefined
+  const source = rawBody.duplicateOf
+  if (
+    !isRecord(source) ||
+    Object.keys(source).some((key) => key !== 'teamId' && key !== 'workItemId') ||
+    typeof source.teamId !== 'string' ||
+    source.teamId.trim() === '' ||
+    typeof source.workItemId !== 'string' ||
+    source.workItemId.trim() === ''
+  ) {
+    throw new ProjectDataError(
+      400,
+      'InvalidWorkItemDuplicateSource',
+      'duplicateOf needs only a teamId and a workItemId.',
+    )
+  }
+  return { teamId: source.teamId, workItemId: source.workItemId }
+}
+
+/**
+ * Reads the origin a duplicate keeps from its source: the kind and channel of external text,
+ * never the check, so a person checks the copy again (ADR 0148).
+ *
+ * @param principal - Creator, who must be able to read the source.
+ * @param source - Work Item the create duplicates.
+ * @returns The external origin to store, or undefined when a member wrote the source.
+ * @throws ProjectDataError 403 when the creator may not read the source, 404 when it does not exist.
+ */
+async function readDuplicatedWorkItemOrigin(
+  principal: WorkspacePrincipal,
+  source: WorkItemDuplicateSource,
+): Promise<ExternalWorkItemOrigin | undefined> {
+  // The Team grant is checked first, so a missing source in a Team the creator cannot see reads
+  // the same as one that exists.
+  await requireTeamPermission(principal, source.teamId, 'viewer')
+  const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
+    principal.directoryId,
+    source.teamId,
+    source.workItemId,
+    { consistentIssueRead: true, includeEvents: false },
+  ).catch((error: unknown) => {
+    if (isTeamIssueNotFoundError(error)) return undefined
+    throw error
+  })
+  if (!detail) {
+    throw new ProjectDataError(404, 'WorkItemDuplicateSourceNotFound', 'The Work Item to duplicate was not found.')
+  }
+  await requireCreatedWorkItemReadable(principal, source.teamId, detail.issue.assignedProjectId)
+  const origin = detail.issue.origin
+  return origin && origin.kind !== 'member' ? { kind: origin.kind, channel: origin.channel } : undefined
 }
 
 /**
