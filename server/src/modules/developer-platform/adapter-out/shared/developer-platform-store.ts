@@ -824,6 +824,8 @@ type PlatformAuditEventInput = {
   actorId?: string
   /** Allowlist した field の変更前後です。 */
   changes?: AuditFieldChange[]
+  /** 呼び出し元の論理 mutation の correlation ID です。省略時は event ごとに採番します。 */
+  correlationId?: string
 }
 
 /** Lifecycle fields shared by the OAuth app and Webhook subscription audit builders. */
@@ -1171,6 +1173,7 @@ abstract class DeveloperPlatformStorageKernel {
         kind: 'system',
         requestId: `developer-platform-${digestText(input.transitionId).slice(0, 24)}`,
       },
+      ...(input.correlationId === undefined ? {} : { correlationId: input.correlationId }),
     })
     return createMutationAuditEventPut(this.auditTableName, context, {
       directoryId: input.workspaceId,
@@ -1594,6 +1597,7 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       action: 'created',
       summary: 'API key was issued.',
       actorId: createdByUserId,
+      ...(request.correlationId === undefined ? {} : { correlationId: request.correlationId }),
     })
     if (!await this.persistCredentialMutationRecord(
       workspaceId,
@@ -1970,6 +1974,8 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       summary: string
       /** Mutation actor ID. */
       actorId?: string
+      /** Correlation ID of the caller's logical mutation, when it has one. */
+      correlationId?: string
     },
   ) {
     return this.createPlatformAuditPut({

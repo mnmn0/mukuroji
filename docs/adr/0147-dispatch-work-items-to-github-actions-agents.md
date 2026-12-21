@@ -55,7 +55,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    runtime policy、claim の fence はそのまま効き、dispatch のための例外は作らない。
 2. dispatch row は AgentRunsTable の Team partition（`<directoryId>#team#<teamId>`）に置く。sort key は
    `agent-dispatch#<dispatchId>`、`entityType = agent-dispatch`。field は `schemaVersion`・`workspaceId`・`teamId`・
-   `dispatchId`・`workItemId`・`workItemKey`（あれば）・`memberId`・`repositoryId`・`installationId`・`repository`・
+   `dispatchId`・`workItemId`・`workItemKey`（あれば）・`workItemCreatedAt`（予約で読んだ Work Item の作成時刻）・`memberId`・`repositoryId`・`installationId`・`repository`・
    `state`（`sending` / `dispatched` / `failed` / `exchanged`）・`createdAt`・`exchangeDeadline`（作成から 30 分）。
    `dispatchId` は `dsp_` に、Workspace・Team・Work Item・member・Idempotency-Key の SHA-256 の先頭 32 桁（16 進）を続ける。
    行は作成から 1 日で DynamoDB TTL が消す。TTL 属性は AgentRunsTable にすでにある `usageExpiresAt`（ADR 0061）を使う。
@@ -179,6 +179,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       を確かめる。どれかが外れれば `403 AgentTokenExchangeForbidden` と `reason`（`member-inactive` / `not-assignee` /
       `personal-credentials-disabled`。contract の `AGENT_RUN_DISPATCH_EXCHANGE_FORBIDDEN_REASONS`）を返す。dispatch は
       `exchanged` のまま戻さず、member は claim が切れてから渡し直す。
+    - repository は予約した Work Item の世代（作成時刻と key、ADR 0149）に対して選ばれたので、予約に Work Item の作成時刻も
+      記録し、交換で読んだ Work Item の世代と比べる。予約の後に削除され同じ ID で作り直された Work Item は、担当者が同じでも
+      `not-assignee` として key を渡さない。
+    - key の `api-key.created` の audit event は、交換の `agent-run.dispatch-exchanged` と同じ correlation ID を持つ。
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
       Workspace の policy、Work Item の revision と世代（作成時刻と key。ADR 0149）、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。
       role の変更も version を進めるので、資格を読んだ後の変更はすべて書き込みを止める）、発行資格を決めた Enterprise の

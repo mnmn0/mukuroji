@@ -26,6 +26,11 @@ export type CreateApiKeyRequest = IdempotentDomainMutationRequest & {
    * The in-memory store does not evaluate them.
    */
   externalConditionChecks?: readonly ExternalCredentialConditionCheck[]
+  /**
+   * Correlation ID of the logical mutation the key is issued in, kept on the `api-key.created` audit
+   * event so it can be found with the caller's own events; omitted, the event gets its own.
+   */
+  correlationId?: string
 }
 
 /**

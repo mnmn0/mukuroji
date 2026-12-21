@@ -145,15 +145,19 @@ function configureExchange(overrides: {
  *
  * @param store - Agent Run store.
  * @param at - Recording time; now by default.
- * @returns The dispatch, confirmed as sent.
+ * @returns The dispatch, confirmed as sent, of the Work Item's current generation.
  */
-function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): StoredAgentDispatch {
+async function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): Promise<StoredAgentDispatch> {
+  const { issue } = await getTestAppDependencies().workItems.teamIssues.getTeamIssueDetail(
+    workspaceId, 'core-team', 'task-1', { consistentIssueRead: true, includeEvents: false },
+  )
   const dispatch = createAgentDispatch({
     directoryId: workspaceId,
     teamId: 'core-team',
     dispatchId: 'dsp_0123456789abcdef0123456789abcdef',
     workItemId: 'task-1',
-    workItemKey: 'CORE-1',
+    ...(issue.key === undefined ? {} : { workItemKey: issue.key }),
+    workItemCreatedAt: issue.createdAt,
     memberId: 'demo@example.com',
     repositoryId: '42',
     installationId: '7',
@@ -249,7 +253,7 @@ describe('GitHub agent token exchange', () => {
 
   test('refuses a dispatch past its exchange deadline', async () => {
     const { store } = configureExchange()
-    seedDispatch(store, new Date(Date.now() - 31 * 60_000))
+    await seedDispatch(store, new Date(Date.now() - 31 * 60_000))
     await expectRejected(await exchange(actionsToken()))
     expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'dispatched' })])
   })
@@ -268,7 +272,7 @@ describe('GitHub agent token exchange', () => {
   for (const [name, token] of rejections) {
     test(`refuses ${name} the same way and leaves the dispatch pending`, async () => {
       const { store } = configureExchange()
-      seedDispatch(store)
+      await seedDispatch(store)
       await expectRejected(await exchange(token()))
       expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'dispatched' })])
     })
@@ -286,7 +290,7 @@ describe('GitHub agent token exchange', () => {
 
   test('consumes the dispatch but issues no key when the dispatcher is no longer the assignee', async () => {
     const { store, platform } = configureExchange({ assignee: 'sato@example.com' })
-    seedDispatch(store)
+    await seedDispatch(store)
     const response = await exchange(actionsToken())
     expect(response.status).toBe(403)
     expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
@@ -296,7 +300,7 @@ describe('GitHub agent token exchange', () => {
 
   test('consumes the dispatch but issues no key when the Workspace turned personal keys off', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     await platform.apiKeys.updatePersonalCredentialPolicy({
       workspaceId, updatedByUserId: 'admin@example.com', input: { selfIssuanceEnabled: false },
     })
@@ -309,7 +313,7 @@ describe('GitHub agent token exchange', () => {
 
   test('writes the key only while the Work Item is the revision and creation the check read', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const teamIssues = getTestAppDependencies().workItems.teamIssues
     const getTeamIssueDetail = teamIssues.getTeamIssueDetail
     const checked: { revision: number; createdAt: string; key: string | undefined }[] = []
@@ -351,6 +355,8 @@ describe('GitHub agent token exchange', () => {
     expect(requests[0]?.externalConditionChecks).toContainEqual(expect.objectContaining({
       key: expect.objectContaining({ recordKey: 'MEMBER#demo@example.com' }),
     }))
+    // The key's audit event keeps the exchange request's correlation ID.
+    expect(requests[0]?.correlationId).toBe(response.headers.get('X-Correlation-Id') ?? 'missing')
     // So is the claim: a later reservation that takes it once this one expires stops the key.
     const [dispatch] = [...store.state.dispatches.values()]
     expect(requests[0]?.externalConditionChecks).toContainEqual(expect.objectContaining({
@@ -361,7 +367,7 @@ describe('GitHub agent token exchange', () => {
 
   test('refuses the exchange when the key write loses to a later reservation that took the expired claim', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     platform.apiKeys.createApiKey = async () => {
       // The reservation expired during the checks and another dispatch took the claim, so the
       // write's claim condition failed.
@@ -380,9 +386,33 @@ describe('GitHub agent token exchange', () => {
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
 
+  test('refuses as not the assignee when the Work Item was deleted and created again under the same ID', async () => {
+    const { store, platform } = configureExchange()
+    await seedDispatch(store)
+    const teamIssues = getTestAppDependencies().workItems.teamIssues
+    const getTeamIssueDetail = teamIssues.getTeamIssueDetail
+    // The successor keeps the ID and the assignee but is another creation with its own key.
+    teamIssues.getTeamIssueDetail = async (...args) => {
+      const detail = await getTeamIssueDetail(...args)
+      return { ...detail, issue: { ...detail.issue, key: 'CORE-999', createdAt: new Date().toISOString() } }
+    }
+    let response: Response
+    try {
+      response = await exchange(actionsToken())
+    } finally {
+      teamIssues.getTeamIssueDetail = getTeamIssueDetail
+    }
+    expect(response.status).toBe(403)
+    const body = await response.json() as Record<string, unknown>
+    expect(body).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
+    expect(body.token).toBeUndefined()
+    expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
+    expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
+  })
+
   test('refuses as not the assignee when the key write loses to a Work Item change, even one undone', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const teamIssues = getTestAppDependencies().workItems.teamIssues
     const getTeamIssueDetail = teamIssues.getTeamIssueDetail
     let changed = false
@@ -412,7 +442,7 @@ describe('GitHub agent token exchange', () => {
 
   test('refuses as an inactive member when the key write loses to the dispatcher leaving the Workspace', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const workspaceAccess = getTestAppDependencies().workspace.workspaceAccess
     const getActiveMember = workspaceAccess.getActiveMember
     let left = false
@@ -435,7 +465,7 @@ describe('GitHub agent token exchange', () => {
 
   test('fences the key write on the member row as read before the eligibility', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const dependencies = getTestAppDependencies()
     const workspaceAccess = dependencies.workspace.workspaceAccess
     const cognito = dependencies.authentication.cognito
@@ -479,7 +509,7 @@ describe('GitHub agent token exchange', () => {
 
   test('withholds and revokes the key when a sign-in group change after the write removes the eligibility', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const dependencies = getTestAppDependencies()
     const workspaceAccess = dependencies.workspace.workspaceAccess
     const cognito = dependencies.authentication.cognito
@@ -514,7 +544,7 @@ describe('GitHub agent token exchange', () => {
 
   test('withholds and revokes the key when only losing the system administrator group removes the eligibility', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const dependencies = getTestAppDependencies()
     const workspaceAccess = dependencies.workspace.workspaceAccess
     const cognito = dependencies.authentication.cognito
@@ -549,7 +579,7 @@ describe('GitHub agent token exchange', () => {
 
   test('revokes the key and answers 503 when the sign-in groups cannot be read after the write', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const cognito = getTestAppDependencies().authentication.cognito
     const getUserGroups = cognito.getUserGroups
     /**
@@ -577,7 +607,7 @@ describe('GitHub agent token exchange', () => {
 
   test('logs the correlation ID and leaves the key unreturned when revoking the withheld key fails', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const cognito = getTestAppDependencies().authentication.cognito
     const getUserGroups = cognito.getUserGroups
     const revokeApiKey = platform.apiKeys.revokeApiKey
@@ -620,7 +650,7 @@ describe('GitHub agent token exchange', () => {
 
   test('writes no key when the member row changes while the eligibility is read', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     const dependencies = getTestAppDependencies()
     const workspaceAccess = dependencies.workspace.workspaceAccess
     const cognito = dependencies.authentication.cognito
@@ -656,7 +686,7 @@ describe('GitHub agent token exchange', () => {
 
   test('refuses as personal keys turned off when the key write loses to that policy change', async () => {
     const { store, platform } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     platform.apiKeys.createApiKey = async () => {
       // The policy changed between the check and the write, so the write's policy condition failed.
       await platform.apiKeys.updatePersonalCredentialPolicy({
@@ -672,7 +702,7 @@ describe('GitHub agent token exchange', () => {
 
   test('answers 404 while the GitHub App is not configured', async () => {
     const { store } = configureExchange({ appConfigured: false })
-    seedDispatch(store)
+    await seedDispatch(store)
     const response = await exchange(actionsToken())
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ code: 'GitHubAppNotConfigured' })
@@ -680,7 +710,7 @@ describe('GitHub agent token exchange', () => {
 
   test('answers 503 when the deployment omits Software factory', async () => {
     const { store } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     Bun.env.SOFTWARE_FACTORY = 'disabled'
     const response = await exchange(actionsToken())
     expect(response.status).toBe(503)
@@ -690,7 +720,7 @@ describe('GitHub agent token exchange', () => {
 
   test('refuses every token while the deployment has no Web app origin to check the audience against', async () => {
     const { store } = configureExchange()
-    seedDispatch(store)
+    await seedDispatch(store)
     Bun.env.WEB_APP_ORIGINS = ''
     const response = await exchange(actionsToken())
     expect(response.status).toBe(503)
