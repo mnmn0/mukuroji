@@ -26,6 +26,7 @@ const meta = {
 
 export default meta
 
+/** Story type derived from the plan output buttons metadata. */
 type Story = StoryObj<typeof meta>
 
 /** Table, print, and image buttons for a plan with dated lines. */
