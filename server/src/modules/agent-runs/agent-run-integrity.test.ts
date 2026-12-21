@@ -345,7 +345,7 @@ describe('checkAgentRunPartition', () => {
   test('counts the rows of a dispatch to a GitHub Actions agent without reporting them as unrecognized', () => {
     const dispatch = createAgentDispatch({
       directoryId: team.directoryId, teamId: team.teamId, dispatchId: 'dsp_0123456789abcdef0123456789abcdef',
-      workItemId: 'task-4', workItemKey: 'ABC-4', memberId: 'member-secret-1', repositoryId: '42',
+      workItemId: 'task-4', workItemKey: 'ABC-4', workItemCreatedAt: '2026-12-01T00:00:00.000Z', memberId: 'member-secret-1', repositoryId: '42',
       installationId: '7', repository: 'org/repo', correlationId: 'request-1', now: startedAt,
     })
     const [dispatchRow, claimRow] = builder.createDispatchItems(dispatch).map(putItem)

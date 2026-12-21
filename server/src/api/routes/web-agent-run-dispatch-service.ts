@@ -294,6 +294,7 @@ export async function createWebAgentRunDispatch(
     dispatchId,
     workItemId,
     ...(detail.issue.key === undefined ? {} : { workItemKey: detail.issue.key }),
+    workItemCreatedAt: detail.issue.createdAt,
     memberId: principal.userKey,
     repositoryId: link.repositoryId,
     installationId: link.installationId,
