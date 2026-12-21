@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import type { AgentRunPullRequestStatus, AgentSettings, ConnectorInstallation } from '@mukuroji/contracts'
+import { readWorkItemCompletionGatePullRequests, type AgentRunPullRequestStatus, type AgentSettings, type ConnectorInstallation } from '@mukuroji/contracts'
 import { CONNECTOR_PROVIDER_HISTORY_TOO_LONG, ConnectorRuntimeError } from '../../modules/developer-platform/connector-oauth'
 import {
   InMemoryAgentRunArtifactStatusStore,
@@ -12,6 +12,7 @@ import {
   ARTIFACT_STATUS_STALE_AFTER_MS,
   createConnectorPullRequestStatusReader,
   readWorkItemArtifactStatuses,
+  verifyWorkItemArtifactStatusesNow,
   type ArtifactStatusDependencies,
 } from './agent-run-artifact-status-access'
 
@@ -97,7 +98,7 @@ test('does not read a repository outside the Team allowlist, and never reads a m
     report(1, ['https://github.com/org/allowed/pull/1', 'https://github.com/org/other/pull/2']),
   ], async (_workspaceId, reference) => {
     reads.push(reference.repository)
-    return { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', mergedAt: '2026-11-25T00:00:00.000Z' } }
+    return { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', review: 'approved', mergedAt: '2026-11-25T00:00:00.000Z' } }
   }, { artifactRepositories: ['org/allowed'] })
   const now = new Date('2026-11-26T01:00:00.000Z')
 
@@ -117,6 +118,45 @@ test('does not read a repository outside the Team allowlist, and never reads a m
     ['org/other', 'verified', undefined],
   ])
   expect(reads).toEqual(['org/allowed', 'org/other'])
+})
+
+test('reads every pull request from the provider at once when asked to verify now, as the completion Gate does', async () => {
+  let connected = true
+  let reads = 0
+  const deps = dependencies([report(1, ['https://github.com/org/repo/pull/1'])], async () => {
+    reads += 1
+    return connected
+      ? { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', review: 'approved' } }
+      : { kind: 'unverified', reason: 'no-connector' }
+  })
+  const now = new Date('2026-11-26T01:00:00.000Z')
+  await readWorkItemArtifactStatuses(target, deps, now)
+  connected = false
+  // A second later, within the refresh interval and while the status is fresh, a view keeps the
+  // result, but a read that verifies now goes to the provider and finds the connector gone.
+  const soon = new Date(now.getTime() + 1000)
+  expect((await readWorkItemArtifactStatuses(target, deps, soon)).items[0]?.verification).toBe('verified')
+  expect(reads).toBe(1)
+  expect((await verifyWorkItemArtifactStatusesNow(target, deps, soon)).items[0]).toMatchObject({
+    verification: 'unverified', unverifiedReason: 'no-connector',
+  })
+  expect(reads).toBe(2)
+})
+
+test('treats a pull request kept through a provider outage as unavailable when verifying now', async () => {
+  let outage = false
+  const deps = dependencies([report(1, ['https://github.com/org/repo/pull/1'])], async () => outage
+    ? { kind: 'unverified', reason: 'unavailable' }
+    : { kind: 'verified', pullRequest: { ...openPullRequest, state: 'merged', review: 'approved' } })
+  const now = new Date('2026-11-26T01:00:00.000Z')
+  expect((await verifyWorkItemArtifactStatusesNow(target, deps, now)).items[0]?.verification).toBe('verified')
+  outage = true
+  // The same instant, so a check-time comparison could not tell the kept status from a new one.
+  expect((await verifyWorkItemArtifactStatusesNow(target, deps, now)).items[0]).toMatchObject({
+    verification: 'unverified', unverifiedReason: 'unavailable',
+  })
+  // A view keeps showing the stored result through the outage.
+  expect((await readWorkItemArtifactStatuses(target, deps, now)).items[0]?.verification).toBe('verified')
 })
 
 test('saves the reads that finish within the time budget and leaves the rest for a later view', async () => {
@@ -187,8 +227,15 @@ test('keeps a verified status through a short provider outage', async () => {
   await readWorkItemArtifactStatuses(target, deps, now)
   available = false
 
-  const later = await readWorkItemArtifactStatuses(target, deps, new Date(now.getTime() + ARTIFACT_STATUS_STALE_AFTER_MS))
+  const laterAt = new Date(now.getTime() + ARTIFACT_STATUS_STALE_AFTER_MS)
+  const later = await readWorkItemArtifactStatuses(target, deps, laterAt)
   expect(later.items[0]).toMatchObject({ verification: 'verified', checkedAt: now.toISOString() })
+  // A completion Gate does not judge the status kept through the outage.
+  expect(readWorkItemCompletionGatePullRequests(later, laterAt).items[0])
+    .toMatchObject({ verification: 'unverified', unverifiedReason: 'unavailable' })
+  expect(readWorkItemCompletionGatePullRequests(later, new Date(now.getTime() + 1_000)).items).toEqual(later.items)
+  const merged = later.items.map((item) => ({ ...item, pullRequest: { ...openPullRequest, state: 'merged' as const, review: 'approved' as const } }))
+  expect(readWorkItemCompletionGatePullRequests({ items: merged }, laterAt).items).toEqual(merged)
 })
 
 /**
@@ -311,6 +358,26 @@ test('reads report pages until a pull request is found, and flags a read that st
   const tooMany = Array.from({ length: 2_100 }, (_, index) => report(3_000 - index, []))
   const truncated = await readWorkItemArtifactStatuses(target, { ...dependencies([], reader), agentRuns: paged(tooMany, []) }, now)
   expect(truncated).toMatchObject({ items: [], incomplete: true })
+})
+
+test('flags a read that leaves a reported pull request out, and counts pull request URLs it cannot read', async () => {
+  const reader: PullRequestStatusReader = async () => ({ kind: 'verified', pullRequest: openPullRequest })
+  const now = new Date('2026-11-26T01:00:00.000Z')
+  const urls = Array.from({ length: 21 }, (_, index) => `https://github.com/org/repo/pull/${index + 1}`)
+  const capped = await readWorkItemArtifactStatuses(target, dependencies([report(1, urls)], reader), now)
+  expect(capped.items).toHaveLength(20)
+  expect(capped.incomplete).toBeTrue()
+  const exact = await readWorkItemArtifactStatuses(target, dependencies([report(1, urls.slice(0, 20))], reader), now)
+  expect(exact.items).toHaveLength(20)
+  expect(exact.incomplete).toBeUndefined()
+  expect(exact.unrecognizedCount).toBeUndefined()
+
+  const details = await readWorkItemArtifactStatuses(target, dependencies([
+    report(2, ['https://bitbucket.org/org/repo/pull-requests/7', 'https://github.com/org/repo/pull/1']),
+    report(1, ['https://bitbucket.org/org/repo/pull-requests/7', 'https://gitlab.example.com/group/app/-/merge_requests/3']),
+  ], reader), now)
+  expect(details.items.map((item) => item.number)).toEqual([1])
+  expect(details.unrecognizedCount).toBe(2)
 })
 
 test('the connector reader reaches accounts past the first ten on a later read, and does not call the pull request inaccessible before', async () => {
