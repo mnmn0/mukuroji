@@ -1793,8 +1793,9 @@ async function listCostLimitedWorkItemIds(
   const owed: OwedWorkItemCostLimitAnnouncement[] = []
   // The Work Items are checked a batch at a time, so no new check starts once enough are listed or the
   // caller stopped waiting.
+  let start = 0
   for (
-    let start = 0;
+    ;
     start < marked.length && visible.length < WORK_ITEM_COST_LIMITED_LIST_MAX_IDS && signal?.aborted !== true;
     start += usageReadConcurrency
   ) {
@@ -1807,6 +1808,28 @@ async function listCostLimitedWorkItemIds(
       // The read above authorized this Work Item for the caller, so an announcement it owes is reported
       // with the Project and the assignee that read returned, up to the bound of one listing.
       if (row.owes !== undefined && owed.length < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS) {
+        owed.push({
+          workItem: { workItemId: row.workItemId, generation: row.generation, ...workItem },
+          ...row.owes,
+        })
+      }
+    })
+  }
+  // The list stops at its bound, but an announcement owed past it must not wait for an operation on that
+  // Work Item: the marks the list left unchecked are read on for the ones that still owe one, which are
+  // few, until the bound of one listing is filled or the caller stops waiting. Their IDs stay off the list.
+  const owingPastList = marked.slice(start).filter((row) => row.owes !== undefined)
+  for (
+    let next = 0;
+    next < owingPastList.length && owed.length < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS && signal?.aborted !== true;
+    next += usageReadConcurrency
+  ) {
+    const batch = owingPastList.slice(next, next + usageReadConcurrency)
+    const allowed = await Promise.all(batch.map((row) => readVisibleMarkedWorkItem(row.workItemId, row.generation)))
+    batch.forEach((row, index) => {
+      const workItem = allowed[index]
+      if (workItem === undefined || row.owes === undefined) return
+      if (owed.length < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS) {
         owed.push({
           workItem: { workItemId: row.workItemId, generation: row.generation, ...workItem },
           ...row.owes,
