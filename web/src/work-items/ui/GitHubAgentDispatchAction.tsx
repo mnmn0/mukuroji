@@ -131,8 +131,25 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
 
   if (options.status === 'loading') return null
   if (options.status === 'failed') {
+    // The options are read again after every hand-off; a failed read must not hide a confirmed one.
     return (
       <GitHubAgentDispatchSection t={t} titleId={titleId}>
+        {result.status === 'dispatched' ? (
+          <>
+            <p className="text-xs font-medium leading-5 text-[var(--workbench-primary-text)]" role="status">
+              {t('agents.handoff.github.dispatched').replace('{repository}', result.repository)}
+            </p>
+            <a
+              className="w-fit text-sm font-medium text-[var(--workbench-primary-text)] underline underline-offset-2"
+              href={result.actionsUrl}
+              ref={focusOnMount}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t('agents.handoff.github.openActions')}
+            </a>
+          </>
+        ) : null}
         <p className="text-xs leading-5 text-[var(--workbench-muted)]">{t('agents.handoff.github.loadFailed')}</p>
         <div>
           <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRetry} type="button">

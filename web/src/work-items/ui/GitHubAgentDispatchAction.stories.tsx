@@ -144,6 +144,39 @@ export const LoadFailed: Story = {
   args: { options: { status: 'failed' } },
 }
 
+/**
+ * The hand-off succeeded but reading the options again failed. The confirmed hand-off and its
+ * Actions link stay visible beside the read error and its retry.
+ */
+export const DispatchedThenLoadFailed: Story = {
+  render: function DispatchedThenLoadFailedStory(args) {
+    const [options, setOptions] = useState(args.options)
+    const onDispatch: GitHubAgentDispatchActionProps['onDispatch'] = args.onDispatch
+    /**
+     * Hands off as the args do, then fails to read the options again.
+     *
+     * @param repositoryId - Repository the request names.
+     * @returns The outcome the args give.
+     */
+    async function dispatch(repositoryId: string) {
+      const outcome = await onDispatch(repositoryId)
+      setOptions({ status: 'failed' })
+      return outcome
+    }
+    return <GitHubAgentDispatchAction {...args} onDispatch={dispatch} options={options} />
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'GitHub の agent に渡す' }))
+    await expect(canvas.getByRole('status')).toHaveTextContent('acme/onboarding-web の GitHub Actions に渡しました。')
+    const link = canvas.getByRole('link', { name: 'GitHub Actions で進み具合を見る（新しいタブ）' })
+    await expect(link).toHaveAttribute('href', actionsUrl)
+    await expect(link).toHaveFocus()
+    await userEvent.click(canvas.getByRole('button', { name: '渡せるかをもう一度確認' }))
+    await expect(args.onRetry).toHaveBeenCalledTimes(1)
+  },
+}
+
 /** English labels while a hand-off from earlier is still pending. */
 export const EnglishDispatchPending: Story = {
   args: {
