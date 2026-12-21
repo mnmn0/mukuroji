@@ -236,7 +236,45 @@ async function createActiveWorkItemScopeConditionChecks(
       'The Work Item\'s Team and Project cannot be verified right now. Retry the request.',
     )
   }
-  return [...await projectDirectory.createActiveReferenceConditionChecks(workspaceId, teamId, projectId)]
+  try {
+    return [...await projectDirectory.createActiveReferenceConditionChecks(workspaceId, teamId, projectId)]
+  } catch (error) {
+    if (isTransientActiveScopeReadFailure(error)) {
+      throw new AgentRunError(
+        'temporarily_unavailable',
+        'The Work Item\'s Team and Project cannot be verified right now. Retry the request.',
+      )
+    }
+    throw error
+  }
+}
+
+/**
+ * DynamoDB error names of a directory read that may pass when the save is sent again: throttling, a
+ * timeout of the SDK, and an internal error of the service.
+ */
+const transientActiveScopeReadErrorCodes: ReadonlySet<string> = new Set([
+  'ProvisionedThroughputExceededException',
+  'RequestLimitExceeded',
+  'ThrottlingException',
+  'TimeoutError',
+  'InternalServerError',
+])
+
+/**
+ * Tells a failed read of the Work Item's Team and Project rows that a retry may pass from one that
+ * settles the save, so the save answers the retryable `503` for the former instead of the shared
+ * mapper's `502`. A directory read converts an SDK error without an HTTP status, as a timeout is, to a
+ * `502` named after the SDK error, so only those names count. Any other failure, a `404` for an archived
+ * or missing row, invalid directory data, or an unexpected error, is left to the shared mapper, which
+ * logs it with its own code.
+ *
+ * @param error - Thrown value.
+ * @returns True when the read failed in a way a retry may not repeat.
+ */
+function isTransientActiveScopeReadFailure(error: unknown): boolean {
+  if (!(error instanceof ProjectDataError) || error.status === 404) return false
+  return transientActiveScopeReadErrorCodes.has(error.code)
 }
 
 /**
