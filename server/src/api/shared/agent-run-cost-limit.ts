@@ -1896,8 +1896,11 @@ export const WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS = 1_500
  * second event.
  *
  * At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS} of them go out, picked in the given
- * order. Each one starts as soon as its own Work Item is known to be the caller's to view, without waiting
- * for the reads of the others.
+ * order. One whose Work Item had to be read first starts as soon as that read authorizes it. One the list
+ * already authorized starts at once unless the reads still in flight for marks before it could take all the
+ * room that is left, so a slow read holds back only the place it holds: a mark the list authorized still
+ * goes out into any place left over, and one still waiting when the wait runs out is left for a later
+ * listing.
  *
  * Nothing here decides the listing's answer, which is already settled: every failure is logged as a
  * warning without any amount and the next listing or check tries again.
@@ -1924,48 +1927,64 @@ async function announceOwedMarksOfCostLimitedListing(
   if (owing.length === 0) return
   const stopAt = Date.now() + timeoutMs
   const sent: Promise<void>[] = []
+  const reading = new Set<Promise<void>>()
   /**
-   * Authorizes one mark for the caller, unless the list already did, and starts its announcement at once
-   * while the listing has room. The room is taken in the same step as the announcement starts, so
-   * concurrent reads cannot exceed it. A read that fails only leaves its mark for a later listing.
+   * Starts the announcement of one mark at once while the listing has room. The room is taken in the same
+   * step, so concurrent reads cannot exceed it.
    *
    * @param mark - Mark that still owes its announcement.
-   * @returns Resolves once the mark was authorized or passed over; the announcement itself is in `sent`.
+   * @param workItem - The Work Item as a read authorized it for the caller.
    */
-  const pick = async ({ workItemId, generation, owes, authorized }: OwingMarkOfCostLimitedListing) => {
+  const announce = ({ workItemId, generation, owes }: OwingMarkOfCostLimitedListing, workItem: VisibleMarkedWorkItem) => {
     if (sent.length >= WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS) return
-    const workItem = authorized ?? await readVisibleMarkedWorkItem(workItemId, generation).catch((error: unknown) => {
-      // Only how the read failed is logged, never the error, which carries the Work Item it read.
-      console.warn('A Work Item past the cost-limited list could not be authorized for its owed notification.', {
-        correlationId, errorName: error instanceof Error ? error.name : typeof error,
-      })
-      return undefined
-    })
-    if (workItem === undefined || sent.length >= WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS) return
     sent.push(announceOwedWorkItemCostLimitMark(
       directoryId, teamId, { workItemId, generation, ...workItem }, owes.reachedLimitMicroUsd, owes.reachedAt, correlationId,
     ))
   }
   /**
-   * Picks the marks a batch at a time until the listing has no room left, starting no new batch past the
-   * wait.
+   * Authorizes one mark past the list's bound for the caller and announces it. A read that fails only
+   * leaves its mark for a later listing.
    *
-   * @returns Resolves once the announcements it started settled.
+   * @param mark - Mark that still owes its announcement.
+   * @returns Resolves once the mark was authorized or passed over; the announcement itself is in `sent`.
+   */
+  const readAndAnnounce = async (mark: OwingMarkOfCostLimitedListing) => {
+    try {
+      const workItem = await readVisibleMarkedWorkItem(mark.workItemId, mark.generation)
+      if (workItem !== undefined) announce(mark, workItem)
+    } catch (error) {
+      // Only how the read failed is logged, never the error, which carries the Work Item it read.
+      console.warn('A Work Item past the cost-limited list could not be authorized for its owed notification.', {
+        correlationId, errorName: error instanceof Error ? error.name : typeof error,
+      })
+    }
+  }
+  /**
+   * Goes through the marks in order until the listing has no room left, starting nothing new once a wait
+   * for a read ran past the listing's own.
+   *
+   * @returns Resolves once the announcements it started settled and no read can add another.
    */
   const announceInOrder = async () => {
     let next = 0
-    while (
-      next < owing.length && sent.length < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS &&
-      (next === 0 || Date.now() < stopAt)
-    ) {
-      // An authorized mark needs no read, so it would always take the room ahead of the unread marks
-      // before it. One that the room does not reach in order therefore waits for the next batch.
-      const reached = next + WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS - sent.length
-      const surplus = owing.findIndex((mark, index) => index >= reached && mark.authorized !== undefined)
-      const end = Math.min(next + usageReadConcurrency, surplus === -1 ? owing.length : surplus)
-      const batch = owing.slice(next, end)
-      next = end
-      await Promise.all(batch.map(pick))
+    let stopped = false
+    while (sent.length < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS) {
+      const mark = stopped ? undefined : owing[next]
+      // Every read in flight is of an earlier mark and holds one place of the room, so a mark the list
+      // authorized goes out at once when a place is left over, and otherwise once a read gives one up.
+      if (mark?.authorized !== undefined && sent.length + reading.size < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS) {
+        announce(mark, mark.authorized)
+        next += 1
+      } else if (mark !== undefined && mark.authorized === undefined && reading.size < usageReadConcurrency) {
+        const read: Promise<void> = readAndAnnounce(mark).then(() => { reading.delete(read) })
+        reading.add(read)
+        next += 1
+      } else if (reading.size > 0) {
+        await Promise.race(reading)
+        stopped = Date.now() >= stopAt
+      } else {
+        break
+      }
     }
     await Promise.all(sent)
   }
