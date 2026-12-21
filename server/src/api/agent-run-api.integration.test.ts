@@ -60,6 +60,7 @@ import {
   WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES,
   WORK_ITEM_AGENT_COST_MAX_RUNS,
   WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
+  WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS,
 } from './shared/agent-run-cost-limit'
 import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
 import {
@@ -4424,26 +4425,41 @@ async function withAuditTable<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Records the events each new cost limit mark commits with. The in-memory store does not apply
- * writes of other tables, so the test reads them as the store receives them.
+ * Records the events each cost limit mark commits with, whether the mark announces itself or a later
+ * check makes good on an announcement the mark owed. The in-memory store does not apply writes of other
+ * tables, so the test reads them as the store receives them.
  *
  * @param store - Store whose marks are watched.
  * @returns The announcing events, in commit order.
  */
 function captureCostLimitAnnouncements(store: InMemoryAgentRunStore): Record<string, unknown>[] {
   const announcements: Record<string, unknown>[] = []
+  /**
+   * Reads the events a write committed, once it committed them.
+   *
+   * @param written - Whether the write's own condition held, so its items were written.
+   * @param items - The writes committed with it.
+   */
+  const record = (written: boolean, items: readonly AgentRunTransactItem[] | undefined) => {
+    // Only a write that was made announces anything: a transaction DynamoDB cancels, because the row's
+    // own condition, the Work Item's generation check, or the check that a counted run is still active
+    // failed, writes none of its items.
+    if (!written) return
+    for (const item of items ?? []) {
+      if (isRecord(item.Put) && isRecord(item.Put.Item)) announcements.push(item.Put.Item)
+    }
+  }
   const mark = store.markWorkItemCostLimitReached.bind(store)
   store.markWorkItemCostLimitReached = async (...args: Parameters<typeof mark>) => {
     const placed = await mark(...args)
-    // Only a mark that was written announces anything: a transaction DynamoDB cancels, because the row's
-    // own condition, the Work Item's generation check, or the check that a counted run is still active
-    // failed, writes none of its items.
-    if (placed === 'written') {
-      for (const item of args[9] ?? []) {
-        if (isRecord(item.Put) && isRecord(item.Put.Item)) announcements.push(item.Put.Item)
-      }
-    }
+    record(placed === 'written', args[9])
     return placed
+  }
+  const announce = store.announceWorkItemCostLimitMark.bind(store)
+  store.announceWorkItemCostLimitMark = async (...args: Parameters<typeof announce>) => {
+    const cleared = await announce(...args)
+    record(cleared === 'written', args[7])
+    return cleared
   }
   return announcements
 }
@@ -6521,11 +6537,13 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * Hides the first marked Work Items from the caller, so the cut must follow the visibility check.
      *
      * @param workItemId - Marked Work Item.
-     * @returns Whether the caller may view it.
+     * @returns The Work Item as the caller sees it, or undefined while the caller may not view it.
      */
     const canView = async (workItemId: string) => {
       checked.push(workItemId)
       return workItemId >= `marked-${String(hidden).padStart(4, '0')}`
+        ? { projectId: undefined, assigneeUserId: 'demo@example.com' }
+        : undefined
     }
     const listed = await runWithTestAppDependencies(() =>
       listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, canView))
@@ -6539,12 +6557,12 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     /**
      * Answers each check after the deadline has passed.
      *
-     * @returns True, late.
+     * @returns The Work Item as the caller sees it, late.
      */
     const slow = async () => {
       started += 1
       await new Promise((resolve) => setTimeout(resolve, 40))
-      return true
+      return { projectId: undefined, assigneeUserId: 'demo@example.com' }
     }
     expect(await runWithTestAppDependencies(() =>
       listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, slow, 20))).toEqual([])
@@ -7637,6 +7655,249 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
+  test('marks a start as reached when the recipients cannot be read, and announces the mark once later (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const announcements = captureCostLimitAnnouncements(store)
+      const identity = new InMemoryEnterpriseIdentityClient()
+      const readSnapshot = identity.getSnapshot.bind(identity)
+      let failSnapshot = true
+      /**
+       * Fails like a throttled Enterprise snapshot read while the test asks it to.
+       *
+       * @param requestedWorkspaceId - Workspace whose Enterprise state is read.
+       * @returns The snapshot, once the test lets the read through.
+       */
+      identity.getSnapshot = async (requestedWorkspaceId: string) => {
+        if (failSnapshot) throw new Error('The Enterprise snapshot is temporarily unavailable.')
+        return await readSnapshot(requestedWorkspaceId)
+      }
+      setTestAppDependencies({ enterpriseIdentity: identity })
+      const subject = { workItemId: 'task-1', generation: workItemGeneration, projectId: 'refero', assigneeUserId: 'demo@example.com' }
+      /**
+       * Checks the Work Item's cost as a start does, with the warnings it logs kept out of the output.
+       *
+       * @returns The refusal or the admission, and the warning messages the check wrote.
+       */
+      const start = async () => {
+        const warnings: unknown[][] = []
+        const originalWarn = console.warn
+        console.warn = (...args: unknown[]) => { warnings.push(args) }
+        try {
+          const answer = await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+            workspaceId, 'core-team', subject, settings, new Date(), 10_000, 30,
+          )).catch((error: unknown) => error)
+          return { answer, warnings: warnings.flat() }
+        } finally {
+          console.warn = originalWarn
+        }
+      }
+
+      // Telling people must not decide whether the Work Item is limited, so the mark is placed without
+      // its announcement and records that it still owes one.
+      const refused = await start()
+      expect(refused.answer).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      expect(refused.warnings)
+        .toContain('The recipients of a Work Item AI cost limit mark could not be read, so the mark owes its notification.')
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+        .toMatchObject({ reachedLimitMicroUsd: 5_000_000, announcementPending: true })
+      expect(announcements).toEqual([])
+
+      // The next check trusts the mark without reading the runs again, and makes good on what it owes.
+      failSnapshot = false
+      const announced = await start()
+      expect(announced.answer).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      expect(announced.warnings).toEqual([])
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({
+        eventType: 'agent-run.cost-limit-reached',
+        metadata: {
+          issueId: 'task-1',
+          notificationCandidates: [{ memberKey: 'demo@example.com', reason: 'agent-run-cost-limit' }],
+        },
+      })
+      const announcedRow = await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')
+      expect(announcedRow).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+      expect(announcedRow).not.toHaveProperty('announcementPending')
+
+      // The mark owes nothing any more, so no later check tells anyone a second time.
+      const again = await start()
+      expect(again.answer).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      expect(announcements).toHaveLength(1)
+
+      // The Work Item was limited from the moment the cost reached the limit, whether or not anyone could
+      // be told, as it was before a mark announced anything at all.
+      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+      expect(announcements).toHaveLength(1)
+    })
+  })
+
+  test('makes good on an owed announcement from the cost-limited listing alone, once, without changing the list (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store, projectOptions } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      const announce = store.announceWorkItemCostLimitMark.bind(store)
+      let failAnnouncement = true
+      /**
+       * Fails like a throttled announcement transaction while the test asks it to.
+       *
+       * @param args - Mark the announcement stands for, with the writes it commits.
+       * @returns How the write ended, once the test lets it through.
+       */
+      store.announceWorkItemCostLimitMark = async (...args: Parameters<typeof announce>) => {
+        if (failAnnouncement) throw new Error('The announcement transaction is temporarily unavailable.')
+        return await announce(...args)
+      }
+      /**
+       * Lists the cost-limited Work Items, with the warnings the listing logs kept out of the output.
+       *
+       * @returns The Work Item IDs the agent context reports.
+       */
+      const list = async () => {
+        const originalWarn = console.warn
+        console.warn = () => undefined
+        try {
+          return await costLimitedWorkItemIds()
+        } finally {
+          console.warn = originalWarn
+        }
+      }
+
+      // Both marks were placed owing their announcement, because the recipients could not be read then.
+      // The caller may view Refero but not Secret, so only the Work Item in Refero is theirs to list.
+      projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+      projectOptions.detailAssignedProjectIds = { 'task-2': 'secret' }
+      projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
+      for (const [workItemId, projectId] of [['task-1', 'refero'], ['task-2', 'secret']]) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', workItemId, workItemGeneration, undefined, projectId, 5_000_000, new Date(),
+          undefined, [], [], true,
+        )
+      }
+
+      // A listing whose own retry fails lists the Work Item exactly as it would otherwise, and the mark
+      // still owes its announcement for the next listing to try.
+      expect(await list()).toEqual(['task-1'])
+      expect(announcements).toEqual([])
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+        .toMatchObject({ announcementPending: true })
+
+      // Nobody touches the Work Item: its run is finished, agents skip it, and the Web view only reads.
+      // The listing an agent's next `get_next_task` makes is what tells the assignee and the managers.
+      failAnnouncement = false
+      expect(await list()).toEqual(['task-1'])
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({
+        eventType: 'agent-run.cost-limit-reached',
+        metadata: {
+          issueId: 'task-1',
+          notificationCandidates: [{ memberKey: 'demo@example.com', reason: 'agent-run-cost-limit' }],
+        },
+      })
+      const announcedRow = await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')
+      expect(announcedRow).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+      expect(announcedRow).not.toHaveProperty('announcementPending')
+
+      // The row owes nothing any more, so every later listing reads the recipients for nobody and the
+      // assignee is told once. The mark in Secret is still owed: the listing announces only a Work Item
+      // its own authorized read returned, so a caller who may not view the Project tells nobody about it.
+      expect(await list()).toEqual(['task-1'])
+      expect(announcements).toHaveLength(1)
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-2'))
+        .toMatchObject({ announcementPending: true })
+    })
+  })
+
+  test('makes good on at most a bounded number of owed announcements per cost-limited listing (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      const owing = WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS + 1
+      for (let index = 0; index < owing; index += 1) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', `task-${index}`, workItemGeneration, undefined, 'refero', 5_000_000, new Date(),
+          undefined, [], [], true,
+        )
+      }
+      const listed = Array.from({ length: owing }, (_, index) => `task-${index}`)
+
+      // Each announcement reads the recipients, so one listing makes good on only the bound and leaves
+      // the rest to the next listing; the list itself holds every marked Work Item all along.
+      expect(await costLimitedWorkItemIds()).toEqual(listed)
+      expect(announcements).toHaveLength(WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS)
+      expect(await costLimitedWorkItemIds()).toEqual(listed)
+      expect(announcements).toHaveLength(owing)
+
+      // Once every mark has been announced, no listing tells anyone again.
+      expect(await costLimitedWorkItemIds()).toEqual(listed)
+      expect(announcements).toHaveLength(owing)
+      for (const workItemId of listed) {
+        expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', workItemId)).not.toHaveProperty('announcementPending')
+      }
+    })
+  })
+
+  test('holds back the announcement while the limit is above the mark and sends it once the mark is back in effect (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      const identity = new InMemoryEnterpriseIdentityClient()
+      const readSnapshot = identity.getSnapshot.bind(identity)
+      let failSnapshot = true
+      /**
+       * Fails like a throttled Enterprise snapshot read while the test asks it to.
+       *
+       * @param requestedWorkspaceId - Workspace whose Enterprise state is read.
+       * @returns The snapshot, once the test lets the read through.
+       */
+      identity.getSnapshot = async (requestedWorkspaceId: string) => {
+        if (failSnapshot) throw new Error('The Enterprise snapshot is temporarily unavailable.')
+        return await readSnapshot(requestedWorkspaceId)
+      }
+      setTestAppDependencies({ enterpriseIdentity: identity })
+      const subject = { workItemId: 'task-1', generation: workItemGeneration, projectId: 'refero', assigneeUserId: 'demo@example.com' }
+      /**
+       * Checks the Work Item's cost as a start does, with the warnings it logs kept out of the output.
+       *
+       * @returns The refusal or the admission.
+       */
+      const start = async () => {
+        const originalWarn = console.warn
+        console.warn = () => undefined
+        try {
+          // The Team limit changes between the checks, so each of them reads the settings as its request would.
+          const settings = await store.getSettings(workspaceId, 'core-team')
+          return await runWithTestAppDependencies(() => enforceWorkItemAgentCostLimit(
+            workspaceId, 'core-team', subject, settings, new Date(), 10_000, 30,
+          )).catch((error: unknown) => error)
+        } finally {
+          console.warn = originalWarn
+        }
+      }
+      expect(await start()).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ announcementPending: true })
+
+      // A limit above the mark lifts it, so the Work Item is not limited and nobody is told that it is:
+      // the announcement belongs to a mark that refuses nothing.
+      failSnapshot = false
+      limitTeamCost(store, 9_000_000, { revision: 2 })
+      expect(await start()).toMatchObject({ counted: true })
+      expect(announcements).toEqual([])
+
+      // Lowering the limit to the marked one puts that mark back in effect, and nobody has been told yet,
+      // so the announcement it owes goes out with the refusal.
+      limitTeamCost(store, 5_000_000, { revision: 3 })
+      expect(await start()).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ eventType: 'agent-run.cost-limit-reached', metadata: { issueId: 'task-1' } })
+    })
+  })
+
   test('keeps a start whose reads used up the deadline within one total budget for its writes (ADR 0149)', async () => {
     const { store, earlier } = await configureSpentWorkItem(0, 'started')
     serveUsagePages([{ run: earlier, pageCosts: [5_000_000] }])
@@ -8062,20 +8323,59 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
     const saves: AgentRunTransactItem[][] = []
+    /** Cancels the save, as DynamoDB does when the Project's archive condition no longer holds. */
+    let cancelArchivedProject = false
     const saveLimit = store.saveWorkItemCostLimit.bind(store)
     store.saveWorkItemCostLimit = async (directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems) => {
       saves.push([...extraItems])
+      if (cancelArchivedProject && extraItems.some((item) => item.ConditionCheck?.Key?.entryKey === 'PROJECT#refero')) {
+        throw new AgentRunError(
+          'conflict',
+          'Your access to this Work Item, the Work Item itself, or the Team AI cost limit changed during the save. Reload it and try again.',
+        )
+      }
       return saveLimit(directoryId, teamId, workItemId, update, actor, now, mutationKey, extraItems)
     }
 
     const set = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'active-scope')
     expect(set.status).toBe(200)
-    // Each row is named with its own key, so archiving the Team or the Project cancels the save and a
-    // Work Item write elsewhere in the Workspace does not. The Team row is named exactly once, as
-    // DynamoDB rejects a transaction that names one row twice.
-    expect((saves[0] ?? []).filter((item) => item.ConditionCheck?.TableName === 'DirectoryTable')
-      .map((item) => item.ConditionCheck?.Key?.entryKey))
-      .toEqual(['TEAM#core-team', 'PROJECT#refero'])
+    // Each row is named with its own key and asserted to carry no `archivedAt`, so archiving the Team or
+    // the Project cancels the save and a Work Item write elsewhere in the Workspace does not. The whole
+    // condition of each check is compared, since a check on the same key without the archive condition
+    // would let an archived Team or Project through. The Team row is named exactly once, as DynamoDB
+    // rejects a transaction that names one row twice.
+    expect((saves[0] ?? []).filter((item) => item.ConditionCheck?.TableName === 'DirectoryTable')).toEqual([
+      {
+        ConditionCheck: {
+          TableName: 'DirectoryTable',
+          Key: { directoryId: workspaceId, entryKey: 'TEAM#core-team' },
+          ConditionExpression: '#entryType = :entryType AND #teamId = :teamId AND attribute_not_exists(#archivedAt)',
+          ExpressionAttributeNames: { '#archivedAt': 'archivedAt', '#entryType': 'entryType', '#teamId': 'teamId' },
+          ExpressionAttributeValues: { ':entryType': 'team', ':teamId': 'core-team' },
+        },
+      },
+      {
+        ConditionCheck: {
+          TableName: 'DirectoryTable',
+          Key: { directoryId: workspaceId, entryKey: 'PROJECT#refero' },
+          ConditionExpression:
+            '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND attribute_not_exists(#archivedAt)',
+          ExpressionAttributeNames: {
+            '#archivedAt': 'archivedAt', '#entryType': 'entryType', '#projectId': 'projectId', '#teamId': 'teamId',
+          },
+          ExpressionAttributeValues: { ':entryType': 'project', ':projectId': 'refero', ':teamId': 'core-team' },
+        },
+      },
+    ])
+
+    // An archive that commits after the checks were built cancels the save's transaction on that
+    // Project's check, which answers like any other guard of the save that no longer holds.
+    cancelArchivedProject = true
+    const cancelled = await save({ expectedRevision: 1, limitMicroUsd: 2_500_000 }, 'archived-at-commit')
+    expect(cancelled.status).toBe(409)
+    expect(await cancelled.json()).toMatchObject({ code: 'conflict' })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ limitMicroUsd: 3_000_000 })
+    cancelArchivedProject = false
 
     // The reads that authorize the save read the directory with eventual consistency, so an archive that
     // committed just before them can still look active to them. The checks come from a strongly
@@ -8092,7 +8392,8 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     // The Web tells this refusal from a Work Item it may no longer see by the code, so it is answered
     // with the archived reference's own code instead of the generic one the shared mapper gives a 404.
     expect(await archived.json()).toMatchObject({ code: 'ProjectNotFound' })
-    expect(saves).toHaveLength(1)
+    // The save was never sent this time, unlike the one the Project's check cancelled at commit.
+    expect(saves).toHaveLength(2)
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ limitMicroUsd: 3_000_000 })
   })
 
@@ -8110,9 +8411,17 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
 
     const set = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'team-only-scope')
     expect(set.status).toBe(200)
-    expect((saves[0] ?? []).filter((item) => item.ConditionCheck?.TableName === 'DirectoryTable')
-      .map((item) => item.ConditionCheck?.Key?.entryKey))
-      .toEqual(['TEAM#core-team'])
+    // The Team row carries the same archive condition as it does for a Work Item in a Project, and no
+    // Project row is checked.
+    expect((saves[0] ?? []).filter((item) => item.ConditionCheck?.TableName === 'DirectoryTable')).toEqual([{
+      ConditionCheck: {
+        TableName: 'DirectoryTable',
+        Key: { directoryId: workspaceId, entryKey: 'TEAM#core-team' },
+        ConditionExpression: '#entryType = :entryType AND #teamId = :teamId AND attribute_not_exists(#archivedAt)',
+        ExpressionAttributeNames: { '#archivedAt': 'archivedAt', '#entryType': 'entryType', '#teamId': 'teamId' },
+        ExpressionAttributeValues: { ':entryType': 'team', ':teamId': 'core-team' },
+      },
+    }])
   })
 
   test('offers an Enterprise Project manager the change only while their roles also write Work Items, as the save requires', async () => {

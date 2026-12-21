@@ -365,6 +365,50 @@ describe('in-memory Work Item AI cost limit store', () => {
     expect(await store.listWorkItemCostLimits('workspace-1', 'platform')).toEqual([])
   })
 
+  test('keeps what a mark owes with that mark alone, and announces it at most once (ADR 0149)', async () => {
+    const store = new InMemoryAgentRunStore()
+    // A mark placed when its recipients could not be read records that it owes its announcement.
+    expect(await store.markWorkItemCostLimitReached(
+      'workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now, undefined, [], [], true,
+    )).toBe('written')
+    expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, announcementPending: true })
+
+    // Only the mark the row carries can be announced: another limit, another time, or another generation
+    // belongs to a mark this one is not.
+    for (const stale of [
+      { limit: 6_000_000, at: now.toISOString(), own: generation },
+      { limit: 5_000_000, at: '2026-12-15T00:00:01.000Z', own: generation },
+      { limit: 5_000_000, at: now.toISOString(), own: successorGeneration },
+    ]) {
+      expect(await store.announceWorkItemCostLimitMark('workspace-1', 'core', 'task-1', stale.own, stale.limit, stale.at))
+        .toBe('rejected')
+    }
+    expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).toMatchObject({ announcementPending: true })
+
+    // The first check to clear the flag announces the mark; every later one finds nothing owed.
+    expect(await store.announceWorkItemCostLimitMark('workspace-1', 'core', 'task-1', generation, 5_000_000, now.toISOString()))
+      .toBe('written')
+    expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-1')).not.toHaveProperty('announcementPending')
+    expect(await store.announceWorkItemCostLimitMark('workspace-1', 'core', 'task-1', generation, 5_000_000, now.toISOString()))
+      .toBe('rejected')
+
+    // A mark that was announced drops what an earlier mark of the row owed, so the announcement never
+    // outlives the mark it belonged to.
+    await store.markWorkItemCostLimitReached(
+      'workspace-1', 'core', 'task-2', generation, undefined, 'refero', 5_000_000, now, undefined, [], [], true,
+    )
+    expect(await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-2', generation, generation, 'refero', 8_000_000, now))
+      .toBe('written')
+    expect(await store.getWorkItemCostLimit('workspace-1', 'core', 'task-2')).not.toHaveProperty('announcementPending')
+    expect(await store.announceWorkItemCostLimitMark('workspace-1', 'core', 'task-2', generation, 8_000_000, now.toISOString()))
+      .toBe('rejected')
+
+    // A Work Item without a row owes nothing either.
+    expect(await store.announceWorkItemCostLimitMark('workspace-1', 'core', 'task-3', generation, 5_000_000, now.toISOString()))
+      .toBe('rejected')
+  })
+
   test('saves a manager limit with revision CAS and replay, keeping the mark', async () => {
     const store = new InMemoryAgentRunStore()
     await store.markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now)
@@ -532,6 +576,11 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     const inProject = createClient([{ Item: { ...markedRow, projectId: 'refero' } }])
     expect(await new DynamoDbAgentRunStore(inProject.client, 'AgentRuns').getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
       .toMatchObject({ reachedLimitMicroUsd: 5_000_000, projectId: 'refero' })
+
+    // A mark placed when its recipients could not be read is read back as still owing its announcement.
+    const owing = createClient([{ Item: { ...markedRow, announcementPending: true } }])
+    expect(await new DynamoDbAgentRunStore(owing.client, 'AgentRuns').getWorkItemCostLimit('workspace-1', 'core', 'task-1'))
+      .toMatchObject({ reachedLimitMicroUsd: 5_000_000, announcementPending: true })
   })
 
   test('reads a manager limit and fails closed on a corrupt row', async () => {
@@ -568,6 +617,13 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       // generation, so every other rule of the row still holds.
       {
         projectId: 'refero', reachedLimitMicroUsd: undefined, reachedAt: undefined,
+        workItemCreatedAt: undefined, workItemKey: undefined,
+      },
+      // Only a mark can owe an announcement, and the flag is stored only while one is owed.
+      { announcementPending: false },
+      { announcementPending: 'true' },
+      {
+        announcementPending: true, reachedLimitMicroUsd: undefined, reachedAt: undefined,
         workItemCreatedAt: undefined, workItemKey: undefined,
       },
     ]) {
@@ -683,8 +739,9 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     expect(keylessMark.input.ConditionExpression)
       .toBe('attribute_not_exists(#reached) OR (#workItemCreatedAt = :ownCreatedAt AND attribute_not_exists(#workItemKey) AND #reached < :limit)')
     expect(keylessMark.input.ExpressionAttributeValues).not.toHaveProperty(':ownKey')
-    // The stale key of the generation it replaces is removed with the mark.
-    expect(keylessMark.input.UpdateExpression).toEndWith(' REMOVE #workItemKey')
+    // The stale key of the generation it replaces is removed with the mark, as is the announcement an
+    // earlier mark owed, which belongs to that mark alone.
+    expect(keylessMark.input.UpdateExpression).toEndWith(' REMOVE #workItemKey, #announcementPending')
     const overKeyless = createClient([{}])
     await new DynamoDbAgentRunStore(overKeyless.client, 'AgentRuns')
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', generation, keylessGeneration, 'refero', 5_000_000, now)
@@ -704,7 +761,11 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     expect(expression).toContain('#workItemId = if_not_exists(#workItemId, :workItemId)')
     // Each new mark records the Work Item's current Project, and never touches a manager's limit.
     expect(expression).toContain('#projectId = :projectId')
-    expect(expression).not.toContain('REMOVE')
+    // A mark that was announced, or that announces nothing, owes nothing, so it drops what an earlier
+    // mark of the row owed instead of leaving it to be announced for this mark as well.
+    expect(expression).toEndWith(' REMOVE #announcementPending')
+    expect(expression).not.toContain('#announcementPending = :pending')
+    expect(mark?.Update?.ExpressionAttributeValues).not.toHaveProperty(':pending')
     expect(expression).not.toContain('limitMicroUsd')
     // A Work Item without a Project drops the Project an earlier mark recorded.
     const withoutProject = createClient([{}])
@@ -712,8 +773,20 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', generation, { ...generation }, undefined, 8_000_000, now)
     const removal = withoutProject.commands[0]
     if (!(removal instanceof UpdateCommand)) throw new Error('The mark must be a conditional update.')
-    expect(removal.input.UpdateExpression).toEndWith(' REMOVE #projectId')
+    expect(removal.input.UpdateExpression).toEndWith(' REMOVE #projectId, #announcementPending')
     expect(removal.input.ExpressionAttributeValues).not.toHaveProperty(':projectId')
+
+    // A mark whose check could not read whom to tell records that it still owes its announcement, and
+    // commits alone: the Work Item is limited whether or not anyone could be told (ADR 0149).
+    const owing = createClient([{}])
+    expect(await new DynamoDbAgentRunStore(owing.client, 'AgentRuns')
+      .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now, undefined, [], [], true))
+      .toBe('written')
+    const owed = owing.commands[0]
+    if (!(owed instanceof UpdateCommand)) throw new Error('The mark must be a conditional update.')
+    expect(owed.input.UpdateExpression).toContain('#announcementPending = :pending')
+    expect(owed.input.UpdateExpression).not.toContain('REMOVE')
+    expect(owed.input.ExpressionAttributeValues).toMatchObject({ ':pending': true })
 
     const repeated = createClient([cancelled(['ConditionalCheckFailed', 'None'])])
     expect(await new DynamoDbAgentRunStore(repeated.client, 'AgentRuns')
@@ -725,6 +798,72 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     await expect(new DynamoDbAgentRunStore(eventFailed.client, 'AgentRuns')
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', generation, { ...generation }, 'refero', 5_000_000, now, undefined, [announce]))
       .rejects.toThrow('cancelled')
+  })
+
+  test('announces a mark that owed one only while the row still carries that mark (ADR 0149)', async () => {
+    const announce: AgentRunTransactItem = { Put: { TableName: 'AuditEvents', Item: { pk: 'event' } } }
+    const client = createClient([{}])
+    expect(await new DynamoDbAgentRunStore(client.client, 'AgentRuns').announceWorkItemCostLimitMark(
+      'workspace-1', 'core', 'task-1', generation, 5_000_000, now.toISOString(), workItemCheck, [announce],
+    )).toBe('written')
+    const [cleared, check, event, ...beyond] = transactItems(client.commands[0])
+    // The announcement commits with the clearing of what the mark owes and, like every announcement, with
+    // the condition check on the canonical Work Item row.
+    expect(check).toBe(workItemCheck)
+    expect(event).toBe(announce)
+    expect(beyond).toEqual([])
+    expect(cleared?.Update).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit#task-1' },
+      UpdateExpression: 'REMOVE #announcementPending',
+      // Only the mark the row carries is announced: the limit, the time, and both halves of the
+      // generation together name it, so a mark raised or replaced since holds nothing here.
+      ConditionExpression: 'attribute_exists(#announcementPending) AND #reached = :limit AND #reachedAt = :reachedAt AND ' +
+        '#workItemCreatedAt = :ownCreatedAt AND #workItemKey = :ownKey',
+      ExpressionAttributeValues: {
+        ':limit': 5_000_000, ':reachedAt': now.toISOString(),
+        ':ownCreatedAt': generation.createdAt, ':ownKey': generation.key,
+      },
+    })
+
+    // A mark of a Work Item created before keys existed requires the row to carry no key either.
+    const keyless = createClient([{}])
+    await new DynamoDbAgentRunStore(keyless.client, 'AgentRuns')
+      .announceWorkItemCostLimitMark('workspace-1', 'core', 'task-1', keylessGeneration, 5_000_000, now.toISOString())
+    const keylessClearing = keyless.commands[0]
+    // A mark that turns out to tell nobody gives up what it owes with a single conditional update.
+    if (!(keylessClearing instanceof UpdateCommand)) throw new Error('The clearing must be a conditional update.')
+    expect(keylessClearing.input.ConditionExpression).toBe(
+      'attribute_exists(#announcementPending) AND #reached = :limit AND #reachedAt = :reachedAt AND ' +
+      '#workItemCreatedAt = :ownCreatedAt AND attribute_not_exists(#workItemKey)',
+    )
+    expect(keylessClearing.input.ExpressionAttributeValues).not.toHaveProperty(':ownKey')
+
+    // A row that owes nothing any more, because another check announced the mark or a new mark replaced
+    // it, leaves the event unwritten.
+    const taken = createClient([cancelled(['ConditionalCheckFailed', 'None', 'None'])])
+    expect(await new DynamoDbAgentRunStore(taken.client, 'AgentRuns').announceWorkItemCostLimitMark(
+      'workspace-1', 'core', 'task-1', generation, 5_000_000, now.toISOString(), workItemCheck, [announce],
+    )).toBe('rejected')
+    const alone = createClient([() => {
+      throw Object.assign(new Error('refused'), { name: 'ConditionalCheckFailedException' })
+    }])
+    expect(await new DynamoDbAgentRunStore(alone.client, 'AgentRuns')
+      .announceWorkItemCostLimitMark('workspace-1', 'core', 'task-1', generation, 5_000_000, now.toISOString()))
+      .toBe('rejected')
+
+    // A Work Item deleted and created again under the same ID since the mark was placed leaves its
+    // successor's assignee and managers untold.
+    const replaced = createClient([cancelled(['None', 'ConditionalCheckFailed', 'None'])])
+    expect(await new DynamoDbAgentRunStore(replaced.client, 'AgentRuns').announceWorkItemCostLimitMark(
+      'workspace-1', 'core', 'task-1', generation, 5_000_000, now.toISOString(), workItemCheck, [announce],
+    )).toBe('generation-not-confirmed')
+
+    // A second announcement of the same mark would reuse the event's key, which its own write refuses;
+    // the caller logs it and the row keeps what it owes for the next check.
+    const duplicated = createClient([cancelled(['None', 'None', 'ConditionalCheckFailed'])])
+    await expect(new DynamoDbAgentRunStore(duplicated.client, 'AgentRuns').announceWorkItemCostLimitMark(
+      'workspace-1', 'core', 'task-1', generation, 5_000_000, now.toISOString(), workItemCheck, [announce],
+    )).rejects.toThrow('cancelled')
   })
 
   test('reports a failure that may pass on retry as retryable, and passes other failures on', async () => {
@@ -748,6 +887,7 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       () => failing(failure).getWorkItemCostLimit('workspace-1', 'core', 'task-1'),
       () => failing(failure).listWorkItemCostLimits('workspace-1', 'core'),
       () => failing(failure).markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now),
+      () => failing(failure).announceWorkItemCostLimitMark('workspace-1', 'core', 'task-1', generation, 5_000_000, now.toISOString()),
       () => failing(failure).recordWorkItemCostLimitProject('workspace-1', 'core', 'task-1', generation, 5_000_000, 'refero', 'secret'),
       () => failing(failure).saveWorkItemCostLimit(
         'workspace-1', 'core', 'task-1', { expectedRevision: 0, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],

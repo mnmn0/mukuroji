@@ -377,6 +377,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     workItemGenerationCheck?: AgentRunTransactItem,
     extraItems: readonly AgentRunTransactItem[] = [],
     activeRunIds: readonly string[] = [],
+    announcementPending = false,
   ): Promise<WorkItemAgentCostMarkResult> {
     // The check on the canonical Work Item row is evaluated by its own table's writer; this store holds
     // no Work Items, so it accepts the item unchanged, as the condition checks of a run commit are
@@ -419,11 +420,47 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     ) {
       return 'rejected'
     }
-    const { projectId: _previousProjectId, ...row } = current ?? { teamId, workItemId, revision: 0 }
+    const { projectId: _previousProjectId, announcementPending: _previouslyPending, ...row } =
+      current ?? { teamId, workItemId, revision: 0 }
     this.state.workItemCostLimits.set(rowKey, {
       ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), workItemGeneration: { ...generation },
       ...(projectId === undefined ? {} : { projectId }),
+      // Like the DynamoDB store's update, the flag belongs to the mark the row carries: a mark that owes
+      // its announcement records that it does, and one that owes nothing drops what an earlier mark owed.
+      ...(announcementPending ? { announcementPending: true } : {}),
     })
+    return 'written'
+  }
+
+  /** @inheritdoc */
+  async announceWorkItemCostLimitMark(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: WorkItemGeneration,
+    reachedLimitMicroUsd: number,
+    reachedAt: string,
+    workItemGenerationCheck?: AgentRunTransactItem,
+    extraItems: readonly AgentRunTransactItem[] = [],
+  ): Promise<WorkItemAgentCostWriteResult> {
+    // The check on the canonical Work Item row is evaluated by its own table's writer, and the event the
+    // announcement carries is written to the audit table, neither of which this store holds. A test that
+    // needs either to fail replaces this method, as it does for the mark.
+    void workItemGenerationCheck
+    void extraItems
+    const rowKey = key(directoryId, teamId, workItemId)
+    const current = this.state.workItemCostLimits.get(rowKey)
+    // Like the conditional update of the DynamoDB store, the row must still owe the announcement of this
+    // very mark, so exactly one caller clears it and writes the notification with it.
+    if (
+      current?.announcementPending !== true ||
+      current.reachedLimitMicroUsd !== reachedLimitMicroUsd ||
+      current.reachedAt !== reachedAt ||
+      current.workItemGeneration === undefined ||
+      !isSameWorkItemGeneration(current.workItemGeneration, generation)
+    ) return 'rejected'
+    const { announcementPending: _pending, ...row } = current
+    this.state.workItemCostLimits.set(rowKey, row)
     return 'written'
   }
 
