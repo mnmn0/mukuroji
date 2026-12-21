@@ -419,25 +419,6 @@ function createPlanningRevisionFenceConditionEntries(
     : []
 }
 
-/**
- * Creates the commit-time Planning revision fence on its own, the same check
- * {@link createAuthorizationSnapshotConditionChecks} carries, for a transaction outside the canonical
- * Work Item writes whose membership and Enterprise checks come from another helper. DynamoDB rejects a
- * transaction that names one row twice, so the fence is built alone here instead of taking a whole
- * snapshot whose other rows that helper already names.
- *
- * @param workspaceId - Workspace whose Planning revision was read while the caller was authorized.
- * @param expectedRevision - Planning authorization revision read before the authorizing reads.
- * @returns A single Planning META condition check.
- */
-export function createPlanningRevisionFenceConditionChecks(
-  workspaceId: string,
-  expectedRevision: number,
-): NonNullable<TransactWriteCommandInput['TransactItems']> {
-  return createPlanningRevisionFenceConditionEntries(workspaceId, { expectedRevision })
-    .map((entry) => entry.transactWriteItem)
-}
-
 /** One named authorization check in a canonical Work Item transaction. */
 type WorkItemAuthorizationConditionEntry = {
   /** Authorization source guarded by this transaction item. */

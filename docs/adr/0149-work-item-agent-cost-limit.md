@@ -491,14 +491,20 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    ConditionCheck には認可時の Project だけでなく読んだ世代（決定 2）も入れる。ID は使い回せるので、Project が同じまま
    同じ ID で作り直された Work Item は Project だけの条件を通ってしまい、その manager が認可されていない後継に上限が
    付き、保存のあとの判定が前任の費用で後継に印を付けうるからである。
-   Team と Project の archive は Planning の revision を上げるので、開始・再開・引き継ぎの commit と同じ Planning
-   revision の ConditionCheck（`FENCE#<workspaceId>` の `META` 行）も入れる。認可は active な directory で判定するため、
-   archive された Team・Project の Work Item には上限を保存できないが、Work Item 行は archive で消えも Project を
-   失いもせず、membership と Enterprise 制御の条件も archive を写さないので、この条件がないと認可のあとに archive された
-   Project の Work Item に保存が commit できてしまう。revision は認可の読み取りより前に読む。先に archive が入れば
-   認可の読み取り自体が断り、あとに入れば revision が合わずに commit できない。Project のない Work Item は Team で認可し、
-   Team の archive も同じ revision を上げるので、この条件は Project の有無で分けずに必ず入れる。Planning META 行は
-   caller の membership・Enterprise 制御の ConditionCheck には含まれないので、1 transaction が同じ行を 2 度扱うことはない。
+   認可は active な directory で判定するため archive された Team・Project の Work Item には上限を保存できないが、
+   Work Item 行は archive で消えも Project を失いもせず、membership と Enterprise 制御の条件も archive を写さないので、
+   Team 行と、Project のある Work Item ではその Project 行が archive されていないこと
+   （`createActiveReferenceConditionChecks`）の ConditionCheck も入れる。この条件はその行を強整合で読んでから
+   同じ primary key に結び付けるので、認可の読み取り（`getProjectDirectory` は既定で結果整合）が見落とした archive も
+   ここで見つけて `404`（見えない Project と同じ）で断り、認可のあとに commit した archive は transaction を取り消す。
+   Project のない Work Item は Team で認可するので、Team 行だけを確かめる。
+   開始・再開・引き継ぎと同じ Planning revision の ConditionCheck（`FENCE#<workspaceId>` の `META` 行）は使わない。
+   その revision は Workspace のどの canonical Work Item の書き込みでも上がる（`docs/planning.md`）ので、保存の
+   あいだに無関係な Work Item が書かれただけで `409` になり、しかも認可の読み取りが結果整合である以上、revision を
+   先に読んでも archive を見落とす窓は閉じないからである。行そのものを条件にすればこの窓は閉じ、Workspace の
+   ほかの書き込みでは取り消されない。caller の membership・Enterprise 制御の ConditionCheck は workspace-access
+   table と Enterprise identity table を指し、OrgUnit 構造の条件だけが同じ directory table の
+   `ORG_STRUCTURE#<workspaceId>` という専用 partition を指すので、1 transaction が同じ行を 2 度扱うことはない。
    上限を設定する保存（`null` で外す保存を除く）には、読んだ Team の Agent settings の revision の ConditionCheck
    （決定 8 の既存の仕組み）も入れる。Work Item の上限は Team に上限があるときだけ効くので、読んだあとに Team の上限が
    消えると、効かない上限と receipt だけが残るからである。Team が settings を保存していなければ Team の上限もないので、

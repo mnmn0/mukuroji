@@ -571,10 +571,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   印だけの行と行のない Work Item は revision 0。保存は manager の項目（`limitMicroUsd`・`revision`・`updatedAt`・
   `updatedBy`）だけを書き、印には触れない。`Idempotency-Key` 由来の receipt row
   （`work-item-cost-limit-mutation#<key hash>`）、caller の membership と Enterprise 制御の ConditionCheck、Work Item が
-  認可時の Project と作成世代（`createdAt` と key）のままであることの ConditionCheck、start・resume と同じ Planning
-  revision（Team と Project のアーカイブで上がる）の ConditionCheck（revision は認可の読み取りより前に読み、Project の
-  ない Work Item でも入れる。archive された Team・Project の Work Item には上限を保存できないが、Work Item 行も
-  membership も archive を写さないため）、上限を設定する保存では
+  認可時の Project と作成世代（`createdAt` と key）のままであることの ConditionCheck、Team 行と、Project のある Work Item
+  ではその Project 行がアーカイブされていないことの ConditionCheck（archive された Team・Project の Work Item には上限を
+  保存できないが、Work Item 行も membership も archive を写さないため。行は強整合で読んでから条件にするので、結果整合の
+  認可の読み取りが見落としたアーカイブは `404` で断り、認可のあとのアーカイブは `409` になる。Project のない Work Item は
+  Team 行だけ）、上限を設定する保存では
   読んだ Team の Agent settings の revision の ConditionCheck（Work Item の上限は Team の上限があるときだけ効くので、
   読んだあとに Team の上限が消えた保存は効かない上限と receipt を残さずに断る。外す保存には付けない）、
   audit event `work-item-cost-limit.updated`（変更前後の

@@ -2917,9 +2917,9 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Work Item AI cost limit save.')
         }
       } else if (isConditionCheckFailure(error, 2, extraItems)) {
-        // The caller's membership or Enterprise control, the Planning revision the Team and Project
-        // archive state was read at, the Work Item's Project or creation generation, or the Team Agent
-        // settings the Team limit was read from changed before the save committed.
+        // The caller's membership or Enterprise control, the Work Item's Team or Project being active,
+        // the Work Item's Project or creation generation, or the Team Agent settings the Team limit was
+        // read from changed before the save committed.
         throw new AgentRunError(
           'conflict',
           'Your access to this Work Item, the Work Item itself, or the Team AI cost limit changed during the save. Reload it and try again.',
