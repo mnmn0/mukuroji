@@ -57,6 +57,7 @@ import {
   fitCostLimitedWorkItemIds,
   listCostLimitedWorkItemIdsForAgents,
   markWorkItemAgentCostLimitWhenReached,
+  rotateOwingMarksPastCostLimitedList,
   WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES,
   WORK_ITEM_AGENT_COST_MAX_RUNS,
   WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
@@ -7864,6 +7865,19 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       await costLimitedWorkItemIds()
       expect(announcements).toHaveLength(1)
     })
+  })
+
+  test('starts the marks past the cost-limited list at a different one per listing, so hidden marks hold none back (ADR 0149)', () => {
+    // A listing whose wait is spent reads only its first batch, so a fixed start behind a run of marks the
+    // caller cannot view would never reach the marks after them; a random start reaches each of them.
+    const marks = ['hidden-1', 'hidden-2', 'visible']
+    expect(rotateOwingMarksPastCostLimitedList(marks, 0)).toEqual(marks)
+    expect(rotateOwingMarksPastCostLimitedList(marks, 0.5)).toEqual(['hidden-2', 'visible', 'hidden-1'])
+    expect(rotateOwingMarksPastCostLimitedList(marks, 0.999)).toEqual(['visible', 'hidden-1', 'hidden-2'])
+    expect(rotateOwingMarksPastCostLimitedList([], 0.5)).toEqual([])
+    for (let index = 0; index < marks.length; index += 1) {
+      expect(rotateOwingMarksPastCostLimitedList(marks, index / marks.length)[0]).toBe(marks[index])
+    }
   })
 
   test('holds back the announcement while the limit is above the mark and sends it once the mark is back in effect (ADR 0149)', async () => {
