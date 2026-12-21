@@ -1,5 +1,10 @@
 import { afterEach, expect, test } from 'bun:test'
-import { createDefaultUnscheduledWorkItemSchedule } from '@mukuroji/contracts'
+import {
+  createDefaultUnscheduledWorkItemSchedule,
+  type EnterprisePermissionId,
+  type EnterpriseRoleAssignment,
+} from '@mukuroji/contracts'
+import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
@@ -102,15 +107,19 @@ test('rejects a check of text the person did not read and a malformed check', as
  * Sends a Web Work Item create that duplicates `onboarding-friction`, or names the given source.
  *
  * @param duplicateOf - Source the create names.
+ * @param assignedProjectId - Project of the new Work Item; undefined for a Team-owned one.
  * @returns The response.
  */
-function createDuplicate(duplicateOf: unknown = { teamId: 'core-team', workItemId: 'onboarding-friction' }) {
+function createDuplicate(
+  duplicateOf: unknown = { teamId: 'core-team', workItemId: 'onboarding-friction' },
+  assignedProjectId: string | undefined = 'refero',
+) {
   return app.request('/api/teams/core-team/issues', {
     method: 'POST',
     headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
     body: JSON.stringify({
       title: 'Copied request',
-      assignedProjectId: 'refero',
+      ...(assignedProjectId ? { assignedProjectId } : {}),
       assigneeUserId: 'demo@example.com',
       schedule: createDefaultUnscheduledWorkItemSchedule(),
       priority: 'medium',
@@ -216,4 +225,99 @@ test('refuses a duplicate of a Work Item that does not exist', async () => {
   expect(hidden.status).toBe(404)
   expect(await hidden.json()).toMatchObject({ code: 'WorkItemDuplicateSourceNotFound' })
   expect(creates).toEqual([])
+})
+
+/** One custom role assigned to the signed-in member. */
+type TestRoleGrant = {
+  /** Custom role ID. */
+  roleId: `custom:${string}`
+  /** Permissions of the role. */
+  permissions: EnterprisePermissionId[]
+  /** Team the role is assigned on. */
+  teamId: string
+}
+
+/**
+ * Creates an Enterprise identity whose only grants are the given Team-scoped custom roles.
+ *
+ * @param workspaceId - Workspace of the grants.
+ * @param grants - Roles assigned to the signed-in member.
+ * @returns The identity client.
+ */
+async function createTeamRoleIdentity(workspaceId: string, grants: readonly TestRoleGrant[]) {
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const now = '2026-12-21T00:00:00.000Z'
+  for (const grant of grants) {
+    await identity.putCustomRole({
+      workspaceId,
+      roleId: grant.roleId,
+      name: grant.roleId,
+      permissions: grant.permissions,
+      guestAssignable: false,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  }
+  return new Proxy(identity, {
+    get(target, property) {
+      if (property === 'getSnapshot') {
+        return async (requestedWorkspaceId: string) => {
+          const snapshot = await target.getSnapshot(requestedWorkspaceId)
+          const roleAssignments = grants.map((grant): EnterpriseRoleAssignment => ({
+            workspaceId,
+            assignmentId: `${grant.roleId}-assignment`,
+            principalKind: 'member',
+            principalId: 'demo@example.com',
+            roleId: grant.roleId,
+            scope: { workspaceId, kind: 'team', targetId: grant.teamId },
+            source: 'direct',
+          }))
+          return { ...snapshot, roleAssignments }
+        }
+      }
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+test('duplicates a Work Item from another Team that an Enterprise role lets the creator read', async () => {
+  const workspaceId = 'workspace-origin-duplicate'
+  configureFakeProjectClients(false, {
+    directoryId: workspaceId,
+    workspaceRole: 'admin',
+    projectAccesses: [],
+    additionalTeams: [{ id: 'intake-team', name: 'Intake', projects: [] }],
+    unassignedIssue: true,
+    detailOrigin: { kind: 'imported', channel: 'chat' },
+  })
+  const origins = captureCreatedOrigins()
+  const writer: TestRoleGrant = {
+    roleId: 'custom:core-writer',
+    permissions: ['teams.read', 'teams.write', 'work-items.read', 'work-items.write'],
+    teamId: 'core-team',
+  }
+  setTestAppDependencies({
+    enterpriseIdentity: await createTeamRoleIdentity(workspaceId, [
+      writer,
+      { roleId: 'custom:intake-reader', permissions: ['teams.read', 'work-items.read'], teamId: 'intake-team' },
+    ]),
+  })
+
+  // The source Team has no Projects, so only its own teams.read and work-items.read admit it.
+  expect((await createDuplicate({ teamId: 'intake-team', workItemId: 'chat-request' }, undefined)).status).toBe(201)
+  expect(origins).toEqual([{ kind: 'imported', channel: 'chat' }])
+
+  // Without work-items.read on the source Team, the source reads as missing.
+  setTestAppDependencies({
+    enterpriseIdentity: await createTeamRoleIdentity(workspaceId, [
+      writer,
+      { roleId: 'custom:intake-team-only', permissions: ['teams.read'], teamId: 'intake-team' },
+    ]),
+  })
+  const denied = await createDuplicate({ teamId: 'intake-team', workItemId: 'chat-request' }, undefined)
+  expect(denied.status).toBe(404)
+  expect(await denied.json()).toMatchObject({ code: 'WorkItemDuplicateSourceNotFound' })
+  expect(origins).toHaveLength(1)
 })

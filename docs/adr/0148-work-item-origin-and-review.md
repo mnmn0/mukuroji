@@ -50,7 +50,7 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
 - Web の複製は、元が社外の出どころなら作成（`POST /api/teams/:teamId/issues`）に `duplicateOf`（Team と Work Item の ID）を送る。
   server は作る人が元を読めることを確かめ、元の出どころの種類と channel だけを新しい Work Item に保存する（`review` は移さない）。
   元がないときと作る人が元を読めないときは、どちらも `404 WorkItemDuplicateSourceNotFound`（元の有無を区別させない）。
-  元は作る人の Workspace 全体の `work-items.read` で読めるかを確かめる（作成先と違う Team の元も読めれば複製できる）。
+  元の Team はその Team での `teams.read`、元の Work Item はその Project（Team 直下なら Team）での `work-items.read` で確かめる（作成先と違う Team の元も読めれば複製できる）。
   形が違えば `400 InvalidWorkItemDuplicateSource`。
   `duplicateOf` は冪等性の digest に入り、同じ Idempotency-Key で元を変えると別の依頼として断る。
 - Team の Agent settings に `requireOriginReview`（既定 off）を足す。on の Team では、`origin` が社外で `review` がない Work Item を

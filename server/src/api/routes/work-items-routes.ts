@@ -6678,11 +6678,16 @@ async function readDuplicatedWorkItemOrigin(
     'WorkItemDuplicateSourceNotFound',
     'The Work Item to duplicate was not found.',
   )
-  // The create's principal lists only the target Team's Enterprise access, so the source is read
-  // with a principal rebuilt from `work-items.read` across every Team.
+  // The create's principal lists only the target Team's Enterprise access. As for a created Work
+  // Item, the source Team is checked with `teams.read`, now evaluated for that Team, and its
+  // Projects with `work-items.read` across every Team.
   const readPrincipal = await createWorkItemScheduleScopedPrincipal(principal, 'viewer')
   try {
-    const teamContext = await requireTeamPermission(readPrincipal, source.teamId, 'viewer')
+    const teamContext = await requireTeamPermission(
+      withEnterpriseTeamRead(principal, readPrincipal, source.teamId),
+      source.teamId,
+      'viewer',
+    )
     const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
       principal.directoryId,
       source.teamId,
@@ -6714,6 +6719,32 @@ async function readDuplicatedWorkItemOrigin(
       throw notFound()
     }
     throw error
+  }
+}
+
+/**
+ * Gives the Team check of a duplicate's source the creator's own `teams.read` on that Team, which
+ * the create's principal does not list because it was authorized for the target Team only.
+ *
+ * @param principal - Creator as authenticated for the create.
+ * @param readPrincipal - Creator rebuilt from `work-items.read` across every Team.
+ * @param teamId - Team of the source Work Item.
+ * @returns The principal to check the source Team with.
+ */
+function withEnterpriseTeamRead(
+  principal: WorkspacePrincipal,
+  readPrincipal: WorkspacePrincipal,
+  teamId: string,
+): WorkspacePrincipal {
+  if (!principal.enterpriseAuthorizationEvaluation || principal.isSystemAdmin) return principal
+  const teamRead = hasEnterprisePermissionAtResource(
+    principal,
+    'teams.read',
+    { workspaceId: principal.directoryId, kind: 'team', targetId: teamId },
+  )
+  return {
+    ...readPrincipal,
+    enterpriseTeamAccesses: teamRead ? [{ teamId, permissions: ['teams.read'] }] : [],
   }
 }
 
