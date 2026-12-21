@@ -298,8 +298,9 @@ export async function updateWebWorkItemAgentCostLimit(
     // Team settings it was read against still stand. Without this, a Team limit removed after the read
     // would leave a Work Item limit and a receipt that cannot apply (ADR 0149). A Team that saved no
     // settings has no limit either, so the guard above already refused such a save, unless its key already
-    // committed one: that retry commits nothing whatever this check reads, since the row's revision moved
-    // with the save it replays.
+    // committed one. The receipt is written with `attribute_not_exists`, so no request whose key already
+    // has a receipt commits, whatever this check reads: the same change is replayed from the receipt, and
+    // a different change is refused as a reused key.
     ...(update.limitMicroUsd === null ? [] : store.createSettingsRevisionChecks(principal.directoryId, teamId, settings)),
     ...(auditPut ? [auditPut] : []),
   ]

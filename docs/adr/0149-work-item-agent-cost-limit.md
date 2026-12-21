@@ -497,8 +497,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    その保存はこの ConditionCheck の前に `409`（pointer `/limitMicroUsd`）で断られ、確かめるのは Team の settings 行だけになる。
    この `409` で断るのは、まだ commit しうる保存だけである。保存の前に `Idempotency-Key` の receipt を読み、
    その key ですでに commit した保存があれば断らずに保存へ進み、receipt のとおりに replay する。
-   receipt のある request は行の `revision` が動いているので何も commit できず、Team の上限が消えたあとに届いた
-   再送に、最初の送信が受け取らなかった `409` を返す理由はないからである。
+   receipt は `attribute_not_exists` で書くので、key にすでに receipt のある request はどれも commit できない。
+   同じ変更なら receipt のとおりに replay し、違う変更なら `409`（key の使い回し）で断る。だから Team の上限が
+   消えたあとに届いた再送に、最初の送信が受け取らなかった `409` を返す理由はないからである。
    どの条件が落ちたときも `409`（読み直して保存し直す）で答える。Agent settings の別の値を同時に保存した Team manager の
    変更でもこの `409` になるが、Agent settings の保存はまれなので、条件を field 単位に細かくはしない。
    印には触れず、保存のあとに開始前と同じ判定をして、上限を費用以下に

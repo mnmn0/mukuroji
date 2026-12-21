@@ -8134,5 +8134,13 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     // another change stays a conflict.
     expect((await save({ expectedRevision: 1, limitMicroUsd: 3_000_000 }, 'fresh')).status).toBe(409)
     expect((await save({ expectedRevision: 0, limitMicroUsd: 4_000_000 }, 'retried')).status).toBe(409)
+
+    // The same key with another change is refused even when it carries the row's current revision, so the
+    // revision CAS would pass and only the receipt, written with `attribute_not_exists`, stops the commit.
+    const reused = await save({ expectedRevision: 1, limitMicroUsd: 4_000_000 }, 'retried')
+    expect(reused.status).toBe(409)
+    expect(await reused.json()).toMatchObject({ code: 'conflict', message: expect.stringContaining('Idempotency-Key') })
+    // Nothing was written: the row still carries what the first send committed, at the same revision.
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
   })
 })
