@@ -11620,7 +11620,7 @@ test.describe('authenticated task page', () => {
     failReads = true
     releaseSave()
     await expect(costLimit.getByRole('alert').filter({ hasText: 'AI 費用の上限を読み込めませんでした。' })).toBeVisible()
-    await expect(costLimit).toContainText('上限の設定が変わったため保存できませんでした。最新の値を読み込み直し、確かめてからもう一度保存してください。')
+    await expect(costLimit).toContainText('読み込んだあとに上限・Work Item・権限のどれかが変わったため保存できませんでした。最新の値を読み込み直し、確かめてからもう一度保存してください。')
     await expect(costLimit).not.toContainText('最新の値を読み込んだので')
     await expect(costLimit).toContainText('費用 $20.48 / 上限 $20.00')
     await expect(input).toBeEditable()
@@ -11628,7 +11628,7 @@ test.describe('authenticated task page', () => {
     failReads = false
     await costLimit.getByRole('button', { name: 'AI 費用の上限を再読み込み' }).click()
     await expect(costLimit.getByText('AI 費用の上限を読み込めませんでした。')).toHaveCount(0)
-    await expect(costLimit).toContainText('保存中に上限か Work Item が変わったため保存できませんでした。最新の値を読み込んだので、確かめてからもう一度保存してください。')
+    await expect(costLimit).toContainText('読み込んだあとに上限・Work Item・権限のどれかが変わったため保存できませんでした。最新の値を読み込んだので、確かめてからもう一度保存してください。')
     await expect(costLimit).toContainText('費用 $20.48 / 上限 $30.00')
     await expect(input).toHaveValue('30')
   })

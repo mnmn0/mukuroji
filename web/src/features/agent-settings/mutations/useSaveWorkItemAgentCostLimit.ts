@@ -22,8 +22,8 @@ export type WorkItemAgentCostLimitSaveFeedback =
     kind: 'conflict'
     /**
      * Whether the refused save set a limit. Only such a save is refused because the Team sets no
-     * limit; a removal conflicts only when the state it was read with changed during the save (the
-     * limit revision, the caller's access, or the Work Item's Project or creation).
+     * limit; a removal conflicts only when the limit revision it was read with changed, or the
+     * caller's access or the Work Item's Project or creation changed during the save.
      */
     setsLimit: boolean
   }

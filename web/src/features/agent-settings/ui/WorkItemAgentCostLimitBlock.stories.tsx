@@ -186,6 +186,6 @@ export const RemovalConflictWithoutTeamLimit: Story = {
     feedback: { kind: 'conflict', setsLimit: false },
   },
   play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).getByRole('alert')).toHaveTextContent(/The limit or the Work Item changed during the save/)
+    await expect(within(canvasElement).getByRole('alert')).toHaveTextContent(/The limit, the Work Item, or your access changed after it was loaded/)
   },
 }
