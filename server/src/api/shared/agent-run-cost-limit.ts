@@ -1699,6 +1699,42 @@ export async function enforceWorkItemAgentCostLimit(
 }
 
 /**
+ * A marked Work Item as the caller of a cost-limited listing may see it now (ADR 0149): the Project it
+ * is assigned to and the member accountable for it, which are what an announcement the mark still owes
+ * is addressed from. The listing reads it instead of a bare yes or no, so the one read that authorizes
+ * the Work Item also says whom to tell, and a Work Item the caller may not see has nothing to announce
+ * from here.
+ */
+export type VisibleMarkedWorkItem = Pick<WorkItemAgentCostSubject, 'projectId' | 'assigneeUserId'>
+
+/**
+ * An announcement one cost-limited listing found still owed (ADR 0149), ready for
+ * {@link announceOwedWorkItemCostLimitMark}: the Work Item as the listing read it, and the mark the
+ * announcement stands for.
+ */
+type OwedWorkItemCostLimitAnnouncement = {
+  /** Work Item whose mark is in effect, as the listing's own authorized read returned it. */
+  workItem: WorkItemAgentCostSubject
+  /** Limit of the mark as the listing read it. */
+  reachedLimitMicroUsd: number
+  /** Time of the mark as the listing read it, which names its event. */
+  reachedAt: string
+}
+
+/**
+ * Most announcements one cost-limited listing makes good on (ADR 0149). The listing reads every mark row
+ * of the Team anyway, so it is the one ordinary Team activity that finds an owed announcement without
+ * anybody touching the Work Item itself: once a mark is placed, agents skip the Work Item, its run is
+ * finished, and nothing else reads the row again. Each announcement reads the recipients, which for a
+ * Work Item without a Project reads the manager rows of every Project of the Team, so the listing makes
+ * good on only this many and leaves the rest to the next listing. A Team normally owes none, since a mark
+ * owes its announcement only when the recipient read failed at the moment it was placed, so a listing
+ * that sends nothing extra is the ordinary case; two per listing clear a handful within the first
+ * `get_next_task` calls of an agent.
+ */
+export const WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS = 2
+
+/**
  * Lists the Work Items of a Team whose reached mark is in effect, so agents can skip them before a
  * start is refused (ADR 0149). Like the check, a Team without a limit reads nothing. Each marked Work
  * Item is authorized against its current state, not the Project recorded with its mark, so a Work
@@ -1706,23 +1742,36 @@ export async function enforceWorkItemAgentCostLimit(
  * whether the Work Item under the ID is still the one the mark was placed on: a Work Item created after
  * the marked one was deleted has none of its runs, so its predecessor's mark never lists it.
  *
+ * The rows the listing reads also say which marks still owe their announcement, so up to
+ * {@link WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS} of them are reported for the caller to make
+ * good on. Only a Work Item this very listing authorized is reported, so the retry reaches no Work Item
+ * the caller may not see, and it carries the Work Item as that read returned it, so the announcement is
+ * addressed from the Project and the assignee it has now.
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param settings - Team Agent settings read for the request.
- * @param canViewMarkedWorkItem - Whether the caller may view the Work Item as it is now and it is still
- * the Work Item the mark was placed on, told from the generation the mark recorded.
+ * @param readVisibleMarkedWorkItem - The Work Item as it is now, when the caller may view it and it is
+ * still the Work Item the mark was placed on, told from the generation the mark recorded; undefined
+ * otherwise.
  * @param signal - Stops starting new visibility checks once aborted; the checks in flight finish.
  * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} visible Work Item IDs, in sort key order,
- * without any amount. The cut is made after the visibility check, and the checks stop once it is reached.
+ * without any amount, and the owed announcements found among them. The cut is made after the visibility
+ * check, and the checks stop once it is reached.
  */
 async function listCostLimitedWorkItemIds(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
-  canViewMarkedWorkItem: (workItemId: string, generation: WorkItemGeneration) => Promise<boolean>,
+  readVisibleMarkedWorkItem: (workItemId: string, generation: WorkItemGeneration) => Promise<VisibleMarkedWorkItem | undefined>,
   signal?: AbortSignal,
-): Promise<string[]> {
-  if (settings.workItemCostLimitMicroUsd === undefined) return []
+): Promise<{
+  /** The visible Work Item IDs, in sort key order. */
+  workItemIds: string[]
+  /** The announcements the visible marks still owe, bounded for one listing. */
+  owed: OwedWorkItemCostLimitAnnouncement[]
+}> {
+  if (settings.workItemCostLimitMicroUsd === undefined) return { workItemIds: [], owed: [] }
   const rows = await workItemDependencies.agentRuns.listWorkItemCostLimits(directoryId, teamId)
   // The rows alone do not say which Work Item holds each ID now, so the generation each mark names is
   // carried to the read below and compared there. A row without a mark names no generation and can
@@ -1731,9 +1780,17 @@ async function listCostLimitedWorkItemIds(
     const generation = row.workItemGeneration
     if (generation === undefined) return []
     if (!isWorkItemCostLimitReached(row, resolveWorkItemCostLimit(settings, row), generation)) return []
-    return [{ workItemId: row.workItemId, generation }]
+    const { reachedLimitMicroUsd, reachedAt } = row
+    // The mark the row carries names the announcement it owes: its limit and its time are the
+    // compare-and-set the retry stands on, and the time also names the event, so a retry can add no
+    // second one. A mark in effect always carries both, which the types alone do not say.
+    const owes = row.announcementPending === true && reachedLimitMicroUsd !== undefined && reachedAt !== undefined
+      ? { reachedLimitMicroUsd, reachedAt }
+      : undefined
+    return [{ workItemId: row.workItemId, generation, owes }]
   })
   const visible: string[] = []
+  const owed: OwedWorkItemCostLimitAnnouncement[] = []
   // The Work Items are checked a batch at a time, so no new check starts once enough are listed or the
   // caller stopped waiting.
   for (
@@ -1742,17 +1799,29 @@ async function listCostLimitedWorkItemIds(
     start += usageReadConcurrency
   ) {
     const batch = marked.slice(start, start + usageReadConcurrency)
-    const allowed = await Promise.all(batch.map((row) => canViewMarkedWorkItem(row.workItemId, row.generation)))
+    const allowed = await Promise.all(batch.map((row) => readVisibleMarkedWorkItem(row.workItemId, row.generation)))
     batch.forEach((row, index) => {
-      if (allowed[index]) visible.push(row.workItemId)
+      const workItem = allowed[index]
+      if (workItem === undefined) return
+      visible.push(row.workItemId)
+      // The read above authorized this Work Item for the caller, so an announcement it owes is reported
+      // with the Project and the assignee that read returned, up to the bound of one listing.
+      if (row.owes !== undefined && owed.length < WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS) {
+        owed.push({
+          workItem: { workItemId: row.workItemId, generation: row.generation, ...workItem },
+          ...row.owes,
+        })
+      }
     })
   }
-  return visible.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
+  return { workItemIds: visible.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS), owed }
 }
 
 /**
  * Milliseconds the agent context waits for its cost-limited list, well under the MCP request timeout,
- * so a slow read of the marks cannot hold back held runs or other Teams' work (ADR 0149).
+ * so a slow read of the marks cannot hold back held runs or other Teams' work (ADR 0149). The
+ * announcements the listing makes good on for marks that still owe one are waited for inside this budget
+ * too, so it bounds the whole listing and not just its reads.
  */
 export const WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS = 3_000
 
@@ -1763,19 +1832,88 @@ export const WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS = 3_000
 export const WORK_ITEM_COST_LIMITED_LIST_MAX_IDS = 1_000
 
 /**
+ * Most milliseconds of one cost-limited listing's own {@link WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS} that
+ * the announcements it makes good on may spend together (ADR 0149). They are sent after the list is
+ * decided, so none of them can change the answer, empty it at the deadline, or fail it, and they are
+ * waited for only while that same budget lasts: the listing as a whole still answers within its timeout,
+ * so nothing that reads the agent context under a bound of its own, such as the notice a report adds,
+ * loses time to them. They also share one wait rather than taking one each, and a listing with nothing
+ * owed, which is every listing of a Team whose recipient reads never failed, waits for nothing at all.
+ * Two seconds are the wait of a cost check's own writes
+ * ({@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}), which leaves the document client room for its own
+ * retries of a throttled write, and a listing of a handful of marked Work Items takes a small part of its
+ * timeout, so that much is normally left. A listing that spent its budget on the marks sends nothing and
+ * the next one tries again. Like those writes, this is a wait and not a deadline: the announcement
+ * carries no signal, so one the listing stopped waiting for may still land, with the one event its
+ * transaction holds.
+ */
+export const WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS = WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS
+
+/**
+ * Makes good on the announcements the marks of one listing still owe (ADR 0149), so a mark whose
+ * recipient read failed is announced from ordinary Team activity instead of waiting for somebody to touch
+ * the Work Item: once a mark is placed, agents skip the Work Item, its run is finished and reports no
+ * more, and the Web view only reads.
+ *
+ * Each announcement goes through the same path as the one a refused start makes good on, so it commits
+ * the event with the clearing of what the mark owes in one transaction conditional on the row still
+ * carrying that very mark, under the Work Item's generation fence, and with the event key taken from the
+ * mark's own time. Concurrent listings therefore announce the mark once between them, and a retry adds no
+ * second event.
+ *
+ * Nothing here decides the listing's answer, which is already settled: every failure is logged as a
+ * warning without any amount and the next listing or check tries again.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param owed - Announcements the listing found owed, already bounded and authorized.
+ * @param timeoutMs - Milliseconds to wait for all of them together: what the listing's own budget has
+ * left, capped at {@link WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS}.
+ * @param correlationId - Correlation ID of the agent context request, logged with a warning.
+ * @returns Resolves once they were committed, found no longer owed, failed, or outlasted the wait.
+ */
+async function announceOwedMarksOfCostLimitedListing(
+  directoryId: string,
+  teamId: string,
+  owed: readonly OwedWorkItemCostLimitAnnouncement[],
+  timeoutMs: number,
+  correlationId: string | undefined,
+): Promise<void> {
+  if (owed.length === 0) return
+  const announced = await waitWithinCostCheckBudget(
+    Promise.all(owed.map(async (mark) => await announceOwedWorkItemCostLimitMark(
+      directoryId, teamId, mark.workItem, mark.reachedLimitMicroUsd, mark.reachedAt, correlationId,
+    ))),
+    timeoutMs,
+  )
+  if (!announced.settled) {
+    console.warn('The owed notifications of Work Item AI cost limit marks did not finish writing within the listing\'s wait.', { correlationId })
+  }
+}
+
+/**
  * Lists the cost-limited Work Items for the agent context, which only uses them to skip Work Items
  * early: a start, resume, or takeover still checks the Work Item's own cost. Any failure, or a read
  * that runs past the deadline, gives an empty list instead of failing the context, and the list is
  * cut at {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS}. Past the deadline no new visibility check starts;
  * the reads in flight, and a listing of the marks already under way, finish and their result is dropped.
  *
+ * A listing whose rows show marks still owing their announcement makes good on up to
+ * {@link WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS} of them once the list is decided, so the
+ * announcements cannot change it, empty it at the deadline, or fail it: they are sent after the answer
+ * and waited for only within what `timeoutMs` has left, at most
+ * {@link WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS}, so the whole listing still answers within
+ * its timeout. A listing the deadline stopped reports no owed mark at all, so it announces nothing and
+ * the next listing finds them again.
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param settings - Team Agent settings read for the request.
- * @param canViewMarkedWorkItem - Whether the caller may view the Work Item as it is now and it still
+ * @param readVisibleMarkedWorkItem - The Work Item as it is now, when the caller may view it and it still
  * carries the generation the mark recorded, so the mark belongs to this Work Item and not to a deleted
- * one that held the same ID.
- * @param timeoutMs - Milliseconds to wait for the list.
+ * one that held the same ID; undefined otherwise. Its Project and assignee address an announcement the
+ * mark still owes.
+ * @param timeoutMs - Milliseconds the whole listing may take, the announcements it makes good on included.
  * @param correlationId - Correlation ID of the agent context request, logged with a warning of the list.
  * @returns At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_IDS} Work Item IDs, in sort key order; empty
  * when they could not be listed in time.
@@ -1784,35 +1922,47 @@ export async function listCostLimitedWorkItemIdsForAgents(
   directoryId: string,
   teamId: string,
   settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
-  canViewMarkedWorkItem: (workItemId: string, generation: WorkItemGeneration) => Promise<boolean>,
+  readVisibleMarkedWorkItem: (workItemId: string, generation: WorkItemGeneration) => Promise<VisibleMarkedWorkItem | undefined>,
   timeoutMs = WORK_ITEM_COST_LIMITED_LIST_TIMEOUT_MS,
   correlationId?: string,
 ): Promise<string[]> {
   if (settings.workItemCostLimitMicroUsd === undefined) return []
+  // Taken with the deadline, so the announcements that follow the list share the listing's own budget
+  // instead of adding a wait of their own to it.
+  const endsAt = Date.now() + timeoutMs
   const { signal: deadline, clear: clearDeadline } = startCostCheckDeadline(timeoutMs)
+  let result: { workItemIds: string[]; owed: OwedWorkItemCostLimitAnnouncement[] } | undefined
   try {
     const timedOut = new Promise<undefined>((resolve) => {
       deadline.addEventListener('abort', () => resolve(undefined), { once: true })
     })
-    const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, canViewMarkedWorkItem, deadline)
-      .catch((error: unknown): string[] => {
+    const listed = listCostLimitedWorkItemIds(directoryId, teamId, settings, readVisibleMarkedWorkItem, deadline)
+      .catch((error: unknown): { workItemIds: string[]; owed: OwedWorkItemCostLimitAnnouncement[] } => {
         // Only how the read failed is logged, never the error itself: it carries the marks and the Work
         // Items the visibility check read, which the agent context must not leak into the log.
         console.warn('The cost-limited Work Items could not be listed for the agent context.', {
           correlationId, errorName: error instanceof Error ? error.name : typeof error,
         })
-        return []
+        return { workItemIds: [], owed: [] }
       })
-    const workItemIds = await Promise.race([listed, timedOut])
-    if (workItemIds === undefined) {
-      console.warn('The cost-limited Work Items for the agent context ran past their deadline.', { correlationId })
-      return []
-    }
-    return workItemIds
+    result = await Promise.race([listed, timedOut])
   } finally {
     // The wait ended, so the timer is cleared whether the list arrived first or the deadline fired.
     clearDeadline()
   }
+  if (result === undefined) {
+    console.warn('The cost-limited Work Items for the agent context ran past their deadline.', { correlationId })
+    return []
+  }
+  // The answer is decided here, so the announcements that follow can neither change it nor fail it, and
+  // they are waited for only within what the listing's own budget has left. They are waited for rather
+  // than left behind, so the Lambda is not frozen with a transaction of theirs in flight.
+  await announceOwedMarksOfCostLimitedListing(
+    directoryId, teamId, result.owed,
+    Math.max(0, Math.min(WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_TIMEOUT_MS, endsAt - Date.now())),
+    correlationId,
+  )
+  return result.workItemIds
 }
 
 /**

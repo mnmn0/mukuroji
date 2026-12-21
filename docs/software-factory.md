@@ -544,12 +544,14 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   ConditionCheck も必ず入るので、判定の最中に同じ ID で作り直された Work Item の担当者と manager には届かない
   （投影は Work Item が在ることと今の Project しか見ず、世代は見ない）。
   宛先を読めなかったときは、知らせられるかどうかで Work Item が上限に達したかを決めないため、印だけを付けて
-  行に「通知がまだ残っている」印（`announcementPending`）を書く。効いている印を読んだ次の判定（断られる
-  start・resume・take over、または report のあとの判定）が宛先を読み直し、通知とその field を消す条件付き更新を
+  行に「通知がまだ残っている」印（`announcementPending`）を書く。効いている印を次に読んだもの（断られる
+  start・resume・take over、report のあとの判定、または下の `costLimitedWorkItemIds` の一覧）が宛先を読み直し、
+  通知とその field を消す条件付き更新を
   同じ TransactWrite で書くので、通知は 1 回だけ届く。条件は「通知が残っていること」と「印の上限・`reachedAt`・
   世代が読んだときのまま」で、通知の idempotency key も印の `reachedAt` から決めるので、やり直しが 2 件目の
   event になることはない。この TransactWrite にも Work Item 行の世代の ConditionCheck が入る。
-  やり直しが失敗しても判定は印のとおり `409` で断り、金額なしの warning だけを残して次の判定がまた試す。
+  やり直しが失敗しても判定は印のとおり `409` で断り、金額なしの warning だけを残して次の判定か次の一覧が
+  また試す。
   印を上げた・置き換えた判定はこの field を消す。manager が印の上限より上に上限を上げると、その印は効かなく
   なるので通知も出ない（同じ上限以下へ戻すと、また効く印の通知として届く）。
   その TransactWrite は上限の revision を条件にしないので、数えているあいだに manager が上限を上げると、
@@ -569,6 +571,15 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   自分で判定するので、候補選定だけが遅れて分かる。保持中の Run や別 Team の候補選定は止めない）。一覧は最大
   1,000 件で切り、さらに応答全体（UTF-8 の JSON）が MCP が読む上限（2 MiB）から 64 KiB を残した大きさに収まる分だけを
   載せる（一覧以外の部分は削らない）。
+  この一覧は、効いている印のうち通知を残しているもの（`announcementPending`）のやり直しもする。印が付いた
+  Work Item は `get_next_task` が飛ばし、Run の最後の report で印が付いたときはその Run はもう終わっていて
+  report も来ず、Work Item ごとの上限の `GET`（下）は読むだけなので、判定だけに任せると一時的な失敗 1 回で
+  通知が永久に残るからである。一覧は Team の印の行を全件読み、
+  印の付いた Work Item を認可して読み直すので、宛先に要る「今の Project と担当者」はその読み直しのまま使う。
+  送るのはその読み直しが認可した Work Item についてだけで、1 回の一覧あたり 2 件まで（残りは次の一覧が送る）。
+  一覧の答えが決まったあとに送り、全件まとめて一覧自身の 3 秒の予算の残り（最大 2 秒）だけ待つので、一覧の
+  答えも latency の上限も変わらず、失敗は金額なしの warning だけを残して次の一覧か次の判定がまた試す。
+  caller が Project を閲覧できない Work Item は一覧に出ないので、その印のやり直しもしない。
 - 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
 - 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team の上限と同じく
   1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が
@@ -843,7 +854,7 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   金額を key に入れると hash の総当たりで上限が分かるためである。同じ Work Item の別の印が同じミリ秒に付くと key が
   重なり、後の印は event の書き込みで止まって次の判定で付く。通知、title、summary、metadata にも金額を入れない。
   宛先の読み取りが失敗したときは、通知を残したまま印だけを付けて金額なしの warning を残し、次に効いている印を
-  読んだ判定が同じ key で通知を送る（上の印の項目）。
+  読んだ判定か `costLimitedWorkItemIds` の一覧が同じ key で通知を送る（上の印の項目）。
   transaction が失敗したときは印も付けず、金額なしの warning を残す。すべての Run が終わっているか、終わった Run の
   費用だけで上限に届いていれば判定は「届いた」と
   して start・resume・take over を `409 cost_limit_exceeded` のまま断り、終わった Run の費用だけでは上限に届かず、

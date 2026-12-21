@@ -60,6 +60,7 @@ import {
   WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES,
   WORK_ITEM_AGENT_COST_MAX_RUNS,
   WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
+  WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS,
 } from './shared/agent-run-cost-limit'
 import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
 import {
@@ -6536,11 +6537,13 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
      * Hides the first marked Work Items from the caller, so the cut must follow the visibility check.
      *
      * @param workItemId - Marked Work Item.
-     * @returns Whether the caller may view it.
+     * @returns The Work Item as the caller sees it, or undefined while the caller may not view it.
      */
     const canView = async (workItemId: string) => {
       checked.push(workItemId)
       return workItemId >= `marked-${String(hidden).padStart(4, '0')}`
+        ? { projectId: undefined, assigneeUserId: 'demo@example.com' }
+        : undefined
     }
     const listed = await runWithTestAppDependencies(() =>
       listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, canView))
@@ -6554,12 +6557,12 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     /**
      * Answers each check after the deadline has passed.
      *
-     * @returns True, late.
+     * @returns The Work Item as the caller sees it, late.
      */
     const slow = async () => {
       started += 1
       await new Promise((resolve) => setTimeout(resolve, 40))
-      return true
+      return { projectId: undefined, assigneeUserId: 'demo@example.com' }
     }
     expect(await runWithTestAppDependencies(() =>
       listCostLimitedWorkItemIdsForAgents(workspaceId, 'core-team', settings, slow, 20))).toEqual([])
@@ -7702,12 +7705,8 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
         .toMatchObject({ reachedLimitMicroUsd: 5_000_000, announcementPending: true })
       expect(announcements).toEqual([])
 
-      // The Work Item is limited all the same: it is refused and the agent context lists it, as it was
-      // before a mark announced anything at all.
-      failSnapshot = false
-      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
-
       // The next check trusts the mark without reading the runs again, and makes good on what it owes.
+      failSnapshot = false
       const announced = await start()
       expect(announced.answer).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
       expect(announced.warnings).toEqual([])
@@ -7727,10 +7726,122 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       const again = await start()
       expect(again.answer).toMatchObject({ reason: 'cost_limit_exceeded', status: 409 })
       expect(announcements).toHaveLength(1)
+
+      // The Work Item was limited from the moment the cost reached the limit, whether or not anyone could
+      // be told, as it was before a mark announced anything at all.
+      expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
+      expect(announcements).toHaveLength(1)
     })
   })
 
-  test('drops the announcement a mark owes once the limit rises above that mark (ADR 0149)', async () => {
+  test('makes good on an owed announcement from the cost-limited listing alone, once, without changing the list (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store, projectOptions } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      const announce = store.announceWorkItemCostLimitMark.bind(store)
+      let failAnnouncement = true
+      /**
+       * Fails like a throttled announcement transaction while the test asks it to.
+       *
+       * @param args - Mark the announcement stands for, with the writes it commits.
+       * @returns How the write ended, once the test lets it through.
+       */
+      store.announceWorkItemCostLimitMark = async (...args: Parameters<typeof announce>) => {
+        if (failAnnouncement) throw new Error('The announcement transaction is temporarily unavailable.')
+        return await announce(...args)
+      }
+      /**
+       * Lists the cost-limited Work Items, with the warnings the listing logs kept out of the output.
+       *
+       * @returns The Work Item IDs the agent context reports.
+       */
+      const list = async () => {
+        const originalWarn = console.warn
+        console.warn = () => undefined
+        try {
+          return await costLimitedWorkItemIds()
+        } finally {
+          console.warn = originalWarn
+        }
+      }
+
+      // Both marks were placed owing their announcement, because the recipients could not be read then.
+      // The caller may view Refero but not Secret, so only the Work Item in Refero is theirs to list.
+      projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+      projectOptions.detailAssignedProjectIds = { 'task-2': 'secret' }
+      projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
+      for (const [workItemId, projectId] of [['task-1', 'refero'], ['task-2', 'secret']]) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', workItemId, workItemGeneration, undefined, projectId, 5_000_000, new Date(),
+          undefined, [], [], true,
+        )
+      }
+
+      // A listing whose own retry fails lists the Work Item exactly as it would otherwise, and the mark
+      // still owes its announcement for the next listing to try.
+      expect(await list()).toEqual(['task-1'])
+      expect(announcements).toEqual([])
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1'))
+        .toMatchObject({ announcementPending: true })
+
+      // Nobody touches the Work Item: its run is finished, agents skip it, and the Web view only reads.
+      // The listing an agent's next `get_next_task` makes is what tells the assignee and the managers.
+      failAnnouncement = false
+      expect(await list()).toEqual(['task-1'])
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({
+        eventType: 'agent-run.cost-limit-reached',
+        metadata: {
+          issueId: 'task-1',
+          notificationCandidates: [{ memberKey: 'demo@example.com', reason: 'agent-run-cost-limit' }],
+        },
+      })
+      const announcedRow = await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')
+      expect(announcedRow).toMatchObject({ reachedLimitMicroUsd: 5_000_000 })
+      expect(announcedRow).not.toHaveProperty('announcementPending')
+
+      // The row owes nothing any more, so every later listing reads the recipients for nobody and the
+      // assignee is told once. The mark in Secret is still owed: the listing announces only a Work Item
+      // its own authorized read returned, so a caller who may not view the Project tells nobody about it.
+      expect(await list()).toEqual(['task-1'])
+      expect(announcements).toHaveLength(1)
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-2'))
+        .toMatchObject({ announcementPending: true })
+    })
+  })
+
+  test('makes good on at most a bounded number of owed announcements per cost-limited listing (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      const owing = WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS + 1
+      for (let index = 0; index < owing; index += 1) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', `task-${index}`, workItemGeneration, undefined, 'refero', 5_000_000, new Date(),
+          undefined, [], [], true,
+        )
+      }
+      const listed = Array.from({ length: owing }, (_, index) => `task-${index}`)
+
+      // Each announcement reads the recipients, so one listing makes good on only the bound and leaves
+      // the rest to the next listing; the list itself holds every marked Work Item all along.
+      expect(await costLimitedWorkItemIds()).toEqual(listed)
+      expect(announcements).toHaveLength(WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS)
+      expect(await costLimitedWorkItemIds()).toEqual(listed)
+      expect(announcements).toHaveLength(owing)
+
+      // Once every mark has been announced, no listing tells anyone again.
+      expect(await costLimitedWorkItemIds()).toEqual(listed)
+      expect(announcements).toHaveLength(owing)
+      for (const workItemId of listed) {
+        expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', workItemId)).not.toHaveProperty('announcementPending')
+      }
+    })
+  })
+
+  test('holds back the announcement while the limit is above the mark and sends it once the mark is back in effect (ADR 0149)', async () => {
     await withAuditTable(async () => {
       const { store } = await configureSpentWorkItem(5_000_000, 'started')
       limitTeamCost(store, 5_000_000)
