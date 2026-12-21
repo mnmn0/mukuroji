@@ -105,6 +105,38 @@ export const Dispatched: Story = {
   },
 }
 
+/**
+ * The hand-off is confirmed before the options read again answer; when they then report it pending,
+ * the Actions link the member is on keeps focus.
+ */
+export const DispatchedThenRefreshed: Story = {
+  render: function DispatchedThenRefreshedStory(args) {
+    const [options, setOptions] = useState(args.options)
+    const onDispatch: GitHubAgentDispatchActionProps['onDispatch'] = args.onDispatch
+    /**
+     * Hands off as the args do, and reads the options again only after the outcome is shown.
+     *
+     * @param repositoryId - Repository the request names.
+     * @returns The outcome the args give.
+     */
+    async function dispatch(repositoryId: string) {
+      const outcome = await onDispatch(repositoryId)
+      setTimeout(() => {
+        setOptions({ status: 'loaded', value: { available: false, blockedReason: 'dispatch-pending', repositories: agentRunDispatchRepositoryFixtures.slice(0, 1) } })
+      }, 50)
+      return outcome
+    }
+    return <GitHubAgentDispatchAction {...args} onDispatch={dispatch} options={options} />
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'GitHub の agent に渡す' }))
+    await expect(canvas.getByRole('link', { name: 'GitHub Actions で進み具合を見る（新しいタブ）' })).toHaveFocus()
+    await expect(await canvas.findByText('workflow が始まらないときは', { exact: false })).toBeInTheDocument()
+    await expect(canvas.getByRole('link', { name: 'GitHub Actions で進み具合を見る（新しいタブ）' })).toHaveFocus()
+  },
+}
+
 /** GitHub refused the event, usually because the GitHub App lacks Contents write. */
 export const GitHubRejected: Story = {
   args: {

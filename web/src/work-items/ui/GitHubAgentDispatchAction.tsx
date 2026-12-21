@@ -124,6 +124,25 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
     setResult(outcome)
   }
 
+  // The confirmed hand-off is the first child of the section in every branch below, so an options
+  // refresh that switches branches keeps the same link element, and the focus on it.
+  const dispatchedNotice = result.status === 'dispatched' ? (
+    <div className="grid gap-1">
+      <p className="text-xs font-medium leading-5 text-[var(--workbench-primary-text)]" role="status">
+        {t('agents.handoff.github.dispatched').replace('{repository}', result.repository)}
+      </p>
+      <a
+        className="w-fit text-sm font-medium text-[var(--workbench-primary-text)] underline underline-offset-2"
+        href={result.actionsUrl}
+        ref={focusOnMount}
+        rel="noopener noreferrer"
+        target="_blank"
+      >
+        {t('agents.handoff.github.openActions')}
+      </a>
+    </div>
+  ) : null
+
   const unansweredRepositoryId = result.status === 'unanswered' || (result.status === 'sending' && result.resending)
     ? result.repositoryId
     : undefined
@@ -152,22 +171,7 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
     // The options are read again after every hand-off; a failed read must not hide a confirmed one.
     return (
       <GitHubAgentDispatchSection t={t} titleId={titleId}>
-        {result.status === 'dispatched' ? (
-          <>
-            <p className="text-xs font-medium leading-5 text-[var(--workbench-primary-text)]" role="status">
-              {t('agents.handoff.github.dispatched').replace('{repository}', result.repository)}
-            </p>
-            <a
-              className="w-fit text-sm font-medium text-[var(--workbench-primary-text)] underline underline-offset-2"
-              href={result.actionsUrl}
-              ref={focusOnMount}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              {t('agents.handoff.github.openActions')}
-            </a>
-          </>
-        ) : null}
+        {dispatchedNotice}
         <p className="text-xs leading-5 text-[var(--workbench-muted)]">{t('agents.handoff.github.loadFailed')}</p>
         <div>
           <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRetry} type="button">
@@ -186,18 +190,7 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
   if (result.status === 'dispatched' && !value.available) {
     return (
       <GitHubAgentDispatchSection t={t} titleId={titleId}>
-        <p className="text-xs font-medium leading-5 text-[var(--workbench-primary-text)]" role="status">
-          {t('agents.handoff.github.dispatched').replace('{repository}', result.repository)}
-        </p>
-        <a
-          className="w-fit text-sm font-medium text-[var(--workbench-primary-text)] underline underline-offset-2"
-          href={result.actionsUrl}
-          ref={focusOnMount}
-          rel="noopener noreferrer"
-          target="_blank"
-        >
-          {t('agents.handoff.github.openActions')}
-        </a>
+        {dispatchedNotice}
         <p className="text-xs leading-5 text-[var(--workbench-muted)]">{t('agents.handoff.github.notStarting')}</p>
       </GitHubAgentDispatchSection>
     )
@@ -211,17 +204,7 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
 
   return (
     <GitHubAgentDispatchSection t={t} titleId={titleId}>
-      {result.status === 'dispatched' ? (
-        <a
-          className="w-fit text-sm font-medium text-[var(--workbench-primary-text)] underline underline-offset-2"
-          href={result.actionsUrl}
-          ref={focusOnMount}
-          rel="noopener noreferrer"
-          target="_blank"
-        >
-          {t('agents.handoff.github.openActions')}
-        </a>
-      ) : null}
+      {dispatchedNotice}
       {value.available && repositories.length === 1 ? (
         <p className="text-xs leading-5 text-[var(--workbench-text)]">
           {t('agents.handoff.github.single').replace('{repository}', repositories[0]?.repository ?? '')}
