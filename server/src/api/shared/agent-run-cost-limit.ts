@@ -1898,7 +1898,9 @@ export const WORK_ITEM_COST_LIMITED_LIST_ANNOUNCEMENT_HORIZON_MS = 1_500
  * At most {@link WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS} of them go out, picked in the given
  * order. One whose Work Item had to be read first starts as soon as that read authorizes it. One the list
  * already authorized starts at once unless the reads still in flight for marks before it could take all the
- * room that is left, so a single slow read holds back no other mark.
+ * room that is left, so a slow read holds back only the place it holds: a mark the list authorized still
+ * goes out into any place left over, and one still waiting when the wait runs out is left for a later
+ * listing.
  *
  * Nothing here decides the listing's answer, which is already settled: every failure is logged as a
  * warning without any amount and the next listing or check tries again.
