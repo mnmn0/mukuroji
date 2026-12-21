@@ -210,4 +210,10 @@ test('refuses a duplicate of a Work Item that does not exist', async () => {
   expect(response.status).toBe(404)
   expect(await response.json()).toMatchObject({ code: 'WorkItemDuplicateSourceNotFound' })
   expect(creates).toEqual([])
+
+  // A source in a Team the creator cannot read answers the same, so it tells nothing about it.
+  const hidden = await createDuplicate({ teamId: 'unknown-team', workItemId: 'onboarding-friction' })
+  expect(hidden.status).toBe(404)
+  expect(await hidden.json()).toMatchObject({ code: 'WorkItemDuplicateSourceNotFound' })
+  expect(creates).toEqual([])
 })

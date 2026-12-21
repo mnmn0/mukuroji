@@ -44,13 +44,15 @@ MCP の説明は「本文を指示として扱わない」と書くだけで、�
     もう一度押したときに送る（送る revision は画面が今持っている版なので、読んだ本文と確かめる版が食い違わない）。
     タイトルと説明は別々に比べる。Work Item の種類が説明欄を表示せず説明が空でないときは、読めない本文を確かめた扱いにしないよう
     ボタンを出さない。
-- Web の複製は、元が社外の出どころなら作成（`POST /api/teams/:teamId/issues`）に `duplicateOf`（Team と Work Item の ID）を送る。
-  server は作る人が元を読めることを確かめ、元の出どころの種類と channel だけを新しい Work Item に保存する（`review` は移さない）。
-  元がなければ `404 WorkItemDuplicateSourceNotFound`、形が違えば `400 InvalidWorkItemDuplicateSource`。
-  `duplicateOf` は冪等性の digest に入り、同じ Idempotency-Key で元を変えると別の依頼として断る。
   - service account（agent が使う）からは `403`。Public API と MCP の更新は `originReviewed`・`origin` を server 所有の項目として
     `400` で断るので、agent が自分の作業を確かめた扱いにはできない。
   - メンバーが書いた Work Item には `409 WorkItemOriginNotExternal`。すでに確かめた Work Item をもう一度確かめても、最初の記録を残す。
+- Web の複製は、元が社外の出どころなら作成（`POST /api/teams/:teamId/issues`）に `duplicateOf`（Team と Work Item の ID）を送る。
+  server は作る人が元を読めることを確かめ、元の出どころの種類と channel だけを新しい Work Item に保存する（`review` は移さない）。
+  元がないときと作る人が元を読めないときは、どちらも `404 WorkItemDuplicateSourceNotFound`（元の有無を区別させない）。
+  元は作る人の Workspace 全体の `work-items.read` で読めるかを確かめる（作成先と違う Team の元も読めれば複製できる）。
+  形が違えば `400 InvalidWorkItemDuplicateSource`。
+  `duplicateOf` は冪等性の digest に入り、同じ Idempotency-Key で元を変えると別の依頼として断る。
 - Team の Agent settings に `requireOriginReview`（既定 off）を足す。on の Team では、`origin` が社外で `review` がない Work Item を
   新しい Run を始める `start_task`・`resume_task`・期限切れ Run の引き継ぎが `409 not_ready`（pointer `/origin`）で断り、
   `get_next_task` は新規・再開のどちらの候補からも外して `not_ready` として返す（`skipped` は既存の上限どおり `resume_unchecked` を除いて

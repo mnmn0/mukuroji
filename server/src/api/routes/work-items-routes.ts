@@ -6665,30 +6665,56 @@ function readWebWorkItemCreateDuplicateSource(rawBody: unknown): WorkItemDuplica
  * @param principal - Creator, who must be able to read the source.
  * @param source - Work Item the create duplicates.
  * @returns The external origin to store, or undefined when a member wrote the source.
- * @throws ProjectDataError 403 when the creator may not read the source, 404 when it does not exist.
+ * @throws ProjectDataError 404 when the source does not exist or the creator may not read it; the
+ *   two read the same, so the create never tells which Work Items exist.
  */
 async function readDuplicatedWorkItemOrigin(
   principal: WorkspacePrincipal,
   source: WorkItemDuplicateSource,
 ): Promise<ExternalWorkItemOrigin | undefined> {
-  // The Team grant is checked first, so a missing source in a Team the creator cannot see reads
-  // the same as one that exists.
-  await requireTeamPermission(principal, source.teamId, 'viewer')
-  const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
-    principal.directoryId,
-    source.teamId,
-    source.workItemId,
-    { consistentIssueRead: true, includeEvents: false },
-  ).catch((error: unknown) => {
-    if (isTeamIssueNotFoundError(error)) return undefined
+  /** Builds the one answer for a missing source and for one the creator cannot read. */
+  const notFound = () => new ProjectDataError(
+    404,
+    'WorkItemDuplicateSourceNotFound',
+    'The Work Item to duplicate was not found.',
+  )
+  // The create's principal lists only the target Team's Enterprise access, so the source is read
+  // with a principal rebuilt from `work-items.read` across every Team.
+  const readPrincipal = await createWorkItemScheduleScopedPrincipal(principal, 'viewer')
+  try {
+    const teamContext = await requireTeamPermission(readPrincipal, source.teamId, 'viewer')
+    const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
+      principal.directoryId,
+      source.teamId,
+      source.workItemId,
+      { consistentIssueRead: true, includeEvents: false },
+    ).catch((error: unknown) => {
+      if (isTeamIssueNotFoundError(error)) return undefined
+      throw error
+    })
+    if (!detail) throw notFound()
+    const readContext: TeamPermissionContext = principal.isSystemAdmin || teamContext.directTeamGrant
+      ? teamContext
+      : {
+          ...teamContext,
+          projectAccesses: selectTeamProjectScopeAccesses(
+            await getEffectiveProjectScopeAccessList(readPrincipal),
+            teamContext.team,
+          ),
+        }
+    requireAssignedProjectPermission(readPrincipal, readContext, detail.issue.assignedProjectId, 'viewer')
+    if (!createProjectReadCheck(readPrincipal, readContext)(detail.issue.assignedProjectId)) throw notFound()
+    const origin = detail.issue.origin
+    return origin && origin.kind !== 'member' ? { kind: origin.kind, channel: origin.channel } : undefined
+  } catch (error) {
+    if (
+      (error instanceof ProjectDataError || error instanceof WorkspaceAccessError) &&
+      (error.status === 403 || error.status === 404)
+    ) {
+      throw notFound()
+    }
     throw error
-  })
-  if (!detail) {
-    throw new ProjectDataError(404, 'WorkItemDuplicateSourceNotFound', 'The Work Item to duplicate was not found.')
   }
-  await requireCreatedWorkItemReadable(principal, source.teamId, detail.issue.assignedProjectId)
-  const origin = detail.issue.origin
-  return origin && origin.kind !== 'member' ? { kind: origin.kind, channel: origin.channel } : undefined
 }
 
 /**
