@@ -421,7 +421,7 @@ Team のメニューの **エージェント**（`/teams/:teamId/factory`）で�
 Claude Code などで hooks を設定すると、agent が MCP tool を呼ばずに長く作業している間も heartbeat が届き、停滞と表示されにくくなります（設定は [MCP の説明](../coding-agent-mcp.md) の「hooks からの heartbeat」）。
 Run を開いて状況を確認し、続けられない場合は **解放** してタスクを人や別の agent に戻します。
 解放できるのは Team の管理者、その Run を始めた人、現在の担当者です。解放は Mukuroji への報告を止めるだけなので、
-GitHub Actions の agent の Run なら、Actions の run も **Cancel workflow** で止めてください。失敗・停滞した Run を
+GitHub Actions の agent の Run なら、Actions の run も **Cancel workflow** で止め、止まる前に branch や pull request に書かれた変更を確かめてください。失敗・停滞した Run を
 受付に自動で起票する設定もあります。Team のエージェント設定で「通知」を有効にすると、blocker や引き継ぎの
 report、失敗、停滞があったときに担当者の Inbox と有効な通知先に届きます。
 
@@ -459,5 +459,5 @@ Run だけです。1 つの Team で読める Run には上限があります。
 | タスクが提示されない | 上の「着手できないとき」。Team のエージェント設定 |
 | 止まったタスクが再開候補に出ない | Team の「再開できるステータス」にタスクの状態が含まれるか。直前の Run が失敗・解放で終わっていないか |
 | GitHub の agent に渡したのに workflow が始まらない | repository の default branch に workflow のファイルがあるか。`MUKUROJI_ORIGIN`・`MUKUROJI_GITHUB_APP_BOT`・`MUKUROJI_MCP_SHA256` と secret。Actions の log の `::error::`（Mukuroji から渡した run が `This run was started by <actor>` で止まったら、その `<actor>` を `MUKUROJI_GITHUB_APP_BOT` に書く） |
-| pull request を開いた後で workflow が止まった | agent は pull request を開いたらすぐ報告するので、多くはタスクの報告に出ています。続けるには、GitHub Actions でその run が終わっているか確かめ（動いていれば **Cancel workflow** で止める。解放しても GitHub の run は止まらず、branch や pull request に書き込み続けられる）、止まった Run を **解放** し、タスクをエージェントが着手できる状態に戻してから渡し直します。次の agent は同じ branch と pull request から続けます |
+| pull request を開いた後で workflow が止まった | agent は pull request を開いたらすぐ報告するので、多くはタスクの報告に出ています。続けるには、GitHub Actions でその run が終わっているか確かめ（動いていれば **Cancel workflow** で止める。解放しても GitHub の run は止まらず、branch や pull request に書き込み続けられる）、止まった Run を **解放** します。run が止まったら、branch `agent/<タスクの key>` と pull request の変更を見て、残したくない変更は消すか戻してから、タスクをエージェントが着手できる状態に戻して渡し直します。次の agent はその branch と pull request から続けます |
 | workflow が「Mukuroji refused the exchange」で止まる | 渡してから 30 分を過ぎた、同じ依頼をもう引き換えた、担当や個人 API key の権限が変わった。30 分たってから渡し直す |
