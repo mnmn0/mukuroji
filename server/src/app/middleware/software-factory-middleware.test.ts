@@ -31,6 +31,7 @@ const SOFTWARE_FACTORY_REQUESTS: readonly (readonly [method: string, path: strin
   ['POST', '/api/v1/agent-runs/run-1/reports'],
   ['GET', '/api/v1/agent-settings'],
   ['GET', '/api/v1/agent-context'],
+  ['POST', '/api/integrations/github/agent-token'],
 ]
 
 /** Requests that stay open without Software factory. */
@@ -49,6 +50,7 @@ const WBS_REQUESTS: readonly (readonly [method: string, path: string])[] = [
   ['DELETE', '/api/developer/me/api-keys/key-1'],
   ['GET', '/api/developer/api-keys'],
   ['GET', '/api/teams/team-1/work-items/item-1'],
+  ['POST', '/api/integrations/github/webhook'],
 ]
 
 /**
