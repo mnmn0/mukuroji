@@ -11679,7 +11679,7 @@ test.describe('authenticated task page', () => {
         return
       }
       reads += 1
-      // A Workspace administrator reads the Work Item of an archived Project, and still as its manager.
+      // A system administrator reads the Work Item of an archived Project, and still as its manager.
       await route.fulfill({
         json: { workItemId: decodeURIComponent(workItemId), revision: 1, limited: false, hasLimit: true, canManage: true, amounts },
       })

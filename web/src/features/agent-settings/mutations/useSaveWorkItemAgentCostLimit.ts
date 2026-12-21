@@ -134,8 +134,9 @@ export function useSaveWorkItemAgentCostLimit({
     } catch (error) {
       const outcome = readWorkItemAgentCostLimitSaveFailure(error, request)
       // A conflict, a lost grant, or a vanished Work Item means the loaded state is stale. An archived
-      // Team or Project is not read again: the archive leaves the Work Item's own limit as it is, so the
-      // read would answer with what the block already shows and only restore an editor that saves nothing.
+      // Team or Project is not read again, because the read cannot help: after a Project archive it answers
+      // a system administrator with the same values and `canManage: true`, and after a Team archive it is
+      // refused with `TeamNotFound` for everyone. Keeping the editor keeps the typed amount for a retry.
       if (outcome.kind === 'conflict' || outcome.kind === 'forbidden' || outcome.kind === 'not-found') {
         await mutateLimit().catch(() => undefined)
       }

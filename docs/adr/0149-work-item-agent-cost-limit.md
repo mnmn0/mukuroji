@@ -496,7 +496,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    Team 行と、Project のある Work Item ではその Project 行が archive されていないこと
    （`createActiveReferenceConditionChecks`）の ConditionCheck も入れる。この条件はその行を強整合で読んでから
    同じ primary key に結び付けるので、認可の読み取り（`getProjectDirectory` は既定で結果整合）が見落とした archive も
-   ここで見つけて `404`（見えない Project と同じ）で断り、認可のあとに commit した archive は transaction を取り消す。
+   ここで見つけて `404`（status は見えない Project と同じ、body の code は `TeamNotFound` か `ProjectNotFound`）で断り、認可のあとに commit した archive は transaction を取り消す。
    Project のない Work Item は Team で認可するので、Team 行だけを確かめる。
    開始・再開・引き継ぎと同じ Planning revision の ConditionCheck（`FENCE#<workspaceId>` の `META` 行）は使わない。
    その revision は Workspace のどの canonical Work Item の書き込みでも上がる（`docs/planning.md`）ので、保存の

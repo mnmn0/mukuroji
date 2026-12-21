@@ -610,10 +610,12 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   作成世代・Work Item の Team や Project のアーカイブ・（上限を設定する保存では）Team の Agent settings の revision の
   どれかが変わったことを表すので、読み直してから、変わったことを出し確かめて保存し直すよう求める。
   保存が `404` で断られたときは、code が `TeamNotFound` か `ProjectNotFound` なら Work Item の Team か Project が
-  アーカイブされたことを理由として出し、読み直しも再読み込みも促さない。アーカイブは Work Item の上限を変えないので
-  読み直しても同じ値が返り、Project を越えて Work Item を見られる人には `canManage` が `true` のまま返るためで、
-  入力した額はそのまま残して、アーカイブから復元されたあとに同じ額で保存し直せるようにする。ほかの `404` は Work Item
-  を見られなくなったこととして扱い、ページの再読み込みを促す。
+  アーカイブされたことを理由として出し、読み直しも再読み込みも促さない。読み直しても役に立たないためで、Project の
+  アーカイブでは、Project を越えて Work Item を見られるシステム管理者には同じ値と `canManage: true` が返り、Team の
+  アーカイブでは、読み取りがシステム管理者を含む全員に `404`（`TeamNotFound`）で断られる。入力した額はそのまま残して、
+  アーカイブから復元されたあとに同じ額で保存し直せるようにする。ほかの `404` は Work Item を見られなくなったことと
+  して扱い、ページの再読み込みを促す。Workspace 管理者や Team・Project の manager の権限は active な Project に
+  限られるので、Project のアーカイブを読み取りが知ったあとの保存は `403` から `not_found` になり、こちらに入る。
 
 ### Definition of Ready
 
