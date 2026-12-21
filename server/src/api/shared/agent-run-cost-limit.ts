@@ -112,13 +112,16 @@ export const WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS = 10_000
 
 /**
  * Milliseconds the AI cost check waits for one of its writes: the saved reading progress, the Project
- * recorded with a mark already in effect, and a new mark (ADR 0149). The count's reads under the check's
+ * recorded with a mark already in effect, the announcement such a mark still owes, and a new mark
+ * (ADR 0149). The count's reads under the check's
  * own deadline are bounded by it, which none of the writes carry, so without this one that never answers
  * would hold back the 503 of a start, resume, or take over until the API Lambda's 20 second timeout,
  * which answers nothing at all. A new mark is written with the notification that announces it, and
  * reading who it tells is waited for inside the same wait as that write, since that read follows the
- * deadline too: so the mark counts as one write however long its recipients take to read. One check sends
- * at most three writes, since the confirmation round saves the progress a second time, and
+ * deadline too: so the mark counts as one write however long its recipients take to read, and so does an
+ * owed announcement, which reads the same recipients. One check sends
+ * at most three writes, since the confirmation round saves the progress a second time and a check that
+ * trusts a mark in effect reads no runs and so saves no progress, and
  * {@link startCostCheckWriteWait} narrows each wait to what is left of the check's total budget, so they
  * add at most this one wait to the check's deadline rather than one each. It is a wait, not a deadline:
  * the write is given no signal, so one this check stopped waiting for may still land, which is safe
@@ -550,14 +553,16 @@ async function readWorkItemCostLimitRecipients(directoryId: string, teamId: stri
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItem - Work Item that reached its limit.
- * @param now - Time of the finding, which the new mark records.
+ * @param markedAt - Time of the finding, as the mark records it, which names the event: an announcement
+ * the mark owed is written later from the time read back from the row, so the retry carries the key of
+ * the announcement it stands in for and can never add a second event.
  * @returns The event write, or undefined when auditing is not configured or nobody is told.
  */
 async function createWorkItemCostLimitNotificationPut(
   directoryId: string,
   teamId: string,
   workItem: WorkItemAgentCostSubject,
-  now: Date,
+  markedAt: string,
 ): Promise<AgentRunTransactItem | undefined> {
   const auditTableName = getConfiguredAuditTableName()
   if (auditTableName === undefined) return undefined
@@ -566,12 +571,12 @@ async function createWorkItemCostLimitNotificationPut(
   // The mark's own time names it, as the event's time shows; the hash only bounds the key's length. A
   // second mark of the Work Item in the same millisecond would reuse the key, so its event write fails
   // and cancels that mark, and the next check places it.
-  const markKey = createHash('sha256').update(`${teamId}\0${workItem.workItemId}\0${now.toISOString()}`).digest('hex')
+  const markKey = createHash('sha256').update(`${teamId}\0${workItem.workItemId}\0${markedAt}`).digest('hex')
   const context = createMutationAuditContext({
     workspaceId: directoryId,
     actor: { id: 'system:agent-run-cost-limit', kind: 'system', displayName: 'Mukuroji agent cost limit' },
     idempotencyKey: `agent-run-cost-limit:${markKey}`,
-    occurredAt: now.toISOString(),
+    occurredAt: markedAt,
     request: { method: 'SYSTEM', path: costLimitNotificationRoute, body: { teamId, workItemId: workItem.workItemId } },
     source: { kind: 'system', method: 'SYSTEM', route: costLimitNotificationRoute },
   })
@@ -595,14 +600,22 @@ async function createWorkItemCostLimitNotificationPut(
 
 /**
  * Places a new mark together with the event that announces it, and with the condition check that fences
- * the Work Item's generation. Telling people must not decide whether the Work Item is limited, so when
- * the recipients cannot be read or the write fails,
- * nothing is committed and a warning without any amount is logged. Nothing was read of the condition
- * checks the transaction carried either, so the caller answers from the ranges it added the cost up over:
- * a cost that stands only on ranges which can no longer move is settled without the write, and the next
- * check finds the cost again and retries both. The caller waits a bounded time for the read and
- * the write together ({@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}) and answers without them past
- * it; one that lands after that wait still commits the mark with its single notification.
+ * the Work Item's generation. Telling people must not decide whether the Work Item is limited, so a
+ * recipient read that failed does not keep the mark from being placed: the mark is committed on its own,
+ * recording that it still owes its announcement, and the next check that finds it in effect reads the
+ * recipients again and announces it ({@link announceOwedWorkItemCostLimitMark}). The Work Item is
+ * therefore limited, refused, and shown as limited from the moment the cost reached the limit, whether or
+ * not anyone could be told, which is how it was before a mark announced anything at all. The failed read
+ * is logged as a warning without any amount.
+ *
+ * A write that fails commits nothing, as it always has. Nothing was read of the condition checks the
+ * transaction carried either, so the caller answers from the ranges it added the cost up over: a cost that
+ * stands only on ranges which can no longer move is settled without the write, and the next check finds
+ * the cost again and retries both. The caller waits a bounded time for the read and the write together
+ * ({@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS}) and answers without them past it; one that lands
+ * after that wait still commits the mark with its single notification. A recipient read that never
+ * answers is given up with that wait, so it leaves neither mark nor notification, and the next check
+ * places both.
  *
  * The write is the store's compare-and-set on the generation the caller read from the row, so a mark
  * that replaces a predecessor's counts as new and is
@@ -641,11 +654,10 @@ async function createWorkItemCostLimitNotificationPut(
  * which the mark requires to be `active` still; the caller bounds them by
  * {@link WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS}.
  * @param correlationId - Correlation ID of the request, logged with a warning about the mark.
- * @returns How the write ended, or undefined when the recipients could not be read or the transaction
- * failed. The caller answers for both the same way, since neither committed anything and neither read a
- * condition check: `rejected` is left to mean the mark row's own condition, a mark of at least this limit
- * already in effect. `active-run-not-confirmed` is reported unchanged, since that cost is not settled at
- * all.
+ * @returns How the write ended, or undefined when the transaction failed. The caller answers for a failed
+ * transaction from the ranges alone, since nothing was committed and no condition check was read:
+ * `rejected` is left to mean the mark row's own condition, a mark of at least this limit already in
+ * effect. `active-run-not-confirmed` is reported unchanged, since that cost is not settled at all.
  */
 async function markAndAnnounceWorkItemCostLimit(
   directoryId: string,
@@ -658,8 +670,20 @@ async function markAndAnnounceWorkItemCostLimit(
   countedUnfinishedRunIds: readonly string[],
   correlationId: string | undefined,
 ): Promise<WorkItemAgentCostMarkResult | undefined> {
+  let announcement: AgentRunTransactItem | undefined
+  let announcementPending = false
   try {
-    const announcement = await createWorkItemCostLimitNotificationPut(directoryId, teamId, workItem, now)
+    announcement = await createWorkItemCostLimitNotificationPut(directoryId, teamId, workItem, now.toISOString())
+  } catch (error) {
+    // Whether anyone can be told must not decide whether the Work Item is limited, so the mark is placed
+    // all the same and records that its announcement is still owed. A failed read is logged without any
+    // amount, as a failed write is.
+    console.warn('The recipients of a Work Item AI cost limit mark could not be read, so the mark owes its notification.', {
+      correlationId, errorName: error instanceof Error ? error.name : typeof error,
+    })
+    announcementPending = true
+  }
+  try {
     const replacesAnotherGeneration = expectedGeneration !== undefined &&
       !isSameWorkItemGeneration(expectedGeneration, workItem.generation)
     const fenced = announcement !== undefined || replacesAnotherGeneration
@@ -668,17 +692,73 @@ async function markAndAnnounceWorkItemCostLimit(
       limitMicroUsd, now, fenced ? workItemGenerationCheck : undefined,
       announcement === undefined ? [] : [announcement],
       countedUnfinishedRunIds,
+      announcementPending,
     )
   } catch (error) {
-    // A read of the recipients or a write that failed, as a throttled one does, is logged rather than
-    // failing the check; only the reads the verdict rests on do that. Nothing was committed and none of
-    // the transaction's condition checks was read, so this is reported apart from the cancellations: the
-    // caller settles the cost from the ranges it counted over, and the next check places the mark with
-    // its announcement.
+    // A write that failed, as a throttled one does, is logged rather than failing the check; only the
+    // reads the verdict rests on do that. Nothing was committed and none of the transaction's condition
+    // checks was read, so this is reported apart from the cancellations: the caller settles the cost from
+    // the ranges it counted over, and the next check places the mark with its announcement.
     console.warn('The Work Item AI cost limit mark and its notification could not be written.', {
       correlationId, errorName: error instanceof Error ? error.name : typeof error,
     })
     return undefined
+  }
+}
+
+/**
+ * Announces a mark that was placed owing its announcement, because the check that placed it could not
+ * read whom to tell (ADR 0149). The recipients are read again and the event is committed with the
+ * clearing of what the mark owes, in one transaction conditional on the row still carrying that very
+ * mark, so the mark is announced at most once however many checks find it owing: whichever of them
+ * clears the flag writes the event. The event's idempotency key comes from the mark the row records, not
+ * from this check's own time, so a retry can never add a second event either.
+ *
+ * The transaction carries the condition check on the canonical Work Item row, as a mark that announces
+ * does, so a Work Item deleted and created again under the same ID since the mark was placed leaves its
+ * successor's assignee and managers untold (ADR 0149, decisions 4 and 6). A mark that turns out to tell
+ * nobody, in a deploy without an audit table or once its recipients are gone, gives up what it owes with a
+ * single conditional update and no event, so no later check reads the recipients again for it.
+ *
+ * Nothing here decides the caller's answer: the mark already does. A read or a write that failed is
+ * logged as a warning without any amount, leaves what the mark owes in place, and is retried by the next
+ * check that finds the mark in effect. A write the caller stopped waiting for may still land, with the
+ * one event its transaction carries.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItem - Work Item whose mark is in effect, with its creation generation, its Project, and the
+ * assignee the announcement tells.
+ * @param reachedLimitMicroUsd - Limit of the mark as the check read it.
+ * @param reachedAt - Time of the mark as the check read it, which names its event.
+ * @param correlationId - Correlation ID of the request, logged with a warning about the announcement.
+ * @returns Resolves once the announcement was committed, found no longer owed, or failed.
+ */
+async function announceOwedWorkItemCostLimitMark(
+  directoryId: string,
+  teamId: string,
+  workItem: WorkItemAgentCostSubject,
+  reachedLimitMicroUsd: number,
+  reachedAt: string,
+  correlationId: string | undefined,
+): Promise<void> {
+  try {
+    const announcement = await createWorkItemCostLimitNotificationPut(directoryId, teamId, workItem, reachedAt)
+    const announced = await workItemDependencies.agentRuns.announceWorkItemCostLimitMark(
+      directoryId, teamId, workItem.workItemId, workItem.generation, reachedLimitMicroUsd, reachedAt,
+      announcement === undefined ? undefined : createCostCheckWorkItemGenerationFence(directoryId, teamId, workItem.workItemId, workItem.generation),
+      announcement === undefined ? [] : [announcement],
+    )
+    if (announced === 'generation-not-confirmed') {
+      // The Work Item the mark was placed on was deleted while this check ran, so its successor's
+      // assignee and managers are not told of a limit its runs never reached. The mark stays as it is:
+      // it limits nobody under the successor's generation, and the successor's own check replaces it.
+      console.warn('The owed notification of a Work Item AI cost limit mark was not written, since the Work Item no longer carries the generation the mark names.', { correlationId })
+    }
+  } catch (error) {
+    console.warn('The owed notification of a Work Item AI cost limit mark could not be written.', {
+      correlationId, errorName: error instanceof Error ? error.name : typeof error,
+    })
   }
 }
 
@@ -1194,9 +1274,11 @@ async function addUpWorkItemAgentCost(
  * cost reached the limit, without refusing anything. After a run reports, this lets agents and people
  * learn of the limit before the next run is refused; the active run is not stopped. A Team without a
  * limit reads nothing: a Work Item's own limit only adjusts the Team limit (ADR 0149). A mark already
- * in effect is trusted without reading the runs again; only the Project it recorded is brought up to date.
- * A new mark tells the assignee and the managers, whether or not the Team notifies of run events. A
- * check that is still counting places no mark and tells nobody; it only saved how far it read.
+ * in effect is trusted without reading the runs again; only the Project it recorded is brought up to
+ * date, and an announcement it still owes, because the check that placed it could not read whom to tell,
+ * is made good here. A new mark tells the assignee and the managers, whether or not the Team notifies of
+ * run events. A check that is still counting places no mark and tells nobody; it only saved how far it
+ * read.
  *
  * A mark, a saved reading position, and the runs all belong to one creation generation of the Work Item:
  * a Work Item created under the ID of a deleted one is not refused by its predecessor's mark, and none of
@@ -1233,9 +1315,10 @@ async function addUpWorkItemAgentCost(
  *   with its notification and the progress read by then may still be written after it, and after the wait
  *   of `writeWait` as well.
  * @param writeWait - How long the check waits for each of its writes, the read of a new mark's recipients
- *   inside the mark's own wait, before it answers without it, so none of them can hold the answer past
- *   the check's total budget. A caller that starts no budget of its own waits
- *   {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} for each of them.
+ *   inside the mark's own wait and the read of an owed announcement's inside that announcement's, before
+ *   it answers without it, so none of them can hold the answer past the check's total budget. A caller
+ *   that starts no budget of its own waits {@link WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS} for each
+ *   of them.
  * @param correlationId - Correlation ID of the request, logged with every warning the check writes, so a
  *   warning can be traced to the start, resume, take over, or report it belongs to.
  * @returns How the cost compares with the limit, and, for a cost still under it, the end of the range
@@ -1276,10 +1359,11 @@ export async function markWorkItemAgentCostLimitWhenReached(
  *   assignee it tells.
  * @param settings - Team Agent settings read for the request.
  * @param now - Time of the check.
- * @param signal - Deadline of the count, carried to every read of the cost; reading who a newly placed
- *   mark tells and the writes after a count that reached the limit carry none.
+ * @param signal - Deadline of the count, carried to every read of the cost; reading whom a newly placed
+ *   mark, or a mark that owes its announcement, tells and the writes after a count that reached the limit
+ *   carry none.
  * @param writeWait - How long the check waits for each of its writes, under its total budget, the mark's
- *   write with the read of its recipients among them.
+ *   write with the read of its recipients among them, and the announcement a mark in effect still owes.
  * @param correlationId - Correlation ID of the request, logged with every warning the check writes.
  * @returns How the cost compares with the limit, and, for a cost still under it, the end of the range
  *   the cost was added up over for a run that had not finished, which a commit that adopts that run
@@ -1325,6 +1409,22 @@ async function compareAndMarkWorkItemAgentCost(
       )
       if (!recorded.settled) {
         console.warn('The Project of a Work Item AI cost limit mark did not finish recording within its wait.', { correlationId })
+      }
+    }
+    // A mark whose check could not read whom to tell was placed owing its announcement, so this check,
+    // which has read the row anyway, makes good on it: the recipients are read again and the event is
+    // committed with the clearing of what the mark owes, at most once for that mark. The answer is the
+    // mark's either way, so an announcement that failed or outlasted its wait is only logged and the next
+    // check that finds the mark in effect tries again (ADR 0149).
+    if (row?.announcementPending === true && row.reachedLimitMicroUsd !== undefined && row.reachedAt !== undefined) {
+      const announced = await waitWithinCostCheckBudget(
+        announceOwedWorkItemCostLimitMark(
+          directoryId, teamId, workItem, row.reachedLimitMicroUsd, row.reachedAt, correlationId,
+        ),
+        writeWait(),
+      )
+      if (!announced.settled) {
+        console.warn('The owed notification of a Work Item AI cost limit mark did not finish writing within its wait.', { correlationId })
       }
     }
     return { check: 'reached' }

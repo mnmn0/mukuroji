@@ -89,6 +89,14 @@ export type WorkItemAgentCostLimit = {
    * see the mark: the list of marked Work Items authorizes each one against its current Project.
    */
   projectId?: string
+  /**
+   * Present exactly while the mark still owes its announcement (ADR 0149): the check that placed it
+   * could not read whom to tell, so it committed the mark alone, and the next check that finds the mark
+   * in effect reads the recipients again and commits the notification with the clearing of this flag.
+   * Absent on every mark that was announced, that announces nothing at all, and that is owed nothing
+   * because no limit of its is in effect any more.
+   */
+  announcementPending?: true
   /** UTC ISO 8601 time of the manager's last limit change. */
   updatedAt?: string
   /** Member key of the manager who last changed the limit. */
