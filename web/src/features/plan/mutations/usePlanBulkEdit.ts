@@ -234,7 +234,10 @@ export function createPlanBulkHandlers(
     if (asks && !asked.confirm(open.reduce<number | null>((sum, count) => sum === null || count === null ? null : sum + count, 0))) {
       return false
     }
-    if (requestKey !== undefined) {
+    // The counts are kept only when the person was asked, or when the request is let through for
+    // the first time; a resend that did not ask keeps what was accepted, so counts that fell or
+    // could not be read this time do not lower it.
+    if (requestKey !== undefined && (asks || !accepted)) {
       views.accepted.set(requestKey, new Map(all.map(([key, count]) => [key, count === undefined ? 0 : count])))
     }
     return true

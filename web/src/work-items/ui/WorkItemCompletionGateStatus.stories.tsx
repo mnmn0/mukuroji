@@ -1,7 +1,14 @@
+import { AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS, type WorkItemArtifactStatusesResponse } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { useState } from 'react'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
+import type { Locale } from '../../shared/i18n/i18n'
 import { COMPLETION_GATE_OVERRIDE_REASON_FORM_FIELD } from '../model/completionGateOverride'
-import { WorkItemCompletionGateStatus, type WorkItemCompletionGateStatusProps } from './WorkItemCompletionGateStatus'
+import {
+  WorkItemCompletionGateChecklist,
+  WorkItemCompletionGateStatus,
+  type WorkItemCompletionGateStatusProps,
+} from './WorkItemCompletionGateStatus'
 
 /** Form ID the story editor uses, as the Work Item editor passes its own form ID. */
 const storyFormId = 'completion-gate-story-editor'
@@ -98,5 +105,79 @@ export const FulfilledGate: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.getByTestId('work-item-completion-gate')).toBeVisible()
     await expect(canvas.queryByLabelText('Gate を override して完了にする理由（マネージャー）')).toBeNull()
+  },
+}
+
+/** Props of the pull request story harness. */
+type PullRequestStoryProps = {
+  /** Display locale. */
+  locale: Locale
+  /** Milliseconds before the shown status goes stale when the story opens. */
+  expiresInMs: number
+  /** Whether the first read fails. */
+  failFirstRead?: boolean
+}
+
+/**
+ * Renders the checklist with a Gate that requires passing checks and one open pull request whose
+ * checks passed, read once when the story opens. Retrying a failed read returns that status.
+ *
+ * @param props - Locale, time left before the status goes stale, and whether the first read fails.
+ * @returns The checklist.
+ */
+function PullRequestStoryHarness({ expiresInMs, failFirstRead, locale }: PullRequestStoryProps) {
+  const [response] = useState<WorkItemArtifactStatusesResponse>(() => ({
+    teamId: 'team',
+    workItemId: 'work-item',
+    items: [{
+      url: 'https://github.com/org/repo/pull/7',
+      provider: 'github',
+      repository: 'org/repo',
+      number: 7,
+      verification: 'verified',
+      checkedAt: new Date(Date.now() - AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS + expiresInMs).toISOString(),
+      pullRequest: { state: 'open', draft: false, headSha: 'a'.repeat(40), checks: 'success', review: 'none' },
+    }],
+  }))
+  const [failed, setFailed] = useState(failFirstRead === true)
+  return (
+    <div className="max-w-xl">
+      <WorkItemCompletionGateChecklist
+        acceptanceCriteria={[]}
+        approvalSummary={undefined}
+        locale={locale}
+        policy={{ pullRequestChecks: 'required' }}
+        pullRequestRead={failed ? { failed: true, onRetry: () => setFailed(false) } : { response, failed: false }}
+      />
+    </div>
+  )
+}
+
+/**
+ * The same response stays on screen through a provider outage; once its status goes stale, the
+ * condition shows as unavailable without a new response.
+ */
+export const PullRequestStatusGoesStale: StoryObj<typeof PullRequestStoryHarness> = {
+  render: (args) => <PullRequestStoryHarness {...args} />,
+  args: { locale: 'ja', expiresInMs: 1_500 },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const condition = () => canvas.getByText('報告された PR の check がすべて成功').closest('li')
+    await expect(condition()).toHaveAttribute('data-state', 'met')
+    await waitFor(() => expect(condition()).toHaveAttribute('data-state', 'unavailable'), { timeout: 5_000 })
+  },
+}
+
+/** A failed read of the pull requests offers a retry, which shows the status read again. */
+export const PullRequestReadRetry: StoryObj<typeof PullRequestStoryHarness> = {
+  render: (args) => <PullRequestStoryHarness {...args} />,
+  args: { locale: 'ja', expiresInMs: 60_000, failFirstRead: true },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const condition = () => canvas.getByText('報告された PR の check がすべて成功').closest('li')
+    await expect(condition()).toHaveAttribute('data-state', 'unavailable')
+    await userEvent.click(canvas.getByRole('button', { name: 'PR の状態を確かめ直す' }))
+    await expect(condition()).toHaveAttribute('data-state', 'met')
+    await expect(canvas.queryByRole('button', { name: 'PR の状態を確かめ直す' })).toBeNull()
   },
 }

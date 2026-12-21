@@ -1,12 +1,14 @@
 import {
   BatchGetCommand,
+  GetCommand,
   PutCommand,
   QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb'
-import { type AgentUsageBucket } from '../../domain/agent-run-usage'
+import { isUsageBucketStart, type AgentUsageBucket } from '../../domain/agent-run-usage'
+import { isLateForWorkItemAgentCostCheckpoints } from '../../domain/work-item-agent-cost-limit'
 import {
   AGENT_ACTIVITY_MAX_WAIT_ITEMS,
   agentActivityRowKey,
@@ -14,7 +16,12 @@ import {
   type AgentSessionCursor,
   type AgentSessionCursorClaim,
 } from '../../domain/agent-run-activity'
-import { createAgentRunIntegrityError, createAgentUsageUnavailableError } from '../../domain/agent-run-error'
+import {
+  createAgentRunIntegrityError,
+  createAgentRunStorageUnavailableError,
+  createAgentUsageUnavailableError,
+} from '../../domain/agent-run-error'
+import { isTransientDynamoDbFailure } from './transient-failure'
 
 /** Days a usage bucket is kept before DynamoDB TTL removes it. */
 export const AGENT_USAGE_RETENTION_DAYS = 400
@@ -28,8 +35,32 @@ export const AGENT_USAGE_BATCH_RECEIPT_DAYS = 8
 /** TTL attribute of usage rows and export receipts in the Agent Runs table. */
 export const AGENT_USAGE_TTL_ATTRIBUTE = 'usageExpiresAt'
 
-/** Bucket updates one transaction carries next to its receipt; DynamoDB allows 100 items. */
+/** Activity tool rows one transaction carries next to its receipt; DynamoDB allows 100 items. */
 const bucketsPerTransaction = 99
+
+/**
+ * Usage bucket updates one export transaction carries next to its receipt and the late usage sequence
+ * update; DynamoDB allows 100 items.
+ *
+ * A receipt is keyed `<export ID>#<chunk index>`, so this number decides which buckets a given receipt
+ * covers. Changing it changes what every receipt of an export in flight means, and a resend that crosses
+ * the change can add a bucket twice or skip one. Carrying this number in the receipt key would not help,
+ * since the other version writes a key it does not recognize and a crossing resend then adds every bucket
+ * again. So a later change to this number must either keep both versions apart for the receipt's whole
+ * lifetime ({@link AGENT_USAGE_BATCH_RECEIPT_DAYS}, with exports stopped across the switch) or change what
+ * a receipt records, such as one receipt a bucket (ADR 0149).
+ */
+const usageBucketsPerTransaction = 98
+
+/**
+ * Sort key of the row in a member's usage partition that holds the member's late usage sequence
+ * (ADR 0149). `#` sorts before every digit, so the key falls before every bucket start and outside every
+ * range the usage queries read, which start at a bucket start.
+ */
+const lateUsageSequenceRecordKey = '#late-usage-sequence'
+
+/** Entity type of the late usage sequence row. */
+const lateUsageSequenceEntityType = 'agent-usage-late-sequence'
 
 /** Days a session cursor is kept; a session idle for longer starts without a previous event. */
 export const AGENT_SESSION_CURSOR_DAYS = 8
@@ -45,8 +76,16 @@ const cursorReadBackoffMs = 50
 
 /** Minimal DynamoDB command boundary used by the usage store. */
 export type AgentRunUsageDocumentClient = {
-  /** Sends one query, transaction, batch read, or update. */
-  send(command: QueryCommand | TransactWriteCommand | BatchGetCommand | UpdateCommand | PutCommand): Promise<{
+  /**
+   * Sends one query, transaction, read, batch read, or update. The options carry the caller's
+   * `abortSignal` to the SDK, which gives up on a request in flight once it fires.
+   */
+  send(command: QueryCommand | TransactWriteCommand | GetCommand | BatchGetCommand | UpdateCommand | PutCommand, options?: {
+    /** Stops the request, in flight included, once it is aborted. */
+    abortSignal?: AbortSignal
+  }): Promise<{
+    /** Item a single read found. */
+    Item?: Record<string, unknown>
     /** Query page. */
     Items?: Record<string, unknown>[]
     /** Key of the last evaluated item when more items remain. */
@@ -117,11 +156,44 @@ export type AgentUsageBucketPage = {
   hasMore: boolean
 }
 
+/** Estimated cost of one stored page of a member's usage range, for one agent instance. */
+export type AgentUsageCostPage = {
+  /** Estimated cost in millionths of US dollars of the page's buckets of the instance. */
+  costMicroUsd: number
+  /**
+   * Where a later read of the same range can start, set when DynamoDB returned a `LastEvaluatedKey`,
+   * which it may do even when no row of the range follows; absent on the last page. Reading on sends
+   * one more query.
+   */
+  resumeFrom?: {
+    /**
+     * Start of the bucket of the page's last row, of any instance. Rows are read in key order, which
+     * begins with the bucket start, so every row of the range in an earlier bucket was on this page or
+     * an earlier one, while rows of this bucket may follow on the next page. A later read passed this
+     * bucket start as `from` reads those rows again and nothing before them. Rows of the member's
+     * other instances end pages too, so a page without a row of the instance still moves it on.
+     */
+    bucketStart: string
+    /** Part of the page's `costMicroUsd` in the buckets before `bucketStart`. */
+    costBeforeMicroUsd: number
+    /**
+     * Sort key of the page's last row, of any instance. Every row of the range up to and including it
+     * was on this page or an earlier one, so a later read passed this key as `afterRecordKey` reads
+     * none of them again and the caller keeps the page's whole `costMicroUsd`.
+     */
+    recordKey: string
+  }
+}
+
 /** Persistence of agent telemetry usage, attributed to runs when it is read. */
 export interface AgentRunUsageStore {
   /**
    * Adds one export's buckets to the member's totals. A retried export with the same batch ID adds
-   * nothing.
+   * nothing. Each transaction that stores a bucket that ended at least
+   * `WORK_ITEM_AGENT_COST_CHECKPOINT_MARGIN_MINUTES` before `now` plus the request slack
+   * `WORK_ITEM_AGENT_COST_LATE_USAGE_SLACK_MS` (see `isLateForWorkItemAgentCostCheckpoints`), a bucket
+   * that a Work Item AI cost checkpoint taken while the export was in flight may already have passed,
+   * also raises the member's late usage sequence (ADR 0149).
    *
    * @param directoryId - Workspace ID.
    * @param memberKey - Member that sent the export.
@@ -131,6 +203,20 @@ export interface AgentRunUsageStore {
    * @returns Whether the export was added or was already added.
    */
   recordBatch(directoryId: string, memberKey: string, batchId: string, buckets: readonly (AgentUsageBucket | undefined)[], now: Date): Promise<'recorded' | 'duplicate'>
+  /**
+   * Reads a member's late usage sequence strongly (ADR 0149): it rises with every export transaction
+   * that stored usage into a bucket a Work Item AI cost checkpoint may already have passed, so a check
+   * that reads it before its pages knows whether checkpoints saved under another value are still whole.
+   *
+   * @param directoryId - Workspace ID.
+   * @param memberKey - Member whose sequence is read.
+   * @param signal - Deadline of the caller; the read is given up, in flight included, once it fires.
+   * @returns The sequence; 0 while no late usage was stored.
+   * @throws The signal's reason once it stopped the read, so a caller that set a deadline can tell a
+   * stopped read from a failure.
+   * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
+   */
+  readLateUsageSequence(directoryId: string, memberKey: string, signal?: AbortSignal): Promise<number>
   /**
    * Reads a member's buckets of one agent instance that start in a range. The member's other
    * instances share the partition, so at most {@link AGENT_USAGE_MAX_SCANNED_BUCKETS_FACTOR} times
@@ -145,6 +231,31 @@ export interface AgentRunUsageStore {
    * @returns Buckets in start order.
    */
   listMemberBuckets(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, limit: number): Promise<AgentUsageBucketPage>
+  /**
+   * Reads the estimated cost of a member's buckets of one agent instance that start in a range,
+   * one stored page at a time, oldest first. The member's other instances share the partition, so
+   * their rows fill pages too. Unlike {@link listMemberBuckets} the store sets no bound: each page
+   * is queried only when the caller asks for it, so the caller decides how far to read, and where an
+   * earlier read stopped, as the Work Item AI cost limit does (ADR 0149). Each page is read strongly,
+   * so it holds every row stored before the read. An empty range yields no page.
+   *
+   * @param directoryId - Workspace ID.
+   * @param memberKey - Member whose usage is read.
+   * @param instanceIdHash - Agent instance whose buckets count.
+   * @param from - First bucket start, inclusive. To read on where an earlier read of the range stopped,
+   * the `resumeFrom.bucketStart` of one of its pages.
+   * @param until - Bucket start where the range ends, exclusive; open when undefined.
+   * @param afterRecordKey - Sort key the read starts after, within the range, so the rows up to and
+   * including it are not read again: the `resumeFrom.recordKey` of one of the range's pages. Without it
+   * the read starts at the first row of `from`.
+   * @param signal - Deadline of the caller; no further page is asked for and the query in flight is
+   * given up once it fires.
+   * @returns The pages in key order.
+   * @throws The signal's reason once it stopped a page, so a caller that set a deadline can tell a
+   * stopped read from a failure and keep the pages it already counted.
+   * @throws AgentRunError `temporarily_unavailable` when a read failed for a reason that may pass on retry.
+   */
+  readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string, signal?: AbortSignal): AsyncIterable<AgentUsageCostPage>
   /**
    * Adds one export's activity rows to the member's totals (ADR 0117). A retried export with the same
    * batch ID adds nothing. Tool rows go first, in chunks with their own receipts. The wait rows and the
@@ -227,6 +338,26 @@ export function agentUsagePartition(directoryId: string, memberKey: string): str
 }
 
 /**
+ * Reads the sort key, and the bucket start that begins it, of the last row of a usage cost page from
+ * the page's `LastEvaluatedKey`.
+ *
+ * @param lastEvaluatedKey - Key DynamoDB returned with the page.
+ * @param partition - Partition the query read.
+ * @returns The row's sort key (`bucketStart#instanceIdHash#model`) and its bucket start.
+ * @throws AgentRunError `temporarily_unavailable` when the key names another partition or no usage row,
+ * or when its bucket start is not on a bucket boundary: a cost check would save that start as its
+ * progress, and the reader of the progress row rejects it, which would leave every later check failing.
+ */
+function readLastRecordKey(lastEvaluatedKey: Record<string, unknown>, partition: string): { recordKey: string; bucketStart: string } {
+  const { directoryTeamId, recordKey } = lastEvaluatedKey
+  const separator = typeof recordKey === 'string' ? recordKey.indexOf('#') : -1
+  if (directoryTeamId !== partition || typeof recordKey !== 'string' || separator < 1) throw createAgentRunIntegrityError()
+  const bucketStart = recordKey.slice(0, separator)
+  if (!isUsageBucketStart(bucketStart)) throw createAgentRunIntegrityError()
+  return { recordKey, bucketStart }
+}
+
+/**
  * Builds the partition of a member's export receipts.
  *
  * @param directoryId - Workspace ID.
@@ -290,6 +421,34 @@ export function agentUsageRecordKey(bucket: Pick<AgentUsageBucket, 'bucketStart'
 }
 
 /**
+ * Compares two usage sort keys the way DynamoDB orders them: by their UTF-8 bytes. JavaScript compares
+ * strings by UTF-16 code units instead, which puts a model name with a character outside the basic
+ * multilingual plane, stored as a surrogate pair, before one with a character in the private use area,
+ * while their UTF-8 bytes order them the other way. Readers that stand in for a query, such as the
+ * in-memory store, must order and resume rows as DynamoDB does.
+ *
+ * @param left - First sort key.
+ * @param right - Second sort key.
+ * @returns A negative number when `left` sorts first, a positive one when `right` does, and zero when
+ * the keys are equal.
+ */
+export function compareAgentUsageRecordKeys(left: string, right: string): number {
+  if (left === right) return 0
+  const leftBytes = usageKeyEncoder.encode(left)
+  const rightBytes = usageKeyEncoder.encode(right)
+  const shared = Math.min(leftBytes.length, rightBytes.length)
+  for (let index = 0; index < shared; index += 1) {
+    const difference = leftBytes[index] - rightBytes[index]
+    if (difference !== 0) return difference
+  }
+  // One key is a prefix of the other, and the shorter prefix sorts first.
+  return leftBytes.length - rightBytes.length
+}
+
+/** Encoder of {@link compareAgentUsageRecordKeys}, kept so a comparison allocates no encoder. */
+const usageKeyEncoder = new TextEncoder()
+
+/**
  * Converts a time to the TTL epoch seconds a number of days later.
  *
  * @param now - Start time.
@@ -350,41 +509,6 @@ function isConditionCancellation(error: unknown): boolean {
   if (!isRecord(error) || error.name !== 'TransactionCanceledException') return false
   const reasons = error.CancellationReasons
   return Array.isArray(reasons) && reasons.some((reason) => isRecord(reason) && reason.Code === 'ConditionalCheckFailed')
-}
-
-/** Transaction cancellation codes that may pass when the same transaction is retried. */
-const transientCancellationCodes: ReadonlySet<string> = new Set(['TransactionConflict', 'ProvisionedThroughputExceeded', 'ThrottlingError'])
-
-/** Node.js network error codes of a dropped or timed-out connection. */
-const transientNetworkErrorCodes: ReadonlySet<string> = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'EPIPE', 'EAI_AGAIN'])
-
-/** SDK error names that may pass when the same request is retried. */
-const transientErrorNames: ReadonlySet<string> = new Set([
-  'ProvisionedThroughputExceededException',
-  'ThrottlingException',
-  'RequestLimitExceeded',
-  'InternalServerError',
-  'TransactionInProgressException',
-  'TimeoutError',
-])
-
-/**
- * Checks whether a failed usage write may succeed when the exporter retries it.
- *
- * A dropped connection counts as well. A cancelled transaction counts when a competing transaction or throttling cancelled at least one
- * item and the other items had no failure of their own.
- *
- * @param error - Thrown value.
- * @returns True for a transient failure.
- */
-function isTransientUsageWriteFailure(error: unknown): boolean {
-  if (!isRecord(error) || typeof error.name !== 'string') return false
-  if (transientErrorNames.has(error.name)) return true
-  if (typeof error.code === 'string' && transientNetworkErrorCodes.has(error.code)) return true
-  if (error.name !== 'TransactionCanceledException' || !Array.isArray(error.CancellationReasons)) return false
-  const codes = error.CancellationReasons.map((reason) => isRecord(reason) && typeof reason.Code === 'string' ? reason.Code : undefined)
-  return codes.some((code) => code !== undefined && transientCancellationCodes.has(code)) &&
-    codes.every((code) => code === 'None' || (code !== undefined && transientCancellationCodes.has(code)))
 }
 
 /**
@@ -478,8 +602,8 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
     let recorded = false
     // Each chunk has its own receipt, so a retry after a partial failure adds only the missing chunks.
     // Empty slots keep the chunk boundaries of the export; a chunk with nothing to add is skipped.
-    for (let start = 0, chunk = 0; start < buckets.length; start += bucketsPerTransaction, chunk += 1) {
-      const chunkBuckets = buckets.slice(start, start + bucketsPerTransaction)
+    for (let start = 0, chunk = 0; start < buckets.length; start += usageBucketsPerTransaction, chunk += 1) {
+      const chunkBuckets = buckets.slice(start, start + usageBucketsPerTransaction)
         .filter((bucket): bucket is AgentUsageBucket => bucket !== undefined)
       if (chunkBuckets.length === 0) continue
       const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [
@@ -543,15 +667,72 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
           },
         })),
       ]
+      // A replayed chunk fails on its receipt, so the whole transaction, this update included, adds nothing.
+      if (chunkBuckets.some((bucket) => isLateForWorkItemAgentCostCheckpoints(bucket.bucketStart, now))) items.push(this.#lateUsageSequenceUpdate(directoryId, memberKey))
       try {
         await this.#client.send(new TransactWriteCommand({ TransactItems: items }))
         recorded = true
       } catch (error) {
-        if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+        if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
         if (!isReceiptConflict(error)) throw error
       }
     }
     return recorded ? 'recorded' : 'duplicate'
+  }
+
+  /**
+   * Builds the update that raises a member's late usage sequence by one. The row has no TTL: if it
+   * expired, the sequence would start over and could come back to a value a saved checkpoint holds.
+   *
+   * @param directoryId - Workspace ID.
+   * @param memberKey - Member that sent the export.
+   * @returns The transaction item.
+   */
+  #lateUsageSequenceUpdate(directoryId: string, memberKey: string) {
+    return {
+      Update: {
+        TableName: this.#tableName,
+        Key: { directoryTeamId: agentUsagePartition(directoryId, memberKey), recordKey: lateUsageSequenceRecordKey },
+        UpdateExpression: 'SET #entityType = :entityType, #workspaceId = :workspaceId, #memberKey = :memberKey ADD #lateUsageSequence :one',
+        ExpressionAttributeNames: {
+          '#entityType': 'entityType',
+          '#workspaceId': 'workspaceId',
+          '#memberKey': 'memberKey',
+          '#lateUsageSequence': 'lateUsageSequence',
+        },
+        ExpressionAttributeValues: {
+          ':entityType': lateUsageSequenceEntityType,
+          ':workspaceId': directoryId,
+          ':memberKey': memberKey,
+          ':one': 1,
+        },
+      },
+    }
+  }
+
+  /** @inheritdoc */
+  async readLateUsageSequence(directoryId: string, memberKey: string, signal?: AbortSignal): Promise<number> {
+    let response: Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>
+    try {
+      response = await this.#client.send(new GetCommand({
+        TableName: this.#tableName,
+        Key: { directoryTeamId: agentUsagePartition(directoryId, memberKey), recordKey: lateUsageSequenceRecordKey },
+        // The sequence must count every late write that committed before the check reads its pages.
+        ConsistentRead: true,
+      }), signal === undefined ? undefined : { abortSignal: signal })
+    } catch (error) {
+      // The signal's reason goes first: the SDK's own abort error carries no deadline, and a timeout
+      // reason would otherwise be read as a transient failure and hide that the caller stopped the read.
+      signal?.throwIfAborted()
+      if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
+      throw error
+    }
+    const item = response.Item
+    if (item === undefined) return 0
+    if (item.entityType !== lateUsageSequenceEntityType || item.workspaceId !== directoryId || item.memberKey !== memberKey) {
+      throw createAgentRunIntegrityError()
+    }
+    return storedCounter(item, 'lateUsageSequence')
   }
 
   /** @inheritdoc */
@@ -588,6 +769,60 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
   }
 
   /** @inheritdoc */
+  async *readMemberCostPages(directoryId: string, memberKey: string, instanceIdHash: string, from: string, until: string | undefined, afterRecordKey?: string, signal?: AbortSignal): AsyncGenerator<AgentUsageCostPage> {
+    // The same key range as listMemberBuckets. The next query is sent only when the caller asks for
+    // the next page.
+    const upper = until ?? '~'
+    if (upper <= from) return
+    const partition = agentUsagePartition(directoryId, memberKey)
+    // A read that continues inside a bucket starts after the key it stopped at; the range still begins
+    // at that bucket, so the start key lies inside it.
+    let exclusiveStartKey: Record<string, unknown> | undefined =
+      afterRecordKey === undefined ? undefined : { directoryTeamId: partition, recordKey: afterRecordKey }
+    do {
+      let page: Awaited<ReturnType<AgentRunUsageDocumentClient['send']>>
+      try {
+        page = await this.#client.send(new QueryCommand({
+          TableName: this.#tableName,
+          KeyConditionExpression: '#partition = :partition AND #recordKey BETWEEN :from AND :until',
+          ExpressionAttributeNames: { '#partition': 'directoryTeamId', '#recordKey': 'recordKey' },
+          ExpressionAttributeValues: { ':partition': partition, ':from': from, ':until': upper },
+          // A check keeps the buckets before a page's last one as read and never reads them again, so
+          // the page must hold every row stored before the read, including amounts just added to a bucket.
+          ConsistentRead: true,
+          ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+        }), signal === undefined ? undefined : { abortSignal: signal })
+      } catch (error) {
+        // The caller's deadline comes before the transient mapping, so a stopped page is never mistaken
+        // for a failure the caller could retry within the same request.
+        signal?.throwIfAborted()
+        if (isTransientDynamoDbFailure(error)) throw createAgentRunStorageUnavailableError()
+        throw error
+      }
+      exclusiveStartKey = page.LastEvaluatedKey
+      const last = exclusiveStartKey === undefined ? undefined : readLastRecordKey(exclusiveStartKey, partition)
+      let costMicroUsd = 0
+      let costBeforeMicroUsd = 0
+      for (const item of page.Items ?? []) {
+        const bucket = parseAgentUsageBucket(item)
+        if (until !== undefined && bucket.bucketStart >= until) continue
+        if (bucket.instanceIdHash !== instanceIdHash) continue
+        // A row that is counted may also be the one a checkpoint resumes from or stops before, and the
+        // saved progress holds bucket starts on a bucket boundary alone, so a row on any other start
+        // fails the read instead of being counted or passed over.
+        if (!isUsageBucketStart(bucket.bucketStart)) throw createAgentRunIntegrityError()
+        costMicroUsd += bucket.costMicroUsd
+        if (last !== undefined && bucket.bucketStart < last.bucketStart) costBeforeMicroUsd += bucket.costMicroUsd
+      }
+      if (last === undefined) {
+        yield { costMicroUsd }
+        return
+      }
+      yield { costMicroUsd, resumeFrom: { bucketStart: last.bucketStart, costBeforeMicroUsd, recordKey: last.recordKey } }
+    } while (exclusiveStartKey)
+  }
+
+  /** @inheritdoc */
   async recordActivityBatch(directoryId: string, memberKey: string, batchId: string, activity: AgentActivityWrite, now: Date): Promise<'recorded' | 'duplicate' | 'cursor-moved'> {
     let recorded = false
     for (let start = 0, chunk = 0; start < activity.toolSlots.length; start += bucketsPerTransaction, chunk += 1) {
@@ -599,7 +834,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         await this.#client.send(new TransactWriteCommand({ TransactItems: items }))
         recorded = true
       } catch (error) {
-        if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+        if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
         if (!isReceiptConflict(error)) throw error
       }
     }
@@ -615,7 +850,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
       await this.#client.send(new TransactWriteCommand({ TransactItems: items }))
       return 'recorded'
     } catch (error) {
-      if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+      if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
       // The receipt is checked first: a resent export that already saved its waits is a duplicate,
       // whatever the cursors say now.
       if (isReceiptConflict(error)) return recorded ? 'recorded' : 'duplicate'
@@ -788,7 +1023,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
           }
           pending = readUnprocessedRecordKeys(result.UnprocessedKeys, this.#tableName)
         } catch (error) {
-          if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+          if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
           throw error
         }
       }
@@ -821,7 +1056,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
       } catch (error) {
         // A newer cursor already saved stays.
         if (isRecord(error) && error.name === 'ConditionalCheckFailedException') continue
-        if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+        if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
         throw error
       }
     }
@@ -843,7 +1078,7 @@ export class DynamoDbAgentRunUsageStore implements AgentRunUsageStore {
         },
       }))
     } catch (error) {
-      if (isTransientUsageWriteFailure(error)) throw createAgentUsageUnavailableError()
+      if (isTransientDynamoDbFailure(error)) throw createAgentUsageUnavailableError()
       throw error
     }
   }

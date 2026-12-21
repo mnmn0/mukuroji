@@ -123,6 +123,9 @@ export function AgentSettingsPanel({
   const disabled = readOnly || isSaving
   const leaseHelpId = `${idPrefix}-lease-help`
   const intakeHelpId = `${idPrefix}-intake-help`
+  const costLimitHelpId = `${idPrefix}-cost-limit-help`
+  const costLimitErrorId = `${idPrefix}-cost-limit-error`
+  const costLimitInvalid = validation !== undefined && !validation.workItemCostLimitValid
   const repositoriesHelpId = `${idPrefix}-artifact-repositories-help`
   const repositoriesErrorId = `${idPrefix}-artifact-repositories-error`
   const repositoriesInvalid = validation !== undefined &&
@@ -232,6 +235,34 @@ export function AgentSettingsPanel({
               {t('agentSettings.intake.help')}
             </p>
           </fieldset>
+
+          {/* The limit is an amount the server returns only to those who can save the settings (ADR 0149). */}
+          {readOnly ? null : (
+            <fieldset className="grid gap-3 border-t border-[var(--workbench-border)] px-5 py-6 sm:px-7" disabled={disabled}>
+              <legend className="text-base font-semibold text-[var(--workbench-text)]">{t('agentSettings.costLimit.title')}</legend>
+              <label className="grid max-w-xs gap-2 text-sm font-semibold text-[var(--workbench-text)]" htmlFor={`${idPrefix}-cost-limit`}>
+                {t('agentSettings.costLimit.label')}
+              </label>
+              <input
+                aria-describedby={costLimitInvalid ? `${costLimitHelpId} ${costLimitErrorId}` : costLimitHelpId}
+                aria-invalid={costLimitInvalid || undefined}
+                className="workbench-input min-h-[44px] max-w-xs px-3"
+                id={`${idPrefix}-cost-limit`}
+                inputMode="decimal"
+                placeholder={t('agentSettings.costLimit.placeholder')}
+                value={draft.workItemCostLimitUsd}
+                onChange={(event) => onDraftChange({ ...draft, workItemCostLimitUsd: event.target.value })}
+              />
+              <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]" id={costLimitHelpId}>
+                {t('agentSettings.costLimit.help')}
+              </p>
+              {costLimitInvalid ? (
+                <p className="text-xs font-semibold text-[var(--workbench-danger)]" id={costLimitErrorId}>
+                  {t('agentSettings.costLimit.invalid')}
+                </p>
+              ) : null}
+            </fieldset>
+          )}
 
           <fieldset className="grid gap-3 border-t border-[var(--workbench-border)] px-5 py-6 sm:px-7" disabled={disabled}>
             <legend className="text-base font-semibold text-[var(--workbench-text)]">{t('agentSettings.artifactRepositories.title')}</legend>
