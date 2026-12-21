@@ -329,16 +329,17 @@ type TaskUpdateResult = {
  * Work Item Type changes require a type-specific reverse resolution, and contributor
  * assignments and acceptance criteria are not restored by the generic inverse patch (removed
  * criteria cannot be recreated with their IDs), so none of them enters the generic task
- * undo/redo history.
+ * undo/redo history. A person's check of externally written text (ADR 0148) cannot be taken back,
+ * so it is not offered for undo either.
  *
  * @param input - Update patch to classify.
  * @returns Whether the update is safe for generic undo and redo.
  */
 function isReversibleTaskUpdate(
-  input: Pick<UpdateTeamIssueInput, 'workItemTypeId' | 'contributorAssignments' | 'acceptanceCriteria'>,
+  input: Pick<UpdateTeamIssueInput, 'workItemTypeId' | 'contributorAssignments' | 'acceptanceCriteria' | 'originReviewed'>,
 ): boolean {
   return input.workItemTypeId === undefined && input.contributorAssignments === undefined &&
-    input.acceptanceCriteria === undefined
+    input.acceptanceCriteria === undefined && input.originReviewed === undefined
 }
 
 /** Persisted Project Create outcome returned by the route-level mutation. */

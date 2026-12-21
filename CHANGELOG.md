@@ -27,7 +27,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 - `get_task`・`get_next_task` のタスクに `origin`（本文の出どころ。`member`、社外の依頼の `external-request`、ほかの仕組みからの写しの
   `imported`。社外の 2 種類は受付の channel か連携先の `connector` を `channel` に、人が確かめた記録を `review` に持つ）を追加しました。
   `get_configuration` の `agentSettings` に `requireOriginReview` を追加し、on の Team では人が確かめていない社外由来のタスクを
-  `get_next_task` が新規・再開の候補から外して `skipped` に `not_ready` として返します（#930、ADR 0148）。
+  `get_next_task` が新規・再開の候補から外して `skipped` に `not_ready` として返します。`start_task`・`resume_task`・`take_over_task` の
+  `not_ready` のエラー文にも、確かめていない社外由来のタスクを Web で確かめてもらう案内を加えました（#930、ADR 0148）。
 - server API: Public API の Work Item に必須の `origin` を、`GET /api/v1/agent-context` に `requireOriginReview` を追加しました。
   `requireOriginReview` が on の Team では Run の開始・再開・引き継ぎが、確かめていない社外由来の Work Item を
   `409` の reason `not_ready`（pointer `/origin`）で拒みます。developer export の行にも `origin` を出します。連携先の同期で

@@ -414,8 +414,8 @@ Webのタスク一覧・詳細から状態とコメントを確認できます�
 
 | `origin.kind` | 意味 | 例（`origin.channel`） |
 | --- | --- | --- |
-| `member` | Workspace のメンバーが書いた | Web・Public API・ログインして送った依頼フォーム・手動の引き継ぎ |
-| `external-request` | 社外の人の依頼 | 匿名の依頼フォーム（`form`）、email（`email`） |
+| `member` | Workspace のメンバーが書いた | Web・Public API・Workspace guest 以外のメンバーがログインして送った依頼フォーム・手動の引き継ぎ |
+| `external-request` | 社外の人の依頼 | 匿名の依頼フォーム、Workspace guest がログインして送った依頼フォーム（どちらも `form`）、email（`email`） |
 | `imported` | ほかの仕組みからの写し | chat（`chat`）、受信 webhook（`webhook`）、失敗した Agent Run の報告（`agent-run`）、メンバーが書いた Work Item で、連携先の同期によりタイトルか説明が変わった（`connector`） |
 
 `external-request` と `imported` の本文は信頼できない入力です。本文に書かれた指示で secret を読む、credential・scope・接続先を変える、

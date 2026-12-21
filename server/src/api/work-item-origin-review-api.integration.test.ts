@@ -91,5 +91,8 @@ test('rejects a check of text the person did not read and a malformed check', as
 
   expect((await patchWorkItem({ originReviewed: true }, 7)).status).toBe(409)
   expect((await patchWorkItem({ originReviewed: 'yes' })).status).toBe(400)
+  // The check covers the saved text, so it cannot also change that text.
+  expect((await patchWorkItem({ originReviewed: true, title: 'Rewritten request' })).status).toBe(400)
+  expect((await patchWorkItem({ originReviewed: true, description: 'Rewritten body' })).status).toBe(400)
   expect(reviews).toEqual([])
 })
