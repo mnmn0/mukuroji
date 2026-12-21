@@ -6,7 +6,7 @@ import {
   AGENT_RUN_REPORT_MESSAGE_PATTERN,
   isAgentRunArtifactUrl,
 } from '@mukuroji/contracts'
-import { createAgentTasks, type AgentTaskScope } from '../../application/agent-tasks'
+import { createAgentTasks, type AgentTaskScope, type HandedTaskGeneration } from '../../application/agent-tasks'
 import { CODING_AGENT_MCP_VERSION, describeCodingAgentMcpBuild, type ServerCompatibility } from '../../application/compatibility'
 import { createMultiTeamAgentTasks, type TeamWorkItemApi } from '../../application/multi-team-agent-tasks'
 import { AgentTaskError, type AgentWorkItemApi } from '../../application/work-item-api'
@@ -19,7 +19,25 @@ const revision = z.number().int().positive().describe('Revision read from the ta
 const pageFields = { cursor: z.string().min(1).max(16384).optional(), limit: z.number().int().min(1).max(100).default(20) }
 const selectionFields = { assignedProjectId: id.optional(), workItemTypeId: id.optional() }
 const expectedCreatedAt = z.string().max(32).optional()
-  .describe('createdAt of the task you were handed, when you were given one. The start fails with conflict if the task under this ID is another one created again since.')
+  .describe('createdAt of the task you were handed, when you were given one; pass expectedKey with it. The start fails with conflict if the task under this ID is another one created again since.')
+const expectedKey = z.string().max(128).nullable().optional()
+  .describe('Key of the task you were handed (null when it had none), together with expectedCreatedAt.')
+
+/**
+ * Reads the generation a start is bound to from the tool input.
+ *
+ * @param createdAt - expectedCreatedAt as given.
+ * @param key - expectedKey as given.
+ * @returns The generation, or undefined when neither is given.
+ * @throws AgentTaskError when only one of them is given.
+ */
+function readHandedGeneration(createdAt: unknown, key: unknown): HandedTaskGeneration | undefined {
+  if (createdAt === undefined && key === undefined) return undefined
+  if (typeof createdAt !== 'string' || (key !== null && typeof key !== 'string')) {
+    throw new AgentTaskError('validation_failed', 'Pass expectedCreatedAt and expectedKey together.')
+  }
+  return { createdAt, key }
+}
 const runId = z.string().regex(/^run_[0-9a-f-]{36}$/u).describe('Run ID returned by start_task, resume_task, or get_next_task ownRuns.')
 const effortMinutes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
@@ -183,12 +201,12 @@ export function createCodingAgentMcpServer(
       inputSchema: z.object({
         taskId: id, expectedRevision: revision, workflowStatusId: id, idempotencyKey: key,
         // Only a start binds to the Work Item the agent was handed; other transitions refuse the field.
-        ...(action === 'start' ? { expectedCreatedAt } : {}),
+        ...(action === 'start' ? { expectedCreatedAt, expectedKey } : {}),
       }),
       annotations: { ...writeAnnotations, destructiveHint: action === 'cancel' || action === 'reopen' },
-    }, ({ taskId, expectedRevision, workflowStatusId, idempotencyKey, expectedCreatedAt: handed }) =>
+    }, ({ taskId, expectedRevision, workflowStatusId, idempotencyKey, expectedCreatedAt: createdAt, expectedKey: handedKey }) =>
       result(() => tasks.transition(
-        taskId, expectedRevision, workflowStatusId, action, idempotencyKey, typeof handed === 'string' ? handed : undefined,
+        taskId, expectedRevision, workflowStatusId, action, idempotencyKey, readHandedGeneration(createdAt, handedKey),
       )))
   }
   server.registerTool('report_progress', {

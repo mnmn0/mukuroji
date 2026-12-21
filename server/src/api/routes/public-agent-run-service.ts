@@ -506,7 +506,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
               workflowStatusId: input.workflowStatusId,
               runtime: input.runtime,
               agentName: input.agentName,
-              ...(input.expectedCreatedAt === undefined ? {} : { expectedCreatedAt: input.expectedCreatedAt }),
+              ...(input.expectedCreatedAt === undefined ? {} : { expectedCreatedAt: input.expectedCreatedAt, expectedKey: input.expectedKey ?? null }),
             },
           },
           extension: {
@@ -516,7 +516,13 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
               }
               // The transaction below is fenced on the generation read here, so matching it binds the
               // start to the Work Item the agent was handed (ADR 0147).
-              if (input.expectedCreatedAt !== undefined && current.createdAt !== input.expectedCreatedAt) {
+              if (
+                input.expectedCreatedAt !== undefined &&
+                !isSameWorkItemGeneration(readWorkItemGeneration(current), {
+                  createdAt: input.expectedCreatedAt,
+                  ...(input.expectedKey === null || input.expectedKey === undefined ? {} : { key: input.expectedKey }),
+                })
+              ) {
                 throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'The Work Item was created again under this ID after it was handed off.')
               }
               if (current.assigneeUserId !== principal.userKey) throw createAgentRunForbiddenError()

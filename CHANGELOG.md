@@ -24,7 +24,7 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Added
 
-- `start_task` と Public API の `POST /api/v1/work-items/{workItemId}/agent-runs` に任意の `expectedCreatedAt` を足しました。渡すと、その ID の Work Item が渡されたときと同じ作成時刻のものでなければ（同じ ID で作り直された別の Work Item なら）`conflict`（`409 WorkItemRevisionConflict`）で着手しません。server は着手の transaction を読んだ作成時刻と key で fence します。GitHub Actions に渡した Work Item の workflow 例が使います（#931、ADR 0147）。
+- `start_task` と Public API の `POST /api/v1/work-items/{workItemId}/agent-runs` に任意の `expectedCreatedAt` と `expectedKey`（key のない Work Item は `null`、2 つは一緒に渡す）を足しました。渡すと、その ID の Work Item が渡されたときと同じ作成時刻・key のものでなければ（同じ ID で作り直された別の Work Item なら）`conflict`（`409 WorkItemRevisionConflict`）で着手しません。server は着手の transaction を読んだ作成時刻と key で fence します。GitHub Actions に渡した Work Item の workflow 例が使います（#931、ADR 0147）。
 
 - `get_task` の `completionGate` と Public API の `GET /api/v1/work-items/{workItemId}/completion-gate` に、報告した pull request の条件 `pull-requests-merged`・`pull-request-checks`・`pull-request-reviews` が出るようになりました。`required` の Team では、条件を満たさないと `complete_task` が `gate_not_satisfied` で拒否されます。connector で確かめられない pull request があると `unavailable` です。`get_task` の pull request の結果は前に読んだもので古いことがあり、`complete_task` は完了のときに pull request を読み直して判定し、Gate で拒否したときはエラーに満たしていない条件の ID を出します（#929、ADR 0146）。
 - `get_next_task` は、AI の費用が Team の上限に届いたタスクを開始・再開の候補から外し、`skipped` に `cost_limit_exceeded`

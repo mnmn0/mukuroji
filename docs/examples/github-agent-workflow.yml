@@ -114,16 +114,20 @@ jobs:
           work_item_key=$(jq -r '.workItem.key // .workItem.id | strings' <<<"$response")
           [[ "$work_item_id" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { echo "::error::Unexpected Work Item ID."; exit 1; }
           [[ "$work_item_key" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { echo "::error::Unexpected Work Item key."; exit 1; }
-          # 引き換えが確かめた Work Item の作成時刻と revision。agent はこの 2 つを start_task に渡し、
+          # 引き換えが確かめた Work Item の作成時刻・key・revision。agent はこれらを start_task に渡し、
           # 引き換えの後に変わった Work Item や、同じ ID で作り直された別の Work Item には着手しない。
           work_item_created_at=$(jq -r '.workItem.createdAt | strings' <<<"$response")
           work_item_revision=$(jq -r '.workItem.revision | numbers' <<<"$response")
           [[ "$work_item_created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || { echo "::error::Unexpected Work Item creation time."; exit 1; }
           [[ "$work_item_revision" =~ ^[1-9][0-9]{0,15}$ ]] || { echo "::error::Unexpected Work Item revision."; exit 1; }
+          # start_task の expectedKey。key のない Work Item は null を渡す（作成時刻と一緒に渡す）。
+          work_item_expected_key=$(jq -c '.workItem.key // null' <<<"$response")
+          [[ "$work_item_expected_key" =~ ^(null|\"[A-Za-z0-9._-]{1,128}\")$ ]] || { echo "::error::Unexpected Work Item key."; exit 1; }
           echo "MUKUROJI_WORK_ITEM_ID=$work_item_id" >> "$GITHUB_ENV"
           echo "MUKUROJI_WORK_ITEM_KEY=$work_item_key" >> "$GITHUB_ENV"
           echo "MUKUROJI_WORK_ITEM_CREATED_AT=$work_item_created_at" >> "$GITHUB_ENV"
           echo "MUKUROJI_WORK_ITEM_REVISION=$work_item_revision" >> "$GITHUB_ENV"
+          echo "MUKUROJI_WORK_ITEM_EXPECTED_KEY=$work_item_expected_key" >> "$GITHUB_ENV"
 
       - uses: anthropics/claude-code-action@v1 # review it and pin a commit SHA
         with:
@@ -149,7 +153,7 @@ jobs:
                or writing anything to GitHub.
             2. Call start_task with expectedRevision ${{ env.MUKUROJI_WORK_ITEM_REVISION }} (the revision handed
                off, even if get_task shows a newer one), expectedCreatedAt ${{ env.MUKUROJI_WORK_ITEM_CREATED_AT }},
-               a workflowStatusId of the started category from get_configuration, and a new UUID
+               expectedKey ${{ env.MUKUROJI_WORK_ITEM_EXPECTED_KEY }} (JSON: a string, or null), a workflowStatusId of the started category from get_configuration, and a new UUID
                idempotencyKey. If it fails (for example conflict, not_ready, or runtime_not_allowed), report why
                with report_progress and stop: the task changed after it was handed off, and a person hands it
                off again.

@@ -186,7 +186,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       `not-assignee` にする。
     - 交換の後の変更は、agent の着手で止める。交換の応答は Work Item の作成時刻と、key の書き込みを fence した revision を
       返す。workflow 例の agent は `get_task` の key と作成時刻がそれと違えば着手せず、`start_task` に交換の revision
-      （`expectedRevision`）と作成時刻（`expectedCreatedAt`）を渡す。着手の transaction は読んだ revision と世代で
+      （`expectedRevision`）と作成時刻・key（`expectedCreatedAt`・`expectedKey`、key がなければ `null`）を渡す。着手の transaction は読んだ revision と世代で
       fence されるので、交換の後に Project の移動などで revision が進めば、また同じ ID で作り直されていれば `conflict` で
       着手しない。MCP は交換で読んだ Project に絞られる。
     - key の `api-key.created` の audit event は、交換の `agent-run.dispatch-exchanged` と同じ correlation ID を持つ。

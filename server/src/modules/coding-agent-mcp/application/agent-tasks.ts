@@ -57,6 +57,14 @@ export type AgentTaskScope = {
 export type OtherAgentRun = Pick<AgentRunRecord, 'runId' | 'workItemId' | 'runtime' | 'agentName' | 'startedAt' | 'leaseExpiresAt' | 'stalled'>
 
 /** Why a candidate task was not selected. */
+/** Creation of the task an agent was handed, which a start is bound to. */
+export type HandedTaskGeneration = {
+  /** Creation time of the task. */
+  createdAt: string
+  /** Key of the task, or null for a task without one. */
+  key: string | null
+}
+
 export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked' | 'runtime_not_allowed' | 'cost_limit_exceeded'
 
 /**
@@ -433,17 +441,21 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
    * @param workflowStatusId - Target status.
    * @param action - Transition.
    * @param key - Idempotency key.
-   * @param expectedCreatedAt - For a start, creation time of the task the agent was handed.
+   * @param handed - For a start, creation time and key (null without one) of the task the agent was handed.
    * @returns The task, or the started task and its run.
    */
-  async function transition(id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string, expectedCreatedAt?: string): Promise<AgentTask | {
+  async function transition(
+    id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string,
+    handed?: HandedTaskGeneration,
+  ): Promise<AgentTask | {
     /** Started task. */
     task: AgentTask
     /** Run claimed by this instance. */
     run: AgentRunRecord
   }> {
     const task = await owned(id)
-    if (expectedCreatedAt !== undefined && task.createdAt !== expectedCreatedAt) {
+    // The server checks the key too, in the start transaction.
+    if (handed !== undefined && task.createdAt !== handed.createdAt) {
       throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not start it.')
     }
     if (expectedRevision > task.revision) {
@@ -485,7 +497,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
     if (action === 'start') {
       return api.startRun(id, {
         expectedRevision, workflowStatusId, runtime: scope.runtime, agentName: scope.agentName, instanceId: scope.instanceId,
-        ...(expectedCreatedAt === undefined ? {} : { expectedCreatedAt }),
+        ...(handed === undefined ? {} : { expectedCreatedAt: handed.createdAt, expectedKey: handed.key }),
       }, key)
     }
     return api.update(id, { expectedRevision, workflowStatusId }, key, await fenceFor(id))

@@ -352,13 +352,13 @@ describe('agent task lifecycle', () => {
       inputs.push(input)
       return startRun(id, input, key)
     }
-    await expect(service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000901', '2020-01-01T00:00:00.000Z'))
+    await expect(service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000901', { createdAt: '2020-01-01T00:00:00.000Z', key: 'ONE-1' }))
       .rejects.toMatchObject({ code: 'conflict' })
     expect(inputs).toEqual([])
-    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000902', '2026-09-01T00:00:00.000Z')
+    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000902', { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-1' })
     expect(started).toHaveProperty('run')
     // The server checks it again in the start transaction.
-    expect(inputs).toEqual([expect.objectContaining({ expectedCreatedAt: '2026-09-01T00:00:00.000Z' })])
+    expect(inputs).toEqual([expect.objectContaining({ expectedCreatedAt: '2026-09-01T00:00:00.000Z', expectedKey: 'ONE-1' })])
   })
 
   test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {

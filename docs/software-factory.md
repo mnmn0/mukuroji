@@ -830,8 +830,8 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
 4. `anthropics/claude-code-action@v1` に MCP の設定と prompt を渡す。dispatch は installation token で送るので run の
    actor は App の bot で、action は `allowed_bots` にない bot の run を断る。そのため `allowed_bots` に
    `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task`（key と作成時刻が交換の応答と違えば、同じ ID で作り直された
-   別の Work Item なので着手しない）→ `start_task`（`expectedRevision` は交換の応答の `revision`、`expectedCreatedAt` は
-   交換の応答の `createdAt`。交換の後に Work Item が変われば、また同じ ID で作り直されていれば、着手の transaction が
+   別の Work Item なので着手しない）→ `start_task`（`expectedRevision` は交換の応答の `revision`、`expectedCreatedAt`・`expectedKey` は
+   交換の応答の `createdAt`・`key`（なければ `null`）。交換の後に Work Item が変われば、また同じ ID で作り直されていれば、着手の transaction が
    `conflict` で断る）→ branch と pull request（title に key）→
    満たした受け入れ条件に `update_task` で印を付ける（完了 Gate が受け入れ条件を求める Team でも完了できる）→
    `report_progress`（`verifications` と、`artifacts` に `pull-request` の URL）→ Team の workflow に沿った
@@ -857,7 +857,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 
 | Method / Path | 用途 |
 | --- | --- |
-| `POST /v1/work-items/{workItemId}/agent-runs?teamId=` | claim と `started` 遷移。body は `expectedRevision`、`workflowStatusId`、`runtime`、`agentName`、`instanceId` と、任意の `expectedCreatedAt`（渡すと、読んだ Work Item の作成時刻が違えば `409 WorkItemRevisionConflict`。transaction は読んだ作成時刻と key で fence するので、同じ ID で作り直された Work Item には着手しない）。Team は既存の Work Item route と同じく query で指定する。 |
+| `POST /v1/work-items/{workItemId}/agent-runs?teamId=` | claim と `started` 遷移。body は `expectedRevision`、`workflowStatusId`、`runtime`、`agentName`、`instanceId` と、任意の `expectedCreatedAt`・`expectedKey`（一緒に渡す。key のない Work Item は `expectedKey` に `null`。渡すと、読んだ Work Item の作成時刻か key が違えば `409 WorkItemRevisionConflict`。同じ時刻に作り直された Work Item も key は再利用されないので区別できる。transaction は読んだ作成時刻と key で fence するので、同じ ID で作り直された Work Item には着手しない）。Team は既存の Work Item route と同じく query で指定する。 |
 | `GET /v1/work-items/{workItemId}/agent-runs` | Work Item の Run 履歴。cursor pagination。 |
 | `GET /v1/agent-runs/{runId}` | Run 1 件。 |
 | `GET /v1/agent-runs?teamId=&state=&instanceId=&assigneeUserId=&workItemId=` | Team の Run 一覧。`state` は `active`（既定、lease の早い順）または `finished`。`instanceId` は hash 前の値を送り、server が hash して照合する。`workItemId` を指定すると index ではなく claim row を強整合で読み、その Work Item を claim している Run だけを返す（`state=active` のみ）。閲覧できない Work Item の Run は返さない。 |
