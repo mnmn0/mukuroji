@@ -386,15 +386,19 @@ describe('GitHub agent token exchange', () => {
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
 
-  test('refuses as not the assignee when the Work Item was deleted and created again under the same ID', async () => {
+  test.each([
+    ['a later creation time and its own key', { key: 'CORE-999', createdAt: new Date(Date.now() + 60_000).toISOString() }],
+    // Created again in the same millisecond: only the key tells the two apart.
+    ['the same creation time but its own key', { key: 'CORE-999' }],
+  ])('refuses as not the assignee when the Work Item was created again under the same ID with %s', async (_, successor) => {
     const { store, platform } = configureExchange()
     await seedDispatch(store)
     const teamIssues = getTestAppDependencies().workItems.teamIssues
     const getTeamIssueDetail = teamIssues.getTeamIssueDetail
-    // The successor keeps the ID and the assignee but is another creation with its own key.
+    // The successor keeps the ID and the assignee but is another creation.
     teamIssues.getTeamIssueDetail = async (...args) => {
       const detail = await getTeamIssueDetail(...args)
-      return { ...detail, issue: { ...detail.issue, key: 'CORE-999', createdAt: new Date().toISOString() } }
+      return { ...detail, issue: { ...detail.issue, ...successor } }
     }
     let response: Response
     try {
