@@ -1437,6 +1437,9 @@ export async function updateCanonicalPublicWorkItem(
         ...(acceptanceCriteria === undefined ? {} : { acceptanceCriteria }),
         ...effortChange,
         expectedRevision,
+        // An extension that reads the Work Item's creation generation fences it here, so the update
+        // cannot land on a Work Item created again under the same ID (ADR 0149).
+        ...(prepared?.expectedGeneration === undefined ? {} : { expectedGeneration: prepared.expectedGeneration }),
         authorizationSnapshot,
         ...(prepared && prepared.transactItems.length > 0
           ? { agentRunTransactItems: prepared.transactItems }

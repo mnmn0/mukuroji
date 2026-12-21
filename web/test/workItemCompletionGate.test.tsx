@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS, type WorkItemArtifactStatusesResponse } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { TeamIssuesApiError } from '../src/issues/api/errors'
 import { describeWorkflowRuleRejection } from '../src/issues/model/workflowRuleErrors'
@@ -6,7 +7,7 @@ import { createTranslator } from '../src/shared/i18n/i18n'
 import { workspaceWorkItemConfigurationFixture } from '../src/work-items/fixtures'
 import { readCompletionGateOverrideSubmission } from '../src/work-items/model/completionGateOverride'
 import { CompletionGateConfigurationSection } from '../src/work-items/ui/CompletionGateConfigurationSection'
-import { WorkItemCompletionGateStatus } from '../src/work-items/ui/WorkItemCompletionGateStatus'
+import { WorkItemCompletionGateChecklist, WorkItemCompletionGateStatus } from '../src/work-items/ui/WorkItemCompletionGateStatus'
 
 test('shows nothing when the Team evaluates no completion Gate condition', () => {
   expect(renderToStaticMarkup(
@@ -62,7 +63,24 @@ test('shows each saved Gate requirement in the configuration section', () => {
 
   expect(markup).toContain('Completion Gate')
   expect(markup.match(/<option value="required" selected="">/g)?.length).toBe(1)
-  expect(markup.match(/<option value="off" selected="">/g)?.length).toBe(2)
+  expect(markup.match(/<option value="off" selected="">/g)?.length).toBe(5)
+  expect(markup).toContain('Every reported pull request is merged')
+})
+
+test('shows pull request conditions as unavailable until the reported pull requests are read', () => {
+  const markup = renderToStaticMarkup(
+    <WorkItemCompletionGateStatus
+      acceptanceCriteria={[]}
+      approvalSummary={undefined}
+      locale="en"
+      policy={{ pullRequestsMerged: 'required', pullRequestChecks: 'warn' }}
+      pullRequestSource={{ accessToken: undefined, teamId: 'team', workItemId: 'item' }}
+    />,
+  )
+
+  expect(markup).toContain('Every reported pull request is merged')
+  expect(markup).toContain('Every reported pull request has passing checks')
+  expect(markup.match(/data-state="unavailable"/g)?.length).toBe(2)
 })
 
 test('offers a manager the override reason only while a required condition is unmet', () => {
@@ -99,6 +117,55 @@ test('offers a manager the override reason only while a required condition is un
     />,
   )
   expect(member).not.toContain('completionGateOverrideReason')
+})
+
+/**
+ * Builds artifact statuses with one merged pull request whose checks passed and review was approved.
+ *
+ * @param ageMs - How long ago the status was read.
+ * @returns The artifact statuses response.
+ */
+function mergedPullRequestStatuses(ageMs: number): WorkItemArtifactStatusesResponse {
+  return {
+    teamId: 'team',
+    workItemId: 'item',
+    items: [{
+      url: 'https://github.com/org/repo/pull/7',
+      provider: 'github',
+      repository: 'org/repo',
+      number: 7,
+      verification: 'verified',
+      checkedAt: new Date(Date.now() - ageMs).toISOString(),
+      pullRequest: { state: 'merged', draft: false, headSha: 'a'.repeat(40), checks: 'success', review: 'approved' },
+    }],
+  }
+}
+
+test('offers the override once a merged pull request status is stale, as the server reads it again', () => {
+  /**
+   * Renders the checklist for a manager with a merged pull request read some time ago.
+   *
+   * @param ageMs - How long ago the status was read.
+   * @returns The rendered markup.
+   */
+  const render = (ageMs: number) => renderToStaticMarkup(
+    <WorkItemCompletionGateChecklist
+      acceptanceCriteria={[]}
+      approvalSummary={undefined}
+      locale="en"
+      overrideFormId="editor"
+      policy={{ pullRequestsMerged: 'required' }}
+      pullRequestRead={{ response: mergedPullRequestStatuses(ageMs), failed: false }}
+    />,
+  )
+
+  const fresh = render(0)
+  expect(fresh).toContain('data-state="met"')
+  expect(fresh).not.toContain('completionGateOverrideReason')
+
+  const stale = render(AGENT_RUN_ARTIFACT_STATUS_STALE_AFTER_MS + 1000)
+  expect(stale).toContain('data-state="met"')
+  expect(stale).toContain('name="completionGateOverrideReason"')
 })
 
 test('reads a typed override reason from the editor form', () => {

@@ -5,6 +5,8 @@ export {
   createAgentRunForbiddenError,
   createAgentRunTakeoverDisabledError,
   createAgentRunRuntimeNotAllowedError,
+  createAgentRunCostLimitExceededError,
+  createAgentRunCostStillCountingError,
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
   createAgentUsageUnavailableError,
@@ -48,6 +50,22 @@ export {
   type ValidatedWorkspaceAgentDefaultsUpdate,
 } from './domain/agent-run'
 export {
+  coversWorkItemAgentCostRunRange,
+  fitsWorkItemAgentCostCheckpointRecordKey,
+  isWorkItemCostLimitReached,
+  resolveWorkItemCostLimit,
+  WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
+  workItemAgentCostCheckpointBound,
+  workItemAgentCostRunBucketRange,
+  type WorkItemAgentCostLimit,
+  type WorkItemAgentCostRunCheckpoint,
+  type WorkItemAgentCostWriteResult,
+} from './domain/work-item-agent-cost-limit'
+export {
+  isSameWorkItemGeneration,
+  type WorkItemGeneration,
+} from './domain/work-item-generation'
+export {
   AGENT_DISPATCH_EVENT_TYPE,
   AGENT_DISPATCH_RUNTIME,
   AgentDispatchError,
@@ -85,6 +103,7 @@ export {
 } from './domain/agent-run-report'
 export {
   collectPullRequestArtifacts,
+  countUnrecognizedPullRequestArtifacts,
   createUnverifiedArtifactStatus,
   isArtifactRepositoryAllowed,
   isFinalArtifactStatus,

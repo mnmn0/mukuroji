@@ -122,6 +122,35 @@ export function createAgentRunRuntimeNotAllowedError(
 }
 
 /**
+ * Reports that the Work Item's AI cost reached its limit, so no new run may start on it (ADR 0149).
+ * The message names no amount; people with cost access read it from the Work Item's runs.
+ *
+ * @returns Conflict error with the `cost_limit_exceeded` reason.
+ */
+export function createAgentRunCostLimitExceededError(): AgentRunError {
+  return new AgentRunError(
+    'conflict',
+    'This Work Item reached its AI cost limit, so no new Agent Run can start on it. Do not retry; tell the user. A manager can raise the limit.',
+    { reason: 'cost_limit_exceeded', pointer: '/workItemId' },
+  )
+}
+
+/**
+ * Reports that the Work Item's AI cost is still being counted (ADR 0149): the check read as many usage
+ * pages as one request allows, stayed under the limit, and saved how far it read, or the ranges of runs
+ * that were active kept changing while a cost that reached the limit was confirmed. A retry reads on
+ * from there, so the decision comes after a few retries. The message names no amount.
+ *
+ * @returns Retryable unavailable error; sending the same request again is safe.
+ */
+export function createAgentRunCostStillCountingError(): AgentRunError {
+  return new AgentRunError(
+    'temporarily_unavailable',
+    'This Work Item\'s AI cost is still being counted against its limit. Retry the same request shortly; each retry counts further.',
+  )
+}
+
+/**
  * Reports that the credential owner is not the member responsible for the run.
  *
  * @returns Forbidden error with the `agent_run_forbidden` reason.
@@ -156,6 +185,19 @@ export function createAgentRunCommitConflictError(): AgentRunError {
   return new AgentRunError(
     'temporarily_unavailable',
     'The Agent Run change conflicted with a concurrent request. Retry with the same arguments and idempotency key.',
+  )
+}
+
+/**
+ * Reports that reading or writing Agent Run records failed for a reason that may pass on retry, such
+ * as throttling or a dropped connection, so clients get a retryable `503` instead of an unexpected error.
+ *
+ * @returns Retryable unavailable error; sending the same request again is safe.
+ */
+export function createAgentRunStorageUnavailableError(): AgentRunError {
+  return new AgentRunError(
+    'temporarily_unavailable',
+    'Agent Run storage is temporarily unavailable. Retry the same request later.',
   )
 }
 
