@@ -20,6 +20,35 @@ export type CreateApiKeyRequest = IdempotentDomainMutationRequest & {
   input: CreateApiKeyInput
   /** Issuance path recorded on the key; omitted means a Workspace key issued by an administrator. */
   issuance?: ApiKeyIssuance
+  /**
+   * Conditions on rows other modules own, checked in the same transaction as the key write: the key
+   * is not written when one fails, and the write fails with `DeveloperPlatformConcurrentMutation`.
+   * The in-memory store does not evaluate them.
+   */
+  externalConditionChecks?: readonly ExternalCredentialConditionCheck[]
+  /**
+   * Correlation ID of the logical mutation the key is issued in, kept on the `api-key.created` audit
+   * event so it can be found with the caller's own events; omitted, the event gets its own.
+   */
+  correlationId?: string
+}
+
+/**
+ * Condition on a row another module owns, checked in the same transaction as a credential write. It
+ * names the row and the condition the owning module built, without the storage SDK's types; the
+ * DynamoDB store turns it into a `ConditionCheck`.
+ */
+export type ExternalCredentialConditionCheck = {
+  /** Table that holds the row. */
+  tableName: string
+  /** Primary key of the row. */
+  key: Readonly<Record<string, string | number>>
+  /** Condition the row must meet. */
+  conditionExpression: string
+  /** Attribute names the condition refers to. */
+  expressionAttributeNames?: Readonly<Record<string, string>>
+  /** Attribute values the condition compares with. */
+  expressionAttributeValues?: Readonly<Record<string, string | number | boolean>>
 }
 
 /** API key creation or rotation result containing the one-time secret. */

@@ -3,6 +3,7 @@ import {
   AGENT_RUN_DISPATCH_BLOCKED_REASONS,
   type AgentRunDispatch,
   type AgentRunDispatchBlockedReason,
+  type AgentRunDispatchExchangeForbiddenReason,
   type AgentRunDispatchState,
   type AgentRunRuntime,
 } from '@mukuroji/contracts'
@@ -20,10 +21,16 @@ export const AGENT_DISPATCH_PENDING_MINUTES = 30
 export const AGENT_DISPATCH_RETENTION_SECONDS = 86_400
 
 /** Runtime of the agent a dispatch starts: Claude Code in GitHub Actions. */
-export const AGENT_DISPATCH_RUNTIME: AgentRunRuntime = 'claude-code'
+export const AGENT_DISPATCH_RUNTIME = 'claude-code' satisfies AgentRunRuntime
 
 /** `event_type` of the `repository_dispatch` event the workflow listens for. */
 export const AGENT_DISPATCH_EVENT_TYPE = 'mukuroji-agent-run'
+
+/** Agent name the exchange hands the agent for its Run. */
+export const AGENT_DISPATCH_AGENT_NAME = 'github-actions'
+
+/** Hours the personal API key an exchange issues stays valid. */
+export const AGENT_DISPATCH_CREDENTIAL_HOURS = 6
 
 /** One hand-off of a Work Item to a coding agent on GitHub Actions (ADR 0147). */
 export type StoredAgentDispatch = {
@@ -37,6 +44,11 @@ export type StoredAgentDispatch = {
   workItemId: string
   /** Work Item key such as `ABC-123`; absent for a Work Item created before keys existed. */
   workItemKey?: string
+  /**
+   * Creation time of the dispatched Work Item. With the key it names the Work Item's generation
+   * (ADR 0149), so the exchange refuses a Work Item deleted and created again under the same ID.
+   */
+  workItemCreatedAt: string
   /** Member who dispatched the Work Item; its assignee when the dispatch was recorded. */
   memberId: string
   /** GitHub's numeric repository ID, as a decimal string. */
@@ -53,6 +65,8 @@ export type StoredAgentDispatch = {
   createdAt: string
   /** Last moment the workflow may exchange the dispatch for the agent's credential. */
   exchangeDeadline: string
+  /** UTC ISO 8601 time the workflow exchanged the dispatch; present exactly when `state` is `exchanged`. */
+  exchangedAt?: string
 }
 
 /** Claim that keeps a second dispatch of the same Work Item from starting while one is pending. */
@@ -285,4 +299,132 @@ export function createAgentDispatchBlockedError(reason: AgentRunDispatchBlockedR
   return new AgentDispatchError('AgentDispatchBlocked', `The Work Item cannot be handed to an agent now (${reason}).`, {
     blockedReason: reason,
   })
+}
+
+/**
+ * Why an exchange of a dispatch is refused before it consumes the dispatch, in the order they are
+ * checked. The caller only ever sees one uniform refusal, so the endpoint does not reveal which
+ * dispatches exist; the reason goes to the server log.
+ *
+ * - `invalid-token`: the OIDC token failed verification.
+ * - `unknown-dispatch`: no dispatch with the ID exists in the Team, or TTL removed it.
+ * - `repository-mismatch`: the token comes from another repository than the dispatch's.
+ * - `event-mismatch`: the token's workflow did not run for a `repository_dispatch` event.
+ * - `not-dispatched`: the dispatch failed, is not confirmed as sent yet, or was exchanged already.
+ * - `deadline-passed`: the exchange deadline of the dispatch has passed.
+ */
+export type AgentDispatchExchangeRejection =
+  | 'invalid-token'
+  | 'unknown-dispatch'
+  | 'repository-mismatch'
+  | 'event-mismatch'
+  | 'not-dispatched'
+  | 'deadline-passed'
+
+/** Verified claims of the workflow's OIDC token that bind it to a dispatch. */
+export type AgentDispatchExchangeToken = {
+  /** GitHub's numeric ID of the repository the workflow runs in. */
+  repositoryId: string
+  /** Event that started the workflow run. */
+  eventName: string
+}
+
+/**
+ * Decides whether a verified workflow token may exchange a dispatch now.
+ *
+ * @param dispatch - Dispatch the request names, or undefined when none exists.
+ * @param token - Verified token claims.
+ * @param now - Request time.
+ * @returns The first reason that refuses the exchange, or undefined when it may proceed.
+ */
+export function decideAgentDispatchExchange(
+  dispatch: StoredAgentDispatch | undefined,
+  token: AgentDispatchExchangeToken,
+  now: Date,
+): AgentDispatchExchangeRejection | undefined {
+  if (dispatch === undefined) return 'unknown-dispatch'
+  if (token.repositoryId !== dispatch.repositoryId) return 'repository-mismatch'
+  if (token.eventName !== 'repository_dispatch') return 'event-mismatch'
+  if (dispatch.state !== 'dispatched') return 'not-dispatched'
+  if (Date.parse(dispatch.exchangeDeadline) <= now.getTime()) return 'deadline-passed'
+  return undefined
+}
+
+/** Stable codes of exchange failures; the HTTP adapter maps them to statuses. */
+export type AgentDispatchExchangeErrorCode =
+  | 'InvalidAgentTokenExchange'
+  | 'AgentTokenExchangeRejected'
+  | 'AgentTokenExchangeForbidden'
+  | 'AgentTokenExchangeUnavailable'
+
+/** Transport-independent failure of an exchange of a dispatch for the agent's credential. */
+export class AgentDispatchExchangeError extends Error {
+  /** Stable code clients may match. */
+  readonly code: AgentDispatchExchangeErrorCode
+  /** Why the exchange was refused; only for the server log, never sent. */
+  readonly rejection?: AgentDispatchExchangeRejection
+  /** Secret-free detail for the server log, such as which token check failed; never sent. */
+  readonly detail?: string
+  /** Why a consumed dispatch issued no credential; sent with `AgentTokenExchangeForbidden`. */
+  readonly forbiddenReason?: AgentRunDispatchExchangeForbiddenReason
+
+  /**
+   * Creates an error from trusted, non-secret text.
+   *
+   * @param code - Stable code.
+   * @param message - Safe description for clients.
+   * @param options - Reason and cause.
+   */
+  constructor(
+    code: AgentDispatchExchangeErrorCode,
+    message: string,
+    options: {
+      /** Why the exchange was refused. */
+      rejection?: AgentDispatchExchangeRejection
+      /** Secret-free detail for the server log. */
+      detail?: string
+      /** Why a consumed dispatch issued no credential. */
+      forbiddenReason?: AgentRunDispatchExchangeForbiddenReason
+      /** Underlying failure, kept for logs. */
+      cause?: unknown
+    } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause })
+    this.name = 'AgentDispatchExchangeError'
+    this.code = code
+    this.rejection = options.rejection
+    this.detail = options.detail
+    this.forbiddenReason = options.forbiddenReason
+  }
+}
+
+/**
+ * Builds the uniform refusal of an exchange.
+ *
+ * @param rejection - Reason, kept for the server log.
+ * @param detail - Secret-free detail for the server log, if any.
+ * @returns The 401 error.
+ */
+export function createAgentDispatchExchangeRejectedError(
+  rejection: AgentDispatchExchangeRejection,
+  detail?: string,
+): AgentDispatchExchangeError {
+  return new AgentDispatchExchangeError('AgentTokenExchangeRejected', 'The token cannot be exchanged.', {
+    rejection,
+    ...(detail === undefined ? {} : { detail }),
+  })
+}
+
+/**
+ * Builds the refusal of a consumed dispatch whose dispatcher may no longer receive the credential.
+ *
+ * @param reason - First reason that applies.
+ * @returns The 403 error.
+ */
+export function createAgentDispatchExchangeForbiddenError(reason: AgentRunDispatchExchangeForbiddenReason): AgentDispatchExchangeError {
+  return new AgentDispatchExchangeError(
+    'AgentTokenExchangeForbidden',
+    `The dispatch was consumed but no credential was issued (${reason}). Hand the Work Item to the agent again.`,
+    { forbiddenReason: reason },
+  )
 }

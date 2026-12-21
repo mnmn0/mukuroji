@@ -13,6 +13,8 @@ export {
 export type { GitHubActivityRecord } from './domain/activity'
 export type { GitHubPullRequestSnapshot } from './domain/pull-request-snapshot'
 export type {
+  GitHubActionsTokenClaims,
+  GitHubActionsTokenVerifier,
   GitHubActivityGateway,
   GitHubActivityStore,
   GitHubAppCredentialSource,
@@ -67,5 +69,10 @@ export {
   InMemoryGitHubNotificationSink,
 } from './adapter-out/dynamodb/github-notification-sink'
 export { GitHubAppHttpGateway } from './adapter-out/github/github-app-gateway'
+export {
+  GITHUB_ACTIONS_OIDC_ISSUER,
+  GitHubActionsOidcTokenVerifier,
+  type GitHubActionsJwksFetcher,
+} from './adapter-out/github/github-actions-token-verifier'
 export { CachedGitHubAppCredentialSource } from './adapter-out/secrets-manager/github-app-credential-source'
 export { InMemoryGitHubSyncQueue, SqsGitHubSyncQueue } from './adapter-out/sqs/github-sync-queue'

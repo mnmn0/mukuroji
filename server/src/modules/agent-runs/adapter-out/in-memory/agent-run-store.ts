@@ -861,6 +861,34 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
+  createDispatchExchangeItems(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem[] {
+    const [stateUpdate, claimCheck] = this.#builder.createDispatchExchangeItems(dispatch, now)
+    if (!stateUpdate || !claimCheck) throw new Error('The dispatch exchange builder returned an unexpected item count.')
+    const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    const claimKey = key(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
+    const exchangedAt = now.toISOString()
+    return [
+      this.#register(stateUpdate, {
+        check: (state) => {
+          const current = state.dispatches.get(dispatchKey)
+          return current?.state === 'dispatched' && current.exchangeDeadline > exchangedAt
+        },
+        apply: (state) => {
+          const current = state.dispatches.get(dispatchKey)
+          if (current) state.dispatches.set(dispatchKey, { ...current, state: 'exchanged', exchangedAt })
+        },
+      }),
+      this.#register(claimCheck, {
+        check: (state) => {
+          const claim = state.dispatchClaims.get(claimKey)
+          return claim?.dispatchId === dispatch.dispatchId && claim.expiresAt === dispatch.exchangeDeadline
+        },
+        apply: () => undefined,
+      }),
+    ]
+  }
+
+  /** @inheritdoc */
   createDispatchSentItems(dispatch: StoredAgentDispatch, repository: string): AgentRunTransactItem[] {
     const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
     return this.#builder.createDispatchSentItems(dispatch, repository).map((item) => this.#register(item, {
