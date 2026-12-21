@@ -8074,6 +8074,70 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
+  test('announces a mark on the cost-limited list while the read of an earlier one past its bound is slow, within the bound (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const announcements = captureCostLimitAnnouncements(store)
+      const announce = store.announceWorkItemCostLimitMark.bind(store)
+      const announced = Promise.withResolvers<void>()
+      /**
+       * Announces the mark and tells the test once it was written.
+       *
+       * @param args - Mark the announcement stands for, with the writes it commits.
+       * @returns How the write ended.
+       */
+      store.announceWorkItemCostLimitMark = async (...args: Parameters<typeof announce>) => {
+        const written = await announce(...args)
+        announced.resolve()
+        return written
+      }
+      // The first two marks on the list and the two past its bound still owe their announcement.
+      const ids = Array.from({ length: WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + 2 }, (_, index) => `task-${String(index).padStart(5, '0')}`)
+      const [slow = '', failing = ''] = ids.slice(WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
+      for (const [index, workItemId] of ids.entries()) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', workItemId, workItemGeneration, undefined, 'refero', 5_000_000, new Date(),
+          undefined, [], [], index < 2 || index >= WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
+        )
+      }
+      const slowRead = Promise.withResolvers<void>()
+      /**
+       * Holds back the read of one mark past the bound until the test lets it through, and fails the other.
+       *
+       * @param workItemId - Marked Work Item.
+       * @returns The Work Item as the caller sees it.
+       */
+      const readVisible = async (workItemId: string) => {
+        if (workItemId === slow) await slowRead.promise
+        if (workItemId === failing) throw new Error('The Work Item cannot be read.')
+        return { projectId: 'refero', assigneeUserId: 'demo@example.com' }
+      }
+      const originalWarn = console.warn
+      console.warn = () => undefined
+      try {
+        // Half way is the slow mark, so the order is slow, failing, then the two on the list.
+        const listing = runWithTestAppDependencies(() => listCostLimitedWorkItemIdsForAgents(
+          workspaceId, 'core-team', settings, readVisible, 60_000, undefined, 0.5,
+        ))
+        // Were the mark on the list held back by the slow read, the listing would end first, with nothing written.
+        await Promise.race([announced.promise, listing])
+        expect(announcements).toHaveLength(1)
+        expect(announcements[0]).toMatchObject({ metadata: { issueId: 'task-00000' } })
+        slowRead.resolve()
+        expect(await listing).toEqual(ids.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS))
+      } finally {
+        slowRead.resolve()
+        console.warn = originalWarn
+      }
+      // The slow mark kept its place ahead of the second mark on the list, which waits for a later listing.
+      expect(announcements).toHaveLength(WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS)
+      expect(announcements[1]).toMatchObject({ metadata: { issueId: slow } })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-00001')).toMatchObject({ announcementPending: true })
+    })
+  })
+
   test('holds back the announcement while the limit is above the mark and sends it once the mark is back in effect (ADR 0149)', async () => {
     await withAuditTable(async () => {
       const { store } = await configureSpentWorkItem(5_000_000, 'started')
