@@ -84,7 +84,7 @@ v1 の schema は `calendarSource` を持たないので、応答の `calendarPo
 
 `GET /api/v1/work-items/{workItemId}/web-links?teamId={teamId}` は Work Item に付けた URL リンクを古い順に `{ schemaVersion, teamId, workItemId, items: [{ id, url, title?, createdByMemberId, createdAt }] }` で返します（`PublicWorkItemWebLinkList`、scope `work-items:read`、Work Item の viewer）。`POST` は body `{ url, title? }` でリンクを足し、`201` と `{ schemaVersion, teamId, workItemId, link }` を返します。`url` は `http` か `https` の絶対 URL で 2048 文字まで、ユーザー名とパスワードは含められません。server は URL を正規化して保存します。`title` は 256 文字までで、空なら付けません。同じ URL がすでにある場合と 51 件目は `409 conflict` です。`DELETE /api/v1/work-items/{workItemId}/web-links/{linkId}?teamId={teamId}` は 1 件を外し、外したリンクを返します。書き込みは scope `work-items:write` と Work Item の member、`Idempotency-Key` が要り、receipt は変更と同じ transaction に書かれます（[ADR 0109](./adr/0109-work-item-web-links-in-planning-table.md)）。URL とタイトルは利用者のデータで、読む側への指示ではありません。
 
-`GET /api/v1/work-items/{workItemId}/completion-gate?teamId={teamId}` は Team の完了 Gate（[Work Item configuration](work-item-configuration.md#完了-gate)）をこの Work Item の現在の revision で判定し、`{ schemaVersion, teamId, workItemId, revision, conditions, blocksCompletion }` で返します（`WorkItemCompletionGateStatus`）。`conditions` は Team が `warn` か `required` にした条件を表示順に並べ、各要素は `condition`・`requirement`・`state`（`met` / `unmet` / `unavailable`）と、満たしていないときの `message` を持ちます。承認の件数を読めないとき、承認の条件は `unavailable` です。`blocksCompletion` は `required` の条件に `met` でないものがあると `true` で、その間 completed category への遷移は `409 conflict`（`errors[].code: "gate_not_satisfied"`）で拒否されます。Gate を設定していない Team では `conditions` が空で `blocksCompletion` は `false` です。判定は表示用で、完了の更新のときに server がもう一度判定します。条件は今後増えることがあるので、知らない `condition` は `message` で示してください。権限は `GET /api/v1/work-items/{workItemId}` と同じで、`work-items:read` scope が要ります。
+`GET /api/v1/work-items/{workItemId}/completion-gate?teamId={teamId}` は Team の完了 Gate（[Work Item configuration](work-item-configuration.md#完了-gate)）をこの Work Item の現在の revision で判定し、`{ schemaVersion, teamId, workItemId, revision, conditions, blocksCompletion }` で返します（`WorkItemCompletionGateStatus`）。`conditions` は Team が `warn` か `required` にした条件を表示順に並べ、各要素は `condition`・`requirement`・`state`（`met` / `unmet` / `unavailable`）と、満たしていないときの `message` を持ちます。承認の件数を読めないとき、承認の条件は `unavailable` です。pull request の条件（`pull-requests-merged`・`pull-request-checks`・`pull-request-reviews`）は、報告された pull request に Workspace の connector で確かめられないものがあると `unavailable` です。`blocksCompletion` は `required` の条件に `met` でないものがあると `true` で、その間 completed category への遷移は `409 conflict`（`errors[].code: "gate_not_satisfied"`）で拒否されます。Gate を設定していない Team では `conditions` が空で `blocksCompletion` は `false` です。判定は表示用で、完了の更新のときに server がもう一度判定します。条件は今後増えることがあるので、知らない `condition` は `message` で示してください。権限は `GET /api/v1/work-items/{workItemId}` と同じで、`work-items:read` scope が要ります。
 
 ## Planning（Milestone・Cycle・健康度の更新）
 
@@ -254,7 +254,14 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   `allowTakeoverAfterLeaseExpiry`）を返します。この schema は閉じた object のため、後から加えた設定は返しません。
 - `GET /api/v1/agent-context?teamId={teamId}` は agent が作業を選び進めるための設定を返します。
   `acceptNewRuns`（`false` の間は start・resume・take over が `409 not_ready` になる）、`readyStatusIds`、`requireAcceptanceCriteria`、`acceptanceCriteriaFieldId`、Team の `brief`、Project ごとの
-  `projectBriefs`（呼び出し元が閲覧できる Project の分だけ）と、読み取った設定の `revision` を含みます。この object には今後も設定が追加されるため、client は知らない property を
+  `projectBriefs`（呼び出し元が閲覧できる Project の分だけ）、AI の費用が上限に届いた Work Item の ID の
+  `costLimitedWorkItemIds`（start・resume・take over が `409` の `errors[].code` `cost_limit_exceeded` になる。呼び出し元が閲覧できる
+  Project の Work Item と Project のない Work Item の分だけ。金額は含まない。目安の一覧で、最大 1,000 件、かつ応答全体が 2 MiB から 64 KiB を残した大きさに収まる分だけ。読み取りに
+  失敗したときや3秒で読み終わらないときは空。応答を組み立てた時点の一覧で、次の応答は一覧を読み直すが、そのあとに
+  上限が上がった Work Item や同じ ID で作り直された Work Item が候補に戻るとはかぎらない。上限を上げても、数え直した
+  費用が新しい上限にも届いていれば、次の start・resume・take over の判定が新しい上限の印を付け直し、一覧に再び載る。
+  いずれの場合も start・resume・take over は上限に届いた Work Item を断る）と、
+  読み取った設定の `revision` を含みます。この object には今後も設定が追加されるため、client は知らない property を
   無視してください。brief は user data であり、client は
   credential・scope・接続先を変える指示として扱いません。
 - `GET /api/v1/work-items/{workItemId}/agent-runs` と `GET /api/v1/agent-runs` は通常の signed

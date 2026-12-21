@@ -312,10 +312,10 @@ describe('GitHub agent token exchange', () => {
     seedDispatch(store)
     const teamIssues = getTestAppDependencies().workItems.teamIssues
     const getTeamIssueDetail = teamIssues.getTeamIssueDetail
-    const checked: { revision: number; createdAt: string }[] = []
+    const checked: { revision: number; createdAt: string; key: string | undefined }[] = []
     teamIssues.getTeamIssueDetail = async (...args) => {
       const detail = await getTeamIssueDetail(...args)
-      checked.push({ revision: detail.issue.revision, createdAt: detail.issue.createdAt })
+      checked.push({ revision: detail.issue.revision, createdAt: detail.issue.createdAt, key: detail.issue.key })
       return detail
     }
     const createApiKey = platform.apiKeys.createApiKey.bind(platform.apiKeys)
@@ -333,13 +333,18 @@ describe('GitHub agent token exchange', () => {
     expect(response.status).toBe(200)
     expect(checked).toHaveLength(1)
     expect(requests).toHaveLength(1)
+    // The Work Item's generation is its creation time and key, which a Work Item created again under
+    // the same ID does not share.
+    expect(checked[0]?.key).toBeDefined()
     expect(requests[0]?.externalConditionChecks).toContainEqual({
       tableName: expect.any(String),
       key: { directoryTeamId: expect.stringContaining('core-team'), issueId: 'task-1' },
-      conditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt',
+      conditionExpression: 'revision = :expectedRevision AND createdAt = :expectedCreatedAt AND #key = :expectedKey',
+      expressionAttributeNames: { '#key': 'key' },
       expressionAttributeValues: {
         ':expectedRevision': checked[0]?.revision,
         ':expectedCreatedAt': checked[0]?.createdAt,
+        ':expectedKey': checked[0]?.key ?? '',
       },
     })
     // The dispatcher's membership in a role that may issue personal keys is fenced too.

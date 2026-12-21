@@ -14,6 +14,7 @@ import {
   createAgentDispatchExchangeForbiddenError,
   createAgentDispatchExchangeRejectedError,
   decideAgentDispatchExchange,
+  isSameWorkItemGeneration,
   type AgentRunTransactItem,
   type StoredAgentDispatch,
 } from '../../modules/agent-runs'
@@ -50,6 +51,7 @@ import { resolveWorkspaceMemberPrincipal } from '../shared/developer-platform-ac
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
 import { createEnterpriseAuthorizationConditionChecks, type WorkspacePrincipal } from '../shared/project-access'
 import { getTeamIssuesTableName } from '../shared/work-item-access'
+import { readWorkItemGeneration } from '../shared/agent-run-cost-limit'
 
 /** Largest exchange body read; `{ teamId, dispatchId }` needs well under this. */
 export const GITHUB_AGENT_TOKEN_MAX_BODY_BYTES = 1_024
@@ -355,7 +357,10 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: Fence
         throw createAgentDispatchExchangeRejectedError('not-dispatched')
       }
       const { issue } = await requireDispatcherMayReceiveCredential(dispatch)
-      if (issue.revision !== checked.issue.revision || issue.createdAt !== checked.issue.createdAt) {
+      if (
+        issue.revision !== checked.issue.revision ||
+        !isSameWorkItemGeneration(readWorkItemGeneration(issue), readWorkItemGeneration(checked.issue))
+      ) {
         throw createAgentDispatchExchangeForbiddenError('not-assignee')
       }
     }
@@ -381,7 +386,7 @@ function createDispatcherCredentialConditionChecks(
     checked.claim,
     createWorkItemRevisionConditionCheck(
       getTeamIssuesTableName(), dispatch.directoryId, dispatch.teamId, dispatch.workItemId,
-      checked.issue.revision, checked.issue.createdAt,
+      checked.issue.revision, readWorkItemGeneration(checked.issue),
     ),
     checked.membership,
   ]

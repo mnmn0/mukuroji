@@ -188,6 +188,9 @@ const contextSchema = z.object({
   // Servers older than the Project agent policy omit it, and then every Project allows every runtime.
   // Every Project of the Team may narrow its runtimes, so only the response size bounds the map.
   projectAllowedRuntimes: z.record(identifier, z.array(z.enum(AGENT_RUN_RUNTIMES)).min(1).max(AGENT_RUN_RUNTIMES.length)).default({}),
+  // Servers older than the AI cost limit omit it, and then no task is limited. Like the map above,
+  // only the response size bounds the list.
+  costLimitedWorkItemIds: z.array(identifier).default([]),
 })
 /** Linked Document entry of `GET work-items/{id}/documents`. */
 export const linkedDocumentSchema: z.ZodType<AgentTaskDocument> = z.object({ id: identifier, title: z.string() })
@@ -349,8 +352,10 @@ export function createAgentWorkItemApi(
       }
       return { ...saved, run: scopedRun(saved.run, runId) }
     },
-    /** Reads one run. */
-    async getRun(runId) { return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}`, runSchema), runId) },
+    /** Reads one run, giving the request up once the caller's own bound aborts. */
+    async getRun(runId, signal) {
+      return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}`, runSchema, 'GET', undefined, undefined, undefined, undefined, signal), runId)
+    },
     /** Extends a run lease; heartbeats need no idempotency key. */
     async heartbeat(runId, instanceId) {
       return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}/heartbeat`, runSchema, 'POST', { instanceId }), runId)
@@ -376,7 +381,16 @@ export function createAgentWorkItemApi(
         ...(context?.brief === undefined ? {} : { brief: context.brief }),
         projectBriefs: context?.projectBriefs ?? {},
         projectAllowedRuntimes: context?.projectAllowedRuntimes ?? {},
+        costLimitedWorkItemIds: context?.costLimitedWorkItemIds ?? [],
       }
+    },
+    /** Reads the cost-limited tasks from the agent context alone, within the caller's own bound. */
+    async costLimitedWorkItemIds(signal) {
+      const context = await readAgentContext(signal)
+      if (context !== undefined && context.teamId !== config.teamId) {
+        throw new AgentTaskError('invalid_response', 'The API returned mismatched Agent settings.')
+      }
+      return context?.costLimitedWorkItemIds ?? []
     },
     /** Reads a task's acceptance criteria; a server older than the endpoint has none. */
     async acceptanceCriteria(id) {
@@ -548,11 +562,12 @@ export function createAgentWorkItemApi(
   /**
    * Reads the Ready statuses and briefs.
    *
+   * @param signal - Gives the request up once aborted, for a caller that bounds its own wait for it.
    * @returns The context, or undefined from a server older than the endpoint, which has neither.
    */
-  async function readAgentContext() {
+  async function readAgentContext(signal?: AbortSignal) {
     try {
-      return await request('agent-context', contextSchema)
+      return await request('agent-context', contextSchema, 'GET', undefined, undefined, undefined, undefined, signal)
     } catch (error) {
       if (error instanceof AgentTaskError && error.code === 'not_found') return undefined
       throw error

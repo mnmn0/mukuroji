@@ -7,6 +7,7 @@ import {
   isWorkspaceAgentPartition,
   latestRunRecordKey,
   parseRun,
+  pullRequestReportGenerationRecordKey,
   revocationRecordKey,
   runRecordKey,
   stallWatermarkRecordKey,
@@ -14,6 +15,7 @@ import {
   triageSweepResumeKey,
   workItemRunSortKey,
 } from './agent-run-store'
+import { isSameWorkItemGeneration, type WorkItemGeneration } from '../../domain/work-item-generation'
 import { artifactRefreshRecordKey, parseArtifactStatus } from './agent-run-artifact-status-store'
 import { isAgentUsagePartition } from './agent-run-usage-store'
 import { AGENT_DISPATCH_CLAIM_RECORD_KEY_PREFIX, AGENT_DISPATCH_RECORD_KEY_PREFIX } from './agent-dispatch-rows'
@@ -80,11 +82,14 @@ export type AgentRunIntegrityRecordKind =
   | 'latest'
   | 'revocation'
   | 'report'
+  | 'pull-request-report-generation'
   | 'watermark'
   | 'settings'
   | 'settings-mutation'
   | 'project-agent-policy'
   | 'project-agent-policy-mutation'
+  | 'work-item-cost-limit'
+  | 'work-item-cost-read'
   | 'artifact-status'
   | 'artifact-refresh'
   | 'agent-dispatch'
@@ -128,7 +133,8 @@ export type AgentRunIntegrityCounts = {
   /** Stall sweep watermark rows. */
   watermarks: number
   /**
-   * Settings, Project agent policy (ADR 0137), and their receipt rows; counted, not checked. The
+   * Settings, Project agent policy (ADR 0137), and their receipt rows, and Work Item AI cost limit and
+   * cost read progress rows (ADR 0149); counted, not checked. The
    * check reads them so that they are not reported as unrecognized, and leaves their own revision
    * invariants to the stores that write them.
    */
@@ -148,6 +154,8 @@ export type AgentRunIntegrityCounts = {
 export type AgentRunIntegrityActiveRun = {
   /** Work Item ID. */
   workItemId: string
+  /** Creation generation of the Work Item the run claimed (ADR 0149). */
+  workItemGeneration: WorkItemGeneration
   /** Run ID. */
   runId: string
 }
@@ -173,6 +181,12 @@ export type AgentRunWorkItemState =
     kind: 'present'
     /** Whether the Work Item is archived. */
     archived: boolean
+    /**
+     * Creation generation of the Work Item under the ID now (ADR 0149). A run records the generation it
+     * claimed, so a row of another generation is another Work Item under the same reusable ID, and the
+     * one the run claimed was deleted.
+     */
+    generation: WorkItemGeneration
   }
   | {
     /** The row exists but does not have the shape the check needs. */
@@ -373,16 +387,35 @@ function classifyRecordKey(recordKey: unknown): AgentRunIntegrityRecordKind {
   if (recordKey.startsWith('agent-run-latest#')) return 'latest'
   if (recordKey.startsWith('agent-run-revoked#')) return 'revocation'
   if (recordKey.startsWith('agent-run-report#')) return 'report'
+  if (recordKey.startsWith('agent-run-pr-reports#')) return 'pull-request-report-generation'
   if (recordKey === stallWatermarkRecordKey) return 'watermark'
   if (recordKey === 'agent-settings') return 'settings'
   if (recordKey.startsWith('agent-settings-mutation#')) return 'settings-mutation'
   if (recordKey.startsWith('project-agent-policy-mutation#')) return 'project-agent-policy-mutation'
   if (recordKey.startsWith('project-agent-policy#')) return 'project-agent-policy'
+  if (recordKey.startsWith('work-item-cost-limit#')) return 'work-item-cost-limit'
+  if (recordKey.startsWith('work-item-cost-read#')) return 'work-item-cost-read'
   if (recordKey.startsWith('agent-run-artifact-refresh#')) return 'artifact-refresh'
   if (recordKey.startsWith('agent-run-artifact#')) return 'artifact-status'
   if (recordKey.startsWith(AGENT_DISPATCH_CLAIM_RECORD_KEY_PREFIX)) return 'agent-dispatch-claim'
   if (recordKey.startsWith(AGENT_DISPATCH_RECORD_KEY_PREFIX)) return 'agent-dispatch'
   return 'unknown'
+}
+
+/**
+ * Checks a Work Item's pull request report generation row (ADR 0146) against its key.
+ *
+ * @param item - Stored row.
+ * @param directoryId - Workspace whose partition the row was read from; the row must name it.
+ * @returns True when the row matches its key and holds a positive generation.
+ */
+function isPullRequestReportGenerationRowValid(item: Record<string, unknown>, directoryId: string): boolean {
+  const { workItemId, generation } = item
+  return item.entityType === 'agent-run-pr-reports' &&
+    item.workspaceId === directoryId &&
+    isNonEmptyString(workItemId) &&
+    item.recordKey === pullRequestReportGenerationRecordKey(workItemId) &&
+    typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 1
 }
 
 /**
@@ -647,6 +680,13 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
       case 'report':
         counts.reports += 1
         break
+      case 'pull-request-report-generation':
+        // Counted with the reports it numbers (ADR 0146).
+        counts.reports += 1
+        if (!isPullRequestReportGenerationRowValid(item, team.directoryId)) {
+          findings.push({ code: 'AGENT_RUN_ROW_MALFORMED', sample: at({ recordKind: kind }) })
+        }
+        break
       case 'watermark':
         counts.watermarks += 1
         watermarkRows.push(item)
@@ -655,6 +695,8 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
       case 'settings-mutation':
       case 'project-agent-policy':
       case 'project-agent-policy-mutation':
+      case 'work-item-cost-limit':
+      case 'work-item-cost-read':
         counts.settings += 1
         break
       case 'artifact-status':
@@ -740,7 +782,7 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
 
   const activeRuns = [...runs.values()]
     .filter((run) => run.state === 'active')
-    .map((run) => ({ workItemId: run.workItemId, runId: run.runId }))
+    .map((run) => ({ workItemId: run.workItemId, workItemGeneration: run.workItemGeneration, runId: run.runId }))
   return { counts, findings, activeRuns }
 }
 
@@ -935,20 +977,27 @@ async function discoverTeams(input: {
 }
 
 /**
- * Chooses the violation a Work Item state shows for an active run. A Work Item re-created with the
- * ID of a deleted one is not detected: no durable incarnation marker ties a run to its Work Item, and
- * creation and start times come from different servers' clocks.
+ * Chooses the violation a Work Item state shows for an active run. A Work Item created again under the
+ * ID of a deleted one is reported as deleted, which it is: the run names the creation generation it
+ * claimed (ADR 0149), so a row created at another time belongs to another Work Item, and the run's own
+ * Work Item is gone. The generation decides this before the archive state, since the archive state of
+ * another Work Item says nothing about this run.
  *
  * @param state - Work Item state.
+ * @param generation - Creation generation the run recorded.
  * @returns The failure code, or undefined when the Work Item may hold an active run.
  */
-function classifyWorkItemState(state: AgentRunWorkItemState): AgentRunIntegrityFailureCode | undefined {
+function classifyWorkItemState(
+  state: AgentRunWorkItemState,
+  generation: WorkItemGeneration,
+): AgentRunIntegrityFailureCode | undefined {
   switch (state.kind) {
     case 'missing':
       return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'
     case 'malformed':
       return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE'
     case 'present':
+      if (!isSameWorkItemGeneration(state.generation, generation)) return 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'
       return state.archived ? 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED' : undefined
   }
 }
@@ -997,7 +1046,7 @@ async function checkActiveRunWorkItems(input: {
     })
     if (state === undefined) return false
     input.counts.workItemsChecked += 1
-    const code = classifyWorkItemState(state.value)
+    const code = classifyWorkItemState(state.value, run.workItemGeneration)
     if (code === undefined) continue
     const sample = { directoryId: team.directoryId, teamId: team.teamId, workItemId: run.workItemId, runId: run.runId }
     if (code === 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_UNREADABLE') {

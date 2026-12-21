@@ -176,6 +176,7 @@ export function rejectInternalWorkItemUpdateFields(
     'authorizationSnapshot',
     'completionGateOverridden',
     'configurationConditionChecks',
+    'expectedGeneration',
     'planningRevisionFence',
     'statusCategory',
     'workflowSchemaVersion',
