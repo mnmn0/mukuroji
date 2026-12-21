@@ -1,6 +1,7 @@
 import {
   DEFAULT_WORK_ITEM_TYPE_ID,
   hasWorkItemAcceptanceCriteria,
+  isWorkItemOriginUnreviewed,
   type AgentRunFinishOutcome,
   type AgentRunMutationFence,
   type AgentRunRuntime,
@@ -496,6 +497,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
           readyStatusIds: agentSettings.readyStatusIds,
           resumableStatusIds: agentSettings.resumableStatusIds,
           requireAcceptanceCriteria: agentSettings.requireAcceptanceCriteria,
+          requireOriginReview: agentSettings.requireOriginReview,
           acceptNewRuns: agentSettings.acceptNewRuns,
           ...(agentSettings.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: agentSettings.acceptanceCriteriaFieldId }),
           // Only the Projects that narrow their runtimes are listed; any other Project allows every runtime.
@@ -634,6 +636,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
         if (!resumableStatusIds.has(task.workflowStatusId)) continue
         // The server would refuse the resume, so a Project that disallows this runtime costs no read.
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
+        // The server refuses a resume until a person checks text written outside the Workspace.
+        if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
         if (costLimited.has(task.id)) { skip(task.id, 'cost_limit_exceeded'); continue }
         const blockerReads = task.relationIds.filter((relation) => relation.startsWith('blockedBy:')).length
         if (resumeReads + 1 > maximumResumeReads) { skip(task.id, 'resume_unchecked'); break }
@@ -658,6 +662,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
         // The server rejects a start from any other status, so such tasks are never offered.
         if (readyStatusIds.size > 0 && !readyStatusIds.has(task.workflowStatusId)) { skip(task.id, 'not_ready'); continue }
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
+        // The server rejects a start until a person checks text written outside the Workspace.
+        if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
         if (costLimited.has(task.id)) { skip(task.id, 'cost_limit_exceeded'); continue }
         if (settings.requireAcceptanceCriteria && !hasWorkItemAcceptanceCriteria(task, settings.acceptanceCriteriaFieldId)) {
           // The custom field is checked first; only then are the canonical criteria read.

@@ -1,5 +1,6 @@
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import {
+  deriveTriageWorkItemOrigin,
   fitWorkItemTitle,
   type MyRequestWorkItem,
   type RequestWorkItemReference,
@@ -134,7 +135,7 @@ async function authorizeRequestLink(
   if (principal.directoryId !== resolution.workspaceId) {
     throw new RequestIntakeError(404, 'RequestFormUnavailable', 'Request form is unavailable.')
   }
-  return { id: principal.userKey }
+  return { id: principal.userKey, ...(principal.workspaceRole === 'guest' ? { guest: true } : {}) }
 }
 
 /**
@@ -1293,6 +1294,7 @@ async function acceptTriageEntryAsNewWorkItem(
       entryId: entry.id,
       occurredAt: now,
       transactItems: acceptance.transactItems,
+      origin: deriveTriageWorkItemOrigin(entry.source.kind, entry.requester.guest),
     },
   )
   // A replay is repaired from the row stored now instead of writing no relations, so it restores

@@ -855,10 +855,16 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
       'InvalidWorkItemActualDates',
       'InvalidWorkItemCompletionGateOverride',
       'InvalidWorkItemEffort',
+      'InvalidWorkItemDuplicateSource',
+      'InvalidWorkItemOriginReview',
       'InvalidWorkItemProgress',
     ].includes(error.code)
   ) {
     return c.json({ code: error.code, message: error.message }, 400)
+  }
+
+  if (error.code === 'WorkItemDuplicateSourceNotFound') {
+    return c.json({ code: error.code, message: error.message }, 404)
   }
 
   if (error.code === 'InvalidWorkItemQuery') {
@@ -953,7 +959,7 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
     }, 409)
   }
 
-  if (error.code === 'PlanningRevisionConflict') {
+  if (error.code === 'PlanningRevisionConflict' || error.code === 'WorkItemOriginNotExternal') {
     return c.json({ code: error.code, message: error.message }, 409)
   }
 
