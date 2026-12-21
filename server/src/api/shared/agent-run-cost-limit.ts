@@ -1736,6 +1736,22 @@ type OwingMarkPastCostLimitedList = {
 }
 
 /**
+ * Orders the marks past the cost-limited list's bound for one listing to authorize, starting at a random
+ * one and wrapping around (ADR 0149). A listing may stop after its first batch, so always starting at the
+ * same mark would let a run of marks the caller cannot view hold back every mark after them for good; a
+ * random start lets every listing reach a different part, so each owed announcement is reached in time.
+ *
+ * @param marks - Marks past the list's bound that still owe their announcement, in sort key order.
+ * @param random - Number in [0, 1) that picks the first mark.
+ * @returns The same marks, starting at the picked one.
+ */
+export function rotateOwingMarksPastCostLimitedList<T>(marks: readonly T[], random = Math.random()): T[] {
+  if (marks.length === 0) return []
+  const first = Math.min(marks.length - 1, Math.floor(random * marks.length))
+  return [...marks.slice(first), ...marks.slice(0, first)]
+}
+
+/**
  * Most announcements one cost-limited listing makes good on (ADR 0149). The listing reads every mark row
  * of the Team anyway, so it is the one ordinary Team activity that finds an owed announcement without
  * anybody touching the Work Item itself: once a mark is placed, agents skip the Work Item, its run is
@@ -1836,8 +1852,8 @@ async function listCostLimitedWorkItemIds(
   // The list stops at its bound, but an announcement owed past it must not wait for an operation on that
   // Work Item, so the marks the list left unchecked that still owe one, which are few, are handed back to
   // be authorized and announced once the answer is decided, where nothing they do can change it.
-  const owingPastList = marked.slice(start).flatMap(({ workItemId, generation, owes }) =>
-    owes === undefined ? [] : [{ workItemId, generation, owes }])
+  const owingPastList = rotateOwingMarksPastCostLimitedList(marked.slice(start).flatMap(({ workItemId, generation, owes }) =>
+    owes === undefined ? [] : [{ workItemId, generation, owes }]))
   return { workItemIds: visible.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS), owed, owingPastList }
 }
 
