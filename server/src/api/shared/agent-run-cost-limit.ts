@@ -1937,7 +1937,13 @@ async function announceOwedMarksOfCostLimitedListing(
     ) {
       const batch = owingPastList.slice(next, next + usageReadConcurrency)
       const allowed = await Promise.all(batch.map(async (row) =>
-        await readVisibleMarkedWorkItem(row.workItemId, row.generation).catch(() => undefined)))
+        await readVisibleMarkedWorkItem(row.workItemId, row.generation).catch((error: unknown) => {
+          // Only how the read failed is logged, never the error, which carries the Work Item it read.
+          console.warn('A Work Item past the cost-limited list could not be authorized for its owed notification.', {
+            correlationId, errorName: error instanceof Error ? error.name : typeof error,
+          })
+          return undefined
+        })))
       batch.forEach((row, index) => {
         const workItem = allowed[index]
         if (workItem === undefined || found.length >= room) return
