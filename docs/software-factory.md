@@ -29,7 +29,9 @@ Phase 1 の範囲は次の 5 つである。
   `repository_dispatch` を送るだけで、process は GitHub Actions が動かし、agent は同じ MCP で pull する。
 - lease 切れを理由にした自動再配車、自動完了、自動 cancel。停滞は人が判断する。
 - agent の成果物（PR、CI、レビュー結果）を mukuroji 自身が外部 provider から検証する Gate。
-  Phase 1 は agent の自己申告を保存し、GitHub adapter 実装後に検証を重ねる。
+  Phase 1 は agent の自己申告を保存し、GitHub adapter 実装後に検証を重ねる。報告された pull request の照会
+  （[ADR 0103](adr/0103-verify-reported-pull-requests.md)）と、それを使う完了 Gate の条件
+  （[ADR 0146](adr/0146-completion-gate-pull-request-conditions.md)）で入った。
 - stage 別 lead time（token / 費用の集計は後に [ADR 0061](adr/0061-agent-token-usage-over-otlp.md) で OpenTelemetry から受け取る形で追加した）。
 
 ## 前提
@@ -1298,8 +1300,9 @@ report row、Agent settings の row、GitHub Actions への受け渡しの row�
 
 - GitHub adapter を `ConnectorAdapter` 境界の後ろに実装し、report の `pull-request` artifact を
   external link と突き合わせて CI、レビュー、merge 状態を取り込む。
-- Work Item に Gate（CI、bot review、人の承認）を持たせ、`complete` 遷移の server 検証に
-  組み込む。既存の approval action を再利用する。
+- 完了 Gate（[Work Item configuration](work-item-configuration.md#完了-gate)）は、受け入れ条件・人の承認・
+  報告された pull request の merge・check・review を `complete` 遷移で server が検証する。bot review を review と
+  分けて扱うこと、branch protection が求める check と review の数を読むことは後で決める。
 - token 費用を analytics に追加し、stage 別 lead time と Run の成功 / 手戻り率（「期間サマリー」）を
   Analytics engine の metric と snapshot に統合する。
 - planner / implementer / reviewer の役割（`role`）を Run に持たせる。Run の連鎖は、`paused` の Run を

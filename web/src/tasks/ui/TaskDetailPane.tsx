@@ -1209,6 +1209,11 @@ export function TaskDetailPane({
           ? { overrideFormId: editorFormId }
           : {})}
         policy={resolvedConfiguration?.completionGate}
+        pullRequestSource={{
+          accessToken: softwareFactoryEnabled ? accessToken : undefined,
+          teamId: (issue ?? currentTask).teamId,
+          workItemId: (issue ?? currentTask).id,
+        }}
       />
     </>
   )

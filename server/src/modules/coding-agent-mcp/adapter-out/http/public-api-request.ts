@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AGENT_RUN_PROBLEM_REASONS } from '@mukuroji/contracts'
+import { AGENT_RUN_PROBLEM_REASONS, WORK_ITEM_COMPLETION_GATE_CONDITIONS } from '@mukuroji/contracts'
 import type { AgentPage } from '../../application/work-item-api'
 import { AgentTaskError } from '../../application/work-item-api'
 
@@ -7,7 +7,9 @@ const problemSchema = z.object({
   status: z.number().int(), code: z.string(), retryable: z.boolean(),
   // A workflow rule rejection lists every unmet rule: one actor rule, two built-in fields, and up to
   // 64 custom fields. The 64 KiB body limit still bounds the whole problem.
-  errors: z.array(z.object({ code: z.string(), pointer: z.string().max(300).optional() })).max(100).optional(),
+  errors: z.array(z.object({
+    code: z.string(), pointer: z.string().max(300).optional(), message: z.string().max(1000).optional(),
+  })).max(100).optional(),
 })
 
 /** Field pointers a workflow status can require; only these are forwarded, never remote text. */
@@ -28,6 +30,24 @@ function describeWorkflowRuleProblem(errors: readonly { code: string, pointer?: 
     .map((error) => error.pointer)
   if (fields.length === 0) return undefined
   return `The target status requires fields that are empty: ${fields.join(', ')}. Fill them with update_task (or ask the user) and change the status again with a new idempotencyKey.`
+}
+/**
+ * Builds safe guidance for a completion the Team's completion Gate rejected. Each unmet condition
+ * is one `gate_not_satisfied` entry whose message starts with the condition ID; only IDs this client
+ * knows are forwarded, never the remote message text.
+ *
+ * @param errors - Problem violations, already bounded by the schema.
+ * @returns Guidance, or `undefined` when no Gate rejection was reported.
+ */
+function describeCompletionGateProblem(errors: readonly { code: string, message?: string }[] | undefined) {
+  const gateErrors = (errors ?? []).filter((error) => error.code === 'gate_not_satisfied')
+  if (gateErrors.length === 0) return undefined
+  const conditions = [...new Set(gateErrors.flatMap((error) => {
+    const id = error.message?.split(':', 1)[0]
+    return WORK_ITEM_COMPLETION_GATE_CONDITIONS.find((condition) => condition === id) ?? []
+  }))]
+  const unmet = conditions.length > 0 ? ` Unmet or unverifiable conditions: ${conditions.join(', ')}.` : ''
+  return `The Team's completion Gate rejected completing this task.${unmet} Tell the user which conditions are unmet instead of retrying, and never try to get around the Gate; read get_task for the current Gate status.`
 }
 /** Safe guidance for Agent Run fence reasons; remote detail text is never forwarded. */
 const reasonMessages: Record<(typeof AGENT_RUN_PROBLEM_REASONS)[number], string> = {
@@ -90,7 +110,7 @@ async function readProblem(response: Response, deadline: AbortSignal) {
     const parsed = problemSchema.safeParse(JSON.parse(await readBody(response, 64 * 1024)))
     if (!parsed.success || parsed.data.status !== response.status) return undefined
     const reason = AGENT_RUN_PROBLEM_REASONS.find((candidate) => parsed.data.errors?.some((error) => error.code === candidate))
-    const workflowRule = describeWorkflowRuleProblem(parsed.data.errors)
+    const workflowRule = describeWorkflowRuleProblem(parsed.data.errors) ?? describeCompletionGateProblem(parsed.data.errors)
     return {
       idempotencyConflict: response.status === 409 && parsed.data.code === 'idempotency_conflict',
       retryable: parsed.data.retryable,

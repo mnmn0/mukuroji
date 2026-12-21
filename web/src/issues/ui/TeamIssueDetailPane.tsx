@@ -1014,6 +1014,11 @@ function IssueDetailContent({
         approvalSummary={issue.approvalSummary}
         locale={locale}
         policy={configuration?.completionGate}
+        pullRequestSource={{
+          accessToken: softwareFactoryEnabled ? accessToken : undefined,
+          teamId: issue.teamId,
+          workItemId: issue.id,
+        }}
       />
     </>
   )

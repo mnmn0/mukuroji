@@ -5678,7 +5678,7 @@
             "type": "string"
           },
           "workflowStatusId": {
-            "description": "Target workflow status. Moving into a `completed` category status is checked against the Team's completion Gate; while a required condition is unmet the request fails with `409 conflict` and one `errors[]` entry per unmet condition, each with `code: gate_not_satisfied` and a message that starts with the condition (`acceptance-criteria`, `no-pending-approvals`, or `human-approval`). Marks sent with `acceptanceCriteriaMarks` in the same request count.",
+            "description": "Target workflow status. Moving into a `completed` category status is checked against the Team's completion Gate; while a required condition is unmet the request fails with `409 conflict` and one `errors[]` entry per unmet condition, each with `code: gate_not_satisfied` and a message that starts with the condition (`acceptance-criteria`, `no-pending-approvals`, `human-approval`, `pull-requests-merged`, `pull-request-checks`, or `pull-request-reviews`). Marks sent with `acceptanceCriteriaMarks` in the same request count.",
             "type": "string"
           }
         },
@@ -6222,11 +6222,14 @@
         "description": "One completion Gate condition with whether the Work Item meets it. New condition values may be added later; clients should show an unknown condition by its message.",
         "properties": {
           "condition": {
-            "description": "acceptance-criteria: every acceptance criterion is satisfied. no-pending-approvals: no approval is pending or has changes requested. human-approval: at least one approval is approved.",
+            "description": "acceptance-criteria: every acceptance criterion is satisfied. no-pending-approvals: no approval is pending or has changes requested. human-approval: at least one approval is approved. pull-requests-merged: no reported pull request is still open, and one was merged when any was reported. pull-request-checks: every reported pull request that is open or merged has successful checks. pull-request-reviews: every reported pull request that is open or merged is approved. The pull request conditions are unavailable while a reported pull request cannot be verified through the Workspace's connector.",
             "enum": [
               "acceptance-criteria",
               "no-pending-approvals",
-              "human-approval"
+              "human-approval",
+              "pull-requests-merged",
+              "pull-request-checks",
+              "pull-request-reviews"
             ],
             "type": "string"
           },

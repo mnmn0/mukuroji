@@ -176,11 +176,29 @@ export async function listWorkItemArtifactStatuses(
   const items = isRecord(data) && Array.isArray(data.items) ? data.items.map(readAgentRunArtifactStatus) : undefined
   const statuses = items?.filter((item): item is AgentRunArtifactStatus => item !== undefined)
   if (!isRecord(data) || data.teamId !== teamId || data.workItemId !== workItemId || !items || !statuses ||
-      statuses.length !== items.length || (data.incomplete !== undefined && data.incomplete !== true)) {
+      statuses.length !== items.length || (data.incomplete !== undefined && data.incomplete !== true) ||
+      (data.unrecognizedCount !== undefined && !isPositiveInteger(data.unrecognizedCount))) {
     throw new WorkItemConfigurationApiError(502, 'Artifact statuses returned an unexpected response.')
   }
-  // The server sets incomplete when it stopped reading older reports, so some links have no status.
-  return data.incomplete === true ? { teamId, workItemId, items: statuses, incomplete: true } : { teamId, workItemId, items: statuses }
+  return {
+    teamId,
+    workItemId,
+    items: statuses,
+    // The server sets incomplete when it stopped reading older reports, so some links have no status.
+    ...(data.incomplete === true ? { incomplete: true as const } : {}),
+    // Pull request links on hosts Mukuroji cannot read keep the completion Gate's conditions unavailable.
+    ...(typeof data.unrecognizedCount === 'number' ? { unrecognizedCount: data.unrecognizedCount } : {}),
+  }
+}
+
+/**
+ * Checks for a whole number of at least one.
+ *
+ * @param value - Untrusted value.
+ * @returns True for a positive safe integer.
+ */
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
 }
 
 /**

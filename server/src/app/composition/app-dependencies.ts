@@ -58,7 +58,13 @@ import type {
   NotificationDestinationSecrets,
   NotificationDestinationTestSender,
 } from '../../modules/notifications/application/notification-destinations'
-import type { AgentRunArtifactStatusStore, AgentRunStore, AgentRunUsageStore, AgentTelemetryAnalyticsSink } from '../../modules/agent-runs'
+import type {
+  AgentRunArtifactStatusStore,
+  AgentRunStore,
+  AgentRunUsageStore,
+  AgentTelemetryAnalyticsSink,
+  PullRequestStatusReader,
+} from '../../modules/agent-runs'
 import type { NotificationClient } from '../../modules/notifications/notifications'
 import type { PlanningClient } from '../../modules/planning/planning'
 import type { CycleScheduleBaselineStore } from '../../modules/planning'
@@ -223,6 +229,8 @@ export interface WorkItemDependencies {
   agentTelemetryAnalytics: AgentTelemetryAnalyticsSink
   /** Provides the stored verification of pull requests reported by Agent Runs (ADR 0103). */
   agentRunArtifactStatuses: AgentRunArtifactStatusStore
+  /** Reads a reported pull request through the Workspace's connectors (ADR 0103, ADR 0146). */
+  pullRequestStatusReader: PullRequestStatusReader
   /** Provides Focus policy and recipient snooze persistence. */
   focusState: FocusStateClient
   /** Provides Workspace search persistence. */
