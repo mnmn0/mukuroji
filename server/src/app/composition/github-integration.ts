@@ -13,12 +13,14 @@ import {
   createGitHubSyncQueueHandler,
   DynamoDbGitHubIntegrationStore,
   DynamoDbGitHubNotificationSink,
+  GitHubActionsOidcTokenVerifier,
   GitHubAppHttpGateway,
   GitHubIntegrationError,
   InMemoryGitHubIntegrationStore,
   InMemoryGitHubNotificationSink,
   InMemoryGitHubSyncQueue,
   SqsGitHubSyncQueue,
+  type GitHubActionsTokenVerifier,
   type GitHubActivityGateway,
   type GitHubActivityStore,
   type GitHubAppCredentialSource,
@@ -41,6 +43,8 @@ export type GitHubIntegrationDependencies = {
   gateway: GitHubAppGateway
   /** Sends the `repository_dispatch` that hands a Work Item to a GitHub Actions agent (ADR 0147). */
   dispatcher: GitHubRepositoryDispatcher
+  /** Verifies the OIDC token a dispatched workflow exchanges for the agent's credential (ADR 0147). */
+  actionsTokens: GitHubActionsTokenVerifier
   /** Sync job queue. */
   queue: GitHubSyncQueue
   /** Ingested copies of GitHub items and the GitHub reads behind them (ADR 0112). */
@@ -85,6 +89,7 @@ export function createProductionGitHubIntegrationDependencies(): GitHubIntegrati
     credentials,
     gateway,
     dispatcher: gateway,
+    actionsTokens: new GitHubActionsOidcTokenVerifier(),
     queue: queueUrl ? new SqsGitHubSyncQueue(createSqsClient(), queueUrl) : unavailableQueue,
     activity: { store: new DynamoDbGitHubActivityStore(tableName, client, createActiveTenantWriteCheck()), gateway, clock: () => new Date() },
   }
@@ -118,6 +123,7 @@ export function createTestGitHubIntegrationDependencies(): GitHubIntegrationDepe
     credentials,
     gateway,
     dispatcher: gateway,
+    actionsTokens: new GitHubActionsOidcTokenVerifier(),
     queue: new InMemoryGitHubSyncQueue(),
     activity: {
       store: InMemoryGitHubActivityStore.forLinks(store),

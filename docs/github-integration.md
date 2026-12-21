@@ -73,6 +73,12 @@ deploy する人（Shinji）が1回だけ行います。
   レビュー依頼は通知しません。取りこぼした新しい pull request の通知は再送でだけ戻りますが、再送より先に reconcile が
   その pull request を保存していると、同じレビュー依頼は変化にならず通知されません。その場合は GitHub で確かめて
   reviewer に直接知らせてください。
+- `POST /api/integrations/github/agent-token`：Work Item を渡された GitHub Actions の workflow が、Actions の OIDC token
+  （`aud` はアプリの origin）と `{ teamId, dispatchId }` を dispatcher の個人 API key（6 時間）と MCP の設定に 1 回だけ引き換えます
+  （[Software factory](software-factory.md#github-actions-の-agent-への受け渡し)、[ADR 0147](adr/0147-dispatch-work-items-to-github-actions-agents.md)）。
+  署名の鍵は GitHub の JWKS（`https://token.actions.githubusercontent.com/.well-known/jwks`）から読むので、API の Lambda は
+  GitHub へ HTTPS で出られる必要があります。未設定は `404`、Software factory を外した deploy は `503`、token や dispatch が
+  合わなければ一律に `401` です。
 - job は ID だけを持ちます。worker（`GitHubSyncFunction`）は link と installation が一致するときだけ、
   GraphQL で今の状態を読み直し、`syncedAt` が新しいときだけ snapshot を上書きします。
   - pull request 系の event：その番号を読む
