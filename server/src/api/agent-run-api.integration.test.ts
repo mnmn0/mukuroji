@@ -57,7 +57,7 @@ import {
   fitCostLimitedWorkItemIds,
   listCostLimitedWorkItemIdsForAgents,
   markWorkItemAgentCostLimitWhenReached,
-  rotateOwingMarksPastCostLimitedList,
+  rotateOwingMarksOfCostLimitedListing,
   WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES,
   WORK_ITEM_AGENT_COST_MAX_RUNS,
   WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
@@ -7867,17 +7867,144 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
-  test('starts the marks past the cost-limited list at a different one per listing, so hidden marks hold none back (ADR 0149)', () => {
-    // A listing whose wait is spent reads only its first batch, so a fixed start behind a run of marks the
-    // caller cannot view would never reach the marks after them; a random start reaches each of them.
+  test('starts the owed announcements of a cost-limited listing at a different mark per listing, so none holds the others back (ADR 0149)', () => {
+    // A listing takes only the first few marks, so a fixed start behind marks the caller cannot view, or
+    // whose announcement keeps failing, would never reach the marks after them; a random start reaches each.
     const marks = ['hidden-1', 'hidden-2', 'visible']
-    expect(rotateOwingMarksPastCostLimitedList(marks, 0)).toEqual(marks)
-    expect(rotateOwingMarksPastCostLimitedList(marks, 0.5)).toEqual(['hidden-2', 'visible', 'hidden-1'])
-    expect(rotateOwingMarksPastCostLimitedList(marks, 0.999)).toEqual(['visible', 'hidden-1', 'hidden-2'])
-    expect(rotateOwingMarksPastCostLimitedList([], 0.5)).toEqual([])
+    expect(rotateOwingMarksOfCostLimitedListing(marks, 0)).toEqual(marks)
+    expect(rotateOwingMarksOfCostLimitedListing(marks, 0.5)).toEqual(['hidden-2', 'visible', 'hidden-1'])
+    expect(rotateOwingMarksOfCostLimitedListing(marks, 0.999)).toEqual(['visible', 'hidden-1', 'hidden-2'])
+    expect(rotateOwingMarksOfCostLimitedListing([], 0.5)).toEqual([])
     for (let index = 0; index < marks.length; index += 1) {
-      expect(rotateOwingMarksPastCostLimitedList(marks, index / marks.length)[0]).toBe(marks[index])
+      expect(rotateOwingMarksOfCostLimitedListing(marks, index / marks.length)[0]).toBe(marks[index])
     }
+  })
+
+  test('announces an owed mark behind two whose announcements keep failing, on the list or past its bound (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const announcements = captureCostLimitAnnouncements(store)
+      const announce = store.announceWorkItemCostLimitMark.bind(store)
+      const attempts: string[] = []
+      /**
+       * Fails for the first two marks however often they are tried.
+       *
+       * @param args - Mark the announcement stands for, with the writes it commits.
+       * @returns How the write of any other mark ended.
+       */
+      store.announceWorkItemCostLimitMark = async (...args: Parameters<typeof announce>) => {
+        attempts.push(args[2])
+        if (args[2] === 'task-00000' || args[2] === 'task-00001') throw new Error('The announcement cannot be written.')
+        return await announce(...args)
+      }
+      // The first three marks and the one past the list's bound still owe their announcement.
+      const ids = Array.from({ length: WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + 1 }, (_, index) => `task-${String(index).padStart(5, '0')}`)
+      const pastBound = ids[ids.length - 1] ?? ''
+      for (const [index, workItemId] of ids.entries()) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', workItemId, workItemGeneration, undefined, 'refero', 5_000_000, new Date(),
+          undefined, [], [], index < 3 || workItemId === pastBound,
+        )
+      }
+      /**
+       * Lists the cost-limited Work Items from a chosen start, with its warnings kept out of the output.
+       *
+       * @param random - Number in [0, 1) that picks the owed announcement to start at.
+       * @returns The marks whose announcement this listing tried.
+       */
+      const attemptedFrom = async (random: number) => {
+        attempts.length = 0
+        const originalWarn = console.warn
+        console.warn = () => undefined
+        try {
+          expect(await runWithTestAppDependencies(() => listCostLimitedWorkItemIdsForAgents(
+            workspaceId, 'core-team', settings,
+            async () => ({ projectId: 'refero', assigneeUserId: 'demo@example.com' }), undefined, undefined, random,
+          ))).toEqual(ids.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS))
+        } finally {
+          console.warn = originalWarn
+        }
+        return [...attempts]
+      }
+
+      // Starting at the first mark spends the whole bound on the two that fail.
+      expect(await attemptedFrom(0)).toEqual(['task-00000', 'task-00001'])
+      expect(announcements).toEqual([])
+      // The unread mark past the bound keeps its turn ahead of the authorized ones after it.
+      expect(await attemptedFrom(0.75)).toEqual(expect.arrayContaining(['task-00000', pastBound]))
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ metadata: { issueId: pastBound } })
+      // Three marks owe one now, and a start at the second reaches the third.
+      expect(await attemptedFrom(0.5)).toEqual(['task-00001', 'task-00002'])
+      expect(announcements).toHaveLength(2)
+      expect(announcements[1]).toMatchObject({ metadata: { issueId: 'task-00002' } })
+    })
+  })
+
+  test('announces a mark past the cost-limited list without waiting for the slow authorization of another, within the bound (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const announcements = captureCostLimitAnnouncements(store)
+      const announce = store.announceWorkItemCostLimitMark.bind(store)
+      const announced = Promise.withResolvers<void>()
+      /**
+       * Announces the mark and tells the test once it was written.
+       *
+       * @param args - Mark the announcement stands for, with the writes it commits.
+       * @returns How the write ended.
+       */
+      store.announceWorkItemCostLimitMark = async (...args: Parameters<typeof announce>) => {
+        const written = await announce(...args)
+        announced.resolve()
+        return written
+      }
+      const ids = Array.from({ length: WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + 4 }, (_, index) => `task-${String(index).padStart(5, '0')}`)
+      const [slow, failing, ...rest] = ids.slice(WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
+      for (const [index, workItemId] of ids.entries()) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', workItemId, workItemGeneration, undefined, 'refero', 5_000_000, new Date(),
+          undefined, [], [], index >= WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
+        )
+      }
+      const slowRead = Promise.withResolvers<void>()
+      /**
+       * Holds back the read of one mark past the bound until the test lets it through, and fails another.
+       *
+       * @param workItemId - Marked Work Item.
+       * @returns The Work Item as the caller sees it.
+       */
+      const readVisible = async (workItemId: string) => {
+        if (workItemId === slow) await slowRead.promise
+        if (workItemId === failing) throw new Error('The Work Item cannot be read.')
+        return { projectId: 'refero', assigneeUserId: 'demo@example.com' }
+      }
+      const originalWarn = console.warn
+      console.warn = () => undefined
+      try {
+        const listing = runWithTestAppDependencies(() => listCostLimitedWorkItemIdsForAgents(
+          workspaceId, 'core-team', settings, readVisible, 60_000, undefined, 0,
+        ))
+        // The slow read is let through only once another mark was announced, so an announcement that
+        // waited for it would leave this wait to the listing's own horizon and find nothing written.
+        await Promise.race([announced.promise, listing])
+        expect(announcements.length).toBeGreaterThan(0)
+        slowRead.resolve()
+        expect(await listing).toEqual(ids.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS))
+      } finally {
+        slowRead.resolve()
+        console.warn = originalWarn
+      }
+      // The two authorized first took the listing's room, so the slow one waits for a later listing.
+      expect(announcements).toHaveLength(WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS)
+      for (const workItemId of rest) {
+        expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', workItemId)).not.toHaveProperty('announcementPending')
+      }
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', slow ?? '')).toMatchObject({ announcementPending: true })
+    })
   })
 
   test('holds back the announcement while the limit is above the mark and sends it once the mark is back in effect (ADR 0149)', async () => {
