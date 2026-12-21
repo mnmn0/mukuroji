@@ -2600,6 +2600,8 @@ test('recovers an automation Work Item update only from its deterministic audit 
           auditContext,
         ]: Parameters<TestTeamIssuesClient['updateTeamIssue']>) {
           if (!auditContext) throw new Error('Automation mutation audit context is required.')
+          // A rule's text change drops an earlier check of external text (ADR 0148).
+          expect(input.textSource).toBe('credential')
           const beforeRevision = currentIssue.revision
           const afterRevision = beforeRevision + 1
           currentIssue = {

@@ -73,6 +73,8 @@ const suggestedTargets = new Map<string, string>([
   ['relations', 'relations'],
   ['contributors', 'contributors'],
   ['acceptancecriteria', 'acceptanceCriteria'],
+  ['origin.kind', 'origin.kind'],
+  ['origin.channel', 'origin.channel'],
 ])
 
 /**
@@ -241,6 +243,11 @@ function readJsonHeaders(text: string) {
       // Custom field values are mapped one field at a time, as the CSV columns are.
       if (key === 'customFieldValues' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
         for (const fieldId of Object.keys(value)) headers.add(`customFieldValues.${fieldId}`)
+        continue
+      }
+      // The origin is mapped as its kind and channel, as the CSV export writes them.
+      if (key === 'origin' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+        for (const field of ['kind', 'channel']) if (Object.hasOwn(value, field)) headers.add(`origin.${field}`)
         continue
       }
       headers.add(key)

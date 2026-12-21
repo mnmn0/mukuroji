@@ -29,6 +29,7 @@ const blockReasonKeys: Record<AgentReadyBlockReason, MessageKey> = {
   started: 'agents.handoff.ready.blocked.started',
   activeRun: 'agents.handoff.ready.blocked.activeRun',
   noAcceptanceCriteria: 'agents.handoff.ready.blocked.noAcceptanceCriteria',
+  originUnreviewed: 'agents.handoff.ready.blocked.originUnreviewed',
   noTransition: 'agents.handoff.ready.blocked.noTransition',
 }
 
