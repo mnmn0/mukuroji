@@ -7841,6 +7841,31 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
+  test('makes good on an owed announcement of a mark past the bound of the cost-limited list (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const announcements = captureCostLimitAnnouncements(store)
+      // Every mark before the last has been announced; only the one past the list's bound still owes it.
+      const marks = WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + 1
+      const ids = Array.from({ length: marks }, (_, index) => `task-${String(index).padStart(5, '0')}`)
+      for (const [index, workItemId] of ids.entries()) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', workItemId, workItemGeneration, undefined, 'refero', 5_000_000, new Date(),
+          undefined, [], [], index === marks - 1,
+        )
+      }
+
+      // The list keeps its bound, and the mark past it is announced anyway, once.
+      expect(await costLimitedWorkItemIds()).toEqual(ids.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS))
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ metadata: { issueId: ids[marks - 1] } })
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', ids[marks - 1] ?? '')).not.toHaveProperty('announcementPending')
+      await costLimitedWorkItemIds()
+      expect(announcements).toHaveLength(1)
+    })
+  })
+
   test('holds back the announcement while the limit is above the mark and sends it once the mark is back in effect (ADR 0149)', async () => {
     await withAuditTable(async () => {
       const { store } = await configureSpentWorkItem(5_000_000, 'started')
