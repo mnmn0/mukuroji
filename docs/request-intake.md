@@ -78,6 +78,10 @@ Email ingestion は既存 submission の reply thread 専用であり、宛先�
 Triage の `accept/create` action は saved routing と operator override を組み合わせ、current
 Team directory、Project access、active assignee、workflow、custom field validation を再実行する。
 Work Item は `sourceTriageEntryId` を保持し、Form source では従来の `sourceRequestId` も保持する。
+Work Item は Entry の source と requester から決めた本文の出どころ `origin` も保持する（公開 link の Form、Workspace guest が
+signed-in で送った Form、email は `external-request`、chat・webhook・agent-run は `imported`、member が signed-in で送った Form と manual handoff は `member`）。社外の出どころは
+Public API と MCP の `get_task` に出て、Team の Agent settings `requireOriginReview` が on なら、人が Web で確かめるまで
+agent は着手できない（[ADR 0148](adr/0148-work-item-origin-and-review.md)）。
 
 Work Item row、specialized event、generic audit event、configuration/authorization guards、Triage の
 `accepted` state、source association、operation receipt、Form submission の `converted` status と pointer は

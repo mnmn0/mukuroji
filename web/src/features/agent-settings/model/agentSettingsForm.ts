@@ -40,6 +40,8 @@ export type AgentSettingsDraft = {
   requireAcceptanceCriteria: boolean
   /** Custom field that holds acceptance criteria; empty means none. */
   acceptanceCriteriaFieldId: string
+  /** Whether Work Items with external text are ready only after a person checked it. */
+  requireOriginReview: boolean
   /** Team brief in Markdown; blank means none. */
   brief: string
   /** Project briefs in Markdown keyed by Project ID; blank entries are not saved. */
@@ -142,6 +144,7 @@ export function createAgentSettingsDraft(settings: AgentSettings): AgentSettings
     resumableStatusIds: [...settings.resumableStatusIds],
     requireAcceptanceCriteria: settings.requireAcceptanceCriteria,
     acceptanceCriteriaFieldId: settings.acceptanceCriteriaFieldId ?? '',
+    requireOriginReview: settings.requireOriginReview,
     brief: settings.brief ?? '',
     projectBriefs: { ...settings.projectBriefs },
     fileFailedRunsToTriage: settings.fileFailedRunsToTriage,
@@ -282,6 +285,7 @@ export function createUpdateAgentSettingsRequest(
     resumableStatusIds: [...new Set(draft.resumableStatusIds)],
     requireAcceptanceCriteria: draft.requireAcceptanceCriteria,
     ...(draft.acceptanceCriteriaFieldId === '' ? {} : { acceptanceCriteriaFieldId: draft.acceptanceCriteriaFieldId }),
+    requireOriginReview: draft.requireOriginReview,
     ...(isBlank(draft.brief) ? {} : { brief: draft.brief }),
     projectBriefs,
     fileFailedRunsToTriage: draft.fileFailedRunsToTriage,
@@ -600,6 +604,7 @@ function createDraftComparisonKey(draft: AgentSettingsDraft): string {
     readArtifactRepositoryLines(draft.artifactRepositories),
     readWorkItemCostLimitComparisonValue(draft.workItemCostLimitUsd),
     draft.acceptanceCriteriaFieldId,
+    draft.requireOriginReview,
     isBlank(draft.brief) ? '' : draft.brief,
     Object.entries(draft.projectBriefs)
       .filter(([, brief]) => !isBlank(brief))

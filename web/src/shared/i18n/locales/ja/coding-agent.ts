@@ -23,6 +23,7 @@ export const codingAgentMessages = {
   'agents.handoff.ready.blocked.started': 'タスクは作業中です。',
   'agents.handoff.ready.blocked.activeRun': 'エージェントの Run が作業中です。',
   'agents.handoff.ready.blocked.noAcceptanceCriteria': 'エージェント設定で受け入れ条件が必須ですが、未設定です。',
+  'agents.handoff.ready.blocked.originUnreviewed': '社外から来た本文を、まだ誰も確かめていません。上の「本文を確かめた」で記録してください。',
   'agents.handoff.ready.blocked.noTransition': '今の状態から、エージェント設定の Ready status へ移せる遷移がありません。',
   'agents.handoff.ready.blockedByNote': 'blocker（blockedBy）の関係が {count} 件あります。そのうち完了していない blocker が残っている間は、get_next_task の候補になりません。',
   'agents.handoff.github.title': 'GitHub Actions の agent',

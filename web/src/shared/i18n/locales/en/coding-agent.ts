@@ -23,6 +23,7 @@ export const codingAgentMessages = {
   'agents.handoff.ready.blocked.started': 'The task is in progress.',
   'agents.handoff.ready.blocked.activeRun': 'An agent run is working on it.',
   'agents.handoff.ready.blocked.noAcceptanceCriteria': 'Agent settings require acceptance criteria, and the task has none.',
+  'agents.handoff.ready.blocked.originUnreviewed': 'Nobody has checked the text that came from outside the Workspace yet. Record the check with "Text checked" above.',
   'agents.handoff.ready.blocked.noTransition': 'No workflow transition leads from the current status to a Ready status in Agent settings.',
   'agents.handoff.ready.blockedByNote': 'The task has {count} blockedBy relations. While any of those blockers is not completed, it is not a get_next_task candidate.',
   'agents.handoff.github.title': 'GitHub Actions agent',

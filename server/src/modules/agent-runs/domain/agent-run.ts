@@ -655,6 +655,7 @@ export function createDefaultAgentSettings(teamId: string): AgentSettings {
     readyStatusIds: [],
     resumableStatusIds: [],
     requireAcceptanceCriteria: false,
+    requireOriginReview: false,
     projectBriefs: {},
     fileFailedRunsToTriage: false,
     fileStalledRunsToTriage: false,
@@ -804,14 +805,14 @@ export function readUpdateAgentSettingsRequest(
     value,
     [
       'expectedRevision', 'leaseMinutes', 'allowTakeoverAfterLeaseExpiry', 'readyStatusIds', 'resumableStatusIds',
-      'requireAcceptanceCriteria', 'acceptanceCriteriaFieldId', 'brief', 'projectBriefs',
+      'requireAcceptanceCriteria', 'acceptanceCriteriaFieldId', 'requireOriginReview', 'brief', 'projectBriefs',
       'fileFailedRunsToTriage', 'fileStalledRunsToTriage', 'notifyAssigneeOfRunEvents', 'acceptNewRuns', 'artifactRepositories',
       'workItemCostLimitMicroUsd',
     ],
     'Agent settings',
   )
   const leaseMinutes = readLeaseAndTakeover(value)
-  for (const field of ['fileFailedRunsToTriage', 'fileStalledRunsToTriage', 'notifyAssigneeOfRunEvents', 'acceptNewRuns'] as const) {
+  for (const field of ['fileFailedRunsToTriage', 'fileStalledRunsToTriage', 'notifyAssigneeOfRunEvents', 'acceptNewRuns', 'requireOriginReview'] as const) {
     if (value[field] !== undefined && typeof value[field] !== 'boolean') {
       throw new AgentRunError('validation_failed', `${field} must be a boolean.`, { pointer: `/${field}` })
     }
@@ -844,6 +845,7 @@ export function readUpdateAgentSettingsRequest(
     resumableStatusIds: readStatusIds(value.resumableStatusIds, 'resumableStatusIds', AGENT_SETTINGS_MAX_RESUMABLE_STATUSES),
     requireAcceptanceCriteria: value.requireAcceptanceCriteria === true,
     ...(acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId }),
+    requireOriginReview: value.requireOriginReview === true,
     ...(brief === undefined ? {} : { brief }),
     projectBriefs,
     fileFailedRunsToTriage: value.fileFailedRunsToTriage === true,
@@ -927,6 +929,8 @@ export type ValidatedAgentSettingsUpdate = Omit<UpdateAgentSettingsRequest, 'wor
   resumableStatusIds: string[]
   /** Whether only Work Items with acceptance criteria are ready. */
   requireAcceptanceCriteria: boolean
+  /** Whether Work Items with external, unchecked text are not ready. */
+  requireOriginReview: boolean
   /** Non-empty briefs per Project ID. */
   projectBriefs: Record<string, string>
   /** Whether failed runs are filed to Triage. */
@@ -979,6 +983,7 @@ export function createSavedAgentSettings(
     resumableStatusIds: [...update.resumableStatusIds],
     requireAcceptanceCriteria: update.requireAcceptanceCriteria,
     ...(update.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: update.acceptanceCriteriaFieldId }),
+    requireOriginReview: update.requireOriginReview,
     ...(update.brief === undefined ? {} : { brief: update.brief }),
     projectBriefs: { ...update.projectBriefs },
     fileFailedRunsToTriage: update.fileFailedRunsToTriage,

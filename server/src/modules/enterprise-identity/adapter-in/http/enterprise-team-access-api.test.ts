@@ -717,7 +717,7 @@ test('offers Agent settings changes to a Team teams.manage grant that reads thro
     const save = await app.request('/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { Authorization: manager, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(save.status).toBe(200)
 
@@ -742,7 +742,7 @@ test('offers Agent settings changes to a Project-scoped teams.manage grant, like
     const save = await app.request('/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { Authorization: manager, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(save.status).toBe(200)
   })

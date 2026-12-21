@@ -5,6 +5,7 @@ import {
   type CustomFieldValue,
   type WorkflowStatusDefinition,
   type WorkItemConfiguration,
+  type WorkItemOrigin,
   type WorkflowTransitionActorRole,
 } from '@mukuroji/contracts'
 import { resolveAgentReadyTransition } from '../../work-items/model/agentReadyTransition'
@@ -21,6 +22,8 @@ export type TriageAgentBlockReason =
   | 'notAcceptingRuns'
   /** The Team requires acceptance criteria and the draft has none. */
   | 'noAcceptanceCriteria'
+  /** The Team keeps agents off external text until a person checks it, and the request came from outside. */
+  | 'originUnreviewed'
   /** The type's initial status is not a backlog or unstarted status. */
   | 'initialStatusNotCandidate'
   /** No workflow transition leads from the initial status to a Ready status. */
@@ -66,7 +69,10 @@ export type TriageAgentDelegation =
 /** Inputs for {@link resolveTriageAgentDelegation}. */
 export type TriageAgentDelegationInput = {
   /** Team Agent settings. */
-  settings: Pick<AgentSettings, 'acceptNewRuns' | 'readyStatusIds' | 'requireAcceptanceCriteria' | 'acceptanceCriteriaFieldId'>
+  settings: Pick<
+    AgentSettings,
+    'acceptNewRuns' | 'readyStatusIds' | 'requireAcceptanceCriteria' | 'acceptanceCriteriaFieldId' | 'requireOriginReview'
+  >
   /** Team Work Item configuration. */
   configuration: WorkItemConfiguration
   /** Work Item Type chosen in the 起票 form. */
@@ -81,13 +87,16 @@ export type TriageAgentDelegationInput = {
   acceptanceCriteria: readonly string[]
   /** Custom field values the form starts with; the Team's criteria field may hold criteria. */
   customFieldValues: Readonly<Record<string, CustomFieldValue | null>>
+  /** Origin the new Work Item gets from the request, without a check; absent means a member wrote it. */
+  origin?: WorkItemOrigin
 }
 
 /**
  * Decides whether the Work Item a 起票 form would create can go to an agent, and why not.
  *
  * It applies the `get_next_task` checks that need no hidden data to the Work Item as it would be
- * created: the status it starts in (the form's routed status or the type's initial status), the Team's Ready statuses, required acceptance criteria, and
+ * created: the status it starts in (the form's routed status or the type's initial status), the Team's Ready statuses, required acceptance criteria, the
+ * check of external text (a request from outside is never checked when the Work Item is created), and
  * whether the Team accepts new runs. A Ready status reached by a move must also find the fields it
  * requires filled, since the server refuses the move otherwise; only a converted form request starts
  * with a due date.
@@ -101,6 +110,7 @@ export function resolveTriageAgentDelegation({
   configuration,
   customFieldValues,
   hasDueDate = false,
+  origin,
   projectId,
   routedWorkflowStatusId,
   settings,
@@ -120,6 +130,7 @@ export function resolveTriageAgentDelegation({
       customFieldValues: Object.fromEntries(
         Object.entries(customFieldValues).filter((entry): entry is [string, CustomFieldValue] => entry[1] !== null),
       ),
+      ...(origin ? { origin } : {}),
     },
     settings,
     configuration,
@@ -127,7 +138,7 @@ export function resolveTriageAgentDelegation({
   })
   if (transition.kind === 'blocked') {
     for (const reason of transition.reasons) {
-      if (reason === 'noAcceptanceCriteria' || reason === 'noTransition') reasons.push(reason)
+      if (reason === 'noAcceptanceCriteria' || reason === 'originUnreviewed' || reason === 'noTransition') reasons.push(reason)
       else if (!reasons.includes('initialStatusNotCandidate')) reasons.push('initialStatusNotCandidate')
     }
   }

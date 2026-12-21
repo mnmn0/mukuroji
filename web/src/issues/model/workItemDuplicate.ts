@@ -6,6 +6,7 @@ import {
   type CustomFieldDefinition,
   type CustomFieldValue,
   type WorkItemContributorAssignmentCreateInput,
+  type WorkItemDuplicateSource,
   type WorkItemPriority,
 } from '@mukuroji/contracts'
 import type { TeamIssue } from '../api'
@@ -25,6 +26,11 @@ export type WorkItemDuplicateDraft = {
    * keys the panel so a new source resets the form.
    */
   sourceWorkItemId: string
+  /**
+   * Source the create names when its text came from outside the Workspace, so the server keeps that
+   * origin on the copy (ADR 0148); absent for a member's Work Item and for a template draft.
+   */
+  duplicateOf?: WorkItemDuplicateSource
   /** Template the draft starts from; absent for a duplicated Work Item. */
   sourceTemplate?: {
     /** Template ID. */
@@ -72,6 +78,9 @@ export type WorkItemDuplicateDraft = {
 export function createWorkItemDuplicateDraft(issue: TeamIssue): WorkItemDuplicateDraft {
   return {
     sourceWorkItemId: issue.id,
+    ...(issue.origin && issue.origin.kind !== 'member'
+      ? { duplicateOf: { teamId: issue.teamId, workItemId: issue.id } }
+      : {}),
     title: issue.title,
     description: issue.description ?? '',
     workItemTypeId: issue.workItemTypeId ?? DEFAULT_WORK_ITEM_TYPE_ID,

@@ -132,6 +132,7 @@ export const triageMessages = {
   'triage.agent.blocked': 'An agent cannot take it as it is.',
   'triage.agent.blocked.notAcceptingRuns': 'The Agent settings of the Team have stopped new runs.',
   'triage.agent.blocked.noAcceptanceCriteria': 'The Agent settings require acceptance criteria, and the draft has none.',
+  'triage.agent.blocked.originUnreviewed': 'This request came from outside the Workspace. The Team agent settings keep agents from starting until a person checks the text: after creating the Work Item, select "Text checked" on its page.',
   'triage.agent.blocked.initialStatusNotCandidate': '"{initial}", where it starts, is not a status before work begins.',
   'triage.agent.blocked.noTransition': 'No workflow transition leads from the starting status to a Ready status in the Agent settings.',
   'triage.agent.blocked.startStatusRestricted': 'Only the assignee may enter the status the form routed this request to, and a Work Item has no assignee before it is created, so it cannot be created.',

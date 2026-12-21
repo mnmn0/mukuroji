@@ -58,6 +58,7 @@ describe('Agent settings response validation', () => {
       allowTakeoverAfterLeaseExpiry: false,
       readyStatusIds: [],
       requireAcceptanceCriteria: false,
+      requireOriginReview: false,
       projectBriefs: {},
     }
     // A server older than Triage filing omits the flags, which read as off.
@@ -71,6 +72,8 @@ describe('Agent settings response validation', () => {
     expect(readAgentSettings({ ...defaults, artifactRepositories: 'org/repo' })).toBeUndefined()
     expect(readAgentSettings({ ...defaults, acceptNewRuns: false })?.acceptNewRuns).toBeFalse()
     expect(readAgentSettings({ ...defaults, acceptNewRuns: 'no' })).toBeUndefined()
+    expect(readAgentSettings({ ...defaults, requireOriginReview: true })?.requireOriginReview).toBeTrue()
+    expect(readAgentSettings({ ...defaults, requireOriginReview: undefined })).toBeUndefined()
     expect(readAgentSettings({ ...defaults, fileFailedRunsToTriage: 'yes' })).toBeUndefined()
   })
 

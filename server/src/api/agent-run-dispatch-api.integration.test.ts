@@ -135,6 +135,8 @@ function configureDispatch(overrides: {
   unassigned?: boolean
   /** Whether the Work Item is archived. */
   archived?: boolean
+  /** Origin of the Work Item's text; a member wrote it by default. */
+  origin?: { kind: 'external-request'; channel: 'form' }
   /** Projects of the Team; `refero` and `secret` by default. */
   teamProjects?: Array<{
     /** Project ID. */
@@ -163,6 +165,7 @@ function configureDispatch(overrides: {
     ...(overrides.projectAccesses === undefined ? {} : { projectAccesses: overrides.projectAccesses }),
     ...(overrides.unassigned ? { unassignedIssue: true } : {}),
     ...(overrides.archived ? { detailArchivedIssueIds: ['task-1'] } : {}),
+    ...(overrides.origin ? { detailOrigin: overrides.origin } : {}),
   })
   const links = new InMemoryGitHubIntegrationStore()
   for (const record of overrides.links ?? [link('42', 'acme/app')]) {
@@ -413,6 +416,19 @@ describe('Agent dispatch options', () => {
     const { sent } = configureDispatch({ archived: true })
     expect(await readOptions()).toMatchObject({ status: 200, body: { available: false, blockedReason: 'not-ready' } })
     const refused = await postDispatch('archived')
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ code: 'AgentDispatchBlocked', blockedReason: 'not-ready' })
+    expect(sent).toHaveLength(0)
+  })
+
+  test('refuses unchecked external text as not ready while the Team requires a check, without sending anything', async () => {
+    const { store, sent } = configureDispatch({ origin: { kind: 'external-request', channel: 'form' } })
+    // Without the setting, unchecked external text can be dispatched as before.
+    expect(await readOptions()).toMatchObject({ status: 200, body: { available: true } })
+    store.state.settings.set(`${workspaceId}|core-team`, { ...createDefaultAgentSettings('core-team'), requireOriginReview: true })
+
+    expect(await readOptions()).toMatchObject({ status: 200, body: { available: false, blockedReason: 'not-ready' } })
+    const refused = await postDispatch('unchecked')
     expect(refused.status).toBe(409)
     expect(await refused.json()).toMatchObject({ code: 'AgentDispatchBlocked', blockedReason: 'not-ready' })
     expect(sent).toHaveLength(0)

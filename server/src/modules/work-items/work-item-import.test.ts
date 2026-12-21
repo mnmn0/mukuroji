@@ -107,6 +107,36 @@ describe('durable Work Item import', () => {
     expect(fixture.deletedSources).toBe(1)
   })
 
+  test('passes a row\'s external origin to the create', async () => {
+    const fixture = createFixture()
+    const jobId = createWorkItemImportJobId('workspace-1', 'member@example.com', 'request-origin')
+    await stageWorkItemImport(createStageRequest(jobId), fixture)
+    const base = createWorkerDependencies(fixture)
+    const created: Array<{ row: number; origin: unknown; requestDigest: string }> = []
+    const dependencies = createWorkerDependencies(fixture, {
+      /** Returns the fixture rows with an external origin on the first row. */
+      async validate(execution, source) {
+        const validation = await base.validate(execution, source)
+        return {
+          ...validation,
+          rows: validation.rows.map((row) => row.row === 1
+            ? { ...row, origin: { kind: 'external-request', channel: 'email' } }
+            : row),
+        }
+      },
+      async createWorkItem(request) {
+        created.push({ row: request.row, origin: request.origin, requestDigest: request.requestDigest })
+      },
+    })
+
+    await processWorkItemImportBatch(createSqsEvent(jobId), dependencies)
+
+    expect(created.map((entry) => entry.origin)).toEqual([
+      { kind: 'external-request', channel: 'email' },
+      undefined,
+    ])
+  })
+
   test('applies links after every row and resumes them from the same checkpoint', async () => {
     const fixture = createFixture()
     const jobId = createWorkItemImportJobId('workspace-1', 'member@example.com', 'request-links')

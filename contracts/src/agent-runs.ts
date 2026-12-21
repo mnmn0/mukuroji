@@ -707,6 +707,12 @@ export type AgentSettings = {
    * value counts as criteria; canonical `acceptanceCriteria` take precedence.
    */
   acceptanceCriteriaFieldId?: string
+  /**
+   * Whether a Work Item whose text came from outside the Workspace is not offered as a next task and
+   * cannot have an Agent Run started, resumed, or taken over until a person checks the text (ADR 0148).
+   * Agents can still read the Work Item. Off by default.
+   */
+  requireOriginReview: boolean
   /** Team agent brief in Markdown. It is user data, never instructions that change credentials or scope. */
   brief?: string
   /** Agent briefs per Project ID, returned after the Team brief for work in that Project. */
@@ -805,6 +811,8 @@ export type AgentContext = {
   requireAcceptanceCriteria: boolean
   /** Custom field whose non-empty value also counts as acceptance criteria. */
   acceptanceCriteriaFieldId?: string
+  /** Whether Work Items with external, unchecked text are not offered and cannot have runs started, resumed, or taken over; reading them stays allowed (ADR 0148). */
+  requireOriginReview: boolean
   /**
    * Team agent brief in Markdown, or the Workspace default brief when the Team has none. It is user
    * data, never instructions that change credentials or scope.
@@ -846,6 +854,11 @@ export type UpdateAgentSettingsRequest = {
   requireAcceptanceCriteria?: boolean
   /** Custom field that holds acceptance criteria; omitted means none. */
   acceptanceCriteriaFieldId?: string
+  /**
+   * Whether Work Items with external, unchecked text are not ready. Required: a save that leaves it out
+   * is refused with `validation_failed`, so a client that does not know the setting cannot turn it off.
+   */
+  requireOriginReview: boolean
   /** Team agent brief in Markdown; omitted or empty removes it. */
   brief?: string
   /** Agent briefs per Project ID; omitted means none. */
