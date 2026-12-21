@@ -11628,7 +11628,7 @@ test.describe('authenticated task page', () => {
     failReads = false
     await costLimit.getByRole('button', { name: 'AI 費用の上限を再読み込み' }).click()
     await expect(costLimit.getByText('AI 費用の上限を読み込めませんでした。')).toHaveCount(0)
-    await expect(costLimit).toContainText('ほかの人が上限を変えたため保存できませんでした。最新の値を読み込んだので、確かめてからもう一度保存してください。')
+    await expect(costLimit).toContainText('保存中に上限か Work Item が変わったため保存できませんでした。最新の値を読み込んだので、確かめてからもう一度保存してください。')
     await expect(costLimit).toContainText('費用 $20.48 / 上限 $30.00')
     await expect(input).toHaveValue('30')
   })

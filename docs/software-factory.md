@@ -595,8 +595,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   ことを示し、金額は `amounts` があるときだけ出す。`spentIsLowerBound` が `true` なら費用を「以上」と出す。
   `canManage` の人には Work Item の上限の入力と「Team の上限に戻す」（`limitMicroUsd: null`）を出す。Team に上限が
   ないときは入力を出さず、Team の Agent settings で設定するよう案内する。上限を設定する保存が `409` で断られ、
-  読み直すと Team に上限がなかったときだけ、Team の上限がないことを理由として出す。外す保存の `409` は revision の
-  競合なので、ほかの人が先に保存したことを出す。
+  読み直すと Team に上限がなかったときだけ、Team の上限がないことを理由として出す。それ以外の `409`（外す保存を
+  含む）は、上限の revision・呼び出した人の権限・Work Item の Project や作成世代のどれかが保存中に変わったことを
+  表すので、読み直してから、変わったことを出し確かめて保存し直すよう求める。
 
 ### Definition of Ready
 
