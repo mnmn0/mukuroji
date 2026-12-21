@@ -31,6 +31,7 @@ function dispatchAt(overrides: Partial<StoredAgentDispatch> = {}, at = now): Sto
       dispatchId: 'dsp_00000000000000000000000000000001',
       workItemId: 'task-1',
       workItemKey: 'ABC-1',
+      workItemCreatedAt: '2026-12-01T00:00:00.000Z',
       memberId: 'demo@example.com',
       repositoryId: '42',
       installationId: '7',

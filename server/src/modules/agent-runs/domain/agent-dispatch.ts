@@ -44,6 +44,11 @@ export type StoredAgentDispatch = {
   workItemId: string
   /** Work Item key such as `ABC-123`; absent for a Work Item created before keys existed. */
   workItemKey?: string
+  /**
+   * Creation time of the dispatched Work Item. With the key it names the Work Item's generation
+   * (ADR 0149), so the exchange refuses a Work Item deleted and created again under the same ID.
+   */
+  workItemCreatedAt: string
   /** Member who dispatched the Work Item; its assignee when the dispatch was recorded. */
   memberId: string
   /** GitHub's numeric repository ID, as a decimal string. */

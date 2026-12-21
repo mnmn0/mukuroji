@@ -17,6 +17,7 @@ import {
   isSameWorkItemGeneration,
   type AgentRunTransactItem,
   type StoredAgentDispatch,
+  type WorkItemGeneration,
 } from '../../modules/agent-runs'
 import {
   createMutationAuditEventPut,
@@ -142,7 +143,7 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
   const checked = await requireDispatcherMayReceiveCredential(dispatch)
   const issue = checked.issue
   const expiresAt = new Date(now.getTime() + AGENT_DISPATCH_CREDENTIAL_HOURS * 3_600_000).toISOString()
-  const issued = await issuePersonalApiKey(dispatch, { ...checked, claim: claimCheck }, expiresAt)
+  const issued = await issuePersonalApiKey(dispatch, { ...checked, claim: claimCheck }, expiresAt, auditContext.correlationId)
   try {
     await requireSameSignInGroupsAfterIssue(dispatch, checked)
   } catch (error) {
@@ -228,7 +229,14 @@ async function requireDispatcherMayReceiveCredential(dispatch: StoredAgentDispat
   const membership = await readDispatcherMembershipCondition(dispatch)
   if (!membership) throw createAgentDispatchExchangeForbiddenError('member-inactive')
   const issue = await readWorkItem(dispatch)
-  if (issue?.assigneeUserId !== dispatch.memberId) throw createAgentDispatchExchangeForbiddenError('not-assignee')
+  // A Work Item deleted and created again under the same ID is not the one the member handed off,
+  // even with the same assignee: the repository was chosen for the dispatched generation.
+  if (
+    issue?.assigneeUserId !== dispatch.memberId ||
+    !isSameWorkItemGeneration(readWorkItemGeneration(issue), readDispatchedWorkItemGeneration(dispatch))
+  ) {
+    throw createAgentDispatchExchangeForbiddenError('not-assignee')
+  }
   const [eligibility, policy] = await Promise.all([
     resolveDispatcherEligibility(dispatch),
     developerPlatformDependencies.apiKeys.getPersonalCredentialPolicy(dispatch.directoryId),
@@ -238,6 +246,19 @@ async function requireDispatcherMayReceiveCredential(dispatch: StoredAgentDispat
     throw createAgentDispatchExchangeForbiddenError('personal-credentials-disabled')
   }
   return { issue, principal: eligibility.principal, membership }
+}
+
+/**
+ * Reads the generation of the Work Item the dispatch was reserved for: its creation time and key.
+ *
+ * @param dispatch - Consumed dispatch.
+ * @returns The generation the dispatch names.
+ */
+function readDispatchedWorkItemGeneration(dispatch: StoredAgentDispatch): WorkItemGeneration {
+  return {
+    createdAt: dispatch.workItemCreatedAt,
+    ...(dispatch.workItemKey === undefined ? {} : { key: dispatch.workItemKey }),
+  }
 }
 
 /**
@@ -326,12 +347,18 @@ type FencedDispatcherCredentialCheck = DispatcherCredentialCheck & {
  * @param dispatch - Consumed dispatch.
  * @param checked - What the checks read, with the claim condition.
  * @param expiresAt - Expiry of the key.
+ * @param correlationId - Correlation ID of the exchange, kept on the key's `api-key.created` event.
  * @returns The key and its one-time secret.
  * @throws AgentDispatchExchangeError `AgentTokenExchangeRejected` when a later reservation took the
  *   claim, or `AgentTokenExchangeForbidden` naming the check that fails now when a row changed after
  *   the check, including `not-assignee` for a Work Item changed and back.
  */
-async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: FencedDispatcherCredentialCheck, expiresAt: string) {
+async function issuePersonalApiKey(
+  dispatch: StoredAgentDispatch,
+  checked: FencedDispatcherCredentialCheck,
+  expiresAt: string,
+  correlationId: string,
+) {
   const externalConditionChecks = createDispatcherCredentialConditionChecks(dispatch, checked)
   try {
     return await developerPlatformDependencies.apiKeys.createApiKey({
@@ -344,6 +371,7 @@ async function issuePersonalApiKey(dispatch: StoredAgentDispatch, checked: Fence
       },
       issuance: 'personal',
       externalConditionChecks,
+      correlationId,
     })
   } catch (error) {
     if (error instanceof DeveloperPlatformError && error.code === 'PersonalCredentialIssuanceDisabled') {
