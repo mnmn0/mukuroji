@@ -30,6 +30,7 @@ export const agentSettingsFixture: AgentSettings = {
   readyStatusIds: ['ready'],
   resumableStatusIds: ['active'],
   requireAcceptanceCriteria: true,
+  requireOriginReview: false,
   acceptanceCriteriaFieldId: 'definition-of-done',
   brief: '## Platform\n\n- Run `bun run web:test` before reporting.\n- Keep changes small.',
   projectBriefs: {

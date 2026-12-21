@@ -598,7 +598,7 @@ describe('Developer Platform API', () => {
     expect(new Uint8Array(await csvExport.blob.arrayBuffer()).slice(0, 3))
       .toEqual(new Uint8Array([0xef, 0xbb, 0xbf]))
     expect(await csvExport.blob.text()).toContain(
-      'id,teamId,wbsNumber,outlineLevel,parentId,title,description,assignedProjectId,assigneeUserId,workItemTypeId,workflowStatusId,statusCategory,dueDate,schedule,priority,dependencies,relations,contributors,acceptanceCriteria,revision,createdAt,updatedAt,customFieldValues.labels,customFieldValues.risk\r\n',
+      'id,teamId,wbsNumber,outlineLevel,parentId,title,description,assignedProjectId,assigneeUserId,workItemTypeId,workflowStatusId,statusCategory,dueDate,schedule,priority,dependencies,relations,contributors,acceptanceCriteria,origin.kind,origin.channel,revision,createdAt,updatedAt,customFieldValues.labels,customFieldValues.risk\r\n',
     )
     expect(await csvExport.blob.text()).toContain(
       'work-item-1,team-product,1,1,,"\'=HYPERLINK(""https://example.com"")"',

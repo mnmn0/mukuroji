@@ -57,7 +57,7 @@ import {
   fitCostLimitedWorkItemIds,
   listCostLimitedWorkItemIdsForAgents,
   markWorkItemAgentCostLimitWhenReached,
-  rotateOwingMarksPastCostLimitedList,
+  rotateOwingMarksOfCostLimitedListing,
   WORK_ITEM_AGENT_COST_MAX_FOLLOW_UP_PAGES,
   WORK_ITEM_AGENT_COST_MAX_RUNS,
   WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
@@ -289,7 +289,7 @@ describe('public Agent Run service', () => {
     expect([...usage.analyticsWatches.values()].flat()).toEqual([{ directoryId: workspaceId, teamId: 'core-team', runId: started.run.runId }])
     // A replay must return the 201 start response, not the bare Work Item.
     expect(receipts).toHaveLength(1)
-    expect(receipts[0]).toMatchObject({ status: 201, body: { run: started.run, workItem: { id: 'task-1', revision: 2 } } })
+    expect(receipts[0]).toMatchObject({ status: 201, body: { run: started.run, workItem: { id: 'task-1', revision: 2, origin: { kind: 'member' } } } })
 
     const other = await runWithTestAppDependencies(() => service.start(
       credential, 'core-team', 'task-1',
@@ -1076,8 +1076,49 @@ describe('public Agent Run service', () => {
     expect(await start('start-field')).toMatchObject({ run: { state: 'active' } })
   })
 
+  test('starts external text only after a person checked it when the Team requires it', async () => {
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem()
+    setTestAppDependencies({
+      agentRuns: store,
+      transactions: {
+        /**
+         * Returns a receipt write for the transaction.
+         *
+         * @returns The receipt write.
+         */
+        async prepareIdempotencyCompletionTransactWrite() {
+          return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+        },
+      },
+    })
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    const service = createCanonicalPublicAgentRunService()
+    /**
+     * Starts the Work Item from one laptop.
+     *
+     * @param key - Idempotency key, distinct for each attempt.
+     * @returns The start response.
+     */
+    const start = (key: string) => runWithTestAppDependencies(() => service.start(
+      credential, 'core-team', 'task-1',
+      readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1' }),
+      { requestId: key, idempotencyKey: key },
+      { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+    projectOptions.detailOrigin = { kind: 'external-request', channel: 'form' }
+    await expect(start('start-unchecked')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    expect(store.state.claims.size).toBe(0)
+    projectOptions.detailOrigin = {
+      kind: 'external-request', channel: 'form', review: { reviewedBy: 'manager@example.com', reviewedAt: '2026-06-08T01:00:00.000Z' },
+    }
+    expect(await start('start-checked')).toMatchObject({ run: { state: 'active' } })
+  })
+
   test('takes over a stalled run of another instance only when the Team allows it', async () => {
-    const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     // The stalled run started on a server whose clock is ahead of this one.
     const stalled = {
       ...createHeldRun('task-1', 'laptop-1'),
@@ -1124,6 +1165,18 @@ describe('public Agent Run service', () => {
       { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: 'fp', reservationId: 'reservation' },
     ))
     await expect(takeOver('laptop-2', 'take-over-0')).rejects.toMatchObject({ reason: 'agent_run_takeover_disabled' })
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    // A take over starts a new run on the text, so it waits for a person's check like a start (ADR 0148).
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true, requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    projectOptions.detailOrigin = { kind: 'external-request', channel: 'email' }
+    await expect(takeOver('laptop-2', 'take-over-unchecked')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    delete projectOptions.detailOrigin
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 1, allowTakeoverAfterLeaseExpiry: true,
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
@@ -1490,12 +1543,20 @@ describe('public Agent Run service', () => {
     await expect(resume('unstarted')).rejects.toMatchObject({ reason: 'invalid_transition' })
     configureUnstartedAssignedWorkItem({ statusCategory: 'started', assigneeUserId: 'sato@example.com' })
     await expect(resume('other-assignee')).rejects.toMatchObject({ reason: 'agent_run_forbidden' })
-    const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    const { store, projectOptions } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 1, resumableStatusIds: ['review'],
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
     })
     await expect(resume('not-resumable')).rejects.toMatchObject({ reason: 'not_resumable' })
+    // A resume starts a new run on the text, so it waits for a person's check like a start (ADR 0148).
+    store.state.settings.set(`${workspaceId}|core-team`, {
+      ...createDefaultAgentSettings('core-team'), revision: 2, resumableStatusIds: ['in-progress'], requireOriginReview: true,
+      updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
+    })
+    projectOptions.detailOrigin = { kind: 'imported', channel: 'connector' }
+    await expect(resume('unchecked-origin')).rejects.toMatchObject({ reason: 'not_ready', pointer: '/origin' })
+    delete projectOptions.detailOrigin
     store.state.settings.set(`${workspaceId}|core-team`, {
       ...createDefaultAgentSettings('core-team'), revision: 2, resumableStatusIds: ['in-progress'],
       updatedAt: new Date().toISOString(), updatedBy: 'manager@example.com',
@@ -2960,39 +3021,39 @@ describe('Web Agent Run routes', () => {
     expect(await read.json()).toMatchObject({ revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false })
     const keyed = { ...headers, 'Idempotency-Key': 'settings-1' }
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(saved.status).toBe(200)
     const savedBody = await saved.json()
     expect(savedBody).toMatchObject({ revision: 1, leaseMinutes: 60 })
     // A retry after a lost response replays the committed save.
     const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toEqual(savedBody)
     const changedRetry = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(changedRetry.status).toBe(409)
     // Reusing the key for a different save against the current revision is a conflict, not a second save.
     const reusedKey = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(reusedKey.status).toBe(409)
     const stale = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(stale.status).toBe(409)
     // An older key stays spent after a later save with another key.
     const later = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-2' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 90, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 90, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(later.status).toBe(200)
     const olderKey = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true }),
+      method: 'PUT', headers: keyed, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, requireOriginReview: false }),
     })
     expect(olderKey.status).toBe(409)
     const current = await app.request('http://localhost/api/teams/core-team/agent-settings', { headers })
@@ -3002,7 +3063,7 @@ describe('Web Agent Run routes', () => {
   test('saves ready statuses and briefs and returns them to agents', async () => {
     configureUnstartedAssignedWorkItem({ role: 'manager' })
     const body = {
-      expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
+      expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false,
       readyStatusIds: ['ready'], brief: 'Run bun test before a PR.', projectBriefs: { refero: 'Add a story for each UI change.' },
     }
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
@@ -3017,7 +3078,7 @@ describe('Web Agent Run routes', () => {
     const cleared = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-clear' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     const clearedBody = await cleared.json()
     expect(clearedBody).toMatchObject({ revision: 2, readyStatusIds: [], projectBriefs: {} })
@@ -3026,6 +3087,12 @@ describe('Web Agent Run routes', () => {
       method: 'PUT', headers, body: JSON.stringify({ ...body, expectedRevision: 2, readyStatusIds: ['ready', 'ready'] }),
     })
     expect(invalid.status).toBe(400)
+    // A save that leaves out the origin check is refused, so a screen that does not know it cannot turn it off.
+    const withoutOriginReview = await app.request('http://localhost/api/teams/core-team/agent-settings', {
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+    })
+    expect(withoutOriginReview.status).toBe(400)
+    expect(await withoutOriginReview.json()).toMatchObject({ code: 'validation_failed', message: 'requireOriginReview must be a boolean.' })
   })
 
   test('lets only a Workspace administrator read and save the Workspace agent defaults', async () => {
@@ -3075,7 +3142,7 @@ describe('Web Agent Run routes', () => {
     const own = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'team-own' },
-      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, brief: 'Team rules.' }),
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, brief: 'Team rules.' }),
     })
     expect(await own.json()).toMatchObject({ revision: 1, leaseMinutes: 20, brief: 'Team rules.', workspaceBrief: brief })
     expect(await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))
@@ -3083,7 +3150,7 @@ describe('Web Agent Run routes', () => {
     await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'team-no-brief' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))
       .toMatchObject({ brief, revision: 2 })
@@ -3101,7 +3168,7 @@ describe('Web Agent Run routes', () => {
     expect(await read.json()).toMatchObject({ brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, canManage: true })
     const service = createCanonicalPublicAgentRunService()
     expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))).toEqual({
-      schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false,
+      schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false,
       brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     })
     // The closed run-settings schema keeps its original fields.
@@ -3111,7 +3178,7 @@ describe('Web Agent Run routes', () => {
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-visible' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(saved.status).toBe(200)
     expect((await saved.json()).projectBriefs).toEqual({ refero: 'Edited brief' })
@@ -3123,19 +3190,19 @@ describe('Web Agent Run routes', () => {
     const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-visible' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toMatchObject({ revision: 2, projectBriefs: { refero: 'Edited brief' } })
     if (current) store.state.settings.set(`${workspaceId}|core-team`, current)
     const denied = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { secret: 'Overwrite' } }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { secret: 'Overwrite' } }),
     })
     expect(denied.status).toBe(403)
     expect(store.state.settings.get(`${workspaceId}|core-team`)?.projectBriefs.secret).toBe('Hidden brief')
     // Briefs must name a Project of the Team, and briefs of Projects that left the Team are dropped.
     const outside = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { elsewhere: 'Brief' } }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { elsewhere: 'Brief' } }),
     })
     expect(outside.status).toBe(400)
     const stale = store.state.settings.get(`${workspaceId}|core-team`)
@@ -3143,7 +3210,7 @@ describe('Web Agent Run routes', () => {
     const dropped = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'settings-drop' },
-      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, projectBriefs: { refero: 'Edited brief' } }),
+      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, projectBriefs: { refero: 'Edited brief' } }),
     })
     expect(dropped.status).toBe(200)
     expect(store.state.settings.get(`${workspaceId}|core-team`)?.projectBriefs).toEqual({ refero: 'Edited brief', secret: 'Hidden brief' })
@@ -3155,7 +3222,7 @@ describe('Web Agent Run routes', () => {
     expect(read.status).toBe(200)
     expect(await read.json()).toMatchObject({ canManage: false })
     const response = await app.request('http://localhost/api/teams/core-team/agent-settings', {
-      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false }),
+      method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 60, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(response.status).toBe(403)
   })
@@ -4869,7 +4936,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const saved = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'keep-cost-limit' },
-      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd: 5_000_000 }),
+      body: JSON.stringify({ expectedRevision: 1, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, workItemCostLimitMicroUsd: 5_000_000 }),
     })
     expect(saved.status).toBe(200)
     expect(await saved.json()).toMatchObject({ revision: 2, leaseMinutes: 20, workItemCostLimitMicroUsd: 5_000_000, canManage: true })
@@ -4886,7 +4953,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       const response = await app.request('http://localhost/api/teams/core-team/agent-settings', {
         method: 'PUT',
         headers: { ...headers, 'Idempotency-Key': `cost-limit-${expectedRevision}` },
-        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, ...limit }),
+        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, ...limit }),
       })
       expect(response.status).toBe(200)
       return manager.store.state.settings.get(`${workspaceId}|core-team`)?.workItemCostLimitMicroUsd
@@ -4899,7 +4966,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     const retried = await app.request('http://localhost/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { ...headers, 'Idempotency-Key': 'cost-limit-2' },
-      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 2, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(retried.status).toBe(200)
     expect(await retried.json()).toMatchObject({ revision: 3, workItemCostLimitMicroUsd: 5_000_000 })
@@ -4916,7 +4983,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
       (await app.request('http://localhost/api/teams/core-team/agent-settings', {
         method: 'PUT',
         headers: { ...headers, 'Idempotency-Key': `cost-limit-${expectedRevision}` },
-        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, ...limit }),
+        body: JSON.stringify({ expectedRevision, leaseMinutes: 20, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false, ...limit }),
       })).status
     expect(await saveWith(4, { workItemCostLimitMicroUsd: 9_000_000 })).toBe(9_000_000)
     expect(await reused(3, {})).toBe(409)
@@ -6576,7 +6643,7 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
   test('fits the cost-limited list into the room the rest of the agent context leaves, counting UTF-8 bytes', () => {
     const context: AgentContext = {
       schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: ['todo'],
-      resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+      resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {},
       projectAllowedRuntimes: { refero: ['codex'] }, costLimitedWorkItemIds: [],
     }
     /**
@@ -7867,17 +7934,144 @@ describe('Work Item AI cost limit (ADR 0149)', () => {
     })
   })
 
-  test('starts the marks past the cost-limited list at a different one per listing, so hidden marks hold none back (ADR 0149)', () => {
-    // A listing whose wait is spent reads only its first batch, so a fixed start behind a run of marks the
-    // caller cannot view would never reach the marks after them; a random start reaches each of them.
+  test('starts the owed announcements of a cost-limited listing at a different mark per listing, so none holds the others back (ADR 0149)', () => {
+    // A listing takes only the first few marks, so a fixed start behind marks the caller cannot view, or
+    // whose announcement keeps failing, would never reach the marks after them; a random start reaches each.
     const marks = ['hidden-1', 'hidden-2', 'visible']
-    expect(rotateOwingMarksPastCostLimitedList(marks, 0)).toEqual(marks)
-    expect(rotateOwingMarksPastCostLimitedList(marks, 0.5)).toEqual(['hidden-2', 'visible', 'hidden-1'])
-    expect(rotateOwingMarksPastCostLimitedList(marks, 0.999)).toEqual(['visible', 'hidden-1', 'hidden-2'])
-    expect(rotateOwingMarksPastCostLimitedList([], 0.5)).toEqual([])
+    expect(rotateOwingMarksOfCostLimitedListing(marks, 0)).toEqual(marks)
+    expect(rotateOwingMarksOfCostLimitedListing(marks, 0.5)).toEqual(['hidden-2', 'visible', 'hidden-1'])
+    expect(rotateOwingMarksOfCostLimitedListing(marks, 0.999)).toEqual(['visible', 'hidden-1', 'hidden-2'])
+    expect(rotateOwingMarksOfCostLimitedListing([], 0.5)).toEqual([])
     for (let index = 0; index < marks.length; index += 1) {
-      expect(rotateOwingMarksPastCostLimitedList(marks, index / marks.length)[0]).toBe(marks[index])
+      expect(rotateOwingMarksOfCostLimitedListing(marks, index / marks.length)[0]).toBe(marks[index])
     }
+  })
+
+  test('announces an owed mark behind two whose announcements keep failing, on the list or past its bound (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const announcements = captureCostLimitAnnouncements(store)
+      const announce = store.announceWorkItemCostLimitMark.bind(store)
+      const attempts: string[] = []
+      /**
+       * Fails for the first two marks however often they are tried.
+       *
+       * @param args - Mark the announcement stands for, with the writes it commits.
+       * @returns How the write of any other mark ended.
+       */
+      store.announceWorkItemCostLimitMark = async (...args: Parameters<typeof announce>) => {
+        attempts.push(args[2])
+        if (args[2] === 'task-00000' || args[2] === 'task-00001') throw new Error('The announcement cannot be written.')
+        return await announce(...args)
+      }
+      // The first three marks and the one past the list's bound still owe their announcement.
+      const ids = Array.from({ length: WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + 1 }, (_, index) => `task-${String(index).padStart(5, '0')}`)
+      const pastBound = ids[ids.length - 1] ?? ''
+      for (const [index, workItemId] of ids.entries()) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', workItemId, workItemGeneration, undefined, 'refero', 5_000_000, new Date(),
+          undefined, [], [], index < 3 || workItemId === pastBound,
+        )
+      }
+      /**
+       * Lists the cost-limited Work Items from a chosen start, with its warnings kept out of the output.
+       *
+       * @param random - Number in [0, 1) that picks the owed announcement to start at.
+       * @returns The marks whose announcement this listing tried.
+       */
+      const attemptedFrom = async (random: number) => {
+        attempts.length = 0
+        const originalWarn = console.warn
+        console.warn = () => undefined
+        try {
+          expect(await runWithTestAppDependencies(() => listCostLimitedWorkItemIdsForAgents(
+            workspaceId, 'core-team', settings,
+            async () => ({ projectId: 'refero', assigneeUserId: 'demo@example.com' }), undefined, undefined, random,
+          ))).toEqual(ids.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS))
+        } finally {
+          console.warn = originalWarn
+        }
+        return [...attempts]
+      }
+
+      // Starting at the first mark spends the whole bound on the two that fail.
+      expect(await attemptedFrom(0)).toEqual(['task-00000', 'task-00001'])
+      expect(announcements).toEqual([])
+      // The unread mark past the bound keeps its turn ahead of the authorized ones after it.
+      expect(await attemptedFrom(0.75)).toEqual(expect.arrayContaining(['task-00000', pastBound]))
+      expect(announcements).toHaveLength(1)
+      expect(announcements[0]).toMatchObject({ metadata: { issueId: pastBound } })
+      // Three marks owe one now, and a start at the second reaches the third.
+      expect(await attemptedFrom(0.5)).toEqual(['task-00001', 'task-00002'])
+      expect(announcements).toHaveLength(2)
+      expect(announcements[1]).toMatchObject({ metadata: { issueId: 'task-00002' } })
+    })
+  })
+
+  test('announces a mark past the cost-limited list without waiting for the slow authorization of another, within the bound (ADR 0149)', async () => {
+    await withAuditTable(async () => {
+      const { store } = await configureSpentWorkItem(5_000_000, 'started')
+      limitTeamCost(store, 5_000_000)
+      const settings = await store.getSettings(workspaceId, 'core-team')
+      const announcements = captureCostLimitAnnouncements(store)
+      const announce = store.announceWorkItemCostLimitMark.bind(store)
+      const announced = Promise.withResolvers<void>()
+      /**
+       * Announces the mark and tells the test once it was written.
+       *
+       * @param args - Mark the announcement stands for, with the writes it commits.
+       * @returns How the write ended.
+       */
+      store.announceWorkItemCostLimitMark = async (...args: Parameters<typeof announce>) => {
+        const written = await announce(...args)
+        announced.resolve()
+        return written
+      }
+      const ids = Array.from({ length: WORK_ITEM_COST_LIMITED_LIST_MAX_IDS + 4 }, (_, index) => `task-${String(index).padStart(5, '0')}`)
+      const [slow, failing, ...rest] = ids.slice(WORK_ITEM_COST_LIMITED_LIST_MAX_IDS)
+      for (const [index, workItemId] of ids.entries()) {
+        await store.markWorkItemCostLimitReached(
+          workspaceId, 'core-team', workItemId, workItemGeneration, undefined, 'refero', 5_000_000, new Date(),
+          undefined, [], [], index >= WORK_ITEM_COST_LIMITED_LIST_MAX_IDS,
+        )
+      }
+      const slowRead = Promise.withResolvers<void>()
+      /**
+       * Holds back the read of one mark past the bound until the test lets it through, and fails another.
+       *
+       * @param workItemId - Marked Work Item.
+       * @returns The Work Item as the caller sees it.
+       */
+      const readVisible = async (workItemId: string) => {
+        if (workItemId === slow) await slowRead.promise
+        if (workItemId === failing) throw new Error('The Work Item cannot be read.')
+        return { projectId: 'refero', assigneeUserId: 'demo@example.com' }
+      }
+      const originalWarn = console.warn
+      console.warn = () => undefined
+      try {
+        const listing = runWithTestAppDependencies(() => listCostLimitedWorkItemIdsForAgents(
+          workspaceId, 'core-team', settings, readVisible, 60_000, undefined, 0,
+        ))
+        // The slow read is let through only once another mark was announced, so an announcement that
+        // waited for it would leave this wait to the listing's own horizon and find nothing written.
+        await Promise.race([announced.promise, listing])
+        expect(announcements.length).toBeGreaterThan(0)
+        slowRead.resolve()
+        expect(await listing).toEqual(ids.slice(0, WORK_ITEM_COST_LIMITED_LIST_MAX_IDS))
+      } finally {
+        slowRead.resolve()
+        console.warn = originalWarn
+      }
+      // The two authorized first took the listing's room, so the slow one waits for a later listing.
+      expect(announcements).toHaveLength(WORK_ITEM_COST_LIMITED_LIST_MAX_OWED_ANNOUNCEMENTS)
+      for (const workItemId of rest) {
+        expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', workItemId)).not.toHaveProperty('announcementPending')
+      }
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', slow ?? '')).toMatchObject({ announcementPending: true })
+    })
   })
 
   test('holds back the announcement while the limit is above the mark and sends it once the mark is back in effect (ADR 0149)', async () => {

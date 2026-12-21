@@ -12,6 +12,7 @@ import type {
   WorkItemAcceptanceCriterionCreateInput,
   WorkItemConfiguration,
 } from '@mukuroji/contracts'
+import { deriveTriageWorkItemOrigin } from '@mukuroji/contracts'
 import {
   useId,
   useMemo,
@@ -505,6 +506,8 @@ export function TriageEntryDetail({
             ...(projectId ? { projectId } : {}),
             acceptanceCriteria: (criteria.draft.rows ?? []).map((row) => row.text.trim()).filter(Boolean),
             customFieldValues: delegationCustomFieldValues,
+            // The server gives the Work Item this origin when it converts the request (ADR 0148).
+            origin: deriveTriageWorkItemOrigin(entry.source.kind, entry.requester.guest),
           }),
         }
       : { kind: isAgentSettingsLoading ? 'loading' : 'unavailable' }

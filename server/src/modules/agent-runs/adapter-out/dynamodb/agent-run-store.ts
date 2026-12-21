@@ -2021,6 +2021,7 @@ export function isSameSettingsSave(receipt: AgentSettingsReceipt, update: Valida
     saved.resumableStatusIds.length === update.resumableStatusIds.length &&
     saved.resumableStatusIds.every((id, index) => id === update.resumableStatusIds[index]) &&
     saved.requireAcceptanceCriteria === update.requireAcceptanceCriteria &&
+    saved.requireOriginReview === update.requireOriginReview &&
     saved.fileFailedRunsToTriage === update.fileFailedRunsToTriage &&
     saved.fileStalledRunsToTriage === update.fileStalledRunsToTriage &&
     saved.notifyAssigneeOfRunEvents === update.notifyAssigneeOfRunEvents &&
@@ -2228,6 +2229,7 @@ function readStoredSettings(item: Record<string, unknown>, directoryId: string, 
     !resumableStatusIds.every((id): id is string => typeof id === 'string' && id !== '') ||
     (item.brief !== undefined && (typeof item.brief !== 'string' || item.brief === '')) ||
     (item.requireAcceptanceCriteria !== undefined && typeof item.requireAcceptanceCriteria !== 'boolean') ||
+    (item.requireOriginReview !== undefined && typeof item.requireOriginReview !== 'boolean') ||
     (item.fileFailedRunsToTriage !== undefined && typeof item.fileFailedRunsToTriage !== 'boolean') ||
     (item.fileStalledRunsToTriage !== undefined && typeof item.fileStalledRunsToTriage !== 'boolean') ||
     (item.notifyAssigneeOfRunEvents !== undefined && typeof item.notifyAssigneeOfRunEvents !== 'boolean') ||
@@ -2259,6 +2261,7 @@ function readStoredSettings(item: Record<string, unknown>, directoryId: string, 
     resumableStatusIds,
     requireAcceptanceCriteria: item.requireAcceptanceCriteria === true,
     ...(typeof item.acceptanceCriteriaFieldId === 'string' ? { acceptanceCriteriaFieldId: item.acceptanceCriteriaFieldId } : {}),
+    requireOriginReview: item.requireOriginReview === true,
     ...(typeof item.brief === 'string' ? { brief: item.brief } : {}),
     projectBriefs: briefs,
     fileFailedRunsToTriage: item.fileFailedRunsToTriage === true,

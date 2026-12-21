@@ -19,7 +19,7 @@ const meta = {
     activeRun: { status: 'loaded', value: false },
     configuration: teamWorkItemConfigurationFixture,
     onMoveToStatus: async () => undefined,
-    settings: { status: 'loaded', value: { readyStatusIds: ['ready'], requireAcceptanceCriteria: true } },
+    settings: { status: 'loaded', value: { readyStatusIds: ['ready'], requireAcceptanceCriteria: true, requireOriginReview: false } },
     t: createTranslator('ja'),
     task,
   },

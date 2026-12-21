@@ -955,6 +955,10 @@ function createApiBulkOperationAdapter(
   principal: WorkspacePrincipal,
   c: Context,
 ): BulkOperationAdapter {
+  // A service account's bulk edit is not read by a person, so changed text drops an earlier check
+  // of external text, as its single Web edit does. A person's bulk edit keeps the check (ADR 0148).
+  const credentialTextSource: Pick<UpdateTeamIssueRequestBody, 'textSource'> =
+    principal.principalKind === 'service-account' ? { textSource: 'credential' } : {}
   const createBulkMutationContext = (
     metadata: Record<string, unknown>,
     idempotencyKey: string,
@@ -1328,7 +1332,11 @@ function createApiBulkOperationAdapter(
           principal.directoryId,
           prepared.item.teamId,
           prepared.item.workItemId,
-          agentRunTransactItems ? { ...prepared.body, agentRunTransactItems } : prepared.body,
+          {
+            ...prepared.body,
+            ...(agentRunTransactItems ? { agentRunTransactItems } : {}),
+            ...credentialTextSource,
+          },
           principal.userKey,
           mutationContext,
         )
@@ -1510,7 +1518,7 @@ function createApiBulkOperationAdapter(
           principal.directoryId,
           item.teamId,
           item.workItemId,
-          mutationBody,
+          { ...mutationBody, ...credentialTextSource },
           principal.userKey,
           createBulkMutationContext(
             {
@@ -2005,6 +2013,9 @@ async function executeAutomationWorkItemUpdate(
       {
         ...configuredBody,
         ...(planningRevisionFence ? { planningRevisionFence } : {}),
+        // No person reads the text a rule writes, so a changed title or description drops an earlier
+        // check of external text, as Public API edits do (ADR 0148).
+        textSource: 'credential',
       },
       `automation:${context.execution.ruleId}`,
       mutationContext,
