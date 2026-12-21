@@ -2254,11 +2254,15 @@ export function TaskScreen({
         issueId: string,
         input: UpdateTeamIssueInput,
       ): Promise<void> => {
-        const pendingCandidate = resolvePendingTaskActionContext(
-          taskActionCompletion,
-          ['edit', 'relation', 'schedule'],
-          { teamId, workItemId: issueId },
-        )
+        // Checking externally written text is its own action, so it neither completes nor cancels
+        // an edit, relation, or schedule action still waiting on this Work Item (ADR 0148).
+        const pendingCandidate = input.originReviewed === undefined
+          ? resolvePendingTaskActionContext(
+            taskActionCompletion,
+            ['edit', 'relation', 'schedule'],
+            { teamId, workItemId: issueId },
+          )
+          : undefined
         const pendingContext = pendingCandidate && (
           (pendingCandidate.actionId === 'schedule' && input.schedule !== undefined) ||
           (pendingCandidate.actionId === 'edit' && input.schedule === undefined)
