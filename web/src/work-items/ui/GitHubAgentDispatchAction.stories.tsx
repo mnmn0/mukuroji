@@ -148,8 +148,13 @@ export const Unanswered: Story = {
     await expect(resend).toBeEnabled()
     await expect(resend).toHaveFocus()
     await expect(canvas.queryByRole('button', { name: 'GitHub の agent に渡す' })).toBeNull()
+    // A resend that is still unanswered gives focus back to the same button.
+    args.onDispatch.mockResolvedValueOnce({ status: 'unanswered', repositoryId: '100200300' })
     await userEvent.click(resend)
     await expect(args.onDispatch).toHaveBeenNthCalledWith(2, '100200300')
+    await expect(canvas.getByRole('button', { name: '同じ依頼を送り直す' })).toHaveFocus()
+    await userEvent.click(canvas.getByRole('button', { name: '同じ依頼を送り直す' }))
+    await expect(args.onDispatch).toHaveBeenNthCalledWith(3, '100200300')
     await expect(canvas.getByRole('link', { name: 'GitHub Actions で進み具合を見る（新しいタブ）' })).toHaveAttribute('href', actionsUrl)
   },
 }

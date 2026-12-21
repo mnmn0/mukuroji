@@ -581,6 +581,8 @@ describe('Agent dispatch', () => {
     expect(await store.getDispatch(workspaceId, 'core-team', dispatchId)).toMatchObject({
       workItemId: 'task-1',
       workItemKey: 'CORE-1',
+      // The exchange refuses the Work Item once it moved to another Project.
+      workItemProjectId: 'refero',
       memberId: 'demo@example.com',
       repositoryId: '42',
       installationId: '7',

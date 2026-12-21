@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { AgentRunDispatchBlockedReason, AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import type { AgentRunDispatchFailure, AgentRunDispatchOutcome } from '../mutations/useDispatchWorkItemToAgent'
@@ -100,6 +100,14 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
     focusPending.current = false
     node.focus()
   }, [])
+  // The resend button stays mounted while its request is on its way (only disabled), so its ref does
+  // not run again: when the answer is still unanswered, focus returns to it here.
+  const resendButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (result.status !== 'unanswered' || !focusPending.current || !resendButton.current) return
+    focusPending.current = false
+    resendButton.current.focus()
+  }, [result])
   const sending = result.status === 'sending'
 
   /**
@@ -129,7 +137,7 @@ export function GitHubAgentDispatchAction({ options, onDispatch, onRetry, t }: G
             data-testid="github-agent-dispatch-resend"
             disabled={sending}
             onClick={() => void send(unansweredRepositoryId, true)}
-            ref={focusOnMount}
+            ref={resendButton}
             type="button"
           >
             {t(sending ? 'agents.handoff.github.sending' : 'agents.handoff.github.resend')}

@@ -825,11 +825,14 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
 2. GitHub Release の `mcp.mjs` を取得し、workflow に固定した version と SHA-256 で照合する。dispatch は 1 回しか引き換え
    られないので、設定の誤りで止まる確認はここまでに済ませる。
 3. Actions の OIDC token を `audience` = `MUKUROJI_ORIGIN` で取り、交換 endpoint に送る。key と OIDC token は
-   `::add-mask::` で log から隠し、MCP の設定 file は `$RUNNER_TEMP` に置く。prompt に入れる Work Item の ID と key は
-   `client_payload` ではなく交換の応答 `workItem` から取る。
+   `::add-mask::` で log から隠し、MCP の設定 file は `$RUNNER_TEMP` に置く。prompt に入れる Work Item の ID・key・
+   作成時刻・revision は `client_payload` ではなく交換の応答 `workItem` から取る。
 4. `anthropics/claude-code-action@v1` に MCP の設定と prompt を渡す。dispatch は installation token で送るので run の
    actor は App の bot で、action は `allowed_bots` にない bot の run を断る。そのため `allowed_bots` に
-   `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task` → `start_task` → branch と pull request（title に key）→
+   `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task`（key と作成時刻が交換の応答と違えば、同じ ID で作り直された
+   別の Work Item なので着手しない）→ `start_task`（`expectedRevision` は交換の応答の `revision`。交換の後に Work Item が
+   変われば `conflict` で着手しない。着手後にもう一度 `get_task` で key と作成時刻を確かめ、違えば `finish_run` `failed` で
+   GitHub に書く前に止まる）→ branch と pull request（title に key）→
    満たした受け入れ条件に `update_task` で印を付ける（完了 Gate が受け入れ条件を求める Team でも完了できる）→
    `report_progress`（`verifications` と、`artifacts` に `pull-request` の URL）→ Team の workflow に沿った
    `move_task` / `complete_task` → `finish_run` の順を指示する。MCP の tool の `taskId` には ID を渡し、key（ない
@@ -839,10 +842,10 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
 
 | status | 応答 |
 | --- | --- |
-| `200` | `token`（`MUKUROJI_MCP_TOKEN`）、`expiresAt`、`mcp`（`url`・`teamId`・`assigneeId`・`projectId`・`runtime` `claude-code`・`agentName` `github-actions`・`instanceId` = `dispatchId`）、`workItem`（`id`・`key`）。`mcp.projectId` は Project のない Work Item では、`workItem.key` は key のない Work Item では省く |
+| `200` | `token`（`MUKUROJI_MCP_TOKEN`）、`expiresAt`、`mcp`（`url`・`teamId`・`assigneeId`・`projectId`・`runtime` `claude-code`・`agentName` `github-actions`・`instanceId` = `dispatchId`）、`workItem`（`id`・`key`・`createdAt`・`revision`。`revision` は key の書き込みを fence した版）。`mcp.projectId` は Project のない Work Item では、`workItem.key` は key のない Work Item では省く |
 | `400 InvalidAgentTokenExchange` | token は正しいが body が `{ teamId, dispatchId }` の形でない |
 | `401 AgentTokenExchangeRejected` | token が不正、dispatch がない、repository や event が違う、`dispatched` でない、期限を過ぎた。消費の後、key を書く前に予約の期限が過ぎ、後の予約が claim を取ったとき（dispatch は `exchanged` のまま、key は書かない）も同じ。どれも同じ応答にし、理由は server の log にだけ書く |
-| `403 AgentTokenExchangeForbidden` | dispatch は消費したが、`reason`（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）のため key を渡さない。Work Item が予約の後に削除され同じ ID で作り直されたとき（担当者が同じでも、作成時刻と key の世代が違う）も `not-assignee` にする。確かめてから key を書くまでに policy が個人 API key を止めたとき、Work Item が変わったとき（担当を外して戻した場合も含む）、member の状態や role、Enterprise の権限が変わったときも、key を書かずに同じ答えを返す。sign-in の group が変わって資格がなくなったときは、書いた key の失効を試みて同じ答えを返す。失効に失敗しても secret は返さないが、key は期限（6 時間）まで active のまま残り得る。確かめ直しても資格が残り Work Item も変わっていない競合（role が変わったが発行資格は残るなど）は `403` ではなく `503 AgentTokenExchangeUnavailable` になる。member は claim が切れてから渡し直す |
+| `403 AgentTokenExchangeForbidden` | dispatch は消費したが、`reason`（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）のため key を渡さない。Work Item が予約の後に削除され同じ ID で作り直されたとき（担当者が同じでも、作成時刻と key の世代が違う）や、予約の後に別の Project へ移った（なくなった・付いたも含む）とき（repository は予約したときの Project の候補から選び、agent の MCP は交換で読んだ Project に絞られるため。予約は dispatch row に `workItemProjectId` を残す）も `not-assignee` にする。確かめてから key を書くまでに policy が個人 API key を止めたとき、Work Item が変わったとき（担当を外して戻した場合も含む）、member の状態や role、Enterprise の権限が変わったときも、key を書かずに同じ答えを返す。sign-in の group が変わって資格がなくなったときは、書いた key の失効を試みて同じ答えを返す。失効に失敗しても secret は返さないが、key は期限（6 時間）まで active のまま残り得る。確かめ直しても資格が残り Work Item も変わっていない競合（role が変わったが発行資格は残るなど）は `403` ではなく `503 AgentTokenExchangeUnavailable` になる。member は claim が切れてから渡し直す |
 | `404 GitHubAppNotConfigured` | deploy に GitHub App がない |
 | `413` | body が 1 KiB を超える |
 | `503` | Software factory を外した deploy（`SoftwareFactoryNotDeployed`）、origin がない deploy や、token の鍵が使えないとき（`AgentTokenExchangeUnavailable`）。GitHub の鍵を読み直せなくても前に読めた鍵は使い続けるので、`503` になるのは、読み直せないときに token の鍵が手元の鍵にないか、最後に読めてから 1 日を過ぎたときである。dispatch を消費した後の処理（確認の読み取り、key の発行、競合の後の読み直し、key を書いた後の group の読み直し）が失敗したときも `503 AgentTokenExchangeUnavailable` になるが、dispatch は `exchanged` のままなので、同じ dispatch で交換し直すと `401` になる。key を書いた後の読み直しで失敗したときは、その key の失効を試みる（失敗すれば期限まで残る）。この場合は workflow を再実行せず、claim が切れてから（予約から 30 分）member が渡し直す |

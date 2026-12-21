@@ -120,7 +120,8 @@ export type ExchangeAgentRunDispatchRequest = {
  * checks them. The dispatch stays exchanged, so the member dispatches the Work Item again.
  *
  * - `member-inactive`: the dispatcher is no longer an active Workspace member.
- * - `not-assignee`: the dispatcher is no longer the Work Item's assignee, or the Work Item is gone.
+ * - `not-assignee`: the dispatcher is no longer the Work Item's assignee, the Work Item is gone or
+ *   was created again under the same ID, or it moved to another Project since the dispatch.
  * - `personal-credentials-disabled`: the dispatcher may no longer issue personal API keys.
  */
 export const AGENT_RUN_DISPATCH_EXCHANGE_FORBIDDEN_REASONS = [
@@ -162,8 +163,18 @@ export type ExchangeAgentRunDispatchResponse = {
   workItem: {
     /** Work Item ID. */
     id: string
-    /** Work Item key such as `ABC-123`, when it has one. */
+    /** Work Item key such as `ABC-123`, when it has one. Keys are never reused. */
     key?: string
+    /**
+     * Creation time of the dispatched Work Item. A Work Item that `get_task` returns with another
+     * key or creation time was created again under the same ID, and is not the one handed off.
+     */
+    createdAt: string
+    /**
+     * Revision the exchange checked and fenced the credential on. The agent starts the task with
+     * it, so a change after the exchange (such as a move to another Project) fails the start.
+     */
+    revision: number
   }
 }
 

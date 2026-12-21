@@ -207,6 +207,10 @@ workflow で実装して pull request を開き、ほかの agent と同じ MCP 
 ときは、送り直しても渡されず、**渡せたことを確かめられなかった** と出ます（直前の依頼が送信中なら、1 分ほど
 待ってから送り直します）。そのときは改めて **GitHub の agent に渡す** を押してください。どの場合も二重には渡りません。
 
+**同じ依頼を送り直す** は開いている画面だけが覚えています。画面を読み込み直したり閉じたりすると出なくなり、欄は
+**30 分以内に渡している** と表示することがあります。そのときは repository の GitHub Actions を開き、run が始まって
+いれば待ちます。始まっていなければ、渡してから 30 分たつと（画面を開いていれば自動で）また渡せるようになります。
+
 ### タスクにかかったトークンを見る
 
 Claude Code の OpenTelemetry を Mukuroji に送るよう設定すると、タスク詳細の **Agent Run** 欄に、Run ごとの
@@ -460,4 +464,5 @@ Run だけです。1 つの Team で読める Run には上限があります。
 | 止まったタスクが再開候補に出ない | Team の「再開できるステータス」にタスクの状態が含まれるか。直前の Run が失敗・解放で終わっていないか |
 | GitHub の agent に渡したのに workflow が始まらない | repository の default branch に workflow のファイルがあるか。`MUKUROJI_ORIGIN`・`MUKUROJI_GITHUB_APP_BOT`・`MUKUROJI_MCP_SHA256` と secret。Actions の log の `::error::`（Mukuroji から渡した run が `This run was started by <actor>` で止まったら、その `<actor>` を `MUKUROJI_GITHUB_APP_BOT` に書く） |
 | pull request を開いた後で workflow が止まった | agent は pull request を開いたらすぐ報告するので、多くはタスクの報告に出ています。続けるには、GitHub Actions でその run が終わっているか確かめ（動いていれば **Cancel workflow** で止める。解放しても GitHub の run は止まらず、branch や pull request に書き込み続けられる）、止まった Run を **解放** します。run が止まったら、branch `agent/<タスクの key>` と pull request の変更を見て、残したくない変更は消すか戻してから、タスクをエージェントが着手できる状態に戻して渡し直します。次の agent はその branch と pull request から続けます |
-| workflow が「Mukuroji refused the exchange」で止まる | 渡してから 30 分を過ぎた、同じ依頼をもう引き換えた、担当や個人 API key の権限が変わった。30 分たってから渡し直す |
+| workflow が「Mukuroji refused the exchange」で止まる | 渡してから 30 分を過ぎた、同じ依頼をもう引き換えた、担当や個人 API key の権限が変わった、渡した後にタスクを別のプロジェクトへ移した（repository は移す前のプロジェクトの候補から選んだため）。30 分たってから渡し直す |
+| agent がタスクに着手せずに止まった | 引き換えた後でタスクが変わった（別のプロジェクトへ移した、内容を保存したなど）。agent は渡したときの版で着手するので、変わっていれば着手せずに報告します。30 分たってから渡し直す |

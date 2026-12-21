@@ -265,10 +265,22 @@ describe('GitHub agent dispatch options state', () => {
       scheduled.push(delay)
       run()
     }
-    expect(retryWhilePending({ available: false, blockedReason: 'dispatch-pending', repositories: [] }, () => { reads += 1 }, schedule)).toBe(true)
-    expect(retryWhilePending({ available: false, blockedReason: 'not-ready', repositories: [] }, () => { reads += 1 }, schedule)).toBe(false)
-    expect(retryWhilePending(undefined, () => { reads += 1 }, schedule)).toBe(false)
+    const pending: AgentRunDispatchOptionsResponse = { available: false, blockedReason: 'dispatch-pending', repositories: [] }
+    expect(retryWhilePending(() => pending, () => { reads += 1 }, schedule)).toBe(true)
+    expect(retryWhilePending(() => ({ available: false, blockedReason: 'not-ready', repositories: [] }), () => { reads += 1 }, schedule)).toBe(false)
+    expect(retryWhilePending(() => undefined, () => { reads += 1 }, schedule)).toBe(false)
     expect(scheduled).toEqual([60_000])
     expect(reads).toBe(1)
+  })
+
+  test('drops a scheduled retry when a read in the meantime ended the pending hand-off', () => {
+    let runRetry: (() => void) | undefined
+    let last: AgentRunDispatchOptionsResponse = { available: false, blockedReason: 'dispatch-pending', repositories: [] }
+    let reads = 0
+    expect(retryWhilePending(() => last, () => { reads += 1 }, (run) => { runRetry = run })).toBe(true)
+    // The member read again before the minute passed, and the hand-off is no longer pending.
+    last = { available: true, repositories: [] }
+    runRetry?.()
+    expect(reads).toBe(0)
   })
 })

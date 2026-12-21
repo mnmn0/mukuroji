@@ -145,9 +145,11 @@ function configureExchange(overrides: {
  *
  * @param store - Agent Run store.
  * @param at - Recording time; now by default.
+ * @param projectId - Project recorded on the dispatch; the Work Item's current one by default, and
+ *   none when null.
  * @returns The dispatch, confirmed as sent, of the Work Item's current generation.
  */
-async function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): Promise<StoredAgentDispatch> {
+async function seedDispatch(store: InMemoryAgentRunStore, at = new Date(), projectId?: string | null): Promise<StoredAgentDispatch> {
   const { issue } = await getTestAppDependencies().workItems.teamIssues.getTeamIssueDetail(
     workspaceId, 'core-team', 'task-1', { consistentIssueRead: true, includeEvents: false },
   )
@@ -158,6 +160,7 @@ async function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): Prom
     workItemId: 'task-1',
     ...(issue.key === undefined ? {} : { workItemKey: issue.key }),
     workItemCreatedAt: issue.createdAt,
+    ...recordedProject(projectId === undefined ? issue.assignedProjectId : projectId ?? undefined),
     memberId: 'demo@example.com',
     repositoryId: '42',
     installationId: '7',
@@ -169,6 +172,16 @@ async function seedDispatch(store: InMemoryAgentRunStore, at = new Date()): Prom
   // GitHub took the event.
   store.applyTransactItems(store.createDispatchSentItems(dispatch, dispatch.repository))
   return { ...dispatch, state: 'dispatched' }
+}
+
+/**
+ * Builds the Project field of a dispatch.
+ *
+ * @param projectId - Project, if any.
+ * @returns The field, or nothing for a Work Item without a Project.
+ */
+function recordedProject(projectId: string | undefined): { workItemProjectId?: string } {
+  return projectId === undefined ? {} : { workItemProjectId: projectId }
 }
 
 /**
@@ -227,13 +240,18 @@ describe('GitHub agent token exchange', () => {
         agentName: 'github-actions',
         instanceId: dispatch.dispatchId,
       },
-      workItem: { id: 'task-1', key: 'CORE-1' },
+      workItem: { id: 'task-1', key: 'CORE-1', createdAt: expect.any(String), revision: expect.any(Number) },
     })
+    const { issue } = await getTestAppDependencies().workItems.teamIssues.getTeamIssueDetail(
+      workspaceId, 'core-team', 'task-1', { consistentIssueRead: true, includeEvents: false },
+    )
+    // The agent starts the task with the revision the credential was fenced on, and checks the generation.
+    expect(body.workItem).toMatchObject({ createdAt: issue.createdAt, revision: issue.revision })
     const lifetimeHours = (Date.parse(body.expiresAt) - Date.now()) / 3_600_000
     expect(lifetimeHours).toBeGreaterThan(5.9)
     expect(lifetimeHours).toBeLessThanOrEqual(6)
     expect(await store.getDispatch(workspaceId, 'core-team', dispatch.dispatchId)).toMatchObject({
-      state: 'exchanged', exchangedAt: expect.any(String),
+      state: 'exchanged', exchangedAt: expect.any(String), workItemProjectId: 'refero',
     })
     // The claim stays until it expires, so the Work Item is not dispatched again while the agent starts.
     expect(await store.getDispatchClaim(workspaceId, 'core-team', 'task-1')).toMatchObject({ dispatchId: dispatch.dispatchId })
@@ -297,6 +315,18 @@ describe('GitHub agent token exchange', () => {
     expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
     expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
   })
+
+  for (const [name, recorded] of [['another Project', 'other-project'], ['no Project', null]] as const) {
+    test(`consumes the dispatch but issues no key when the Work Item was in ${name} at the dispatch`, async () => {
+      const { store, platform } = configureExchange()
+      await seedDispatch(store, new Date(), recorded)
+      const response = await exchange(actionsToken())
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ code: 'AgentTokenExchangeForbidden', reason: 'not-assignee' })
+      expect([...store.state.dispatches.values()]).toEqual([expect.objectContaining({ state: 'exchanged' })])
+      expect(await platform.apiKeys.listPersonalApiKeys(workspaceId)).toEqual([])
+    })
+  }
 
   test('consumes the dispatch but issues no key when the Workspace turned personal keys off', async () => {
     const { store, platform } = configureExchange()

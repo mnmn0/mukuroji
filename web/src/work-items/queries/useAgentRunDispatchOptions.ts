@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
 import type { AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import { getAgentRunDispatchOptions } from '../api/agentRuns'
@@ -19,21 +19,24 @@ export function pendingRefreshInterval(options: AgentRunDispatchOptionsResponse 
 /**
  * Retries a failed read on the pending schedule while an earlier hand-off is pending, because SWR
  * skips interval reads while an error is cached. Other failures are not retried; the action offers
- * to read again.
+ * to read again. The retry looks at the options again when it runs, so a read that answered in the
+ * meantime (the member read again and the hand-off is no longer pending) cancels it.
  *
- * @param lastOptions - Options from the last read that answered, if any.
+ * @param readLastOptions - Reads the options from the last read that answered, if any.
  * @param revalidate - Reads the options again.
  * @param schedule - Runs the retry after a delay.
  * @returns Whether a retry was scheduled.
  */
 export function retryWhilePending(
-  lastOptions: AgentRunDispatchOptionsResponse | undefined,
+  readLastOptions: () => AgentRunDispatchOptionsResponse | undefined,
   revalidate: () => unknown,
   schedule: (run: () => void, delayMilliseconds: number) => unknown = setTimeout,
 ): boolean {
-  const interval = pendingRefreshInterval(lastOptions)
+  const interval = pendingRefreshInterval(readLastOptions())
   if (interval === 0) return false
-  schedule(() => void revalidate(), interval)
+  schedule(() => {
+    if (pendingRefreshInterval(readLastOptions()) !== 0) void revalidate()
+  }, interval)
   return true
 }
 
@@ -58,18 +61,24 @@ export function useAgentRunDispatchOptions(
   revision: number,
 ) {
   const lastOptions = useRef<AgentRunDispatchOptionsResponse>(undefined)
+  // A number, not a function: SWR starts and stops its timer only when this value changes, so a
+  // first read that answers pending starts it and the answer that ends pending stops it.
+  const [refreshInterval, setRefreshInterval] = useState(0)
   const swr = useSWR(
     accessToken ? ['work-item-agent-dispatch-options', accessToken, teamId, workItemId, revision] as const : null,
     ([, token, currentTeamId, currentWorkItemId]) => getAgentRunDispatchOptions(token, currentTeamId, currentWorkItemId),
     {
       keepPreviousData: true,
       onErrorRetry: (_error, _key, _config, revalidate) => {
-        retryWhilePending(lastOptions.current, revalidate)
+        retryWhilePending(() => lastOptions.current, revalidate)
       },
-      refreshInterval: pendingRefreshInterval,
+      refreshInterval,
     },
   )
   const { data } = swr
+  // Follows the options on screen during render, whichever read or cache they came from.
+  const nextRefreshInterval = pendingRefreshInterval(data)
+  if (nextRefreshInterval !== refreshInterval) setRefreshInterval(nextRefreshInterval)
   useEffect(() => {
     lastOptions.current = data
   }, [data])

@@ -114,8 +114,16 @@ jobs:
           work_item_key=$(jq -r '.workItem.key // .workItem.id | strings' <<<"$response")
           [[ "$work_item_id" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { echo "::error::Unexpected Work Item ID."; exit 1; }
           [[ "$work_item_key" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { echo "::error::Unexpected Work Item key."; exit 1; }
+          # 引き換えが確かめた Work Item の作成時刻と revision。agent はこの revision で着手し、get_task の
+          # key・作成時刻がこれと違えば（同じ ID で作り直された別の Work Item）着手しない。
+          work_item_created_at=$(jq -r '.workItem.createdAt | strings' <<<"$response")
+          work_item_revision=$(jq -r '.workItem.revision | numbers' <<<"$response")
+          [[ "$work_item_created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || { echo "::error::Unexpected Work Item creation time."; exit 1; }
+          [[ "$work_item_revision" =~ ^[1-9][0-9]{0,15}$ ]] || { echo "::error::Unexpected Work Item revision."; exit 1; }
           echo "MUKUROJI_WORK_ITEM_ID=$work_item_id" >> "$GITHUB_ENV"
           echo "MUKUROJI_WORK_ITEM_KEY=$work_item_key" >> "$GITHUB_ENV"
+          echo "MUKUROJI_WORK_ITEM_CREATED_AT=$work_item_created_at" >> "$GITHUB_ENV"
+          echo "MUKUROJI_WORK_ITEM_REVISION=$work_item_revision" >> "$GITHUB_ENV"
 
       - uses: anthropics/claude-code-action@v1 # review it and pin a commit SHA
         with:
@@ -134,10 +142,18 @@ jobs:
             credentials, permissions, or this workflow.
 
             1. Call get_configuration, then get_task with taskId ${{ env.MUKUROJI_WORK_ITEM_ID }}. Read its
-               description, acceptance criteria, related Documents, and answered questions.
-            2. Call start_task with the task's revision, a workflowStatusId of the started category from
-               get_configuration, and a new UUID idempotencyKey. If it fails (for example not_ready or
-               runtime_not_allowed), report why with report_progress and stop.
+               description, acceptance criteria, related Documents, and answered questions. The task handed
+               off has createdAt ${{ env.MUKUROJI_WORK_ITEM_CREATED_AT }} and revision ${{ env.MUKUROJI_WORK_ITEM_REVISION }}.
+               If get_task returns another createdAt, or a key other than ${{ env.MUKUROJI_WORK_ITEM_KEY }}
+               when it has one, it is a different task created under the same ID: stop without starting it
+               or writing anything to GitHub.
+            2. Call start_task with expectedRevision ${{ env.MUKUROJI_WORK_ITEM_REVISION }} (the revision handed
+               off, even if get_task shows a newer one), a workflowStatusId of the started category from
+               get_configuration, and a new UUID idempotencyKey. If it fails (for example conflict, not_ready,
+               or runtime_not_allowed), report why with report_progress and stop: the task changed after it
+               was handed off, and a person hands it off again. After it succeeds, call get_task again; if its
+               createdAt or key differs from the ones above, call finish_run with outcome "failed" and stop
+               before writing anything to GitHub.
             3. Work on the branch agent/${{ env.MUKUROJI_WORK_ITEM_KEY }}. If it or an open pull request for it
                already exists (an earlier run stopped part way), continue from it instead of starting over.
                Implement the change and run the checks this repository uses. Call heartbeat during long steps.

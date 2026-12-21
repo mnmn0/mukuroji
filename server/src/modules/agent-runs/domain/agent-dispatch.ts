@@ -49,6 +49,12 @@ export type StoredAgentDispatch = {
    * (ADR 0149), so the exchange refuses a Work Item deleted and created again under the same ID.
    */
   workItemCreatedAt: string
+  /**
+   * Project the Work Item belonged to when the dispatch was recorded; absent for a Work Item without
+   * one. The repository was chosen among that Project's candidates, so the exchange refuses a Work
+   * Item that moved to another Project since.
+   */
+  workItemProjectId?: string
   /** Member who dispatched the Work Item; its assignee when the dispatch was recorded. */
   memberId: string
   /** GitHub's numeric repository ID, as a decimal string. */
