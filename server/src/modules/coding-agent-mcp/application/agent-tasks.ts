@@ -56,7 +56,6 @@ export type AgentTaskScope = {
 /** Summary of a run held by another instance, without identifying that instance. */
 export type OtherAgentRun = Pick<AgentRunRecord, 'runId' | 'workItemId' | 'runtime' | 'agentName' | 'startedAt' | 'leaseExpiresAt' | 'stalled'>
 
-/** Why a candidate task was not selected. */
 /** Creation of the task an agent was handed, which a start is bound to. */
 export type HandedTaskGeneration = {
   /** Creation time of the task. */
@@ -65,6 +64,7 @@ export type HandedTaskGeneration = {
   key: string | null
 }
 
+/** Why a candidate task was not selected. */
 export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked' | 'runtime_not_allowed' | 'cost_limit_exceeded'
 
 /**

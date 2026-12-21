@@ -832,7 +832,7 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
    `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task`（key と作成時刻が交換の応答と違えば、同じ ID で作り直された
    別の Work Item なので着手しない）→ `start_task`（`expectedRevision` は交換の応答の `revision`、`expectedCreatedAt`・`expectedKey` は
    交換の応答の `createdAt`・`key`（なければ `null`）。交換の後に Work Item が変われば、また同じ ID で作り直されていれば、着手の transaction が
-   `conflict` で断る）→ branch と pull request（title に key）→
+   `conflict` で断る。着手を断られた agent は `report_progress` を呼ばず、job の log に理由を出して止まる。`report_progress` は Run なしでは今の Work Item を読み直して書くので、作り直された別の Work Item に古い依頼の報告を残さないため）→ branch と pull request（title に key）→
    満たした受け入れ条件に `update_task` で印を付ける（完了 Gate が受け入れ条件を求める Team でも完了できる）→
    `report_progress`（`verifications` と、`artifacts` に `pull-request` の URL）→ Team の workflow に沿った
    `move_task` / `complete_task` → `finish_run` の順を指示する。MCP の tool の `taskId` には ID を渡し、key（ない

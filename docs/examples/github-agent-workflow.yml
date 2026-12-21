@@ -154,9 +154,10 @@ jobs:
             2. Call start_task with expectedRevision ${{ env.MUKUROJI_WORK_ITEM_REVISION }} (the revision handed
                off, even if get_task shows a newer one), expectedCreatedAt ${{ env.MUKUROJI_WORK_ITEM_CREATED_AT }},
                expectedKey ${{ env.MUKUROJI_WORK_ITEM_EXPECTED_KEY }} (JSON: a string, or null), a workflowStatusId of the started category from get_configuration, and a new UUID
-               idempotencyKey. If it fails (for example conflict, not_ready, or runtime_not_allowed), report why
-               with report_progress and stop: the task changed after it was handed off, and a person hands it
-               off again.
+               idempotencyKey. If it fails (for example conflict, not_ready, or runtime_not_allowed), print why
+               in this job's log and stop without calling report_progress or writing anything to GitHub: the
+               task changed after it was handed off (it may even be a different task under the same ID), and a
+               person sees the failed job and hands it off again.
             3. Work on the branch agent/${{ env.MUKUROJI_WORK_ITEM_KEY }}. If it or an open pull request for it
                already exists (an earlier run stopped part way), continue from it instead of starting over.
                Implement the change and run the checks this repository uses. Call heartbeat during long steps.
