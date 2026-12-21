@@ -21,15 +21,26 @@ export type WorkItemAgentCostLimitSaveFeedback =
     /** The server refused the save for its current state, which the block reloads. */
     kind: 'conflict'
     /**
-     * Whether the refused save set a limit. Only such a save is refused because the Team sets no
-     * limit; a removal conflicts only when the limit revision it was read with changed, or the
-     * caller's access or the Work Item's Project or creation changed during the save.
+     * Whether the refused save set a limit. Only such a save is refused because the Team sets no limit,
+     * or because the Team Agent settings it read that limit from changed; a removal conflicts only when
+     * the limit revision it was read with changed, when the caller's access or the Work Item's Project
+     * or creation changed, or when the Work Item's Team or Project was archived while the save ran.
      */
     setsLimit: boolean
   }
   | {
-    /** The Work Item is gone, or the caller can no longer see it. */
+    /**
+     * The Work Item is gone, or the caller can no longer see it. An archive of its Team or Project
+     * is reported as `scope-archived` instead, which the server names with its own code.
+     */
     kind: 'not-found'
+  }
+  | {
+    /**
+     * The Work Item's Team or Project is archived, so no save of its limit commits. The limit the Work
+     * Item already has keeps applying; only changing it is refused, until that Team or Project is restored.
+     */
+    kind: 'scope-archived'
   }
 
 /** Inputs of the Work Item AI cost limit save controller. */
@@ -57,6 +68,12 @@ export type WorkItemAgentCostLimitSave = {
 }
 
 /**
+ * Server codes of the `404` the save answers once its commit-time check finds the Work Item's Team or,
+ * when it has one, its Project archived or gone. Every other `404` means the Work Item itself.
+ */
+const archivedScopeCodes: ReadonlySet<string> = new Set(['ProjectNotFound', 'TeamNotFound'])
+
+/**
  * Converts a failed save to the feedback the manager sees.
  *
  * @param error - Failure of the save request.
@@ -67,7 +84,9 @@ export function readWorkItemAgentCostLimitSaveFailure(
   error: unknown,
   request: UpdateWorkItemAgentCostLimitRequest,
 ): WorkItemAgentCostLimitSaveFeedback {
-  if (error instanceof AgentSettingsApiError && error.status === 404) return { kind: 'not-found' }
+  if (error instanceof AgentSettingsApiError && error.status === 404) {
+    return archivedScopeCodes.has(error.code ?? '') ? { kind: 'scope-archived' } : { kind: 'not-found' }
+  }
   const failure = readAgentSettingsSaveFailure(error)
   return failure.kind === 'conflict' ? { kind: 'conflict', setsLimit: request.limitMicroUsd !== null } : failure
 }
@@ -114,7 +133,9 @@ export function useSaveWorkItemAgentCostLimit({
       return outcome
     } catch (error) {
       const outcome = readWorkItemAgentCostLimitSaveFailure(error, request)
-      // A conflict, a lost grant, or a vanished Work Item means the loaded state is stale.
+      // A conflict, a lost grant, or a vanished Work Item means the loaded state is stale. An archived
+      // Team or Project is not read again: the archive leaves the Work Item's own limit as it is, so the
+      // read would answer with what the block already shows and only restore an editor that saves nothing.
       if (outcome.kind === 'conflict' || outcome.kind === 'forbidden' || outcome.kind === 'not-found') {
         await mutateLimit().catch(() => undefined)
       }

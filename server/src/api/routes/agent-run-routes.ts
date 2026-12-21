@@ -109,6 +109,19 @@ function toAgentRunErrorResponse(c: Context, error: unknown): Response {
   ) {
     return c.json({ code: error.code, message: error.message }, 403)
   }
+  // A save whose commit-time checks find the Work Item's Team or Project archived or gone (ADR 0149).
+  // The shared mapper answers those without a code, which leaves them indistinguishable from a Work Item
+  // the caller may no longer see, so the Web could only tell the manager to reload, which never helps.
+  // The generic message of the shared mapper is kept; only the stable code is added.
+  if (
+    error instanceof ProjectDataError && error.status === 404 &&
+    (error.code === 'TeamNotFound' || error.code === 'ProjectNotFound')
+  ) {
+    return c.json({
+      code: error.code,
+      message: error.code === 'TeamNotFound' ? 'Team was not found.' : 'Project was not found.',
+    }, 404)
+  }
   if (error instanceof ProjectDataError || isTeamIssueNotFoundError(error)) return toProjectDataErrorResponse(c, error)
   // An answer saves a comment, whose authorization and condition failures keep their 403 or 409.
   if (error instanceof CollaborationError) return toCollaborationErrorResponse(c, error)

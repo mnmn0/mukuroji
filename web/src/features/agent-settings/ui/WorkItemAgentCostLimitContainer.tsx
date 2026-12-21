@@ -57,7 +57,11 @@ export function WorkItemAgentCostLimitContainer({
    */
   const save = (limitMicroUsd: number | null) => {
     void saving.save({ expectedRevision: baseRevision, limitMicroUsd }).then((outcome) => {
-      if (outcome && outcome.kind !== 'error' && outcome.kind !== 'invalid') setDraftState(undefined)
+      // An archived Team or Project refuses the save against state a reload does not change, so the
+      // amount stays as typed and saves once that Team or Project is restored, like any other retry.
+      if (outcome && outcome.kind !== 'error' && outcome.kind !== 'invalid' && outcome.kind !== 'scope-archived') {
+        setDraftState(undefined)
+      }
     })
   }
 

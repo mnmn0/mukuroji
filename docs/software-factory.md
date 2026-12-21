@@ -574,9 +574,10 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   認可時の Project と作成世代（`createdAt` と key）のままであることの ConditionCheck、Team 行と、Project のある Work Item
   ではその Project 行がアーカイブされていないことの ConditionCheck（archive された Team・Project の Work Item には上限を
   保存できないが、Work Item 行も membership も archive を写さないため。行は強整合で読んでから条件にするので、結果整合の
-  認可の読み取りが見落としたアーカイブは `404` で断り、認可のあとのアーカイブは `409` になる。Project のない Work Item は
-  Team 行だけ）、上限を設定する保存では
-  読んだ Team の Agent settings の revision の ConditionCheck（Work Item の上限は Team の上限があるときだけ効くので、
+  認可の読み取りが見落としたアーカイブは `404` で断り、認可のあとのアーカイブは `409` になる。`404` の body には
+  `TeamNotFound` か `ProjectNotFound` の code を付け、見られなくなった Work Item の `404` と client が区別できるように
+  する。Project のない Work Item は Team 行だけ）、上限を設定する保存では読んだ Team の Agent settings の revision の
+  ConditionCheck（Work Item の上限は Team の上限があるときだけ効くので、
   読んだあとに Team の上限が消えた保存は効かない上限と receipt を残さずに断る。外す保存には付けない）、
   audit event `work-item-cost-limit.updated`（変更前後の
   `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
@@ -606,7 +607,13 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   ないときは入力を出さず、Team の Agent settings で設定するよう案内する。上限を設定する保存が `409` で断られ、
   読み直すと Team に上限がなかったときだけ、Team の上限がないことを理由として出す。それ以外の `409`（外す保存を
   含む）は、編集を始めたときに読んだ上限の revision、または保存中に呼び出した人の権限・Work Item の Project や
-  作成世代・（上限を設定する保存では）Team の Agent settings の revision のどれかが変わったことを表すので、読み直してから、変わったことを出し確かめて保存し直すよう求める。
+  作成世代・Work Item の Team や Project のアーカイブ・（上限を設定する保存では）Team の Agent settings の revision の
+  どれかが変わったことを表すので、読み直してから、変わったことを出し確かめて保存し直すよう求める。
+  保存が `404` で断られたときは、code が `TeamNotFound` か `ProjectNotFound` なら Work Item の Team か Project が
+  アーカイブされたことを理由として出し、読み直しも再読み込みも促さない。アーカイブは Work Item の上限を変えないので
+  読み直しても同じ値が返り、Project を越えて Work Item を見られる人には `canManage` が `true` のまま返るためで、
+  入力した額はそのまま残して、アーカイブから復元されたあとに同じ額で保存し直せるようにする。ほかの `404` は Work Item
+  を見られなくなったこととして扱い、ページの再読み込みを促す。
 
 ### Definition of Ready
 

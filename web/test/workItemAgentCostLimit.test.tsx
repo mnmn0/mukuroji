@@ -202,6 +202,17 @@ describe('Work Item AI cost limit block', () => {
     }
   })
 
+  test('names an archived Team or Project as the reason, without asking for a reload', () => {
+    const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind: 'scope-archived' })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.scopeArchived'))
+    expect(html).not.toContain(t('agentSettings.workItemCostLimit.notFound'))
+    // The restore happens elsewhere, so the amount and its save action stay for the save that follows.
+    expect(html).toContain('value="60"')
+    expect(html).toContain(t('agentSettings.workItemCostLimit.save'))
+    expect(renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind: 'scope-archived' }, 'ja'))
+      .toContain('この Work Item の Project または Team がアーカイブされたため、上限を保存できません。')
+  })
+
   test('holds the typed amount while the save is pending', () => {
     expect(renderBlock(workItemAgentCostLimitManagerLimitedFixture, '40', undefined, 'en', { isSaving: true }))
       .toMatch(/<input[^>]*readOnly=""[^>]*value="40"/)

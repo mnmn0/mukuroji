@@ -46,6 +46,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.teamLimitMissing': 'The Team sets no limit per Work Item, so a limit for this Work Item cannot be saved. Set the Team’s limit in Agent settings first.',
   'agentSettings.workItemCostLimit.forbidden': 'Only Workspace administrators, Team managers, and managers of the Work Item’s Project can change its AI cost limit.',
   'agentSettings.workItemCostLimit.notFound': 'This Work Item can no longer be loaded. Reload the page.',
+  'agentSettings.workItemCostLimit.scopeArchived': 'This Work Item’s Project or Team was archived, so its limit cannot be saved. It can be saved again once that Project or Team is restored.',
   'agentSettings.workItemCostLimit.invalid': 'The limit could not be saved: {message}',
   'agentSettings.workItemCostLimit.saveError': 'The limit could not be saved. Try again.',
   'agentSettings.intake.help': 'Turn this off to stop agents from starting, resuming, or taking over tasks, for example during an incident or before a release. Runs already in progress continue until they finish or you release them.',

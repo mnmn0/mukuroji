@@ -11662,6 +11662,46 @@ test.describe('authenticated task page', () => {
     await expect(costLimit).toContainText('費用 $20.48 / 上限 $20.00')
   })
 
+  test('Issue #935: Project がアーカイブされた Work Item では、保存を断られた理由を出して読み直さない', async ({ page }) => {
+    let reads = 0
+    const amounts = {
+      teamLimitMicroUsd: 20_000_000,
+      workItemLimitMicroUsd: 30_000_000,
+      effectiveLimitMicroUsd: 30_000_000,
+      spentMicroUsd: 18_750_000,
+      spentIsLowerBound: false,
+    }
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+      if (route.request().method() === 'PUT') {
+        // The Work Item's Project was archived, which the save sees in its strongly consistent check.
+        await route.fulfill({ status: 404, json: { code: 'ProjectNotFound', message: 'Project was not found.' } })
+        return
+      }
+      reads += 1
+      // A Workspace administrator reads the Work Item of an archived Project, and still as its manager.
+      await route.fulfill({
+        json: { workItemId: decodeURIComponent(workItemId), revision: 1, limited: false, hasLimit: true, canManage: true, amounts },
+      })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await expect(input).toHaveValue('30')
+    await input.fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+
+    await expect(costLimit.getByRole('alert')).toHaveText(
+      'この Work Item の Project または Team がアーカイブされたため、上限を保存できません。アーカイブから復元すると、また保存できます。',
+    )
+    await expect(costLimit).not.toContainText('この Work Item を読み込めなくなりました。')
+    // The limit is read no second time, so the refusal is not replaced by the editor it would restore.
+    expect(reads).toBe(1)
+    await expect(input).toHaveValue('60')
+    await expect(costLimit.getByRole('button', { name: '上限を保存' })).toBeEnabled()
+  })
+
   test('Team Issue の未知 detail query はコメント下書きを確かめてから見つからない表示にする', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=wireframe')
     const body = page.locator('textarea[name="body"]')

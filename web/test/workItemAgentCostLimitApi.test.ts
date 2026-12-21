@@ -147,4 +147,26 @@ describe('Work Item AI cost limit API', () => {
     expect(readWorkItemAgentCostLimitSaveFailure(removalError, removal)).toEqual({ kind: 'conflict', setsLimit: false })
     expect(readWorkItemAgentCostLimitSaveFailure(new TypeError('Failed to fetch'), request)).toEqual({ kind: 'error' })
   })
+
+  test('tells an archived Team or Project from a Work Item the manager can no longer see', async () => {
+    const request = { expectedRevision: 0, limitMicroUsd: 1_000_000 }
+    /**
+     * Sends the save against a `404` and returns what the manager is told.
+     *
+     * @param body - Response body of the refusal.
+     * @returns Feedback for the refusal.
+     */
+    const refuse = async (body: unknown) => {
+      installFetch(body, 404)
+      const error = await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', request, mutationContext)
+        .catch((caught: unknown) => caught)
+      return readWorkItemAgentCostLimitSaveFailure(error, request)
+    }
+
+    // Only the archive of the Work Item's Team or Project is named by its own code.
+    expect(await refuse({ code: 'ProjectNotFound', message: 'Project was not found.' })).toEqual({ kind: 'scope-archived' })
+    expect(await refuse({ code: 'TeamNotFound', message: 'Team was not found.' })).toEqual({ kind: 'scope-archived' })
+    expect(await refuse({ code: 'not_found', message: 'Work Item was not found.' })).toEqual({ kind: 'not-found' })
+    expect(await refuse({ message: 'Issue was not found.' })).toEqual({ kind: 'not-found' })
+  })
 })

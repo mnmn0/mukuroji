@@ -177,6 +177,26 @@ export const TeamLimitRemovedWhileEditing: Story = {
 }
 
 /**
+ * A save was refused because the Work Item's Team or Project is archived. The editor stays, since the
+ * same amount saves once that Team or Project is restored, and nothing asks for a reload, which never helps.
+ */
+export const SaveRefusedWhileArchived: Story = {
+  args: {
+    canSave: true,
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '60',
+    feedback: { kind: 'scope-archived' },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('alert')).toHaveTextContent(/Project or Team was archived/)
+    await expect(canvas.queryByText(/Reload the page/)).toBeNull()
+    await expect(canvas.getByRole('textbox', { name: 'Limit for this Work Item only (USD)' })).toHaveValue('60')
+    await expect(canvas.getByRole('button', { name: 'Save limit' })).toBeEnabled()
+  },
+}
+
+/**
  * A return to the Team limit was refused because someone else saved first. A removal is never
  * refused for a missing Team limit, so the generic conflict is shown even without one.
  */

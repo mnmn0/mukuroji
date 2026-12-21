@@ -8089,6 +8089,9 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     }
     const archived = await save({ expectedRevision: 1, limitMicroUsd: 2_000_000 }, 'archived-project')
     expect(archived.status).toBe(404)
+    // The Web tells this refusal from a Work Item it may no longer see by the code, so it is answered
+    // with the archived reference's own code instead of the generic one the shared mapper gives a 404.
+    expect(await archived.json()).toMatchObject({ code: 'ProjectNotFound' })
     expect(saves).toHaveLength(1)
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ limitMicroUsd: 3_000_000 })
   })

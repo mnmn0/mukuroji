@@ -46,6 +46,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.teamLimitMissing': 'Team が Work Item ごとの上限を設定していないため、この Work Item だけの上限は保存できません。先に Team のエージェント設定で上限を設定してください。',
   'agentSettings.workItemCostLimit.forbidden': 'この Work Item の AI 費用の上限を変えられるのは、Workspace 管理者、Team の管理者、Work Item の Project の管理者だけです。',
   'agentSettings.workItemCostLimit.notFound': 'この Work Item を読み込めなくなりました。ページを再読み込みしてください。',
+  'agentSettings.workItemCostLimit.scopeArchived': 'この Work Item の Project または Team がアーカイブされたため、上限を保存できません。アーカイブから復元すると、また保存できます。',
   'agentSettings.workItemCostLimit.invalid': '上限を保存できませんでした: {message}',
   'agentSettings.workItemCostLimit.saveError': '上限を保存できませんでした。もう一度お試しください。',
   'agentSettings.intake.help': '障害対応中やリリース前などに off にすると、agent はタスクの着手・再開・引き継ぎができなくなります。実行中の Run は、終わるか解放するまで続きます。',

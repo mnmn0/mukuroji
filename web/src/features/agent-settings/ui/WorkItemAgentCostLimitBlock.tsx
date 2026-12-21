@@ -36,6 +36,9 @@ const feedbackMessageKeys = {
   saved: 'agentSettings.workItemCostLimit.saved',
   forbidden: 'agentSettings.workItemCostLimit.forbidden',
   'not-found': 'agentSettings.workItemCostLimit.notFound',
+  // An archived Team or Project refuses the save until it is restored, which this block never learns
+  // of, so the editor stays and the same amount saves once the restore happened, with no reload.
+  'scope-archived': 'agentSettings.workItemCostLimit.scopeArchived',
   error: 'agentSettings.workItemCostLimit.saveError',
 } as const satisfies Record<Exclude<WorkItemAgentCostLimitSaveFeedback['kind'], 'conflict' | 'invalid'>, MessageKey>
 
