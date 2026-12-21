@@ -392,5 +392,43 @@ describe('createPlanBulkHandlers', () => {
       expect(await failure(unknownHandlers.apply(changeRequest, preview))).toHaveProperty('message', 'The answer was lost.')
     }
     expect(unknownAsked).toEqual([null])
+
+    // A resend that did not ask keeps the accepted counts: fewer open children, or a count that
+    // cannot be read after one was accepted as unknown, does not lower them.
+    const keptViews = createPlanBulkRequestViews()
+    keptViews.previewed.set(`${preview.operationToken}\u0000${JSON.stringify(changeRequest)}`, 'team:core-team')
+    const keptCounts: Array<() => Promise<number>> = [
+      async () => 3,
+      async () => 1,
+      async () => 3,
+    ]
+    const keptAsked: Array<number | null> = []
+    const keptHandlers = createPlanBulkHandlers({
+      accessToken: 'access-token',
+      guardEnterpriseSession: <Result>(pending: Promise<Result>): Promise<Result> => {
+        pending.catch(() => undefined)
+        return Promise.reject(new Error('The answer was lost.'))
+      },
+      parentCompletion: {
+        confirm: (openChildCount) => {
+          keptAsked.push(openChildCount)
+          return true
+        },
+        countOpenChildren: () => (keptCounts.shift() ?? (async () => 0))(),
+        loadConfiguration: async () => ({ ...agentSettingsConfigurationFixture, parentCompletionPolicy: 'warn' }),
+      },
+      refresh: async () => undefined,
+      rows: [shownRow],
+      t: translate,
+      viewKey: 'team:core-team',
+      scopeKey: 'team:core-team',
+    }, createMutationRequestRunner(), keptViews)
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect(await failure(keptHandlers.apply(changeRequest, preview))).toHaveProperty('message', 'The answer was lost.')
+    }
+    expect(keptAsked).toEqual([3])
+    // After an unknown count was accepted, a known count and then another unreadable one do not ask.
+    const unknownKeptKey = `${preview.operationToken}\u0000${JSON.stringify(changeRequest)}`
+    expect(unknownViews.accepted.get(unknownKeptKey)?.get(`${shownRow.workItem.teamId}\u0000${shownRow.workItem.id}`)).toBeNull()
   })
 })
