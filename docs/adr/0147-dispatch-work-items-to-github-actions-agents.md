@@ -180,7 +180,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       `personal-credentials-disabled`。contract の `AGENT_RUN_DISPATCH_EXCHANGE_FORBIDDEN_REASONS`）を返す。dispatch は
       `exchanged` のまま戻さず、member は claim が切れてから渡し直す。
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
-      Workspace の policy、Work Item の revision・作成時刻、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。
+      Workspace の policy、Work Item の revision と世代（作成時刻と key。ADR 0149）、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。
       role の変更も version を進めるので、資格を読んだ後の変更はすべて書き込みを止める）、発行資格を決めた Enterprise の
       CONTROL・OrgUnit の revision（従来の Workspace role で決まる member でも、読んだ後に Enterprise の割り当てが足されれば資格が変わるので付ける）、
       消費で確かめたのと同じ claim row の条件（今もこの dispatch の `dispatchId` と `expiresAt` を指す）である。claim を付けるのは、
@@ -190,7 +190,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       Developer Platform の port は SDK の型を持たない条件（table・key・式・値）で受け、DynamoDB の store が `ConditionCheck`
       にする。担当を外して戻した場合も revision が進むので、どれかが変わっていれば key は書かれない。条件で負けたら確認を
       やり直して、外れた理由（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）を返す。確認が通っても
-      Work Item の revision・作成時刻が違えば `not-assignee` にし、何も変わっていなければ元のエラーを返す。key の書き込みより
+      Work Item の revision・世代が違えば `not-assignee` にし、何も変わっていなければ元のエラーを返す。key の書き込みより
       後の変更は、交換が済んだ後の変更と同じ扱いになる。in-memory の store は他 module の条件を評価しない。
     - sign-in の group（system administrator と、Enterprise の権限が対応づける directory group）は identity provider にあり、
       table の行ではないので書き込みの条件にできない。key を書いた後で group を読み直し、変わっていれば発行資格を決め直す。

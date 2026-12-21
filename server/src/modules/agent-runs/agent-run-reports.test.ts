@@ -7,7 +7,7 @@ import {
   PUBLIC_API_OPENAPI_DOCUMENT,
   isAgentRunArtifactUrl,
 } from '@mukuroji/contracts'
-import { GetCommand, QueryCommand, TransactWriteCommand, type UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDbAgentRunStore, type AgentRunDocumentClient } from './adapter-out/dynamodb/agent-run-store'
 import { InMemoryAgentRunStore } from './adapter-out/in-memory/agent-run-store'
 import { createActiveAgentRun, readStartAgentRunRequest, type StoredAgentRun } from './domain/agent-run'
@@ -41,6 +41,7 @@ function createRun(overrides: Partial<StoredAgentRun> = {}): StoredAgentRun {
       directoryId: 'workspace-1',
       teamId: 'core',
       workItemId: 'task-1',
+      workItemGeneration: { createdAt: '2026-06-08T00:00:00.000Z' },
       assigneeUserId: 'member-1',
       start: readStartAgentRunRequest({
         expectedRevision: 3, workflowStatusId: 'in-progress', runtime: 'codex', agentName: 'Codex', instanceId: 'laptop-1',
@@ -87,7 +88,7 @@ function createReport(run: StoredAgentRun, overrides: Partial<StoredAgentRunRepo
  * @returns Fake client and the captured commands.
  */
 function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient['send']>>> = []) {
-  const commands: Array<GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand> = []
+  const commands: Parameters<AgentRunDocumentClient['send']>[0][] = []
   const client: AgentRunDocumentClient = {
     async send(command) {
       commands.push(command)
@@ -410,6 +411,49 @@ describe('DynamoDB Agent Run report lookup', () => {
     expect(await store.getRunReport(run, 3)).toBeUndefined()
     expect(await store.getRunReport(run, 0)).toBeUndefined()
     expect(commands).toHaveLength(0)
+  })
+})
+
+describe('pull request report generation', () => {
+  test('a report naming a pull request counts up the Work Item\'s generation, and the Gate fence checks it', async () => {
+    const run = createRun()
+    const builder = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns')
+    const items = builder.createReportItems(run, createReport(run), now)
+    expect(items).toHaveLength(4)
+    expect(items[3]?.Update).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'agent-run-pr-reports#task-1' },
+      UpdateExpression: 'SET #entityType = :entityType, #workspaceId = :workspaceId, #workItemId = :workItemId ADD #generation :one',
+      ExpressionAttributeValues: { ':entityType': 'agent-run-pr-reports', ':workspaceId': 'workspace-1', ':workItemId': 'task-1', ':one': 1 },
+    })
+    expect(builder.createReportItems(run, createReport(run, { artifacts: [{ type: 'url', url: 'https://example.test/log' }] }), now))
+      .toHaveLength(3)
+    expect(builder.createPullRequestReportGenerationCheck('workspace-1', 'core', 'task-1', 0).ConditionCheck).toMatchObject({
+      Key: { recordKey: 'agent-run-pr-reports#task-1' }, ConditionExpression: 'attribute_not_exists(#recordKey)',
+    })
+    expect(builder.createPullRequestReportGenerationCheck('workspace-1', 'core', 'task-1', 2).ConditionCheck).toMatchObject({
+      ConditionExpression: '#generation = :generation', ExpressionAttributeValues: { ':generation': 2 },
+    })
+
+    const row = { directoryTeamId: 'workspace-1#team#core', recordKey: 'agent-run-pr-reports#task-1', entityType: 'agent-run-pr-reports', workspaceId: 'workspace-1', workItemId: 'task-1', generation: 2 }
+    const { client, commands } = createClient([{ Item: row }, {}, { Item: { ...row, workItemId: 'task-2' } }])
+    const store = new DynamoDbAgentRunStore(client, 'AgentRuns')
+    expect(await store.getPullRequestReportGeneration('workspace-1', 'core', 'task-1')).toBe(2)
+    expect(commands[0]).toBeInstanceOf(GetCommand)
+    expect(await store.getPullRequestReportGeneration('workspace-1', 'core', 'task-1')).toBe(0)
+    await expect(store.getPullRequestReportGeneration('workspace-1', 'core', 'task-1')).rejects.toMatchObject({ category: 'temporarily_unavailable' })
+  })
+
+  test('in memory, a report naming a pull request after the read fails the fence', async () => {
+    const store = new InMemoryAgentRunStore()
+    const run = createRun()
+    store.seed(run)
+    const read = await store.getPullRequestReportGeneration('workspace-1', 'core', 'task-1')
+    expect(read).toBe(0)
+    store.applyTransactItems([store.createPullRequestReportGenerationCheck('workspace-1', 'core', 'task-1', read)])
+    store.applyTransactItems(store.createReportItems(run, createReport(run), now))
+    expect(await store.getPullRequestReportGeneration('workspace-1', 'core', 'task-1')).toBe(1)
+    expect(() => store.applyTransactItems([store.createPullRequestReportGenerationCheck('workspace-1', 'core', 'task-1', read)]))
+      .toThrow('Transaction cancelled.')
   })
 })
 

@@ -33,6 +33,9 @@ const team = { directoryId: 'workspace-1', teamId: 'core' }
 const partition = createAgentRunPartition(team.directoryId, team.teamId)
 const startedAt = new Date('2026-10-22T00:00:00.000Z')
 const finishedAt = new Date('2026-10-22T00:10:00.000Z')
+
+/** Creation generation of the Work Item the run fixtures claimed (ADR 0149). */
+const workItemGeneration = { createdAt: '2026-06-08T00:00:00.000Z', key: 'CORE-1' }
 const builder = new DynamoDbAgentRunStore({
   send: async () => {
     throw new Error('The fixture builder does not send commands.')
@@ -62,6 +65,7 @@ function createRun(index: number, workItemId: string, instanceId = 'laptop-1'): 
     directoryId: team.directoryId,
     teamId: team.teamId,
     workItemId,
+    workItemGeneration,
     assigneeUserId: 'member-secret-1',
     start: readStartAgentRunRequest({
       expectedRevision: 3,
@@ -142,6 +146,9 @@ function healthyRows(): Record<string, unknown>[] {
     // The Project agent runtime policy and its receipt (ADR 0137) are counted, not checked.
     { directoryTeamId: partition, recordKey: 'project-agent-policy#refero' },
     { directoryTeamId: partition, recordKey: 'project-agent-policy-mutation#key' },
+    // The Work Item AI cost limit row and its cost read progress row (ADR 0149) are counted, not checked.
+    { directoryTeamId: partition, recordKey: 'work-item-cost-limit#task-1' },
+    { directoryTeamId: partition, recordKey: 'work-item-cost-read#task-1' },
   ]
 }
 
@@ -194,7 +201,7 @@ describe('checkAgentRunPartition', () => {
     const result = checkAgentRunPartition(team, healthyRows())
     expect(result.findings).toEqual([])
     expect(result.counts).toEqual({
-      rows: 13,
+      rows: 15,
       runs: 3,
       activeRuns: 1,
       finishedRuns: 2,
@@ -204,7 +211,7 @@ describe('checkAgentRunPartition', () => {
       revocations: 1,
       reports: 1,
       watermarks: 1,
-      settings: 4,
+      settings: 6,
       artifactStatuses: 0,
       dispatches: 0,
     })
@@ -322,6 +329,17 @@ describe('checkAgentRunPartition', () => {
     expect(codes([...healthyRows(), { directoryTeamId: partition, recordKey: 'something-else' }])).toEqual(['AGENT_RUN_ROW_UNRECOGNIZED'])
   })
 
+  test('accepts a pull request report generation row and checks it against its key', () => {
+    const row = {
+      directoryTeamId: partition, recordKey: 'agent-run-pr-reports#task-1', entityType: 'agent-run-pr-reports',
+      workspaceId: team.directoryId, workItemId: 'task-1', generation: 3,
+    }
+    expect(checkAgentRunPartition(team, [...healthyRows(), row]).findings).toEqual([])
+    expect(codes([...healthyRows(), { ...row, workItemId: 'task-2' }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+    expect(codes([...healthyRows(), { ...row, generation: 0 }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+    expect(codes([...healthyRows(), { ...row, workspaceId: 'other-workspace' }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+  })
+
   test('counts the rows of a dispatch to a GitHub Actions agent without reporting them as unrecognized', () => {
     const dispatch = createAgentDispatch({
       directoryId: team.directoryId, teamId: team.teamId, dispatchId: 'dsp_0123456789abcdef0123456789abcdef',
@@ -333,7 +351,7 @@ describe('checkAgentRunPartition', () => {
     const result = checkAgentRunPartition(team, [...healthyRows(), dispatchRow, claimRow])
     expect(result.findings).toEqual([])
     expect(result.counts.dispatches).toBe(2)
-    expect(result.counts.rows).toBe(15)
+    expect(result.counts.rows).toBe(17)
   })
 
   test('accepts pull request artifact status and refresh rows, and checks them against their keys', () => {
@@ -568,7 +586,7 @@ function createWorkItemLookup(states: Record<string, AgentRunWorkItemState>) {
   const lookup: AgentRunWorkItemLookup = {
     async read(workItem) {
       reads.push(workItem)
-      return states[workItem.workItemId] ?? { kind: 'present', archived: false }
+      return states[workItem.workItemId] ?? { kind: 'present', archived: false, generation: workItemGeneration }
     },
   }
   return { lookup, reads }
@@ -593,7 +611,11 @@ describe('runAgentRunsIntegrityCheck with the Work Item check', () => {
 
   test.each<[string, AgentRunWorkItemState, AgentRunIntegrityFailureCode]>([
     ['deleted', { kind: 'missing' }, 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'],
-    ['archived', { kind: 'present', archived: true }, 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED'],
+    ['archived', { kind: 'present', archived: true, generation: workItemGeneration }, 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_ARCHIVED'],
+    // The row under the ID carries another key, so the Work Item the run claimed was deleted and another
+    // one took its ID, even though both creates were stamped at the same instant (ADR 0149). Its archive
+    // state says nothing about this run.
+    ['replaced', { kind: 'present', archived: true, generation: { ...workItemGeneration, key: 'CORE-2' } }, 'AGENT_RUN_ACTIVE_RUN_WORK_ITEM_DELETED'],
   ])('reports an active run on a %s Work Item after reading the run again', async (_name, state, code) => {
     const { client, commands } = createFakeClient({ [partition]: healthyRows() }, 100)
     const { lookup } = createWorkItemLookup({ 'task-1': state })
@@ -629,7 +651,7 @@ describe('runAgentRunsIntegrityCheck with the Work Item check', () => {
       // The archive transaction released the run between the partition read and the run read.
       send: async (command) => command instanceof GetCommand ? { Item: released } : client.send(command),
     }
-    const { lookup } = createWorkItemLookup({ 'task-1': { kind: 'present', archived: true } })
+    const { lookup } = createWorkItemLookup({ 'task-1': { kind: 'present', archived: true, generation: workItemGeneration } })
     const evidence = await runAgentRunsIntegrityCheck({
       client: reread, tableName: 'agent-runs', teams: [team], bounds, correlationId: 'corr-w4', now, workItems: lookup,
     })

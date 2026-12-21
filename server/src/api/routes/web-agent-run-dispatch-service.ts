@@ -47,6 +47,7 @@ import {
 } from '../../modules/work-items'
 import { WorkspaceAccessError } from '../../modules/workspace-access'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
+import { readWorkItemGeneration } from '../shared/agent-run-cost-limit'
 import { developerPlatformDependencies, workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { createCollaborationCommentAuthorizationConditionChecks } from '../shared/collaboration-access'
 import { resolvePersonalCredentialEligibility } from '../shared/personal-credential-eligibility'
@@ -340,11 +341,11 @@ export async function createWebAgentRunDispatch(
         : [store.createProjectAgentPolicyRevisionCheck(
             principal.directoryId, teamId, context.policy.projectId, context.policy.revision,
           )]),
-      // The creation time tells a Work Item deleted and created again with the same ID and revision
-      // apart from the one the decision read.
+      // The creation generation tells a Work Item deleted and created again with the same ID and
+      // revision apart from the one the decision read.
       createWorkItemRevisionConditionCheck(
         getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision,
-        detail.issue.createdAt,
+        readWorkItemGeneration(detail.issue),
       ),
       createGitHubRepositoryLinkRevisionConditionCheck(
         getPlanningTableName(), principal.directoryId, link.repositoryId, link.revision,
