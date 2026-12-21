@@ -18,6 +18,8 @@ const key = z.string().uuid().describe('Generate once per logical operation. Reu
 const revision = z.number().int().positive().describe('Revision read from the task. Never silently replace it after a conflict.')
 const pageFields = { cursor: z.string().min(1).max(16384).optional(), limit: z.number().int().min(1).max(100).default(20) }
 const selectionFields = { assignedProjectId: id.optional(), workItemTypeId: id.optional() }
+const expectedCreatedAt = z.string().max(32).optional()
+  .describe('createdAt of the task you were handed, when you were given one. The start fails with conflict if the task under this ID is another one created again since.')
 const runId = z.string().regex(/^run_[0-9a-f-]{36}$/u).describe('Run ID returned by start_task, resume_task, or get_next_task ownRuns.')
 const effortMinutes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
@@ -178,9 +180,16 @@ export function createCodingAgentMcpServer(
   ] satisfies [string, import('../../application/agent-tasks').AgentTransition, string][]) {
     server.registerTool(name, {
       description,
-      inputSchema: z.object({ taskId: id, expectedRevision: revision, workflowStatusId: id, idempotencyKey: key }),
+      inputSchema: z.object({
+        taskId: id, expectedRevision: revision, workflowStatusId: id, idempotencyKey: key,
+        // Only a start binds to the Work Item the agent was handed; other transitions refuse the field.
+        ...(action === 'start' ? { expectedCreatedAt } : {}),
+      }),
       annotations: { ...writeAnnotations, destructiveHint: action === 'cancel' || action === 'reopen' },
-    }, ({ taskId, expectedRevision, workflowStatusId, idempotencyKey }) => result(() => tasks.transition(taskId, expectedRevision, workflowStatusId, action, idempotencyKey)))
+    }, ({ taskId, expectedRevision, workflowStatusId, idempotencyKey, expectedCreatedAt: handed }) =>
+      result(() => tasks.transition(
+        taskId, expectedRevision, workflowStatusId, action, idempotencyKey, typeof handed === 'string' ? handed : undefined,
+      )))
   }
   server.registerTool('report_progress', {
     description: 'Append a durable progress/blocker/verification/artifact/handoff report to the task discussion with the agent label. With your active run on the task, kind, verifications (commands you ran and their results), artifacts (https PR/branch/commit/URL links without credentials or query strings; never presigned URLs), and changedFileCount are saved as a structured report of the run and renew its lease; without a run, only a plain message is accepted. Pass runId while you hold the run so a retry reaches the same run. Does not change task status. A result with costLimitNotice means the task reached its AI cost limit: follow that notice.',

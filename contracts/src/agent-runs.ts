@@ -347,6 +347,12 @@ export type StartAgentRunRequest = {
   agentName: string
   /** Opaque, stable identifier of the agent instance; the server stores only its hash. It has no surrounding whitespace or control characters. */
   instanceId: string
+  /**
+   * Creation time (UTC ISO 8601) of the Work Item the agent was handed. When given, the start is
+   * refused with `409 WorkItemRevisionConflict` unless the Work Item under this ID is still that
+   * one, so a Work Item deleted and created again under the same ID is never started for it.
+   */
+  expectedCreatedAt?: string
 }
 
 /** Response of a successful Agent Run start. */

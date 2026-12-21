@@ -185,9 +185,10 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       Project（`workItemProjectId`、なければ省く）も記録し、交換で読んだ Project と違えば（移った・なくなった・付いた）同じく
       `not-assignee` にする。
     - 交換の後の変更は、agent の着手で止める。交換の応答は Work Item の作成時刻と、key の書き込みを fence した revision を
-      返す。workflow 例の agent は `get_task` の key と作成時刻がそれと違えば着手せず、`start_task` の `expectedRevision` に
-      交換の revision を渡す（交換の後に Project の移動などで revision が進めば `conflict`）。着手後にもう一度 `get_task` で
-      key と作成時刻を確かめ、違えば `finish_run` `failed` で GitHub に書く前に止まる。MCP は交換で読んだ Project に絞られる。
+      返す。workflow 例の agent は `get_task` の key と作成時刻がそれと違えば着手せず、`start_task` に交換の revision
+      （`expectedRevision`）と作成時刻（`expectedCreatedAt`）を渡す。着手の transaction は読んだ revision と世代で
+      fence されるので、交換の後に Project の移動などで revision が進めば、また同じ ID で作り直されていれば `conflict` で
+      着手しない。MCP は交換で読んだ Project に絞られる。
     - key の `api-key.created` の audit event は、交換の `agent-run.dispatch-exchanged` と同じ correlation ID を持つ。
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
       Workspace の policy、Work Item の revision と世代（作成時刻と key。ADR 0149）、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。

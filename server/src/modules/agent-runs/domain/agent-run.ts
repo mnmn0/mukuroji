@@ -304,12 +304,27 @@ function readIdentifier(value: unknown, name: string): string {
  */
 export function readStartAgentRunRequest(value: unknown): ValidatedAgentRunStart {
   if (!isRecord(value)) throw new AgentRunError('validation_failed', 'Agent Run start body is required.')
-  assertKnownFields(value, ['expectedRevision', 'workflowStatusId', 'runtime', 'agentName', 'instanceId'], 'Agent Run start')
+  assertKnownFields(value, ['expectedRevision', 'workflowStatusId', 'runtime', 'agentName', 'instanceId', 'expectedCreatedAt'], 'Agent Run start')
   return {
     expectedRevision: readRevision(value.expectedRevision, 'expectedRevision', false),
     workflowStatusId: readIdentifier(value.workflowStatusId, 'workflowStatusId'),
     ...readAgentIdentity(value),
+    ...(value.expectedCreatedAt === undefined ? {} : { expectedCreatedAt: readExpectedCreatedAt(value.expectedCreatedAt) }),
   }
+}
+
+/**
+ * Validates the creation time a start expects the Work Item to have.
+ *
+ * @param value - Untrusted value.
+ * @returns The time, as a canonical UTC ISO 8601 string.
+ * @throws AgentRunError when it is not one.
+ */
+function readExpectedCreatedAt(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 32 || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
+    throw new AgentRunError('validation_failed', 'expectedCreatedAt must be a UTC ISO 8601 time.', { pointer: '/expectedCreatedAt' })
+  }
+  return value
 }
 
 /**

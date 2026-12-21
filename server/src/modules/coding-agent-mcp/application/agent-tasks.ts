@@ -425,14 +425,27 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
     return { unresolvedCount }
   }
 
-  /** Changes state using the caller's explicit revision, never a silently refreshed revision. */
-  async function transition(id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string): Promise<AgentTask | {
+  /**
+   * Changes state using the caller's explicit revision, never a silently refreshed revision.
+   *
+   * @param id - Task ID.
+   * @param expectedRevision - Revision the caller read.
+   * @param workflowStatusId - Target status.
+   * @param action - Transition.
+   * @param key - Idempotency key.
+   * @param expectedCreatedAt - For a start, creation time of the task the agent was handed.
+   * @returns The task, or the started task and its run.
+   */
+  async function transition(id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string, expectedCreatedAt?: string): Promise<AgentTask | {
     /** Started task. */
     task: AgentTask
     /** Run claimed by this instance. */
     run: AgentRunRecord
   }> {
     const task = await owned(id)
+    if (expectedCreatedAt !== undefined && task.createdAt !== expectedCreatedAt) {
+      throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not start it.')
+    }
     if (expectedRevision > task.revision) {
       throw new AgentTaskError('conflict', 'The supplied revision has not been observed. Reload the task before choosing a transition.')
     }
@@ -472,6 +485,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
     if (action === 'start') {
       return api.startRun(id, {
         expectedRevision, workflowStatusId, runtime: scope.runtime, agentName: scope.agentName, instanceId: scope.instanceId,
+        ...(expectedCreatedAt === undefined ? {} : { expectedCreatedAt }),
       }, key)
     }
     return api.update(id, { expectedRevision, workflowStatusId }, key, await fenceFor(id))

@@ -344,6 +344,23 @@ describe('agent task lifecycle', () => {
     })
   })
 
+  test('starts a handed task only while it is the one created at the handed time (ADR 0147)', async () => {
+    const { service, api } = fixture([task('one')])
+    const inputs: unknown[] = []
+    const startRun = api.startRun.bind(api)
+    api.startRun = async (id, input, key) => {
+      inputs.push(input)
+      return startRun(id, input, key)
+    }
+    await expect(service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000901', '2020-01-01T00:00:00.000Z'))
+      .rejects.toMatchObject({ code: 'conflict' })
+    expect(inputs).toEqual([])
+    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000902', '2026-09-01T00:00:00.000Z')
+    expect(started).toHaveProperty('run')
+    // The server checks it again in the start transaction.
+    expect(inputs).toEqual([expect.objectContaining({ expectedCreatedAt: '2026-09-01T00:00:00.000Z' })])
+  })
+
   test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {
     const settings = fixture().api.agentSettings
     let costLimitedWorkItemIds: string[] = []

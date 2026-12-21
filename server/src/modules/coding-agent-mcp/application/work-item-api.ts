@@ -99,10 +99,12 @@ export type AgentRunStartInput = {
   agentName: string
   /** Stable instance identifier of this process. */
   instanceId: string
+  /** Creation time of the task the agent was handed; the start is refused for another Work Item under the same ID. */
+  expectedCreatedAt?: string
 }
 
 /** Input that resumes a started task without an active run for this agent instance. */
-export type AgentRunResumeInput = Omit<AgentRunStartInput, 'workflowStatusId'> & {
+export type AgentRunResumeInput = Omit<AgentRunStartInput, 'workflowStatusId' | 'expectedCreatedAt'> & {
   /** Run the agent expects to resume from; the API refuses the resume when a later run exists. */
   expectedPreviousRunId?: string
 }
