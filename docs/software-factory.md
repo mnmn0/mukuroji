@@ -566,8 +566,12 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   印だけの行と行のない Work Item は revision 0。保存は manager の項目（`limitMicroUsd`・`revision`・`updatedAt`・
   `updatedBy`）だけを書き、印には触れない。`Idempotency-Key` 由来の receipt row
   （`work-item-cost-limit-mutation#<key hash>`）、caller の membership と Enterprise 制御の ConditionCheck、Work Item が
-  認可時の Project にまだあることの ConditionCheck、audit event `work-item-cost-limit.updated`（変更前後の
+  認可時の Project と作成世代（`createdAt` と key）のままであることの ConditionCheck、上限を設定する保存では
+  読んだ Team の Agent settings の revision の ConditionCheck（Work Item の上限は Team の上限があるときだけ効くので、
+  読んだあとに Team の上限が消えた保存は効かない上限と receipt を残さずに断る。外す保存には付けない）、
+  audit event `work-item-cost-limit.updated`（変更前後の
   `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
+  ConditionCheck が落ちたときも `409` で、client は読み直してから保存し直す。
   transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report

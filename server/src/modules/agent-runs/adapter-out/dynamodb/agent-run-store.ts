@@ -588,8 +588,12 @@ export interface AgentRunStore {
    * @param now - Save time.
    * @param mutationKey - Opaque key of this save. Every committed key keeps a receipt: a retry with
    * the same key and change replays the save, and any other reuse is a conflict.
-   * @param extraItems - Authorization checks and the audit write committed with the save.
+   * @param extraItems - Checks that what authorized the save still holds, such as the caller's
+   * membership, the Work Item's Project and creation generation, and the Team Agent settings revision a
+   * saved limit was read against, with the audit write committed alongside them.
    * @returns The Work Item's row as it is after the save or its replay.
+   * @throws AgentRunError `conflict` when the row's revision moved, the key was used for another change,
+   * or one of `extraItems` no longer holds, which asks the caller to reload the limit.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
    */
   saveWorkItemCostLimit(
@@ -2890,8 +2894,12 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Work Item AI cost limit save.')
         }
       } else if (isConditionCheckFailure(error, 2, extraItems)) {
-        // The caller's membership, Enterprise control, or the Work Item's Project changed before the save committed.
-        throw new AgentRunError('conflict', 'Your access to this Work Item changed during the save. Reload it and try again.')
+        // The caller's membership or Enterprise control, the Work Item's Project or creation generation,
+        // or the Team Agent settings the Team limit was read from changed before the save committed.
+        throw new AgentRunError(
+          'conflict',
+          'Your access to this Work Item, the Work Item itself, or the Team AI cost limit changed during the save. Reload it and try again.',
+        )
       } else {
         throw error
       }

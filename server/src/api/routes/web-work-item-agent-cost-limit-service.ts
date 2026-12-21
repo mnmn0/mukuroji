@@ -212,6 +212,11 @@ export async function getWebWorkItemAgentCostLimit(
  * (ADR 0149). Only the limit changes: the reached mark stays and stops applying by itself once the
  * effective limit rises above it. The body is validated only after the caller is authorized.
  *
+ * The save commits only while what authorized it still holds: the caller's membership and Enterprise
+ * control, the Work Item's Project and creation generation, and, for a save that sets a limit, the Team
+ * Agent settings the Team limit was read from. Any of them changed meanwhile answers `conflict`, which
+ * asks the caller to reload the limit and try again.
+ *
  * @param principal - Manager.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
@@ -269,8 +274,19 @@ export async function updateWebWorkItemAgentCostLimit(
   const extraItems: AgentRunTransactItem[] = [
     // The caller's membership and Enterprise control must still hold when the limit commits.
     ...createPlanningCallerAuthorizationConditionChecks(principal, [], principal.principalKind !== 'service-account'),
-    // The caller was authorized as a manager of this Project, so the Work Item must still be in it.
-    createWorkItemProjectConditionCheck(getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, projectId),
+    // The caller was authorized as a manager of this Project, so the Work Item must still be in it, and
+    // must still be the creation they were authorized for: a Work Item deleted and created again under
+    // the same ID while the save ran is another Work Item, whose limit this save would otherwise set and
+    // whose mark it would otherwise place from a cost counted for its predecessor (ADR 0149).
+    createWorkItemProjectConditionCheck(
+      getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, projectId, generation,
+    ),
+    // A Work Item's own limit only adjusts the Team limit, so a save that sets one commits only while the
+    // Team settings it was read against still stand. Without this, a Team limit removed after the read
+    // would leave a Work Item limit and a receipt that cannot apply (ADR 0149). A Team that saved no
+    // settings has no limit either, so the guard above already refused such a save and only the Team's own
+    // settings row is checked here.
+    ...(update.limitMicroUsd === null ? [] : store.createSettingsRevisionChecks(principal.directoryId, teamId, settings)),
     ...(auditPut ? [auditPut] : []),
   ]
   // A retry with the same Idempotency-Key replays the committed save instead of failing its revision check.
