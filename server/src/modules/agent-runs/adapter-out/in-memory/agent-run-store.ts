@@ -484,6 +484,16 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
+  async getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined> {
+    const receipt = this.#workItemCostLimitReceipts.get(`${directoryId}|${teamId}|${mutationKey}`)
+    return receipt ? structuredClone(receipt) : undefined
+  }
+
+  /** @inheritdoc */
   async recordWorkItemCostLimitProject(
     directoryId: string,
     teamId: string,

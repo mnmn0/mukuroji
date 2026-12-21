@@ -607,6 +607,20 @@ export interface AgentRunStore {
     extraItems: readonly AgentRunTransactItem[],
   ): Promise<WorkItemAgentCostLimit>
   /**
+   * Reads what an earlier save of one Work Item's own limit committed under this key, so a retry is told
+   * apart from a new save before the guards only a new save must pass (ADR 0149).
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param mutationKey - Opaque key of the save, as {@link saveWorkItemCostLimit} received it.
+   * @returns The committed save, or undefined when no save used the key.
+   * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
+   */
+  getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined>
+  /**
    * Replaces the Project recorded with a mark that is still at the given limit, still belongs to the
    * same creation generation, and still records the Project the caller read, so the record follows a
    * Work Item that moved after it was marked. Visibility never reads this record. Nothing is written
@@ -2908,6 +2922,15 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     const saved = await this.getWorkItemCostLimit(directoryId, teamId, workItemId)
     if (saved === undefined) throw createAgentRunIntegrityError()
     return saved
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined> {
+    return await this.#readWorkItemCostLimitReceipt(directoryId, teamId, mutationKey)
   }
 
   /**

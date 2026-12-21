@@ -540,6 +540,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   判定が待つのをやめた印が後から届いても、通知は 1 回だけ。その TransactWrite には Work Item 行の世代の
   ConditionCheck も必ず入るので、判定の最中に同じ ID で作り直された Work Item の担当者と manager には届かない
   （投影は Work Item が在ることと今の Project しか見ず、世代は見ない）。
+  その TransactWrite は上限の revision を条件にしないので、数えているあいだに manager が上限を上げると、
+  上げる前の上限についての通知が後から届くことがある。印は上がった上限のもとでは効かないので Run は止まらず、
+  食い違うのは通知の文面だけである（ADR 0149 の「結果」）。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
@@ -558,7 +561,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
 - 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team の上限と同じく
   1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が
   あるときだけ効くので、Team に上限がないときは Work Item の上限の保存を `409`（pointer `/limitMicroUsd`）で断る
-  （外す保存は受け付ける）。保存できるのは Workspace 管理者、Team manager（Enterprise の `teams.manage` を含む）、
+  （外す保存は受け付ける）。断るのはまだ commit しうる保存だけで、同じ `Idempotency-Key` ですでに commit した
+  保存の再送は、Team の上限が消えたあとに届いても receipt のとおりに replay する。
+  保存できるのは Workspace 管理者、Team manager（Enterprise の `teams.manage` を含む）、
   Work Item の Project の manager で、判定は Run の費用の閲覧範囲（ADR 0111 の `readAgentRunCostAccess`）と同じ。
   Project のない Work Item は Project の manager では保存できない。
 - 保存は `PUT /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` の body

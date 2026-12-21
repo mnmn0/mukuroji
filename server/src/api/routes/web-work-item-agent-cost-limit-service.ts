@@ -234,15 +234,28 @@ export async function updateWebWorkItemAgentCostLimit(
   requireWorkspaceBusinessWrite(principal)
   const { projectId, assigneeUserId, generation } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const costAccess = await readAgentRunCostAccess(principal, teamId)
+  // Only managing the Project is left to check: the route's `work-items.write` grant narrows the caller's
+  // Project accesses to the Projects it is granted in, and the read above authorized the Work Item against
+  // exactly those, so the Project read here is one whose Work Items the caller may write. A Work Item in a
+  // Project the caller only manages is not readable for this route and answers `not_found`, like any other
+  // Work Item the caller may not see.
   if (!costAccess.managesProject(projectId)) throw createWorkItemAgentCostLimitForbiddenError()
   const update = readUpdateWorkItemAgentCostLimitRequest(body)
   const store = workItemDependencies.agentRuns
-  const [settings, before] = await Promise.all([
+  // A retry with the same Idempotency-Key replays the committed save instead of failing its revision check.
+  const mutationKey = createHash('sha256')
+    .update(`work-item-cost-limit\0${workItemId}\0${principal.userKey}\0${auditContext.idempotencyKeyHash}`)
+    .digest('hex')
+  const [settings, before, receipt] = await Promise.all([
     store.getSettings(principal.directoryId, teamId),
     store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId),
+    store.getWorkItemCostLimitReceipt(principal.directoryId, teamId, mutationKey),
   ])
-  // A Work Item's own limit only adjusts the Team limit, so without one it would never apply.
-  if (update.limitMicroUsd !== null && settings.workItemCostLimitMicroUsd === undefined) {
+  // A Work Item's own limit only adjusts the Team limit, so without one it would never apply. Only a save
+  // that may still commit is refused for it: a key that already committed one can commit nothing, so a
+  // retry sent after the Team limit was removed replays what its save wrote instead of being refused a
+  // change it never asks for again. The save below answers it from its receipt (ADR 0149).
+  if (receipt === undefined && update.limitMicroUsd !== null && settings.workItemCostLimitMicroUsd === undefined) {
     throw new AgentRunError(
       'conflict',
       'The Team sets no AI cost limit per Work Item, so a Work Item limit would not apply. Set the Team limit first.',
@@ -284,15 +297,12 @@ export async function updateWebWorkItemAgentCostLimit(
     // A Work Item's own limit only adjusts the Team limit, so a save that sets one commits only while the
     // Team settings it was read against still stand. Without this, a Team limit removed after the read
     // would leave a Work Item limit and a receipt that cannot apply (ADR 0149). A Team that saved no
-    // settings has no limit either, so the guard above already refused such a save and only the Team's own
-    // settings row is checked here.
+    // settings has no limit either, so the guard above already refused such a save, unless its key already
+    // committed one: that retry commits nothing whatever this check reads, since the row's revision moved
+    // with the save it replays.
     ...(update.limitMicroUsd === null ? [] : store.createSettingsRevisionChecks(principal.directoryId, teamId, settings)),
     ...(auditPut ? [auditPut] : []),
   ]
-  // A retry with the same Idempotency-Key replays the committed save instead of failing its revision check.
-  const mutationKey = createHash('sha256')
-    .update(`work-item-cost-limit\0${workItemId}\0${principal.userKey}\0${auditContext.idempotencyKeyHash}`)
-    .digest('hex')
   const saved = await store.saveWorkItemCostLimit(
     principal.directoryId, teamId, workItemId, update, principal.userKey, now, mutationKey, extraItems,
   )

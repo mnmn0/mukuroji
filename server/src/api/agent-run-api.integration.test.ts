@@ -8113,4 +8113,26 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     })
     expect(await (await app.request(url, { headers })).json()).toMatchObject({ canManage: true })
   })
+
+  test('replays a committed save with the same key after the Team limit was removed', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+
+    const saved = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'retried')
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toMatchObject({ revision: 1, hasLimit: true })
+
+    // The Team limit is removed before the retry arrives. A Work Item limit the Team would not apply is
+    // refused, but this key already committed its save, so the retry replays it instead (ADR 0149).
+    limitTeamCost(store, undefined, { revision: 2 })
+    const replayed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'retried')
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', revision: 1, hasLimit: false, limited: false })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+
+    // A save that has not committed is still refused while the Team sets no limit, and the same key with
+    // another change stays a conflict.
+    expect((await save({ expectedRevision: 1, limitMicroUsd: 3_000_000 }, 'fresh')).status).toBe(409)
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 4_000_000 }, 'retried')).status).toBe(409)
+  })
 })
