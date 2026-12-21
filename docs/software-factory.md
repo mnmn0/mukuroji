@@ -598,8 +598,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   認可時の Project と作成世代（`createdAt` と key）のままであることの ConditionCheck、Team 行と、Project のある Work Item
   ではその Project 行がアーカイブされていないことの ConditionCheck（archive された Team・Project の Work Item には上限を
   保存できないが、Work Item 行も membership も archive を写さないため。行は強整合で読んでから条件にするので、結果整合の
-  認可の読み取りが見落としたアーカイブは `404` で断り、認可のあとのアーカイブは `409` になる。Project のない Work Item は
-  Team 行だけ）、上限を設定する保存では
+  この強整合の読み取りより前に確定したアーカイブは、認可のあとのものでも `404` で断り、読み取りのあと commit までに
+  確定したアーカイブは transaction を取り消して `409` になる。その読み取りが一時的に失敗したときは再試行できる `503`
+  にする。Project のない Work Item は Team 行だけ）、上限を設定する保存では
   読んだ Team の Agent settings の revision の ConditionCheck（Work Item の上限は Team の上限があるときだけ効くので、
   読んだあとに Team の上限が消えた保存は効かない上限と receipt を残さずに断る。外す保存には付けない）、
   audit event `work-item-cost-limit.updated`（変更前後の

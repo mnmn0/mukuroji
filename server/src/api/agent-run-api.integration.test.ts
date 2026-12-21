@@ -8392,6 +8392,17 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     // The save was never sent this time, unlike the one the Project's check cancelled at commit.
     expect(saves).toHaveLength(2)
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ limitMicroUsd: 3_000_000 })
+
+    // A read of those rows that timed out settles nothing, so it is answered as retryable rather than
+    // with the 502 the shared mapper gives a directory error without an HTTP status of its own.
+    directory.createActiveReferenceConditionChecks = async () => {
+      throw new ProjectDataError(502, 'TimeoutError', 'The request timed out.')
+    }
+    const timedOut = await save({ expectedRevision: 1, limitMicroUsd: 2_000_000 }, 'timed-out-scope-read')
+    expect(timedOut.status).toBe(503)
+    expect(await timedOut.json()).toMatchObject({ code: 'temporarily_unavailable' })
+    expect(saves).toHaveLength(2)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ limitMicroUsd: 3_000_000 })
   })
 
   test('commits a saved limit against the Team alone for a Work Item without a Project', async () => {
