@@ -484,6 +484,16 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
+  async getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined> {
+    const receipt = this.#workItemCostLimitReceipts.get(`${directoryId}|${teamId}|${mutationKey}`)
+    return receipt ? structuredClone(receipt) : undefined
+  }
+
+  /** @inheritdoc */
   async recordWorkItemCostLimitProject(
     directoryId: string,
     teamId: string,
@@ -921,6 +931,34 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
         },
         apply: (state) => { state.dispatchClaims.delete(claimKey) },
       })]),
+    ]
+  }
+
+  /** @inheritdoc */
+  createDispatchExchangeItems(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem[] {
+    const [stateUpdate, claimCheck] = this.#builder.createDispatchExchangeItems(dispatch, now)
+    if (!stateUpdate || !claimCheck) throw new Error('The dispatch exchange builder returned an unexpected item count.')
+    const dispatchKey = key(dispatch.directoryId, dispatch.teamId, dispatch.dispatchId)
+    const claimKey = key(dispatch.directoryId, dispatch.teamId, dispatch.workItemId)
+    const exchangedAt = now.toISOString()
+    return [
+      this.#register(stateUpdate, {
+        check: (state) => {
+          const current = state.dispatches.get(dispatchKey)
+          return current?.state === 'dispatched' && current.exchangeDeadline > exchangedAt
+        },
+        apply: (state) => {
+          const current = state.dispatches.get(dispatchKey)
+          if (current) state.dispatches.set(dispatchKey, { ...current, state: 'exchanged', exchangedAt })
+        },
+      }),
+      this.#register(claimCheck, {
+        check: (state) => {
+          const claim = state.dispatchClaims.get(claimKey)
+          return claim?.dispatchId === dispatch.dispatchId && claim.expiresAt === dispatch.exchangeDeadline
+        },
+        apply: () => undefined,
+      }),
     ]
   }
 

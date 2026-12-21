@@ -74,6 +74,7 @@ import type { StoredAgentDispatch, StoredAgentDispatchClaim } from '../../domain
 import {
   agentDispatchClaimRecordKey,
   agentDispatchRecordKey,
+  createAgentDispatchExchangeItems,
   createAgentDispatchFailureItems,
   createAgentDispatchRepositoryItems,
   createAgentDispatchSentItems,
@@ -607,6 +608,20 @@ export interface AgentRunStore {
     extraItems: readonly AgentRunTransactItem[],
   ): Promise<WorkItemAgentCostLimit>
   /**
+   * Reads what an earlier save of one Work Item's own limit committed under this key, so a retry is told
+   * apart from a new save before the guards only a new save must pass (ADR 0149).
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param mutationKey - Opaque key of the save, as {@link saveWorkItemCostLimit} received it.
+   * @returns The committed save, or undefined when no save used the key.
+   * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
+   */
+  getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined>
+  /**
    * Replaces the Project recorded with a mark that is still at the given limit, still belongs to the
    * same creation generation, and still records the Project the caller read, so the record follows a
    * Work Item that moved after it was marked. Visibility never reads this record. Nothing is written
@@ -708,6 +723,14 @@ export interface AgentRunStore {
    * releasing, the claim delete conditioned on the claim still naming the dispatch.
    */
   createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[]
+  /**
+   * Builds the writes that consume a dispatch once for the agent's credential.
+   * @param dispatch - Dispatch as read.
+   * @param now - Exchange time.
+   * @returns The state update conditioned on the dispatch still being `dispatched` before its
+   *   deadline, then a check that the Work Item's claim still names this reservation.
+   */
+  createDispatchExchangeItems(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem[]
   /**
    * Builds the write that marks a dispatch GitHub took as `dispatched`, with the name the event went to.
    * @param dispatch - Dispatch as recorded.
@@ -2910,6 +2933,15 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     return saved
   }
 
+  /** @inheritdoc */
+  async getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined> {
+    return await this.#readWorkItemCostLimitReceipt(directoryId, teamId, mutationKey)
+  }
+
   /**
    * Reads what an earlier save of a Work Item's own AI cost limit with this key committed.
    * @param directoryId - Workspace ID.
@@ -3873,6 +3905,11 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     return createAgentDispatchFailureItems(
       this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, releaseClaim,
     )
+  }
+
+  /** @inheritdoc */
+  createDispatchExchangeItems(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem[] {
+    return createAgentDispatchExchangeItems(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, now)
   }
 
   /** @inheritdoc */

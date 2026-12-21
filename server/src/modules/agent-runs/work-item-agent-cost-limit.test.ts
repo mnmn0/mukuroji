@@ -831,6 +831,24 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     expect(removedReceipt?.Put?.Item).not.toHaveProperty('limitMicroUsd')
   })
 
+  test('reads a save receipt strongly, so a retry is told apart from a new save before it is saved', async () => {
+    const receipt = {
+      directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit-mutation#mutation-1',
+      entityType: 'work-item-cost-limit-mutation', schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core',
+      workItemId: 'task-1', revision: 1, limitMicroUsd: 9_000_000, updatedAt: now.toISOString(), updatedBy: 'pm@example.com',
+    }
+    const client = createClient([{ Item: receipt }, {}])
+    const store = new DynamoDbAgentRunStore(client.client, 'AgentRuns')
+    expect(await store.getWorkItemCostLimitReceipt('workspace-1', 'core', 'mutation-1'))
+      .toEqual({ workItemId: 'task-1', revision: 1, limitMicroUsd: 9_000_000 })
+    expect(client.commands[0]?.input).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: 'work-item-cost-limit-mutation#mutation-1' },
+      ConsistentRead: true,
+    })
+    // A key no save used has no receipt, so the save that follows is a new one.
+    expect(await store.getWorkItemCostLimitReceipt('workspace-1', 'core', 'mutation-2')).toBeUndefined()
+  })
+
   test('replays a committed save key, and refuses a reused key, a stale revision, and a changed access', async () => {
     const update = { expectedRevision: 0, limitMicroUsd: 9_000_000 }
     const receipt = {

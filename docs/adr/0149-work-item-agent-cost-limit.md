@@ -495,6 +495,11 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    （決定 8 の既存の仕組み）も入れる。Work Item の上限は Team に上限があるときだけ効くので、読んだあとに Team の上限が
    消えると、効かない上限と receipt だけが残るからである。Team が settings を保存していなければ Team の上限もないので、
    その保存はこの ConditionCheck の前に `409`（pointer `/limitMicroUsd`）で断られ、確かめるのは Team の settings 行だけになる。
+   この `409` で断るのは、まだ commit しうる保存だけである。保存の前に `Idempotency-Key` の receipt を読み、
+   その key ですでに commit した保存があれば断らずに保存へ進み、receipt のとおりに replay する。
+   receipt は `attribute_not_exists` で書くので、key にすでに receipt のある request はどれも commit できない。
+   同じ変更なら receipt のとおりに replay し、違う変更なら `409`（key の使い回し）で断る。Team の上限が消えた
+   あとに届いた再送に、最初の送信が受け取らなかった `409` を返す理由はないからである。
    どの条件が落ちたときも `409`（読み直して保存し直す）で答える。Agent settings の別の値を同時に保存した Team manager の
    変更でもこの `409` になるが、Agent settings の保存はまれなので、条件を field 単位に細かくはしない。
    印には触れず、保存のあとに開始前と同じ判定をして、上限を費用以下に
@@ -744,10 +749,21 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   効いている印」（実効上限がその印の上限以下）として読み、担当者と manager には何も届かない。印に「知らせ済み」の field を足し、持たない印は
   未通知とみなして同じ transaction で通知ごと置き換える手も取れるが、ここでは受け入れる。この repository はまだ一度も
   deploy しておらず、保存された印はどこにもないので、最初の deploy より前に通知のない印が作られることはなく、
-  前の版へ戻す運用はそもそも支えない（次の項目）からである。通知が届かないあいだも、上限に達したことは Web の
-  Work Item の上限の欄（決定 7）と agent の `cost_limit_exceeded` で分かり、manager が上限を印の上限より上げて
+  前の版へ戻す運用はそもそも支えない（次の項目）からである。通知が届かないあいだも、上限に達したことは
+  決定 7 の `GET` の応答（`limited`）と agent の `cost_limit_exceeded` で分かり、manager が上限を印の上限より上げて
   費用がその新しい上限に届けば、次の判定が上限の上がった印を「新しい印」として置き換えて通知する（決定 6。
   上限を下げるだけでは印が効いたままなので通知は出ない）。
+- manager が上限を上げた直後に、上げる前の判定の通知が届くことがある。判定は読んだ実効上限で費用を数え、印の
+  transaction は行の `revision`（決定 7）も Team の Agent settings の revision も条件にしないので、数えている
+  あいだに上限が上がっても、その判定は印と通知を書ける。印そのものは実効上限がその印の上限以下のときだけ効く
+  （決定 4）ので、上がった上限のもとで Run は止まらず、`limited` も `costLimitedWorkItemIds` も上限に達して
+  いないと答える。食い違うのは通知の文面だけである。印の条件に revision を足す手も取れるが、ここでは受け入れる。
+  DynamoDB は1つの transaction で同じ行を2度扱えないので、印の行の revision は印自身の条件式に入れるほかなく、
+  条件が落ちた理由（上限が上がった／すでに同じかそれ以上の印が効いている）を区別するには store の結果を増やして
+  行を読み直すことになる。Team の settings の ConditionCheck を足せば 1 transaction の 100 件の枠が 1 件減り、
+  `WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS` も下がる。そのうえでこの窓は閉じない。印の transaction が
+  commit した直後に上限を上げても同じ通知が同じように残るので、縮むのは窓の幅だけだからである
+  （決定 8 の「判定は fence しない」と同じ理由）。
 - この ADR より前の版へ戻す運用は支えない。前の版は遅れた usage の通し番号を上げないので、この版が残した位置より
   前（位置が読み終えた bucket と key までの行）に usage を保存でき、また進めたあとの判定はその分を数え落とす。
   前の版は上限そのものを判定しないので戻しているあいだ Run は上限に関わらず始まり、前の版が Agent settings を保存すると

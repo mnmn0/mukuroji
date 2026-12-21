@@ -147,6 +147,52 @@ export interface GitHubRepositoryDispatcher {
   readRepositoryName(reference: GitHubRepositoryReference): Promise<string | null>
 }
 
+/** Claims of a GitHub Actions OIDC token whose signature and validity were verified. */
+export type GitHubActionsTokenClaims = {
+  /** GitHub's numeric ID of the repository the workflow runs in (`repository_id`). */
+  repositoryId: string
+  /** `owner/repo` the workflow runs in (`repository`). */
+  repository: string
+  /** Event that started the workflow run (`event_name`). */
+  eventName: string
+  /** Workflow run ID (`run_id`). */
+  runId: string
+  /** GitHub login that started the workflow run (`actor`). */
+  actor: string
+}
+
+/**
+ * Result of verifying a GitHub Actions OIDC token: the claims, or why it was refused. The reason is
+ * for the server log only.
+ */
+export type GitHubActionsTokenVerification =
+  | {
+      /** The token is valid. */
+      valid: true
+      /** Verified claims. */
+      claims: GitHubActionsTokenClaims
+    }
+  | {
+      /** The token is not valid. */
+      valid: false
+      /** Which check refused it. */
+      reason: 'malformed' | 'algorithm' | 'unknown-key' | 'signature' | 'issuer' | 'audience' | 'expired' | 'not-yet-valid' | 'claims'
+    }
+
+/** Verifies the OIDC tokens GitHub Actions issues to workflow runs (ADR 0147). */
+export interface GitHubActionsTokenVerifier {
+  /**
+   * Verifies a token's RS256 signature with GitHub's published keys, its issuer, audience, and
+   * validity period, and reads the claims that identify the workflow run.
+   *
+   * @param token - Compact JWT from the workflow.
+   * @param audience - Audience the workflow must have requested: this deployment's origin.
+   * @returns The claims, or why the token is refused.
+   * @throws GitHubIntegrationError `unavailable` when GitHub's signing keys cannot be read.
+   */
+  verify(token: string, audience: string): Promise<GitHubActionsTokenVerification>
+}
+
 /** Link of a repository to the Team its pull requests belong to. */
 export type GitHubRepositoryLinkRecord = GitHubInstallationRepository & {
   /** Linked Team. */
