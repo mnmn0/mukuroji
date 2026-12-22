@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { AgentRunDispatchOptionsResponse } from '@mukuroji/contracts'
 import { createAgentRunDispatch, getAgentRunDispatchOptions } from '../src/work-items/api/agentRuns'
 import { agentRunDispatchRepositoryFixtures } from '../src/work-items/agentRunFixtures'
-import { dispatchWorkItemToAgent } from '../src/work-items/mutations/useDispatchWorkItemToAgent'
+import { createAgentDispatcher, dispatchWorkItemToAgent } from '../src/work-items/mutations/useDispatchWorkItemToAgent'
 import { pendingRefreshInterval, retryWhilePending } from '../src/work-items/queries/useAgentRunDispatchOptions'
 import { GitHubAgentDispatchAction, type GitHubAgentDispatchOptionsState } from '../src/work-items/ui/GitHubAgentDispatchAction'
 import { toGitHubAgentDispatchOptionsState } from '../src/work-items/ui/gitHubAgentDispatchOptionsState'
@@ -156,6 +156,29 @@ describe('dispatchWorkItemToAgent', () => {
     expect((await dispatchWorkItemToAgent(runner, input, '100200300')).status).toBe('dispatched')
     const keys = requests.map((request) => new Headers(request.init?.headers).get('Idempotency-Key'))
     expect(keys[1]).toBe(keys[0])
+  })
+
+  test('sends an unanswered request again for the Work Item it first named, even after the screen shows another', async () => {
+    const requests = respondWith(
+      new TypeError('Failed to fetch'),
+      { status: 409, body: { code: 'AgentDispatchWorkItemChanged', message: 'Created again.' } },
+      { status: 201, body: created },
+    )
+    const dispatcher = createAgentDispatcher(createMutationRequestRunner())
+    const { input } = createInput()
+    expect(await dispatcher(input, '100200300')).toEqual({ status: 'unanswered', repositoryId: '100200300' })
+    // The screen now shows a Work Item created again under the same ID.
+    const recreated = { ...input, workItemCreatedAt: '2026-12-02T00:00:00.000Z', workItemKey: 'CORE-9' }
+    expect(await dispatcher(recreated, '100200300')).toEqual({ status: 'failed', reason: 'changed' })
+    expect((await dispatcher(recreated, '100200300')).status).toBe('dispatched')
+    expect(requests.map((request) => request.init?.body)).toEqual([
+      JSON.stringify(dispatchRequest),
+      JSON.stringify(dispatchRequest),
+      JSON.stringify({ ...dispatchRequest, expectedCreatedAt: '2026-12-02T00:00:00.000Z', expectedKey: 'CORE-9' }),
+    ])
+    const keys = requests.map((request) => new Headers(request.init?.headers).get('Idempotency-Key'))
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
   })
 
   test('ends the key of an unanswered request once the server answers it', async () => {

@@ -107,7 +107,8 @@ export async function dispatchWorkItemToAgent(
   try {
     const { actionsUrl, dispatch } = await runner.run(
       `agent-run:dispatch:${teamId}:${workItemId}`,
-      repositoryId,
+      // The key is reused only for the same request: the repository and the Work Item it names.
+      JSON.stringify([repositoryId, workItemCreatedAt, workItemKey]),
       (context) => createAgentRunDispatch(
         accessToken, teamId, workItemId,
         { repositoryId, expectedCreatedAt: workItemCreatedAt, expectedKey: workItemKey },
@@ -125,6 +126,31 @@ export async function dispatchWorkItemToAgent(
   }
 }
 
+/** Hands a Work Item off, sending an unanswered request again exactly as it was first sent. */
+export type AgentDispatcher = (input: DispatchWorkItemToAgentInput, repositoryId: string) => Promise<AgentRunDispatchOutcome>
+
+/**
+ * Creates the hand-off of one Work Item that remembers its unanswered request. Sending the same
+ * repository again after `unanswered` names the Work Item the first request named, with the same
+ * Idempotency-Key, even when the screen has since shown another Work Item created under the ID: the
+ * server then returns the recorded dispatch, or refuses the request as `changed` instead of handing
+ * off a Work Item the assignee never chose.
+ *
+ * @param runner - Keeps the request's Idempotency-Key for retries.
+ * @returns The hand-off.
+ */
+export function createAgentDispatcher(runner: MutationRequestRunner): AgentDispatcher {
+  let unanswered: Pick<DispatchWorkItemToAgentInput, 'workItemCreatedAt' | 'workItemKey'> & { repositoryId: string } | undefined
+  return async (input, repositoryId) => {
+    const generation = unanswered?.repositoryId === repositoryId
+      ? { workItemCreatedAt: unanswered.workItemCreatedAt, workItemKey: unanswered.workItemKey }
+      : { workItemCreatedAt: input.workItemCreatedAt, workItemKey: input.workItemKey }
+    const outcome = await dispatchWorkItemToAgent(runner, { ...input, ...generation }, repositoryId)
+    unanswered = outcome.status === 'unanswered' ? { repositoryId, ...generation } : undefined
+    return outcome
+  }
+}
+
 /**
  * Returns the hand-off of one Work Item to a GitHub Actions agent.
  *
@@ -132,12 +158,12 @@ export async function dispatchWorkItemToAgent(
  * @returns Function that hands the Work Item to the chosen repository and resolves to the outcome.
  */
 export function useDispatchWorkItemToAgent(input: DispatchWorkItemToAgentInput): (repositoryId: string) => Promise<AgentRunDispatchOutcome> {
-  const runner = useMemo(() => createMutationRequestRunner(), [])
+  const dispatcher = useMemo(() => createAgentDispatcher(createMutationRequestRunner()), [])
   const { accessToken, refreshOptions, teamId, workItemCreatedAt, workItemId, workItemKey } = input
   return useCallback(
-    (repositoryId: string) => dispatchWorkItemToAgent(
-      runner, { accessToken, refreshOptions, teamId, workItemCreatedAt, workItemId, workItemKey }, repositoryId,
+    (repositoryId: string) => dispatcher(
+      { accessToken, refreshOptions, teamId, workItemCreatedAt, workItemId, workItemKey }, repositoryId,
     ),
-    [accessToken, refreshOptions, runner, teamId, workItemCreatedAt, workItemId, workItemKey],
+    [accessToken, dispatcher, refreshOptions, teamId, workItemCreatedAt, workItemId, workItemKey],
   )
 }

@@ -814,7 +814,7 @@ Web はタスク詳細の **エージェントへ引き継ぐ** に **GitHub の
 server が答えた失敗は key を捨てる。ただし `409 AgentDispatchConflict`（同じ依頼がまだ GitHub に向かっているか、結果を記録できて
 いない）は答えではないので key を残す。通信が切れたか 5xx（GitHub の拒否・到達不能を除く）で答えが分からないときも key を残し、
 **同じ依頼を送り直す** だけを出す。`dispatch-options` を読み直すと、届いていた依頼の claim で `dispatch-pending` になってボタンが無効になるため、
-送り直しは options に関わらず同じ repository と key で送り、server は記録済みの dispatch を返す。成功すると `actionsUrl`
+送り直しは options に関わらず同じ repository と key、最初の送信と同じ Work Item の作成時刻と key で送り（画面がその後に同じ ID で作り直された Work Item を表示していても変えない）、server は記録済みの dispatch を返すか、届いていなければ `409 AgentDispatchWorkItemChanged` で断る。成功すると `actionsUrl`
 へのリンクを出し、`dispatch-options` を読み直して `dispatch-pending` を表示する。利用者の手順は [coding agent 利用者ガイド](guide/coding-agent.md#github-actions-の-agent-に渡す)。
 
 workflow は利用者が repository に置く。例は [`docs/examples/github-agent-workflow.yml`](examples/github-agent-workflow.yml) で、
