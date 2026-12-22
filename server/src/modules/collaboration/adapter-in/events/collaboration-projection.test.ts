@@ -3720,6 +3720,13 @@ describe('collaboration projection pure helpers', () => {
       revision: 1, updatedAt: '2026-12-01T00:00:00.000Z',
     }
     let readOrgStructure: (workspaceId: string, consistentRead?: boolean) => Promise<OrgStructure> =
+      /**
+       * Answers with the saved org structure after checking it is read the way the limit endpoint reads it.
+       *
+       * @param workspaceId - Workspace whose structure is read.
+       * @param consistentRead - Whether the read is strongly consistent.
+       * @returns The saved org structure.
+       */
       async (workspaceId, consistentRead) => {
         // The notice is authorized against the structure the limit endpoint would read.
         expect([workspaceId, consistentRead]).toEqual(['workspace-1', true])

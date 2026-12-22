@@ -907,6 +907,12 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       for (const send of requests(transient)) await expect(send()).rejects.toMatchObject(unavailable)
     }
     // A mark or a save that a competing transaction cancelled may pass on retry too; a failed condition may not.
+    /**
+     * Builds a DynamoDB store whose client answers with the given responses in order.
+     *
+     * @param responses - Responses the fake client returns, one per command.
+     * @returns The store under test.
+     */
     const store = (responses: Parameters<typeof createClient>[0]) => new DynamoDbAgentRunStore(createClient(responses).client, 'AgentRuns')
     await expect(store([cancelled(['TransactionConflict', 'None'])])
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now, undefined, [callerCheck]))
@@ -1006,6 +1012,13 @@ describe('DynamoDB Work Item AI cost limit store', () => {
       Key: { recordKey: 'work-item-cost-limit-mutation#mutation-1' }, ConsistentRead: true,
     })
 
+    /**
+     * Saves a Work Item limit through a store whose client answers with the given responses in order.
+     *
+     * @param responses - Responses the fake client returns, one per command.
+     * @param change - The limit update to save.
+     * @returns The saved limit state.
+     */
     const save = (responses: Parameters<typeof createClient>[0], change = update) => new DynamoDbAgentRunStore(createClient(responses).client, 'AgentRuns')
       .saveWorkItemCostLimit('workspace-1', 'core', 'task-1', change, 'pm@example.com', now, 'mutation-1', [callerCheck])
     const reused = [cancelled(['ConditionalCheckFailed', 'ConditionalCheckFailed', 'None']), { Item: receipt }]
