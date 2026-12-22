@@ -133,8 +133,8 @@ jobs:
           # jq -c は文字列を 1 行の JSON に escape するので、Project ID の文字にかかわらず GITHUB_ENV の 1 行に収まる。
           work_item_project_id=$(jq -c '.mcp.projectId // null | if . == null or (type == "string" and length <= 256) then . else error("Unexpected Project ID.") end' <<<"$response")
           echo "MUKUROJI_WORK_ITEM_PROJECT_ID=$work_item_project_id" >> "$GITHUB_ENV"
-          # agent が着手しなかったときに理由を書く file。commit されないよう git に無視させ、下の step で job を失敗にする。
-          echo "/.mukuroji-not-started" >> .git/info/exclude
+          # agent が着手できたときに Run ID を書く file。commit されないよう git に無視させ、ない job は下の step で失敗にする。
+          echo "/.mukuroji-started" >> .git/info/exclude
 
       - uses: anthropics/claude-code-action@v1 # review it and pin a commit SHA
         with:
@@ -158,8 +158,8 @@ jobs:
                ${{ env.MUKUROJI_WORK_ITEM_PROJECT_ID }} (JSON: a string, or null). If it fails with a retryable
                conflict, the task changed while it was read: call get_task again. If it fails with any other conflict, the
                ID now names a different task created after the hand-off, or the task moved to another Project:
-               print that in this job's log, write the reason to the file .mukuroji-not-started in the
-               repository root, and stop without calling report_progress or writing anything to GitHub. Otherwise read its
+               print that in this job's log and stop without calling report_progress or writing anything to
+               GitHub. Otherwise read its
                description, acceptance criteria, and the related Documents and answered questions get_task
                returned. Call no other mukuroji tool that reads the task (list_task_documents, read_document,
                list_task_questions) until start_task succeeds: only get_task checks the task against the one
@@ -168,10 +168,11 @@ jobs:
                off, even if get_task shows a newer one), expectedCreatedAt ${{ env.MUKUROJI_WORK_ITEM_CREATED_AT }},
                expectedKey ${{ env.MUKUROJI_WORK_ITEM_EXPECTED_KEY }} (JSON: a string, or null), a workflowStatusId of the started category from get_configuration, and a new UUID
                idempotencyKey. If it fails (for example conflict, not_ready, or runtime_not_allowed), print why
-               in this job's log, write it to the file .mukuroji-not-started in the repository root, and stop
-               without calling report_progress or writing anything to GitHub: the
+               in this job's log and stop without calling report_progress or writing anything to GitHub: the
                task changed after it was handed off (it may even be a different task under the same ID), and a
-               person sees the failed job and hands it off again.
+               person sees the failed job and hands it off again. Right after start_task succeeds, write the
+               returned run ID to the file .mukuroji-started in the repository root; never write that file
+               otherwise.
             3. Work on the branch agent/${{ env.MUKUROJI_WORK_ITEM_KEY }}. If it or an open pull request for it
                already exists (an earlier run stopped part way), continue from it instead of starting over.
                Read more related Documents and older questions with list_task_documents, read_document, and
@@ -194,8 +195,8 @@ jobs:
 
       - name: Fail the job when the agent did not start the Work Item
         run: |
-          # 着手しなかった agent も正常に終わるので、理由の file があれば job を失敗にする。理由は上の step の log にある。
-          if [ -e .mukuroji-not-started ]; then
+          # 着手しなかった agent も正常に終わるので、着手した印の file がなければ job を失敗にする。理由は上の step の log にある。
+          if [ ! -s .mukuroji-started ]; then
             echo "::error::The agent did not start the Work Item. Its reason is in the log of the previous step. Hand it off again from Mukuroji."
             exit 1
           fi
