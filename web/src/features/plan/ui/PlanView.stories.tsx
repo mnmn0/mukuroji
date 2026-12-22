@@ -30,6 +30,7 @@ const meta = {
       error: undefined,
       failedProjectCount: 0,
       hierarchyUnavailable: false,
+      shownIncomplete: false,
       annotationsLoading: false,
       retry: fn(),
     },
@@ -277,13 +278,13 @@ export const Phone: Story = {
 
 /** Nothing in the scope. */
 export const Empty: Story = {
-  args: { plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, annotationsLoading: false, retry: fn() } },
+  args: { plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, shownIncomplete: false, annotationsLoading: false, retry: fn() } },
 }
 
 /** Filters leave no line: the empty plan says so and offers to clear them. */
 export const EmptyFiltered: Story = {
   args: {
-    plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, annotationsLoading: false, retry: fn() },
+    plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, shownIncomplete: false, annotationsLoading: false, retry: fn() },
     onClearFilters: fn(),
   },
   play: async ({ args, canvasElement }) => {

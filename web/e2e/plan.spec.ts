@@ -1268,6 +1268,15 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   await expect(page.getByTestId('plan-export-table-csv')).toHaveCount(0)
   await expect(page.getByTestId('plan-export-svg')).toHaveCount(0)
   await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+  // Once the roadmap line is filtered out, the shown lines are whole and the files come back.
+  const keyword = page.getByTestId('plan-filters').getByLabel('キーワード')
+  await keyword.fill('Build')
+  await expect(page.getByTestId('plan-row')).toHaveCount(1)
+  await expect(page.getByTestId('plan-export-incomplete')).toHaveCount(0)
+  await expect(page.getByTestId('plan-export-table-csv')).toBeVisible()
+  await keyword.fill('')
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  await expect(page.getByTestId('plan-export-incomplete')).toBeVisible()
   await page.evaluate(() => {
     window.print = () => {
       const root = document.querySelector<HTMLElement>('[data-print-root="plan"]')
