@@ -178,7 +178,7 @@ export function TeamTasksPage() {
           includeCompletedDisabled={!taskView.editable}
           onIncludeCompletedChange={taskView.changeIncludeCompleted}
           // Until the saved views are read the lines may be the built-in view's, so output waits too.
-          viewUnsettled={!taskView.editable}
+          viewUnsettled={!taskView.settled}
           {...(taskView.filtered && taskView.editable ? { onClearFilters: taskView.clearFilters } : {})}
           viewControls={(
             <PlanTaskViewControls
