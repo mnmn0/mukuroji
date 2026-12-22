@@ -100,6 +100,9 @@ describe('Gantt image export', () => {
 
     expect(image.svg).toContain(`>${title}<`)
     expect(image.width).toBeGreaterThan(360 + 3 * 40)
+    // Wide Latin capitals take nearly one em each, so the room is one em per character.
+    const wide = 'W'.repeat(60)
+    expect(createTaskGanttImage({ ...createInput(1), title: wide }).width).toBeGreaterThanOrEqual(60 * 16)
     // A title that fits keeps the chart's own width.
     expect(createTaskGanttImage(createInput(1)).width).toBe(360 + 3 * 40)
   })
