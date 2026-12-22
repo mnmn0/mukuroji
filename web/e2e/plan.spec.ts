@@ -1207,8 +1207,12 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
   const csvDownload = page.waitForEvent('download')
   await page.getByTestId('plan-export-table-csv').click()
-  const csv = await readFile(await (await csvDownload).path(), 'utf8')
-  expect(csv).toContain('Build the plan screen')
+  const csvFile = await csvDownload
+  const csv = await readFile(await csvFile.path(), 'utf8')
+  // Each line names the view, so a reader can tell the file from the whole plan.
+  expect(csv).toContain('ビュー')
+  expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18')
+  expect(csv).toMatch(/,進行中\r?\n/u)
   expect(csv).not.toContain('Design the plan screen')
   expect(csv).not.toContain('Update the roadmap')
 })
@@ -1293,7 +1297,7 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   await expect(page.getByTestId('plan-row').first()).toBeVisible()
   await expect(output).toBeHidden()
   await expect(page.getByTestId('plan-print-title')).toBeVisible()
-  await expect(page.getByTestId('plan-print-title')).toHaveText('計画（2026-12-03 時点）')
+  await expect(page.getByTestId('plan-print-title')).toHaveText('計画（標準の計画・2026-12-03 時点）')
   // The warning stays on paper; only its reload button is left off.
   await expect(page.getByTestId('plan-project-records-unavailable')).toBeVisible()
   // A hidden button leaves the accessibility tree, so it is found as an element.
@@ -1337,14 +1341,14 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   const csv = await readFile(await csvFile.path(), 'utf8')
   expect(csv).toContain('ベースライン開始日')
   expect(csv).toContain('Build the plan screen')
-  expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18,2026-12-07,2026-12-15,3,Push the build back: 2026-12-10 に移動')
+  expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18,2026-12-07,2026-12-15,3,Push the build back: 2026-12-10 に移動,標準の計画')
 
   const svgDownload = page.waitForEvent('download')
   await page.getByTestId('plan-export-svg').click()
   const svgFile = await svgDownload
   expect(svgFile.suggestedFilename()).toBe('plan-2026-12-03.svg')
   const svg = await readFile(await svgFile.path(), 'utf8')
-  expect(svg).toMatch(/計画 2026-\d{2}-\d{2}〜20\d{2}-\d{2}-\d{2}（2026-12-03 時点）/u)
+  expect(svg).toMatch(/計画（標準の計画） 2026-\d{2}-\d{2}〜20\d{2}-\d{2}-\d{2}（2026-12-03 時点）/u)
   expect(svg).toContain('Build the plan screen')
 
   const pngDownload = page.waitForEvent('download')

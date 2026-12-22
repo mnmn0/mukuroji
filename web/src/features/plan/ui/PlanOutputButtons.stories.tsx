@@ -10,6 +10,7 @@ const meta = {
     printRootRef: { current: null },
     rows: planRowFixtures,
     t: createTranslator('ja'),
+    viewName: '標準の計画',
     timeline: { startDate: '2026-07-01', endDate: '2026-08-31' },
     today: '2026-07-22',
   },

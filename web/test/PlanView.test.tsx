@@ -261,6 +261,26 @@ describe('PlanView', () => {
     expect(html).toContain('2027/1/4–2027/1/8')
   })
 
+  test('names the view on the printed plan, with unsaved changes called out', () => {
+    expect(render(planState())).toContain('計画（標準の計画・2026-12-03 時点）')
+    const named = renderToStaticMarkup(
+      <PlanView
+        includeCompleted={false}
+        onIncludeCompletedChange={() => undefined}
+        onOpenWorkItem={() => undefined}
+        plan={planState()}
+        projects={[]}
+        scope={{ kind: 'team', teamId: 'core' }}
+        t={t}
+        teamId="core"
+        today="2026-12-03"
+        viewChanged
+        viewName="進行中"
+      />,
+    )
+    expect(named).toContain('計画（進行中（保存していない変更あり）・2026-12-03 時点）')
+  })
+
   test('hides the scope switch on a Project plan tab', () => {
     expect(render(planState(), false)).not.toContain('data-testid="plan-scope-mine"')
   })
