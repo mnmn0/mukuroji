@@ -1178,6 +1178,11 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   await page.route((url) => url.pathname === '/api/task-views', (route) => viewsFail
     ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
     : route.fallback())
+  // Every Project's records read, so only the saved views hold the files back.
+  await page.route('**/api/teams/*/projects/product-roadmap/raid-log', (route) => {
+    const [, , , teamId = ''] = new URL(route.request().url()).pathname.split('/')
+    return route.fulfill({ json: { teamId, projectId: 'product-roadmap', entries: [] } })
+  })
   await page.goto('/teams/core-team/tasks')
 
   const rows = page.getByTestId('plan-row')
@@ -1200,6 +1205,12 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   await expect(keyword).toHaveValue('build')
   await expect(page.getByTestId('plan-export-view-unsettled')).toHaveCount(0)
   await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+  const csvDownload = page.waitForEvent('download')
+  await page.getByTestId('plan-export-table-csv').click()
+  const csv = await readFile(await (await csvDownload).path(), 'utf8')
+  expect(csv).toContain('Build the plan screen')
+  expect(csv).not.toContain('Design the plan screen')
+  expect(csv).not.toContain('Update the roadmap')
 })
 
 test('Issue #866: keeps saved views closed while the Team settings cannot be read, and opens them after a retry', async ({ page }) => {
@@ -1257,6 +1268,52 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   await expect(page.getByTestId('plan-export-table-csv')).toHaveCount(0)
   await expect(page.getByTestId('plan-export-svg')).toHaveCount(0)
   await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+  await page.evaluate(() => {
+    window.print = () => {
+      const root = document.querySelector<HTMLElement>('[data-print-root="plan"]')
+      document.body.dataset.e2ePrinted = [document.documentElement.dataset.printTarget, root?.dataset.printPaper, root?.style.getPropertyValue('zoom')].join(',')
+    }
+  })
+  const viewport = page.viewportSize()
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await page.getByTestId('plan-print-a4').click()
+  // The lines need 52rem, which fits across A4, so the plan is not shrunk to the screen width.
+  await expect(page.locator('body')).toHaveAttribute('data-e2e-printed', 'plan,a4,1')
+
+  await page.emulateMedia({ media: 'print' })
+  await expect(page.getByTestId('plan-row').first()).toBeVisible()
+  await expect(output).toBeHidden()
+  await expect(page.getByTestId('plan-print-title')).toBeVisible()
+  await expect(page.getByTestId('plan-print-title')).toHaveText('計画（2026-12-03 時点）')
+  // The warning stays on paper; only its reload button is left off.
+  await expect(page.getByTestId('plan-project-records-unavailable')).toBeVisible()
+  // A hidden button leaves the accessibility tree, so it is found as an element.
+  await expect(page.getByTestId('plan-project-records-unavailable').locator('button')).toHaveCount(1)
+  await expect(page.getByTestId('plan-project-records-unavailable').locator('button')).toBeHidden()
+  await expect(page.getByTestId('plan-scope-team')).toBeHidden()
+  // Without the selection column on paper, the heading starts where the lines start.
+  const origins = await page.getByTestId('plan-rows').evaluate((list) => {
+    const heading = list.previousElementSibling
+    const line = list.querySelector('[data-testid="plan-row"]')
+    return [
+      heading ? getComputedStyle(heading).paddingInlineStart : 'heading',
+      line ? getComputedStyle(line).paddingInlineStart : 'line',
+      heading?.getBoundingClientRect().left,
+      line?.getBoundingClientRect().left,
+    ]
+  })
+  expect(origins[0]).toBe(origins[1])
+  expect(origins[2]).toBe(origins[3])
+  await expect(page.getByLabel('メインサイドバー')).toBeHidden()
+
+  await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+  await expect(page.locator('html')).not.toHaveAttribute('data-print-target', /.*/)
+  await page.emulateMedia({ media: 'screen' })
+  await expect(output).toBeVisible()
+  await expect(page.getByTestId('plan-print-title')).toBeHidden()
+  await expect(page.getByTestId('plan-project-records-unavailable').getByRole('button')).toBeVisible()
+  if (viewport) await page.setViewportSize(viewport)
+
   await page.route('**/api/teams/*/projects/product-roadmap/raid-log', (route) => {
     const [, , , teamId = ''] = new URL(route.request().url()).pathname.split('/')
     return route.fulfill({ json: { teamId, projectId: 'product-roadmap', entries: [] } })
@@ -1287,44 +1344,6 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   expect([...png.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   await expect(page.getByTestId('plan-export-image-error')).toHaveCount(0)
 
-  await page.evaluate(() => {
-    window.print = () => {
-      const root = document.querySelector<HTMLElement>('[data-print-root="plan"]')
-      document.body.dataset.e2ePrinted = [document.documentElement.dataset.printTarget, root?.dataset.printPaper, root?.style.getPropertyValue('zoom')].join(',')
-    }
-  })
-  await page.setViewportSize({ width: 1600, height: 900 })
-  await page.getByTestId('plan-print-a4').click()
-  // The lines need 52rem, which fits across A4, so the plan is not shrunk to the screen width.
-  await expect(page.locator('body')).toHaveAttribute('data-e2e-printed', 'plan,a4,1')
-
-  await page.emulateMedia({ media: 'print' })
-  await expect(page.getByTestId('plan-row').first()).toBeVisible()
-  await expect(output).toBeHidden()
-  await expect(page.getByTestId('plan-print-title')).toBeVisible()
-  await expect(page.getByTestId('plan-print-title')).toHaveText('計画（2026-12-03 時点）')
-  await expect(page.getByTestId('plan-project-records-unavailable').getByRole('button')).toBeHidden()
-  await expect(page.getByTestId('plan-scope-team')).toBeHidden()
-  // Without the selection column on paper, the heading starts where the lines start.
-  const origins = await page.getByTestId('plan-rows').evaluate((list) => {
-    const heading = list.previousElementSibling
-    const line = list.querySelector('[data-testid="plan-row"]')
-    return [
-      heading ? getComputedStyle(heading).paddingInlineStart : 'heading',
-      line ? getComputedStyle(line).paddingInlineStart : 'line',
-      heading?.getBoundingClientRect().left,
-      line?.getBoundingClientRect().left,
-    ]
-  })
-  expect(origins[0]).toBe(origins[1])
-  expect(origins[2]).toBe(origins[3])
-  await expect(page.getByLabel('メインサイドバー')).toBeHidden()
-
-  await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
-  await expect(page.locator('html')).not.toHaveAttribute('data-print-target', /.*/)
-  await page.emulateMedia({ media: 'screen' })
-  await expect(output).toBeVisible()
-  await expect(page.getByTestId('plan-print-title')).toBeHidden()
 })
 
 test('Issue #866: keeps the filters waiting until the saved view in the link is read', async ({ page }) => {
@@ -1369,4 +1388,28 @@ test('Issue #866: keeps the filters waiting until the saved view in the link is 
   await expect(page.getByTestId('plan-include-completed')).toBeEnabled()
   await expect(page.getByTestId('plan-row')).toHaveCount(1)
   await expect(page).toHaveURL(/view=build-view/u)
+})
+
+test('Issue #866: holds files and printing while the view in the link cannot be found, until the standard plan is chosen', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await mockTaskViews(page, [])
+  await page.route('**/api/teams/*/projects/product-roadmap/raid-log', (route) => {
+    const [, , , teamId = ''] = new URL(route.request().url()).pathname.split('/')
+    return route.fulfill({ json: { teamId, projectId: 'product-roadmap', entries: [] } })
+  })
+  await page.goto('/teams/core-team/tasks?view=gone-view')
+
+  // The saved views were read but the linked one is not among them, so the standard plan stands in
+  // for it and its lines may include ones the view hides.
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  await expect(page.getByTestId('plan-export-view-unsettled')).toBeVisible()
+  await expect(page.getByTestId('plan-export-table-csv')).toHaveCount(0)
+  await expect(page.getByTestId('plan-print-a4')).toBeDisabled()
+
+  await page.getByTestId('task-view-toolbar').getByRole('button', { name: '標準の計画' }).click()
+  await page.getByRole('menuitemradio', { name: /標準の計画/u }).click()
+  await expect(page.getByTestId('plan-export-view-unsettled')).toHaveCount(0)
+  await expect(page.getByTestId('plan-export-table-csv')).toBeVisible()
+  await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
 })
