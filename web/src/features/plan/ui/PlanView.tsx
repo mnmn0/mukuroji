@@ -459,7 +459,7 @@ export function PlanView({
         a bar is being changed.
       */}
       {layout === 'timeline' && !plan.isLoading && !plan.annotationsLoading && !plan.error && plan.rows.length > 0 ? (
-        <PlanOutputButtons changing={changing} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
+        <PlanOutputButtons changing={changing} incomplete={plan.failedProjectCount > 0 || plan.hierarchyUnavailable} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
       ) : null}
       {/*
         The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope

@@ -27,6 +27,12 @@ export type PlanOutputButtonsProps = {
    * never mixes the proposed dates with the saved plan.
    */
   changing?: boolean
+  /**
+   * Whether some WBS numbers, baselines, or pending changes could not be read. A file would show
+   * them as blank, the same as none, so the file exports wait for a reload; the printed plan keeps
+   * the warning and can still be printed.
+   */
+  incomplete?: boolean
 }
 
 const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
@@ -38,7 +44,7 @@ const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
  * @param props - Plan lines, timeline, and the print root.
  * @returns The output buttons.
  */
-export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false }: PlanOutputButtonsProps) {
+export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false }: PlanOutputButtonsProps) {
   const [exportingImage, setExportingImage] = useState(false)
   const [imageError, setImageError] = useState<MessageKey>()
   const printWaitId = useId()
@@ -79,7 +85,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
   return (
     <div className="grid gap-1" data-print-hidden="" data-testid="plan-output">
       <div aria-label={t('plan.export.label')} className="flex flex-wrap items-center gap-2" role="group">
-        <TaskViewExportButtons
+        {incomplete ? null : <TaskViewExportButtons
           createTable={() => createPlanExportTable(rows, {
             wbs: t('plan.column.wbs'),
             key: t('plan.export.key'),
@@ -97,7 +103,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
           fileBaseName="plan"
           t={t}
           testId="plan-export-table"
-        />
+        />}
         {taskViewPrintPapers.map((paper) => (
           <button
             aria-describedby={changing ? printWaitId : undefined}
@@ -111,7 +117,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
             {t(paper === 'a3' ? 'tasks.gantt.printA3' : 'tasks.gantt.printA4')}
           </button>
         ))}
-        {timeline ? imageFormats.map((format) => (
+        {timeline && !incomplete ? imageFormats.map((format) => (
           <button
             className={buttonClass}
             data-testid={`plan-export-${format}`}
@@ -124,6 +130,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
           </button>
         )) : null}
       </div>
+      {incomplete ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-export-incomplete">{t('plan.export.incomplete')}</p> : null}
       {changing ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-print-waiting" id={printWaitId}>{t('plan.export.printWaiting')}</p> : null}
       {imageError ? <p className="text-app-meta text-[var(--workbench-danger)]" data-testid="plan-export-image-error" role="alert">{t(imageError)}</p> : null}
     </div>
