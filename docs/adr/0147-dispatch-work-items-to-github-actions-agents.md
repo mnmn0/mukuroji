@@ -197,6 +197,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       Work Item を読み直して書くので、作り直された別の Work Item に古い依頼の報告を残さない）。MCP は交換で読んだ Project に絞られる。
       交換で Project のなかった Work Item では MCP は Project に絞られないので、agent は `get_task` に交換の Project
       （`expectedProjectId`、なければ `null`）も渡し、MCP は交換の後で別の Project へ移ったタスクの中身を返さずに `conflict` にする。
+      関連 Document や質問の続きを読む tool は渡したときの Project を受け取らないので、workflow 例の agent は `start_task` が通るまでそれらを呼ばない。
       着手しなかった agent は理由を `.mukuroji-not-started` に書き、workflow 例の最後の step がそれを見て job を失敗にする。
     - key の `api-key.created` の audit event は、交換の `agent-run.dispatch-exchanged` と同じ correlation ID を持つ。
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は

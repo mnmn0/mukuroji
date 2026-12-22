@@ -161,7 +161,9 @@ workflow で実装して pull request を開き、ほかの agent と同じ MCP 
      `https://github.com/apps/<slug>` の `<slug>` に `[bot]` を付けたもの（例: `my-mukuroji[bot]`）。
      Mukuroji はこの App で workflow を始めるので、Claude Code の action に `allowed_bots` として渡します。
      ほかの actor が始めた run は断ります。
-   - `MUKUROJI_MCP_VERSION`: 使う `mcp.mjs` の version（GitHub Release の `mcp-v<version>`）。
+   - `MUKUROJI_MCP_VERSION`: 使う `mcp.mjs` の version（GitHub Release の `mcp-v<version>`）。Mukuroji のサーバーと同じ版の
+     Release を使います。古い `mcp.mjs` は `get_task` の `expectedCreatedAt`・`expectedKey`・`expectedProjectId` を知らずに読み捨てるので、
+     渡した後で作り直したり別のプロジェクトへ移したりしたタスクを止められません。
    - `MUKUROJI_MCP_SHA256`: その Release の `mcp.mjs.sha256` にある値。値が違えば workflow は `mcp.mjs` を起動しません。
    - `MUKUROJI_CHECK_TOOLS`: agent が変更を確かめるのに使う install・build・test の command（例:
      `Bash(bun install),Bash(bun run test:*)`）。ここにない command は断られ、agent は変更を確かめられません。

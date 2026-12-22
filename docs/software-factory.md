@@ -832,7 +832,7 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
 4. `anthropics/claude-code-action@v1` に MCP の設定と prompt を渡す。dispatch は installation token で送るので run の
    actor は App の bot で、action は `allowed_bots` にない bot の run を断る。そのため `allowed_bots` に
    `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task`（交換の応答の作成時刻と key を `expectedCreatedAt`・`expectedKey` に、Project（なければ `null`）を `expectedProjectId` に渡す。同じ ID で作り直された
-   別の Work Item や、交換の後で別の Project へ移ったタスクなら MCP が中身を返さずに `conflict` にし、agent は着手しない）→ `start_task`（`expectedRevision` は交換の応答の `revision`、`expectedCreatedAt`・`expectedKey` は
+   別の Work Item や、交換の後で別の Project へ移ったタスクなら MCP が中身を返さずに `conflict` にし、agent は着手しない。関連 Document や質問の続きは `start_task` が通るまで読まない）→ `start_task`（`expectedRevision` は交換の応答の `revision`、`expectedCreatedAt`・`expectedKey` は
    交換の応答の `createdAt`・`key`（なければ `null`）。交換の後に Work Item が変われば、また同じ ID で作り直されていれば、着手の transaction が
    `conflict` で断る。着手を断られた agent は `report_progress` を呼ばず、job の log と `.mukuroji-not-started` に理由を出して止まり、最後の step が job を失敗にする。`report_progress` は Run なしでは今の Work Item を読み直して書くので、作り直された別の Work Item に古い依頼の報告を残さないため）→ branch と pull request（title に key）→
    満たした受け入れ条件に `update_task` で印を付ける（完了 Gate が受け入れ条件を求める Team でも完了できる）→
