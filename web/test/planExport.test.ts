@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
-import { createPlanExportTable, createPlanGanttImage, type PlanExportLabels } from '../src/features/plan/model/planExport'
+import { createPlanExportTable, createPlanGanttImage, fillPlanText, type PlanExportLabels } from '../src/features/plan/model/planExport'
 import type { PlanRow } from '../src/features/plan/model/planRows'
 import { teamIssueFixtures } from '../src/issues/fixtures'
 import { createDefaultDueDateTaskSchedule } from '../src/tasks/model/taskSchedule'
@@ -106,5 +106,14 @@ describe('plan export', () => {
     expect(short.width).toBeGreaterThanOrEqual(360 + 90 * 34)
     expect(long.width).toBeLessThan(360 + 60 * 56 + 200)
     expect(long.svg).toContain('12/1')
+  })
+})
+
+describe('fillPlanText', () => {
+  test('fills each placeholder once and keeps the values as written', () => {
+    expect(fillPlanText('計画（{view}・{date} 時点）', { view: 'R$&D {date}', date: '2026-12-03' }))
+      .toBe('計画（R$&D {date}・2026-12-03 時点）')
+    expect(fillPlanText('{view} {missing}', { view: 'A' })).toBe('A {missing}')
+    expect(fillPlanText('{toString}', {})).toBe('{toString}')
   })
 })

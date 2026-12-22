@@ -12,7 +12,7 @@ import {
   type BulkOperationSelection,
 } from '../../../bulk-operations/model/bulkOperation'
 import type { PlanBulkHandlers } from '../mutations/usePlanBulkEdit'
-import { PlanOutputButtons } from './PlanOutputButtons'
+import { PlanOutputButtons, type PlanViewUnsettled } from './PlanOutputButtons'
 import { BulkOperationToolbar, type BulkOperationProjectOption } from '../../../bulk-operations/ui/BulkOperationToolbar'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
@@ -43,6 +43,7 @@ import {
 import { TeamIssuesApiError } from '../../../issues/api/errors'
 import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
 import { planLayouts, type PlanLayout } from '../model/planCalendar'
+import { fillPlanText } from '../model/planExport'
 import { PlanCalendar } from './PlanCalendar'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
@@ -118,10 +119,11 @@ export type PlanViewProps = {
   /** Saved views and filters, shown under the scope switch; none on a plan without views. */
   viewControls?: ReactNode
   /**
-   * Whether the lines shown are the built-in view standing in for a saved view that could not be
-   * opened. Exports and printing wait for the saved view, so nothing leaves with lines it would hide.
+   * Why the lines shown are the built-in view standing in for a saved view that could not be
+   * opened, when they are. Exports and printing wait for the saved view, so nothing leaves with
+   * lines it would hide.
    */
-  viewUnsettled?: boolean
+  viewUnsettled?: PlanViewUnsettled
   /**
    * Name of the view the lines come from, printed and drawn into the image title and given to the
    * table files, so a reader can tell a filtered plan from the whole one; the built-in plan's name
@@ -169,7 +171,7 @@ export function PlanView({
   onLayoutChange,
   weekStartDay = 1,
   viewControls,
-  viewUnsettled = false,
+  viewUnsettled,
   viewName,
   viewChanged = false,
   onClearFilters,
@@ -338,12 +340,14 @@ export function PlanView({
     else if (selectedProjectId) onScopeChange({ kind: 'project', teamId, projectId: selectedProjectId })
   }
 
-  const shownViewName = viewName ?? t('plan.views.builtIn')
-  const outputViewName = viewChanged ? t('plan.export.viewChanged').replace('{view}', shownViewName) : shownViewName
+  // A saved view is named as one, so a reader can tell it from the built-in plan even when it was
+  // given the built-in plan's name.
+  const shownViewName = viewName === undefined ? t('plan.views.builtIn') : fillPlanText(t('plan.export.savedView'), { view: viewName })
+  const outputViewName = viewChanged ? fillPlanText(t('plan.export.viewChanged'), { view: shownViewName }) : shownViewName
 
   return (
     <section className="grid gap-3" data-print-root="plan" data-testid="plan" ref={sectionRef}>
-      <p className="hidden text-sm font-semibold print:block" data-testid="plan-print-title">{t('plan.export.title').replace('{view}', outputViewName).replace('{date}', today)}</p>
+      <p className="hidden text-sm font-semibold print:block" data-testid="plan-print-title">{fillPlanText(t('plan.export.title'), { view: outputViewName, date: today })}</p>
       <div className="flex flex-wrap items-center gap-3">
         {onScopeChange ? (
           <div
@@ -481,7 +485,7 @@ export function PlanView({
         a bar is being changed.
       */}
       {layout === 'timeline' && !plan.isLoading && !plan.annotationsLoading && !plan.error && plan.rows.length > 0 ? (
-        <PlanOutputButtons changing={changing} viewName={outputViewName} viewUnsettled={viewUnsettled} incomplete={plan.shownIncomplete} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
+        <PlanOutputButtons changing={changing} viewName={outputViewName} {...(viewUnsettled ? { viewUnsettled } : {})} incomplete={plan.shownIncomplete} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
       ) : null}
       {/*
         The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope

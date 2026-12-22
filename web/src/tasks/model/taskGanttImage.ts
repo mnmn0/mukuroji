@@ -189,9 +189,10 @@ function estimateCharacterWidth(character: string, fontSize: number): number {
 }
 
 /**
- * Gives a width no text of this length can exceed: one em per character, the advance of the widest
- * glyphs (full-width forms, and Latin capitals such as a bold `W` at about 0.94 em). The image file
- * cannot measure the font it will be shown in, so the title room errs wide rather than cut.
+ * Gives a width that holds text of this length in common CJK and Latin glyphs: one em per
+ * character, the advance of full-width forms and of Latin capitals such as a bold `W` at about
+ * 0.94 em. Some emoji advance a little more than one em, so this is not a strict upper bound. The
+ * image file cannot measure the font it will be shown in, so the title room errs wide rather than cut.
  *
  * @param text - Text to make room for.
  * @param fontSize - Font size in pixels.

@@ -1212,7 +1212,7 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   // Each line names the view, so a reader can tell the file from the whole plan.
   expect(csv).toContain('ビュー')
   expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18')
-  expect(csv).toMatch(/,進行中\r?\n/u)
+  expect(csv).toMatch(/,保存ビュー「進行中」\r?\n/u)
   expect(csv).not.toContain('Design the plan screen')
   expect(csv).not.toContain('Update the roadmap')
 })
@@ -1250,6 +1250,9 @@ test('Issue #866: keeps saved views closed while the Team settings cannot be rea
   await expect(rows).toHaveCount(3)
   await expect(keyword).toBeDisabled()
   await expect(page.getByTestId('plan-include-completed')).toBeDisabled()
+  // Choosing the standard plan cannot settle the lines without the settings, so the note asks for them.
+  await expect(page.getByTestId('plan-export-view-unsettled')).toContainText('チームの設定を読み直してください')
+  await expect(page.getByTestId('plan-print-a4')).toBeDisabled()
   configurationFails = false
   await page.getByTestId('plan-views-configuration-error').getByRole('button', { name: '再読み込み' }).click()
   await expect(page.getByTestId('plan-views-configuration-error')).toHaveCount(0)
@@ -1257,6 +1260,7 @@ test('Issue #866: keeps saved views closed while the Team settings cannot be rea
   await expect(rows).toHaveCount(1)
   await expect(keyword).toBeEnabled()
   await expect(keyword).toHaveValue('build')
+  await expect(page.getByTestId('plan-export-view-unsettled')).toHaveCount(0)
 })
 
 test('Issue #866: downloads the plan as a table and an image, and prints only the plan', async ({ page }) => {

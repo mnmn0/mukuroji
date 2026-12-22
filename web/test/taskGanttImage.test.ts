@@ -94,12 +94,13 @@ describe('Gantt image export', () => {
     expect(image.svg).toContain('<rect x="69" y="14" width="49" height="24"')
   })
 
-  test('widens a short chart to keep its whole title instead of cutting it', () => {
+  test('widens a short chart to the estimated room of its whole title instead of cutting it', () => {
     const title = '計画（とても長い名前の保存ビュー（保存していない変更あり）） 2026-06-01〜2026-06-03（2026-06-03 時点）'
     const image = createTaskGanttImage({ ...createInput(1), title })
 
     expect(image.svg).toContain(`>${title}<`)
     expect(image.width).toBeGreaterThan(360 + 3 * 40)
+    // This checks the estimate only: the drawn width depends on the font the image is shown in.
     // Wide Latin capitals take nearly one em each, so the room is one em per character.
     const wide = 'W'.repeat(60)
     expect(createTaskGanttImage({ ...createInput(1), title: wide }).width).toBeGreaterThanOrEqual(60 * 16)
