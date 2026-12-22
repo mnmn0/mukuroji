@@ -59,3 +59,15 @@ export const WhileChanging: Story = {
     await expect(canvas.getByTestId('plan-export-table-csv')).toBeEnabled()
   },
 }
+
+/** While some annotations could not be read, files wait for a reload and printing stays. */
+export const Incomplete: Story = {
+  args: { incomplete: true },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('plan-export-incomplete')).toBeVisible()
+    await expect(canvas.queryByTestId('plan-export-table-csv')).toBeNull()
+    await expect(canvas.queryByTestId('plan-export-png')).toBeNull()
+    await expect(canvas.getByTestId('plan-print-a4')).toBeEnabled()
+  },
+}

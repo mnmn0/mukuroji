@@ -313,10 +313,13 @@ test('Issue #866: drags a bar to move its dates, reviews what moves with it, and
   const listQueries = await mockWorkspace(page)
   const changes = await mockScheduleChanges(page)
   await page.goto('/teams/core-team/tasks')
+  // Measure once the WBS, baselines and pending changes are read, so the lines no longer move.
+  await expect(page.getByTestId('plan-output')).toBeVisible()
 
   const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
   const bar = build.getByTestId('plan-bar-planned')
   await expect(bar).toHaveAccessibleName(/Build the plan screen/u)
+  await bar.scrollIntoViewIfNeeded()
   const track = await build.getByTestId('plan-track').boundingBox()
   const barBox = await bar.boundingBox()
   if (!track || !barBox) throw new Error('The bar is not drawn.')
@@ -527,9 +530,12 @@ test('Issue #866: Esc drops a drag in progress, and a refused preview says the c
   await mockWorkspace(page)
   const changes = await mockScheduleChanges(page)
   await page.goto('/teams/core-team/tasks')
+  // Measure once the WBS, baselines and pending changes are read, so the lines no longer move.
+  await expect(page.getByTestId('plan-output')).toBeVisible()
 
   const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
   const bar = build.getByTestId('plan-bar-planned')
+  await bar.scrollIntoViewIfNeeded()
   const track = await build.getByTestId('plan-track').boundingBox()
   const barBox = await bar.boundingBox()
   if (!track || !barBox) throw new Error('The bar is not drawn.')
@@ -1239,6 +1245,18 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   await expect(page.getByTestId('plan-row')).toHaveCount(3)
   const output = page.getByTestId('plan-output')
   await expect(output).toBeVisible()
+  // One Project's pending changes could not be read, so a file would leave them blank: files wait
+  // for a reload, while printing keeps the warning on paper.
+  await expect(page.getByTestId('plan-export-incomplete')).toBeVisible()
+  await expect(page.getByTestId('plan-export-table-csv')).toHaveCount(0)
+  await expect(page.getByTestId('plan-export-svg')).toHaveCount(0)
+  await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+  await page.route('**/api/teams/*/projects/product-roadmap/raid-log', (route) => {
+    const [, , , teamId = ''] = new URL(route.request().url()).pathname.split('/')
+    return route.fulfill({ json: { teamId, projectId: 'product-roadmap', entries: [] } })
+  })
+  await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
+  await expect(page.getByTestId('plan-export-incomplete')).toHaveCount(0)
 
   const csvDownload = page.waitForEvent('download')
   await page.getByTestId('plan-export-table-csv').click()

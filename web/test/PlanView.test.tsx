@@ -276,5 +276,8 @@ describe('PlanView', () => {
     // A partial failure keeps the lines and offers a retry, not only a full failure.
     expect(render(planState({ hierarchyUnavailable: true })).match(/再読み込み/g)).toHaveLength(1)
     expect(render(planState({ failedProjectCount: 1 })).match(/再読み込み/g)).toHaveLength(1)
+    // Files would show what could not be read as blank, so they wait for the reload.
+    expect(render(planState({ failedProjectCount: 1 }))).toContain('data-testid="plan-export-incomplete"')
+    expect(render(planState({ failedProjectCount: 1 }))).not.toContain('data-testid="plan-export-table-csv"')
   })
 })
