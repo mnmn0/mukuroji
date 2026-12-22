@@ -189,14 +189,16 @@ function estimateCharacterWidth(character: string, fontSize: number): number {
 }
 
 /**
- * Estimates how wide a text is drawn, with the same per-character widths the labels are cut by.
+ * Gives a width no text of this length can exceed: one em per character, the advance of the widest
+ * glyphs (full-width forms, and Latin capitals such as a bold `W` at about 0.94 em). The image file
+ * cannot measure the font it will be shown in, so the title room errs wide rather than cut.
  *
- * @param text - Text to measure.
+ * @param text - Text to make room for.
  * @param fontSize - Font size in pixels.
- * @returns Approximate width in pixels.
+ * @returns Width in pixels that holds the text.
  */
-function estimateTextWidth(text: string, fontSize: number): number {
-  return Array.from(text).reduce((width, character) => width + estimateCharacterWidth(character, fontSize), 0)
+function estimateMaximumTextWidth(text: string, fontSize: number): number {
+  return Array.from(text).length * fontSize
 }
 
 /**
@@ -287,7 +289,7 @@ function renderBar(bar: TaskGanttImageBar, x0: number, rowTop: number): string {
 export function createTaskGanttImage(input: TaskGanttImageInput): TaskGanttImage {
   const timelineWidth = input.columns.length * input.columnWidth
   // The title is never cut: it says what the image shows, so a short chart widens to hold it.
-  const width = Math.max(input.labelWidth + timelineWidth, Math.ceil(estimateTextWidth(input.title, TITLE_FONT_SIZE)) + LABEL_PADDING * 2)
+  const width = Math.max(input.labelWidth + timelineWidth, estimateMaximumTextWidth(input.title, TITLE_FONT_SIZE) + LABEL_PADDING * 2)
   const rowsHeight = input.rowTops.at(-1) ?? 0
   const chartTop = TITLE_HEIGHT + HEADER_HEIGHT
   const rowsTop = chartTop + input.externalLaneHeight
