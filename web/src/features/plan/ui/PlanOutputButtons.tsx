@@ -38,6 +38,8 @@ export type PlanOutputButtonsProps = {
    * include ones the saved view hides, so files and printing both wait for it.
    */
   viewUnsettled?: boolean
+  /** Name of the view the lines come from, for the image title and the table's view column. */
+  viewName: string
 }
 
 const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
@@ -49,7 +51,7 @@ const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
  * @param props - Plan lines, timeline, and the print root.
  * @returns The output buttons.
  */
-export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false, viewUnsettled = false }: PlanOutputButtonsProps) {
+export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false, viewUnsettled = false, viewName }: PlanOutputButtonsProps) {
   const filesHeld = incomplete || viewUnsettled
   const [exportingImage, setExportingImage] = useState(false)
   const [imageError, setImageError] = useState<MessageKey>()
@@ -75,6 +77,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
     try {
       const image = createPlanGanttImage(rows, timeline, today, {
         title: t('plan.export.imageTitle')
+          .replace('{view}', viewName)
           .replace('{start}', timeline.startDate)
           .replace('{end}', timeline.endDate)
           .replace('{date}', today),
@@ -105,7 +108,8 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
             pending: t('plan.legend.pending'),
             pendingMove: t('plan.pending.move'),
             pendingResize: t('plan.pending.resize'),
-          })}
+            view: t('plan.export.view'),
+          }, viewName)}
           fileBaseName="plan"
           t={t}
           testId="plan-export-table"

@@ -122,6 +122,14 @@ export type PlanViewProps = {
    */
   viewUnsettled?: boolean
   /**
+   * Name of the view the lines come from, printed and drawn into the image title and given to the
+   * table files, so a reader can tell a filtered plan from the whole one; the built-in plan's name
+   * when omitted.
+   */
+  viewName?: string
+  /** Whether the view's filters were changed on the screen and not saved, which the output says. */
+  viewChanged?: boolean
+  /**
    * Removes the view's filters; given while some filter is set, so an empty plan says that the
    * filters hide its tasks and offers to clear them.
    */
@@ -161,6 +169,8 @@ export function PlanView({
   weekStartDay = 1,
   viewControls,
   viewUnsettled = false,
+  viewName,
+  viewChanged = false,
   onClearFilters,
   today,
   t,
@@ -325,9 +335,12 @@ export function PlanView({
     else if (selectedProjectId) onScopeChange({ kind: 'project', teamId, projectId: selectedProjectId })
   }
 
+  const shownViewName = viewName ?? t('plan.views.builtIn')
+  const outputViewName = viewChanged ? t('plan.export.viewChanged').replace('{view}', shownViewName) : shownViewName
+
   return (
     <section className="grid gap-3" data-print-root="plan" data-testid="plan" ref={sectionRef}>
-      <p className="hidden text-sm font-semibold print:block" data-testid="plan-print-title">{t('plan.export.title').replace('{date}', today)}</p>
+      <p className="hidden text-sm font-semibold print:block" data-testid="plan-print-title">{t('plan.export.title').replace('{view}', outputViewName).replace('{date}', today)}</p>
       <div className="flex flex-wrap items-center gap-3">
         {onScopeChange ? (
           <div
@@ -465,7 +478,7 @@ export function PlanView({
         a bar is being changed.
       */}
       {layout === 'timeline' && !plan.isLoading && !plan.annotationsLoading && !plan.error && plan.rows.length > 0 ? (
-        <PlanOutputButtons changing={changing} viewUnsettled={viewUnsettled} incomplete={plan.shownIncomplete} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
+        <PlanOutputButtons changing={changing} viewName={outputViewName} viewUnsettled={viewUnsettled} incomplete={plan.shownIncomplete} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
       ) : null}
       {/*
         The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope

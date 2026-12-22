@@ -34,17 +34,21 @@ export type PlanExportLabels = {
   pendingMove: string
   /** Text of a new end awaiting approval, with `{date}`. */
   pendingResize: string
+  /** View column heading. */
+  view: string
 }
 
 /**
  * Lays the plan's lines out as a table for a CSV or Excel download: one line per Work Item with
- * its WBS number, dates, baseline, and changes awaiting approval.
+ * its WBS number, dates, baseline, and changes awaiting approval. Each line also names the view it
+ * came from, since a table file has no title, so a reader can tell a filtered plan from the whole.
  *
  * @param rows - Plan lines in display order.
  * @param labels - Translated headings and texts.
+ * @param viewName - Name of the view the lines come from.
  * @returns The table to download.
  */
-export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExportLabels): TaskViewExportTable {
+export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExportLabels, viewName: string): TaskViewExportTable {
   return {
     columns: [
       labels.wbs,
@@ -57,6 +61,7 @@ export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExpo
       labels.baselineEnd,
       labels.baselineDelay,
       labels.pending,
+      labels.view,
     ],
     rows: rows.map((row) => [
       row.wbsNumber ?? '',
@@ -71,6 +76,7 @@ export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExpo
       row.pendingChanges
         .map((change) => `${change.title}: ${(change.type === 'move' ? labels.pendingMove : labels.pendingResize).replace('{date}', change.date)}`)
         .join(' / '),
+      viewName,
     ]),
   }
 }

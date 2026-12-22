@@ -25,6 +25,7 @@ const labels: PlanExportLabels = {
   pending: 'Awaiting approval',
   pendingMove: 'move to {date}',
   pendingResize: 'end on {date}',
+  view: 'View',
 }
 
 const parent: PlanRow = {
@@ -53,21 +54,21 @@ const child: PlanRow = {
 
 describe('plan export', () => {
   test('lays each line out as a table row with its dates, baseline, and pending changes', () => {
-    const table = createPlanExportTable([parent, child], labels)
+    const table = createPlanExportTable([parent, child], labels, 'Open work')
     expect(table.columns).toEqual([
-      'WBS', 'Key', 'Task', 'Assignee', 'Start', 'End', 'Baseline start', 'Baseline end', 'Days behind', 'Awaiting approval',
+      'WBS', 'Key', 'Task', 'Assignee', 'Start', 'End', 'Baseline start', 'Baseline end', 'Days behind', 'Awaiting approval', 'View',
     ])
     expect(table.rows).toEqual([
-      ['1', 'MUK-1', 'Release', 'Aki', '2026-12-01', '2026-12-11', '2026-12-01', '2026-12-09', 2, 'Slip: move to 2026-12-15'],
-      ['1.1', 'MUK-2', 'Ship', '', '2026-12-10', '2026-12-10', '', '', '', ''],
+      ['1', 'MUK-1', 'Release', 'Aki', '2026-12-01', '2026-12-11', '2026-12-01', '2026-12-09', 2, 'Slip: move to 2026-12-15', 'Open work'],
+      ['1.1', 'MUK-2', 'Ship', '', '2026-12-10', '2026-12-10', '', '', '', '', 'Open work'],
     ])
   })
 
   test('writes days ahead of the baseline as a negative number in CSV', async () => {
     const ahead: PlanRow = { ...parent, baselineEndDelayDays: -3, workItem: { ...parent.workItem, title: '-0012' } }
-    const file = createTaskViewExportFile(createPlanExportTable([ahead], labels), 'csv', 'plan', new Date(2026, 11, 3))
+    const file = createTaskViewExportFile(createPlanExportTable([ahead], labels, 'Open work'), 'csv', 'plan', new Date(2026, 11, 3))
     const csv = new TextDecoder().decode(new Uint8Array(await file.blob.arrayBuffer()).slice(3))
-    expect(csv.split('\r\n')[1]).toBe("1,MUK-1,'-0012,Aki,2026-12-01,2026-12-11,2026-12-01,2026-12-09,-3,Slip: move to 2026-12-15")
+    expect(csv.split('\r\n')[1]).toBe("1,MUK-1,'-0012,Aki,2026-12-01,2026-12-11,2026-12-01,2026-12-09,-3,Slip: move to 2026-12-15,Open work")
   })
 
   test('draws a short plan with a column per day, the baseline under the bar, and today marked', () => {
