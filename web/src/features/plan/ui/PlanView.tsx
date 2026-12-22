@@ -117,6 +117,11 @@ export type PlanViewProps = {
   /** Saved views and filters, shown under the scope switch; none on a plan without views. */
   viewControls?: ReactNode
   /**
+   * Whether the lines shown are the built-in view standing in for a saved view that could not be
+   * opened. Exports and printing wait for the saved view, so nothing leaves with lines it would hide.
+   */
+  viewUnsettled?: boolean
+  /**
    * Removes the view's filters; given while some filter is set, so an empty plan says that the
    * filters hide its tasks and offers to clear them.
    */
@@ -155,6 +160,7 @@ export function PlanView({
   onLayoutChange,
   weekStartDay = 1,
   viewControls,
+  viewUnsettled = false,
   onClearFilters,
   today,
   t,
@@ -459,7 +465,7 @@ export function PlanView({
         a bar is being changed.
       */}
       {layout === 'timeline' && !plan.isLoading && !plan.annotationsLoading && !plan.error && plan.rows.length > 0 ? (
-        <PlanOutputButtons changing={changing} incomplete={plan.failedProjectCount > 0 || plan.hierarchyUnavailable} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
+        <PlanOutputButtons changing={changing} viewUnsettled={viewUnsettled} incomplete={plan.failedProjectCount > 0 || plan.hierarchyUnavailable} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
       ) : null}
       {/*
         The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope

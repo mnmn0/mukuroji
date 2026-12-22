@@ -40,6 +40,7 @@ export const planMessages = {
   'plan.export.imageTooLarge': '行や期間が多すぎて PNG にできません。SVG 画像で書き出してください。',
   'plan.export.printWaiting': '日程の変更を確定するか取り消すと印刷できます。',
   'plan.export.incomplete': '読み込めなかった WBS 番号・ベースライン・承認待ちの変更があり、ファイルでは空欄になってしまいます。表や画像に書き出すには、上の警告から読み直してください。印刷は警告を載せたままできます。',
+  'plan.export.viewUnsettled': '保存したビューを開けないため、標準の計画を出しています。ビューで外した行が混ざらないよう、ビューを開けるまで書き出しと印刷は待ちます。',
   'plan.views.membersError': 'メンバーを読めなかったため、人の名前で絞り込めません。',
   'plan.views.loadError': '保存ビューを読めなかったため、標準の計画を出しています。',
   'plan.views.configurationError': 'チームの設定を読めなかったため、保存ビューを開けません。標準の計画を出しています。',

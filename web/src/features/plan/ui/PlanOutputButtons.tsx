@@ -33,6 +33,11 @@ export type PlanOutputButtonsProps = {
    * the warning and can still be printed.
    */
   incomplete?: boolean
+  /**
+   * Whether the built-in view stands in for a saved view that could not be opened. The lines may
+   * include ones the saved view hides, so files and printing both wait for it.
+   */
+  viewUnsettled?: boolean
 }
 
 const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
@@ -44,7 +49,8 @@ const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
  * @param props - Plan lines, timeline, and the print root.
  * @returns The output buttons.
  */
-export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false }: PlanOutputButtonsProps) {
+export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false, viewUnsettled = false }: PlanOutputButtonsProps) {
+  const filesHeld = incomplete || viewUnsettled
   const [exportingImage, setExportingImage] = useState(false)
   const [imageError, setImageError] = useState<MessageKey>()
   const printWaitId = useId()
@@ -57,7 +63,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
    */
   const print = (paper: TaskViewPrintPaper) => {
     const root = printRootRef.current
-    if (!root || changing) return
+    if (!root || changing || viewUnsettled) return
     printTaskView({ contentWidth: measurePlanPrintWidth(root), paper, root, target: 'plan' })
   }
 
@@ -85,7 +91,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
   return (
     <div className="grid gap-1" data-print-hidden="" data-testid="plan-output">
       <div aria-label={t('plan.export.label')} className="flex flex-wrap items-center gap-2" role="group">
-        {incomplete ? null : <TaskViewExportButtons
+        {filesHeld ? null : <TaskViewExportButtons
           createTable={() => createPlanExportTable(rows, {
             wbs: t('plan.column.wbs'),
             key: t('plan.export.key'),
@@ -106,10 +112,10 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
         />}
         {taskViewPrintPapers.map((paper) => (
           <button
-            aria-describedby={changing ? printWaitId : undefined}
+            aria-describedby={changing || viewUnsettled ? printWaitId : undefined}
             className={buttonClass}
             data-testid={`plan-print-${paper}`}
-            disabled={changing}
+            disabled={changing || viewUnsettled}
             key={paper}
             onClick={() => print(paper)}
             type="button"
@@ -117,7 +123,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
             {t(paper === 'a3' ? 'tasks.gantt.printA3' : 'tasks.gantt.printA4')}
           </button>
         ))}
-        {timeline && !incomplete ? imageFormats.map((format) => (
+        {timeline && !filesHeld ? imageFormats.map((format) => (
           <button
             className={buttonClass}
             data-testid={`plan-export-${format}`}
@@ -130,8 +136,10 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
           </button>
         )) : null}
       </div>
-      {incomplete ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-export-incomplete">{t('plan.export.incomplete')}</p> : null}
-      {changing ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-print-waiting" id={printWaitId}>{t('plan.export.printWaiting')}</p> : null}
+      {viewUnsettled ? (
+        <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-export-view-unsettled" id={printWaitId}>{t('plan.export.viewUnsettled')}</p>
+      ) : incomplete ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-export-incomplete">{t('plan.export.incomplete')}</p> : null}
+      {changing && !viewUnsettled ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-print-waiting" id={printWaitId}>{t('plan.export.printWaiting')}</p> : null}
       {imageError ? <p className="text-app-meta text-[var(--workbench-danger)]" data-testid="plan-export-image-error" role="alert">{t(imageError)}</p> : null}
     </div>
   )
