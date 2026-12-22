@@ -1325,6 +1325,8 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
 
   await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
   await expect(page.locator('html')).not.toHaveAttribute('data-print-target', /.*/)
+  // A browser print of the page, without the plan's print button, carries no title.
+  await expect(page.getByTestId('plan-print-title')).toBeHidden()
   await page.emulateMedia({ media: 'screen' })
   await expect(output).toBeVisible()
   await expect(page.getByTestId('plan-print-title')).toBeHidden()

@@ -1317,6 +1317,14 @@ textarea {
   }
 
   /*
+   * Shown only on paper from a view's own print button, which checks the view may be printed; a
+   * browser print of the page leaves it off.
+   */
+  html[data-print-target] [data-print-root][data-print-paper] [data-print-only] {
+    display: block !important;
+  }
+
+  /*
    * The WBS table leaves its row action column (the last column) off the paper: its cells and
    * `col` are not rendered, and the on-screen minimum width that counts that column is dropped,
    * so the remaining columns reach the right edge of the paper.
