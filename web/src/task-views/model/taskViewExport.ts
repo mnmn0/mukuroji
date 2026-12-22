@@ -63,12 +63,13 @@ export function createTaskViewExportFile(
 
 /**
  * Quotes one CSV cell and prefixes a leading formula character so spreadsheets read it as text.
+ * A plain negative number, such as `-3`, cannot run anything and is kept as a number.
  *
  * @param value - Cell text.
  * @returns The escaped cell.
  */
 export function escapeTaskViewCsvCell(value: string): string {
-  const safeValue = /^[\t\r\n ]*[=+\-@]/u.test(value) ? `'${value}` : value
+  const safeValue = /^[\t\r\n ]*[=+\-@]/u.test(value) && !/^-\d+(?:\.\d+)?$/u.test(value) ? `'${value}` : value
   return /[",\r\n]/u.test(safeValue) ? `"${safeValue.replaceAll('"', '""')}"` : safeValue
 }
 

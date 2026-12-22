@@ -45,14 +45,14 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
   const buttonClass = 'min-h-[36px] rounded-md border border-[var(--workbench-border)] bg-surface px-2.5 text-xs font-semibold text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-60'
 
   /**
-   * Prints only the plan, zoomed down to the paper width when it is wider. The timeline scrolls
-   * inside its panel on screen and spreads out on paper, so its full width counts too.
+   * Prints only the plan, zoomed down only when the lines need more than the paper width. The
+   * width the lines need is their minimum width, not the width of the screen, as the plan spreads
+   * out to the paper when printed.
    */
   const print = (paper: TaskViewPrintPaper) => {
     const root = printRootRef.current
     if (!root || changing) return
-    const overflowWidths = [...root.querySelectorAll<HTMLElement>('[data-print-overflow]')].map((element) => element.scrollWidth)
-    printTaskView({ contentWidth: Math.max(root.scrollWidth, ...overflowWidths), paper, root, target: 'plan' })
+    printTaskView({ contentWidth: measurePlanPrintWidth(root), paper, root, target: 'plan' })
   }
 
   /** Draws the timeline and starts the image download. */
@@ -128,4 +128,22 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
       {imageError ? <p className="text-app-meta text-[var(--workbench-danger)]" data-testid="plan-export-image-error" role="alert">{t(imageError)}</p> : null}
     </div>
   )
+}
+
+/**
+ * Measures the width the plan needs on paper: the widest minimum width of the contents of its
+ * scrolling panels, plus the panel's own padding and border.
+ *
+ * @param root - Plan section being printed.
+ * @returns Width in CSS pixels, or 0 when nothing has a minimum width.
+ */
+function measurePlanPrintWidth(root: HTMLElement): number {
+  const widths = [...root.querySelectorAll<HTMLElement>('[data-print-overflow]')].map((panel) => {
+    const style = getComputedStyle(panel)
+    const frameWidth = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth]
+      .reduce((total, value) => total + (Number.parseFloat(value) || 0), 0)
+    const contentWidth = Math.max(0, ...[...panel.children].map((child) => Number.parseFloat(getComputedStyle(child).minWidth) || 0))
+    return contentWidth > 0 ? contentWidth + frameWidth : 0
+  })
+  return Math.max(0, ...widths)
 }
