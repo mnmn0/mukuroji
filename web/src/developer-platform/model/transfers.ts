@@ -171,6 +171,8 @@ const exportColumns = [
   'relations',
   'contributors',
   'acceptanceCriteria',
+  'origin.kind',
+  'origin.channel',
   'revision',
   'createdAt',
   'updatedAt',
@@ -402,6 +404,10 @@ function readExportCell(row: DeveloperExportRow, column: (typeof exportColumns)[
       ].filter(Boolean).join(' ')).join('; ')
     case 'acceptanceCriteria':
       return writeAcceptanceCriteriaCell(row.acceptanceCriteria)
+    case 'origin.kind':
+      return workItem.origin?.kind ?? 'member'
+    case 'origin.channel':
+      return workItem.origin && workItem.origin.kind !== 'member' ? workItem.origin.channel : ''
     case 'workItemTypeId':
       return workItem.workItemTypeId ?? ''
     case 'description':
@@ -448,6 +454,8 @@ function toExportWorkItem(row: DeveloperExportRow) {
     ...(row.relations.length ? { relations: row.relations } : {}),
     ...(row.contributors.length ? { contributors: row.contributors } : {}),
     ...(row.acceptanceCriteria.length ? { acceptanceCriteria: row.acceptanceCriteria } : {}),
+    // Import moves the kind and channel only; a check does not move to another Team (ADR 0148).
+    origin: structuredClone(workItem.origin ?? { kind: 'member' }),
     revision: workItem.revision,
     createdAt: workItem.createdAt,
     updatedAt: workItem.updatedAt,

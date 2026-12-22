@@ -52,6 +52,7 @@ import type {
   ConnectorLifecycleSnapshot,
   ConsumeRateLimitRequest,
   CreateApiKeyRequest,
+  ExternalCredentialConditionCheck,
   CreateExternalWorkItemLinkRequest,
   CreateImportJobRequest,
   CreateOAuthAppRequest,
@@ -823,6 +824,8 @@ type PlatformAuditEventInput = {
   actorId?: string
   /** Allowlist した field の変更前後です。 */
   changes?: AuditFieldChange[]
+  /** 呼び出し元の論理 mutation の correlation ID です。省略時は event ごとに採番します。 */
+  correlationId?: string
 }
 
 /** Lifecycle fields shared by the OAuth app and Webhook subscription audit builders. */
@@ -968,7 +971,10 @@ abstract class DeveloperPlatformStorageKernel {
     auditPut: AuditTransactWriteItem,
   ): Promise<boolean>
 
-  /** Atomically saves credential domain/auth rows, an optional receipt, and an audit event while checking the condition rows. */
+  /**
+   * Atomically saves credential domain/auth rows, an optional receipt, and an audit event while checking
+   * the condition rows, including rows other modules own.
+   */
   protected abstract putCredentialRecord(
     record: DeveloperPlatformRecord,
     condition: PutRecordCondition,
@@ -977,6 +983,7 @@ abstract class DeveloperPlatformStorageKernel {
     completion?: PreparedIdempotencyCompletionRecord,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ): Promise<boolean>
 
   /** OAuth app 利用記録、token domain/auth rows を原子的に保存します。 */
@@ -1124,6 +1131,7 @@ abstract class DeveloperPlatformStorageKernel {
     response: unknown,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ) {
     const completion = idempotency
       ? await this.prepareIdempotencyCompletionRecord(
@@ -1140,6 +1148,7 @@ abstract class DeveloperPlatformStorageKernel {
       completion,
       auditPut,
       conditionCheck,
+      externalConditionChecks,
     )
   }
 
@@ -1164,6 +1173,7 @@ abstract class DeveloperPlatformStorageKernel {
         kind: 'system',
         requestId: `developer-platform-${digestText(input.transitionId).slice(0, 24)}`,
       },
+      ...(input.correlationId === undefined ? {} : { correlationId: input.correlationId }),
     })
     return createMutationAuditEventPut(this.auditTableName, context, {
       directoryId: input.workspaceId,
@@ -1587,6 +1597,7 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       action: 'created',
       summary: 'API key was issued.',
       actorId: createdByUserId,
+      ...(request.correlationId === undefined ? {} : { correlationId: request.correlationId }),
     })
     if (!await this.persistCredentialMutationRecord(
       workspaceId,
@@ -1598,6 +1609,7 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       { status: 201, body: result },
       auditPut,
       policyCheck,
+      request.externalConditionChecks,
     )) {
       throw persistenceConflict()
     }
@@ -1962,6 +1974,8 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       summary: string
       /** Mutation actor ID. */
       actorId?: string
+      /** Correlation ID of the caller's logical mutation, when it has one. */
+      correlationId?: string
     },
   ) {
     return this.createPlatformAuditPut({
@@ -5465,7 +5479,10 @@ export class InMemoryDeveloperPlatformStorage extends RateLimitCapabilityStorage
     return this.putRecord(record, condition)
   }
 
-  /** Commits credential domain/auth rows and the receipt in one memory commit; audit events are not emitted. */
+  /**
+   * Commits credential domain/auth rows and the receipt in one memory commit; audit events are not
+   * emitted and conditions on other modules' rows are not evaluated.
+   */
   protected async putCredentialRecord(
     record: DeveloperPlatformRecord,
     condition: PutRecordCondition,
@@ -5474,6 +5491,7 @@ export class InMemoryDeveloperPlatformStorage extends RateLimitCapabilityStorage
     completion?: PreparedIdempotencyCompletionRecord,
     _auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    _externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ) {
     const recordKey = createMemoryKey(record.workspaceId, record.recordKey)
     const currentRecord = this.records.get(recordKey)
@@ -6595,6 +6613,7 @@ export class DynamoDbDeveloperPlatformStorage extends RateLimitCapabilityStorage
     completion?: PreparedIdempotencyCompletionRecord,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks: readonly ExternalCredentialConditionCheck[] = [],
   ) {
     const recordCondition = condition.ifAbsent
       ? {
@@ -6701,6 +6720,19 @@ export class DynamoDbDeveloperPlatformStorage extends RateLimitCapabilityStorage
                 },
               }]
             : []),
+          ...externalConditionChecks.map((check) => ({
+            ConditionCheck: {
+              TableName: check.tableName,
+              Key: { ...check.key },
+              ConditionExpression: check.conditionExpression,
+              ...(check.expressionAttributeNames
+                ? { ExpressionAttributeNames: { ...check.expressionAttributeNames } }
+                : {}),
+              ...(check.expressionAttributeValues
+                ? { ExpressionAttributeValues: { ...check.expressionAttributeValues } }
+                : {}),
+            },
+          })),
         ],
       }))
       return true

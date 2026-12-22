@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   isCanonicalWorkItemKey,
   type PublicProjectCharter,
+  type WorkItemOrigin,
   AGENT_RUN_RUNTIMES,
   AGENT_SETTINGS_BRIEF_MAX_BYTES, AGENT_SETTINGS_MAX_PROJECT_BRIEFS, AGENT_SETTINGS_MAX_READY_STATUSES,
   AGENT_SETTINGS_MAX_RESUMABLE_STATUSES, AGENT_RUN_QUESTIONS_MAX_ITEMS, AGENT_RUN_REPORT_ANSWER_READ_MAX_LENGTH,
@@ -49,6 +50,15 @@ export const projectCharterSchema: z.ZodType<PublicProjectCharter> = z.object({
   plannedStartDate: z.iso.date().optional(), plannedEndDate: z.iso.date().optional(),
   tags: z.array(z.string()), repositoryUrls: z.array(z.string()),
 })
+/** Where a task's text came from (ADR 0148); a person's `review` is present once they checked external text. */
+const originSchema: z.ZodType<WorkItemOrigin> = z.union([
+  z.object({ kind: z.literal('member') }),
+  z.object({
+    kind: z.enum(['external-request', 'imported']),
+    channel: z.enum(['form', 'chat', 'email', 'webhook', 'manual-handoff', 'agent-run', 'connector']),
+    review: z.object({ reviewedBy: z.string().min(1), reviewedAt: z.iso.datetime() }).optional(),
+  }),
+])
 /** Validates a Work Item as the Public API returns it. */
 export const taskSchema: z.ZodType<AgentTask> = z.object({
   id: identifier, teamId: identifier, revision: z.number().int().positive(),
@@ -60,6 +70,7 @@ export const taskSchema: z.ZodType<AgentTask> = z.object({
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
   relationIds: z.array(z.string().regex(/^(parent|child|blocks|blockedBy|related|duplicate):.+$/)).max(100),
   customFieldValues: z.record(z.string(), customValue),
+  origin: originSchema.optional(),
 })
 const effortSchema = z.object({
   schemaVersion: z.literal(1), teamId: identifier, workItemId: identifier, revision: z.number().int().positive(),
@@ -185,6 +196,7 @@ const contextSchema = z.object({
   // Servers older than acceptance criteria omit these.
   requireAcceptanceCriteria: z.boolean().default(false),
   acceptanceCriteriaFieldId: identifier.optional(),
+  requireOriginReview: z.boolean().default(false),
   brief: briefText.optional(),
   projectBriefs: z.record(identifier, briefText).refine((briefs) => Object.keys(briefs).length <= AGENT_SETTINGS_MAX_PROJECT_BRIEFS),
   // Servers older than the Project agent policy omit it, and then every Project allows every runtime.
@@ -380,6 +392,7 @@ export function createAgentWorkItemApi(
         resumableStatusIds: context?.resumableStatusIds ?? [],
         requireAcceptanceCriteria: context?.requireAcceptanceCriteria ?? false,
         ...(context?.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: context.acceptanceCriteriaFieldId }),
+        requireOriginReview: context?.requireOriginReview ?? false,
         ...(context?.brief === undefined ? {} : { brief: context.brief }),
         projectBriefs: context?.projectBriefs ?? {},
         projectAllowedRuntimes: context?.projectAllowedRuntimes ?? {},

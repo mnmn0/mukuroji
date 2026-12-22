@@ -3019,6 +3019,7 @@ test('records the signed-in requester and their index row only for an authentica
   )
   const submission = transactItems.find(({ Put }) => Put?.Item?.entryType === 'submission')?.Put?.Item
   expect(submission).toMatchObject({ requesterUserId: 'member@example.com' })
+  expect(JSON.stringify(transactItems)).toContain('"requester":{"displayName":"requester@example.com","email":"requester@example.com","guest":false}')
   const indexRow = transactItems.find(({ Put }) => Put?.Item?.entryType === 'requester-submission')?.Put?.Item
   expect(indexRow).toMatchObject({
     scopeKey: 'WORKSPACE#workspace-1',
@@ -3042,6 +3043,56 @@ test('records the signed-in requester and their index row only for an authentica
     { clientKey: 'client-1' },
     { id: 'someone@example.com' },
   )).rejects.toMatchObject({ status: 409, code: 'RequestSessionConsumed' })
+})
+
+test('files a Workspace guest\'s signed-in request as a request from outside the Workspace', async () => {
+  const sessionDigest = createHmac('sha256', tokenHashSecret)
+    .update(`session\0${sessionToken}`)
+    .digest('hex')
+  const session: Record<string, unknown> = {
+    entryType: 'submission-session',
+    scopeKey: `SESSION#${sessionDigest}`,
+    recordKey: 'LOOKUP',
+    workspaceId: 'workspace-1',
+    formId: 'form-1',
+    formVersion: 1,
+    linkDigest: resolution.tokenDigest,
+    minimumSubmitAt: '2026-07-16T08:59:00.000Z',
+    expiresAtIso: '2026-07-16T09:15:00.000Z',
+    expiresAt: Math.floor(Date.parse('2026-07-16T09:15:00.000Z') / 1_000),
+  }
+  const version = createStoredVersion()
+  let transactItems: Array<{
+    Put?: { Item?: Record<string, unknown> }
+    Update?: { ExpressionAttributeValues?: Record<string, unknown> }
+  }> = []
+  const client = createClient(createDocumentClient((command) => {
+    const key = command.input.Key as { scopeKey?: string; recordKey?: string } | undefined
+    if (key?.scopeKey === session.scopeKey) return { Item: session }
+    if (key?.recordKey?.includes('#VERSION#')) return { Item: version }
+    if (key?.scopeKey?.startsWith('DUPLICATE#')) return {}
+    if (key?.recordKey?.startsWith('SUBMISSION#')) return {}
+    if (command.input.TransactItems) {
+      transactItems = command.input.TransactItems as typeof transactItems
+      return {}
+    }
+    if (command.input.UpdateExpression) return {}
+    throw new Error(`Unexpected command: ${JSON.stringify(command.input)}`)
+  }))
+  const input = {
+    sessionToken,
+    locale: 'ja',
+    answers: { category: 'general', title: 'Alpha request', email: 'requester@example.com' },
+    consentAccepted: true,
+  } satisfies SubmitRequestInput
+
+  await client.submit(
+    { ...resolution, accessMode: 'auth-required' },
+    input,
+    { clientKey: 'client-1' },
+    { id: 'guest@example.com', guest: true },
+  )
+  expect(JSON.stringify(transactItems)).toContain('"requester":{"displayName":"requester@example.com","email":"requester@example.com","guest":true}')
 })
 
 test('notifies the requester about questions, rejection, and conversion without internal text', async () => {

@@ -448,6 +448,100 @@ function installExternalLinksStoryFetch() {
   }
 }
 
+/** Detail of a Work Item written outside the Workspace that nobody has checked yet. */
+const unreviewedExternalIssueDetail = {
+  ...taskViewStorySelectedIssueDetail,
+  issue: {
+    ...taskViewStorySelectedIssueDetail.issue,
+    description: 'Line one\r\nLine two',
+    origin: { kind: 'external-request', channel: 'form' },
+  },
+} satisfies TeamIssueDetail
+
+/** Refuses to record a check while the title holds an edit the person has not saved. */
+export const OriginCheckWithUnsavedText: Story = {
+  args: {
+    detail: unreviewedExternalIssueDetail,
+    onUpdateIssue: createUpdateIssueSpy(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    const titleInput = canvas.getByRole('textbox', { name: 'Issue' })
+    await userEvent.type(titleInput, ' (edited)')
+    await userEvent.click(canvas.getByTestId('work-item-origin-mark-reviewed'))
+
+    await expect(await within(canvas.getByTestId('work-item-origin-notice')).findByRole('alert')).toHaveTextContent(t('workItems.origin.markUnsaved'))
+    await expect(args.onUpdateIssue).not.toHaveBeenCalled()
+  },
+}
+
+/** Records a check when only fields other than the title and description changed. */
+export const OriginCheckWithOtherUnsavedFields: Story = {
+  args: {
+    detail: unreviewedExternalIssueDetail,
+    onUpdateIssue: createUpdateIssueSpy(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'ステータス' }), 'review')
+    await userEvent.click(canvas.getByTestId('work-item-origin-mark-reviewed'))
+
+    await waitFor(async () => expect(args.onUpdateIssue).toHaveBeenCalledWith(
+      'core-team',
+      'wireframe',
+      { originReviewed: true },
+    ))
+  },
+}
+
+/**
+ * Renders the pane with a task whose stored revision moves on after each save, as the screen does
+ * after the server answers.
+ *
+ * @param props - Pane props; `task` and `detail` are the Work Item before any save.
+ * @returns The pane bound to the task kept in state.
+ */
+function SavingTaskDetailPane(props: TaskDetailPaneProps) {
+  const [revision, setRevision] = useState(0)
+  const { detail, task } = props
+  return (
+    <TaskDetailPane
+      {...props}
+      {...(task ? { task: { ...task, revision: task.revision + revision } } : {})}
+      {...(detail ? { detail: { ...detail, issue: { ...detail.issue, revision: detail.issue.revision + revision } } } : {})}
+      onUpdateIssue={async (teamId, issueId, input) => {
+        await props.onUpdateIssue?.(teamId, issueId, input)
+        setRevision((current) => current + 1)
+      }}
+    />
+  )
+}
+
+/** Records a check after the effort editor saved on its own and the task moved to a new revision. */
+export const OriginCheckAfterEffortSave: Story = {
+  args: {
+    detail: unreviewedExternalIssueDetail,
+    onUpdateIssue: createUpdateIssueSpy(),
+  },
+  render: (args) => <SavingTaskDetailPane {...args} />,
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    const remaining = canvas.getByRole('spinbutton', { name: t('workItems.effort.remainingHours') })
+    await userEvent.clear(remaining)
+    await userEvent.type(remaining, '3')
+    await userEvent.click(canvas.getByRole('button', { name: t('workItems.effort.save') }))
+    await waitFor(async () => expect(args.onUpdateIssue).toHaveBeenCalledTimes(1))
+
+    await userEvent.click(await canvas.findByTestId('work-item-origin-mark-reviewed'))
+    await waitFor(async () => expect(args.onUpdateIssue).toHaveBeenLastCalledWith(
+      'core-team',
+      'wireframe',
+      { originReviewed: true },
+    ))
+    await expect(within(canvas.getByTestId('work-item-origin-notice')).queryByRole('alert')).toBeNull()
+  },
+}
+
 /** Project detail pane with the key actions and read-only external links shared with the Team pane. */
 export const KeyActionsAndExternalLinks: Story = {
   args: {

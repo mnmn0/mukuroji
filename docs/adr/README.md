@@ -169,6 +169,7 @@
 | [0145](0145-team-configuration-manage-permissions.md) | Enterprise の Work Item 設定の保存に管理権限を求め、Team 設定の読み取りで編集できるかを返す | 提案 |
 | [0146](0146-completion-gate-pull-request-conditions.md) | 完了 Gate に、報告された pull request の条件と、受け入れ条件を人が確かめた条件を足す | 提案 |
 | [0147](0147-dispatch-work-items-to-github-actions-agents.md) | Work Item を GitHub Actions 上の coding agent に `repository_dispatch` で渡し、agent の個人 API key は Actions の OIDC token と 1 回だけ引き換える | 提案 |
+| [0148](0148-work-item-origin-and-review.md) | Work Item に文面の出どころを持たせ、社外由来の文面は人が確かめるまで agent が着手できない設定を Team に置く | 提案 |
 | [0149](0149-work-item-agent-cost-limit.md) | Work Item ごとの AI 費用の上限を Team の Agent settings に持ち、Run の開始・再開・引き継ぎで断る | 提案 |
 | [0150](0150-analytics-investment-categories.md) | Analytics の投資区分の metric は query のたびに Team 全体を管理する Team の工数を読み、その Team で snapshot を固定する | 提案 |
 | [0151](0151-document-element-work-item-conversion-reservation.md) | ドキュメントの項目ごとに Work Item への変換を予約し、2 人目には予約済みの Work Item を返す | 提案 |

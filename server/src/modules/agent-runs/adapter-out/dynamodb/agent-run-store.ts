@@ -71,6 +71,7 @@ import type { StoredAgentDispatch, StoredAgentDispatchClaim } from '../../domain
 import {
   agentDispatchClaimRecordKey,
   agentDispatchRecordKey,
+  createAgentDispatchExchangeItems,
   createAgentDispatchFailureItems,
   createAgentDispatchRepositoryItems,
   createAgentDispatchSentItems,
@@ -663,6 +664,14 @@ export interface AgentRunStore {
    * releasing, the claim delete conditioned on the claim still naming the dispatch.
    */
   createDispatchFailureItems(dispatch: StoredAgentDispatch, releaseClaim: boolean): AgentRunTransactItem[]
+  /**
+   * Builds the writes that consume a dispatch once for the agent's credential.
+   * @param dispatch - Dispatch as read.
+   * @param now - Exchange time.
+   * @returns The state update conditioned on the dispatch still being `dispatched` before its
+   *   deadline, then a check that the Work Item's claim still names this reservation.
+   */
+  createDispatchExchangeItems(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem[]
   /**
    * Builds the write that marks a dispatch GitHub took as `dispatched`, with the name the event went to.
    * @param dispatch - Dispatch as recorded.
@@ -1811,6 +1820,7 @@ export function isSameSettingsSave(receipt: AgentSettingsReceipt, update: Valida
     saved.resumableStatusIds.length === update.resumableStatusIds.length &&
     saved.resumableStatusIds.every((id, index) => id === update.resumableStatusIds[index]) &&
     saved.requireAcceptanceCriteria === update.requireAcceptanceCriteria &&
+    saved.requireOriginReview === update.requireOriginReview &&
     saved.fileFailedRunsToTriage === update.fileFailedRunsToTriage &&
     saved.fileStalledRunsToTriage === update.fileStalledRunsToTriage &&
     saved.notifyAssigneeOfRunEvents === update.notifyAssigneeOfRunEvents &&
@@ -2009,6 +2019,7 @@ function readStoredSettings(item: Record<string, unknown>, directoryId: string, 
     !resumableStatusIds.every((id): id is string => typeof id === 'string' && id !== '') ||
     (item.brief !== undefined && (typeof item.brief !== 'string' || item.brief === '')) ||
     (item.requireAcceptanceCriteria !== undefined && typeof item.requireAcceptanceCriteria !== 'boolean') ||
+    (item.requireOriginReview !== undefined && typeof item.requireOriginReview !== 'boolean') ||
     (item.fileFailedRunsToTriage !== undefined && typeof item.fileFailedRunsToTriage !== 'boolean') ||
     (item.fileStalledRunsToTriage !== undefined && typeof item.fileStalledRunsToTriage !== 'boolean') ||
     (item.notifyAssigneeOfRunEvents !== undefined && typeof item.notifyAssigneeOfRunEvents !== 'boolean') ||
@@ -2040,6 +2051,7 @@ function readStoredSettings(item: Record<string, unknown>, directoryId: string, 
     resumableStatusIds,
     requireAcceptanceCriteria: item.requireAcceptanceCriteria === true,
     ...(typeof item.acceptanceCriteriaFieldId === 'string' ? { acceptanceCriteriaFieldId: item.acceptanceCriteriaFieldId } : {}),
+    requireOriginReview: item.requireOriginReview === true,
     ...(typeof item.brief === 'string' ? { brief: item.brief } : {}),
     projectBriefs: briefs,
     fileFailedRunsToTriage: item.fileFailedRunsToTriage === true,
@@ -3615,6 +3627,11 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     return createAgentDispatchFailureItems(
       this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, releaseClaim,
     )
+  }
+
+  /** @inheritdoc */
+  createDispatchExchangeItems(dispatch: StoredAgentDispatch, now: Date): AgentRunTransactItem[] {
+    return createAgentDispatchExchangeItems(this.#tableName, createAgentRunPartition(dispatch.directoryId, dispatch.teamId), dispatch, now)
   }
 
   /** @inheritdoc */

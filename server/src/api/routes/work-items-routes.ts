@@ -34,9 +34,12 @@ import {
   type ProjectWorkItemListPage,
   type TeamWorkItemListPage,
   type DocumentWorkItemSource,
+  type ExternalWorkItemOrigin,
+  type WorkItemDuplicateSource,
   type WorkItemKeyLookupResponse,
   type WorkItemKeyPrefixesResponse,
   type WorkItemOpenChildCountResponse,
+  deriveTriageWorkItemOrigin,
 } from '@mukuroji/contracts'
 import type { Hono } from 'hono'
 import type { Context } from 'hono'
@@ -324,6 +327,7 @@ import {
   requireWorkItemActualDateCorrectionPermission,
 } from '../shared/work-item-actual-dates'
 import { readWorkItemCompletionGateOverride } from '../shared/work-item-completion-gate-override'
+import { readWorkItemOriginReviewRequest } from '../shared/work-item-origin-review'
 import { requireWorkItemManagerPermission } from '../shared/work-item-manager-access'
 import {
   projectAccessAllows,
@@ -4142,6 +4146,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           entryId: triageAcceptance.entry.id,
           occurredAt: triageOccurredAt,
           transactItems: triageAcceptance.transactItems,
+          origin: deriveTriageWorkItemOrigin(triageEntry.source.kind, triageEntry.requester.guest),
         },
       )
       const created = await hydrateCreateTeamIssueResponse(stored, principal.directoryId)
@@ -4949,13 +4954,15 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       // Built from public fields only; the raw body never reaches the adapter input.
       const requestBody = readPublicWorkItemCreateBody(rawRequestBody)
       const documentSource = readWebWorkItemCreateDocumentSource(rawRequestBody)
+      const duplicateSource = readWebWorkItemCreateDuplicateSource(rawRequestBody)
       const idempotentCreate = deriveWebWorkItemCreateIdentity({
         workspaceId: principal.directoryId,
         actorUserId: principal.userKey,
         idempotencyKey: readWebWorkItemCreateIdempotencyKey(c.req.header('Idempotency-Key'), requestBody),
         teamId,
         ...(documentSource ? { documentSourceKey: stableDigestStringify(documentSource) } : {}),
-        input: requestBody,
+        // The same key with another source is another request, refused like any other body change.
+        input: duplicateSource ? { ...requestBody, duplicateOf: duplicateSource } : requestBody,
       })
       if (documentSource && !idempotentCreate) {
         throw new ProjectDataError(
@@ -5067,6 +5074,10 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         configuredBody.acceptanceCriteria,
         workspacePrincipalAcceptanceCriterionMarker(principal),
       )
+      // A copy of external text stays external; the check is not copied (ADR 0148).
+      const importedOrigin = duplicateSource
+        ? await readDuplicatedWorkItemOrigin(principal, duplicateSource)
+        : undefined
       /**
        * Prepares the element reservation from the Document access at the current Planning
        * revision and creates the Work Item with it.
@@ -5091,6 +5102,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             assigneeUserId,
             ...withContributorAssignmentChange(configuredBody, contributorChange),
             acceptanceCriteria,
+            ...(importedOrigin ? { importedOrigin } : {}),
             ...(idempotentCreate
               ? {
                   idempotentIssueId: idempotentCreate.issueId,
@@ -5546,9 +5558,10 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
       requireWorkspaceBusinessWrite(principal)
       const context = await requireTeamPermission(principal, teamId, 'member')
+      const originReviewRequest = readWorkItemOriginReviewRequest(await readJson<unknown>(c.req) ?? {})
       // Built from public fields only; the raw body never reaches the adapter input.
       const overrideRequest = readWorkItemCompletionGateOverride(
-        readPublicWorkItemUpdateBody(await readJson<unknown>(c.req) ?? {}),
+        readPublicWorkItemUpdateBody(originReviewRequest.body),
       )
       const actualDateRequest = readWorkItemActualDateCorrection(overrideRequest.body)
       const body = normalizeTeamIssueInput(
@@ -5578,6 +5591,17 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         )
         if (detail.issue.revision !== expectedRevision) {
           // A correction is judged against the dates the manager saw, so a stale request conflicts.
+          throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'Work Item revision does not match the expected revision.')
+        }
+      }
+
+      if (originReviewRequest.reviewed) {
+        // Agents act through service accounts or the Public API; only a person vouches for the text.
+        if (principal.principalKind === 'service-account') {
+          throw new ProjectDataError(403, 'ProjectAccessDenied', 'Only a person can check a Work Item\'s text.')
+        }
+        if (detail.issue.revision !== expectedRevision) {
+          // The check vouches for the text the person read, so a stale request conflicts.
           throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'Work Item revision does not match the expected revision.')
         }
       }
@@ -5699,6 +5723,11 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             ...(actualDateRequest.correction
               ? { actualDateCorrection: actualDateRequest.correction }
               : {}),
+            ...(originReviewRequest.reviewed
+              ? { originReview: { reviewedBy: principal.userKey, reviewedAt: new Date().toISOString() } }
+              : {}),
+            // A service account cannot check text for a person, so its edit of checked text drops the check.
+            ...(principal.principalKind === 'service-account' ? { textSource: 'credential' } : {}),
             ...effortChange,
             expectedRevision,
             ...(authorizationSnapshot ? { authorizationSnapshot } : {}),
@@ -5709,6 +5738,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             issueId,
             ...configuredBody,
             ...actualDateRequest.correction,
+            ...(originReviewRequest.reviewed ? { originReviewed: true } : {}),
             expectedRevision,
           }),
         ), principal.directoryId,
@@ -6607,6 +6637,123 @@ function readWebWorkItemCreateDocumentSource(rawBody: unknown) {
     return readDocumentWorkItemSource(rawBody.documentSource)
   } catch (error) {
     throw toDocumentConversionProjectDataError(error)
+  }
+}
+
+/**
+ * Reads the optional `duplicateOf` of a Web Work Item create body.
+ *
+ * @param rawBody - Untrusted create body.
+ * @returns The Work Item the create duplicates, or undefined when the body names none.
+ * @throws ProjectDataError 400 when `duplicateOf` is not a Team ID and a Work Item ID.
+ */
+function readWebWorkItemCreateDuplicateSource(rawBody: unknown): WorkItemDuplicateSource | undefined {
+  if (!isRecord(rawBody) || rawBody.duplicateOf === undefined) return undefined
+  const source = rawBody.duplicateOf
+  if (
+    !isRecord(source) ||
+    Object.keys(source).some((key) => key !== 'teamId' && key !== 'workItemId') ||
+    typeof source.teamId !== 'string' ||
+    source.teamId.trim() === '' ||
+    typeof source.workItemId !== 'string' ||
+    source.workItemId.trim() === ''
+  ) {
+    throw new ProjectDataError(
+      400,
+      'InvalidWorkItemDuplicateSource',
+      'duplicateOf needs only a teamId and a workItemId.',
+    )
+  }
+  return { teamId: source.teamId, workItemId: source.workItemId }
+}
+
+/**
+ * Reads the origin a duplicate keeps from its source: the kind and channel of external text,
+ * never the check, so a person checks the copy again (ADR 0148).
+ *
+ * @param principal - Creator, who must be able to read the source.
+ * @param source - Work Item the create duplicates.
+ * @returns The external origin to store, or undefined when a member wrote the source.
+ * @throws ProjectDataError 404 when the source does not exist or the creator may not read it; the
+ *   two read the same, so the create never tells which Work Items exist.
+ */
+async function readDuplicatedWorkItemOrigin(
+  principal: WorkspacePrincipal,
+  source: WorkItemDuplicateSource,
+): Promise<ExternalWorkItemOrigin | undefined> {
+  /** Builds the one answer for a missing source and for one the creator cannot read. */
+  const notFound = () => new ProjectDataError(
+    404,
+    'WorkItemDuplicateSourceNotFound',
+    'The Work Item to duplicate was not found.',
+  )
+  // The create's principal lists only the target Team's Enterprise access. As for a created Work
+  // Item, the source Team is checked with `teams.read`, now evaluated for that Team, and its
+  // Projects with `work-items.read` across every Team.
+  const readPrincipal = await createWorkItemScheduleScopedPrincipal(principal, 'viewer')
+  try {
+    const teamContext = await requireTeamPermission(
+      withEnterpriseTeamRead(principal, readPrincipal, source.teamId),
+      source.teamId,
+      'viewer',
+    )
+    const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
+      principal.directoryId,
+      source.teamId,
+      source.workItemId,
+      { consistentIssueRead: true, includeEvents: false },
+    ).catch((error: unknown) => {
+      if (isTeamIssueNotFoundError(error)) return undefined
+      throw error
+    })
+    if (!detail) throw notFound()
+    const readContext: TeamPermissionContext = principal.isSystemAdmin || teamContext.directTeamGrant
+      ? teamContext
+      : {
+          ...teamContext,
+          projectAccesses: selectTeamProjectScopeAccesses(
+            await getEffectiveProjectScopeAccessList(readPrincipal),
+            teamContext.team,
+          ),
+        }
+    requireAssignedProjectPermission(readPrincipal, readContext, detail.issue.assignedProjectId, 'viewer')
+    if (!createProjectReadCheck(readPrincipal, readContext)(detail.issue.assignedProjectId)) throw notFound()
+    const origin = detail.issue.origin
+    return origin && origin.kind !== 'member' ? { kind: origin.kind, channel: origin.channel } : undefined
+  } catch (error) {
+    if (
+      (error instanceof ProjectDataError || error instanceof WorkspaceAccessError) &&
+      (error.status === 403 || error.status === 404)
+    ) {
+      throw notFound()
+    }
+    throw error
+  }
+}
+
+/**
+ * Gives the Team check of a duplicate's source the creator's own `teams.read` on that Team, which
+ * the create's principal does not list because it was authorized for the target Team only.
+ *
+ * @param principal - Creator as authenticated for the create.
+ * @param readPrincipal - Creator rebuilt from `work-items.read` across every Team.
+ * @param teamId - Team of the source Work Item.
+ * @returns The principal to check the source Team with.
+ */
+function withEnterpriseTeamRead(
+  principal: WorkspacePrincipal,
+  readPrincipal: WorkspacePrincipal,
+  teamId: string,
+): WorkspacePrincipal {
+  if (!principal.enterpriseAuthorizationEvaluation || principal.isSystemAdmin) return principal
+  const teamRead = hasEnterprisePermissionAtResource(
+    principal,
+    'teams.read',
+    { workspaceId: principal.directoryId, kind: 'team', targetId: teamId },
+  )
+  return {
+    ...readPrincipal,
+    enterpriseTeamAccesses: teamRead ? [{ teamId, permissions: ['teams.read'] }] : [],
   }
 }
 

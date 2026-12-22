@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type {
   ApiProblem,
   CreateWorkItemInput,
+  ExternalWorkItemOrigin,
   ImportDryRunReport,
   ImportFieldMapping,
   ImportReport,
@@ -315,6 +316,8 @@ export type WorkItemImportValidationResult = {
     row: number
     /** Current configuration で検証済み create input です。 */
     input: CreateWorkItemInput
+    /** External origin the source row carried, stored without a check (ADR 0148). */
+    origin?: ExternalWorkItemOrigin
   }>
   /** 全 row の作成後に適用順に付ける親子・依存・relation・受け入れ条件です。 */
   links?: WorkItemImportLink[]
@@ -340,6 +343,8 @@ export type CreateImportedWorkItemRequest = {
   row: number
   /** 検証済み canonical input です。 */
   input: CreateWorkItemInput
+  /** External origin the source row carried, stored without a check (ADR 0148). */
+  origin?: ExternalWorkItemOrigin
   /** Retry で同一になる idempotency key です。 */
   idempotencyKey: string
   /** Retry で同一になる public Work Item ID seed です。 */
@@ -770,11 +775,12 @@ async function processQueueRecord(
       processingReportRow = item.row
       const current = await readRunnableExecution(execution, dependencies)
       if (!current) return
-      const rowIdentity = createRowIdentity(current, item.row, item.input)
+      const rowIdentity = createRowIdentity(current, item.row, item.input, item.origin)
       await dependencies.createWorkItem({
         execution: current,
         row: item.row,
         input: item.input,
+        ...(item.origin ? { origin: item.origin } : {}),
         idempotencyKey: rowIdentity.idempotencyKey,
         workItemId: rowIdentity.workItemId,
         requestDigest: rowIdentity.requestDigest,
@@ -881,14 +887,25 @@ function createRuntimeFailureReport(
   })
 }
 
+/**
+ * Creates the retry-stable identity of one row create.
+ *
+ * @param execution - Durable execution.
+ * @param row - One-based source row.
+ * @param input - Validated create input.
+ * @param origin - External origin the row carries.
+ * @returns The idempotency key, Work Item ID, and request digest.
+ */
 function createRowIdentity(
   execution: WorkItemImportExecution,
   row: number,
   input: CreateWorkItemInput,
+  origin?: ExternalWorkItemOrigin,
 ) {
   const identity = createRowIdentityDigest(execution, row)
+  // The origin is part of the request, so a replay with another origin is not the same create.
   const requestDigest = createHash('sha256')
-    .update(`${identity}\n${stableStringify(input)}`)
+    .update(`${identity}\n${stableStringify(origin ? { ...input, origin } : input)}`)
     .digest('hex')
   return {
     idempotencyKey: `import-${identity.slice(0, 48)}`,

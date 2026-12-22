@@ -4390,7 +4390,7 @@ describe('public Agent Run routes', () => {
         if (conflict) throw createAgentRunConflictError()
         if (counting) throw createAgentRunCostStillCountingError()
         starts += 1
-        return { run: agentRunFixture, workItem: createWorkItem('work-item-1') }
+        return { run: agentRunFixture, workItem: { ...createWorkItem('work-item-1'), origin: { kind: 'member' } } }
       },
       async authorizeStart() {},
     }) })

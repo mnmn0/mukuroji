@@ -1,5 +1,6 @@
 import {
   hasWorkItemAcceptanceCriteria,
+  isWorkItemOriginUnreviewed,
   type AgentSettings,
   type CanonicalWorkItem,
   type WorkflowStatusDefinition,
@@ -8,7 +9,10 @@ import {
 import { resolveAllowedWorkflowStatuses } from './workItemDisplay'
 
 /** Agent settings fields that decide whether `get_next_task` may offer a Work Item. */
-export type AgentReadySettings = Pick<AgentSettings, 'readyStatusIds' | 'requireAcceptanceCriteria' | 'acceptanceCriteriaFieldId'>
+export type AgentReadySettings = Pick<
+  AgentSettings,
+  'readyStatusIds' | 'requireAcceptanceCriteria' | 'acceptanceCriteriaFieldId' | 'requireOriginReview'
+>
 
 /** Why a Work Item cannot be offered to an agent, even after a status change. */
 export type AgentReadyBlockReason =
@@ -16,6 +20,7 @@ export type AgentReadyBlockReason =
   | 'started'
   | 'activeRun'
   | 'noAcceptanceCriteria'
+  | 'originUnreviewed'
   | 'noTransition'
 
 /**
@@ -43,7 +48,10 @@ export type AgentReadyTransition =
 /** Inputs for {@link resolveAgentReadyTransition}. */
 export type AgentReadyTransitionInput = {
   /** Saved Work Item snapshot. */
-  task: Pick<CanonicalWorkItem, 'workflowStatusId' | 'statusCategory' | 'workItemTypeId' | 'acceptanceCriteria' | 'customFieldValues'>
+  task: Pick<
+    CanonicalWorkItem,
+    'workflowStatusId' | 'statusCategory' | 'workItemTypeId' | 'acceptanceCriteria' | 'customFieldValues' | 'origin'
+  >
   /** Team Agent settings. */
   settings: AgentReadySettings
   /** Work Item configuration that defines the workflow of the Work Item Type. */
@@ -58,7 +66,7 @@ const candidateCategories = new Set<string>(['backlog', 'unstarted'])
 /**
  * Decides whether the Work Item is an agent candidate, can become one with one status change, or why not.
  * Mirrors the `get_next_task` checks that do not need hidden data: status category, Ready statuses, and
- * required acceptance criteria. The workflow transitions decide which Ready status is reachable.
+ * required acceptance criteria, and the check of externally written text. The workflow transitions decide which Ready status is reachable.
  * @param input - Saved Work Item, Team Agent settings, configuration, and Agent Run state.
  * @returns The transition outcome.
  */
@@ -70,6 +78,7 @@ export function resolveAgentReadyTransition({ task, settings, configuration, has
   if (settings.requireAcceptanceCriteria && !hasWorkItemAcceptanceCriteria(task, settings.acceptanceCriteriaFieldId)) {
     reasons.push('noAcceptanceCriteria')
   }
+  if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) reasons.push('originUnreviewed')
   const readyStatusIds = new Set(settings.readyStatusIds)
   const isReadyStatus = (statusId: string) => readyStatusIds.size === 0 || readyStatusIds.has(statusId)
   const inCandidateStatus = candidateCategories.has(task.statusCategory) && isReadyStatus(task.workflowStatusId)
