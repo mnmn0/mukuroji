@@ -209,7 +209,10 @@ export const GitHubHandoff: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'GitHub の agent に渡す' }))
     await expect(await canvas.findByRole('status')).toHaveTextContent('acme/onboarding-api の GitHub Actions に渡しました。')
     const post = githubHandoffRequests.find((request) => request.method === 'POST')
-    await expect(post?.body).toBe(JSON.stringify({ repositoryId: '100200301' }))
+    // The request names the Work Item this screen shows (the fixture has no key), so the server refuses one created again under its ID.
+    await expect(post?.body).toBe(JSON.stringify({
+      repositoryId: '100200301', expectedCreatedAt: task.createdAt, expectedKey: null,
+    }))
     await expect(post?.idempotencyKey).toBeTruthy()
   },
 }

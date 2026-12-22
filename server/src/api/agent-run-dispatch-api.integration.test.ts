@@ -638,6 +638,16 @@ describe('Agent dispatch', () => {
     const otherRepository = await postDispatch('key-1', dispatchBody('44'))
     expect(otherRepository.status).toBe(409)
     expect(await otherRepository.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+    // The same key naming another Work Item generation under the ID is another request, not a replay.
+    for (const expected of [
+      { expectedCreatedAt: '2026-06-09T00:00:00.000Z', expectedKey: workItemGeneration.key ?? null },
+      { expectedCreatedAt: workItemGeneration.createdAt, expectedKey: 'CORE-999' },
+      { expectedCreatedAt: workItemGeneration.createdAt, expectedKey: null },
+    ]) {
+      const otherGeneration = await postDispatch('key-1', { repositoryId: '42', ...expected })
+      expect(otherGeneration.status).toBe(409)
+      expect(await otherGeneration.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+    }
     expect(sent).toHaveLength(1)
   })
 
@@ -1547,6 +1557,10 @@ describe('Agent dispatch', () => {
       const other = await postDispatch('key-1', dispatchBody('43'))
       expect(other.status).toBe(409)
       expect(await other.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+      // So is the same key for another Work Item created under the ID.
+      const recreated = await postDispatch('key-1', { ...dispatchBody('42'), expectedCreatedAt: '2026-06-09T00:00:00.000Z' })
+      expect(recreated.status).toBe(409)
+      expect(await recreated.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
       // What the key recorded answers before what the Work Item allows now.
       const unlinked = await postDispatch('key-1', dispatchBody('99'))
       expect(await unlinked.json()).toMatchObject({ code: 'IdempotencyKeyReused' })

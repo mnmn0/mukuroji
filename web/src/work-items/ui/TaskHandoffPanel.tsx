@@ -102,7 +102,8 @@ export function TaskHandoffPanel({ accessToken, onMoveToStatus, ...props }: Task
       />
       {canRead ? (
         <GitHubAgentDispatchAction
-          key={`${task.teamId}:${task.id}`}
+          // Its own key: sibling keys must differ from the Ready action's, and both reset per Work Item.
+          key={`github-dispatch:${task.teamId}:${task.id}`}
           onDispatch={dispatchToAgent}
           onRetry={() => void dispatchOptions.mutate()}
           options={dispatchOptionsState}

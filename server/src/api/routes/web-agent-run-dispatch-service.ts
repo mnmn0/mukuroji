@@ -248,6 +248,7 @@ export async function createWebAgentRunDispatch(
   requireWorkspaceBusinessWrite(principal)
   const { context: permissionContext, detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
   const request = readCreateDispatchRequest(body)
+  const requested = toRequestedAgentDispatch(request)
   const store = workItemDependencies.agentRuns
   const dispatchId = deriveAgentDispatchId({
     directoryId: principal.directoryId,
@@ -258,16 +259,16 @@ export async function createWebAgentRunDispatch(
   })
   const recorded = await store.getDispatch(principal.directoryId, teamId, dispatchId)
   if (recorded) {
-    return await replayAgentDispatch(recorded, request.repositoryId, detail.issue.assignedProjectId, sendBefore, auditContext)
+    return await replayAgentDispatch(recorded, requested, detail.issue.assignedProjectId, sendBefore, auditContext)
   }
   // A key whose dispatch row expired is answered by what it recorded, whatever the Work Item allows now.
   const key = await readIdempotencyKeyUse(
-    { directoryId: principal.directoryId, teamId, dispatchId, repositoryId: request.repositoryId },
+    { directoryId: principal.directoryId, teamId, dispatchId, ...requested },
     auditContext,
   )
   // A concurrent request recorded the row after the reads above; the Work Item may have moved since.
   if (key.state === 'recorded') {
-    return await replayAuthorized(principal, teamId, workItemId, key.dispatch, request.repositoryId, sendBefore, auditContext)
+    return await replayAuthorized(principal, teamId, workItemId, key.dispatch, requested, sendBefore, auditContext)
   }
 
   const now = new Date()
@@ -278,7 +279,7 @@ export async function createWebAgentRunDispatch(
   try {
     // The assignee chose the Work Item the screen showed; another one created since under the same
     // ID is not handed off, even when it would pass every other check.
-    if (!isSameWorkItemGeneration(readWorkItemGeneration(detail.issue), readRequestedGeneration(request))) {
+    if (!isSameWorkItemGeneration(readWorkItemGeneration(detail.issue), readRequestedGeneration(requested))) {
       throw createAgentDispatchWorkItemChangedError()
     }
     if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
@@ -287,7 +288,7 @@ export async function createWebAgentRunDispatch(
     // A concurrent request with the same key may have reserved after the reads above, whatever
     // refuses this one now (its claim, or a setting that changed after it reserved).
     const replayed = await replayConcurrentReservation(
-      principal, teamId, workItemId, dispatchId, request.repositoryId, sendBefore, auditContext,
+      principal, teamId, workItemId, dispatchId, requested, sendBefore, auditContext,
     )
     if (replayed) return replayed
     // The key may have recorded a request whose answer comes before the current refusal; only a
@@ -334,7 +335,7 @@ export async function createWebAgentRunDispatch(
   if (Date.now() >= sendBefore.getTime()) {
     // A concurrent request with the same key may have reserved meanwhile; its answer comes first.
     const replayed = await replayConcurrentReservation(
-      principal, teamId, workItemId, dispatchId, request.repositoryId, sendBefore, auditContext,
+      principal, teamId, workItemId, dispatchId, requested, sendBefore, auditContext,
     )
     if (replayed) return replayed
     // Nothing is reserved either way; a key that could not be checked keeps that failure.
@@ -372,7 +373,7 @@ export async function createWebAgentRunDispatch(
   } catch (error) {
     if (error instanceof AgentRunError) {
       return await explainDispatchCommitFailure(
-        principal, teamId, detail.issue, dispatch, request.repositoryId, sendBefore, auditContext,
+        principal, teamId, detail.issue, dispatch, requested, sendBefore, auditContext,
       )
     }
     await requireReservationNotRecorded(dispatch)
@@ -382,14 +383,46 @@ export async function createWebAgentRunDispatch(
   return toDispatchResponse(await confirmAgentDispatchSent(dispatch, repository, auditContext))
 }
 
+/** What a dispatch request names, in the terms a recorded dispatch keeps: the repository and the Work Item generation. */
+type RequestedAgentDispatch = Pick<StoredAgentDispatch, 'repositoryId' | 'workItemCreatedAt' | 'workItemKey'>
+
 /**
- * Reads the Work Item generation a dispatch request names: the one the assignee's screen showed.
+ * Reads what a dispatch request names. The Work Item generation is the one the assignee's screen showed.
  *
  * @param request - Validated dispatch request.
+ * @returns The repository and the Work Item's creation time and key.
+ */
+function toRequestedAgentDispatch(request: CreateAgentRunDispatchRequest): RequestedAgentDispatch {
+  return {
+    repositoryId: request.repositoryId,
+    workItemCreatedAt: request.expectedCreatedAt,
+    ...(request.expectedKey === null ? {} : { workItemKey: request.expectedKey }),
+  }
+}
+
+/**
+ * Reads the Work Item generation a dispatch request names.
+ *
+ * @param requested - What the request names.
  * @returns Its creation time and key.
  */
-function readRequestedGeneration(request: CreateAgentRunDispatchRequest): WorkItemGeneration {
-  return { createdAt: request.expectedCreatedAt, ...(request.expectedKey === null ? {} : { key: request.expectedKey }) }
+function readRequestedGeneration(requested: RequestedAgentDispatch): WorkItemGeneration {
+  return { createdAt: requested.workItemCreatedAt, ...(requested.workItemKey === undefined ? {} : { key: requested.workItemKey }) }
+}
+
+/**
+ * Tells whether a request resent with a recorded dispatch's Idempotency-Key is the same request:
+ * the same repository and the same Work Item generation. A key reused for the Work Item created
+ * again under the ID is another request, not a replay.
+ *
+ * @param dispatch - Recorded dispatch.
+ * @param requested - What the resent request names.
+ * @returns Whether they match.
+ */
+function isSameAgentDispatchRequest(dispatch: RequestedAgentDispatch, requested: RequestedAgentDispatch): boolean {
+  return dispatch.repositoryId === requested.repositoryId &&
+    dispatch.workItemCreatedAt === requested.workItemCreatedAt &&
+    dispatch.workItemKey === requested.workItemKey
 }
 
 /**
@@ -411,7 +444,7 @@ function readCreateDispatchRequest(body: unknown) {
  * Answers a request resent with an Idempotency-Key that already names a dispatch.
  *
  * @param dispatch - Recorded dispatch.
- * @param repositoryId - Repository the resent request names.
+ * @param requested - Repository and Work Item generation the resent request names.
  * @param projectId - Project of the Work Item now, if any.
  * @param nameReadBefore - Time after which GitHub is no longer asked for the repository's name.
  * @param auditContext - Audit context of the resent request.
@@ -422,19 +455,19 @@ function readCreateDispatchRequest(body: unknown) {
  */
 async function replayAgentDispatch(
   dispatch: StoredAgentDispatch,
-  repositoryId: string,
+  requested: RequestedAgentDispatch,
   projectId: string | undefined,
   nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
-  if (dispatch.repositoryId !== repositoryId) {
-    throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for a dispatch to another repository.')
+  if (!isSameAgentDispatchRequest(dispatch, requested)) {
+    throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for a dispatch to another repository or Work Item.')
   }
   if (dispatch.state === 'sending') {
     if (Date.now() - Date.parse(dispatch.createdAt) < SENDING_SETTLE_AFTER_MILLISECONDS) {
       throw new AgentDispatchError('AgentDispatchConflict', 'This dispatch is still being sent. Retry the request in a minute.')
     }
-    return await settleUnconfirmedDispatch(dispatch, repositoryId, projectId, nameReadBefore, auditContext)
+    return await settleUnconfirmedDispatch(dispatch, requested, projectId, nameReadBefore, auditContext)
   }
   if (dispatch.state === 'failed') throw createAgentDispatchFailedError()
   // A replay reads GitHub only while the link still lets the Work Item use the repository; once an
@@ -454,7 +487,7 @@ async function replayAgentDispatch(
  * as that request did.
  *
  * @param dispatch - Recorded dispatch in the `sending` state.
- * @param repositoryId - Repository the resent request names.
+ * @param requested - Repository and Work Item generation the resent request names.
  * @param projectId - Project of the Work Item now, if any.
  * @param nameReadBefore - Time after which GitHub is no longer asked for the repository's name.
  * @param auditContext - Audit context of the resent request.
@@ -463,7 +496,7 @@ async function replayAgentDispatch(
  */
 async function settleUnconfirmedDispatch(
   dispatch: StoredAgentDispatch,
-  repositoryId: string,
+  requested: RequestedAgentDispatch,
   projectId: string | undefined,
   nameReadBefore: Date,
   auditContext: MutationAuditContext,
@@ -483,7 +516,7 @@ async function settleUnconfirmedDispatch(
   if (!current || current.state === 'sending' || current.createdAt !== dispatch.createdAt) {
     throw new AgentDispatchError('AgentDispatchConflict', 'The outcome of this dispatch could not be recorded. Retry the request.')
   }
-  return await replayAgentDispatch(current, repositoryId, projectId, nameReadBefore, auditContext)
+  return await replayAgentDispatch(current, requested, projectId, nameReadBefore, auditContext)
 }
 
 /**
@@ -723,7 +756,7 @@ async function requireReservationNotRecorded(dispatch: StoredAgentDispatch): Pro
  * @param teamId - Team ID.
  * @param issue - Work Item as read for the decision; it is read and authorized again.
  * @param dispatch - Dispatch that was not recorded.
- * @param repositoryId - Repository the request names.
+ * @param requested - Repository and Work Item generation the request names.
  * @param nameReadBefore - Time after which a replay no longer asks GitHub for the repository's name.
  * @param auditContext - Audit context of the request.
  * @returns The dispatch a concurrent request with the same key recorded.
@@ -737,7 +770,7 @@ async function explainDispatchCommitFailure(
   teamId: string,
   issue: TeamIssueResponseItem,
   dispatch: StoredAgentDispatch,
-  repositoryId: string,
+  requested: RequestedAgentDispatch,
   nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
@@ -753,10 +786,10 @@ async function explainDispatchCommitFailure(
     // The reservation may have been written by a concurrent request with the same key.
     throw createAgentDispatchUnsettledError()
   }
-  if (recorded) return await replayAgentDispatch(recorded, repositoryId, projectId, nameReadBefore, auditContext)
+  if (recorded) return await replayAgentDispatch(recorded, requested, projectId, nameReadBefore, auditContext)
   const key = await readIdempotencyKeyUse(dispatch, auditContext)
   if (key.state === 'recorded') {
-    return await replayAgentDispatch(key.dispatch, repositoryId, projectId, nameReadBefore, auditContext)
+    return await replayAgentDispatch(key.dispatch, requested, projectId, nameReadBefore, auditContext)
   }
   // The key may have recorded a request this one cannot tell apart from a failed write.
   if (key.state === 'unreadable') throw createAgentDispatchUnsettledError()
@@ -764,10 +797,10 @@ async function explainDispatchCommitFailure(
   const blockedReason = decideAgentDispatchBlock(context.facts)
   try {
     if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
-    requireDispatchLink(context, repositoryId)
+    requireDispatchLink(context, requested.repositoryId)
   } catch (error) {
     const replayed = await replayConcurrentReservation(
-      principal, teamId, issue.id, dispatch.dispatchId, repositoryId, nameReadBefore, auditContext,
+      principal, teamId, issue.id, dispatch.dispatchId, requested, nameReadBefore, auditContext,
     )
     if (replayed) return replayed
     throw error
@@ -784,7 +817,7 @@ async function explainDispatchCommitFailure(
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param dispatchId - Dispatch ID the key names.
- * @param repositoryId - Repository the request names.
+ * @param requested - Repository and Work Item generation the request names.
  * @param nameReadBefore - Time after which the replay no longer asks GitHub for the repository's name.
  * @param auditContext - Audit context of the request.
  * @returns The replay, or undefined when no reservation was recorded.
@@ -796,13 +829,13 @@ async function replayConcurrentReservation(
   teamId: string,
   workItemId: string,
   dispatchId: string,
-  repositoryId: string,
+  requested: RequestedAgentDispatch,
   nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse | undefined> {
   const concurrent = await readDispatchOrConflict(principal.directoryId, teamId, dispatchId)
   if (!concurrent) return undefined
-  return await replayAuthorized(principal, teamId, workItemId, concurrent, repositoryId, nameReadBefore, auditContext)
+  return await replayAuthorized(principal, teamId, workItemId, concurrent, requested, nameReadBefore, auditContext)
 }
 
 /**
@@ -814,7 +847,7 @@ async function replayConcurrentReservation(
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param dispatch - Dispatch the concurrent request recorded.
- * @param repositoryId - Repository the request names.
+ * @param requested - Repository and Work Item generation the request names.
  * @param nameReadBefore - Time after which the replay no longer asks GitHub for the repository's name.
  * @param auditContext - Audit context of the request.
  * @returns The replay.
@@ -825,12 +858,12 @@ async function replayAuthorized(
   teamId: string,
   workItemId: string,
   dispatch: StoredAgentDispatch,
-  repositoryId: string,
+  requested: RequestedAgentDispatch,
   nameReadBefore: Date,
   auditContext: MutationAuditContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'member')
-  return await replayAgentDispatch(dispatch, repositoryId, detail.issue.assignedProjectId, nameReadBefore, auditContext)
+  return await replayAgentDispatch(dispatch, requested, detail.issue.assignedProjectId, nameReadBefore, auditContext)
 }
 
 /** What the audit trail says about an Idempotency-Key of a dispatch. */
@@ -868,7 +901,7 @@ type IdempotencyKeyUse =
  *   row has expired, or a retryable `AgentDispatchConflict` when the row cannot be read.
  */
 async function readIdempotencyKeyUse(
-  dispatch: Pick<StoredAgentDispatch, 'directoryId' | 'teamId' | 'dispatchId' | 'repositoryId'>,
+  dispatch: Pick<StoredAgentDispatch, 'directoryId' | 'teamId' | 'dispatchId'> & RequestedAgentDispatch,
   auditContext: MutationAuditContext,
 ): Promise<IdempotencyKeyUse> {
   if (getConfiguredAuditTableName() === undefined) return { state: 'unused' }
@@ -891,9 +924,12 @@ async function readIdempotencyKeyUse(
     return { state: 'unreadable', error }
   }
   if (event === undefined) return { state: 'unused' }
-  // The dispatch ID comes from the Work Item and the key, not the repository, so the event's
-  // repository tells whether the expired dispatch was the same request.
-  if (event.entity.id !== entity.id || event.metadata?.['repositoryId'] !== dispatch.repositoryId) {
+  // The dispatch ID comes from the Work Item ID and the key, not the repository or the Work Item's
+  // generation, so the event's repository and generation tell whether the expired dispatch was the same request.
+  if (
+    event.entity.id !== entity.id ||
+    !isSameAgentDispatchRequest(readRecordedAgentDispatchRequest(event.metadata), dispatch)
+  ) {
     throw new AgentDispatchError('IdempotencyKeyReused', 'The Idempotency-Key was used for another request.')
   }
   // A concurrent request with the same key may have recorded the row and the event together after
@@ -906,6 +942,27 @@ async function readIdempotencyKeyUse(
     'IdempotencyKeyExpired',
     'The dispatch recorded under this Idempotency-Key has expired. Send a new request to try again.',
   )
+}
+
+/**
+ * Reads what a dispatch's audit event recorded the request named.
+ *
+ * @param metadata - Metadata of the `agent-run.dispatched` event.
+ * @returns The repository and Work Item generation; a field the event lacks reads as an empty string,
+ *   which matches no request.
+ */
+function readRecordedAgentDispatchRequest(metadata: Readonly<Record<string, unknown>> | undefined): RequestedAgentDispatch {
+  /** Reads one string field of the metadata. */
+  const text = (name: string) => {
+    const value = metadata?.[name]
+    return typeof value === 'string' ? value : undefined
+  }
+  const workItemKey = text('workItemKey')
+  return {
+    repositoryId: text('repositoryId') ?? '',
+    workItemCreatedAt: text('workItemCreatedAt') ?? '',
+    ...(workItemKey === undefined ? {} : { workItemKey }),
+  }
 }
 
 /**
@@ -1412,8 +1469,11 @@ function createAgentDispatchAuditPut(
       deepLink: createTeamIssueDeepLink(dispatch.teamId, dispatch.workItemId),
       dispatchId: dispatch.dispatchId,
       repository: dispatch.repository,
-      // Tells a request resent after the dispatch row expired from one that names another repository.
+      // Tell a request resent after the dispatch row expired from one that names another repository
+      // or another Work Item created under the same ID.
       repositoryId: dispatch.repositoryId,
+      workItemCreatedAt: dispatch.workItemCreatedAt,
+      ...(dispatch.workItemKey === undefined ? {} : { workItemKey: dispatch.workItemKey }),
       runtime: AGENT_DISPATCH_RUNTIME,
       state: dispatch.state,
       ...(projectScope === undefined
