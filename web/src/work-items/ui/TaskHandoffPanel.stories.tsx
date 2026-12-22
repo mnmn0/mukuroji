@@ -15,6 +15,7 @@ const task = {
   description: '目的: モバイルでもタスクを迷わず確認できること。\n完了条件: キーボード操作と狭い画面での表示を検証し、差分と結果を共有する。',
 }
 
+/** Storybook metadata of TaskHandoffPanel. */
 const meta = {
   title: 'Application/Work Items/TaskHandoffPanel',
   component: TaskHandoffPanel,

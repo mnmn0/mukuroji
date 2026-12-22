@@ -20,6 +20,7 @@ async function dispatchToFixture(repositoryId: string): Promise<AgentRunDispatch
   return { status: 'dispatched', repository: repository.repository, actionsUrl: `https://github.com/${repository.repository}/actions` }
 }
 
+/** Storybook metadata of GitHubAgentDispatchAction. */
 const meta = {
   title: 'Application/Work Items/GitHubAgentDispatchAction',
   component: GitHubAgentDispatchAction,
