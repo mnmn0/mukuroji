@@ -172,6 +172,7 @@ describe('PlanView', () => {
       error: undefined,
       failedProjectCount: 0,
       hierarchyUnavailable: false,
+      shownIncomplete: false,
       annotationsLoading: false,
       retry: async () => undefined,
       ...overrides,
@@ -277,7 +278,10 @@ describe('PlanView', () => {
     expect(render(planState({ hierarchyUnavailable: true })).match(/再読み込み/g)).toHaveLength(1)
     expect(render(planState({ failedProjectCount: 1 })).match(/再読み込み/g)).toHaveLength(1)
     // Files would show what could not be read as blank, so they wait for the reload.
-    expect(render(planState({ failedProjectCount: 1 }))).toContain('data-testid="plan-export-incomplete"')
-    expect(render(planState({ failedProjectCount: 1 }))).not.toContain('data-testid="plan-export-table-csv"')
+    expect(render(planState({ failedProjectCount: 1, shownIncomplete: true }))).toContain('data-testid="plan-export-incomplete"')
+    // A failure that only touches lines the view hides keeps the files.
+    expect(render(planState({ failedProjectCount: 1 }))).not.toContain('data-testid="plan-export-incomplete"')
+    expect(render(planState({ failedProjectCount: 1, shownIncomplete: true }))).not.toContain('data-testid="plan-export-table-csv"')
+    expect(render(planState({ failedProjectCount: 1 }))).toContain('data-testid="plan-export-table-csv"')
   })
 })
