@@ -43,6 +43,7 @@ export const planMessages = {
   'plan.export.imageTooLarge': 'There are too many lines or days for a PNG. Export an SVG image instead.',
   'plan.export.printWaiting': 'Confirm or cancel the schedule change to print the plan.',
   'plan.export.incomplete': 'Some WBS numbers, baselines, or pending changes could not be read, so files would leave them blank. Read them again from the warning above to export a table or an image; printing keeps the warning.',
+  'plan.export.viewUnsettled': 'The saved view could not be opened, so the built-in view is shown. Exports and printing wait until the saved view opens, so nothing leaves with lines it would hide.',
   'plan.views.membersError': 'The Workspace members could not be read, so people cannot be filtered by name.',
   'plan.views.loadError': 'The saved views could not be read, so the standard plan is shown.',
   'plan.views.configurationError': 'The Team settings could not be read, so saved views cannot open. The standard plan is shown.',

@@ -71,3 +71,14 @@ export const Incomplete: Story = {
     await expect(canvas.getByTestId('plan-print-a4')).toBeEnabled()
   },
 }
+
+/** While the built-in view stands in for a saved view, files and printing wait for the saved view. */
+export const ViewUnsettled: Story = {
+  args: { viewUnsettled: true },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('plan-export-view-unsettled')).toBeVisible()
+    await expect(canvas.queryByTestId('plan-export-table-csv')).toBeNull()
+    await expect(canvas.getByTestId('plan-print-a4')).toBeDisabled()
+  },
+}

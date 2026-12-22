@@ -1187,6 +1187,10 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   // A change made now would replace the default view once it is read, so the filters wait for the retry.
   await expect(keyword).toBeDisabled()
   await expect(page.getByTestId('plan-include-completed')).toBeDisabled()
+  // The three lines may include ones the default view hides, so nothing is exported or printed yet.
+  await expect(page.getByTestId('plan-export-view-unsettled')).toBeVisible()
+  await expect(page.getByTestId('plan-export-table-csv')).toHaveCount(0)
+  await expect(page.getByTestId('plan-print-a4')).toBeDisabled()
   viewsFail = false
   await page.getByTestId('plan-views-load-error').getByRole('button', { name: '再読み込み' }).click()
   await expect(page.getByTestId('plan-views-load-error')).toHaveCount(0)
@@ -1194,6 +1198,8 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   await expect(rows).toHaveCount(1)
   await expect(keyword).toBeEnabled()
   await expect(keyword).toHaveValue('build')
+  await expect(page.getByTestId('plan-export-view-unsettled')).toHaveCount(0)
+  await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
 })
 
 test('Issue #866: keeps saved views closed while the Team settings cannot be read, and opens them after a retry', async ({ page }) => {
