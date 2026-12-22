@@ -601,8 +601,14 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
         throw new AgentTaskError('conflict', 'The task was replaced while it was read. Read it again.', true)
       }
       // The task may have moved to another Project while its linked Documents, questions, and files were read.
-      if (scope.assignedProjectId !== undefined && ((relatedDocuments?.items.length ?? 0) > 0 || (questions?.items.length ?? 0) > 0 || (attachments?.length ?? 0) > 0)) {
-        inScope(await api.get(id))
+      // A handed task is checked against the Project it was handed in even without details, since a move
+      // keeps its key and creation time.
+      const handedProjectId = handed?.projectId
+      if (handedProjectId !== undefined || (scope.assignedProjectId !== undefined && ((relatedDocuments?.items.length ?? 0) > 0 || (questions?.items.length ?? 0) > 0 || (attachments?.length ?? 0) > 0))) {
+        const current = inScope(await api.get(id))
+        if (handedProjectId !== undefined && (current.assignedProjectId ?? null) !== handedProjectId) {
+          throw new AgentTaskError('conflict', 'This task was moved to another Project after it was handed off. Do not work on it.')
+        }
       }
       return {
         task,

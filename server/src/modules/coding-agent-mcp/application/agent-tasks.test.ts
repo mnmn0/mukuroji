@@ -401,6 +401,19 @@ describe('agent task lifecycle', () => {
     expect(detailReads).toEqual(['none', 'core'])
   })
 
+  test('refuses a handed task moved into a Project while its details were read (ADR 0147)', async () => {
+    const { service, api } = fixture([task('none', { key: 'NONE-1' })])
+    const get = api.get.bind(api)
+    let moved = false
+    api.get = async (id) => ({ ...(await get(id)), ...(moved ? { assignedProjectId: 'p1' } : {}) })
+    const acceptanceCriteria = api.acceptanceCriteria.bind(api)
+    api.acceptanceCriteria = async (id) => {
+      moved = true
+      return acceptanceCriteria(id)
+    }
+    await expect(service.get('none', { createdAt: '2026-09-01T00:00:00.000Z', key: 'NONE-1', projectId: null })).rejects.toMatchObject({ code: 'conflict' })
+  })
+
   test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {
     const settings = fixture().api.agentSettings
     let costLimitedWorkItemIds: string[] = []

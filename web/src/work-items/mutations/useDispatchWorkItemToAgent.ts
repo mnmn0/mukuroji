@@ -130,8 +130,8 @@ export async function dispatchWorkItemToAgent(
 export type AgentDispatcher = (input: DispatchWorkItemToAgentInput, repositoryId: string) => Promise<AgentRunDispatchOutcome>
 
 /**
- * Creates the hand-off of one Work Item that remembers its unanswered request. Sending the same
- * repository again after `unanswered` names the Work Item the first request named, with the same
+ * Creates the hand-off that remembers its unanswered request. Sending the same Work Item ID to the
+ * same repository again after `unanswered` names the Work Item the first request named, with the same
  * Idempotency-Key, even when the screen has since shown another Work Item created under the ID: the
  * server then returns the recorded dispatch, or refuses the request as `changed` instead of handing
  * off a Work Item the assignee never chose.
@@ -140,13 +140,19 @@ export type AgentDispatcher = (input: DispatchWorkItemToAgentInput, repositoryId
  * @returns The hand-off.
  */
 export function createAgentDispatcher(runner: MutationRequestRunner): AgentDispatcher {
-  let unanswered: Pick<DispatchWorkItemToAgentInput, 'workItemCreatedAt' | 'workItemKey'> & { repositoryId: string } | undefined
+  let unanswered: Pick<DispatchWorkItemToAgentInput, 'teamId' | 'workItemId' | 'workItemCreatedAt' | 'workItemKey'> & { repositoryId: string } | undefined
   return async (input, repositoryId) => {
-    const generation = unanswered?.repositoryId === repositoryId
+    // The screen can switch to another Work Item while keeping this hand-off, so only a resend for the
+    // same Team, Work Item ID, and repository reuses the remembered generation.
+    const resend = unanswered !== undefined && unanswered.repositoryId === repositoryId
+      && unanswered.teamId === input.teamId && unanswered.workItemId === input.workItemId
+    const generation = resend && unanswered !== undefined
       ? { workItemCreatedAt: unanswered.workItemCreatedAt, workItemKey: unanswered.workItemKey }
       : { workItemCreatedAt: input.workItemCreatedAt, workItemKey: input.workItemKey }
     const outcome = await dispatchWorkItemToAgent(runner, { ...input, ...generation }, repositoryId)
-    unanswered = outcome.status === 'unanswered' ? { repositoryId, ...generation } : undefined
+    unanswered = outcome.status === 'unanswered'
+      ? { teamId: input.teamId, workItemId: input.workItemId, repositoryId, ...generation }
+      : undefined
     return outcome
   }
 }

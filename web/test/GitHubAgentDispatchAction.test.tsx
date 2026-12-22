@@ -181,6 +181,20 @@ describe('dispatchWorkItemToAgent', () => {
     expect(keys[2]).not.toBe(keys[0])
   })
 
+  test('sends another Work Item with its own generation after an unanswered request', async () => {
+    const requests = respondWith(new TypeError('Failed to fetch'), { status: 201, body: created })
+    const dispatcher = createAgentDispatcher(createMutationRequestRunner())
+    const { input } = createInput()
+    expect(await dispatcher(input, '100200300')).toEqual({ status: 'unanswered', repositoryId: '100200300' })
+    // The same screen now shows another task, handed to the same repository.
+    const other = { ...input, workItemId: 'wi-other', workItemCreatedAt: '2026-12-03T00:00:00.000Z', workItemKey: 'CORE-7' }
+    expect((await dispatcher(other, '100200300')).status).toBe('dispatched')
+    expect(requests[1]?.url).toContain('/work-items/wi-other/')
+    expect(requests[1]?.init?.body).toBe(JSON.stringify({ ...dispatchRequest, expectedCreatedAt: '2026-12-03T00:00:00.000Z', expectedKey: 'CORE-7' }))
+    const keys = requests.map((request) => new Headers(request.init?.headers).get('Idempotency-Key'))
+    expect(keys[1]).not.toBe(keys[0])
+  })
+
   test('ends the key of an unanswered request once the server answers it', async () => {
     const requests = respondWith(
       new TypeError('Failed to fetch'),
