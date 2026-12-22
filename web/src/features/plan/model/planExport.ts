@@ -67,7 +67,7 @@ export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExpo
       row.planned?.endDate ?? '',
       row.baseline?.startDate ?? '',
       row.baseline?.endDate ?? '',
-      row.baselineEndDelayDays === undefined ? '' : String(row.baselineEndDelayDays),
+      row.baselineEndDelayDays ?? '',
       row.pendingChanges
         .map((change) => `${change.title}: ${(change.type === 'move' ? labels.pendingMove : labels.pendingResize).replace('{date}', change.date)}`)
         .join(' / '),

@@ -4,6 +4,7 @@ import { createPlanExportTable, createPlanGanttImage, type PlanExportLabels } fr
 import type { PlanRow } from '../src/features/plan/model/planRows'
 import { teamIssueFixtures } from '../src/issues/fixtures'
 import { createDefaultDueDateTaskSchedule } from '../src/tasks/model/taskSchedule'
+import { createTaskViewExportFile } from '../src/task-views/model/taskViewExport'
 
 const [baseWorkItem] = teamIssueFixtures
 if (!baseWorkItem) throw new Error('Team Work Item fixtures must not be empty.')
@@ -57,9 +58,16 @@ describe('plan export', () => {
       'WBS', 'Key', 'Task', 'Assignee', 'Start', 'End', 'Baseline start', 'Baseline end', 'Days behind', 'Awaiting approval',
     ])
     expect(table.rows).toEqual([
-      ['1', 'MUK-1', 'Release', 'Aki', '2026-12-01', '2026-12-11', '2026-12-01', '2026-12-09', '2', 'Slip: move to 2026-12-15'],
+      ['1', 'MUK-1', 'Release', 'Aki', '2026-12-01', '2026-12-11', '2026-12-01', '2026-12-09', 2, 'Slip: move to 2026-12-15'],
       ['1.1', 'MUK-2', 'Ship', '', '2026-12-10', '2026-12-10', '', '', '', ''],
     ])
+  })
+
+  test('writes days ahead of the baseline as a negative number in CSV', async () => {
+    const ahead: PlanRow = { ...parent, baselineEndDelayDays: -3, workItem: { ...parent.workItem, title: '-0012' } }
+    const file = createTaskViewExportFile(createPlanExportTable([ahead], labels), 'csv', 'plan', new Date(2026, 11, 3))
+    const csv = new TextDecoder().decode(new Uint8Array(await file.blob.arrayBuffer()).slice(3))
+    expect(csv.split('\r\n')[1]).toBe("1,MUK-1,'-0012,Aki,2026-12-01,2026-12-11,2026-12-01,2026-12-09,-3,Slip: move to 2026-12-15")
   })
 
   test('draws a short plan with a column per day, the baseline under the bar, and today marked', () => {
