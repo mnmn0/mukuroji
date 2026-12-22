@@ -198,7 +198,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       交換で Project のなかった Work Item では MCP は Project に絞られないので、agent は `get_task` に交換の Project
       （`expectedProjectId`、なければ `null`）も渡し、MCP は交換の後で別の Project へ移ったタスクの中身を返さずに `conflict` にする。
       関連 Document や質問の続きを読む tool は渡したときの Project を受け取らないので、workflow 例の agent は `start_task` が通るまでそれらを呼ばない。
-      着手できた agent だけが Run ID を `.mukuroji-started` に書き、workflow 例の最後の step はそれがなければ job を失敗にする（着手しないまま正常に終わった job も緑にしない）。
+      着手できた agent だけが Run ID を checkout の外（job の `$RUNNER_TEMP`、`--add-dir` で agent に書かせる）の印の file に書き、workflow 例の最後の step はそれがなければ job を失敗にする（着手しないまま正常に終わった job も緑にしない。repository の file や `git clean` は判定に混ざらない）。印がないときは、着手後に印を書けず止まった場合もあるので、渡し直す前に Mukuroji で Work Item の状態を確かめるよう案内する。
     - key の `api-key.created` の audit event は、交換の `agent-run.dispatch-exchanged` と同じ correlation ID を持つ。
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
       Workspace の policy、Work Item の revision と世代（作成時刻と key。ADR 0149）、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。
