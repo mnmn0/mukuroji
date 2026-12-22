@@ -564,7 +564,20 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
       // Keys are never reused, so the same key before and after the task read means the task read
       // saw that Work Item, even when another one was created under the same ID at the same instant.
       const before = await api.taskKey(id)
-      const scoped = inScope(await api.get(id))
+      /**
+       * Compares a read of the handed task with the Project it was handed in, before the configured
+       * Project scope, so a task moved since fails as conflict rather than out_of_scope.
+       *
+       * @param read - The task as read.
+       * @returns The same read.
+       */
+      const requireHandedProject = (read: AgentTask) => {
+        if (handed?.projectId !== undefined && (read.assignedProjectId ?? null) !== handed.projectId) {
+          throw new AgentTaskError('conflict', 'This task was moved to another Project after it was handed off. Do not work on it.')
+        }
+        return read
+      }
+      const scoped = inScope(requireHandedProject(await api.get(id)))
       const found = await api.taskKey(id)
       if (found?.key !== before?.key || found?.createdAt !== before?.createdAt || (found && found.createdAt !== scoped.createdAt)) {
         throw new AgentTaskError('conflict', 'The task was replaced while it was read. Read it again.', true)
@@ -574,11 +587,6 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
       // Documents, or files reach the agent.
       if (handed !== undefined && (task.createdAt !== handed.createdAt || (task.key ?? null) !== handed.key)) {
         throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not work on it.')
-      }
-      // A task moved into another Project after the hand-off is read in that Project's scope, which the
-      // person who handed it off did not choose: refuse it before any details leave the server.
-      if (handed?.projectId !== undefined && (task.assignedProjectId ?? null) !== handed.projectId) {
-        throw new AgentTaskError('conflict', 'This task was moved to another Project after it was handed off. Do not work on it.')
       }
       // The claim is read directly, so a run started moments ago or before a restart is found.
       const own = await claimedRun(id, true)
@@ -601,13 +609,12 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
         throw new AgentTaskError('conflict', 'The task was replaced while it was read. Read it again.', true)
       }
       // The task may have moved to another Project while its linked Documents, questions, and files were read.
-      // A handed task is checked against the Project it was handed in even without details, since a move
-      // keeps its key and creation time.
-      const handedProjectId = handed?.projectId
-      if (handedProjectId !== undefined || (scope.assignedProjectId !== undefined && ((relatedDocuments?.items.length ?? 0) > 0 || (questions?.items.length ?? 0) > 0 || (attachments?.length ?? 0) > 0))) {
-        const current = inScope(await api.get(id))
-        if (handedProjectId !== undefined && (current.assignedProjectId ?? null) !== handedProjectId) {
-          throw new AgentTaskError('conflict', 'This task was moved to another Project after it was handed off. Do not work on it.')
+      // A handed task is read again even without details, since a move keeps its key and creation time; a
+      // move there and back also advances its revision, so the details are read again in that case.
+      if (handed?.projectId !== undefined || (scope.assignedProjectId !== undefined && ((relatedDocuments?.items.length ?? 0) > 0 || (questions?.items.length ?? 0) > 0 || (attachments?.length ?? 0) > 0))) {
+        const current = inScope(requireHandedProject(await api.get(id)))
+        if (handed?.projectId !== undefined && current.revision !== scoped.revision) {
+          throw new AgentTaskError('conflict', 'The task changed while it was read. Read it again.', true)
         }
       }
       return {

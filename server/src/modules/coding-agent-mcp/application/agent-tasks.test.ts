@@ -414,6 +414,28 @@ describe('agent task lifecycle', () => {
     await expect(service.get('none', { createdAt: '2026-09-01T00:00:00.000Z', key: 'NONE-1', projectId: null })).rejects.toMatchObject({ code: 'conflict' })
   })
 
+  test('asks for another read of a handed task that moved to a Project and back while its details were read (ADR 0147)', async () => {
+    const { service, api } = fixture([task('none', { key: 'NONE-1' })])
+    const get = api.get.bind(api)
+    let reads = 0
+    // The second read sees the task back without a Project, at a later revision.
+    api.get = async (id) => {
+      const read = await get(id)
+      reads += 1
+      return reads > 1 ? { ...read, revision: read.revision + 2 } : read
+    }
+    await expect(service.get('none', { createdAt: '2026-09-01T00:00:00.000Z', key: 'NONE-1', projectId: null }))
+      .rejects.toMatchObject({ code: 'conflict', retryable: true })
+  })
+
+  test('refuses a handed task moved out of the configured Project as conflict, not out_of_scope (ADR 0147)', async () => {
+    const { api } = fixture([task('core', { key: 'CORE-1', assignedProjectId: 'p2' })])
+    const scoped = createAgentTasks(api, { ...baseScope, assignedProjectId: 'p1' })
+    await expect(scoped.get('core', { createdAt: '2026-09-01T00:00:00.000Z', key: 'CORE-1', projectId: 'p1' }))
+      .rejects.toMatchObject({ code: 'conflict', retryable: false })
+    await expect(scoped.get('core')).rejects.toMatchObject({ code: 'out_of_scope' })
+  })
+
   test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {
     const settings = fixture().api.agentSettings
     let costLimitedWorkItemIds: string[] = []
