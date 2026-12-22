@@ -344,7 +344,9 @@ export function PlanView({
 
   return (
     <section className="grid gap-3" data-print-root="plan" data-testid="plan" ref={sectionRef}>
-      <p className="hidden text-sm font-semibold print:block" data-testid="plan-print-title">{fillPlanText(t('plan.export.title'), { view: outputViewName, date: today })}</p>
+      {/* The title names where the paper came from, so a browser print of a view that has not
+          settled gets none rather than one that passes the built-in view off as chosen. */}
+      {viewUnsettled ? null : <p className="hidden text-sm font-semibold print:block" data-testid="plan-print-title">{fillPlanText(t('plan.export.title'), { view: outputViewName, date: today })}</p>}
       <div className="flex flex-wrap items-center gap-3">
         {onScopeChange ? (
           <div
