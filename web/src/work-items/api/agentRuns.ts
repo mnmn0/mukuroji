@@ -20,6 +20,7 @@ import {
   type AgentRunArtifactStatus,
   type AgentRunDispatchOptionsResponse,
   type AgentRunDispatchRepository,
+  type CreateAgentRunDispatchRequest,
   type CreateAgentRunDispatchResponse,
   type AgentRunPullRequestStatus,
   type AgentRunHistoryEntry,
@@ -820,7 +821,8 @@ export async function getAgentRunDispatchOptions(
  * @param accessToken - Session access token.
  * @param teamId - Team that owns the Work Item.
  * @param workItemId - Work Item ID.
- * @param repositoryId - Repository whose workflow runs the agent; one of the dispatch options.
+ * @param request - Repository whose workflow runs the agent, and the creation time and key of the Work
+ *   Item the screen showed, so the server refuses a Work Item created again under the ID since.
  * @param mutationContext - Idempotency and correlation identifiers shared by retries.
  * @returns The dispatch and the repository's GitHub Actions page.
  */
@@ -828,7 +830,7 @@ export async function createAgentRunDispatch(
   accessToken: string,
   teamId: string,
   workItemId: string,
-  repositoryId: string,
+  request: CreateAgentRunDispatchRequest,
   mutationContext: MutationRequestContext,
 ): Promise<CreateAgentRunDispatchResponse> {
   const data = await requestJson(
@@ -837,7 +839,7 @@ export async function createAgentRunDispatch(
     {
       method: 'POST',
       headers: { ...createMutationHeaders(mutationContext), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repositoryId }),
+      body: JSON.stringify(request),
     },
   )
   const dispatch = isRecord(data) && isRecord(data.dispatch) ? data.dispatch : undefined

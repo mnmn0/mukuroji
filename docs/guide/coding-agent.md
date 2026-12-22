@@ -172,6 +172,8 @@ workflow で実装して pull request を開き、ほかの agent と同じ MCP 
 渡すときは、タスク詳細の **エージェントへ引き継ぐ** を開き、**GitHub Actions の agent** の **GitHub の agent に渡す** を押します。
 
 - 候補の repository が複数あるときは、先に **作業する repository** で 1 つ選びます。
+- 渡すのは画面に表示しているタスクです。画面を開いた後でタスクが削除され、同じ ID で作り直されていたときは渡さず、
+  「タスクか設定が変わったため渡せませんでした」と出ます。タスクを開き直してから渡してください。
 - 渡すと **GitHub Actions で進み具合を見る** のリンクが出ます。agent が `start_task` を呼ぶと、タスクの
   **エージェント実行** とエージェント画面に Run が表示され、開いた pull request は agent の報告に出ます
   （下の「報告された pull request の状態を確かめる」）。
@@ -479,4 +481,4 @@ Run だけです。1 つの Team で読める Run には上限があります。
 | GitHub の agent に渡したのに workflow が始まらない | repository の default branch に workflow のファイルがあるか。`MUKUROJI_ORIGIN`・`MUKUROJI_GITHUB_APP_BOT`・`MUKUROJI_MCP_SHA256` と secret。Actions の log の `::error::`（Mukuroji から渡した run が `This run was started by <actor>` で止まったら、その `<actor>` を `MUKUROJI_GITHUB_APP_BOT` に書く） |
 | pull request を開いた後で workflow が止まった | agent は pull request を開いたらすぐ報告するので、多くはタスクの報告に出ています。続けるには、GitHub Actions でその run が終わっているか確かめ（動いていれば **Cancel workflow** で止める。解放しても GitHub の run は止まらず、branch や pull request に書き込み続けられる）、止まった Run を **解放** します。run が止まったら、branch `agent/<タスクの key>` と pull request の変更を見て、残したくない変更は消すか戻してから、タスクをエージェントが着手できる状態に戻して渡し直します。次の agent はその branch と pull request から続けます |
 | workflow が「Mukuroji refused the exchange」で止まる | 渡してから 30 分を過ぎた、同じ依頼をもう引き換えた、担当や個人 API key の権限が変わった、渡した後にタスクを別のプロジェクトへ移した（repository は移す前のプロジェクトの候補から選んだため）。30 分たってから渡し直す |
-| agent がタスクに着手せずに止まった | 引き換えた後でタスクが変わった（別のプロジェクトへ移した、内容を保存したなど）。agent は渡したときの版で着手するので、変わっていれば着手せず、Work Item には何も書かずに GitHub Actions の実行を失敗で終えます（理由はその実行のログ）。30 分たってから渡し直す |
+| agent がタスクに着手せずに止まった | 引き換えた後でタスクが変わった（別のプロジェクトへ移した、内容を保存した、削除して同じ ID で作り直したなど）。作り直されたタスクは中身も読みません。agent は渡したときの版で着手するので、変わっていれば着手せず、Work Item には何も書かずに GitHub Actions の実行を失敗で終えます（理由はその実行のログ）。30 分たってから渡し直す |

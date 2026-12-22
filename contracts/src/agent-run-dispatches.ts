@@ -76,6 +76,14 @@ export type AgentRunDispatchOptionsResponse =
 export type CreateAgentRunDispatchRequest = {
   /** Repository whose workflow runs the agent; one of the dispatch options. */
   repositoryId: string
+  /**
+   * Creation time of the Work Item the assignee chose to hand off, as the screen showed it. The
+   * server refuses with `409 AgentDispatchWorkItemChanged` when the Work Item under the ID was
+   * created again since, so a hand-off never reaches a Work Item the assignee did not see.
+   */
+  expectedCreatedAt: string
+  /** Key of that Work Item, or null for one without a key; checked together with `expectedCreatedAt`. */
+  expectedKey: string | null
 }
 
 /** One hand-off of a Work Item to a GitHub Actions agent. */
@@ -193,18 +201,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *
  * @param value - Parsed JSON body.
  * @returns The request.
- * @throws TypeError when the body is not `{ repositoryId }` with a GitHub repository ID.
+ * @throws TypeError when the body is not `{ repositoryId, expectedCreatedAt, expectedKey }` with a GitHub
+ *   repository ID, a canonical UTC time, and a Work Item key or null.
  */
 export function parseCreateAgentRunDispatchRequest(value: unknown): CreateAgentRunDispatchRequest {
   if (!isRecord(value)) throw new TypeError('A dispatch body is required.')
-  const unknownField = Object.keys(value).find((key) => key !== 'repositoryId')
+  const unknownField = Object.keys(value).find((key) => !dispatchRequestFields.has(key))
   if (unknownField !== undefined) throw new TypeError(`The dispatch does not accept field "${unknownField}".`)
-  const repositoryId = value.repositoryId
+  const { expectedCreatedAt, expectedKey, repositoryId } = value
   if (typeof repositoryId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(repositoryId)) {
     throw new TypeError('repositoryId must be a GitHub repository ID.')
   }
-  return { repositoryId }
+  if (
+    typeof expectedCreatedAt !== 'string' || expectedCreatedAt.length > 32 ||
+    !Number.isFinite(Date.parse(expectedCreatedAt)) || new Date(expectedCreatedAt).toISOString() !== expectedCreatedAt
+  ) {
+    throw new TypeError('expectedCreatedAt must be the UTC ISO 8601 creation time of the Work Item.')
+  }
+  if (expectedKey !== null && (typeof expectedKey !== 'string' || !WORK_ITEM_KEY_PATTERN.test(expectedKey))) {
+    throw new TypeError('expectedKey must be the key of the Work Item, or null for one without a key.')
+  }
+  return { repositoryId, expectedCreatedAt, expectedKey }
 }
+
+/** Fields a dispatch request may carry. */
+const dispatchRequestFields = new Set(['repositoryId', 'expectedCreatedAt', 'expectedKey'])
+
+/** Shape of a Work Item key the dispatch request accepts, matching what a start accepts. */
+const WORK_ITEM_KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/u
 
 /**
  * Parses the body of an exchange request.

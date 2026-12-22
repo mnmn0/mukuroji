@@ -48,12 +48,16 @@ export type DispatchWorkItemToAgentInput = {
   teamId: string
   /** Work Item ID. */
   workItemId: string
+  /** Creation time of the Work Item the screen shows; the server refuses another one created under the ID since. */
+  workItemCreatedAt: string
+  /** Key of the Work Item the screen shows, or null for one without a key. */
+  workItemKey: string | null
   /** Reads the dispatch options again, so the action shows the state the hand-off left. */
   refreshOptions: () => Promise<unknown>
 }
 
 /** Codes with which the server refuses a hand-off because something it checked has changed. */
-const changedCodes = new Set(['AgentDispatchBlocked', 'AgentDispatchRepositoryNotLinked'])
+const changedCodes = new Set(['AgentDispatchBlocked', 'AgentDispatchRepositoryNotLinked', 'AgentDispatchWorkItemChanged'])
 
 /**
  * Reports whether the server answered the request, so a retry needs a new Idempotency-Key. GitHub's
@@ -96,7 +100,7 @@ function readDispatchFailure(error: unknown): AgentRunDispatchFailure {
  */
 export async function dispatchWorkItemToAgent(
   runner: MutationRequestRunner,
-  { accessToken, refreshOptions, teamId, workItemId }: DispatchWorkItemToAgentInput,
+  { accessToken, refreshOptions, teamId, workItemCreatedAt, workItemId, workItemKey }: DispatchWorkItemToAgentInput,
   repositoryId: string,
 ): Promise<AgentRunDispatchOutcome> {
   if (!accessToken) return { status: 'failed', reason: 'failed' }
@@ -104,7 +108,11 @@ export async function dispatchWorkItemToAgent(
     const { actionsUrl, dispatch } = await runner.run(
       `agent-run:dispatch:${teamId}:${workItemId}`,
       repositoryId,
-      (context) => createAgentRunDispatch(accessToken, teamId, workItemId, repositoryId, context),
+      (context) => createAgentRunDispatch(
+        accessToken, teamId, workItemId,
+        { repositoryId, expectedCreatedAt: workItemCreatedAt, expectedKey: workItemKey },
+        context,
+      ),
       (error) => !isDefinitiveAnswer(error),
     )
     return { status: 'dispatched', repository: dispatch.repository, actionsUrl }
@@ -125,9 +133,11 @@ export async function dispatchWorkItemToAgent(
  */
 export function useDispatchWorkItemToAgent(input: DispatchWorkItemToAgentInput): (repositoryId: string) => Promise<AgentRunDispatchOutcome> {
   const runner = useMemo(() => createMutationRequestRunner(), [])
-  const { accessToken, refreshOptions, teamId, workItemId } = input
+  const { accessToken, refreshOptions, teamId, workItemCreatedAt, workItemId, workItemKey } = input
   return useCallback(
-    (repositoryId: string) => dispatchWorkItemToAgent(runner, { accessToken, refreshOptions, teamId, workItemId }, repositoryId),
-    [accessToken, refreshOptions, runner, teamId, workItemId],
+    (repositoryId: string) => dispatchWorkItemToAgent(
+      runner, { accessToken, refreshOptions, teamId, workItemCreatedAt, workItemId, workItemKey }, repositoryId,
+    ),
+    [accessToken, refreshOptions, runner, teamId, workItemCreatedAt, workItemId, workItemKey],
   )
 }

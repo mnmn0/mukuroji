@@ -307,9 +307,15 @@ export function createMultiTeamAgentTasks(teams: readonly TeamWorkItemApi[], sco
       if (nextTeam) return { ...rest, hasMore: true, nextCursor: encodeCursor({ teamId: nextTeam.teamId }) }
       return { ...rest, hasMore: false }
     },
-    /** Reads a task from the Team that holds it. */
-    async get(id: string) {
-      return (await teamForTask(id)).tasks.get(id)
+    /**
+     * Reads a task from the Team that holds it.
+     *
+     * @param id - Task ID.
+     * @param handed - Creation time and key of the task the agent was handed, when it was handed one.
+     * @returns The task and its details.
+     */
+    async get(id: string, handed?: HandedTaskGeneration) {
+      return (await teamForTask(id)).tasks.get(id, handed)
     },
     /**
      * Selects across Teams: an active run first, then resume, then new work. Within the same action

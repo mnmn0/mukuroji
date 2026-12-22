@@ -5,6 +5,7 @@ import {
   parseCreateAgentRunDispatchRequest,
   type AgentRunDispatchOptionsResponse,
   type AgentRunDispatchRepository,
+  type CreateAgentRunDispatchRequest,
   type CreateAgentRunDispatchResponse,
   type ProjectAgentPolicy,
 } from '@mukuroji/contracts'
@@ -15,15 +16,18 @@ import {
   AgentRunError,
   createAgentDispatch,
   createAgentDispatchBlockedError,
+  createAgentDispatchWorkItemChangedError,
   decideAgentDispatchBlock,
   deriveAgentDispatchId,
   isAgentDispatchPending,
+  isSameWorkItemGeneration,
   isWorkItemReadyForAgentRun,
   toAgentRunDispatch,
   type AgentDispatchFacts,
   type AgentRunTransactItem,
   type ResolvedAgentSettings,
   type StoredAgentDispatch,
+  type WorkItemGeneration,
 } from '../../modules/agent-runs'
 import {
   createAuditEventId,
@@ -272,6 +276,11 @@ export async function createWebAgentRunDispatch(
   const blockedReason = decideAgentDispatchBlock(context.facts)
   let link: GitHubRepositoryLinkRecord
   try {
+    // The assignee chose the Work Item the screen showed; another one created since under the same
+    // ID is not handed off, even when it would pass every other check.
+    if (!isSameWorkItemGeneration(readWorkItemGeneration(detail.issue), readRequestedGeneration(request))) {
+      throw createAgentDispatchWorkItemChangedError()
+    }
     if (blockedReason !== undefined) throw createAgentDispatchBlockedError(blockedReason)
     link = requireDispatchLink(context, request.repositoryId)
   } catch (error) {
@@ -371,6 +380,16 @@ export async function createWebAgentRunDispatch(
   }
   const repository = await sendAgentDispatch(dispatch, origin, sendBefore, auditContext)
   return toDispatchResponse(await confirmAgentDispatchSent(dispatch, repository, auditContext))
+}
+
+/**
+ * Reads the Work Item generation a dispatch request names: the one the assignee's screen showed.
+ *
+ * @param request - Validated dispatch request.
+ * @returns Its creation time and key.
+ */
+function readRequestedGeneration(request: CreateAgentRunDispatchRequest): WorkItemGeneration {
+  return { createdAt: request.expectedCreatedAt, ...(request.expectedKey === null ? {} : { key: request.expectedKey }) }
 }
 
 /**

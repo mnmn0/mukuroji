@@ -361,6 +361,27 @@ describe('agent task lifecycle', () => {
     expect(inputs).toEqual([expect.objectContaining({ expectedCreatedAt: '2026-09-01T00:00:00.000Z', expectedKey: 'ONE-1' })])
   })
 
+  test('reads a handed task only while it is the one created at the handed time (ADR 0147)', async () => {
+    const { service, api } = fixture([task('one', { key: 'ONE-1' })])
+    const detailReads: string[] = []
+    const acceptanceCriteria = api.acceptanceCriteria.bind(api)
+    api.acceptanceCriteria = async (id) => {
+      detailReads.push(id)
+      return acceptanceCriteria(id)
+    }
+    for (const handed of [
+      { createdAt: '2020-01-01T00:00:00.000Z', key: 'ONE-1' },
+      { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-999' },
+      { createdAt: '2026-09-01T00:00:00.000Z', key: null },
+    ]) {
+      await expect(service.get('one', handed)).rejects.toMatchObject({ code: 'conflict' })
+    }
+    // Nothing about another task under the ID was read for the agent.
+    expect(detailReads).toEqual([])
+    expect(await service.get('one', { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-1' })).toMatchObject({ task: { id: 'one', key: 'ONE-1' } })
+    expect(detailReads).toEqual(['one'])
+  })
+
   test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {
     const settings = fixture().api.agentSettings
     let costLimitedWorkItemIds: string[] = []

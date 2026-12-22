@@ -219,7 +219,7 @@ describe('GitHub agent token exchange', () => {
     const dispatched = await app.request('http://localhost/api/teams/core-team/work-items/task-1/agent-runs/dispatches', {
       method: 'POST',
       headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json', 'Idempotency-Key': 'key-1' },
-      body: JSON.stringify({ repositoryId: '42' }),
+      body: JSON.stringify({ repositoryId: '42', expectedCreatedAt: '2026-06-08T00:00:00.000Z', expectedKey: 'CORE-1' }),
     })
     expect(dispatched.status).toBe(201)
     const { dispatch } = await dispatched.json() as { dispatch: { dispatchId: string } }

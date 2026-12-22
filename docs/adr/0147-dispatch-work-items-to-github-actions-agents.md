@@ -87,7 +87,11 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
      `work-items.write` から導く Project の member 権限（Project の Work Item はその Project、Project のない Work Item は Team の
      `teams.write` か Team のどれかの Project）と同じ条件で判定する。予約の transaction は、Project のない Work Item でも
      認可に使った Project の member 行（Enterprise の権限なら CONTROL の版）を条件に入れ、commit 前に外された権限では送らない。
-   - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId }`、`Idempotency-Key` 必須。
+   - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId, expectedCreatedAt, expectedKey }`、
+     `Idempotency-Key` 必須。`expectedCreatedAt`・`expectedKey`（key のない Work Item は `null`）は assignee の画面が表示している
+     Work Item の作成時刻と key で、server が読んだ Work Item と違えば（画面を開いた後に同じ ID で作り直されていれば）
+     `409 AgentDispatchWorkItemChanged` で断り、予約しない。担当者が見ていない Work Item を渡さないためで、予約の transaction は
+     読んだ作成時刻と key で fence するので、判定から commit までに作り直されても同じである。
      Work Item の member 権限を求め、同じ判定で断る（`409 AgentDispatchBlocked` と `blockedReason`）。応答は `201`
      `{ dispatch: { dispatchId, repository, state, createdAt }, actionsUrl }`。
    Enterprise の権限は `work-items.read` / `work-items.write`。Software factory を外した deploy では既存の gate が `503` で断る。
@@ -185,7 +189,8 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       Project（`workItemProjectId`、なければ省く）も記録し、交換で読んだ Project と違えば（移った・なくなった・付いた）同じく
       `not-assignee` にする。
     - 交換の後の変更は、agent の着手で止める。交換の応答は Work Item の作成時刻と、key の書き込みを fence した revision を
-      返す。workflow 例の agent は `get_task` の key と作成時刻がそれと違えば着手せず、`start_task` に交換の revision
+      返す。workflow 例の agent は `get_task` に交換の作成時刻と key（`expectedCreatedAt`・`expectedKey`）を渡し、MCP はその ID の
+      Work Item が違えば中身を返さずに `conflict` にするので、作り直された別の Work Item の本文や受け入れ条件は agent に渡らない。agent はそのとき着手せずに止まる。同じなら `start_task` に交換の revision
       （`expectedRevision`）と作成時刻・key（`expectedCreatedAt`・`expectedKey`、key がなければ `null`）を渡す。着手の transaction は読んだ revision と世代で
       fence されるので、交換の後に Project の移動などで revision が進めば、また同じ ID で作り直されていれば `conflict` で
       着手しない。着手を断られた agent は `report_progress` を呼ばず job の log に理由を出して止まる（Run のない報告は今の

@@ -809,9 +809,11 @@ audit の読み取りにも失敗していた要求は、何も記録せずに�
 
 Web はタスク詳細の **エージェントへ引き継ぐ** に **GitHub の agent に渡す** を置く。`softwareFactoryEnabled` の deploy だけが
 `dispatch-options` を読み、`github-app-not-configured` なら欄を出さない。ほかの理由ではボタンを無効にして理由を出し、
-候補が複数なら repository を選ばせる。送信は Web の mutation runner が `Idempotency-Key` を作り、server が答えた失敗は
-key を捨てる。通信が切れたか 5xx（GitHub の拒否・到達不能を除く）で答えが分からないときは key を残し、**同じ依頼を送り直す**
-だけを出す。`dispatch-options` を読み直すと、届いていた依頼の claim で `dispatch-pending` になってボタンが無効になるため、
+候補が複数なら repository を選ばせる。送信は表示している Work Item の作成時刻と key を一緒に送り、画面を開いた後に同じ ID で
+作り直された Work Item には渡さない（`409 AgentDispatchWorkItemChanged`）。送信は Web の mutation runner が `Idempotency-Key` を作り、
+server が答えた失敗は key を捨てる。ただし `409 AgentDispatchConflict`（同じ依頼がまだ GitHub に向かっているか、結果を記録できて
+いない）は答えではないので key を残す。通信が切れたか 5xx（GitHub の拒否・到達不能を除く）で答えが分からないときも key を残し、
+**同じ依頼を送り直す** だけを出す。`dispatch-options` を読み直すと、届いていた依頼の claim で `dispatch-pending` になってボタンが無効になるため、
 送り直しは options に関わらず同じ repository と key で送り、server は記録済みの dispatch を返す。成功すると `actionsUrl`
 へのリンクを出し、`dispatch-options` を読み直して `dispatch-pending` を表示する。利用者の手順は [coding agent 利用者ガイド](guide/coding-agent.md#github-actions-の-agent-に渡す)。
 
@@ -829,8 +831,8 @@ workflow は利用者が repository に置く。例は [`docs/examples/github-ag
    作成時刻・revision は `client_payload` ではなく交換の応答 `workItem` から取る。
 4. `anthropics/claude-code-action@v1` に MCP の設定と prompt を渡す。dispatch は installation token で送るので run の
    actor は App の bot で、action は `allowed_bots` にない bot の run を断る。そのため `allowed_bots` に
-   `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task`（key と作成時刻が交換の応答と違えば、同じ ID で作り直された
-   別の Work Item なので着手しない）→ `start_task`（`expectedRevision` は交換の応答の `revision`、`expectedCreatedAt`・`expectedKey` は
+   `MUKUROJI_GITHUB_APP_BOT` だけを渡す。prompt は `get_task`（交換の応答の作成時刻と key を `expectedCreatedAt`・`expectedKey` に渡す。同じ ID で作り直された
+   別の Work Item なら MCP が中身を返さずに `conflict` にし、agent は着手しない）→ `start_task`（`expectedRevision` は交換の応答の `revision`、`expectedCreatedAt`・`expectedKey` は
    交換の応答の `createdAt`・`key`（なければ `null`）。交換の後に Work Item が変われば、また同じ ID で作り直されていれば、着手の transaction が
    `conflict` で断る。着手を断られた agent は `report_progress` を呼ばず、job の log に理由を出して止まる。`report_progress` は Run なしでは今の Work Item を読み直して書くので、作り直された別の Work Item に古い依頼の報告を残さないため）→ branch と pull request（title に key）→
    満たした受け入れ条件に `update_task` で印を付ける（完了 Gate が受け入れ条件を求める Team でも完了できる）→
@@ -881,7 +883,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /api/teams/{teamId}/agent-settings` / `PUT ...` | Agent settings の取得と、Team manager による `revision` CAS 付き更新。保存ごとに `Idempotency-Key` 由来の key の receipt row（`agent-settings-mutation#<key hash>`）を同じ transaction で書き、応答を失った同じ key と同じ値の再送は revision 不一致でも receipt の設定を返す。一度確定した key は、後で別の key の保存があっても、別の値や別の revision で再利用すると `409` にする。 |
 | `GET /api/teams/{teamId}/projects/{projectId}/agent-policy` / `PUT ...` | Project ごとの agent runtime policy の取得と、Project manager による `revision` CAS 付き更新（ADR 0137）。応答には閲覧者が保存できるかどうか（`canEdit`）を付ける。保存ごとに `Idempotency-Key` 由来の receipt row（`project-agent-policy-mutation#<key hash>`）を同じ transaction で書き、同じ key と同じ値の再送は revision 不一致でも receipt の policy を返す。 |
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatch-options` | Work Item を GitHub Actions の agent に渡せるか（ADR 0147）。Work Item の viewer に `available`、渡せない最初の理由 `blockedReason`、候補の repository を返す。 |
-| `POST /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatches` | Work Item の assignee が repository を選んで渡す。body は `repositoryId`、`Idempotency-Key` 必須。応答は `201` の `dispatch` と `actionsUrl`。同じ key の再送は記録済みの dispatch を返し、GitHub に送り直さない。 |
+| `POST /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatches` | Work Item の assignee が repository を選んで渡す。body は `repositoryId` と、画面が表示している Work Item の `expectedCreatedAt`・`expectedKey`（key がなければ `null`）、`Idempotency-Key` 必須。画面を開いた後に同じ ID で作り直された Work Item は `409 AgentDispatchWorkItemChanged` で断り、予約しない。応答は `201` の `dispatch` と `actionsUrl`。同じ key の再送は記録済みの dispatch を返し、GitHub に送り直さない。 |
 | `POST /api/integrations/github/agent-token` | Cognito を使わない公開 endpoint。渡された workflow が Actions の OIDC token（`Authorization: Bearer`）と `{ teamId, dispatchId }` を、dispatcher の個人 API key と MCP の設定に 1 回だけ引き換える（[GitHub Actions の agent への受け渡し](#github-actions-の-agent-への受け渡し)）。 |
 | `GET /api/workspace/agent-defaults` / `PUT ...` | Workspace 管理者（`workspace.manage`）だけが読み書きする Workspace の Agent 既定値（ADR 0099）。`revision` の CAS と receipt は Team 設定と同じ。まだ保存していない Team（revision 0）は lease、take over、受け入れ条件の必須化をここから取り、brief のない Team は既定 brief を agent に渡す。Team 設定の応答は既定 brief を `workspaceBrief` として返す。 |
 

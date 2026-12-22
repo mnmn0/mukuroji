@@ -68,6 +68,7 @@ const AGENT_DISPATCH_STATUS_BY_CODE = {
   IdempotencyKeyExpired: 409,
   AgentDispatchBlocked: 409,
   AgentDispatchRepositoryNotLinked: 409,
+  AgentDispatchWorkItemChanged: 409,
   AgentDispatchFailed: 409,
   AgentDispatchConflict: 409,
   AgentDispatchGitHubRejected: 502,

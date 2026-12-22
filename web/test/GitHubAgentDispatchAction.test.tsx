@@ -15,6 +15,8 @@ import { referoTaskFixtures } from '../src/tasks/fixtures'
 const t = createTranslator('en')
 const originalFetch = globalThis.fetch
 const dispatchId = `dsp_${'a'.repeat(32)}`
+/** Dispatch request for the Work Item `task-1` as the screen shows it. */
+const dispatchRequest = { repositoryId: '100200300', expectedCreatedAt: '2026-12-01T00:00:00.000Z', expectedKey: 'CORE-1' }
 const created = {
   dispatch: { dispatchId, repository: 'acme/onboarding-web', state: 'dispatched', createdAt: '2026-12-15T01:00:00.000Z' },
   actionsUrl: 'https://github.com/acme/onboarding-web/actions',
@@ -100,12 +102,12 @@ describe('GitHub agent dispatch API', () => {
       { status: 201, body: { ...created, actionsUrl: 'javascript:alert(1)' } },
     )
     const context = { idempotencyKey: 'key-1', correlationId: 'correlation-1' }
-    expect(await createAgentRunDispatch('token', 'core', 'task-1', '100200300', context)).toEqual(created)
+    expect(await createAgentRunDispatch('token', 'core', 'task-1', dispatchRequest, context)).toEqual(created)
     expect(requests[0]?.url).toEndWith('/teams/core/work-items/task-1/agent-runs/dispatches')
     expect(requests[0]?.init?.method).toBe('POST')
-    expect(requests[0]?.init?.body).toBe(JSON.stringify({ repositoryId: '100200300' }))
+    expect(requests[0]?.init?.body).toBe(JSON.stringify(dispatchRequest))
     expect(new Headers(requests[0]?.init?.headers).get('Idempotency-Key')).toBe('key-1')
-    await expect(createAgentRunDispatch('token', 'core', 'task-1', '100200300', context)).rejects.toMatchObject({ status: 502 })
+    await expect(createAgentRunDispatch('token', 'core', 'task-1', dispatchRequest, context)).rejects.toMatchObject({ status: 502 })
   })
 })
 
@@ -119,7 +121,7 @@ describe('dispatchWorkItemToAgent', () => {
     const refreshes = { count: 0 }
     return {
       refreshes,
-      input: { accessToken: 'token', teamId: 'core', workItemId: 'task-1', refreshOptions: async () => { refreshes.count += 1 } },
+      input: { accessToken: 'token', teamId: 'core', workItemId: 'task-1', workItemCreatedAt: '2026-12-01T00:00:00.000Z', workItemKey: 'CORE-1', refreshOptions: async () => { refreshes.count += 1 } },
     }
   }
 
@@ -139,7 +141,7 @@ describe('dispatchWorkItemToAgent', () => {
     const keys = requests.map((request) => new Headers(request.init?.headers).get('Idempotency-Key'))
     expect(keys[0]).toBeTruthy()
     expect(keys).toEqual([keys[0], keys[0], keys[0]])
-    expect(requests.map((request) => request.init?.body)).toEqual(Array(3).fill(JSON.stringify({ repositoryId: '100200300' })))
+    expect(requests.map((request) => request.init?.body)).toEqual(Array(3).fill(JSON.stringify(dispatchRequest)))
     expect(refreshes.count).toBe(3)
   })
 
@@ -178,19 +180,23 @@ describe('dispatchWorkItemToAgent', () => {
       { status: 503, body: { code: 'AgentDispatchGitHubUnavailable', message: 'Unavailable.' } },
       { status: 409, body: { code: 'AgentDispatchBlocked', message: 'Blocked.', blockedReason: 'dispatch-pending' } },
       { status: 409, body: { code: 'AgentDispatchFailed', message: 'Failed.' } },
+      { status: 409, body: { code: 'AgentDispatchWorkItemChanged', message: 'Created again.' } },
     )
     const runner = createMutationRequestRunner()
     const { input } = createInput()
     const reasons = []
-    for (let index = 0; index < 4; index += 1) reasons.push(await dispatchWorkItemToAgent(runner, input, '100200300'))
+    for (let index = 0; index < 5; index += 1) reasons.push(await dispatchWorkItemToAgent(runner, input, '100200300'))
     expect(reasons).toEqual([
       { status: 'failed', reason: 'github-rejected' },
       { status: 'failed', reason: 'github-unavailable' },
       { status: 'failed', reason: 'changed' },
       { status: 'failed', reason: 'failed' },
+      { status: 'failed', reason: 'changed' },
     ])
     const keys = new Set(requests.map((request) => new Headers(request.init?.headers).get('Idempotency-Key')))
-    expect(keys.size).toBe(4)
+    expect(keys.size).toBe(5)
+    // Each request names the Work Item the screen showed.
+    expect(requests.every((request) => request.init?.body === JSON.stringify(dispatchRequest))).toBe(true)
   })
 })
 

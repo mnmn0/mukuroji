@@ -551,8 +551,14 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
       const page = await api.list(filters(input), cursor, limit)
       return { ...page, items: page.items.map(inScope) }
     },
-    /** Returns canonical details, acceptance criteria, effort, actual dates, hierarchy, completion Gate, dependency readiness, and the task's active run. */
-    async get(id: string) {
+    /**
+     * Returns canonical details, acceptance criteria, effort, actual dates, hierarchy, completion Gate, dependency readiness, and the task's active run.
+     *
+     * @param id - Task ID.
+     * @param handed - Creation time and key (null without one) of the task the agent was handed; another task under the ID is refused before its details are read.
+     * @returns The task and its details.
+     */
+    async get(id: string, handed?: HandedTaskGeneration) {
       // Keys are never reused, so the same key before and after the task read means the task read
       // saw that Work Item, even when another one was created under the same ID at the same instant.
       const before = await api.taskKey(id)
@@ -562,6 +568,11 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
         throw new AgentTaskError('conflict', 'The task was replaced while it was read. Read it again.', true)
       }
       const task = found?.key === undefined ? scoped : { ...scoped, key: found.key }
+      // A task created again under the handed ID is not the one handed off: none of its text, criteria,
+      // Documents, or files reach the agent.
+      if (handed !== undefined && (task.createdAt !== handed.createdAt || (task.key ?? null) !== handed.key)) {
+        throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not work on it.')
+      }
       // The claim is read directly, so a run started moments ago or before a restart is found.
       const own = await claimedRun(id, true)
       const holder = own ?? await claimedRun(id, false)

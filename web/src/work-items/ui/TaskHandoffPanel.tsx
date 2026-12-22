@@ -79,6 +79,9 @@ export function TaskHandoffPanel({ accessToken, onMoveToStatus, ...props }: Task
     refreshOptions: dispatchOptions.mutate,
     teamId: task.teamId,
     workItemId: task.id,
+    // The hand-off names the Work Item this screen shows, not whatever the ID names when it arrives.
+    workItemCreatedAt: task.createdAt,
+    workItemKey: task.key ?? null,
   })
   const dispatchOptionsState = toGitHubAgentDispatchOptionsState(dispatchOptions.data, dispatchOptions.error, dispatchOptions.isLoading)
   const brief = createTaskHandoffBrief({ ...props, agentRuns, documents })

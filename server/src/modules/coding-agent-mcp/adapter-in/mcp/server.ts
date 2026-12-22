@@ -19,9 +19,11 @@ const revision = z.number().int().positive().describe('Revision read from the ta
 const pageFields = { cursor: z.string().min(1).max(16384).optional(), limit: z.number().int().min(1).max(100).default(20) }
 const selectionFields = { assignedProjectId: id.optional(), workItemTypeId: id.optional() }
 const expectedCreatedAt = z.string().max(32).optional()
-  .describe('createdAt of the task you were handed, when you were given one; pass expectedKey with it. The start fails with conflict if the task under this ID is another one created again since.')
+  .describe('createdAt of the task you were handed, when you were given one; pass expectedKey with it. The tool fails with conflict, without the task\'s content, if the task under this ID is another one created again since.')
 const expectedKey = z.string().max(128).nullable().optional()
   .describe('Key of the task you were handed (null when it had none), together with expectedCreatedAt.')
+/** Optional fields that bind a read or a start to the task an agent was handed. */
+const handedFields = { expectedCreatedAt, expectedKey }
 
 /**
  * Reads the generation a start is bound to from the tool input.
@@ -127,7 +129,7 @@ export function createCodingAgentMcpServer(
     description: 'List visible tasks with canonical statuses and revisions. Follow nextCursor even when items is empty. Use assigneeUserId to restrict ownership.',
     inputSchema: z.object({ ...selectionFields, ...pageFields, assigneeUserId: id.optional(), workflowStatusId: id.optional() }), annotations: readAnnotations,
   }, ({ cursor, limit, ...filters }) => result(() => tasks.list(filters, cursor, limit)))
-  server.registerTool('get_task', { description: 'Read a task with its acceptance criteria, effort, actual start and end dates, place in the Work Item tree (parent, children, WBS number), the first page of linked Documents you can view, your blocker and handoff questions with the answers people gave, and the attached files you can download, and the Team completion Gate conditions with whether the task meets them; count unfinished or inaccessible blockers, and show its active Agent Run and whether this instance holds it.', inputSchema: z.object({ taskId: id }), annotations: readAnnotations }, ({ taskId }) => result(() => tasks.get(taskId)))
+  server.registerTool('get_task', { description: 'Read a task with its acceptance criteria, effort, actual start and end dates, place in the Work Item tree (parent, children, WBS number), the first page of linked Documents you can view, your blocker and handoff questions with the answers people gave, and the attached files you can download, and the Team completion Gate conditions with whether the task meets them; count unfinished or inaccessible blockers, and show its active Agent Run and whether this instance holds it.', inputSchema: z.object({ taskId: id, ...handedFields }), annotations: readAnnotations }, ({ taskId, expectedCreatedAt, expectedKey }) => result(() => tasks.get(taskId, readHandedGeneration(expectedCreatedAt, expectedKey))))
   server.registerTool('get_next_task', { description: 'Find assigned work: report this instance\'s active runs first, then, when the Team chose resumable statuses, a started task in one of them whose newest run was paused or sent back for resume_task, otherwise select a ready backlog/todo task without an active run by priority, due date, and age. Lists other instances\' runs and skipped candidates. Does not claim work or authorize taking over existing work.', inputSchema: z.object(selectionFields), annotations: readAnnotations }, (input) => result(() => tasks.next(input)))
   server.registerTool('get_work_status', { description: 'Count assigned backlog, unstarted, started, completed, and canceled tasks; list work in progress. This reports task state, not agent process liveness.', inputSchema: z.object(selectionFields), annotations: readAnnotations }, (input) => result(() => tasks.status(input)))
   server.registerTool('list_task_documents', {

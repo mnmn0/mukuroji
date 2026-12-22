@@ -259,6 +259,7 @@ export type AgentDispatchErrorCode =
   | 'IdempotencyKeyExpired'
   | 'AgentDispatchBlocked'
   | 'AgentDispatchRepositoryNotLinked'
+  | 'AgentDispatchWorkItemChanged'
   | 'AgentDispatchFailed'
   | 'AgentDispatchConflict'
   | 'AgentDispatchGitHubRejected'
@@ -305,6 +306,19 @@ export function createAgentDispatchBlockedError(reason: AgentRunDispatchBlockedR
   return new AgentDispatchError('AgentDispatchBlocked', `The Work Item cannot be handed to an agent now (${reason}).`, {
     blockedReason: reason,
   })
+}
+
+/**
+ * Builds the refusal of a dispatch whose Work Item is no longer the one the assignee chose: the ID
+ * now names a Work Item created again after the screen read it.
+ *
+ * @returns Conflict error.
+ */
+export function createAgentDispatchWorkItemChangedError(): AgentDispatchError {
+  return new AgentDispatchError(
+    'AgentDispatchWorkItemChanged',
+    'The Work Item was created again under the same ID after it was shown; read it again before handing it off.',
+  )
 }
 
 /**
