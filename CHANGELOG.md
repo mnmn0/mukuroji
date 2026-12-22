@@ -24,6 +24,7 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Added
 
+- `get_task` に任意の `expectedProjectId`（渡されたときのタスクの Project、なければ `null`。`expectedCreatedAt`・`expectedKey` と一緒に渡す）を足しました。渡すと、タスクがその後で別の Project へ移っていれば中身を返さずに `conflict` にします。GitHub Actions に渡した Work Item の workflow 例が使います（#931、ADR 0147）。
 - `get_task`・`start_task` と Public API の `POST /api/v1/work-items/{workItemId}/agent-runs` に任意の `expectedCreatedAt` と `expectedKey`（key のない Work Item は `null`、2 つは一緒に渡す）を足しました。渡すと、その ID の Work Item が渡されたときと同じ作成時刻・key のものでなければ（同じ ID で作り直された別の Work Item なら）`conflict`（`409 WorkItemRevisionConflict`）で着手しません。server は着手の transaction を読んだ作成時刻と key で fence します。`get_task` は違う Work Item の中身を返さずに `conflict` にします。GitHub Actions に渡した Work Item の workflow 例が使います（#931、ADR 0147）。
 - `get_task`・`get_next_task` のタスクに `origin`（本文の出どころ。`member`、社外の依頼の `external-request`、ほかの仕組みからの写しの
   `imported`。社外の 2 種類は受付の channel か連携先の `connector` を `channel` に、人が確かめた記録を `review` に持つ）を追加しました。

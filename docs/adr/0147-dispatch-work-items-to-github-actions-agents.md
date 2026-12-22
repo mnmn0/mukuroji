@@ -195,6 +195,9 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       fence されるので、交換の後に Project の移動などで revision が進めば、また同じ ID で作り直されていれば `conflict` で
       着手しない。着手を断られた agent は `report_progress` を呼ばず job の log に理由を出して止まる（Run のない報告は今の
       Work Item を読み直して書くので、作り直された別の Work Item に古い依頼の報告を残さない）。MCP は交換で読んだ Project に絞られる。
+      交換で Project のなかった Work Item では MCP は Project に絞られないので、agent は `get_task` に交換の Project
+      （`expectedProjectId`、なければ `null`）も渡し、MCP は交換の後で別の Project へ移ったタスクの中身を返さずに `conflict` にする。
+      着手しなかった agent は理由を `.mukuroji-not-started` に書き、workflow 例の最後の step がそれを見て job を失敗にする。
     - key の `api-key.created` の audit event は、交換の `agent-run.dispatch-exchanged` と同じ correlation ID を持つ。
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
       Workspace の policy、Work Item の revision と世代（作成時刻と key。ADR 0149）、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。

@@ -311,7 +311,7 @@ export function createMultiTeamAgentTasks(teams: readonly TeamWorkItemApi[], sco
      * Reads a task from the Team that holds it.
      *
      * @param id - Task ID.
-     * @param handed - Creation time and key of the task the agent was handed, when it was handed one.
+     * @param handed - Creation time, key, and optionally Project of the task the agent was handed, when it was handed one.
      * @returns The task and its details.
      */
     async get(id: string, handed?: HandedTaskGeneration) {

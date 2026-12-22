@@ -24,6 +24,8 @@ const expectedKey = z.string().max(128).nullable().optional()
   .describe('Key of the task you were handed (null when it had none), together with expectedCreatedAt.')
 /** Optional fields that bind a read or a start to the task an agent was handed. */
 const handedFields = { expectedCreatedAt, expectedKey }
+const expectedProjectId = z.string().max(256).nullable().optional()
+  .describe('Project of the task you were handed (null when it had none), together with expectedCreatedAt and expectedKey. The tool fails with conflict, without the task\'s content, if the task is now in another Project.')
 
 /**
  * Reads the generation a start is bound to from the tool input.
@@ -39,6 +41,24 @@ function readHandedGeneration(createdAt: unknown, key: unknown): HandedTaskGener
     throw new AgentTaskError('validation_failed', 'Pass expectedCreatedAt and expectedKey together.')
   }
   return { createdAt, key }
+}
+
+/**
+ * Reads the task a read is bound to: its generation and, when given, its Project at the hand-off.
+ *
+ * @param createdAt - expectedCreatedAt as given.
+ * @param key - expectedKey as given.
+ * @param projectId - expectedProjectId as given.
+ * @returns The handed task, or undefined when none of them is given.
+ * @throws AgentTaskError when expectedProjectId comes without the generation, or only part of the generation is given.
+ */
+function readHandedTask(createdAt: unknown, key: unknown, projectId: unknown): HandedTaskGeneration | undefined {
+  const generation = readHandedGeneration(createdAt, key)
+  if (projectId === undefined) return generation
+  if (generation === undefined || (projectId !== null && typeof projectId !== 'string')) {
+    throw new AgentTaskError('validation_failed', 'Pass expectedProjectId with expectedCreatedAt and expectedKey.')
+  }
+  return { ...generation, projectId }
 }
 const runId = z.string().regex(/^run_[0-9a-f-]{36}$/u).describe('Run ID returned by start_task, resume_task, or get_next_task ownRuns.')
 const effortMinutes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
@@ -129,7 +149,7 @@ export function createCodingAgentMcpServer(
     description: 'List visible tasks with canonical statuses and revisions. Follow nextCursor even when items is empty. Use assigneeUserId to restrict ownership.',
     inputSchema: z.object({ ...selectionFields, ...pageFields, assigneeUserId: id.optional(), workflowStatusId: id.optional() }), annotations: readAnnotations,
   }, ({ cursor, limit, ...filters }) => result(() => tasks.list(filters, cursor, limit)))
-  server.registerTool('get_task', { description: 'Read a task with its acceptance criteria, effort, actual start and end dates, place in the Work Item tree (parent, children, WBS number), the first page of linked Documents you can view, your blocker and handoff questions with the answers people gave, and the attached files you can download, and the Team completion Gate conditions with whether the task meets them; count unfinished or inaccessible blockers, and show its active Agent Run and whether this instance holds it.', inputSchema: z.object({ taskId: id, ...handedFields }), annotations: readAnnotations }, ({ taskId, expectedCreatedAt, expectedKey }) => result(() => tasks.get(taskId, readHandedGeneration(expectedCreatedAt, expectedKey))))
+  server.registerTool('get_task', { description: 'Read a task with its acceptance criteria, effort, actual start and end dates, place in the Work Item tree (parent, children, WBS number), the first page of linked Documents you can view, your blocker and handoff questions with the answers people gave, and the attached files you can download, and the Team completion Gate conditions with whether the task meets them; count unfinished or inaccessible blockers, and show its active Agent Run and whether this instance holds it.', inputSchema: z.object({ taskId: id, ...handedFields, expectedProjectId }), annotations: readAnnotations }, ({ taskId, expectedCreatedAt, expectedKey, expectedProjectId: projectId }) => result(() => tasks.get(taskId, readHandedTask(expectedCreatedAt, expectedKey, projectId))))
   server.registerTool('get_next_task', { description: 'Find assigned work: report this instance\'s active runs first, then, when the Team chose resumable statuses, a started task in one of them whose newest run was paused or sent back for resume_task, otherwise select a ready backlog/todo task without an active run by priority, due date, and age. Lists other instances\' runs and skipped candidates. Does not claim work or authorize taking over existing work.', inputSchema: z.object(selectionFields), annotations: readAnnotations }, (input) => result(() => tasks.next(input)))
   server.registerTool('get_work_status', { description: 'Count assigned backlog, unstarted, started, completed, and canceled tasks; list work in progress. This reports task state, not agent process liveness.', inputSchema: z.object(selectionFields), annotations: readAnnotations }, (input) => result(() => tasks.status(input)))
   server.registerTool('list_task_documents', {

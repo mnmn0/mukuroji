@@ -128,6 +128,13 @@ jobs:
           echo "MUKUROJI_WORK_ITEM_CREATED_AT=$work_item_created_at" >> "$GITHUB_ENV"
           echo "MUKUROJI_WORK_ITEM_REVISION=$work_item_revision" >> "$GITHUB_ENV"
           echo "MUKUROJI_WORK_ITEM_EXPECTED_KEY=$work_item_expected_key" >> "$GITHUB_ENV"
+          # get_task の expectedProjectId。引き換えたときのタスクの Project（なければ null）。引き換えた後で
+          # 別の Project へ移したタスクは、MCP を Project に絞っていなくても中身を読まずに止まる。
+          # jq -c は文字列を 1 行の JSON に escape するので、Project ID の文字にかかわらず GITHUB_ENV の 1 行に収まる。
+          work_item_project_id=$(jq -c '.mcp.projectId // null | if . == null or (type == "string" and length <= 256) then . else error("Unexpected Project ID.") end' <<<"$response")
+          echo "MUKUROJI_WORK_ITEM_PROJECT_ID=$work_item_project_id" >> "$GITHUB_ENV"
+          # agent が着手しなかったときに理由を書く file。commit されないよう git に無視させ、下の step で job を失敗にする。
+          echo "/.mukuroji-not-started" >> .git/info/exclude
 
       - uses: anthropics/claude-code-action@v1 # review it and pin a commit SHA
         with:
@@ -147,16 +154,19 @@ jobs:
 
             1. Call get_configuration, then get_task with taskId ${{ env.MUKUROJI_WORK_ITEM_ID }},
                expectedCreatedAt ${{ env.MUKUROJI_WORK_ITEM_CREATED_AT }}, and expectedKey
-               ${{ env.MUKUROJI_WORK_ITEM_EXPECTED_KEY }} (JSON: a string, or null). If it fails with conflict,
-               the ID now names a different task created after the hand-off: print that in this job's log and
-               stop without calling report_progress or writing anything to GitHub. Otherwise read its
+               ${{ env.MUKUROJI_WORK_ITEM_EXPECTED_KEY }} (JSON: a string, or null), and expectedProjectId
+               ${{ env.MUKUROJI_WORK_ITEM_PROJECT_ID }} (JSON: a string, or null). If it fails with conflict, the
+               ID now names a different task created after the hand-off, or the task moved to another Project:
+               print that in this job's log, write the reason to the file .mukuroji-not-started in the
+               repository root, and stop without calling report_progress or writing anything to GitHub. Otherwise read its
                description, acceptance criteria, related Documents, and answered questions. The task handed
                off has revision ${{ env.MUKUROJI_WORK_ITEM_REVISION }}.
             2. Call start_task with expectedRevision ${{ env.MUKUROJI_WORK_ITEM_REVISION }} (the revision handed
                off, even if get_task shows a newer one), expectedCreatedAt ${{ env.MUKUROJI_WORK_ITEM_CREATED_AT }},
                expectedKey ${{ env.MUKUROJI_WORK_ITEM_EXPECTED_KEY }} (JSON: a string, or null), a workflowStatusId of the started category from get_configuration, and a new UUID
                idempotencyKey. If it fails (for example conflict, not_ready, or runtime_not_allowed), print why
-               in this job's log and stop without calling report_progress or writing anything to GitHub: the
+               in this job's log, write it to the file .mukuroji-not-started in the repository root, and stop
+               without calling report_progress or writing anything to GitHub: the
                task changed after it was handed off (it may even be a different task under the same ID), and a
                person sees the failed job and hands it off again.
             3. Work on the branch agent/${{ env.MUKUROJI_WORK_ITEM_KEY }}. If it or an open pull request for it
@@ -176,3 +186,11 @@ jobs:
                "blocker" and finish_run with outcome "paused".
             8. Call finish_run with outcome "completed" after complete_task, "paused" after moving the task to
                review, or "failed" if you could not finish.
+
+      - name: Fail the job when the agent did not start the Work Item
+        run: |
+          # 着手しなかった agent も正常に終わるので、理由の file があれば job を失敗にする。理由は上の step の log にある。
+          if [ -e .mukuroji-not-started ]; then
+            echo "::error::The agent did not start the Work Item. Its reason is in the log of the previous step. Hand it off again from Mukuroji."
+            exit 1
+          fi

@@ -63,6 +63,8 @@ export type HandedTaskGeneration = {
   createdAt: string
   /** Key of the task, or null for a task without one. */
   key: string | null
+  /** For a read, the Project the task was in when handed (null for none); a task moved since is refused. */
+  projectId?: string | null
 }
 
 /** Why a candidate task was not selected. */
@@ -555,7 +557,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
      * Returns canonical details, acceptance criteria, effort, actual dates, hierarchy, completion Gate, dependency readiness, and the task's active run.
      *
      * @param id - Task ID.
-     * @param handed - Creation time and key (null without one) of the task the agent was handed; another task under the ID is refused before its details are read.
+     * @param handed - Creation time, key (null without one), and optionally Project (null without one) of the task the agent was handed; another task under the ID, or the task moved to another Project, is refused before its details are read.
      * @returns The task and its details.
      */
     async get(id: string, handed?: HandedTaskGeneration) {
@@ -572,6 +574,11 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
       // Documents, or files reach the agent.
       if (handed !== undefined && (task.createdAt !== handed.createdAt || (task.key ?? null) !== handed.key)) {
         throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not work on it.')
+      }
+      // A task moved into another Project after the hand-off is read in that Project's scope, which the
+      // person who handed it off did not choose: refuse it before any details leave the server.
+      if (handed?.projectId !== undefined && (task.assignedProjectId ?? null) !== handed.projectId) {
+        throw new AgentTaskError('conflict', 'This task was moved to another Project after it was handed off. Do not work on it.')
       }
       // The claim is read directly, so a run started moments ago or before a restart is found.
       const own = await claimedRun(id, true)
