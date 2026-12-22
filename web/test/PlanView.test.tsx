@@ -282,6 +282,12 @@ describe('PlanView', () => {
   })
 
   test('tells a saved view from the built-in plan and prints its name as written', () => {
+    /**
+     * Renders the plan with a saved view open.
+     *
+     * @param viewName - Name the saved view was given.
+     * @returns The rendered markup.
+     */
     const renderNamed = (viewName: string) => renderToStaticMarkup(
       <PlanView
         includeCompleted={false}
@@ -298,6 +304,22 @@ describe('PlanView', () => {
     )
     expect(renderNamed('標準の計画')).toContain('計画（保存ビュー「標準の計画」・2026-12-03 時点）')
     expect(renderNamed('R$&D {date}')).toContain('計画（保存ビュー「R$&amp;D {date}」・2026-12-03 時点）')
+    // A view standing in for one that could not open gets no title, even in a browser print.
+    const unsettled = renderToStaticMarkup(
+      <PlanView
+        includeCompleted={false}
+        onIncludeCompletedChange={() => undefined}
+        onOpenWorkItem={() => undefined}
+        plan={planState()}
+        projects={[]}
+        scope={{ kind: 'team', teamId: 'core' }}
+        t={t}
+        teamId="core"
+        today="2026-12-03"
+        viewUnsettled="view"
+      />,
+    )
+    expect(unsettled).not.toContain('data-testid="plan-print-title"')
   })
 
   test('hides the scope switch on a Project plan tab', () => {
