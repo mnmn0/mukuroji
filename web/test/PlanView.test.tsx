@@ -278,7 +278,26 @@ describe('PlanView', () => {
         viewName="進行中"
       />,
     )
-    expect(named).toContain('計画（進行中（保存していない変更あり）・2026-12-03 時点）')
+    expect(named).toContain('計画（保存ビュー「進行中」（保存していない変更あり）・2026-12-03 時点）')
+  })
+
+  test('tells a saved view from the built-in plan and prints its name as written', () => {
+    const renderNamed = (viewName: string) => renderToStaticMarkup(
+      <PlanView
+        includeCompleted={false}
+        onIncludeCompletedChange={() => undefined}
+        onOpenWorkItem={() => undefined}
+        plan={planState()}
+        projects={[]}
+        scope={{ kind: 'team', teamId: 'core' }}
+        t={t}
+        teamId="core"
+        today="2026-12-03"
+        viewName={viewName}
+      />,
+    )
+    expect(renderNamed('標準の計画')).toContain('計画（保存ビュー「標準の計画」・2026-12-03 時点）')
+    expect(renderNamed('R$&D {date}')).toContain('計画（保存ビュー「R$&amp;D {date}」・2026-12-03 時点）')
   })
 
   test('hides the scope switch on a Project plan tab', () => {

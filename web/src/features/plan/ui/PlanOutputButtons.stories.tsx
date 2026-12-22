@@ -75,10 +75,21 @@ export const Incomplete: Story = {
 
 /** While the built-in view stands in for a saved view, files and printing wait for the saved view. */
 export const ViewUnsettled: Story = {
-  args: { viewUnsettled: true },
+  args: { viewUnsettled: 'view' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByTestId('plan-export-view-unsettled')).toBeVisible()
+    await expect(canvas.queryByTestId('plan-export-table-csv')).toBeNull()
+    await expect(canvas.getByTestId('plan-print-a4')).toBeDisabled()
+  },
+}
+
+/** Without the Team settings no saved view opens, so the note asks for the settings to be read again. */
+export const ConfigurationUnsettled: Story = {
+  args: { viewUnsettled: 'configuration' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('plan-export-view-unsettled')).toHaveTextContent('チームの設定を読み直してください')
     await expect(canvas.queryByTestId('plan-export-table-csv')).toBeNull()
     await expect(canvas.getByTestId('plan-print-a4')).toBeDisabled()
   },

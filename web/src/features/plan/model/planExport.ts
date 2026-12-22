@@ -8,6 +8,20 @@ import {
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import { addDays, countDaysBetween, type PlanDateRange, type PlanRow } from './planRows'
 
+/**
+ * Fills the `{name}` placeholders of a translated text in one pass, so a value is written as it is:
+ * a view name holding `$&` or `{date}` is neither read as a replacement pattern nor filled again.
+ * A placeholder without a value stays as written.
+ *
+ * @param template - Translated text with `{name}` placeholders.
+ * @param values - Text for each placeholder, by name.
+ * @returns The text with every known placeholder filled.
+ */
+export function fillPlanText(template: string, values: Readonly<Record<string, string>>): string {
+  return template.replace(/\{(\w+)\}/gu, (placeholder: string, name: string) =>
+    Object.hasOwn(values, name) ? (values[name] ?? placeholder) : placeholder)
+}
+
 /** Headings and texts the plan's exports print, already translated. */
 export type PlanExportLabels = {
   /** WBS column heading. */

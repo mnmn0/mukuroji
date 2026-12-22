@@ -7,7 +7,7 @@ import {
   TaskGanttImageTooLargeError,
   type TaskGanttImageFormat,
 } from '../../../tasks/ui/taskGanttImageExport'
-import { createPlanExportTable, createPlanGanttImage } from '../model/planExport'
+import { createPlanExportTable, createPlanGanttImage, fillPlanText } from '../model/planExport'
 import type { PlanDateRange, PlanRow } from '../model/planRows'
 
 /** Props of {@link PlanOutputButtons}. */
@@ -34,13 +34,20 @@ export type PlanOutputButtonsProps = {
    */
   incomplete?: boolean
   /**
-   * Whether the built-in view stands in for a saved view that could not be opened. The lines may
-   * include ones the saved view hides, so files and printing both wait for it.
+   * Why the built-in view stands in for a saved view that could not be opened, when it does. The
+   * lines may include ones the saved view hides, so files and printing both wait for it.
    */
-  viewUnsettled?: boolean
+  viewUnsettled?: PlanViewUnsettled
   /** Name of the view the lines come from, for the image title and the table's view column. */
   viewName: string
 }
+
+/**
+ * Why the plan's view is not settled: `view` when the saved view is being read, could not be read,
+ * or the linked view was not found, so choosing the built-in view settles it; `configuration` when
+ * the Team settings the saved views need could not be read, so only reading them again does.
+ */
+export type PlanViewUnsettled = 'view' | 'configuration'
 
 const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
 
@@ -51,8 +58,8 @@ const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
  * @param props - Plan lines, timeline, and the print root.
  * @returns The output buttons.
  */
-export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false, viewUnsettled = false, viewName }: PlanOutputButtonsProps) {
-  const filesHeld = incomplete || viewUnsettled
+export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false, viewUnsettled, viewName }: PlanOutputButtonsProps) {
+  const filesHeld = incomplete || viewUnsettled !== undefined
   const [exportingImage, setExportingImage] = useState(false)
   const [imageError, setImageError] = useState<MessageKey>()
   const printWaitId = useId()
@@ -65,7 +72,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
    */
   const print = (paper: TaskViewPrintPaper) => {
     const root = printRootRef.current
-    if (!root || changing || viewUnsettled) return
+    if (!root || changing || viewUnsettled !== undefined) return
     printTaskView({ contentWidth: measurePlanPrintWidth(root), paper, root, target: 'plan' })
   }
 
@@ -76,11 +83,7 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
     setImageError(undefined)
     try {
       const image = createPlanGanttImage(rows, timeline, today, {
-        title: t('plan.export.imageTitle')
-          .replace('{view}', viewName)
-          .replace('{start}', timeline.startDate)
-          .replace('{end}', timeline.endDate)
-          .replace('{date}', today),
+        title: fillPlanText(t('plan.export.imageTitle'), { view: viewName, start: timeline.startDate, end: timeline.endDate, date: today }),
         labelHeader: t('plan.column.title'),
       })
       await downloadTaskGanttImage(image, format, `plan-${today}`)
@@ -116,10 +119,10 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
         />}
         {taskViewPrintPapers.map((paper) => (
           <button
-            aria-describedby={changing || viewUnsettled ? printWaitId : undefined}
+            aria-describedby={changing || viewUnsettled !== undefined ? printWaitId : undefined}
             className={buttonClass}
             data-testid={`plan-print-${paper}`}
-            disabled={changing || viewUnsettled}
+            disabled={changing || viewUnsettled !== undefined}
             key={paper}
             onClick={() => print(paper)}
             type="button"
@@ -140,10 +143,10 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
           </button>
         )) : null}
       </div>
-      {viewUnsettled ? (
-        <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-export-view-unsettled" id={printWaitId}>{t('plan.export.viewUnsettled')}</p>
+      {viewUnsettled !== undefined ? (
+        <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-export-view-unsettled" id={printWaitId}>{t(viewUnsettled === 'configuration' ? 'plan.export.configurationUnsettled' : 'plan.export.viewUnsettled')}</p>
       ) : incomplete ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-export-incomplete">{t('plan.export.incomplete')}</p> : null}
-      {changing && !viewUnsettled ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-print-waiting" id={printWaitId}>{t('plan.export.printWaiting')}</p> : null}
+      {changing && viewUnsettled === undefined ? <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-print-waiting" id={printWaitId}>{t('plan.export.printWaiting')}</p> : null}
       {imageError ? <p className="text-app-meta text-[var(--workbench-danger)]" data-testid="plan-export-image-error" role="alert">{t(imageError)}</p> : null}
     </div>
   )
