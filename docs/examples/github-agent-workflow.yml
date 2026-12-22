@@ -138,7 +138,8 @@ jobs:
           rm -rf "$RUNNER_TEMP/mukuroji-agent" && mkdir "$RUNNER_TEMP/mukuroji-agent"
           echo "MUKUROJI_STARTED_FILE=$RUNNER_TEMP/mukuroji-agent/started" >> "$GITHUB_ENV"
 
-      - uses: anthropics/claude-code-action@v1 # review it and pin a commit SHA
+      - id: agent
+        uses: anthropics/claude-code-action@v1 # review it and pin a commit SHA
         with:
           allowed_bots: ${{ env.MUKUROJI_GITHUB_APP_BOT }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -197,10 +198,19 @@ jobs:
                review, or "failed" if you could not finish.
 
       - name: Fail the job when the agent did not start the Work Item
+        # agent の step が動いたときだけ、その成否にかかわらず確かめる（準備の step で止まった job は対象にしない）。
+        if: ${{ !cancelled() && (steps.agent.outcome == 'success' || steps.agent.outcome == 'failure') }}
+        env:
+          AGENT_OUTCOME: ${{ steps.agent.outcome }}
         run: |
           # 着手しなかった agent も正常に終わるので、着手した印の file がなければ job を失敗にする。
           # 着手した後で印を書けずに止まった場合もここに来るので、渡し直す前に Mukuroji で Work Item の状態を確かめてもらう。
           if [ ! -s "$MUKUROJI_STARTED_FILE" ]; then
             echo "::error::The agent left no start marker. It either did not start the Work Item (its reason is in the log of the previous step) or stopped before writing the marker. Check the Work Item's state and runs in Mukuroji before you hand it off again."
+            exit 1
+          fi
+          # 着手した後で action が失敗した場合は、Run が途中で止まっている。
+          if [ "$AGENT_OUTCOME" = failure ]; then
+            echo "::error::The agent started the Work Item but the previous step failed. Check the Work Item's state and runs in Mukuroji, and release the run if needed, before you hand it off again."
             exit 1
           fi
