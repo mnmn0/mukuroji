@@ -1266,11 +1266,13 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   await page.evaluate(() => {
     window.print = () => {
       const root = document.querySelector<HTMLElement>('[data-print-root="plan"]')
-      document.body.dataset.e2ePrinted = [document.documentElement.dataset.printTarget, root?.dataset.printPaper].join(',')
+      document.body.dataset.e2ePrinted = [document.documentElement.dataset.printTarget, root?.dataset.printPaper, root?.style.getPropertyValue('zoom')].join(',')
     }
   })
+  await page.setViewportSize({ width: 1600, height: 900 })
   await page.getByTestId('plan-print-a4').click()
-  await expect(page.locator('body')).toHaveAttribute('data-e2e-printed', 'plan,a4')
+  // The lines need 52rem, which fits across A4, so the plan is not shrunk to the screen width.
+  await expect(page.locator('body')).toHaveAttribute('data-e2e-printed', 'plan,a4,1')
 
   await page.emulateMedia({ media: 'print' })
   await expect(page.getByTestId('plan-row').first()).toBeVisible()

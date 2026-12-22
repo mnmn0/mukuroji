@@ -456,8 +456,13 @@ export function PlanView({
           {t('plan.annotationsLoading')}
         </p>
       ) : null}
-      {layout === 'timeline' && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
-        <PlanOutputButtons changing={changing} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(timeline ? { timeline } : {})} />
+      {/*
+        Output waits for the WBS numbers, baselines and pending changes, so no file leaves them out,
+        and an image is drawn on the period of the current lines rather than the scale kept while
+        a bar is being changed.
+      */}
+      {layout === 'timeline' && !plan.isLoading && !plan.annotationsLoading && !plan.error && plan.rows.length > 0 ? (
+        <PlanOutputButtons changing={changing} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
       ) : null}
       {/*
         The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope
