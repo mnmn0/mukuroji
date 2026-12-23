@@ -22,11 +22,19 @@ put() { kube create "$@" --dry-run=client --output yaml | kube apply --server-si
 
 kube create namespace "$namespace" --dry-run=client --output yaml | kube apply --filename - >/dev/null
 if ! kube get secret mukuroji-application >/dev/null 2>&1; then
-  kube create secret generic mukuroji-application \
-    --from-literal=audit-pseudonym-key="$(openssl rand -hex 32)" \
-    --from-literal=token-hash-secret="$(openssl rand -hex 32)" \
-    --from-literal=public-api-cursor-secret="$(openssl rand -hex 32)" >/dev/null
+  kube create secret generic mukuroji-application >/dev/null
 fi
+# Adds only the keys that are missing, so a Secret from an older revision keeps its values.
+existing_keys="$(kube get secret mukuroji-application --output go-template='{{range $key, $value := .data}}{{$key}} {{end}}')"
+for key in audit-pseudonym-key token-hash-secret public-api-cursor-secret request-token-hash-secret \
+  developer-platform-protector-key public-share-token-secret connector-cursor-secret ai-provider-credential-key; do
+  case " $existing_keys " in *" $key "*) continue ;; esac
+  case "$key" in
+    ai-provider-credential-key) value="$(openssl rand -base64 32)" ;;
+    *) value="$(openssl rand -hex 32)" ;;
+  esac
+  kube patch secret mukuroji-application --type merge --patch "{\"stringData\":{\"$key\":\"$value\"}}" >/dev/null
+done
 put secret generic mukuroji-postgres \
   --from-literal=url='postgres://postgres:verification-only@postgres:5432/mukuroji'
 put secret generic mukuroji-object-storage \

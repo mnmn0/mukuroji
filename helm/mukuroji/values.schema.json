@@ -71,7 +71,12 @@
         "existingSecret": { "$ref": "#/definitions/name" },
         "auditPseudonymKey": { "$ref": "#/definitions/name" },
         "tokenHashSecretKey": { "$ref": "#/definitions/name" },
-        "publicApiCursorSecretKey": { "$ref": "#/definitions/name" }
+        "publicApiCursorSecretKey": { "$ref": "#/definitions/name" },
+        "requestTokenHashSecretKey": { "$ref": "#/definitions/name" },
+        "developerPlatformProtectorKey": { "$ref": "#/definitions/name" },
+        "publicShareTokenSecretKey": { "$ref": "#/definitions/name" },
+        "connectorCursorSecretKey": { "$ref": "#/definitions/name" },
+        "aiProviderCredentialKey": { "$ref": "#/definitions/name" }
       }
     },
     "objectStorage": {
@@ -80,7 +85,6 @@
       "properties": {
         "endpoint": { "type": "string", "pattern": "^https?://[A-Za-z0-9.-]+(:[0-9]+)?$" },
         "region": { "$ref": "#/definitions/name" },
-        "forcePathStyle": { "type": "boolean" },
         "fileBucket": { "$ref": "#/definitions/name" },
         "workItemImportBucket": { "$ref": "#/definitions/name" },
         "existingSecret": { "$ref": "#/definitions/name" },

@@ -31,20 +31,24 @@ postgres:
   # Key whose value is the connection URL, such as postgres://user:password@host:5432/mukuroji?sslmode=require
   urlKey: url
 
-# Existing Secret with the application's own keys.
+# Existing Secret with the application's own keys. All are required: docs/onprem-helm.md lists their
+# form and what changing each one breaks.
 application:
   existingSecret: ""
   auditPseudonymKey: audit-pseudonym-key
   tokenHashSecretKey: token-hash-secret
   publicApiCursorSecretKey: public-api-cursor-secret
+  requestTokenHashSecretKey: request-token-hash-secret
+  developerPlatformProtectorKey: developer-platform-protector-key
+  publicShareTokenSecretKey: public-share-token-secret
+  connectorCursorSecretKey: connector-cursor-secret
+  aiProviderCredentialKey: ai-provider-credential-key
 
-# S3-compatible storage. Both buckets must exist and have versioning enabled.
+# S3-compatible storage that accepts path-style URLs (https://host/bucket/key). Both buckets must exist and have versioning enabled.
 objectStorage:
   # Endpoint that pods and browsers both reach: browsers use presigned URLs on the same host.
   endpoint: ""
   region: us-east-1
-  # Puts the bucket in the path instead of the host name.
-  forcePathStyle: true
   fileBucket: ""
   workItemImportBucket: ""
   existingSecret: ""

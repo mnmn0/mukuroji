@@ -29,15 +29,17 @@ export interface OnpremPlatform {
  *
  * @param environment - Mutable process environment.
  * @returns The PostgreSQL database and the selected DynamoDB backend.
- * @throws Error when the platform, the database URL, or the backend is not configured correctly.
+ * @throws Error when the platform, the database URL, the backend, or a required secret is not configured correctly.
  */
 export function prepareOnpremPlatform(environment: Record<string, string | undefined>): OnpremPlatform {
-  const { databaseUrl, dynamoDbBackend, s3PathStyle } = readOnpremConfiguration(environment)
+  const { databaseUrl, dynamoDbBackend } = readOnpremConfiguration(environment)
   const database = createBunPostgresDatabase(databaseUrl)
   registerOnpremDynamoDbRequestHandler(
     dynamoDbBackend === 'postgres' ? new PostgresDynamoDbRequestHandler(database) : new NodeHttpHandler(),
   )
-  if (s3PathStyle) registerOnpremAwsSdkClientSettings(S3Client, { forcePathStyle: true })
+  // The clients that sign browser URLs always use path-style with a custom endpoint, and the Web
+  // image's CSP allows only that endpoint's host. Every other S3 client follows them.
+  registerOnpremAwsSdkClientSettings(S3Client, { forcePathStyle: true })
   // No onprem worker runs an accepted tenant closure or export, and a closure would leave the
   // Workspace blocked. The routes stay closed until #947 adds the outbox that runs them.
   environment.TENANT_LIFECYCLE_OPERATIONS = 'disabled'
@@ -50,8 +52,69 @@ export interface OnpremConfiguration {
   readonly databaseUrl: string
   /** Where DynamoDB requests go. */
   readonly dynamoDbBackend: OnpremDynamoDbBackend
-  /** Whether S3 URLs put the bucket in the path instead of the host name. */
-  readonly s3PathStyle: boolean
+}
+
+/** Shortest accepted secret in UTF-8 bytes, the strictest limit among the code that reads them. */
+const MINIMUM_SECRET_BYTES = 32
+
+/** What a required secret has to look like. */
+interface RequiredSecret {
+  /** Environment variable that holds the secret. */
+  readonly name: string
+  /** Accepted form, for the error message. */
+  readonly form: string
+  /** Returns whether a value has the accepted form. */
+  readonly accepts: (value: string) => boolean
+}
+
+/**
+ * Describes a secret that may be any text of enough bytes.
+ *
+ * @param name - Environment variable.
+ * @returns The requirement.
+ */
+function textSecret(name: string): RequiredSecret {
+  return {
+    name,
+    form: `at least ${MINIMUM_SECRET_BYTES} bytes without surrounding spaces`,
+    accepts: (value) => value === value.trim() && Buffer.byteLength(value, 'utf8') >= MINIMUM_SECRET_BYTES,
+  }
+}
+
+/**
+ * Secrets for which the server otherwise uses a value published in this repository, or a random
+ * one that differs between pods. AWS and local development keep those fallbacks.
+ */
+const requiredSecrets: readonly RequiredSecret[] = [
+  {
+    name: 'MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY',
+    form: '64 lowercase hexadecimal characters',
+    accepts: (value) => /^[0-9a-f]{64}$/u.test(value),
+  },
+  {
+    name: 'AI_ASSISTANCE_PROVIDER_CREDENTIAL_LOCAL_KEY',
+    form: '32 bytes in base64',
+    accepts: (value) => /^[A-Za-z0-9+/]{43}=$/u.test(value),
+  },
+  textSecret('CONNECTOR_SYNC_CURSOR_SIGNING_SECRET'),
+  textSecret('DEVELOPER_PLATFORM_SECRET_PROTECTOR_KEY'),
+  textSecret('DOCUMENT_PUBLIC_SHARE_TOKEN_SECRET'),
+  textSecret('ENTERPRISE_IDENTITY_TOKEN_HASH_SECRET'),
+  textSecret('PUBLIC_API_CURSOR_SECRET'),
+  textSecret('REQUEST_TOKEN_HASH_SECRET'),
+]
+
+/**
+ * Refuses to start without every required secret. The message names variables, never their values.
+ *
+ * @param environment - Process environment.
+ * @throws Error when a secret is missing or malformed.
+ */
+function requireSecrets(environment: ServerEnvironment): void {
+  const problems = requiredSecrets
+    .filter(({ name, accepts }) => !accepts(environment[name] ?? ''))
+    .map(({ name, form }) => `${name} (${form})`)
+  if (problems.length > 0) throw new Error(`Required onprem secrets are missing or malformed: ${problems.join(', ')}.`)
 }
 
 /**
@@ -59,7 +122,7 @@ export interface OnpremConfiguration {
  *
  * @param environment - Process environment.
  * @returns The validated settings.
- * @throws Error when a setting is missing or unknown.
+ * @throws Error when a setting or a required secret is missing or malformed.
  */
 export function readOnpremConfiguration(environment: ServerEnvironment): OnpremConfiguration {
   if (readDeploymentPlatform(environment) !== 'onprem') {
@@ -71,5 +134,6 @@ export function readOnpremConfiguration(environment: ServerEnvironment): OnpremC
   if (dynamoDbBackend !== 'postgres' && dynamoDbBackend !== 'floci') {
     throw new Error('MUKUROJI_ONPREM_DYNAMODB must be postgres or floci.')
   }
-  return { databaseUrl, dynamoDbBackend, s3PathStyle: environment.MUKUROJI_S3_FORCE_PATH_STYLE?.trim() === 'true' }
+  requireSecrets(environment)
+  return { databaseUrl, dynamoDbBackend }
 }

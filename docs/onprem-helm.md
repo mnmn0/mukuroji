@@ -22,7 +22,7 @@ chart に含まれず、先に用意するもの:
 
 - Kubernetes（kind の 1.36 で確認）、Helm 3（3.19 で確認）、Ingress controller（Traefik 3.6 で確認）
 - PostgreSQL（17 で確認）。worker の lock、読み取り位置、dead letter を保存する
-- S3 互換の storage と、versioning を有効にした bucket 2つ（添付ファイル用、取り込み用）
+- path-style の URL（`https://host/bucket/key`）を受け付ける S3 互換の storage と、versioning を有効にした bucket 2つ（添付ファイル用、取り込み用）
 - 今の段階では Floci
 
 ## 導入
@@ -46,10 +46,32 @@ chart は秘密の値を受け取りません。導入先の namespace に Secre
 | values | Secret の既定の key | 中身 |
 | --- | --- | --- |
 | `postgres.existingSecret` | `url` | `postgres://user:password@host:5432/db?sslmode=require` |
-| `application.existingSecret` | `audit-pseudonym-key`、`token-hash-secret`、`public-api-cursor-secret` | それぞれ別の乱数（`openssl rand -hex 32`） |
+| `application.existingSecret` | 下の表の8つ | それぞれ別の乱数 |
 | `objectStorage.existingSecret` | `access-key-id`、`secret-access-key` | S3 互換 storage の認証情報 |
 
-`application` の3つは導入後に変えないでください。監査ログの仮名、発行済み token、取得中の一覧の続きが照合できなくなります。
+`application` の8つは全て必須です。未設定のまま、公開されている固定の値や pod ごとに違う乱数で動くことはありません。
+
+- Secret に key が無いと、Kubernetes が pod を起動せず、`kubectl describe pod` に足りない key の名前が出ます。
+- 値が短い、または形が違うと、初期化 Job・API・worker は `Required onprem secrets are missing or malformed` と
+  環境変数の名前を出して止まります。
+
+どちらも初期化 Job で先に見つかるので、更新では動いている pod はそのまま残ります。
+
+`ai-provider-credential-key` は `openssl rand -base64 32`、ほかは `openssl rand -hex 32` で作ります。
+
+| Secret の key | 環境変数 | 使うもの | 後から変えると |
+| --- | --- | --- | --- |
+| `audit-pseudonym-key` | `MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY` | 監査ログの仮名 | 変更の前と後で、同じ対象の記録を結び付けられない |
+| `token-hash-secret` | `ENTERPRISE_IDENTITY_TOKEN_HASH_SECRET` | SCIM などの認証情報の照合、domain の確認 | 発行済みの認証情報が使えない。domain の確認はやり直し |
+| `public-api-cursor-secret` | `PUBLIC_API_CURSOR_SECRET` | 公開 API・検索・ボードの一覧の続き | 取得中の一覧の続きが失敗する。最初から取り直せば直る |
+| `request-token-hash-secret` | `REQUEST_TOKEN_HASH_SECRET` | 依頼フォームの公開リンク・受付後のやり取りのリンク、Triage の一覧の続き | 配布済みのリンクが全て使えない。リンクを配り直す |
+| `developer-platform-protector-key` | `DEVELOPER_PLATFORM_SECRET_PROTECTOR_KEY` | 保存した Webhook の署名用の秘密と Connector の認証情報の暗号化 | 保存済みの値を復号できない。Webhook と Connector を登録し直す |
+| `public-share-token-secret` | `DOCUMENT_PUBLIC_SHARE_TOKEN_SECRET` | 文書と Project 状況の公開リンクの作成 | 発行済みのリンクはそのまま使える。変更の前後にまたがる作成の再送が、同じリンクを返さない |
+| `connector-cursor-secret` | `CONNECTOR_SYNC_CURSOR_SIGNING_SECRET` | Connector の同期の一覧の続き | 取得中の一覧の続きが失敗する。最初から取り直せば直る |
+| `ai-provider-credential-key` | `AI_ASSISTANCE_PROVIDER_CREDENTIAL_LOCAL_KEY` | 画面で登録した外部 AI の API key の暗号化 | 保存済みの API key を復号できない。登録し直す |
+
+暗号化した値を読み直せるように、この Secret も PostgreSQL の backup と一緒に、別の安全な場所へ控えてください。
+中身を変えたときは、API と worker を同時に起動し直します。新旧の値の pod が混ざると、照合に失敗することがあります。
 
 ### 3. values を書いて導入する
 
@@ -78,6 +100,7 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 - 値は `values.schema.json` で検査します。必須の値が空なら、導入の前に失敗します。
 - `objectStorage.endpoint` は pod と利用者の browser の両方から届く URL にします。browser は署名付き URL で直接読み書きします。
   storage 側の CORS で `publicOrigin` を許可してください。
+- storage へは常に path-style の URL で接続します。bucket 名を host に置く形（virtual-hosted-style）だけの storage は使えません。
 - 大きな request を通す場合は、Ingress controller の本文の上限を `ingress.annotations` で上げます。
 - 秘密でない環境変数は `extraEnv` で足せます。
 
@@ -91,7 +114,8 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
    helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --wait --timeout 10m
    ```
 
-初期化 Job が先に動き、worker の schema を更新して依存先に届くことを確かめます。失敗した場合、動いている pod は変わりません。
+初期化 Job が先に動きます。schema の互換性、bucket、queue、table を確かめ、Floci に足りない table を作り、最後に worker の schema を更新します。
+途中の確認で失敗した場合、schema は変わりません。どこで失敗しても、動いている pod はそのまま残ります。
 理由は `kubectl --namespace mukuroji logs job/mukuroji-initialization` で読めます。
 
 更新後、開いたままの画面は古い asset を読めなくなることがあります。再読み込みで直ります。
@@ -114,9 +138,16 @@ rollback は image と設定を戻しますが、**PostgreSQL の schema とデ�
 
 動けない版へ戻す手順（backup 以降の書き込みは失われます）:
 
-1. `kubectl scale deployment --replicas 0` で API と worker を止める。
+1. API と worker だけを止める。名前は `kubectl --namespace mukuroji get deployments` で確かめられます（release 名が `mukuroji` のとき下のとおり）。
+
+   ```sh
+   kubectl --namespace mukuroji scale deployment/mukuroji-api deployment/mukuroji-worker --replicas 0
+   kubectl --namespace mukuroji wait --for=delete pod --selector 'app.kubernetes.io/instance=mukuroji,app.kubernetes.io/component in (api,worker)' --timeout 6m
+   ```
+
 2. 更新前に取った backup から PostgreSQL を復元する。DynamoDB の代わり（今は Floci）と S3 のデータも、同じ時点に揃える。
-3. `helm rollback` を実行する。
+3. `helm rollback mukuroji <revision> --namespace mukuroji --wait --timeout 10m` を実行する。
+   止めた API と worker の数も、その revision の値に戻ります。
 
 Helm の `--timeout` が Job の失敗より先に来ると、release は `pending-rollback`（更新なら `pending-upgrade`）のまま残り、
 次の `helm upgrade` が `another operation is in progress` で断られます。動いている revision を指定して
@@ -166,7 +197,13 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 - 画面の Realtime 更新は動きません。再読み込みで反映されます。
 - 接続元の IP address を区別しません。IP ごとの試行制限は全利用者で共有され、監査ログにも IP address は残りません。
 - tenant の停止・削除などの lifecycle 操作は無効です。
-- Google Calendar と Outlook の接続は、認証情報を暗号化する KMS の鍵が無いので使えません。
+- Google Calendar と Outlook の接続は、認証情報を暗号化する KMS の鍵が無いので使えません（#948）。
+- Webhook・Connector・外部 AI の認証情報は、KMS ではなく Secret の鍵で暗号化します。鍵の交換に合わせて保存済みの値を暗号化し直す機能はありません（#948）。
+
+まだ確かめていないこと:
+
+- SQS の実際の message の処理と、Slack・メール・Webhook など外部への送信
+- Floci 以外の S3 互換 storage、TLS で接続する PostgreSQL、Traefik 以外の Ingress controller
 
 ### worker が動かす処理
 
@@ -199,8 +236,19 @@ helm install mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --n
 開くには、Ingress controller を入れるか、`ingress.enabled: false` にして自分で振り分けます。
 `demo@example.com` / `Password123!` でサインインできます。
 
-- Floci の pod が入れ替わると、データと user pool が全て作り直されます。`up.sh` をもう一度実行し、
-  `kubectl rollout restart deployment` で API と worker を起動し直してください。
+- Floci の pod が入れ替わると、データと user pool が全て作り直されます。次の順に実行してください。
+  `up.sh` が接続先の設定を書き直し、`helm upgrade` の初期化 Job が server の table を作り、最後に pod が新しい設定を読みます。
+
+  ```sh
+  helm/verify/up.sh "$KC" "$CTX" "$NS"
+  helm upgrade mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --namespace "$NS" \
+    --values helm/verify/values.yaml --values my-values.yaml --timeout 5m
+  kubectl --kubeconfig "$KC" --context "$CTX" --namespace "$NS" rollout restart deployment/mukuroji-api deployment/mukuroji-worker
+  kubectl --kubeconfig "$KC" --context "$CTX" --namespace "$NS" rollout status deployment/mukuroji-api --timeout 5m
+  kubectl --kubeconfig "$KC" --context "$CTX" --namespace "$NS" rollout status deployment/mukuroji-worker --timeout 5m
+  ```
+
+  この `helm upgrade` に `--wait` は付けません。再起動するまで API が Ready にならないためです。
 - `kind load` が node の containerd の版を扱えずに失敗する場合は、kind を node image と合う版に上げるか、
   `docker save <image> | docker exec -i mukuroji-verify-control-plane ctr -n k8s.io images import -` で入れます。
 

@@ -74,7 +74,7 @@ export class WorkerSchemaError extends Error {
 }
 
 /** Versions stored in the database. */
-interface StoredSchemaState {
+export interface StoredSchemaState {
   /** Newest applied version, 0 before the first migration. */
   readonly version: number
   /** Oldest code version the database still supports. */
@@ -119,6 +119,24 @@ export async function migrateWorkerSchema(
 }
 
 /**
+ * Checks, without changing anything, that no newer release made the database unusable for this one.
+ *
+ * @param database - PostgreSQL database.
+ * @param migrations - Migrations this release knows, overridden by tests.
+ * @returns The stored state, version 0 before the first migration.
+ * @throws WorkerSchemaError when this release is too old for the database.
+ */
+export async function assertWorkerSchemaCompatible(
+  database: PostgresQueryable,
+  migrations: readonly WorkerSchemaMigration[] = workerSchemaMigrations,
+): Promise<StoredSchemaState> {
+  const [table] = await database.query(`select to_regclass('${SCHEMA_TABLE}') is not null as present`, [])
+  const stored = table?.present === true ? await readSchemaState(database) : { version: 0, compatibleFrom: 0 }
+  requireCompatible(stored, latestVersion(migrations))
+  return stored
+}
+
+/**
  * Checks that the initialization Job prepared the database for this release.
  *
  * @param database - PostgreSQL database.
@@ -129,10 +147,8 @@ export async function assertWorkerSchema(
   database: PostgresQueryable,
   migrations: readonly WorkerSchemaMigration[] = workerSchemaMigrations,
 ): Promise<void> {
-  const [table] = await database.query(`select to_regclass('${SCHEMA_TABLE}') is not null as present`, [])
-  const stored = table?.present === true ? await readSchemaState(database) : { version: 0, compatibleFrom: 0 }
+  const stored = await assertWorkerSchemaCompatible(database, migrations)
   const required = latestVersion(migrations)
-  requireCompatible(stored, required)
   if (stored.version < required) {
     throw new WorkerSchemaError(
       `The worker schema is at version ${stored.version} but this release needs ${required}. Run the initialization Job first.`,

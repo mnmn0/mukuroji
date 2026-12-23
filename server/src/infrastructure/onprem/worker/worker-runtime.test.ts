@@ -7,7 +7,7 @@ import { ScheduleRunner, type WorkerSchedule } from './schedule-runner'
 import { StreamConsumer, type StreamConsumerDefinition } from './stream-consumer'
 import { WorkerLeaseLostError, WorkerLeases } from './worker-lease'
 import type { WorkerLog } from './worker-log'
-import { assertWorkerSchema, migrateWorkerSchema, WorkerSchemaError, workerSchemaMigrations } from './worker-schema'
+import { assertWorkerSchema, assertWorkerSchemaCompatible, migrateWorkerSchema, WorkerSchemaError, workerSchemaMigrations } from './worker-schema'
 
 // Uses PGlite, or a disposable server named by MUKUROJI_TEST_POSTGRES_URL.
 const database = openTestPostgresDatabase()
@@ -46,6 +46,8 @@ describe('worker schema', () => {
   test('applies each migration once, also from concurrent initialization Jobs', async () => {
     await database.query('drop table mukuroji_worker_schema, mukuroji_worker_leases, mukuroji_worker_schedule_runs, mukuroji_worker_stream_checkpoints, mukuroji_worker_dead_letters', [])
     await expect(assertWorkerSchema(database)).rejects.toThrow('Run the initialization Job first')
+    expect(await assertWorkerSchemaCompatible(database)).toEqual({ version: 0, compatibleFrom: 0 })
+    expect(await database.query("select to_regclass('mukuroji_worker_schema') is null as absent", [])).toEqual([{ absent: true }])
     const applied = await Promise.all([migrateWorkerSchema(database), migrateWorkerSchema(database)])
     expect(applied.flat()).toEqual(workerSchemaMigrations.map((migration) => migration.version))
     await assertWorkerSchema(database)
@@ -60,6 +62,7 @@ describe('worker schema', () => {
     const breaking = { version: 3, compatibleFrom: 3, statements: ['alter table mukuroji_worker_leases drop column note'] }
     await migrateWorkerSchema(database, [...workerSchemaMigrations, additive, breaking])
     await expect(migrateWorkerSchema(database)).rejects.toThrow(WorkerSchemaError)
+    await expect(assertWorkerSchemaCompatible(database)).rejects.toThrow(WorkerSchemaError)
     await expect(assertWorkerSchema(database)).rejects.toThrow('restore the database backup')
   })
 

@@ -7,6 +7,20 @@ export type BunPostgresDatabase = PostgresDatabase & {
   close(): Promise<void>
 }
 
+/** The part of a Bun transaction the database uses. */
+export interface BunPostgresTransaction {
+  /** Runs one parameterized statement and resolves to its rows. */
+  unsafe(text: string, params: unknown[]): PromiseLike<unknown>
+}
+
+/** The part of a single-connection Bun client the database uses. */
+export interface BunPostgresConnection extends BunPostgresTransaction {
+  /** Runs work in a transaction that commits when the work resolves. */
+  begin(work: (transaction: BunPostgresTransaction) => Promise<void>): PromiseLike<unknown>
+  /** Closes the connection. */
+  close(): Promise<void>
+}
+
 /** Most connections one process opens, the same as the default of Bun's own pool. */
 const MAXIMUM_CONNECTIONS = 10
 
@@ -18,21 +32,25 @@ const MAXIMUM_CONNECTIONS = 10
  * connections, so its built-in pool is not used.
  *
  * @param url - PostgreSQL connection URL.
+ * @param connect - Creates a client with one connection, overridden by tests.
  * @returns The database.
  */
-export function createBunPostgresDatabase(url: string): BunPostgresDatabase {
-  const clients: SQL[] = []
-  const idle: SQL[] = []
-  const waiting: ((client: SQL) => void)[] = []
+export function createBunPostgresDatabase(
+  url: string,
+  connect: (url: string) => BunPostgresConnection = (target) => new SQL(target, { max: 1 }),
+): BunPostgresDatabase {
+  const clients: BunPostgresConnection[] = []
+  const idle: BunPostgresConnection[] = []
+  const waiting: ((client: BunPostgresConnection) => void)[] = []
 
   /** Gives work a client that nothing else uses until the work settles. */
-  const withClient = async <T>(work: (client: SQL) => Promise<T>): Promise<T> => {
+  const withClient = async <T>(work: (client: BunPostgresConnection) => Promise<T>): Promise<T> => {
     let client = idle.pop()
     if (client === undefined && clients.length < MAXIMUM_CONNECTIONS) {
-      client = new SQL(url, { max: 1 })
+      client = connect(url)
       clients.push(client)
     }
-    client ??= await new Promise<SQL>((resolve) => waiting.push(resolve))
+    client ??= await new Promise<BunPostgresConnection>((resolve) => waiting.push(resolve))
     try {
       return await work(client)
     } finally {
@@ -67,7 +85,7 @@ export function createBunPostgresDatabase(url: string): BunPostgresDatabase {
  * @param params - Placeholder values.
  * @returns Result rows.
  */
-async function runQuery(sql: SQL, text: string, params: Parameters<PostgresQueryable['query']>[1]): Promise<Record<string, unknown>[]> {
+async function runQuery(sql: BunPostgresTransaction, text: string, params: Parameters<PostgresQueryable['query']>[1]): Promise<Record<string, unknown>[]> {
   const rows: unknown = await sql.unsafe(text, [...params])
   if (!Array.isArray(rows)) throw new TypeError('PostgreSQL returned no row list')
   return rows.map((row: unknown) => {

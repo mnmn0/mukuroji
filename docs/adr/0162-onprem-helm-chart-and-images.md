@@ -17,11 +17,15 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
 - server image の起動には `bun --no-install` を使う。Bun は見つからない package を実行時に取得しようとし、
   任意の package を探す依存がそれを起こすためである。
 - 秘密の値は values で受けない。chart は namespace に既にある Secret の名前だけを受け取る。環境ごとの値も image に入れない。
+- 未設定だと公開済みの固定値や pod ごとの乱数で動く秘密は、onprem では全て必須にし、無ければ起動を失敗させる。
+  aws とローカル開発の動きは変えない。KMS の鍵しか受け付けない Google Calendar の接続は、onprem では使えないままにする。
+- S3 は path-style だけに対応する。browser に渡す署名付き URL は接続先を指定すると常に path-style になり、
+  Web の CSP も接続先の host だけを許すためである。
 - `/api` は API へ、それ以外は Web へ、同じ host の Ingress で振り分ける。Web の応答 header は CloudFront と同じ内容を nginx が付ける。
   API の応答 header は、aws では CloudFront が付けるので、onprem の入口だけが付ける。
 - `MUKUROJI_ONPREM_DYNAMODB` で DynamoDB の接続先を `postgres`（互換層）と `floci` から選ぶ。worker の lock と checkpoint は常に PostgreSQL に置く。
   chart は `floci` だけを渡し、導入時の表示と文書で検証専用と示す。#947 が終わったら `postgres` に切り替える。
-- 初期化 Job は `pre-install`・`pre-upgrade`・`pre-rollback` の hook で動かし、worker の schema を更新して、table・bucket・queue に届くことを確かめる。
+- 初期化 Job は `pre-install`・`pre-upgrade`・`pre-rollback` の hook で動かす。読み取りだけの確認（schema の互換性・bucket・queue・table）を先に行い、worker の schema は最後に更新する。
   失敗すれば Deployment は変わらず、動いている pod はそのまま残る。
 - worker の schema は前にだけ進める。migration ごとに「そのまま動かせる最も古い版」（`compatible_from`）を記録し、
   それより古い image への rollback は初期化 Job が断る。戻すには backup から PostgreSQL を復元する。

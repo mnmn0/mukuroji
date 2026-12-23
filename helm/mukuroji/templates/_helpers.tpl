@@ -97,6 +97,31 @@ env:
       secretKeyRef:
         name: {{ .Values.application.existingSecret }}
         key: {{ .Values.application.publicApiCursorSecretKey }}
+  - name: REQUEST_TOKEN_HASH_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.application.existingSecret }}
+        key: {{ .Values.application.requestTokenHashSecretKey }}
+  - name: DEVELOPER_PLATFORM_SECRET_PROTECTOR_KEY
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.application.existingSecret }}
+        key: {{ .Values.application.developerPlatformProtectorKey }}
+  - name: DOCUMENT_PUBLIC_SHARE_TOKEN_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.application.existingSecret }}
+        key: {{ .Values.application.publicShareTokenSecretKey }}
+  - name: CONNECTOR_SYNC_CURSOR_SIGNING_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.application.existingSecret }}
+        key: {{ .Values.application.connectorCursorSecretKey }}
+  - name: AI_ASSISTANCE_PROVIDER_CREDENTIAL_LOCAL_KEY
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.application.existingSecret }}
+        key: {{ .Values.application.aiProviderCredentialKey }}
   - name: AWS_ACCESS_KEY_ID
     valueFrom:
       secretKeyRef:
@@ -116,7 +141,6 @@ env:
     "SQS_ENDPOINT" $endpoint
     "DYNAMODB_ENDPOINT" $endpoint
     "COGNITO_ENDPOINT" $endpoint
-    "MUKUROJI_S3_FORCE_PATH_STYLE" (toString .Values.objectStorage.forcePathStyle)
     "FILE_BUCKET_NAME" .Values.objectStorage.fileBucket
     "WORK_ITEM_IMPORT_BUCKET_NAME" .Values.objectStorage.workItemImportBucket
     "ALLOWED_ORIGINS" .Values.publicOrigin
