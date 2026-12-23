@@ -6,12 +6,18 @@ export type TaskViewExportFormat = 'csv' | 'xlsx'
 /** File formats a view can be exported to, in button order. */
 export const taskViewExportFormats: readonly TaskViewExportFormat[] = ['csv', 'xlsx']
 
-/** Header and text cells of one exported view, in the order the view shows them. */
+/**
+ * One exported cell: text the view shows, or a number the view computed. Text is guarded against
+ * formulas in CSV; a number is written as a number, so a negative one keeps its sign.
+ */
+export type TaskViewExportCell = string | number
+
+/** Header and cells of one exported view, in the order the view shows them. */
 export type TaskViewExportTable = {
   /** Column headings as the view labels them. */
   columns: string[]
-  /** One text cell per column for each row; an empty cell is `''`. */
-  rows: string[][]
+  /** One cell per column for each row; an empty cell is `''`. */
+  rows: TaskViewExportCell[][]
 }
 
 /** Exported view ready for a browser download. */
@@ -44,7 +50,7 @@ export function createTaskViewExportFile(
     const workbook = createSpreadsheetWorkbook([{
       name: 'Work Items',
       columns: table.columns,
-      rows: table.rows.map((row) => row.map((cell) => cell || null)),
+      rows: table.rows.map((row) => row.map((cell) => (cell === '' ? null : cell))),
     }], exportedAt)
     return {
       blob: new Blob([new Uint8Array(workbook)], {
@@ -53,12 +59,22 @@ export function createTaskViewExportFile(
       fileName,
     }
   }
-  const lines = [table.columns, ...table.rows].map((row) => row.map(escapeTaskViewCsvCell).join(','))
+  const lines = [table.columns, ...table.rows].map((row) => row.map(writeTaskViewCsvCell).join(','))
   // The byte order mark makes Excel read the UTF-8 file, including Japanese text, correctly.
   return {
     blob: new Blob([`\uFEFF${lines.join('\r\n')}\r\n`], { type: 'text/csv; charset=utf-8' }),
     fileName,
   }
+}
+
+/**
+ * Writes one CSV cell: a number as it is, and text guarded by {@link escapeTaskViewCsvCell}.
+ *
+ * @param cell - Exported cell.
+ * @returns The CSV cell.
+ */
+function writeTaskViewCsvCell(cell: TaskViewExportCell): string {
+  return typeof cell === 'number' ? String(cell) : escapeTaskViewCsvCell(cell)
 }
 
 /**

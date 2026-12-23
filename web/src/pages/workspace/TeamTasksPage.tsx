@@ -177,6 +177,12 @@ export function TeamTasksPage() {
           // instead of adding to it, so the view's settings wait for them, a failed read included.
           includeCompletedDisabled={!taskView.editable}
           onIncludeCompletedChange={taskView.changeIncludeCompleted}
+          // Until the saved views are read the lines may be the built-in view's, so output waits too.
+          // Without the Team settings no saved view can open, and choosing the built-in view does
+          // not settle the lines either, so the note asks for the settings to be read again.
+          {...(taskView.settled ? {} : { viewUnsettled: taskView.configurationUnavailable ? 'configuration' : 'view' })}
+          {...(taskView.controller.activeSavedView ? { viewName: taskView.controller.activeSavedView.name } : {})}
+          viewChanged={taskView.controller.isDirty}
           {...(taskView.filtered && taskView.editable ? { onClearFilters: taskView.clearFilters } : {})}
           viewControls={(
             <PlanTaskViewControls

@@ -14,14 +14,17 @@ import { useTeamWorkItemHierarchies } from '../../../work-items/queries/useTeamW
 import { createPlanReload } from '../model/planReload'
 import { createPlanProjectKey, createPlanRows, type PlanRowsState, type PlanScope } from '../model/planRows'
 
-/** Baselines and Project log entries of the plan's Projects, and how many Projects failed. */
+/** Baselines and Project log entries of the plan's Projects, and which Projects failed. */
 type PlanProjectRecords = {
   /** Active baseline of each Project whose baseline could be read. */
   baselines: WorkItemBaselineProjectResult[]
   /** Log entries keyed by {@link createPlanProjectKey}. */
   entriesByProject: ReadonlyMap<string, readonly ProjectRaidEntry[]>
-  /** Projects whose baseline or log could not be read. */
-  failedCount: number
+  /**
+   * Keys ({@link createPlanProjectKey}) of the Projects whose baseline or log could not be read. An
+   * array, not a set: SWR compares results by content, and a set would read as unchanged.
+   */
+  failedKeys: readonly string[]
 }
 
 const emptyEntries: ReadonlyMap<string, readonly ProjectRaidEntry[]> = new Map()
@@ -98,6 +101,15 @@ export function usePlanRows(
     raidEntriesByProject: projectRecords.data?.entriesByProject ?? emptyEntries,
   }), [baselineFor, hierarchies.data, projectRecords.data, scope.kind, shownWorkItems])
 
+  // Files hold back only for what they would carry: a failure of a Project or Team whose lines the
+  // view hides does not.
+  const shownIncomplete = useMemo(() => shownWorkItems.some((item) => {
+    if (hierarchies.error || hierarchies.data?.errorsByTeam.has(item.teamId)) return true
+    if (!item.assignedProjectId) return false
+    return Boolean(projectRecords.error) ||
+      Boolean(projectRecords.data?.failedKeys.includes(createPlanProjectKey(item.teamId, item.assignedProjectId)))
+  }), [hierarchies.data, hierarchies.error, projectRecords.data, projectRecords.error, shownWorkItems])
+
   const { mutate: reloadWorkItems } = workItemsQuery
   const { mutate: reloadHierarchies } = hierarchies
   const { mutate: reloadProjectRecords } = projectRecords
@@ -111,8 +123,9 @@ export function usePlanRows(
     rows,
     isLoading: Boolean(workItemsQuery.key) && workItemsQuery.isLoading,
     error: workItemsQuery.error,
-    failedProjectCount: projectRecords.error ? projects.length : projectRecords.data?.failedCount ?? 0,
+    failedProjectCount: projectRecords.error ? projects.length : projectRecords.data?.failedKeys.length ?? 0,
     hierarchyUnavailable: Boolean(hierarchies.error) || (hierarchies.data?.errorsByTeam.size ?? 0) > 0,
+    shownIncomplete,
     annotationsLoading: hierarchies.isLoading || projectRecords.isLoading,
     retry,
     sourceWorkItems: workItems ?? emptyWorkItems,
@@ -144,7 +157,7 @@ function createPlanFilter(scope: PlanScope, includeCompleted: boolean): Workspac
  *
  * @param accessToken - Bearer token of the current session.
  * @param projects - Team-qualified Projects to read.
- * @returns The readable baselines and log entries, and the number of Projects with a failed read.
+ * @returns The readable baselines and log entries, and the Projects with a failed read.
  */
 async function readProjectRecords(
   accessToken: string,
@@ -156,7 +169,7 @@ async function readProjectRecords(
   ] as const)))
   const baselines: WorkItemBaselineProjectResult[] = []
   const entriesByProject = new Map<string, readonly ProjectRaidEntry[]>()
-  let failedCount = 0
+  const failedKeys: string[] = []
   settled.forEach(([baseline, log], index) => {
     const project = projects[index]
     if (!project) return
@@ -164,7 +177,9 @@ async function readProjectRecords(
     if (log.status === 'fulfilled') {
       entriesByProject.set(createPlanProjectKey(project.teamId, project.projectId), log.value.entries)
     }
-    if (baseline.status === 'rejected' || log.status === 'rejected') failedCount += 1
+    if (baseline.status === 'rejected' || log.status === 'rejected') {
+      failedKeys.push(createPlanProjectKey(project.teamId, project.projectId))
+    }
   })
-  return { baselines, entriesByProject, failedCount }
+  return { baselines, entriesByProject, failedKeys }
 }
