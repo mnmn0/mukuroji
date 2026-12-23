@@ -15,7 +15,8 @@
  * exists a missing secret stops the deploy, because a new value would change audit IDs and token
  * hashes. A first deploy also turns external AI providers off unless
  * `/mukuroji/deploy/config/ai-external-providers` names some; later deploys keep the stack's value
- * unless that parameter exists. It then runs `cdk deploy`, publishes the Web app with `scripts/deploy-web.sh`, and checks
+ * unless that parameter exists. The email senders and the monthly budget are passed only when
+ * `/mukuroji/deploy/config/` sets them, and each deploy reports the ones that are not set. It then runs `cdk deploy`, publishes the Web app with `scripts/deploy-web.sh`, and checks
  * that `/api/health` reports the deployed commit. The workflow only calls this script, so later
  * changes to the deploy steps go through a normal pull request.
  */
@@ -177,7 +178,53 @@ export interface DeployConfiguration {
    * the operator set nothing.
    */
   readonly aiExternalProviders: string | undefined
+  /** Explicit values of the {@link OPERATOR_SETTINGS} by stack parameter name; unset ones are absent. */
+  readonly operatorSettings: ReadonlyMap<string, string>
 }
+
+/**
+ * One optional stack parameter whose value only the operator can decide.
+ */
+interface OperatorSetting {
+  /** CloudFormation parameter name of the Mukuroji stack. */
+  readonly stackParameter: string
+  /** Name under {@link DEPLOY_CONFIG_PATH}. */
+  readonly ssmName: string
+  /** Format that the stack parameter accepts. */
+  readonly pattern: RegExp
+  /** Accepted format, for the error message. */
+  readonly expected: string
+  /** Whether the value is an email address: hidden from the public job log, and `disabled` clears it. */
+  readonly email: boolean
+}
+
+/** Email address format of the stack's sender parameters. */
+const EMAIL_PATTERN = /^(?=.{1,254}$)[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/
+
+/** Settings passed to the stack only when the operator set them; none has a default here. */
+const OPERATOR_SETTINGS: readonly OperatorSetting[] = [
+  {
+    stackParameter: 'NotificationEmailSender',
+    ssmName: 'notification-email-sender',
+    pattern: EMAIL_PATTERN,
+    expected: 'one email address or disabled',
+    email: true,
+  },
+  {
+    stackParameter: 'CognitoEmailSender',
+    ssmName: 'cognito-email-sender',
+    pattern: EMAIL_PATTERN,
+    expected: 'one email address or disabled',
+    email: true,
+  },
+  {
+    stackParameter: 'MonthlyCostBudgetUsd',
+    ssmName: 'monthly-cost-budget-usd',
+    pattern: /^(?:[1-9][0-9]{0,4}(?:\.[0-9]{1,2})?|100000)$/,
+    expected: 'a USD amount from 1 to 100000',
+    email: false,
+  },
+]
 
 /** SSM name of the optional external AI setting under {@link DEPLOY_CONFIG_PATH}. */
 const AI_EXTERNAL_PROVIDERS_CONFIG = 'ai-external-providers'
@@ -235,6 +282,8 @@ export interface StackState {
   readonly status: string
   /** Outputs by key. */
   readonly outputs: ReadonlyMap<string, string>
+  /** Current parameter values by name; `NoEcho` ones are masked by CloudFormation. */
+  readonly parameters: ReadonlyMap<string, string>
 }
 
 /**
@@ -350,7 +399,7 @@ async function aws(dependencies: GitHubDeployDependencies, args: readonly string
  * @param dependencies - Command runner.
  * @param region - AWS Region.
  * @returns The configuration.
- * @throws GitHubDeployError when a required value is missing or the external AI setting is unknown.
+ * @throws GitHubDeployError when a required value is missing or an optional value is not accepted.
  */
 export async function readDeployConfiguration(
   dependencies: GitHubDeployDependencies,
@@ -382,6 +431,19 @@ export async function readDeployConfiguration(
         `${[...AI_EXTERNAL_PROVIDERS_VALUES.keys()].join(' | ')}.`,
     )
   }
+  const operatorSettings = new Map<string, string>()
+  for (const setting of OPERATOR_SETTINGS) {
+    const value = values.get(setting.ssmName)?.trim()
+    if (value === undefined) continue
+    if (setting.email && value === 'disabled') {
+      operatorSettings.set(setting.stackParameter, '')
+    } else if (setting.pattern.test(value)) {
+      operatorSettings.set(setting.stackParameter, value)
+    } else {
+      // The value is left out: it may be an address, and the job log is public.
+      throw new GitHubDeployError(`${DEPLOY_CONFIG_PATH}/${setting.ssmName} must be ${setting.expected}.`)
+    }
+  }
   return {
     initialOwnerEmail: required('initial-owner-email'),
     workspaceDirectoryId: required('workspace-directory-id'),
@@ -389,6 +451,7 @@ export async function readDeployConfiguration(
     alarmSecondaryTopicName: required('alarm-secondary-topic-name'),
     apiAllowedOrigins: values.get('api-allowed-origins')?.trim() ?? '',
     aiExternalProviders,
+    operatorSettings,
   }
 }
 
@@ -422,7 +485,13 @@ export async function readStack(
     const value = stringProperty(output, 'OutputValue')
     if (key !== undefined && value !== undefined) outputs.set(key, value)
   }
-  return { status, outputs }
+  const parameters = new Map<string, string>()
+  for (const parameter of arrayProperty(stack, 'Parameters')) {
+    const key = stringProperty(parameter, 'ParameterKey')
+    const value = stringProperty(parameter, 'ParameterValue')
+    if (key !== undefined && value !== undefined) parameters.set(key, value)
+  }
+  return { status, outputs, parameters }
 }
 
 /**
@@ -521,6 +590,51 @@ export function resolveAiExternalProviders(
 }
 
 /**
+ * What one deploy does with the {@link OPERATOR_SETTINGS}.
+ */
+export interface OperatorSettingsReport {
+  /** Action by stack parameter name; email addresses are not included. */
+  readonly actions: ReadonlyMap<string, string>
+  /** Stack parameters without an operator's value after this deploy. */
+  readonly unset: readonly string[]
+}
+
+/**
+ * Describes the operator's settings for the job log and summary, which are public.
+ *
+ * A setting that is not passed keeps the stack's value on an update and takes the stack's default on
+ * a create. A sender counts as unset when the stack ends up without one. The budget counts as unset
+ * whenever the configuration has none, because the stack default looks like a chosen amount.
+ *
+ * @param settings - Explicit values by stack parameter name.
+ * @param before - Stack before the deploy, or `undefined` when it does not exist.
+ * @returns The action per setting and the unset ones.
+ */
+export function describeOperatorSettings(
+  settings: ReadonlyMap<string, string>,
+  before: StackState | undefined,
+): OperatorSettingsReport {
+  const current = before === undefined || NOT_CREATED_STATUSES.has(before.status) ? undefined : before.parameters
+  const actions = new Map<string, string>()
+  const unset: string[] = []
+  for (const { stackParameter, email } of OPERATOR_SETTINGS) {
+    const configured = settings.get(stackParameter)
+    const kept = current?.get(stackParameter)
+    if (configured !== undefined) {
+      actions.set(stackParameter, email ? (configured ? 'set (address hidden)' : 'disabled (empty)') : configured)
+    } else if (current === undefined) {
+      actions.set(stackParameter, 'NOT SET (stack default)')
+    } else if (email && kept) {
+      actions.set(stackParameter, 'not passed (keeps the current address)')
+    } else {
+      actions.set(stackParameter, `NOT SET (keeps the current value${kept ? `, ${kept}` : ''})`)
+    }
+    if (email ? !(configured ?? kept) : configured === undefined) unset.push(stackParameter)
+  }
+  return { actions, unset }
+}
+
+/**
  * Builds the `--parameters` values for `cdk deploy`.
  *
  * Parameters left out keep their previous value on a stack update (CDK's default), so optional
@@ -556,6 +670,7 @@ export function buildStackParameters(
   ]
   if (apiAllowedOrigins) parameters.push(['ApiAllowedOrigins', apiAllowedOrigins])
   if (aiExternalProviders !== undefined) parameters.push(['AiExternalProviders', aiExternalProviders])
+  parameters.push(...configuration.operatorSettings.entries())
   return parameters.map(([name, value]) => `${name}=${value}`)
 }
 
@@ -720,6 +835,17 @@ async function deploy(
   )
   // Logged before cdk deploy: the summary is written only when every later step succeeds.
   dependencies.log(`AiExternalProviders: ${aiExternalProvidersAction}.`)
+  const operatorSettings = describeOperatorSettings(configuration.operatorSettings, before)
+  for (const [name, action] of operatorSettings.actions) dependencies.log(`${name}: ${action}.`)
+  const unsetNotice = operatorSettings.unset.length === 0
+    ? ''
+    : `Not set by the operator: ${operatorSettings.unset.join(', ')}. The GA verification (#636) stays incomplete until they are set.`
+  if (unsetNotice) dependencies.log(unsetNotice)
+  // bun and cdk echo the command line, and the job log is public.
+  for (const { stackParameter, email } of OPERATOR_SETTINGS) {
+    const value = configuration.operatorSettings.get(stackParameter)
+    if (email && value) dependencies.mask(value)
+  }
 
   const outputsFile = join(dependencies.workDirectory, 'cdk-outputs.json')
   await runStreaming(dependencies, [
@@ -754,8 +880,10 @@ async function deploy(
     `| Alarm topics | \`${configuration.alarmPrimaryTopicName}\`, \`${configuration.alarmSecondaryTopicName}\` |`,
     `| ApiAllowedOrigins | ${apiAllowedOrigins ? `\`${apiAllowedOrigins}\`` : 'stack default'} |`,
     `| AiExternalProviders | ${aiExternalProvidersAction} |`,
+    ...[...operatorSettings.actions].map(([name, action]) => `| ${name} | ${action} |`),
     `| Web | ${webUrl} |`,
     '',
+    ...(unsetNotice ? [unsetNotice, ''] : []),
     before === undefined
       ? 'First deploy: runtime control is `disabled`, so sign-in also returns 503. Run the workflow with `runtime-control-enable` before the owner signs in.'
       : '',

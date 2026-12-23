@@ -42,6 +42,8 @@ interface FakeOptions {
   readonly stackExists?: boolean
   /** Status of the existing stack before the deploy. */
   readonly stackStatus?: string
+  /** Parameter values of the existing stack. */
+  readonly stackParameters?: Readonly<Record<string, string>>
   /** Secrets already stored, by SSM name. */
   readonly storedSecrets?: ReadonlyMap<string, string>
   /** Config parameters in SSM. */
@@ -66,6 +68,8 @@ interface Fake {
   readonly calls: { command: readonly string[]; options?: CommandOptions }[]
   /** Values passed to `mask`. */
   readonly masked: string[]
+  /** Values already masked when `cdk deploy` started. */
+  readonly maskedBeforeDeploy: string[]
   /** Secrets in the fake SSM store, by name. */
   readonly secrets: Map<string, string>
   /** Text added to the job summary. */
@@ -83,6 +87,7 @@ interface Fake {
 function fakeDependencies(options: FakeOptions = {}): Fake {
   const calls: Fake['calls'] = []
   const masked: string[] = []
+  const maskedBeforeDeploy: string[] = []
   const summaries: string[] = []
   const logs: string[] = []
   const secrets = new Map(options.storedSecrets ?? [])
@@ -134,10 +139,11 @@ function fakeDependencies(options: FakeOptions = {}): Fake {
         return { exitCode: 254, stdout: '', stderr: 'An error occurred (ValidationError): Stack with id Mukuroji does not exist' }
       }
       return ok(JSON.stringify({
-        Stacks: [{ StackStatus: stackStatus, Outputs: [{ OutputKey: 'WebUrl', OutputValue: 'https://d111.cloudfront.net/' }] }],
+        Stacks: [{ StackStatus: stackStatus, Parameters: Object.entries(options.stackParameters ?? {}).map(([ParameterKey, ParameterValue]) => ({ ParameterKey, ParameterValue })), Outputs: [{ OutputKey: 'WebUrl', OutputValue: 'https://d111.cloudfront.net/' }] }],
       }))
     }
     if (command[0] === 'bun' && command.includes('deploy')) {
+      maskedBeforeDeploy.push(...masked)
       stackExists = true
       stackStatus = 'UPDATE_COMPLETE'
       return { exitCode: options.cdkExitCode ?? 0, stdout: '', stderr: '' }
@@ -148,6 +154,7 @@ function fakeDependencies(options: FakeOptions = {}): Fake {
   return {
     calls,
     masked,
+    maskedBeforeDeploy,
     secrets,
     summaries,
     logs,
@@ -253,6 +260,7 @@ describe('readDeployConfiguration', () => {
       alarmSecondaryTopicName: 'mukuroji-alarms-secondary',
       apiAllowedOrigins: 'https://wbs.example.com',
       aiExternalProviders: undefined,
+      operatorSettings: new Map(),
     })
   })
 
@@ -348,6 +356,7 @@ describe('buildStackParameters', () => {
         alarmSecondaryTopicName: 's',
         apiAllowedOrigins: '',
         aiExternalProviders: undefined,
+        operatorSettings: new Map(),
       },
       new Map([['EdgeOriginSecret', 'x'.repeat(64)]]),
       commitSha,
@@ -449,6 +458,108 @@ describe('runGitHubDeploy', () => {
       for (const status of ['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE', 'UPDATE_ROLLBACK_FAILED']) {
         expect(resolveAiExternalProviders(undefined, status)).toBeUndefined()
       }
+    })
+  })
+
+  describe('email senders and the monthly budget', () => {
+    const names = ['NotificationEmailSender', 'CognitoEmailSender', 'MonthlyCostBudgetUsd']
+    const explicit = [
+      ...config,
+      { Name: '/mukuroji/deploy/config/notification-email-sender', Value: 'notify@example.com' },
+      { Name: '/mukuroji/deploy/config/cognito-email-sender', Value: 'invite@example.com' },
+      { Name: '/mukuroji/deploy/config/monthly-cost-budget-usd', Value: '45.50' },
+    ]
+
+    /**
+     * Lists the operator settings that a deploy passed to `cdk deploy`.
+     *
+     * @param fake - Fake that ran the deploy.
+     * @returns The matching `Name=value` arguments.
+     */
+    const passed = (fake: Fake): string[] => {
+      const cdk = fake.calls.find((call) => call.command[0] === 'bun' && call.command.includes('deploy'))
+      if (cdk === undefined) throw new Error('cdk deploy did not run')
+      return cdk.command.filter((value) => names.some((name) => value.startsWith(`${name}=`)))
+    }
+
+    test.each([
+      ['no stack', {}],
+      ['a rolled back create', { stackExists: true, stackStatus: 'ROLLBACK_COMPLETE', stackParameters: { NotificationEmailSender: 'old@example.com' } }],
+    ])('first deploy without settings passes nothing and reports each as not set (%s)', async (_name, options) => {
+      const fake = fakeDependencies({ ...options, storedSecrets: storedSecrets() })
+      await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
+      expect(passed(fake)).toEqual([])
+      for (const name of names) {
+        expect(fake.logs).toContain(`${name}: NOT SET (stack default).`)
+        expect(fake.summaries.join('')).toContain(`| ${name} | NOT SET (stack default) |`)
+      }
+      expect(fake.summaries.join('')).toContain(`Not set by the operator: ${names.join(', ')}.`)
+    })
+
+    test.each([['first deploy', false], ['update', true]])('%s passes explicit settings and hides addresses', async (_name, stackExists) => {
+      const fake = fakeDependencies({ stackExists, storedSecrets: storedSecrets(), config: explicit })
+      await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
+      expect(passed(fake)).toEqual([
+        'NotificationEmailSender=notify@example.com',
+        'CognitoEmailSender=invite@example.com',
+        'MonthlyCostBudgetUsd=45.50',
+      ])
+      expect(fake.maskedBeforeDeploy).toEqual(expect.arrayContaining(['notify@example.com', 'invite@example.com']))
+      const reported = [...fake.logs, ...fake.summaries].join('\n')
+      expect(reported).not.toMatch(/notify@|invite@/)
+      expect(reported).toContain('| NotificationEmailSender | set (address hidden) |')
+      expect(reported).toContain('| MonthlyCostBudgetUsd | 45.50 |')
+      expect(reported).not.toContain('Not set by the operator')
+    })
+
+    test('update without settings passes nothing, so the stack keeps its values', async () => {
+      const fake = fakeDependencies({
+        stackExists: true,
+        storedSecrets: storedSecrets(),
+        stackParameters: { NotificationEmailSender: 'kept@example.com', CognitoEmailSender: '', MonthlyCostBudgetUsd: '20' },
+      })
+      await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
+      expect(passed(fake)).toEqual([])
+      const summary = fake.summaries.join('')
+      expect(summary).toContain('| NotificationEmailSender | not passed (keeps the current address) |')
+      expect(summary).toContain('| CognitoEmailSender | NOT SET (keeps the current value) |')
+      expect(summary).toContain('| MonthlyCostBudgetUsd | NOT SET (keeps the current value, 20) |')
+      expect(summary).toContain('Not set by the operator: CognitoEmailSender, MonthlyCostBudgetUsd.')
+      expect([...fake.logs, summary].join('\n')).not.toContain('kept@example.com')
+    })
+
+    test('disabled clears a sender and still counts as not set', async () => {
+      const fake = fakeDependencies({
+        stackExists: true,
+        storedSecrets: storedSecrets(),
+        stackParameters: { NotificationEmailSender: 'old@example.com' },
+        config: explicit.map((entry) => (entry.Name.endsWith('notification-email-sender') ? { ...entry, Value: 'disabled' } : entry)),
+      })
+      await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
+      expect(passed(fake)).toContain('NotificationEmailSender=')
+      expect(fake.summaries.join('')).toContain('Not set by the operator: NotificationEmailSender.')
+    })
+
+    test.each([
+      ['notification-email-sender', 'private-address'],
+      ['notification-email-sender', 'a@example.com,b@example.com'],
+      ['cognito-email-sender', `${'a'.repeat(250)}@example.com`],
+      ['cognito-email-sender', ' '],
+      ['monthly-cost-budget-usd', '0'],
+      ['monthly-cost-budget-usd', '100001'],
+      ['monthly-cost-budget-usd', '100000.01'],
+      ['monthly-cost-budget-usd', '20USD'],
+      ['monthly-cost-budget-usd', 'disabled'],
+    ])('stops before cdk deploy on an invalid %s without printing it', async (name, value) => {
+      const fake = fakeDependencies({ config: [...config, { Name: `/mukuroji/deploy/config/${name}`, Value: value }] })
+      const message = await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming).then(
+        () => 'deployed',
+        (error: unknown) => (error instanceof GitHubDeployError ? error.message : 'unexpected error'),
+      )
+      expect(message).toBe(
+        `/mukuroji/deploy/config/${name} must be ${name.startsWith('monthly') ? 'a USD amount from 1 to 100000' : 'one email address or disabled'}.`,
+      )
+      expect(fake.calls.some((call) => call.command[0] === 'bun')).toBe(false)
     })
   })
 

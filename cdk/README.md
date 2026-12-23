@@ -837,7 +837,8 @@ stack の secret parameter（`WorkspaceAuditPseudonymKey`、`EnterpriseIdentityT
 32 byte の乱数で作り、上書きせずに保存します。stack ができた後に値がなければ、新しい値で audit ID や token hash が
 変わらないよう deploy を止めます。値を消したときは同じ値を戻してください。SSO と Bedrock の parameter は
 script が渡さないので、初回は stack の既定（空で無効）になり、2 回目からは前回の値が残ります。有効にするときは
-script に足す PR を出します。外部 AI provider だけは[外部 AI provider の指定](#外部-ai-provider-の指定)に従います。
+script に足す PR を出します。外部 AI provider は[外部 AI provider の指定](#外部-ai-provider-の指定)、メールの送信元と月額予算は
+[メールの送信元と月額予算の指定](#メールの送信元と月額予算の指定)に従います。
 
 [任意 module](#optional-modules) の CDK context も script は渡さないため、この経路で deploy する stack では
 `cdk/cdk.json` の `context` に書いた module だけが有効になります。現在はどれも書いていないので、本番の stack は
@@ -872,6 +873,37 @@ stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さず�
   `--parameter-overrides` に `AiExternalProviders=<値>` を足して実行し、その後に `deploy` を実行します。
   一度指定した値を空に戻しても stack の値は変わりません。止めるときは `disabled` にします。
 - 渡した値は job の log（`cdk deploy` の前）と、成功したときの summary の `AiExternalProviders` の行に出ます。
+
+#### メールの送信元と月額予算の指定
+
+次の 3 つは運用者が決めて、deploy access stack に指定します。script も template も、仮の値を入れません。
+
+| deploy access stack の parameter | 値 | SSM（`/mukuroji/deploy/config/`） |
+| --- | --- | --- |
+| `NotificationEmailSender` | 通知メールの送信元アドレス。やめるときは `disabled` | `notification-email-sender` |
+| `CognitoEmailSender` | 招待とパスワード再設定メールの送信元アドレス。Cognito の送信に戻すときは `disabled` | `cognito-email-sender` |
+| `MonthlyCostBudgetUsd` | 月の予算（USD、1〜100000。小数は 2 桁まで） | `monthly-cost-budget-usd` |
+
+- 指定した値は、初回でも更新でもそのまま stack に渡します。
+- 指定がなければ何も渡しません。初回は stack の既定（送信元は空、予算は 20）になり、更新では今の値が残ります。
+- 未設定の項目は、job の log と summary に `NOT SET` と名前が出ます。`Not set by the operator:` の行が出ているあいだ、
+  [先行 GA の検証](../docs/post-deploy-verification.md#先行-ga-の実-aws-検証636)は未完です。
+- 形式が正しくない値なら、`cdk deploy` の前に止まります。
+- アドレスは job の log と summary に出しません。log は公開で、`bun` と `cdk` が引数を表示するためです。
+- 送信元は、先に SES で**アドレスそのもの**を検証しておきます（[手順](#招待と再設定のメールを-ses-から送る)）。`CognitoEmailSender` は、
+  ドメインだけの検証では使えません。この経路は `CognitoEmailSesIdentity` を渡さず、stack がアドレス自体を identity として使うためです。
+
+指定するときは、[手順 1](#最初に一度だけ行うこと) の `curl` で新しい template を取り、`--parameter-overrides` に値を足して実行します。
+その後に `deploy` を実行すると stack に反映されます。
+
+```sh
+aws cloudformation deploy --region "$AWS_REGION" --stack-name MukurojiGitHubDeployAccess \
+  --template-file github-deploy-access.json --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides InitialOwnerEmail="$OWNER_EMAIL" \
+    NotificationEmailSender='<通知の送信元>' CognitoEmailSender='<招待の送信元>' MonthlyCostBudgetUsd='<月の予算>'
+```
+
+一度指定した値を空に戻しても、stack の値は変わりません。送信元をなくすときは `disabled`、予算を変えるときは新しい金額を指定します。
 
 ### 最初に一度だけ行うこと
 
@@ -1094,7 +1126,8 @@ stack が作る user pool は、招待メール（仮パスワード）と確認
 3. `CognitoEmailSender` に送信元アドレスを指定して deploy します。ドメインを検証した場合は
    `CognitoEmailSesIdentity` にそのドメインを指定します。Cognito は初回に service-linked role
    `AWSServiceRoleForAmazonCognitoIdpEmailService` を作り、それで SES を呼びます。deploy する role に
-   `iam:CreateServiceLinkedRole` が要ります。
+   `iam:CreateServiceLinkedRole` が要ります。GitHub Actions から deploy する stack では
+   [メールの送信元と月額予算の指定](#メールの送信元と月額予算の指定)で指定します。
 4. 自分宛てに member を招待して招待メールが指定の送信元から届くこと、login 画面の「パスワードを忘れた場合」で
    確認コードが届くことを確かめます。届かない場合は SES の送信統計と suppression list を確認します。
 

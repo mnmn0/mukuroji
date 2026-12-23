@@ -281,7 +281,7 @@ hourly / daily の頻度でまとめる投稿、Microsoft Teams の Webhook、Ag
 
 ### 有効にする
 
-送信は deploy 時の opt-in です。CloudFormation parameter `NotificationEmailSender`（既定は空）に SES で検証した送信元アドレスを 1 つ指定すると有効になります。空のあいだは projection が Email の配信予定を書かず、scheduled job も queue を読まないため、後から有効にしても過去の通知はまとめて送られません。メンバーが Email を選んでも設定が保存されるだけで、設定画面には「無効」と表示します。
+送信は deploy 時の opt-in です。CloudFormation parameter `NotificationEmailSender`（既定は空）に SES で検証した送信元アドレスを 1 つ指定すると有効になります。GitHub Actions から deploy する stack では [deploy access stack で指定](../cdk/README.md#メールの送信元と月額予算の指定)します。空のあいだは projection が Email の配信予定を書かず、scheduled job も queue を読まないため、後から有効にしても過去の通知はまとめて送られません。メンバーが Email を選んでも設定が保存されるだけで、設定画面には「無効」と表示します。
 
 運用者は有効にする前に次を行います。
 
