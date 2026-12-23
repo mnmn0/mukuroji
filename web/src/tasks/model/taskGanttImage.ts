@@ -116,6 +116,9 @@ export type TaskGanttImage = {
 
 /** Height of the title band above the chart. */
 const TITLE_HEIGHT = 40
+
+/** Font size of the title, in pixels. */
+const TITLE_FONT_SIZE = 16
 /** Height of the timeline header. */
 const HEADER_HEIGHT = 32
 /** Inner padding of the label column. */
@@ -183,6 +186,20 @@ function estimateCharacterWidth(character: string, fontSize: number): number {
   const codePoint = character.codePointAt(0) ?? 0
   // CJK, kana, and full-width forms take about one em; Latin text averages about 0.6 em.
   return codePoint >= 0x2e80 ? fontSize : fontSize * 0.6
+}
+
+/**
+ * Gives a width that holds text of this length in common CJK and Latin glyphs: one em per
+ * character, the advance of full-width forms and of Latin capitals such as a bold `W` at about
+ * 0.94 em. Some emoji advance a little more than one em, so this is not a strict upper bound. The
+ * image file cannot measure the font it will be shown in, so the title room errs wide rather than cut.
+ *
+ * @param text - Text to make room for.
+ * @param fontSize - Font size in pixels.
+ * @returns Width in pixels that holds the text.
+ */
+function estimateMaximumTextWidth(text: string, fontSize: number): number {
+  return Array.from(text).length * fontSize
 }
 
 /**
@@ -272,7 +289,8 @@ function renderBar(bar: TaskGanttImageBar, x0: number, rowTop: number): string {
  */
 export function createTaskGanttImage(input: TaskGanttImageInput): TaskGanttImage {
   const timelineWidth = input.columns.length * input.columnWidth
-  const width = input.labelWidth + timelineWidth
+  // The title is never cut: it says what the image shows, so a short chart widens to hold it.
+  const width = Math.max(input.labelWidth + timelineWidth, estimateMaximumTextWidth(input.title, TITLE_FONT_SIZE) + LABEL_PADDING * 2)
   const rowsHeight = input.rowTops.at(-1) ?? 0
   const chartTop = TITLE_HEIGHT + HEADER_HEIGHT
   const rowsTop = chartTop + input.externalLaneHeight
@@ -282,7 +300,7 @@ export function createTaskGanttImage(input: TaskGanttImageInput): TaskGanttImage
 
   parts.push(`<rect width="${n(width)}" height="${n(height)}" fill="${colors.background}"/>`)
   parts.push(
-    `<text x="${LABEL_PADDING}" y="${TITLE_HEIGHT / 2 + 6}" font-size="16" font-weight="700" fill="${colors.text}">${escapeXml(truncateTaskGanttImageLabel(input.title, width - LABEL_PADDING * 2, 16))}</text>`,
+    `<text x="${LABEL_PADDING}" y="${TITLE_HEIGHT / 2 + 6}" font-size="${TITLE_FONT_SIZE}" font-weight="700" fill="${colors.text}">${escapeXml(input.title)}</text>`,
   )
 
   // Header.

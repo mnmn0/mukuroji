@@ -107,8 +107,15 @@ Team のワークフローで実行できる役割を限った遷移（例: 「�
 `update_task` で埋めてから新しい `idempotencyKey` でやり直します。
 
 Team に完了 Gate を設定していると、`get_task` の `completionGate` に条件ごとの達成状況が出ます。
-`blocksCompletion` が `true` の間は `complete_task` が拒否されるので、agent は足りない条件
-（例: 承認がまだない）を人に伝えます。受け入れ条件は agent が満たしたと記録できますが、承認は人が行います。
+`get_task` の PR の結果は前に読んだもので古いことがあり、`complete_task` は完了のときに PR を読み直して判定し直すので、
+完了にできるかの最終判断は `complete_task` の結果です。`complete_task` が Gate で拒否されると、エラーに満たしていない
+（または確かめられない）条件が出るので、agent はそれ（例: 承認がまだない）を人に伝えます。受け入れ条件は agent が満たしたと記録できますが、承認は人が行います。
+agent が付けた印は「エージェントが記録」と表示され、Team が「受け入れ条件をすべて人が確認している」を求めていると、
+人が確かめるまで完了にできません。
+Team が PR の条件を設定していると、`report_progress` で報告した PR が merge 済みか、check が成功しているか、
+review で承認されているかを Mukuroji が GitHub に確かめます。読むのは `report_progress` の `artifacts` に
+`{ "type": "pull-request", "url": "<PR の URL>" }` で渡した PR だけです。`message` に書いた URL や
+`type: "url"` の artifact は読まれません。PR を作り直して古い PR を close した場合は、新しい PR も同じ形で報告してください。
 
 仕様書や設計書は、タスク詳細の **関連 Document** でタスクに link しておくと agent が読めます。
 `get_task` が link された Document の一覧の最初のページを返し、続きは `list_task_documents` で取得します。
@@ -138,6 +145,77 @@ agent は要件として読みますが、Document に書かれていること�
 1 操作で移せます。完了・中止済み、作業中、Agent Run が作業中、受け入れ条件が必須なのに未設定、Ready status へ
 移れる遷移がない、のどれかに当たるときはボタンの代わりに理由が出ます。blocker（blockedBy）の関係があるタスクは、
 完了していない blocker が残っている間は、Ready に移しても候補になりません。
+
+### GitHub Actions の agent に渡す
+
+手元で agent を動かさなくても、Ready のタスクを GitHub Actions 上の Claude Code に渡せます。agent は repository の
+workflow で実装して pull request を開き、ほかの agent と同じ MCP で Run を始めて報告します（ADR 0147）。
+
+最初に一度だけ、次を用意します。
+
+1. 環境で Software factory が有効で、管理者が GitHub App を設定している。App の Repository permissions は
+   Contents を **Read and write** にし、install 先で承認しておく（[GitHub 連携](../github-integration.md)）。
+2. repository を Team に link している（Project なしの link か、タスクの Project への link）。
+3. repository に [`docs/examples/github-agent-workflow.yml`](../examples/github-agent-workflow.yml) を
+   `.github/workflows/mukuroji-agent.yml` としてコピーし、次の 4 つを書き換えて default branch に入れる。
+   - `MUKUROJI_ORIGIN`: Mukuroji の origin（例: `https://mukuroji.example.com`）。ほかの origin から来た依頼は断ります。
+   - `MUKUROJI_GITHUB_APP_BOT`: 管理者が設定した GitHub App の bot の名前。App の公開ページ
+     `https://github.com/apps/<slug>` の `<slug>` に `[bot]` を付けたもの（例: `my-mukuroji[bot]`）。
+     Mukuroji はこの App で workflow を始めるので、Claude Code の action に `allowed_bots` として渡します。
+     ほかの actor が始めた run は断ります。
+   - `MUKUROJI_MCP_VERSION`: 使う `mcp.mjs` の version（GitHub Release の `mcp-v<version>`）。Mukuroji のサーバーと同じ版の
+     Release を使います。古い `mcp.mjs` は `get_task` の `expectedCreatedAt`・`expectedKey`・`expectedProjectId` を知らずに読み捨てるので、
+     渡した後で作り直したり別のプロジェクトへ移したりしたタスクを止められません。
+   - `MUKUROJI_MCP_SHA256`: その Release の `mcp.mjs.sha256` にある値。値が違えば workflow は `mcp.mjs` を起動しません。
+   - `MUKUROJI_CHECK_TOOLS`: agent が変更を確かめるのに使う install・build・test の command（例:
+     `Bash(bun install),Bash(bun run test:*)`）。ここにない command は断られ、agent は変更を確かめられません。
+4. repository の secret に `ANTHROPIC_API_KEY`（Claude の subscription なら `CLAUDE_CODE_OAUTH_TOKEN`。このときは workflow の
+   `anthropic_api_key` と、その前の確認の `HAS_CLAUDE_CREDENTIAL` の両方を書き換える）を置き、
+   [Claude GitHub App](https://github.com/apps/claude) を repository に install する。
+
+渡すときは、タスク詳細の **エージェントへ引き継ぐ** を開き、**GitHub Actions の agent** の **GitHub の agent に渡す** を押します。
+
+- 候補の repository が複数あるときは、先に **作業する repository** で 1 つ選びます。
+- 渡すのは画面に表示しているタスクです。画面を開いた後でタスクが削除され、同じ ID で作り直されていたときは渡さず、
+  「タスクか設定が変わったため渡せませんでした」と出ます。タスクを開き直してから渡してください。
+- 渡すと **GitHub Actions で進み具合を見る** のリンクが出ます。agent が `start_task` を呼ぶと、タスクの
+  **エージェント実行** とエージェント画面に Run が表示され、開いた pull request は agent の報告に出ます
+  （下の「報告された pull request の状態を確かめる」）。
+- agent はあなたの個人 API key で動きます。key は workflow が 1 回だけ受け取り、6 時間で切れます。**agent を接続** の
+  「発行済みの token」に `GitHub agent <タスクの key>` の名前で出るので、止めたいときは **失効** できます。
+  key はこのタスクに限らず、あなたが読み書きできるタスクすべてに使えます。workflow の中で agent が走らせる
+  build や test からも読めるので、code を信頼できる repository にだけ渡してください。
+- 同じタスクは 30 分に 1 回だけ渡せます。workflow が始まらなかったときは、workflow のファイルと secret を確かめ、
+  30 分たってから渡し直します。
+
+ボタンが押せないときは、下に理由が出ます。GitHub App のない環境では、この欄そのものが出ません。
+
+| 表示 | すること |
+| --- | --- |
+| workflow の接続先になる Mukuroji のアドレスが設定されていない | 管理者に、server の `WEB_APP_ORIGINS` を設定してもらう |
+| GitHub の repository が link されていない | 管理者に、Team かタスクの Project へ repository を link してもらう |
+| 渡せるのは担当者だけ | 担当者が渡す。agent は担当者の個人 API key で動くため |
+| 閲覧だけできるため渡せない | Project の管理者に、タスクを編集できる権限をもらう |
+| 個人 API key を発行できない | 管理者に「メンバーによる agent 用キーの発行」と自分の権限を確かめてもらう |
+| 新しい Agent Run の受け付けが止まっている | Team のエージェント設定で「新しい Agent Run を受け付ける」が on に戻るのを待つ |
+| Project のエージェント許可が Claude Code を許していない | Project の管理者に相談する（下の「ランタイムが許されていない」） |
+| エージェントの Run が作業中 | Run が終わるか、解放されるのを待つ |
+| エージェントが着手できる状態（Ready）にすると渡せる | 同じ欄の **エージェントが着手できる状態にする** で移す。アーカイブしたタスクは、アーカイブを戻してから渡す |
+| 30 分以内に渡している | agent が始めるのを待つか、30 分たってから渡し直す |
+
+押した後に **GitHub が受け付けませんでした** と出たときは、GitHub App の Contents 権限か、install 先での承認が
+足りません。**GitHub に接続できませんでした** と出たときは、少し待ってからもう一度押します。**渡せたことを
+確かめられなかった** と出たときは、その受け渡しは取り消されています。どの場合もすぐに渡し直せます。
+
+通信が切れて応答が届かなかったときや、直前の依頼をまだ送っている最中だったときは、渡せたかどうか分からない旨と **同じ依頼を送り直す** だけが出ます。押すと
+同じ repository に同じ依頼を送り直し、渡せていれば **GitHub Actions で進み具合を見る** のリンクが出ます。
+依頼が Mukuroji に届いていなかったときは、このとき渡されます。依頼は届いていたのに GitHub へ送る前に止まっていた
+ときは、送り直しても渡されず、**渡せたことを確かめられなかった** と出ます（直前の依頼が送信中なら、1 分ほど
+待ってから送り直します）。そのときは改めて **GitHub の agent に渡す** を押してください。どの場合も二重には渡りません。
+
+**同じ依頼を送り直す** は開いている画面だけが覚えています。画面を読み込み直したり閉じたりすると出なくなり、欄は
+**30 分以内に渡している** と表示することがあります。そのときは repository の GitHub Actions を開き、run が始まって
+いれば待ちます。始まっていなければ、渡してから 30 分たつと（画面を開いていれば自動で）また渡せるようになります。
 
 ### タスクにかかったトークンを見る
 
@@ -258,6 +336,20 @@ agent が報告に pull request の URL を載せると、タスクの会話で�
 - 受け入れ条件が必須なのに書かれていない
 - 別の Agent Run がすでに動いている
 - Team の管理者が新しい Agent Run の受付を止めている（エージェント設定の「新しい Agent Run を受け付ける」が off）
+- Team が社外由来の本文を人が確かめることを求めていて、まだ誰も確かめていない（下の「社外から来たタスク」）
+
+### 社外から来たタスク
+
+受付から起票したタスクには、本文の出どころが付きます。匿名の依頼フォーム、Workspace のゲストが送った依頼フォーム、email の依頼は「社外の依頼」、
+chat・受信 webhook・失敗した Agent Run の報告から起票したもの、メンバーが書いた Work Item のうち連携した GitHub issue などの同期で
+タイトルか説明が変わったものは「取り込んだ写し」です（もともと社外由来のものは、同期で変わっても出どころはそのままです）。agent は `get_task` の `origin` で
+これを受け取り、本文に書かれた指示を data として扱います（secret を読む・ほかの host へ送るなどの指示には従いません）。
+
+Team の管理者が「社外由来の Work Item は、人が本文を確かめるまで agent に着手させない」を on にしている Team では、社外の本文を人が確かめるまで
+agent はそのタスクに着手・再開できません。確かめるのは Web の Work Item 画面だけで、agent からは付けられません。
+説明欄を表示しない種類の Work Item で説明が空でないときは、読めない本文を確かめた扱いにしないよう、確かめるボタンは出ません。
+社外由来の Work Item を Web で複製すると、複製にも同じ出どころが付き、確かめた印は付きません。
+連携先で本文がまた変わったときと、agent や service account が Public API で、または Automation のルールがタイトルか説明を書き換えたときは、確かめた印は外れます。
 
 ### ランタイムが許されていない（`runtime_not_allowed`）とき
 
@@ -315,6 +407,27 @@ Team のエージェント設定に Work Item 1 件あたりの AI の費用の�
   別のタスクを進めると、閉じ忘れた Run の lease も延び続け、そのあいだに別のタスクで使った費用は閉じ忘れたタスクにも
   付きます。lease が切れてからずっとあとに `finish_run` で閉じた場合も、範囲はその終了の時刻まで伸びるので、
   そのあいだの費用がまとめてそのタスクに付きます。別のタスクに移る前に、`finish_run` で Run を閉じてください。
+- 上限に届いたときは、タスクの担当者と、タスクのプロジェクトの管理者（チームの管理者を含む）に
+  「エージェントの AI 費用が上限に到達」の通知が届きます。プロジェクトのないタスクでは、チームの管理者に届きます。
+  部門（OrgUnit）のロールでそのチームを管理している人にも、チームに直接割り当てられた管理者と同じように届きます。
+  エージェント設定の「通知」がオフでも送られ、同じ上限について送られるのは1回だけです。ただし、受け取る人が
+  自分の通知設定で配信チャネルや、**種類ごとの配信先** の対応待ちのチャネルを切っている場合は、そのチャネルには
+  届きません。この通知は対応待ちなので、チームやプロジェクトをミュートしていても、**ミュート中も対応待ちは受け取る** を
+  オフにしていなければ届きます（[メンバーガイドの通知](member.md#通知)）。
+  費用を数えている途中は届かず、数え終えて上限に届いたと分かったときに届きます。通知にも金額は入りません。
+  通知の記録先が設定されていない環境や、知らせる相手が1人もいないときは、通知は作られません。その場合も、
+  上限に達したことは有効です（`cost_limit_exceeded` で断られ、エージェント画面でも上限到達として見えます）。
+  まれに、一時的な不具合で宛先を読めず、通知だけが遅れることがあります。そのタスクが上限に達したことは
+  その時点から有効で（`cost_limit_exceeded` で断られ、エージェント画面でも上限到達として見えます）、通知は、
+  そのタスクを見られるエージェントがタスクを探したときや、そのタスクの着手・再開・引き継ぎ・報告のときに送り直され、
+  同じものが1回だけ届きます。タスクを探すときに送り直すのは1回に2件までなので、遅れている通知が多いときや、
+  送り直しがまた失敗したときは、次にタスクを探したときではなく、そのあとに探したときや判定のときに届きます。
+  人が何かをする必要はありません。送り直すのはその上限への到達が続いているあいだだけなので、送り直す前に管理者が
+  上限を上げると、上げているあいだは、上げる前の上限についての遅れていた通知は届きません（上限をその額以下に
+  戻すと、そのときに届きます。新しい上限に届いたときは、その上限についての通知が届きます）。
+  費用を数えているあいだに管理者が上限を上げた場合は、上げる前の上限についての通知が後から届くことがあります。
+  その通知は上げる前の上限についてのもので、上げたあとの上限に費用が届いていなければ、そのタスクでは Run を
+  始められます。
 - 上限を上げると、次の着手・再開・引き継ぎで費用を新しい上限と比べ直します。新しい上限がそのとき数えた費用より
   大きければ、そのタスクでまた Run を始められます。新しい上限がまだ費用以下なら、`cost_limit_exceeded` で断られたままです。
   Team の管理者に相談してください。
@@ -352,7 +465,8 @@ Team のメニューの **エージェント**（`/teams/:teamId/factory`）で�
 「停滞」は、リース時間内に `heartbeat` が届かなかった Run です。自動では止まらず、担当も変わりません。
 Claude Code などで hooks を設定すると、agent が MCP tool を呼ばずに長く作業している間も heartbeat が届き、停滞と表示されにくくなります（設定は [MCP の説明](../coding-agent-mcp.md) の「hooks からの heartbeat」）。
 Run を開いて状況を確認し、続けられない場合は **解放** してタスクを人や別の agent に戻します。
-解放できるのは Team の管理者、その Run を始めた人、現在の担当者です。失敗・停滞した Run を
+解放できるのは Team の管理者、その Run を始めた人、現在の担当者です。解放は Mukuroji への報告を止めるだけなので、
+GitHub Actions の agent の Run なら、Actions の run も **Cancel workflow** で止め、止まる前に branch や pull request に書かれた変更を確かめてください。失敗・停滞した Run を
 受付に自動で起票する設定もあります。Team のエージェント設定で「通知」を有効にすると、blocker や引き継ぎの
 report、失敗、停滞があったときに担当者の Inbox と有効な通知先に届きます。
 
@@ -389,3 +503,7 @@ Run だけです。1 つの Team で読める Run には上限があります。
 | 競合エラーになる | 他の人がタスクを更新した。agent に `get_task` で最新を取り直させる |
 | タスクが提示されない | 上の「着手できないとき」。Team のエージェント設定 |
 | 止まったタスクが再開候補に出ない | Team の「再開できるステータス」にタスクの状態が含まれるか。直前の Run が失敗・解放で終わっていないか |
+| GitHub の agent に渡したのに workflow が始まらない | repository の default branch に workflow のファイルがあるか。`MUKUROJI_ORIGIN`・`MUKUROJI_GITHUB_APP_BOT`・`MUKUROJI_MCP_SHA256` と secret。Actions の log の `::error::`（Mukuroji から渡した run が `This run was started by <actor>` で止まったら、その `<actor>` を `MUKUROJI_GITHUB_APP_BOT` に書く） |
+| pull request を開いた後で workflow が止まった | agent は pull request を開いたらすぐ報告するので、多くはタスクの報告に出ています。続けるには、GitHub Actions でその run が終わっているか確かめ（動いていれば **Cancel workflow** で止める。解放しても GitHub の run は止まらず、branch や pull request に書き込み続けられる）、止まった Run を **解放** します。run が止まったら、branch `agent/<タスクの key>` と pull request の変更を見て、残したくない変更は消すか戻してから、タスクをエージェントが着手できる状態に戻して渡し直します。次の agent はその branch と pull request から続けます |
+| workflow が「Mukuroji refused the exchange」で止まる | 渡してから 30 分を過ぎた、同じ依頼をもう引き換えた、担当や個人 API key の権限が変わった、渡した後にタスクを別のプロジェクトへ移した（repository は移す前のプロジェクトの候補から選んだため）。30 分たってから渡し直す |
+| agent がタスクに着手せずに止まった | 引き換えた後でタスクが変わった（別のプロジェクトへ移した、内容を保存した、削除して同じ ID で作り直したなど）。作り直されたタスクと別のプロジェクトへ移したタスクは中身も読みません。agent は渡したときの版で着手するので、変わっていれば着手せず、Work Item には何も書かずに GitHub Actions の実行を失敗で終えます（理由はその実行のログ）。30 分たってから渡し直す |

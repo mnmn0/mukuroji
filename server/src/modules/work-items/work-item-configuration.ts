@@ -21,6 +21,7 @@ import {
   isWorkItemHierarchyRank,
   isWorkItemParentCompletionPolicy,
   isWorkItemCompletionGateRequirement,
+  isWorkItemCompletionGatePolicyKey,
   DEFAULT_WORK_ITEM_PARENT_COMPLETION_POLICY,
   WORK_ITEM_CONFIGURATION_SCHEMA_VERSION,
   WORK_ITEM_JOB_ROLE_LIMIT,
@@ -1283,7 +1284,7 @@ function readWorkItemCompletionGatePolicy(value: unknown): WorkItemCompletionGat
   }
   const policy: WorkItemCompletionGatePolicy = {}
   for (const [key, requirement] of Object.entries(value)) {
-    if (key !== 'acceptanceCriteria' && key !== 'noPendingApprovals' && key !== 'humanApproval') {
+    if (!isWorkItemCompletionGatePolicyKey(key)) {
       throw invalidConfiguration(`Completion Gate condition "${key}" is not supported.`)
     }
     if (!isWorkItemCompletionGateRequirement(requirement)) {

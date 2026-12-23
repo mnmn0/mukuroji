@@ -419,7 +419,7 @@ async function validateAutomationWorkItemConfigurationUsage(
       { configuration },
       AUTOMATION_WORKFLOW_RULE_PRINCIPAL,
     )
-    readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
+    readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria, 'automation')
     await requireActiveWorkspaceAssignee(
       directoryId,
       readTeamIssueAssigneeUserId(configuredBody),

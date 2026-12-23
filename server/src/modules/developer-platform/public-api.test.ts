@@ -4390,7 +4390,7 @@ describe('public Agent Run routes', () => {
         if (conflict) throw createAgentRunConflictError()
         if (counting) throw createAgentRunCostStillCountingError()
         starts += 1
-        return { run: agentRunFixture, workItem: createWorkItem('work-item-1') }
+        return { run: agentRunFixture, workItem: { ...createWorkItem('work-item-1'), origin: { kind: 'member' } } }
       },
       async authorizeStart() {},
     }) })
@@ -4864,6 +4864,12 @@ describe('public Agent Run routes', () => {
       expect(invalid.status).toBe(400)
     }
     expect(inputs).toHaveLength(1)
+    // A replacement list may reconfirm a criterion that is already met.
+    const reconfirmed = { expectedRevision: 1, acceptanceCriteria: [{ id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, reconfirm: true }] }
+    expect((await patch(reconfirmed, 'reconfirm-criteria')).status).toBe(200)
+    expect(inputs.at(-1)).toEqual(reconfirmed)
+    const notTrue = { expectedRevision: 1, acceptanceCriteria: [{ id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, reconfirm: false }] }
+    expect((await patch(notTrue, 'reconfirm-false')).status).toBe(400)
   })
 })
 

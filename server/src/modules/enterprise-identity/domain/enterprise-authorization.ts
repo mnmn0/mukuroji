@@ -7,11 +7,14 @@ import {
   type EnterprisePermissionId,
   type EnterpriseRoleAssignment,
   type EnterpriseRoleId,
+  type EnterpriseRoleScope,
   type EnterpriseRoleScopeKind,
   type EnterpriseRoutePermissionRule,
   type EnterpriseSecurityPolicy,
   ENTERPRISE_BUILT_IN_ROLE_IDS,
   ENTERPRISE_PERMISSION_IDS,
+  listOrgUnitTeamIds,
+  type OrgStructure,
 } from '@mukuroji/contracts'
 
 /** Enterprise authorization に渡す principal context です。 */
@@ -657,6 +660,36 @@ function routePatternMatches(pattern: string, path: string) {
 /** Escapes one literal regular-expression segment. */
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+/**
+ * Replaces every OrgUnit scope with one Team scope for each active Team that belongs to the OrgUnit
+ * or to an OrgUnit below it (ADR 0097), the only form {@link scopeMatches} can match.
+ *
+ * An OrgUnit scope without a structure, for an unknown OrgUnit, or with no active Team is kept
+ * unexpanded: it matches no resource, yet still counts as an assignment, so the member does not fall
+ * back to the permissions of their legacy Workspace role.
+ *
+ * @param entries - Assignment or group-mapping records carrying an Enterprise scope.
+ * @param orgStructure - OrgUnit tree and Team memberships; without it OrgUnit scopes grant nothing.
+ * @param activeTeamIds - Teams of the Workspace that currently exist and are not archived.
+ * @returns Entries whose OrgUnit scopes the authorization evaluator can match.
+ */
+export function expandEnterpriseOrgUnitScopes<T extends { scope: EnterpriseRoleScope }>(
+  entries: readonly T[],
+  orgStructure: Pick<OrgStructure, 'orgUnits' | 'teamAssignments'> | undefined,
+  activeTeamIds: ReadonlySet<string>,
+): T[] {
+  return entries.flatMap((entry) => {
+    if (entry.scope.kind !== 'org-unit') return [entry]
+    const orgUnitId = entry.scope.targetId
+    if (orgStructure === undefined || orgUnitId === undefined) return [entry]
+    const workspaceId = entry.scope.workspaceId
+    const expanded = listOrgUnitTeamIds(orgStructure, orgUnitId)
+      .filter((teamId) => activeTeamIds.has(teamId))
+      .map((teamId) => ({ ...entry, scope: { workspaceId, kind: 'team' as const, targetId: teamId } }))
+    return expanded.length > 0 ? expanded : [entry]
+  })
 }
 
 /** Returns whether an assignment scope covers a resource. */

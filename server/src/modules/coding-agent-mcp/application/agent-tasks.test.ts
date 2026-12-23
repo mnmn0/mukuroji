@@ -270,7 +270,7 @@ function fixture(initial: AgentTask[] = [task()], overrides: Partial<AgentWorkIt
       return api.getRun(runId)
     },
     async agentSettings() {
-      return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [] }
+      return { schemaVersion: 1, teamId: 'team', revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [] }
     },
     /**
      * Reads the Team's tasks whose AI cost reached their limit, as the MCP does after a report.
@@ -310,7 +310,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {},
           projectAllowedRuntimes: { locked: ['codex'] }, costLimitedWorkItemIds: [],
         }
       },
@@ -332,7 +332,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {},
           projectAllowedRuntimes: { locked: ['codex'] }, costLimitedWorkItemIds: [],
         }
       },
@@ -342,6 +342,98 @@ describe('agent task lifecycle', () => {
       task: { id: 'inherited-name' },
       skipped: [{ taskId: 'codex-only', reason: 'runtime_not_allowed' }],
     })
+  })
+
+  test('starts a handed task only while it is the one created at the handed time (ADR 0147)', async () => {
+    const { service, api } = fixture([task('one')])
+    const inputs: unknown[] = []
+    const startRun = api.startRun.bind(api)
+    api.startRun = async (id, input, key) => {
+      inputs.push(input)
+      return startRun(id, input, key)
+    }
+    await expect(service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000901', { createdAt: '2020-01-01T00:00:00.000Z', key: 'ONE-1' }))
+      .rejects.toMatchObject({ code: 'conflict' })
+    expect(inputs).toEqual([])
+    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000902', { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-1' })
+    expect(started).toHaveProperty('run')
+    // The server checks it again in the start transaction.
+    expect(inputs).toEqual([expect.objectContaining({ expectedCreatedAt: '2026-09-01T00:00:00.000Z', expectedKey: 'ONE-1' })])
+  })
+
+  test('reads a handed task only while it is the one created at the handed time (ADR 0147)', async () => {
+    const { service, api } = fixture([task('one', { key: 'ONE-1' })])
+    const detailReads: string[] = []
+    const acceptanceCriteria = api.acceptanceCriteria.bind(api)
+    api.acceptanceCriteria = async (id) => {
+      detailReads.push(id)
+      return acceptanceCriteria(id)
+    }
+    for (const handed of [
+      { createdAt: '2020-01-01T00:00:00.000Z', key: 'ONE-1' },
+      { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-999' },
+      { createdAt: '2026-09-01T00:00:00.000Z', key: null },
+    ]) {
+      await expect(service.get('one', handed)).rejects.toMatchObject({ code: 'conflict' })
+    }
+    // Nothing about another task under the ID was read for the agent.
+    expect(detailReads).toEqual([])
+    expect(await service.get('one', { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-1' })).toMatchObject({ task: { id: 'one', key: 'ONE-1' } })
+    expect(detailReads).toEqual(['one'])
+  })
+
+  test('reads a handed task only while it stays in the Project it was handed in (ADR 0147)', async () => {
+    const { service, api } = fixture([task('none', { key: 'NONE-1' }), task('core', { key: 'CORE-1', assignedProjectId: 'p1' })])
+    const detailReads: string[] = []
+    const acceptanceCriteria = api.acceptanceCriteria.bind(api)
+    api.acceptanceCriteria = async (id) => {
+      detailReads.push(id)
+      return acceptanceCriteria(id)
+    }
+    const createdAt = '2026-09-01T00:00:00.000Z'
+    // Handed without a Project, now in one; handed in one Project, now in another or in none.
+    await expect(service.get('core', { createdAt, key: 'CORE-1', projectId: null })).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.get('core', { createdAt, key: 'CORE-1', projectId: 'p2' })).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.get('none', { createdAt, key: 'NONE-1', projectId: 'p1' })).rejects.toMatchObject({ code: 'conflict' })
+    expect(detailReads).toEqual([])
+    expect(await service.get('none', { createdAt, key: 'NONE-1', projectId: null })).toMatchObject({ task: { id: 'none' } })
+    expect(await service.get('core', { createdAt, key: 'CORE-1', projectId: 'p1' })).toMatchObject({ task: { id: 'core' } })
+    expect(detailReads).toEqual(['none', 'core'])
+  })
+
+  test('refuses a handed task moved into a Project while its details were read (ADR 0147)', async () => {
+    const { service, api } = fixture([task('none', { key: 'NONE-1' })])
+    const get = api.get.bind(api)
+    let moved = false
+    api.get = async (id) => ({ ...(await get(id)), ...(moved ? { assignedProjectId: 'p1' } : {}) })
+    const acceptanceCriteria = api.acceptanceCriteria.bind(api)
+    api.acceptanceCriteria = async (id) => {
+      moved = true
+      return acceptanceCriteria(id)
+    }
+    await expect(service.get('none', { createdAt: '2026-09-01T00:00:00.000Z', key: 'NONE-1', projectId: null })).rejects.toMatchObject({ code: 'conflict' })
+  })
+
+  test('asks for another read of a handed task that moved to a Project and back while its details were read (ADR 0147)', async () => {
+    const { service, api } = fixture([task('none', { key: 'NONE-1' })])
+    const get = api.get.bind(api)
+    let reads = 0
+    // The second read sees the task back without a Project, at a later revision.
+    api.get = async (id) => {
+      const read = await get(id)
+      reads += 1
+      return reads > 1 ? { ...read, revision: read.revision + 2 } : read
+    }
+    await expect(service.get('none', { createdAt: '2026-09-01T00:00:00.000Z', key: 'NONE-1', projectId: null }))
+      .rejects.toMatchObject({ code: 'conflict', retryable: true })
+  })
+
+  test('refuses a handed task moved out of the configured Project as conflict, not out_of_scope (ADR 0147)', async () => {
+    const { api } = fixture([task('core', { key: 'CORE-1', assignedProjectId: 'p2' })])
+    const scoped = createAgentTasks(api, { ...baseScope, assignedProjectId: 'p1' })
+    await expect(scoped.get('core', { createdAt: '2026-09-01T00:00:00.000Z', key: 'CORE-1', projectId: 'p1' }))
+      .rejects.toMatchObject({ code: 'conflict', retryable: false })
+    await expect(scoped.get('core')).rejects.toMatchObject({ code: 'out_of_scope' })
   })
 
   test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {
@@ -458,7 +550,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -522,7 +614,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -573,7 +665,7 @@ describe('agent task lifecycle', () => {
       async agentSettings() {
         return {
           schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
+          readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
         }
       },
     })
@@ -629,7 +721,7 @@ describe('agent task lifecycle', () => {
   test('offers only tasks in a ready status and returns the Team and Project briefs', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, brief: 'Run bun test.', projectBriefs: { web: 'Add a story.' }, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
+      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, brief: 'Run bun test.', projectBriefs: { web: 'Add a story.' }, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     }
     const rows = [task('todo-first', { priority: 'high' }), task('ready-later', { workflowStatusId: 'ready', priority: 'low' })]
     const { api, service } = fixture(rows, { async agentSettings() { return settings } })
@@ -681,10 +773,51 @@ describe('agent task lifecycle', () => {
       .rejects.toMatchObject({ code: 'unavailable' })
   })
 
+  test('skips external tasks nobody checked when the Team requires a check', async () => {
+    const settings = {
+      schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
+      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: true, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
+    }
+    const rows = [
+      task('anonymous', { priority: 'high', origin: { kind: 'external-request', channel: 'form' } }),
+      task('webhook', { priority: 'high', origin: { kind: 'imported', channel: 'webhook' } }),
+      task('checked', {
+        priority: 'medium',
+        origin: { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-06-01T00:00:00.000Z' } },
+      }),
+    ]
+    const { service } = fixture(rows, { async agentSettings() { return settings } })
+    expect(await service.next({})).toMatchObject({
+      action: 'start',
+      task: { id: 'checked' },
+      skipped: [{ taskId: 'anonymous', reason: 'not_ready' }, { taskId: 'webhook', reason: 'not_ready' }],
+    })
+    expect(await service.configuration()).toMatchObject({ agentSettings: { requireOriginReview: true } })
+    // Without the setting the external tasks are offered, and their origin tells the agent the text is untrusted.
+    const open = fixture(rows, { async agentSettings() { return { ...settings, requireOriginReview: false } } })
+    expect(await open.service.next({})).toMatchObject({ action: 'start', task: { id: 'anonymous', origin: { kind: 'external-request' } } })
+  })
+
+  test('does not offer a paused external task nobody checked for resume when the Team requires a check', async () => {
+    const settings = {
+      schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
+      readyStatusIds: [], resumableStatusIds: ['coding'], requireAcceptanceCriteria: false, requireOriginReview: true, projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
+    }
+    const rows = [task('paused', { priority: 'high', statusCategory: 'started', workflowStatusId: 'coding', origin: { kind: 'imported', channel: 'connector' } })]
+    let runReads = 0
+    const { service } = fixture(rows, {
+      async agentSettings() { return settings },
+      async latestRun() { runReads += 1; return undefined },
+    })
+    expect(await service.next({})).toMatchObject({ skipped: [{ taskId: 'paused', reason: 'not_ready' }] })
+    // The check costs no run read.
+    expect(runReads).toBe(0)
+  })
+
   test('skips tasks without acceptance criteria when the Team requires them and marks criteria by ID', async () => {
     const settings = {
       schemaVersion: 1 as const, teamId: 'team', revision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
-      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'acceptance', projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
+      readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: true, requireOriginReview: false, acceptanceCriteriaFieldId: 'acceptance', projectBriefs: {}, projectAllowedRuntimes: {}, costLimitedWorkItemIds: [],
     }
     const criteria = [
       { id: 'a'.repeat(32), text: 'Tests pass', satisfied: false },

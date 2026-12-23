@@ -25,8 +25,9 @@ type SoftwareFactoryRoute = Readonly<{
 
 /**
  * Routes that exist only for Software factory: the Web Factory board, Agent Run history,
- * reports, and analytics, Team agent settings, the Project agent runtime policy, the Public API Agent Run and agent context
- * endpoints that coding agents call through MCP, and the agent telemetry receiver. Personal credentials stay available, because
+ * reports, and analytics, Team agent settings, the Project agent runtime policy, a Work Item's AI cost limit, the Public API
+ * Agent Run and agent context endpoints that coding agents call through MCP, the agent telemetry receiver, and the exchange
+ * that gives a dispatched GitHub Actions agent its credential (ADR 0147). Personal credentials stay available, because
  * the Workspace MCP profile reads the Workspace with them whether or not the module is on.
  */
 const SOFTWARE_FACTORY_ROUTES: readonly SoftwareFactoryRoute[] = [
@@ -37,6 +38,7 @@ const SOFTWARE_FACTORY_ROUTES: readonly SoftwareFactoryRoute[] = [
       '/api/teams/:teamId/work-items/:workItemId/agent-run-reports',
       '/api/teams/:teamId/work-items/:workItemId/agent-run-reports/*',
       '/api/teams/:teamId/work-items/:workItemId/artifact-statuses',
+      '/api/teams/:teamId/work-items/:workItemId/agent-cost-limit',
       '/api/teams/:teamId/agent-runs',
       '/api/teams/:teamId/agent-runs/*',
       '/api/teams/:teamId/agent-settings',
@@ -53,6 +55,7 @@ const SOFTWARE_FACTORY_ROUTES: readonly SoftwareFactoryRoute[] = [
       '/api/v1/agent-context',
       '/api/v1/agent-context/*',
       '/api/v1/agent-telemetry/*',
+      '/api/integrations/github/agent-token',
     ],
   },
 ]

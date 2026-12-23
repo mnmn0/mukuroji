@@ -1292,11 +1292,15 @@ export function TeamIssueScreen({
     input: UpdateTeamIssueInput,
   ): Promise<void> => {
     if (!onUpdateIssue || isAiSummaryOperationPendingRef.current) return
-    const pendingCandidate = resolvePendingTaskActionContext(
-      taskActionCompletion,
-      ['assign', 'edit', 'move', 'relation'],
-      { teamId, workItemId: issueId },
-    )
+    // Checking externally written text is its own action, so it neither completes nor cancels
+    // another action still waiting on this Work Item (ADR 0148).
+    const pendingCandidate = input.originReviewed === undefined
+      ? resolvePendingTaskActionContext(
+        taskActionCompletion,
+        ['assign', 'edit', 'move', 'relation'],
+        { teamId, workItemId: issueId },
+      )
+      : undefined
     const currentIssue = selectedIssue?.id === issueId ? selectedIssue : undefined
     const pendingContext = pendingCandidate && (
       pendingCandidate.actionId === 'edit' ||

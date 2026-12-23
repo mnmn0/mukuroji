@@ -123,6 +123,15 @@ describe('Work Item duplicate draft', () => {
     expect(draft.contributorAssignments).toEqual([])
   })
 
+  test('names an external source so the server keeps its origin on the copy', () => {
+    expect(createWorkItemDuplicateDraft(source).duplicateOf).toBeUndefined()
+    expect(createWorkItemDuplicateDraft({ ...source, origin: { kind: 'member' } }).duplicateOf).toBeUndefined()
+    expect(createWorkItemDuplicateDraft({
+      ...source,
+      origin: { kind: 'imported', channel: 'chat', review: { reviewedBy: 'lead', reviewedAt: '2026-12-01T00:00:00.000Z' } },
+    }).duplicateOf).toEqual({ teamId: source.teamId, workItemId: source.id })
+  })
+
   test('starts the create panel from the copied values before anything is saved', () => {
     const t = createTranslator('ja')
     const markup = renderToStaticMarkup(

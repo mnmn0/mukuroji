@@ -118,6 +118,9 @@ export const workItemDependencies: WorkItemDependencies = {
   get agentRunArtifactStatuses() {
     return requireAppDependencies().workItems.agentRunArtifactStatuses
   },
+  get pullRequestStatusReader() {
+    return requireAppDependencies().workItems.pullRequestStatusReader
+  },
   get focusState() {
     return requireAppDependencies().workItems.focusState
   },
@@ -302,6 +305,15 @@ export interface AutomationActionExecutorDependencies {
   planning: WorkItemDependencies['planning']
   /** Provides Work Item approval persistence. */
   fileProofing: WorkItemDependencies['fileProofing']
+  /**
+   * Provides Agent Run reports for the completion Gate's pull request conditions; without it, with
+   * the two ports below, those conditions fail closed.
+   */
+  agentRuns?: WorkItemDependencies['agentRuns']
+  /** Provides the stored verification of reported pull requests. */
+  agentRunArtifactStatuses?: WorkItemDependencies['agentRunArtifactStatuses']
+  /** Reads a reported pull request through the Workspace's connectors. */
+  pullRequestStatusReader?: WorkItemDependencies['pullRequestStatusReader']
   /** Provides Workspace search projection persistence. */
   workspaceSearch: WorkItemDependencies['workspaceSearch']
   /** Enables synchronous Workspace search projection updates. */
@@ -369,6 +381,15 @@ export const ambientAutomationActionExecutorDependencies: AutomationActionExecut
   },
   get fileProofing() {
     return workItemDependencies.fileProofing
+  },
+  get agentRuns() {
+    return workItemDependencies.agentRuns
+  },
+  get agentRunArtifactStatuses() {
+    return workItemDependencies.agentRunArtifactStatuses
+  },
+  get pullRequestStatusReader() {
+    return workItemDependencies.pullRequestStatusReader
   },
   get workspaceSearch() {
     return workItemDependencies.workspaceSearch

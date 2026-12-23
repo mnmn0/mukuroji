@@ -53,11 +53,13 @@ export {
   coversWorkItemAgentCostRunRange,
   fitsWorkItemAgentCostCheckpointRecordKey,
   isWorkItemCostLimitReached,
+  readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
   WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
   workItemAgentCostCheckpointBound,
   workItemAgentCostRunBucketRange,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostMarkResult,
   type WorkItemAgentCostRunCheckpoint,
   type WorkItemAgentCostWriteResult,
 } from './domain/work-item-agent-cost-limit'
@@ -66,17 +68,25 @@ export {
   type WorkItemGeneration,
 } from './domain/work-item-generation'
 export {
+  AGENT_DISPATCH_AGENT_NAME,
+  AGENT_DISPATCH_CREDENTIAL_HOURS,
   AGENT_DISPATCH_EVENT_TYPE,
   AGENT_DISPATCH_RUNTIME,
   AgentDispatchError,
+  AgentDispatchExchangeError,
   createAgentDispatch,
   createAgentDispatchBlockedError,
+  createAgentDispatchWorkItemChangedError,
+  createAgentDispatchExchangeForbiddenError,
+  createAgentDispatchExchangeRejectedError,
   decideAgentDispatchBlock,
+  decideAgentDispatchExchange,
   deriveAgentDispatchId,
   isAgentDispatchPending,
   isWorkItemReadyForAgentRun,
   toAgentRunDispatch,
   type AgentDispatchErrorCode,
+  type AgentDispatchExchangeErrorCode,
   type AgentDispatchFacts,
   type StoredAgentDispatch,
 } from './domain/agent-dispatch'
@@ -103,6 +113,7 @@ export {
 } from './domain/agent-run-report'
 export {
   collectPullRequestArtifacts,
+  countUnrecognizedPullRequestArtifacts,
   createUnverifiedArtifactStatus,
   isArtifactRepositoryAllowed,
   isFinalArtifactStatus,
@@ -231,6 +242,7 @@ export {
 } from './adapter-in/schedules/agent-run-triage-sweep'
 export {
   createAgentRunNotificationMetadata,
+  createWorkItemCostLimitNotificationMetadata,
   selectAgentRunFinishNotification,
   selectAgentRunReportNotification,
   type AgentRunAssigneeNotification,

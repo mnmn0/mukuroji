@@ -1303,16 +1303,25 @@ textarea {
   }
 
   /*
-   * The table stretches to its container, so its root takes the paper width instead of its
-   * content width; the print button zooms the columns' total width down to the paper.
+   * The table and the plan stretch to their container, so their root takes the paper width instead
+   * of its content width; the print button zooms the columns' total width down to the paper.
    */
   html[data-print-target='task-table'] [data-print-root='task-table'][data-print-paper],
-  html[data-print-target='team-issue-table'] [data-print-root='team-issue-table'][data-print-paper] {
+  html[data-print-target='team-issue-table'] [data-print-root='team-issue-table'][data-print-paper],
+  html[data-print-target='plan'] [data-print-root='plan'][data-print-paper] {
     width: auto;
   }
 
   html[data-print-target] [data-print-root][data-print-paper] [data-print-hidden] {
     display: none !important;
+  }
+
+  /*
+   * Shown only on paper from a view's own print button, which checks the view may be printed; a
+   * browser print of the page leaves it off.
+   */
+  html[data-print-target] [data-print-root][data-print-paper] [data-print-only] {
+    display: block !important;
   }
 
   /*

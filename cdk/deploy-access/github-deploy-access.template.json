@@ -32,6 +32,12 @@
       "AllowedPattern": "^$|^https?://[^,\\s]+(,https?://[^,\\s]+)*$",
       "Description": "Optional comma-separated CORS origins. Empty lets the deploy use the stack's WebUrl after the first deploy."
     },
+    "AiExternalProviders": {
+      "Type": "String",
+      "Default": "",
+      "AllowedValues": ["", "disabled", "anthropic", "openai", "anthropic,openai"],
+      "Description": "External AI providers that deploys pass to the Mukuroji stack. 'disabled' turns them off. Empty turns them off on the first deploy and keeps the stack's current value on later deploys."
+    },
     "GitHubRepository": {
       "Type": "String",
       "Default": "mnmn0/mukuroji",
@@ -78,6 +84,9 @@
     },
     "UseOwnerForSecondaryAlarm": {
       "Fn::Equals": [{ "Ref": "AlarmSecondaryEmail" }, ""]
+    },
+    "HasAiExternalProviders": {
+      "Fn::Not": [{ "Fn::Equals": [{ "Ref": "AiExternalProviders" }, ""] }]
     },
     "HasApiAllowedOrigins": {
       "Fn::Not": [{ "Fn::Equals": [{ "Ref": "ApiAllowedOrigins" }, ""] }]
@@ -348,6 +357,15 @@
         "Name": "/mukuroji/deploy/config/api-allowed-origins",
         "Type": "String",
         "Value": { "Ref": "ApiAllowedOrigins" }
+      }
+    },
+    "AiExternalProvidersParameter": {
+      "Type": "AWS::SSM::Parameter",
+      "Condition": "HasAiExternalProviders",
+      "Properties": {
+        "Name": "/mukuroji/deploy/config/ai-external-providers",
+        "Type": "String",
+        "Value": { "Ref": "AiExternalProviders" }
       }
     }
   },

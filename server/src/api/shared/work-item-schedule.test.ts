@@ -22,6 +22,13 @@ describe('readPublicWorkItemUpdateBody', () => {
     })).toThrow('Work Item body contains internal fields: agentRunTransactItems.')
   })
 
+  test('rejects a check of external text, which only a person makes through the Web', () => {
+    expect(() => readPublicWorkItemUpdateBody({ expectedRevision: 1, originReviewed: true }))
+      .toThrow('Work Item body contains internal fields: originReviewed.')
+    expect(() => readPublicWorkItemUpdateBody({ expectedRevision: 1, origin: { kind: 'member' } }))
+      .toThrow('Work Item body contains internal fields: origin.')
+  })
+
   test('copies public fields into a new object and drops every other key', () => {
     const input = JSON.parse(JSON.stringify({
       expectedRevision: 3,

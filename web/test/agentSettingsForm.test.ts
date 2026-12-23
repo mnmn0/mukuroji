@@ -36,6 +36,7 @@ describe('Agent settings draft', () => {
       resumableStatusIds: ['active'],
       requireAcceptanceCriteria: true,
       acceptanceCriteriaFieldId: 'definition-of-done',
+      requireOriginReview: false,
       brief: agentSettingsFixture.brief,
       projectBriefs: agentSettingsFixture.projectBriefs,
       fileFailedRunsToTriage: true,
@@ -61,6 +62,7 @@ describe('Agent settings draft', () => {
       readyStatusIds: ['ready'],
       resumableStatusIds: ['active'],
       requireAcceptanceCriteria: true,
+      requireOriginReview: false,
       projectBriefs: { 'project-console': 'Use the design system.' },
       fileFailedRunsToTriage: true,
       fileStalledRunsToTriage: false,
@@ -69,6 +71,10 @@ describe('Agent settings draft', () => {
       workItemCostLimitMicroUsd: null,
     })
     expect(isAgentSettingsDraftChanged(agentSettingsFixture, cleared)).toBeTrue()
+    // Holding external text until a person checks it is a change the save sends.
+    const strict = { ...draft, requireOriginReview: true }
+    expect(isAgentSettingsDraftChanged(agentSettingsFixture, strict)).toBeTrue()
+    expect(createUpdateAgentSettingsRequest(strict, 4)).toMatchObject({ requireOriginReview: true })
     // Turning new runs off is a change the save sends.
     const stopped = { ...draft, acceptNewRuns: false }
     expect(isAgentSettingsDraftChanged(agentSettingsFixture, stopped)).toBeTrue()

@@ -480,6 +480,18 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/work-items/:workItemId/agent-runs',
     permission: 'work-items.read',
   },
+  // Any viewer of the Work Item reads whether its AI cost limit was reached (ADR 0149).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/work-items/:workItemId/agent-cost-limit',
+    permission: 'work-items.read',
+  },
+  // Only a manager of the Work Item's Project or Team saves the limit, which the route checks on top of this grant.
+  {
+    method: 'PUT',
+    pathPattern: '/api/teams/:teamId/work-items/:workItemId/agent-cost-limit',
+    permission: 'work-items.write',
+  },
   {
     method: 'GET',
     pathPattern: '/api/teams/:teamId/work-items/:workItemId/agent-runs/dispatch-options',

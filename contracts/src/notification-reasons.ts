@@ -35,6 +35,7 @@ export const NOTIFICATION_REASON_LABELS = {
   'agent-run-handoff': { en: 'Agent handoff', ja: 'エージェントから引き継ぎ' },
   'agent-run-failed': { en: 'Agent run failed', ja: 'エージェントの Run が失敗' },
   'agent-run-stalled': { en: 'Agent run stalled', ja: 'エージェントの Run が停滞' },
+  'agent-run-cost-limit': { en: 'Agent cost limit reached', ja: 'エージェントの AI 費用が上限に到達' },
 } as const satisfies Record<string, Record<NotificationMessageLocale, string>>
 
 /**
@@ -48,6 +49,14 @@ export const AGENT_RUN_NOTIFICATION_REASONS = [
 
 /** Reason of a notification an Agent Run sends to the Work Item assignee. */
 export type AgentRunNotificationReason = (typeof AGENT_RUN_NOTIFICATION_REASONS)[number]
+
+/**
+ * Reason of the notification that tells a Work Item's assignee and managers that its AI cost
+ * reached the limit (ADR 0149). It is not one of {@link AGENT_RUN_NOTIFICATION_REASONS}: those reach
+ * only the current assignee, while this one also reaches managers, and its event's actor is the
+ * system, so no actor exception is needed.
+ */
+export const AGENT_RUN_COST_LIMIT_NOTIFICATION_REASON = 'agent-run-cost-limit'
 
 /**
  * Reports whether a reason is one an Agent Run sends to the Work Item assignee.

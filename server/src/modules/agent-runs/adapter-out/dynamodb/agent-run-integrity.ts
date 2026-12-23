@@ -7,6 +7,7 @@ import {
   isWorkspaceAgentPartition,
   latestRunRecordKey,
   parseRun,
+  pullRequestReportGenerationRecordKey,
   revocationRecordKey,
   runRecordKey,
   stallWatermarkRecordKey,
@@ -81,12 +82,14 @@ export type AgentRunIntegrityRecordKind =
   | 'latest'
   | 'revocation'
   | 'report'
+  | 'pull-request-report-generation'
   | 'watermark'
   | 'settings'
   | 'settings-mutation'
   | 'project-agent-policy'
   | 'project-agent-policy-mutation'
   | 'work-item-cost-limit'
+  | 'work-item-cost-limit-mutation'
   | 'work-item-cost-read'
   | 'artifact-status'
   | 'artifact-refresh'
@@ -131,8 +134,8 @@ export type AgentRunIntegrityCounts = {
   /** Stall sweep watermark rows. */
   watermarks: number
   /**
-   * Settings, Project agent policy (ADR 0137), and their receipt rows, and Work Item AI cost limit and
-   * cost read progress rows (ADR 0149); counted, not checked. The
+   * Settings, Project agent policy (ADR 0137), and Work Item AI cost limit (ADR 0149) rows and their
+   * receipt rows, and Work Item AI cost read progress rows (ADR 0149); counted, not checked. The
    * check reads them so that they are not reported as unrecognized, and leaves their own revision
    * invariants to the stores that write them.
    */
@@ -385,11 +388,13 @@ function classifyRecordKey(recordKey: unknown): AgentRunIntegrityRecordKind {
   if (recordKey.startsWith('agent-run-latest#')) return 'latest'
   if (recordKey.startsWith('agent-run-revoked#')) return 'revocation'
   if (recordKey.startsWith('agent-run-report#')) return 'report'
+  if (recordKey.startsWith('agent-run-pr-reports#')) return 'pull-request-report-generation'
   if (recordKey === stallWatermarkRecordKey) return 'watermark'
   if (recordKey === 'agent-settings') return 'settings'
   if (recordKey.startsWith('agent-settings-mutation#')) return 'settings-mutation'
   if (recordKey.startsWith('project-agent-policy-mutation#')) return 'project-agent-policy-mutation'
   if (recordKey.startsWith('project-agent-policy#')) return 'project-agent-policy'
+  if (recordKey.startsWith('work-item-cost-limit-mutation#')) return 'work-item-cost-limit-mutation'
   if (recordKey.startsWith('work-item-cost-limit#')) return 'work-item-cost-limit'
   if (recordKey.startsWith('work-item-cost-read#')) return 'work-item-cost-read'
   if (recordKey.startsWith('agent-run-artifact-refresh#')) return 'artifact-refresh'
@@ -397,6 +402,22 @@ function classifyRecordKey(recordKey: unknown): AgentRunIntegrityRecordKind {
   if (recordKey.startsWith(AGENT_DISPATCH_CLAIM_RECORD_KEY_PREFIX)) return 'agent-dispatch-claim'
   if (recordKey.startsWith(AGENT_DISPATCH_RECORD_KEY_PREFIX)) return 'agent-dispatch'
   return 'unknown'
+}
+
+/**
+ * Checks a Work Item's pull request report generation row (ADR 0146) against its key.
+ *
+ * @param item - Stored row.
+ * @param directoryId - Workspace whose partition the row was read from; the row must name it.
+ * @returns True when the row matches its key and holds a positive generation.
+ */
+function isPullRequestReportGenerationRowValid(item: Record<string, unknown>, directoryId: string): boolean {
+  const { workItemId, generation } = item
+  return item.entityType === 'agent-run-pr-reports' &&
+    item.workspaceId === directoryId &&
+    isNonEmptyString(workItemId) &&
+    item.recordKey === pullRequestReportGenerationRecordKey(workItemId) &&
+    typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 1
 }
 
 /**
@@ -661,6 +682,13 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
       case 'report':
         counts.reports += 1
         break
+      case 'pull-request-report-generation':
+        // Counted with the reports it numbers (ADR 0146).
+        counts.reports += 1
+        if (!isPullRequestReportGenerationRowValid(item, team.directoryId)) {
+          findings.push({ code: 'AGENT_RUN_ROW_MALFORMED', sample: at({ recordKind: kind }) })
+        }
+        break
       case 'watermark':
         counts.watermarks += 1
         watermarkRows.push(item)
@@ -670,6 +698,7 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
       case 'project-agent-policy':
       case 'project-agent-policy-mutation':
       case 'work-item-cost-limit':
+      case 'work-item-cost-limit-mutation':
       case 'work-item-cost-read':
         counts.settings += 1
         break

@@ -9,7 +9,7 @@ export type AgentTask = Pick<CanonicalWorkItem,
   'id' | 'key' | 'teamId' | 'revision' | 'title' | 'description' | 'assigneeUserId' |
   'assignedProjectId' | 'workflowStatusId' | 'statusCategory' | 'workItemTypeId' |
   'priority' | 'dueDate' | 'schedule' |
-  'createdAt' | 'updatedAt' | 'relationIds' | 'customFieldValues'>
+  'createdAt' | 'updatedAt' | 'relationIds' | 'customFieldValues' | 'origin'>
 
 /** Bounded public API page; an empty page can still have a continuation. */
 export type AgentPage<T> = {
@@ -99,10 +99,14 @@ export type AgentRunStartInput = {
   agentName: string
   /** Stable instance identifier of this process. */
   instanceId: string
+  /** Creation time of the task the agent was handed; the start is refused for another Work Item under the same ID. */
+  expectedCreatedAt?: string
+  /** Key of the task the agent was handed, or null for one without a key; given with `expectedCreatedAt`. */
+  expectedKey?: string | null
 }
 
 /** Input that resumes a started task without an active run for this agent instance. */
-export type AgentRunResumeInput = Omit<AgentRunStartInput, 'workflowStatusId'> & {
+export type AgentRunResumeInput = Omit<AgentRunStartInput, 'workflowStatusId' | 'expectedCreatedAt' | 'expectedKey'> & {
   /** Run the agent expects to resume from; the API refuses the resume when a later run exists. */
   expectedPreviousRunId?: string
 }

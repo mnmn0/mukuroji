@@ -55,6 +55,7 @@ function RoleNote({ children }: RoleNoteProps) {
 const blockReasonKeys: Record<TriageAgentBlockReason, MessageKey> = {
   notAcceptingRuns: 'triage.agent.blocked.notAcceptingRuns',
   noAcceptanceCriteria: 'triage.agent.blocked.noAcceptanceCriteria',
+  originUnreviewed: 'triage.agent.blocked.originUnreviewed',
   initialStatusNotCandidate: 'triage.agent.blocked.initialStatusNotCandidate',
   noTransition: 'triage.agent.blocked.noTransition',
   startStatusRestricted: 'triage.agent.blocked.startStatusRestricted',

@@ -59,6 +59,8 @@ import { createMyTimePath, createWorkItemKeyPath } from '../../shared/routing/pa
 import { findWorkItemKeys } from '../../work-items/model/workItemKeys'
 import { useWorkItemKeyPrefixes } from '../queries/workItemKeyPrefixesContext'
 import { WorkItemArchiveButton } from './WorkItemArchiveButton'
+import { WorkItemOriginNotice, type WorkItemOriginReviewResult } from '../../work-items/ui/WorkItemOriginNotice'
+import { hasUnsavedEditorText } from '../../work-items/ui/unsavedEditorText'
 import { WorkItemKeyActions } from './WorkItemKeyActions'
 import { MarkdownDescriptionField } from './MarkdownDescriptionField'
 import {
@@ -833,6 +835,28 @@ function IssueDetailContent({
   }
 
   /**
+   * Records that the viewer checked the externally written text, at the revision on screen.
+   *
+   * @returns `sent` once the screen's save ran (it reports its own failure), or `unsaved-edits` without saving while the title or description has unsaved edits.
+   */
+  const markOriginReviewed = async (): Promise<WorkItemOriginReviewResult> => {
+    if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) {
+      throw new Error('Another Work Item change is in progress.')
+    }
+    // The check vouches for the saved text, so edits on screen must be saved first.
+    if (hasUnsavedEditorText(editorFormId, { title: resolveIssueTitle(issue, t), description: issue.description ?? '' })) {
+      return 'unsaved-edits'
+    }
+    setIssueUpdatePending(true)
+    try {
+      await onUpdateIssue(issue.id, { originReviewed: true })
+      return 'sent'
+    } finally {
+      setIssueUpdatePending(false)
+    }
+  }
+
+  /**
    * Saves the estimate, remaining effort, and manual progress on their own, outside the editor form.
    *
    * @param change - Validated effort and progress change.
@@ -990,6 +1014,11 @@ function IssueDetailContent({
         approvalSummary={issue.approvalSummary}
         locale={locale}
         policy={configuration?.completionGate}
+        pullRequestSource={{
+          accessToken: softwareFactoryEnabled ? accessToken : undefined,
+          teamId: issue.teamId,
+          workItemId: issue.id,
+        }}
       />
     </>
   )
@@ -1415,6 +1444,15 @@ function IssueDetailContent({
   /** Renders the agent handoff and the AI planning assistant that sit above the editors. */
   const renderAssistancePanels = (): ReactNode => (
     <>
+    <WorkItemOriginNotice
+      description={issue.description ?? ''}
+      descriptionShown={hasDescriptionSection}
+      key={issue.id}
+      onMarkReviewed={onUpdateIssue && !isIssueUpdatePending && !isAiSummaryOperationPending ? markOriginReviewed : undefined}
+      origin={issue.origin}
+      t={t}
+      title={issue.title}
+    />
     {softwareFactoryEnabled ? (
       <TaskHandoffPanel
         accessToken={accessToken}

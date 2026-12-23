@@ -8,6 +8,7 @@ import {
   GitHubDeployError,
   parseGitHubDeployOperation,
   readDeployConfiguration,
+  resolveAiExternalProviders,
   runGitHubDeploy,
   type CommandOptions,
   type CommandResult,
@@ -39,6 +40,8 @@ const config = [
 interface FakeOptions {
   /** Whether the stack exists before the deploy. */
   readonly stackExists?: boolean
+  /** Status of the existing stack before the deploy. */
+  readonly stackStatus?: string
   /** Secrets already stored, by SSM name. */
   readonly storedSecrets?: ReadonlyMap<string, string>
   /** Config parameters in SSM. */
@@ -67,6 +70,8 @@ interface Fake {
   readonly secrets: Map<string, string>
   /** Text added to the job summary. */
   readonly summaries: string[]
+  /** Lines printed to the job log. */
+  readonly logs: string[]
 }
 
 /**
@@ -79,8 +84,10 @@ function fakeDependencies(options: FakeOptions = {}): Fake {
   const calls: Fake['calls'] = []
   const masked: string[] = []
   const summaries: string[] = []
+  const logs: string[] = []
   const secrets = new Map(options.storedSecrets ?? [])
   let stackExists = options.stackExists ?? false
+  let stackStatus = options.stackStatus ?? 'UPDATE_COMPLETE'
   let generated = 0
   const healthCommits = [...(options.healthCommits ?? [commitSha])]
   let webUploaded = false
@@ -127,11 +134,12 @@ function fakeDependencies(options: FakeOptions = {}): Fake {
         return { exitCode: 254, stdout: '', stderr: 'An error occurred (ValidationError): Stack with id Mukuroji does not exist' }
       }
       return ok(JSON.stringify({
-        Stacks: [{ StackStatus: 'UPDATE_COMPLETE', Outputs: [{ OutputKey: 'WebUrl', OutputValue: 'https://d111.cloudfront.net/' }] }],
+        Stacks: [{ StackStatus: stackStatus, Outputs: [{ OutputKey: 'WebUrl', OutputValue: 'https://d111.cloudfront.net/' }] }],
       }))
     }
     if (command[0] === 'bun' && command.includes('deploy')) {
       stackExists = true
+      stackStatus = 'UPDATE_COMPLETE'
       return { exitCode: options.cdkExitCode ?? 0, stdout: '', stderr: '' }
     }
     return ok('')
@@ -142,6 +150,7 @@ function fakeDependencies(options: FakeOptions = {}): Fake {
     masked,
     secrets,
     summaries,
+    logs,
     dependencies: {
       run,
       generateSecret: () => {
@@ -157,7 +166,7 @@ function fakeDependencies(options: FakeOptions = {}): Fake {
       readText: async () => '{"Mukuroji":{}}',
       workDirectory: '/tmp/work',
       sleep: async () => {},
-      log: () => {},
+      log: (line) => logs.push(line),
       summary: async (markdown) => {
         summaries.push(markdown)
       },
@@ -177,6 +186,29 @@ function storedSecrets(): Map<string, string> {
     [`${DEPLOY_SECRETS_PATH}/request-token-hash-secret`, 'd'.repeat(64)],
     [`${DEPLOY_SECRETS_PATH}/edge-origin-secret`, 'e'.repeat(64)],
   ])
+}
+
+/**
+ * Adds an external AI setting to the stored deploy configuration.
+ *
+ * @param value - Value of `/mukuroji/deploy/config/ai-external-providers`.
+ * @returns Config parameters in SSM.
+ */
+function withAiSetting(value: string): { Name: string; Value: string }[] {
+  return [...config, { Name: '/mukuroji/deploy/config/ai-external-providers', Value: value }]
+}
+
+/**
+ * Lists the `AiExternalProviders` arguments that a deploy passed to `cdk deploy`.
+ *
+ * @param fake - Fake that ran the deploy.
+ * @returns The matching `Name=value` arguments.
+ */
+function aiExternalProvidersArguments(fake: Fake): string[] {
+  const cdk = fake.calls.find((call) => call.command[0] === 'bun' && call.command.includes('deploy'))
+  if (cdk === undefined) throw new Error('cdk deploy did not run')
+  return cdk.command.filter((value, index) =>
+    cdk.command[index - 1] === '--parameters' && value.startsWith('AiExternalProviders'))
 }
 
 const fastTiming = { healthPollMilliseconds: 1, healthAttempts: 3 }
@@ -220,7 +252,26 @@ describe('readDeployConfiguration', () => {
       alarmPrimaryTopicName: 'mukuroji-alarms-primary',
       alarmSecondaryTopicName: 'mukuroji-alarms-secondary',
       apiAllowedOrigins: 'https://wbs.example.com',
+      aiExternalProviders: undefined,
     })
+  })
+
+  test.each([
+    ['disabled', ''],
+    ['anthropic', 'anthropic'],
+    ['openai', 'openai'],
+    ['anthropic,openai', 'anthropic,openai'],
+  ])('reads the external AI setting %s', async (setting, expected) => {
+    const fake = fakeDependencies({ config: withAiSetting(setting) })
+    const { aiExternalProviders } = await readDeployConfiguration(fake.dependencies, 'ap-northeast-1')
+    expect(aiExternalProviders).toBe(expected)
+  })
+
+  test('rejects an unknown external AI setting instead of falling back to a default', async () => {
+    const fake = fakeDependencies({ config: withAiSetting('openai,anthropic') })
+    await expect(readDeployConfiguration(fake.dependencies, 'ap-northeast-1')).rejects.toThrow(
+      'ai-external-providers must be one of: disabled | anthropic | openai | anthropic,openai',
+    )
   })
 
   test('fails when the deploy access stack has not written a required value', async () => {
@@ -296,11 +347,13 @@ describe('buildStackParameters', () => {
         alarmPrimaryTopicName: 'p',
         alarmSecondaryTopicName: 's',
         apiAllowedOrigins: '',
+        aiExternalProviders: undefined,
       },
       new Map([['EdgeOriginSecret', 'x'.repeat(64)]]),
       commitSha,
       'gh-1-1',
       '',
+      undefined,
     )
     expect(parameters).toContain('InitialOwnerUsername=owner@example.com')
     expect(parameters).toContain(`ApplicationCommitSha=${commitSha}`)
@@ -334,6 +387,69 @@ describe('runGitHubDeploy', () => {
     const cdk = fake.calls.find((call) => call.command[0] === 'bun' && call.command.includes('deploy'))
     expect(cdk?.command).toContain('ApiAllowedOrigins=https://d111.cloudfront.net')
     expect(fake.calls.some((call) => call.command.includes('put-parameter'))).toBe(false)
+  })
+
+  describe('external AI providers', () => {
+    test('first deploy without a setting passes an explicit empty value', async () => {
+      const fake = fakeDependencies()
+      await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
+      expect(aiExternalProvidersArguments(fake)).toEqual(['AiExternalProviders='])
+      expect(fake.summaries.join('')).toContain('| AiExternalProviders | disabled (empty) |')
+    })
+
+    test.each([
+      'ROLLBACK_IN_PROGRESS', 'ROLLBACK_COMPLETE', 'ROLLBACK_FAILED', 'REVIEW_IN_PROGRESS', 'DELETE_IN_PROGRESS',
+    ])(
+      'a deploy that CDK can handle as a create after %s is still a first deploy',
+      async (stackStatus) => {
+        const fake = fakeDependencies({ stackExists: true, stackStatus, storedSecrets: storedSecrets() })
+        await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
+        expect(aiExternalProvidersArguments(fake)).toEqual(['AiExternalProviders='])
+      },
+    )
+
+    test('stops while the stack is still being created, unless a setting decides the value', async () => {
+      const options = { stackExists: true, stackStatus: 'CREATE_IN_PROGRESS', storedSecrets: storedSecrets() }
+      const unset = fakeDependencies(options)
+      await expect(runGitHubDeploy('deploy', context, unset.dependencies, fastTiming)).rejects.toThrow(
+        'still CREATE_IN_PROGRESS',
+      )
+      expect(unset.calls.some((call) => call.command[0] === 'bun')).toBe(false)
+
+      const set = fakeDependencies({ ...options, config: withAiSetting('disabled') })
+      await runGitHubDeploy('deploy', context, set.dependencies, fastTiming)
+      expect(aiExternalProvidersArguments(set)).toEqual(['AiExternalProviders='])
+    })
+
+    test('an update without a setting leaves the parameter out so the stack keeps its value', async () => {
+      const fake = fakeDependencies({ stackExists: true, storedSecrets: storedSecrets() })
+      await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
+      expect(aiExternalProvidersArguments(fake)).toEqual([])
+      expect(fake.summaries.join('')).toContain('| AiExternalProviders | not passed (keeps the current value) |')
+    })
+
+    test('logs the decision even when cdk deploy fails before the summary', async () => {
+      const fake = fakeDependencies({ cdkExitCode: 1 })
+      await expect(runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)).rejects.toThrow('cdk deploy failed')
+      expect(fake.logs).toContain('AiExternalProviders: disabled (empty).')
+    })
+
+    test.each([
+      ['first deploy', false, 'anthropic,openai', 'anthropic,openai'],
+      ['first deploy', false, 'disabled', ''],
+      ['update', true, 'anthropic', 'anthropic'],
+      ['update', true, 'disabled', ''],
+    ])('%s (stack exists: %p) follows the explicit setting %s', async (_name, stackExists, setting, expected) => {
+      const fake = fakeDependencies({ stackExists, storedSecrets: storedSecrets(), config: withAiSetting(setting) })
+      await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
+      expect(aiExternalProvidersArguments(fake)).toEqual([`AiExternalProviders=${expected}`])
+    })
+
+    test('a stack that was created once is an update even after a failed update', () => {
+      for (const status of ['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE', 'UPDATE_ROLLBACK_FAILED']) {
+        expect(resolveAiExternalProviders(undefined, status)).toBeUndefined()
+      }
+    })
   })
 
   test('records the previous commit and the compare link of the deployed changes', async () => {

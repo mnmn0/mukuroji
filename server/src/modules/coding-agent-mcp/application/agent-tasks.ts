@@ -1,6 +1,7 @@
 import {
   DEFAULT_WORK_ITEM_TYPE_ID,
   hasWorkItemAcceptanceCriteria,
+  isWorkItemOriginUnreviewed,
   type AgentRunFinishOutcome,
   type AgentRunMutationFence,
   type AgentRunRuntime,
@@ -55,6 +56,16 @@ export type AgentTaskScope = {
 
 /** Summary of a run held by another instance, without identifying that instance. */
 export type OtherAgentRun = Pick<AgentRunRecord, 'runId' | 'workItemId' | 'runtime' | 'agentName' | 'startedAt' | 'leaseExpiresAt' | 'stalled'>
+
+/** Creation of the task an agent was handed, which a start is bound to. */
+export type HandedTaskGeneration = {
+  /** Creation time of the task. */
+  createdAt: string
+  /** Key of the task, or null for a task without one. */
+  key: string | null
+  /** For a read, the Project the task was in when handed (null for none); a task moved since is refused. */
+  projectId?: string | null
+}
 
 /** Why a candidate task was not selected. */
 export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked' | 'runtime_not_allowed' | 'cost_limit_exceeded'
@@ -425,14 +436,31 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
     return { unresolvedCount }
   }
 
-  /** Changes state using the caller's explicit revision, never a silently refreshed revision. */
-  async function transition(id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string): Promise<AgentTask | {
+  /**
+   * Changes state using the caller's explicit revision, never a silently refreshed revision.
+   *
+   * @param id - Task ID.
+   * @param expectedRevision - Revision the caller read.
+   * @param workflowStatusId - Target status.
+   * @param action - Transition.
+   * @param key - Idempotency key.
+   * @param handed - For a start, creation time and key (null without one) of the task the agent was handed.
+   * @returns The task, or the started task and its run.
+   */
+  async function transition(
+    id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string,
+    handed?: HandedTaskGeneration,
+  ): Promise<AgentTask | {
     /** Started task. */
     task: AgentTask
     /** Run claimed by this instance. */
     run: AgentRunRecord
   }> {
     const task = await owned(id)
+    // The server checks the key too, in the start transaction.
+    if (handed !== undefined && task.createdAt !== handed.createdAt) {
+      throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not start it.')
+    }
     if (expectedRevision > task.revision) {
       throw new AgentTaskError('conflict', 'The supplied revision has not been observed. Reload the task before choosing a transition.')
     }
@@ -472,6 +500,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
     if (action === 'start') {
       return api.startRun(id, {
         expectedRevision, workflowStatusId, runtime: scope.runtime, agentName: scope.agentName, instanceId: scope.instanceId,
+        ...(handed === undefined ? {} : { expectedCreatedAt: handed.createdAt, expectedKey: handed.key }),
       }, key)
     }
     return api.update(id, { expectedRevision, workflowStatusId }, key, await fenceFor(id))
@@ -496,6 +525,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
           readyStatusIds: agentSettings.readyStatusIds,
           resumableStatusIds: agentSettings.resumableStatusIds,
           requireAcceptanceCriteria: agentSettings.requireAcceptanceCriteria,
+          requireOriginReview: agentSettings.requireOriginReview,
           acceptNewRuns: agentSettings.acceptNewRuns,
           ...(agentSettings.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: agentSettings.acceptanceCriteriaFieldId }),
           // Only the Projects that narrow their runtimes are listed; any other Project allows every runtime.
@@ -523,17 +553,41 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
       const page = await api.list(filters(input), cursor, limit)
       return { ...page, items: page.items.map(inScope) }
     },
-    /** Returns canonical details, acceptance criteria, effort, actual dates, hierarchy, completion Gate, dependency readiness, and the task's active run. */
-    async get(id: string) {
+    /**
+     * Returns canonical details, acceptance criteria, effort, actual dates, hierarchy, completion Gate, dependency readiness, and the task's active run.
+     *
+     * @param id - Task ID.
+     * @param handed - Creation time, key (null without one), and optionally Project (null without one) of the task the agent was handed; another task under the ID, or the task moved to another Project, is refused before its details are read.
+     * @returns The task and its details.
+     */
+    async get(id: string, handed?: HandedTaskGeneration) {
       // Keys are never reused, so the same key before and after the task read means the task read
       // saw that Work Item, even when another one was created under the same ID at the same instant.
       const before = await api.taskKey(id)
-      const scoped = inScope(await api.get(id))
+      /**
+       * Compares a read of the handed task with the Project it was handed in, before the configured
+       * Project scope, so a task moved since fails as conflict rather than out_of_scope.
+       *
+       * @param read - The task as read.
+       * @returns The same read.
+       */
+      const requireHandedProject = (read: AgentTask) => {
+        if (handed?.projectId !== undefined && (read.assignedProjectId ?? null) !== handed.projectId) {
+          throw new AgentTaskError('conflict', 'This task was moved to another Project after it was handed off. Do not work on it.')
+        }
+        return read
+      }
+      const scoped = inScope(requireHandedProject(await api.get(id)))
       const found = await api.taskKey(id)
       if (found?.key !== before?.key || found?.createdAt !== before?.createdAt || (found && found.createdAt !== scoped.createdAt)) {
         throw new AgentTaskError('conflict', 'The task was replaced while it was read. Read it again.', true)
       }
       const task = found?.key === undefined ? scoped : { ...scoped, key: found.key }
+      // A task created again under the handed ID is not the one handed off: none of its text, criteria,
+      // Documents, or files reach the agent.
+      if (handed !== undefined && (task.createdAt !== handed.createdAt || (task.key ?? null) !== handed.key)) {
+        throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not work on it.')
+      }
       // The claim is read directly, so a run started moments ago or before a restart is found.
       const own = await claimedRun(id, true)
       const holder = own ?? await claimedRun(id, false)
@@ -555,8 +609,13 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
         throw new AgentTaskError('conflict', 'The task was replaced while it was read. Read it again.', true)
       }
       // The task may have moved to another Project while its linked Documents, questions, and files were read.
-      if (scope.assignedProjectId !== undefined && ((relatedDocuments?.items.length ?? 0) > 0 || (questions?.items.length ?? 0) > 0 || (attachments?.length ?? 0) > 0)) {
-        inScope(await api.get(id))
+      // A handed task is read again even without details, since a move keeps its key and creation time; a
+      // move there and back also advances its revision, so the details are read again in that case.
+      if (handed?.projectId !== undefined || (scope.assignedProjectId !== undefined && ((relatedDocuments?.items.length ?? 0) > 0 || (questions?.items.length ?? 0) > 0 || (attachments?.length ?? 0) > 0))) {
+        const current = inScope(requireHandedProject(await api.get(id)))
+        if (handed?.projectId !== undefined && current.revision !== scoped.revision) {
+          throw new AgentTaskError('conflict', 'The task changed while it was read. Read it again.', true)
+        }
       }
       return {
         task,
@@ -634,6 +693,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
         if (!resumableStatusIds.has(task.workflowStatusId)) continue
         // The server would refuse the resume, so a Project that disallows this runtime costs no read.
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
+        // The server refuses a resume until a person checks text written outside the Workspace.
+        if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
         if (costLimited.has(task.id)) { skip(task.id, 'cost_limit_exceeded'); continue }
         const blockerReads = task.relationIds.filter((relation) => relation.startsWith('blockedBy:')).length
         if (resumeReads + 1 > maximumResumeReads) { skip(task.id, 'resume_unchecked'); break }
@@ -658,6 +719,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, n
         // The server rejects a start from any other status, so such tasks are never offered.
         if (readyStatusIds.size > 0 && !readyStatusIds.has(task.workflowStatusId)) { skip(task.id, 'not_ready'); continue }
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
+        // The server rejects a start until a person checks text written outside the Workspace.
+        if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
         if (costLimited.has(task.id)) { skip(task.id, 'cost_limit_exceeded'); continue }
         if (settings.requireAcceptanceCriteria && !hasWorkItemAcceptanceCriteria(task, settings.acceptanceCriteriaFieldId)) {
           // The custom field is checked first; only then are the canonical criteria read.

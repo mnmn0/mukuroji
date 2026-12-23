@@ -135,6 +135,8 @@ function configureDispatch(overrides: {
   unassigned?: boolean
   /** Whether the Work Item is archived. */
   archived?: boolean
+  /** Origin of the Work Item's text; a member wrote it by default. */
+  origin?: { kind: 'external-request'; channel: 'form' }
   /** Projects of the Team; `refero` and `secret` by default. */
   teamProjects?: Array<{
     /** Project ID. */
@@ -163,6 +165,7 @@ function configureDispatch(overrides: {
     ...(overrides.projectAccesses === undefined ? {} : { projectAccesses: overrides.projectAccesses }),
     ...(overrides.unassigned ? { unassignedIssue: true } : {}),
     ...(overrides.archived ? { detailArchivedIssueIds: ['task-1'] } : {}),
+    ...(overrides.origin ? { detailOrigin: overrides.origin } : {}),
   })
   const links = new InMemoryGitHubIntegrationStore()
   for (const record of overrides.links ?? [link('42', 'acme/app')]) {
@@ -249,13 +252,23 @@ function raceRepositoryLinkChange(
 }
 
 /**
+ * Builds a dispatch request body for the seeded Work Item, naming the generation the screen showed.
+ *
+ * @param repositoryId - Repository to dispatch to.
+ * @returns Request body.
+ */
+function dispatchBody(repositoryId: string) {
+  return { repositoryId, expectedCreatedAt: workItemGeneration.createdAt, expectedKey: workItemGeneration.key ?? null }
+}
+
+/**
  * Sends a dispatch request.
  *
  * @param idempotencyKey - Idempotency-Key header; omitted when undefined.
  * @param body - Request body.
  * @returns The response.
  */
-async function postDispatch(idempotencyKey: string | undefined, body: unknown = { repositoryId: '42' }) {
+async function postDispatch(idempotencyKey: string | undefined, body: unknown = dispatchBody('42')) {
   return app.request(dispatchesUrl, {
     method: 'POST',
     headers: { ...headers, ...(idempotencyKey === undefined ? {} : { 'Idempotency-Key': idempotencyKey }) },
@@ -413,6 +426,19 @@ describe('Agent dispatch options', () => {
     const { sent } = configureDispatch({ archived: true })
     expect(await readOptions()).toMatchObject({ status: 200, body: { available: false, blockedReason: 'not-ready' } })
     const refused = await postDispatch('archived')
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ code: 'AgentDispatchBlocked', blockedReason: 'not-ready' })
+    expect(sent).toHaveLength(0)
+  })
+
+  test('refuses unchecked external text as not ready while the Team requires a check, without sending anything', async () => {
+    const { store, sent } = configureDispatch({ origin: { kind: 'external-request', channel: 'form' } })
+    // Without the setting, unchecked external text can be dispatched as before.
+    expect(await readOptions()).toMatchObject({ status: 200, body: { available: true } })
+    store.state.settings.set(`${workspaceId}|core-team`, { ...createDefaultAgentSettings('core-team'), requireOriginReview: true })
+
+    expect(await readOptions()).toMatchObject({ status: 200, body: { available: false, blockedReason: 'not-ready' } })
+    const refused = await postDispatch('unchecked')
     expect(refused.status).toBe(409)
     expect(await refused.json()).toMatchObject({ code: 'AgentDispatchBlocked', blockedReason: 'not-ready' })
     expect(sent).toHaveLength(0)
@@ -581,6 +607,8 @@ describe('Agent dispatch', () => {
     expect(await store.getDispatch(workspaceId, 'core-team', dispatchId)).toMatchObject({
       workItemId: 'task-1',
       workItemKey: 'CORE-1',
+      // The exchange refuses the Work Item once it moved to another Project.
+      workItemProjectId: 'refero',
       memberId: 'demo@example.com',
       repositoryId: '42',
       installationId: '7',
@@ -607,9 +635,19 @@ describe('Agent dispatch', () => {
     expect(await again.json()).toEqual(await first.json())
     expect(sent).toHaveLength(1)
 
-    const otherRepository = await postDispatch('key-1', { repositoryId: '44' })
+    const otherRepository = await postDispatch('key-1', dispatchBody('44'))
     expect(otherRepository.status).toBe(409)
     expect(await otherRepository.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+    // The same key naming another Work Item generation under the ID is another request, not a replay.
+    for (const expected of [
+      { expectedCreatedAt: '2026-06-09T00:00:00.000Z', expectedKey: workItemGeneration.key ?? null },
+      { expectedCreatedAt: workItemGeneration.createdAt, expectedKey: 'CORE-999' },
+      { expectedCreatedAt: workItemGeneration.createdAt, expectedKey: null },
+    ]) {
+      const otherGeneration = await postDispatch('key-1', { repositoryId: '42', ...expected })
+      expect(otherGeneration.status).toBe(409)
+      expect(await otherGeneration.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+    }
     expect(sent).toHaveLength(1)
   })
 
@@ -724,7 +762,7 @@ describe('Agent dispatch', () => {
     const replay = await app.request(dispatchesUrl, {
       method: 'POST',
       headers: { ...headers, 'Idempotency-Key': 'key-1' },
-      body: JSON.stringify({ repositoryId: '42' }),
+      body: JSON.stringify(dispatchBody('42')),
     }, { lambdaContext: { getRemainingTimeInMillis: () => 14_000 } })
     expect(replay.status).toBe(201)
     expect(await replay.json()).toMatchObject({ dispatch: { repository: 'acme/app' } })
@@ -1115,7 +1153,7 @@ describe('Agent dispatch', () => {
     const late = await app.request(dispatchesUrl, {
       method: 'POST',
       headers: { ...headers, 'Idempotency-Key': 'key-1' },
-      body: JSON.stringify({ repositoryId: '42' }),
+      body: JSON.stringify(dispatchBody('42')),
     }, lambdaEnv)
     expect(late.status).toBe(503)
     expect(await late.json()).toMatchObject({ code: 'AgentDispatchGitHubUnavailable' })
@@ -1157,7 +1195,7 @@ describe('Agent dispatch', () => {
     const late = await app.request(dispatchesUrl, {
       method: 'POST',
       headers: { ...headers, 'Idempotency-Key': 'key-1' },
-      body: JSON.stringify({ repositoryId: '42' }),
+      body: JSON.stringify(dispatchBody('42')),
     }, { lambdaContext: { getRemainingTimeInMillis: () => 13_050 } })
     expect(late.status).toBe(201)
     expect(await late.json()).toEqual(await first.clone().json())
@@ -1382,14 +1420,45 @@ describe('Agent dispatch', () => {
     expect(missingKey.status).toBe(400)
     expect(await missingKey.json()).toMatchObject({ code: 'IdempotencyKeyRequired' })
 
-    const invalid = await postDispatch('key-1', { repositoryId: 'acme/app' })
+    const invalid = await postDispatch('key-1', dispatchBody('acme/app'))
     expect(invalid.status).toBe(400)
     expect(await invalid.json()).toMatchObject({ code: 'InvalidAgentDispatch' })
 
-    const otherTeam = await postDispatch('key-2', { repositoryId: '46' })
+    const otherTeam = await postDispatch('key-2', dispatchBody('46'))
     expect(otherTeam.status).toBe(409)
     expect(await otherTeam.json()).toMatchObject({ code: 'AgentDispatchRepositoryNotLinked' })
+
+    for (const body of [
+      { repositoryId: '42' },
+      { repositoryId: '42', expectedCreatedAt: '2026-06-08T00:00:00Z', expectedKey: 'CORE-1' },
+      { repositoryId: '42', expectedCreatedAt: workItemGeneration.createdAt },
+      { repositoryId: '42', expectedCreatedAt: workItemGeneration.createdAt, expectedKey: '' },
+    ]) {
+      const malformed = await postDispatch('key-3', body)
+      expect(malformed.status).toBe(400)
+      expect(await malformed.json()).toMatchObject({ code: 'InvalidAgentDispatch' })
+    }
     expect(sent).toHaveLength(0)
+  })
+
+  test('hands off only the Work Item the assignee saw, not one created again under its ID', async () => {
+    const { store, sent } = configureDispatch()
+    for (const [idempotencyKey, expected] of [
+      ['key-created', { expectedCreatedAt: '2026-06-09T00:00:00.000Z', expectedKey: workItemGeneration.key ?? null }],
+      ['key-renamed', { expectedCreatedAt: workItemGeneration.createdAt, expectedKey: 'CORE-999' }],
+      ['key-keyless', { expectedCreatedAt: workItemGeneration.createdAt, expectedKey: null }],
+    ] as const) {
+      const response = await postDispatch(idempotencyKey, { repositoryId: '42', ...expected })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ code: 'AgentDispatchWorkItemChanged' })
+    }
+    expect(sent).toHaveLength(0)
+    expect(store.state.dispatches.size).toBe(0)
+    expect(store.state.dispatchClaims.size).toBe(0)
+
+    const handed = await postDispatch('key-seen')
+    expect(handed.status).toBe(201)
+    expect(sent).toHaveLength(1)
   })
 
   test('refuses an Idempotency-Key the caller already used for another Work Item', async () => {
@@ -1415,7 +1484,7 @@ describe('Agent dispatch', () => {
       const reused = await app.request(dispatchesUrl.replace('/task-1/', '/task-2/'), {
         method: 'POST',
         headers: { ...headers, 'Idempotency-Key': 'shared' },
-        body: JSON.stringify({ repositoryId: '42' }),
+        body: JSON.stringify(dispatchBody('42')),
       })
       expect(reused.status).toBe(409)
       expect(await reused.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
@@ -1485,11 +1554,15 @@ describe('Agent dispatch', () => {
       expect(expired.status).toBe(409)
       expect(await expired.json()).toMatchObject({ code: 'IdempotencyKeyExpired' })
       // The same key for another repository is another request, even after the row expired.
-      const other = await postDispatch('key-1', { repositoryId: '43' })
+      const other = await postDispatch('key-1', dispatchBody('43'))
       expect(other.status).toBe(409)
       expect(await other.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
+      // So is the same key for another Work Item created under the ID.
+      const recreated = await postDispatch('key-1', { ...dispatchBody('42'), expectedCreatedAt: '2026-06-09T00:00:00.000Z' })
+      expect(recreated.status).toBe(409)
+      expect(await recreated.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
       // What the key recorded answers before what the Work Item allows now.
-      const unlinked = await postDispatch('key-1', { repositoryId: '99' })
+      const unlinked = await postDispatch('key-1', dispatchBody('99'))
       expect(await unlinked.json()).toMatchObject({ code: 'IdempotencyKeyReused' })
       links.links.clear()
       const withoutLinks = await postDispatch('key-1')
@@ -1651,7 +1724,7 @@ describe('Agent dispatch', () => {
       const unlinked = await app.request(dispatchesUrl, {
         method: 'POST',
         headers: { ...headers, 'Idempotency-Key': 'key-2' },
-        body: JSON.stringify({ repositoryId: '99' }),
+        body: JSON.stringify(dispatchBody('99')),
       })
       expect(unlinked.status).toBe(502)
       expect(sent).toHaveLength(1)
@@ -1766,7 +1839,7 @@ describe('Agent dispatch', () => {
       const late = await app.request(dispatchesUrl, {
         method: 'POST',
         headers: { ...headers, 'Idempotency-Key': 'key-1' },
-        body: JSON.stringify({ repositoryId: '42' }),
+        body: JSON.stringify(dispatchBody('42')),
       }, { lambdaContext: { getRemainingTimeInMillis: () => 13_050 } })
       expect(late.status).toBe(502)
       expect(sent).toHaveLength(0)

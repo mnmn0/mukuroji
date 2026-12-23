@@ -1,7 +1,7 @@
 import type { KeyedMutator } from 'swr'
 import type { MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTeamIssue } from '../../issues/api/workItems'
-import type { CreateWorkItemInput, CanonicalWorkItem } from '@mukuroji/contracts'
+import type { CanonicalWorkItem, WebCreateWorkItemInput } from '@mukuroji/contracts'
 import { resolveLatestTaskSnapshot } from '../model/taskView'
 import { revalidateWorkItemKeyPrefixes } from '../../issues/queries/workItemKeyPrefixesCache'
 
@@ -56,7 +56,7 @@ export function createTaskMutationController({
 }: TaskCreateMutationControllerOptions) {
   /** Creates one Work Item and preserves it in the current Project cache. */
   const createTask = async (
-    input: CreateWorkItemInput,
+    input: WebCreateWorkItemInput,
     target: TaskCreateMutationTarget,
   ): Promise<TaskCreateMutationResult> => {
     if (!accessToken) throw new Error(createErrorMessage)

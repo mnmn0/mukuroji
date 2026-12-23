@@ -106,6 +106,8 @@ import type {
 } from '@aws-sdk/lib-dynamodb'
 import {
   createSearchWorkItemTypeKey,
+  deriveApiTextChangeWorkItemOrigin,
+  deriveConnectorSyncWorkItemOrigin,
   crossesWorkItemBaselineSlipThreshold,
   DEFAULT_WORK_ITEM_TYPE_ID,
   deriveWorkItemBaselineSlipChange,
@@ -144,6 +146,9 @@ import type {
   WorkItemTriageContextEventSnapshot,
   WorkItemBaselineSlipChange,
   WorkItemTriageContextSnapshot,
+  ExternalWorkItemOrigin,
+  WorkItemOrigin,
+  WorkItemOriginReview,
 } from '@mukuroji/contracts'
 import type { ActiveProjectScheduleBaseline } from '../../application/use-cases/project-schedule-baseline'
 import { DynamoDbProjectScheduleBaselineStore } from './schedule-baseline-store'
@@ -702,6 +707,8 @@ type TeamIssueItem = {
   sourceRequester?: WorkItemSourceRequester
   /** Team Triage から作成された場合の source Entry ID です。 */
   sourceTriageEntryId?: string
+  /** Origin of text written outside the Workspace; absent when a member wrote it. */
+  origin?: ExternalWorkItemOrigin
   /** Relation Graph から同期する search/backfill 用の派生 relation ID 一覧です。 */
   relationIds: string[]
   /**
@@ -1127,6 +1134,11 @@ export type CreateTeamIssueRequestBody = PublicCreateTeamIssueRequestBody & {
   /** 既存 row と同一 request か検証する SHA-256 digest です。 */
   idempotentRequestDigest?: string
   /**
+   * External origin an import row carried over from another Team's export, stored without a check
+   * because the importing credential cannot check text for a person (ADR 0148).
+   */
+  importedOrigin?: ExternalWorkItemOrigin
+  /**
    * Reservation of the Document element the Work Item is made from, first, then the creator's
    * Document access guards (ADR 0151). A failed reservation is reported as
    * `DocumentWorkItemSourceConverted` so the caller can return the Work Item reserved first.
@@ -1319,11 +1331,18 @@ function createWorkItemConditionCheckTarget(
 /**
  * Builds a condition check that fails when a Work Item left the Project it was read with.
  *
+ * A Work Item ID is reusable, so the Project alone does not say that the row is still the Work Item
+ * that was read: a Work Item deleted and created again in the same Project passes it. A caller whose
+ * write was authorized for one creation passes the generation it read as well; the check then names
+ * that creation too (ADR 0149).
+ *
  * @param tableName - Work Item table name.
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param projectId - Project the Work Item was read with, or undefined for a Team-only Work Item.
+ * @param expectedGeneration - Creation generation observed by the same read, for a caller that also
+ * fences it; omitted, only the Project is checked.
  * @returns Condition check for the same transaction.
  */
 export function createWorkItemProjectConditionCheck(
@@ -1332,11 +1351,20 @@ export function createWorkItemProjectConditionCheck(
   teamId: string,
   workItemId: string,
   projectId: string | undefined,
+  expectedGeneration?: ExpectedWorkItemGeneration,
 ): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
   const normalizedTableName = readRequiredString(tableName, 'Work Item table name is required.')
   const normalizedDirectoryId = readRequiredString(directoryId, 'Workspace ID is required.')
   const normalizedTeamId = readRequiredString(teamId, 'Team ID is required.')
   const normalizedWorkItemId = readRequiredString(workItemId, 'Work Item ID is required.')
+  const generation = expectedGeneration === undefined ? undefined : createWorkItemGenerationCondition(expectedGeneration)
+  const projectExpression = projectId === undefined
+    ? 'attribute_exists(issueId) AND attribute_not_exists(assignedProjectId)'
+    : 'attribute_exists(issueId) AND assignedProjectId = :assignedProjectId'
+  const values: Record<string, string> = {
+    ...(projectId === undefined ? {} : { ':assignedProjectId': readRequiredString(projectId, 'Project ID is required.') }),
+    ...generation?.values,
+  }
   return {
     ConditionCheck: {
       TableName: normalizedTableName,
@@ -1344,12 +1372,9 @@ export function createWorkItemProjectConditionCheck(
         directoryTeamId: createDirectoryTeamId(normalizedDirectoryId, normalizedTeamId),
         issueId: normalizedWorkItemId,
       },
-      ...(projectId === undefined
-        ? { ConditionExpression: 'attribute_exists(issueId) AND attribute_not_exists(assignedProjectId)' }
-        : {
-            ConditionExpression: 'attribute_exists(issueId) AND assignedProjectId = :assignedProjectId',
-            ExpressionAttributeValues: { ':assignedProjectId': readRequiredString(projectId, 'Project ID is required.') },
-          }),
+      ConditionExpression: generation === undefined ? projectExpression : `${projectExpression} AND ${generation.expression}`,
+      ...(generation === undefined ? {} : { ExpressionAttributeNames: generation.names }),
+      ...(Object.keys(values).length === 0 ? {} : { ExpressionAttributeValues: values }),
     },
   }
 }
@@ -1425,6 +1450,8 @@ export type TriageAcceptanceTransactionInput = {
   occurredAt: string
   /** Revision guard、association、event、receipt を含む transaction item です。 */
   transactItems: NonNullable<TransactWriteCommandInput['TransactItems']>
+  /** Origin of the entry's text, which the new Work Item keeps (ADR 0148). */
+  origin: WorkItemOrigin
 }
 
 /** Input used to prepare canonical Work Item provenance for a duplicate Triage merge. */
@@ -1541,6 +1568,19 @@ export type UpdateTeamIssueRequestBody = PublicUpdateTeamIssueRequestBody & {
   actualDateCorrection?: WorkItemActualDateCorrection
   /** Completion Gate override a Team manager used for this update, authorized by the API handler. */
   completionGateOverridden?: WorkItemCompletionGateOverrideRecord
+  /**
+   * A person's check of externally written text, authorized by the Web API handler. It is kept only
+   * on a Work Item whose origin is external and not yet checked (ADR 0148).
+   */
+  originReview?: WorkItemOriginReview
+  /**
+   * Who wrote the new title and description when not a person in the Web. `connector`: a connector
+   * sync from a linked resource outside the Workspace; when it changes either, the Work Item becomes
+   * external text again without a check. `credential`: a Public API caller, a service account, or an
+   * Automation rule, none of which can check text for a person; when it changes either, an earlier check of external text
+   * lapses (ADR 0148).
+   */
+  textSource?: 'connector' | 'credential'
   /**
    * ISO instant that dates the status transition, set by an internal caller that predicted the
    * resulting actual dates at that instant. Defaults to the update time.
@@ -3068,6 +3108,11 @@ export class DynamoDbTeamIssuesClient {
         ...(sourceRequestId ? { sourceRequestId } : {}),
         ...(sourceRequestId && sourceRequester ? { sourceRequester } : {}),
         ...(sourceTriageEntryId ? { sourceTriageEntryId } : {}),
+        ...(triageAcceptance && triageAcceptance.origin.kind !== 'member'
+          ? { origin: triageAcceptance.origin }
+          : input.importedOrigin
+            ? { origin: { kind: input.importedOrigin.kind, channel: input.importedOrigin.channel } }
+            : {}),
         workflowSchemaVersion,
         workflowStatusId,
         statusCategory,
@@ -3151,6 +3196,7 @@ export class DynamoDbTeamIssuesClient {
           'actualEndDate',
           'sourceRequestId',
           'sourceTriageEntryId',
+          'origin',
         ]),
         metadata: {
           adapter: 'canonical-work-item',
@@ -4011,6 +4057,38 @@ export class DynamoDbTeamIssuesClient {
       if (beforeIssue.revision !== expectedRevision) {
         throw createWorkItemRevisionConflictError()
       }
+      if (input.originReview) {
+        if (!beforeIssue.origin) {
+          throw new ProjectDataError(
+            409,
+            'WorkItemOriginNotExternal',
+            'A member wrote this Work Item, so its text needs no check.',
+          )
+        }
+        // The first check stays; checking again changes nothing.
+        if (!beforeIssue.origin.review) {
+          expressionAttributeNames['#origin'] = 'origin'
+          expressionAttributeValues[':origin'] = { ...beforeIssue.origin, review: input.originReview }
+          setExpressions.push('#origin = :origin')
+        }
+      }
+      if (input.textSource) {
+        const titleChanged = 'title' in input && expressionAttributeValues[':title'] !== beforeIssue.title
+        const descriptionChanged = 'description' in input &&
+          (expressionAttributeValues[':description'] ?? '') !== (beforeIssue.description ?? '')
+        const nextOrigin = !titleChanged && !descriptionChanged
+          ? undefined
+          : input.textSource === 'connector'
+            ? deriveConnectorSyncWorkItemOrigin(beforeIssue.origin)
+            : beforeIssue.origin?.review
+              ? deriveApiTextChangeWorkItemOrigin(beforeIssue.origin)
+              : undefined
+        if (nextOrigin) {
+          expressionAttributeNames['#origin'] = 'origin'
+          expressionAttributeValues[':origin'] = nextOrigin
+          setExpressions.push('#origin = :origin')
+        }
+      }
       const schedule = 'schedule' in input
         ? readWorkItemScheduleInput(input.schedule)
         : beforeIssue.schedule
@@ -4203,6 +4281,7 @@ export class DynamoDbTeamIssuesClient {
           'actualEndDate',
           'archivedAt',
           'archivedBy',
+          'origin',
         ]),
         metadata: {
           adapter: 'canonical-work-item',
@@ -4223,6 +4302,7 @@ export class DynamoDbTeamIssuesClient {
           ...(completionTransition ? { completionTransition: true } : {}),
           ...(leavesCompletion ? { completionReopened: true } : {}),
           ...(input.actualDateCorrection ? { actualDateCorrection: true } : {}),
+          ...(input.originReview ? { originReviewed: true } : {}),
           ...(input.completionGateOverridden
             ? {
                 completionGateOverride: {
@@ -5794,6 +5874,10 @@ export function toTeamIssueResponseItem(value: unknown): TeamIssueResponseItem {
 
   if (item.sourceTriageEntryId) {
     issue.sourceTriageEntryId = item.sourceTriageEntryId
+  }
+
+  if (item.origin) {
+    issue.origin = structuredClone(item.origin)
   }
 
   if (item.assignedProjectId) {

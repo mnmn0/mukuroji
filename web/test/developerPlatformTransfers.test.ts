@@ -193,7 +193,7 @@ describe('Developer Platform Work Item export', () => {
     const lines = (await file.blob.text()).replace(/^\ufeff/u, '').split('\r\n')
 
     expect(file.fileName).toBe('mukuroji-work-items-2026-07-10.csv')
-    expect(lines[0]).toBe('key,id,teamId,wbsNumber,outlineLevel,parentId,title,description,assignedProjectId,assigneeUserId,workItemTypeId,workflowStatusId,statusCategory,dueDate,schedule,priority,dependencies,relations,contributors,acceptanceCriteria,revision,createdAt,updatedAt,customFieldValues.risk')
+    expect(lines[0]).toBe('key,id,teamId,wbsNumber,outlineLevel,parentId,title,description,assignedProjectId,assigneeUserId,workItemTypeId,workflowStatusId,statusCategory,dueDate,schedule,priority,dependencies,relations,contributors,acceptanceCriteria,origin.kind,origin.channel,revision,createdAt,updatedAt,customFieldValues.risk')
     expect(lines.slice(1).map((line) => line.split(',')[0])).toEqual(['plan', 'design', 'build', ''])
     expect(lines.join('\n')).toContain(',blocks:build,member:user-dev effort:120 status:planned; role:designer status:in-progress,"[x] Spec reviewed\n[ ] Tests pass",')
     expect(lines.join('\n')).toContain(',1.2,2,plan,\'=Build,')
@@ -265,6 +265,8 @@ describe('Developer Platform Work Item export', () => {
       { sourceField: 'relations', targetField: 'relations' },
       { sourceField: 'contributors', targetField: 'contributors' },
       { sourceField: 'acceptanceCriteria', targetField: 'acceptanceCriteria' },
+      { sourceField: 'origin.kind', targetField: 'origin.kind' },
+      { sourceField: 'origin.channel', targetField: 'origin.channel' },
       { sourceField: 'customFieldValues.risk', targetField: 'customFieldValues.risk' },
     ])
   })
@@ -369,6 +371,23 @@ describe('Developer Platform Work Item export', () => {
       { text: 'First line\nSecond line', satisfied: true },
       { text: '- dash kept', satisfied: false },
     ]).replaceAll('"', '""')}"`)
+  })
+
+  test('writes each Work Item\'s origin so a re-import into another Team keeps external text marked', async () => {
+    const items = [
+      workItem({ id: 'external', origin: { kind: 'external-request', channel: 'form', review: { reviewedBy: 'lead', reviewedAt: '2026-07-01T00:00:00.000Z' } } }),
+      workItem({ id: 'member' }),
+    ]
+    const empty: DeveloperExportContext = { hierarchies: new Map(), dependencies: [] }
+    const csvLines = (await createDeveloperExportFile('csv', items, empty, exportedAt).blob.text()).replace(/^\ufeff/u, '').split('\r\n')
+    const jsonFile = createDeveloperExportFile('json', items, empty, exportedAt)
+    const source = await readDeveloperImportSource('json', fileFrom('items.json', new TextEncoder().encode(await jsonFile.blob.text())))
+
+    expect(csvLines[1]).toContain(',external-request,form,')
+    expect(csvLines[2]).toContain(',member,,')
+    expect(source.headers).toContain('origin.kind')
+    expect(source.headers).toContain('origin.channel')
+    expect(suggestDeveloperImportMapping(source.headers)).toContainEqual({ sourceField: 'origin.channel', targetField: 'origin.channel' })
   })
 
   test('keeps the date constraint of a dependency by writing the cell as JSON', async () => {

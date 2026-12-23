@@ -122,6 +122,7 @@ describe('useTaskViewController resolution', () => {
     expect(controller.activeSavedView).toBeUndefined()
     expect(controller.baselineDefinition).toEqual(builtInDefinition)
     expect(controller.effectiveDefinition).toEqual(builtInDefinition)
+    expect(controller.standingIn).toBeFalse()
   })
 
   test('falls back safely when a loaded permalink view is no longer accessible', () => {
@@ -133,6 +134,8 @@ describe('useTaskViewController resolution', () => {
     const controller = renderController(createInput(searchParams), [personalDefault])
 
     expect(controller.activeSavedView).toBeUndefined()
+    // The built-in view stands in for the linked one, so what it shows is not what the link selects.
+    expect(controller.standingIn).toBeTrue()
     expect(controller.effectiveDefinition).toEqual(builtInDefinition)
     expect(controller.migrationWarnings).toContainEqual({
       code: 'permission-redacted',

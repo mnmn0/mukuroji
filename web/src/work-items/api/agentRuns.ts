@@ -1,6 +1,10 @@
 import {
   AGENT_RUN_ARTIFACT_PROVIDERS,
   AGENT_RUN_ARTIFACT_UNVERIFIED_REASONS,
+  AGENT_RUN_DISPATCH_BLOCKED_REASONS,
+  AGENT_RUN_DISPATCH_ID_PATTERN,
+  AGENT_RUN_DISPATCH_STATES,
+  GITHUB_REPOSITORY_ID_PATTERN,
   AGENT_RUN_PULL_REQUEST_CHECK_STATES,
   AGENT_RUN_PULL_REQUEST_REVIEW_STATES,
   AGENT_RUN_PULL_REQUEST_STATES,
@@ -14,6 +18,10 @@ import {
   isAgentRunArtifactUrl,
   type AgentRunArtifact,
   type AgentRunArtifactStatus,
+  type AgentRunDispatchOptionsResponse,
+  type AgentRunDispatchRepository,
+  type CreateAgentRunDispatchRequest,
+  type CreateAgentRunDispatchResponse,
   type AgentRunPullRequestStatus,
   type AgentRunHistoryEntry,
   type AgentRunHistoryFilters,
@@ -176,11 +184,29 @@ export async function listWorkItemArtifactStatuses(
   const items = isRecord(data) && Array.isArray(data.items) ? data.items.map(readAgentRunArtifactStatus) : undefined
   const statuses = items?.filter((item): item is AgentRunArtifactStatus => item !== undefined)
   if (!isRecord(data) || data.teamId !== teamId || data.workItemId !== workItemId || !items || !statuses ||
-      statuses.length !== items.length || (data.incomplete !== undefined && data.incomplete !== true)) {
+      statuses.length !== items.length || (data.incomplete !== undefined && data.incomplete !== true) ||
+      (data.unrecognizedCount !== undefined && !isPositiveInteger(data.unrecognizedCount))) {
     throw new WorkItemConfigurationApiError(502, 'Artifact statuses returned an unexpected response.')
   }
-  // The server sets incomplete when it stopped reading older reports, so some links have no status.
-  return data.incomplete === true ? { teamId, workItemId, items: statuses, incomplete: true } : { teamId, workItemId, items: statuses }
+  return {
+    teamId,
+    workItemId,
+    items: statuses,
+    // The server sets incomplete when it stopped reading older reports, so some links have no status.
+    ...(data.incomplete === true ? { incomplete: true as const } : {}),
+    // Pull request links on hosts Mukuroji cannot read keep the completion Gate's conditions unavailable.
+    ...(typeof data.unrecognizedCount === 'number' ? { unrecognizedCount: data.unrecognizedCount } : {}),
+  }
+}
+
+/**
+ * Checks for a whole number of at least one.
+ *
+ * @param value - Untrusted value.
+ * @returns True for a positive safe integer.
+ */
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
 }
 
 /**
@@ -754,6 +780,119 @@ export async function answerAgentRunReport(
     throw new WorkItemConfigurationApiError(502, 'The report answer returned an unexpected response.')
   }
   return answered
+}
+
+/**
+ * Reads whether the signed-in member can hand a Work Item to a coding agent on GitHub Actions now,
+ * and to which repositories (ADR 0147).
+ *
+ * @param accessToken - Session access token.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @returns The first reason that blocks a hand-off, if any, and the candidate repositories.
+ */
+export async function getAgentRunDispatchOptions(
+  accessToken: string,
+  teamId: string,
+  workItemId: string,
+): Promise<AgentRunDispatchOptionsResponse> {
+  const data = await requestJson(
+    `${apiBaseUrl}/teams/${encodeURIComponent(teamId)}/work-items/${encodeURIComponent(workItemId)}/agent-runs/dispatch-options`,
+    accessToken,
+  )
+  const repositories = isRecord(data) && Array.isArray(data.repositories)
+    ? data.repositories.map(readAgentRunDispatchRepository)
+    : undefined
+  const valid = repositories?.filter((repository): repository is AgentRunDispatchRepository => repository !== undefined)
+  if (!isRecord(data) || !repositories || !valid || valid.length !== repositories.length) {
+    throw new WorkItemConfigurationApiError(502, 'Agent dispatch options returned an unexpected response.')
+  }
+  if (data.available === true && valid.length > 0) return { available: true, repositories: valid }
+  if (data.available === false && isOneOf(AGENT_RUN_DISPATCH_BLOCKED_REASONS, data.blockedReason)) {
+    return { available: false, blockedReason: data.blockedReason, repositories: valid }
+  }
+  throw new WorkItemConfigurationApiError(502, 'Agent dispatch options returned an unexpected response.')
+}
+
+/**
+ * Hands a Work Item to a coding agent on GitHub Actions. A retry with the same mutation context
+ * returns the recorded dispatch without sending the event to GitHub again.
+ *
+ * @param accessToken - Session access token.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @param request - Repository whose workflow runs the agent, and the creation time and key of the Work
+ *   Item the screen showed, so the server refuses a Work Item created again under the ID since.
+ * @param mutationContext - Idempotency and correlation identifiers shared by retries.
+ * @returns The dispatch and the repository's GitHub Actions page.
+ */
+export async function createAgentRunDispatch(
+  accessToken: string,
+  teamId: string,
+  workItemId: string,
+  request: CreateAgentRunDispatchRequest,
+  mutationContext: MutationRequestContext,
+): Promise<CreateAgentRunDispatchResponse> {
+  const data = await requestJson(
+    `${apiBaseUrl}/teams/${encodeURIComponent(teamId)}/work-items/${encodeURIComponent(workItemId)}/agent-runs/dispatches`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: { ...createMutationHeaders(mutationContext), 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    },
+  )
+  const dispatch = isRecord(data) && isRecord(data.dispatch) ? data.dispatch : undefined
+  const actionsUrl = isRecord(data) ? readHttpsUrl(data.actionsUrl) : undefined
+  if (
+    !dispatch || actionsUrl === undefined ||
+    typeof dispatch.dispatchId !== 'string' || !AGENT_RUN_DISPATCH_ID_PATTERN.test(dispatch.dispatchId) ||
+    typeof dispatch.repository !== 'string' || dispatch.repository === '' ||
+    !isOneOf(AGENT_RUN_DISPATCH_STATES, dispatch.state) ||
+    typeof dispatch.createdAt !== 'string' || !Number.isFinite(Date.parse(dispatch.createdAt))
+  ) {
+    throw new WorkItemConfigurationApiError(502, 'The agent dispatch returned an unexpected response.')
+  }
+  return {
+    dispatch: {
+      dispatchId: dispatch.dispatchId,
+      repository: dispatch.repository,
+      state: dispatch.state,
+      createdAt: dispatch.createdAt,
+    },
+    actionsUrl,
+  }
+}
+
+/**
+ * Reads one candidate repository of a dispatch.
+ *
+ * @param value - Untrusted value.
+ * @returns The repository, or undefined when malformed.
+ */
+function readAgentRunDispatchRepository(value: unknown): AgentRunDispatchRepository | undefined {
+  if (
+    !isRecord(value) || typeof value.repositoryId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(value.repositoryId) ||
+    typeof value.repository !== 'string' || value.repository === ''
+  ) {
+    return undefined
+  }
+  return { repositoryId: value.repositoryId, repository: value.repository }
+}
+
+/**
+ * Reads an `https` URL, so a link built from a response can never run script.
+ *
+ * @param value - Untrusted value.
+ * @returns The URL, or undefined when it is not an absolute `https` URL.
+ */
+function readHttpsUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    return new URL(value).protocol === 'https:' ? value : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
