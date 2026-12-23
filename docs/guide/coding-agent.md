@@ -110,6 +110,8 @@ Team に完了 Gate を設定していると、`get_task` の `completionGate` �
 `get_task` の PR の結果は前に読んだもので古いことがあり、`complete_task` は完了のときに PR を読み直して判定し直すので、
 完了にできるかの最終判断は `complete_task` の結果です。`complete_task` が Gate で拒否されると、エラーに満たしていない
 （または確かめられない）条件が出るので、agent はそれ（例: 承認がまだない）を人に伝えます。受け入れ条件は agent が満たしたと記録できますが、承認は人が行います。
+agent が付けた印は「エージェントが記録」と表示され、Team が「受け入れ条件をすべて人が確認している」を求めていると、
+人が確かめるまで完了にできません。
 Team が PR の条件を設定していると、`report_progress` で報告した PR が merge 済みか、check が成功しているか、
 review で承認されているかを Mukuroji が GitHub に確かめます。読むのは `report_progress` の `artifacts` に
 `{ "type": "pull-request", "url": "<PR の URL>" }` で渡した PR だけです。`message` に書いた URL や

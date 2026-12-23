@@ -487,16 +487,16 @@ describe('public Agent Run service', () => {
       ))
     }
     const marked = await update({ acceptanceCriteria: [{ ...criteria[0], satisfied: true }, criteria[1]] }, 'mark', true)
-    expect(written.at(-1)).toEqual([{ ...criteria[0], satisfied: true }, criteria[1]])
+    expect(written.at(-1)).toEqual([{ ...criteria[0], satisfied: true, satisfiedBy: 'agent' }, criteria[1]])
     // The closed public Work Item schema omits the criteria; they have their own endpoint.
     expect(marked).not.toHaveProperty('acceptanceCriteria')
     expect(await read()).toEqual({
-      schemaVersion: 1, teamId: 'core-team', workItemId: 'task-1', revision: 2, items: [{ ...criteria[0], satisfied: true }, criteria[1]],
+      schemaVersion: 1, teamId: 'core-team', workItemId: 'task-1', revision: 2, items: [{ ...criteria[0], satisfied: true, satisfiedBy: 'agent' }, criteria[1]],
     })
     // Marks are applied to the stored list by the server, so an agent need not restate it.
     await update({ acceptanceCriteriaMarks: [{ id: criteria[1]?.id, satisfied: true }] }, 'mark-only', true)
     // The marks apply to the list stored by the previous update, so the first mark is kept.
-    expect(written.at(-1)).toEqual([{ ...criteria[0], satisfied: true }, { ...criteria[1], satisfied: true }])
+    expect(written.at(-1)).toEqual([{ ...criteria[0], satisfied: true, satisfiedBy: 'agent' }, { ...criteria[1], satisfied: true, satisfiedBy: 'agent' }])
     expect(await read()).toMatchObject({ revision: 3, items: [{ ...criteria[0], satisfied: true }, { ...criteria[1], satisfied: true }] })
     await expect(update({ acceptanceCriteriaMarks: [{ id: 'c'.repeat(32), satisfied: true }] }, 'mark-unknown', true))
       .rejects.toMatchObject({ status: 400, code: 'InvalidAcceptanceCriteria' })

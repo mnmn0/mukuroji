@@ -27,6 +27,8 @@ export const WORK_ITEM_COMPLETION_GATE_REQUIREMENTS: readonly WorkItemCompletion
  * One condition a Work Item can be required to meet before it moves into the `completed` category.
  *
  * - `acceptance-criteria`: every acceptance criterion is satisfied. A Work Item without criteria meets it.
+ * - `acceptance-criteria-by-person`: every acceptance criterion is satisfied and was last marked met
+ *   by a person, not by an agent or an automation. A Work Item without criteria meets it.
  * - `no-pending-approvals`: no approval on the Work Item is pending or has changes requested.
  * - `human-approval`: at least one approval on the Work Item has been approved.
  * - `pull-requests-merged`: no pull request that agents reported is still open, and one was merged
@@ -39,6 +41,7 @@ export const WORK_ITEM_COMPLETION_GATE_REQUIREMENTS: readonly WorkItemCompletion
  */
 export type WorkItemCompletionGateConditionId =
   | 'acceptance-criteria'
+  | 'acceptance-criteria-by-person'
   | 'no-pending-approvals'
   | 'human-approval'
   | 'pull-requests-merged'
@@ -48,6 +51,7 @@ export type WorkItemCompletionGateConditionId =
 /** Completion Gate conditions in evaluation and display order. */
 export const WORK_ITEM_COMPLETION_GATE_CONDITIONS: readonly WorkItemCompletionGateConditionId[] = [
   'acceptance-criteria',
+  'acceptance-criteria-by-person',
   'no-pending-approvals',
   'human-approval',
   'pull-requests-merged',
@@ -70,6 +74,8 @@ const WORK_ITEM_COMPLETION_GATE_PULL_REQUEST_CONDITIONS: readonly WorkItemComple
 export type WorkItemCompletionGatePolicy = {
   /** Requirement for every acceptance criterion being satisfied. */
   acceptanceCriteria?: WorkItemCompletionGateRequirement
+  /** Requirement for every acceptance criterion being marked met by a person. */
+  acceptanceCriteriaByPerson?: WorkItemCompletionGateRequirement
   /** Requirement for no pending or changes-requested approval remaining. */
   noPendingApprovals?: WorkItemCompletionGateRequirement
   /** Requirement for at least one approved approval. */
@@ -248,6 +254,7 @@ const WORK_ITEM_COMPLETION_GATE_POLICY_KEYS: Readonly<
   Record<WorkItemCompletionGateConditionId, keyof WorkItemCompletionGatePolicy>
 > = {
   'acceptance-criteria': 'acceptanceCriteria',
+  'acceptance-criteria-by-person': 'acceptanceCriteriaByPerson',
   'no-pending-approvals': 'noPendingApprovals',
   'human-approval': 'humanApproval',
   'pull-requests-merged': 'pullRequestsMerged',
@@ -424,6 +431,13 @@ function evaluateWorkItemCompletionGateCondition(
     return open === 0
       ? undefined
       : { reason: 'unmet', message: `${open} of ${state.acceptanceCriteria.length} acceptance criteria are not satisfied.` }
+  }
+  if (condition === 'acceptance-criteria-by-person') {
+    const unconfirmed = state.acceptanceCriteria
+      .filter((criterion) => !criterion.satisfied || criterion.satisfiedBy !== 'person').length
+    return unconfirmed === 0
+      ? undefined
+      : { reason: 'unmet', message: `${unconfirmed} of ${state.acceptanceCriteria.length} acceptance criteria are not marked met by a person.` }
   }
   if (WORK_ITEM_COMPLETION_GATE_PULL_REQUEST_CONDITIONS.includes(condition)) {
     return evaluateWorkItemCompletionGatePullRequestCondition(condition, state.pullRequests)
