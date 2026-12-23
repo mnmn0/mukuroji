@@ -386,11 +386,16 @@ export async function updateWebWorkItemAgentCostLimit(
   const mutationKey = createHash('sha256')
     .update(`work-item-cost-limit\0${workItemId}\0${principal.userKey}\0${auditContext.idempotencyKeyHash}`)
     .digest('hex')
-  const [settings, before, receipt] = await Promise.all([
+  const [settings, before] = await Promise.all([
     store.getSettings(principal.directoryId, teamId),
     store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId),
-    store.getWorkItemCostLimitReceipt(principal.directoryId, teamId, mutationKey),
   ])
+  // Read after the Work Item and the Team settings, never beside them. The first send of this save may
+  // still be running, and commit just before the change that would refuse this retry: a receipt read
+  // earlier would miss that commit, and the refusal would tell the manager that nothing was saved. All of
+  // these reads are strongly consistent, so a refusal below that found no receipt was not preceded by a
+  // commit of this key (ADR 0149).
+  const receipt = await store.getWorkItemCostLimitReceipt(principal.directoryId, teamId, mutationKey)
   // The Work Item read above authorized this save, but the manager typed the amount for the one they had
   // open. A Work Item deleted and created again under the same ID in between keeps the limit's revision,
   // so only its generation shows that it is another Work Item. Nothing past this point runs for it, so

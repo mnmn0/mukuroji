@@ -592,7 +592,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   あるときだけ効くので、Team に上限がないときは Work Item の上限の保存を `409`（pointer `/limitMicroUsd`）で断る
   （外す保存は受け付ける）。断るのはまだ commit しうる保存だけで、同じ `Idempotency-Key` ですでに commit した
   保存の再送は、Team の上限が消えたあとに届いても断らずに受け付け、そのときの行の状態を返す（Work Item が
-  作り直されたあとの再送は、下のとおり保存の結果を返す）。
+  作り直されたあとの再送は、下のとおり保存の結果を返す）。receipt は Work Item と Team の settings のあとに読むので、
+  再送の処理中に最初の送信が commit し、続けて Team の上限が消えても同じである。
   保存できるのは Workspace 管理者、Team manager（Enterprise の `teams.manage` を含む）、
   Work Item の Project の manager で、判定は Run の費用の閲覧範囲（ADR 0111 の `readAgentRunCostAccess`）と同じ。
   Project のない Work Item は Project の manager では保存できない。
@@ -624,6 +625,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   今の行（Work Item が作り直されていれば、上のとおり保存の結果）を返し、別の値での再利用は `409`。
   ConditionCheck が落ちたときも `409` で、client は読み直してから保存し直す。
   transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
+  ConditionCheck などが落ちても、上限の行か receipt が別の transaction と競合していれば、同じ保存の最初の送信が
+  commit している途中かもしれないので、`409` ではなくこの `503` にする。
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report
   のあとと同じく位置を残すだけで印も通知もなく、保存は成功させて今の印のとおりに `limited` を返す。
@@ -678,6 +681,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   後継なしに削除された Work Item を含む）は server が receipt から答える前に返すので、通信の失敗・`5xx`・`401` と同じく
   元の保存について何も分からない。このときは request を持ち続け、結果がまだ分からないことに、確かめられなかった理由
   （権限・見つからない・アーカイブ）を添えて示す。
+  request と key は開いている画面だけが持つので、画面を閉じるか再読み込みすると、この確認は続けられない。そのときは
+  表示された上限を見て、必要なら編集し直す。保存されたかは、監査ログの `work-item-cost-limit.updated` で確かめられる。
   成功の応答の `revision` が `expectedRevision + 1` でなければ、この保存（外す保存を含む）のあとに上限がまた保存されている。
   再送の応答は現在の行の状態なので、このときは「保存しました」とせず、保存は済んだがそのあとに上限が変更されたことを示す。
   `workItemReplaced` の応答では、削除される前の Work Item に保存されたことを示す。

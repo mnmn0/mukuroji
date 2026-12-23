@@ -8819,6 +8819,34 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     // Nothing was written: the row still carries what the first send committed, at the same revision.
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
   })
+
+  test('replays a save whose first send commits while the retry runs, just before the Team limit is removed', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const change = { expectedRevision: 0, limitMicroUsd: 3_000_000 }
+
+    // The retry reads the Team settings. By the time it does, the first send, still running when the retry
+    // arrived, has committed, and another manager has removed the Team limit since.
+    const getSettings = store.getSettings.bind(store)
+    let retryReads = 0
+    store.getSettings = async (...args: Parameters<typeof getSettings>) => {
+      retryReads += 1
+      if (retryReads === 1) {
+        // The first send reads the settings through the replaced method too, with the Team limit still set.
+        expect((await save(change, 'still-running')).status).toBe(200)
+        limitTeamCost(store, undefined, { revision: 2 })
+      }
+      return getSettings(...args)
+    }
+    const replayed = await save(change, 'still-running')
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', workItemGeneration, revision: 1, hasLimit: false })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+
+    // The same change under a key that committed nothing is still refused.
+    expect((await save(change, 'never-saved')).status).toBe(409)
+  })
+
   test('refuses a limit typed for a Work Item that was deleted and created again under the same ID', async () => {
     const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]

@@ -640,8 +640,10 @@ export interface AgentRunStore {
    * saved limit was read against, with the audit write committed alongside them.
    * @returns The Work Item's row as it is after the save or its replay.
    * @throws AgentRunError `conflict` when the row's revision moved, the key was used for another change,
-   * or one of `extraItems` no longer holds, which asks the caller to reload the limit.
-   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
+   * or one of `extraItems` no longer holds, which asks the caller to reload the limit. This key had not
+   * committed a save when it is thrown, except one for another change.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on
+   * retry, or while another transaction that may be this same save holds the row or the receipt.
    */
   saveWorkItemCostLimit(
     directoryId: string,
@@ -2077,6 +2079,21 @@ function isLeadingConditionalFailure(error: unknown, count: number): boolean {
 }
 
 /**
+ * Checks whether a competing transaction held one of the first items of a cancelled transaction, so what
+ * that transaction leaves in those items is not known yet.
+ *
+ * @param error - Thrown value.
+ * @param count - Number of leading items to look at.
+ * @returns True when a competing transaction held one of them.
+ */
+function isLeadingTransactionConflict(error: unknown, count: number): boolean {
+  if (!isAwsNamedError(error, 'TransactionCanceledException') || !isRecord(error)) return false
+  const reasons = error.CancellationReasons
+  if (!Array.isArray(reasons)) return false
+  return reasons.slice(0, count).some((reason) => isRecord(reason) && reason.Code === 'TransactionConflict')
+}
+
+/**
  * Builds the condition fragment that holds while an AI cost row names one Work Item generation
  * (ADR 0149). Both halves of the generation are compared, and a generation without a key, which only a
  * Work Item created before keys existed has, requires the row to carry none either, so the fragment
@@ -3032,6 +3049,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       if (isLeadingConditionalFailure(error, 2)) {
         const receipt = await this.#readWorkItemCostLimitReceipt(directoryId, teamId, mutationKey)
         if (receipt === undefined) {
+          if (isLeadingTransactionConflict(error, 2)) throw createAgentRunStorageUnavailableError()
           throw new AgentRunError('conflict', 'The Work Item AI cost limit changed. Reload it before saving.', {
             pointer: '/expectedRevision',
           })
@@ -3040,6 +3058,9 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
           throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Work Item AI cost limit save.')
         }
       } else if (isConditionCheckFailure(error, 2, extraItems)) {
+        // Another transaction holds the limit row or the receipt, which may be the first send of this same
+        // save committing, so whether the key committed is not known yet and only a retry can tell.
+        if (isLeadingTransactionConflict(error, 2)) throw createAgentRunStorageUnavailableError()
         // The caller's membership or Enterprise control, the Work Item's Team or Project being active,
         // the Work Item's Project or creation generation, or the Team Agent settings the Team limit was
         // read from changed before the save committed.

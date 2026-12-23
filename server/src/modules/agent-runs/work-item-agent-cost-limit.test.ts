@@ -920,6 +920,17 @@ describe('DynamoDB Work Item AI cost limit store', () => {
     await expect(store([cancelled(['None', 'None', 'TransactionConflict'])]).saveWorkItemCostLimit(
       'workspace-1', 'core', 'task-1', { expectedRevision: 0, expectedWorkItemGeneration: generation, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
     )).rejects.toMatchObject(unavailable)
+    // While another transaction holds the row or the receipt, it may be the first send of the same save, so
+    // a condition that failed beside it does not tell yet that the key committed nothing (ADR 0149).
+    const contested: Parameters<typeof createClient>[0][] = [
+      [cancelled(['TransactionConflict', 'TransactionConflict', 'ConditionalCheckFailed'])],
+      [cancelled(['ConditionalCheckFailed', 'TransactionConflict', 'None']), {}],
+    ]
+    for (const responses of contested) {
+      await expect(store(responses).saveWorkItemCostLimit(
+        'workspace-1', 'core', 'task-1', { expectedRevision: 0, expectedWorkItemGeneration: generation, limitMicroUsd: 9_000_000 }, 'pm@example.com', now, 'mutation-1', [callerCheck],
+      )).rejects.toMatchObject(unavailable)
+    }
     await expect(store([cancelled(['ConditionalCheckFailed', 'TransactionConflict'])])
       .markWorkItemCostLimitReached('workspace-1', 'core', 'task-1', generation, undefined, 'refero', 5_000_000, now, undefined, [callerCheck]))
       .resolves.toBe('rejected')
