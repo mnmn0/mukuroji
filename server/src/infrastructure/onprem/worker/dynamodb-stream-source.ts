@@ -68,6 +68,12 @@ interface PositionedIterator {
 }
 
 /**
+ * Longest one request to the stream may take. Without a limit, a service that vanished without
+ * closing its connections would keep this process waiting for minutes while it holds the lease.
+ */
+const REQUEST_TIMEOUT_MILLISECONDS = 10_000
+
+/**
  * Reads a DynamoDB stream shard by shard.
  */
 export class DynamoDbStreamSource implements StreamSource {
@@ -75,16 +81,20 @@ export class DynamoDbStreamSource implements StreamSource {
   readonly arn: string
   /** Streams client. */
   private readonly client: DynamoDBStreamsClient
+  /** Longest one request may take, with the retries of the SDK. */
+  private readonly requestTimeoutMilliseconds: number
   /** Iterator to continue each shard with, dropped whenever the caller reads from elsewhere. */
   private readonly iterators = new Map<string, PositionedIterator>()
 
   /**
    * @param client - DynamoDB Streams client.
    * @param arn - Stream ARN.
+   * @param requestTimeoutMilliseconds - Longest one request may take, shortened by tests.
    */
-  constructor(client: DynamoDBStreamsClient, arn: string) {
+  constructor(client: DynamoDBStreamsClient, arn: string, requestTimeoutMilliseconds = REQUEST_TIMEOUT_MILLISECONDS) {
     this.client = client
     this.arn = arn
+    this.requestTimeoutMilliseconds = requestTimeoutMilliseconds
   }
 
   /** @inheritdoc */
@@ -94,6 +104,7 @@ export class DynamoDbStreamSource implements StreamSource {
     do {
       const { StreamDescription: page } = await this.client.send(
         new DescribeStreamCommand({ StreamArn: this.arn, ExclusiveStartShardId: after }),
+        this.requestLimit(),
       ).catch((error: unknown) => {
         throw isNamedError(error, 'ResourceNotFoundException') ? new StreamRemovedError(this.arn, error) : error
       })
@@ -123,11 +134,20 @@ export class DynamoDbStreamSource implements StreamSource {
       }
     }
     // An expired or trimmed iterator fails this read; the next one opens a new iterator.
-    const page = await this.client.send(new GetRecordsCommand({ ShardIterator: iterator, Limit: limit }))
+    const page = await this.client.send(new GetRecordsCommand({ ShardIterator: iterator, Limit: limit }), this.requestLimit())
     const records = page.Records ?? []
     const position = records.at(-1)?.dynamodb?.SequenceNumber ?? after
     if (page.NextShardIterator) this.iterators.set(shardId, { after: position, iterator: page.NextShardIterator })
     return { records, end: !page.NextShardIterator, gap }
+  }
+
+  /**
+   * Creates the time limit of one request.
+   *
+   * @returns SDK options that abort the request when the limit passes.
+   */
+  private requestLimit(): { abortSignal: AbortSignal } {
+    return { abortSignal: AbortSignal.timeout(this.requestTimeoutMilliseconds) }
   }
 
   /**
@@ -144,7 +164,7 @@ export class DynamoDbStreamSource implements StreamSource {
       ...(after === undefined
         ? { ShardIteratorType: 'TRIM_HORIZON' }
         : { ShardIteratorType: 'AFTER_SEQUENCE_NUMBER', SequenceNumber: after }),
-    }))
+    }), this.requestLimit())
     if (!iterator) throw new Error('DynamoDB Streams returned no shard iterator.')
     return iterator
   }

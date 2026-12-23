@@ -83,3 +83,18 @@ test('tells a removed stream apart from other failures', async () => {
   await expect(source.listShards()).rejects.toThrow(StreamRemovedError)
   await expect(source.listShards()).rejects.not.toBeInstanceOf(StreamRemovedError)
 })
+
+test('gives up on a service that keeps the connection open without answering', async () => {
+  const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
+  try {
+    const client = new DynamoDBStreamsClient({
+      region: 'us-east-1', endpoint: `http://127.0.0.1:${server.port}`,
+      credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
+    })
+    const source = new DynamoDbStreamSource(client, 'arn:stream', 50)
+    await expect(source.listShards()).rejects.toThrow()
+    await expect(source.read('shard', undefined, 10)).rejects.toThrow()
+  } finally {
+    server.stop(true)
+  }
+}, 2_000)
