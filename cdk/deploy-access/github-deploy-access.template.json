@@ -55,7 +55,7 @@
     "MonthlyCostBudgetUsd": {
       "Type": "String",
       "Default": "",
-      "AllowedPattern": "^$|^[1-9][0-9]{0,4}(\\.[0-9]{1,2})?$|^100000$",
+      "AllowedPattern": "^$|^[1-9][0-9]{0,4}(\\.[0-9]{1,2})?$|^100000(\\.0{1,2})?$",
       "Description": "Monthly AWS budget in USD, 1 to 100000, that deploys pass to the Mukuroji stack. Empty passes nothing, so the stack keeps its current value."
     },
     "GitHubRepository": {

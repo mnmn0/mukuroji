@@ -938,26 +938,32 @@ aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji 
 - 予算の resource 自体が失敗したときは、失敗したことと、決まった文の要約だけを出します（[調べ方](#予算の作成や更新が失敗したとき)）。
   AWS が返した理由は、金額、アドレス、既定値を含み得るので出しません。更新でこの失敗が出たときは、予算を変えようとしたことが log から分かります。
 - 予算の理由を繰り返しているかもしれない行は、`[output about the monthly budget left out]` に置き換えるか、出しません。
-- ほかの resource の event、失敗の理由、error code は残ります（email アドレスだけ置き換えます）。予算も同時に失敗したときは、最後の error と、
-  複数行の理由の 2 行目以降が出ないことがあります。
-- 標準 error は、標準出力がすべて出た後にまとめて出します。
+- ほかの resource の event、失敗の理由、error code は、届いた順にそのまま出ます（email アドレスだけ置き換えます）。
+- 標準 error のうち、予算の失敗を繰り返しているかどうかをすぐに判断できない行は、200 行まで控えます。控え始めたことは log に出ます。
+  `cdk deploy` が終わったとき、予算が失敗していなければ控えた行を出し、失敗していれば出しません。
+  job の取り消しや時間切れで止まったときも、控えた行は出ません。
+- 16,384 文字を超える行は `[long line left out]` に置き換えます。
+
+log に出なかったほかの resource の理由も、CloudFormation console の「イベント」で読めます。stack を作る前の失敗（権限や asset の upload など）で
+控えた行が出なかったときは、`deploy` をもう一度実行して最後まで待つか、手元で原因を確かめます。
 
 出していない event と置き換える前の理由は、CloudFormation console の `Mukuroji` stack の「イベント」で確かめます。
 
 #### 予算の作成や更新が失敗したとき
 
-log の `MonthlyCostBudget` の行に、失敗したことと次のどれかが出ます。
+log の `MonthlyCostBudget` の行に、失敗したことが出ます。CloudFormation の error code が次のどれかなら、原因の要約も出ます。
+[AWS の定義](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract-errors.html)だけで原因が決まる code に限っています。
 
-| log の要約 | 主な error code | 次にすること |
+| error code | 原因 | 次にすること |
 | --- | --- | --- |
-| `the deploy has no permission to manage AWS Budgets` | `AccessDenied`、`AccessDeniedException` | CDK bootstrap の CloudFormation 実行 role と、組織の SCP が AWS Budgets の操作を許しているか確かめる |
-| `an AWS Budgets limit was reached` | `ServiceLimitExceeded`、`CreationLimitExceededException` | 使っていない予算を消すか、上限の引き上げを申請する |
-| `AWS Budgets rejected an input value` | `InvalidRequest`、`InvalidParameterException` | 下の手順で理由を読み、`MonthlyCostBudgetUsd` と `CostBudgetAlertEmail` の値を確かめる |
-| `AWS throttled the request` | `Throttling`、`ThrottlingException` | 時間を置いて `deploy` をやり直す |
-| `a budget with the same name already exists` | `AlreadyExists`、`DuplicateRecordException` | 同じ名前の予算を Budgets console で確かめる |
-| `the budget no longer exists` | `NotFound`、`NotFoundException` | stack の外で予算が消されていないか確かめる |
-| `AWS had an internal or temporary error` | `ServiceInternalError`、`InternalFailure` など | 時間を置いて `deploy` をやり直す |
-| `The cause is not a known one` | 出さない | 下の手順で理由を読む |
+| `AccessDenied` | 権限が足りない | CDK bootstrap の CloudFormation 実行 role と、組織の SCP が AWS Budgets の操作を許しているか確かめる |
+| `AlreadyExists` | 作成の前から同じ予算がある | Budgets console で確かめる |
+| `InvalidRequest` | 入力が正しくない | 下の手順で理由を読む |
+| `ServiceLimitExceeded` | 上限に達した（待っても解消しない） | 下の手順で、どの上限かを読む |
+| `ServiceInternalError` | AWS の内部 error | 時間を置いて `deploy` をやり直す |
+| `Throttling` | request が多すぎて制限された | 時間を置いて `deploy` をやり直す |
+
+ほかの code や、code がない場合は `The cause is not a known one` とだけ出ます。下の手順で理由を読みます。
 
 AWS が返した理由は、権限を持つ人が CloudFormation console の `Mukuroji` stack の「イベント」で `MonthlyCostBudget` の行を見るか、
 CloudShell か手元の端末で次を実行して読みます。GitHub Actions では実行せず、出力は公開の Issue や PR に貼らずに change record に置きます。

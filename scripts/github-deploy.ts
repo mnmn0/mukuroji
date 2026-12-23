@@ -68,24 +68,29 @@ export interface CommandResult {
 export type LineFilter = (line: string) => string | undefined
 
 /**
+ * Filters for the output of one command. The two streams can be read in any order.
+ */
+export interface OutputFilters {
+  /** Filter of standard output. */
+  readonly output: LineFilter
+  /** Filter of standard error. */
+  readonly error: LineFilter
+  /**
+   * Called after both streams have ended.
+   *
+   * @returns Lines of standard error that turned out to be safe to print.
+   */
+  readonly end: () => readonly string[]
+}
+
+/**
  * Options for one external command.
  */
 export interface CommandOptions {
   /** Working directory relative to the repository root. */
   readonly cwd?: string
-  /**
-   * Streams output to the job log instead of capturing it. The log is public, so every line goes
-   * through a filter first. Called once for standard output and once for standard error, whose lines
-   * arrive interleaved.
-   *
-   * @returns The filter for one stream.
-   */
-  readonly createLineFilter?: () => LineFilter
-  /**
-   * Prints standard error only after standard output has ended, so its filter already knows what
-   * standard output was about.
-   */
-  readonly errorAfterOutput?: boolean
+  /** Streams output to the job log, which is public, through these filters instead of capturing it. */
+  readonly filters?: OutputFilters
 }
 
 /**
@@ -266,39 +271,39 @@ const BUDGET_GUIDE = 'Details are not shown here. An authorized person can read 
 /** Printed instead of a line that could repeat the reason of a budget failure. */
 const BUDGET_LINE_LEFT_OUT = `[output about the monthly budget left out] ${BUDGET_GUIDE}`
 
-/** Causes of a budget failure, in our own words. */
-const BUDGET_CAUSES = {
-  permission: 'the deploy has no permission to manage AWS Budgets',
-  limit: 'an AWS Budgets limit was reached',
-  input: 'AWS Budgets rejected an input value',
-  throttling: 'AWS throttled the request; run the deploy again later',
-  exists: 'a budget with the same name already exists',
-  missing: 'the budget no longer exists',
-  service: 'AWS had an internal or temporary error; run the deploy again later',
-} as const
+/** Most lines of standard error that wait for the end of the command. */
+const MAX_HELD_LINES = 200
 
-/** The only error codes that may be printed for the budget: CloudFormation handler and Budgets API codes. */
-const BUDGET_ERROR_CODES: ReadonlyMap<string, string> = new Map([
-  ['AccessDenied', BUDGET_CAUSES.permission],
-  ['AccessDeniedException', BUDGET_CAUSES.permission],
-  ['InvalidCredentials', BUDGET_CAUSES.permission],
-  ['ServiceLimitExceeded', BUDGET_CAUSES.limit],
-  ['CreationLimitExceededException', BUDGET_CAUSES.limit],
-  ['InvalidRequest', BUDGET_CAUSES.input],
-  ['InvalidParameterException', BUDGET_CAUSES.input],
-  ['Throttling', BUDGET_CAUSES.throttling],
-  ['ThrottlingException', BUDGET_CAUSES.throttling],
-  ['AlreadyExists', BUDGET_CAUSES.exists],
-  ['DuplicateRecordException', BUDGET_CAUSES.exists],
-  ['NotFound', BUDGET_CAUSES.missing],
-  ['NotFoundException', BUDGET_CAUSES.missing],
-  ['GeneralServiceException', BUDGET_CAUSES.service],
-  ['InternalErrorException', BUDGET_CAUSES.service],
-  ['InternalFailure', BUDGET_CAUSES.service],
-  ['NetworkFailure', BUDGET_CAUSES.service],
-  ['NotStabilized', BUDGET_CAUSES.service],
-  ['ServiceInternalError', BUDGET_CAUSES.service],
-  ['ServiceTimeout', BUDGET_CAUSES.service],
+/** Longest output line that is printed; a longer one is left out as a whole. */
+const MAX_LINE_LENGTH = 16_384
+
+/** Printed instead of a line that is too long; a cut line could end inside an address. */
+const LONG_LINE_LEFT_OUT = '[long line left out]'
+
+/** Printed when the first line of standard error has to wait. */
+const ERROR_LINES_HELD =
+  '[error output waits until cdk deploy ends, because it could repeat a budget failure; if the job is cancelled, see cdk/README.md]'
+
+/**
+ * Causes that may be printed for a failed budget, by the error code that CloudFormation reports.
+ *
+ * Only codes whose public definition alone gives the cause are listed, and only codes that the same
+ * page calls retriable suggest another run. Every other code gets the guide without a cause. Source:
+ * https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract-errors.html
+ */
+export const BUDGET_FAILURE_CAUSES: ReadonlyMap<string, string> = new Map([
+  // "The customer has insufficient permissions to perform this request." Terminal.
+  ['AccessDenied', 'insufficient permissions for the request'],
+  // "The specified resource already existed before the execution of this handler." Create only. Terminal.
+  ['AlreadyExists', 'the budget already existed before CloudFormation tried to create it'],
+  // "Invalid input from the user has generated a generic exception." Terminal.
+  ['InvalidRequest', 'the request had invalid input'],
+  // "A non-transient resource limit was reached on the service side." Terminal.
+  ['ServiceLimitExceeded', 'a non-transient resource limit was reached in AWS'],
+  // "The downstream service returned an internal error, typically with a 5XX HTTP Status code." Retriable.
+  ['ServiceInternalError', 'the AWS service returned an internal error; run the deploy again later'],
+  // "The request was throttled by a downstream service." Retriable.
+  ['Throttling', 'AWS throttled the request; run the deploy again later'],
 ])
 
 /** A `--progress events` line of `cdk deploy`: stack, progress, time, status, type, and the rest. */
@@ -340,9 +345,9 @@ export interface OutputRedactor {
    * Starts the output of one command.
    *
    * @param getsBudget - Whether the command gets or reads the budget amount.
-   * @returns A function that creates the filter of each output stream of this command.
+   * @returns The filters of its output.
    */
-  readonly startCommand: (getsBudget: boolean) => () => LineFilter
+  readonly startCommand: (getsBudget: boolean) => OutputFilters
 }
 
 /**
@@ -352,14 +357,10 @@ export interface OutputRedactor {
  * @returns One of our own sentences, with the error code only when it is a known one.
  */
 function summarizeBudgetFailure(reason: string): string {
-  // The code that CloudFormation itself reports wins over names inside the message.
-  const reported = /HandlerErrorCode: (\w+)/.exec(reason)?.[1]
-  const codes = reported === undefined ? (reason.match(/\b[A-Z][A-Za-z]*Exception\b/g) ?? []) : [reported]
-  for (const code of codes) {
-    const cause = BUDGET_ERROR_CODES.get(code)
-    if (cause !== undefined) return `Cause: ${cause} (${code}). ${BUDGET_GUIDE}`
-  }
-  return `The cause is not a known one. ${BUDGET_GUIDE}`
+  // CloudFormation adds the code after the message, so a code inside the message does not count.
+  const code = /HandlerErrorCode: (\w+)\)\s*$/.exec(reason)?.[1] ?? ''
+  const cause = BUDGET_FAILURE_CAUSES.get(code)
+  return cause === undefined ? `The cause is not a known one. ${BUDGET_GUIDE}` : `Cause: ${cause} (${code}). ${BUDGET_GUIDE}`
 }
 
 /**
@@ -385,16 +386,30 @@ export function createOutputRedactor(): OutputRedactor {
     }
     return redacted.replace(ANY_ADDRESS_PATTERN, HIDDEN_ADDRESS)
   }
-  const startCommand = (getsBudget: boolean) => {
-    // Shared by both streams: events are on standard output, the final error on standard error.
-    // From then on, only lines that cannot contain the reason of the budget are printed.
+  const startCommand = (getsBudget: boolean): OutputFilters => {
+    // Set by either stream. From then on, only lines that cannot contain the reason are printed.
     let budgetFailed = false
-    return (): LineFilter => {
+    const held: string[] = []
+    let heldCount = 0
+    /**
+     * Creates the filter of one stream.
+     *
+     * @param isError - Whether it is standard error, which can repeat a reason before the event of
+     *   the failed budget has been read from standard output.
+     * @returns The filter.
+     */
+    const createFilter = (isError: boolean): LineFilter => {
       // What the last event or heading of this stream was about; its reason can span more lines.
       let about: 'budget' | 'left out' | 'another resource' | 'unknown' = 'unknown'
       let noticed = false
-      return (line) => {
-        const text = redactAddresses(line.replace(ANSI_PATTERN, ''))
+      /**
+       * Filters one line.
+       *
+       * @param text - Line without escape sequences and addresses, cut when it is too long.
+       * @param long - Whether the line is too long to print.
+       * @returns The line to print, or `undefined` to leave it out.
+       */
+      const filterText = (text: string, long: boolean): string | undefined => {
         if (!getsBudget) return BUDGET_NAME_PATTERN.test(text) ? BUDGET_LINE_LEFT_OUT : text
 
         const inProgress = CDK_IN_PROGRESS_PATTERN.exec(text)
@@ -447,12 +462,32 @@ export function createOutputRedactor(): OutputRedactor {
         if (about === 'left out' && /^\s/.test(text)) return undefined
         if (CDK_FAILURE_CAPTION_PATTERN.test(text)) return text
         if (about !== 'budget') about = BUDGET_WORD_PATTERN.test(text) ? 'budget' : 'unknown'
-        if (about === 'unknown' && !budgetFailed) return text
+        if (about === 'unknown' && !budgetFailed) {
+          if (!isError) return text
+          heldCount += 1
+          if (heldCount <= MAX_HELD_LINES) held.push(long ? LONG_LINE_LEFT_OUT : text)
+          return heldCount === 1 ? ERROR_LINES_HELD : undefined
+        }
         // One notice per stream is enough.
         if (noticed) return undefined
         noticed = true
         return BUDGET_LINE_LEFT_OUT
       }
+      return (line) => {
+        const long = line.length > MAX_LINE_LENGTH
+        // The start of a long line is still read, to learn what it is about.
+        const shown = filterText(redactAddresses(line.slice(0, MAX_LINE_LENGTH).replace(ANSI_PATTERN, '')), long)
+        return long && shown !== undefined ? LONG_LINE_LEFT_OUT : shown
+      }
+    }
+    return {
+      output: createFilter(false),
+      error: createFilter(true),
+      end: () => {
+        if (heldCount === 0) return []
+        if (budgetFailed) return [BUDGET_LINE_LEFT_OUT]
+        return heldCount > held.length ? [...held, `[${heldCount - held.length} more lines of error output left out]`] : held
+      },
     }
   }
   return {
@@ -488,7 +523,7 @@ const OPERATOR_SETTINGS: readonly OperatorSetting[] = [
   {
     stackParameter: 'MonthlyCostBudgetUsd',
     ssmName: 'monthly-cost-budget-usd',
-    pattern: /^(?:[1-9][0-9]{0,4}(?:\.[0-9]{1,2})?|100000)$/,
+    pattern: /^(?:[1-9][0-9]{0,4}(?:\.[0-9]{1,2})?|100000(?:\.0{1,2})?)$/,
     expected: 'a USD amount from 1 to 100000',
     email: false,
   },
@@ -955,22 +990,22 @@ export function buildStackParameters(
  * Runs a command whose output goes to the job log and fails on a non-zero exit code.
  *
  * @param dependencies - Command runner.
- * @param createLineFilter - Creates the filter of each output stream.
+ * @param filters - Filters of its output.
  * @param command - Program and arguments.
  * @param description - What the command does, for the error message.
- * @param options - Working directory and order of the streams.
+ * @param cwd - Working directory relative to the repository root.
  * @throws GitHubDeployError when the command fails.
  */
 async function runStreaming(
   dependencies: GitHubDeployDependencies,
-  createLineFilter: () => LineFilter,
+  filters: OutputFilters,
   command: readonly string[],
   description: string,
-  options: Pick<CommandOptions, 'cwd' | 'errorAfterOutput'> = {},
+  cwd?: string,
 ): Promise<void> {
   const result = await dependencies.run(command, {
-    ...options,
-    createLineFilter,
+    filters,
+    ...(cwd === undefined ? {} : { cwd }),
   })
   if (result.exitCode !== 0) throw new GitHubDeployError(`${description} failed with exit code ${result.exitCode}.`)
 }
@@ -1144,7 +1179,7 @@ async function deploy(
     '--ci', '--require-approval', 'never', '--progress', 'events',
     '--outputs-file', outputsFile,
     ...parameters.flatMap((parameter) => ['--parameters', parameter]),
-  ], 'cdk deploy', { cwd: 'cdk', errorAfterOutput: true })
+  ], 'cdk deploy', 'cdk')
   // Only the size and digest are logged: the outputs name resources but stay in the runner.
   const outputs = await dependencies.readText(outputsFile)
   const digest = new Bun.CryptoHasher('sha256').update(outputs).digest('hex')
@@ -1201,8 +1236,8 @@ export async function runGitHubDeploy(
 ): Promise<string | undefined> {
   const redactor = createOutputRedactor()
   const redactLines = (text: string): string => {
-    const filter = redactor.startCommand(true)()
-    return text.split('\n').map(filter).filter((line) => line !== undefined).join('\n')
+    const { output } = redactor.startCommand(true)
+    return text.split('\n').map((line) => output(line)).filter((line) => line !== undefined).join('\n')
   }
   try {
     return await runOperation(operation, context, {
@@ -1284,28 +1319,35 @@ async function runCommand(command: readonly string[], options: CommandOptions = 
     stdout: 'pipe',
     stderr: 'pipe',
   })
-  const { createLineFilter } = options
-  const output = createLineFilter
-    ? streamLines(child.stdout, process.stdout, createLineFilter())
-    : new Response(child.stdout).text()
-  /**
-   * Prints standard error, after standard output when the options ask for it.
-   *
-   * @param filter - Rewrites or leaves out each line.
-   * @returns An empty string: streamed output is not captured.
-   */
-  const printError = async (filter: LineFilter): Promise<string> => {
-    if (!options.errorAfterOutput) return streamLines(child.stderr, process.stderr, filter)
-    // Read at once, so a full pipe cannot stop the command.
-    const [held] = await Promise.all([new Response(child.stderr).blob(), output])
-    return streamLines(held.stream(), process.stderr, filter)
+  const { filters } = options
+  if (filters) {
+    const [exitCode] = await Promise.all([
+      child.exited,
+      streamLines(child.stdout, process.stdout, filters.output),
+      streamLines(child.stderr, process.stderr, filters.error),
+    ])
+    await printLines(process.stderr, filters.end())
+    return { exitCode, stdout: '', stderr: '' }
   }
   const [stdout, stderr, exitCode] = await Promise.all([
-    output,
-    createLineFilter ? printError(createLineFilter()) : new Response(child.stderr).text(),
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
     child.exited,
   ])
   return { exitCode, stdout, stderr }
+}
+
+/**
+ * Prints lines and waits for the write, because `process.exit` drops output that is still queued.
+ *
+ * @param target - Stream of this process.
+ * @param lines - Lines without their line breaks.
+ */
+async function printLines(target: NodeJS.WriteStream, lines: readonly string[]): Promise<void> {
+  if (lines.length === 0) return
+  await new Promise<void>((resolve, reject) => {
+    target.write(`${lines.join('\n')}\n`, (error) => (error ? reject(error) : resolve()))
+  })
 }
 
 /**
@@ -1314,28 +1356,24 @@ async function runCommand(command: readonly string[], options: CommandOptions = 
  * @param source - Output of a command.
  * @param target - Stream of this process.
  * @param filter - Rewrites or leaves out each line before it is printed.
- * @returns An empty string: streamed output is not captured.
  */
 async function streamLines(
   source: ReadableStream<Uint8Array>,
   target: NodeJS.WriteStream,
   filter: LineFilter,
-): Promise<string> {
-  // Waits for each write, because `process.exit` drops output that is still queued.
-  const print = (lines: readonly string[]): Promise<void> => new Promise((resolve, reject) => {
-    const text = lines.map(filter).filter((line) => line !== undefined).map((line) => `${line}\n`).join('')
-    target.write(text, (error) => (error ? reject(error) : resolve()))
-  })
+): Promise<void> {
+  const print = (lines: readonly string[]): Promise<void> =>
+    printLines(target, lines.map((line) => filter(line)).filter((line) => line !== undefined))
   const decoder = new TextDecoder()
   let pending = ''
   for await (const chunk of source) {
     const lines = (pending + decoder.decode(chunk, { stream: true })).split('\n')
-    pending = lines.pop() ?? ''
-    if (lines.length > 0) await print(lines)
+    // One character more than the limit is enough to know that the line is too long.
+    pending = (lines.pop() ?? '').slice(0, MAX_LINE_LENGTH + 1)
+    await print(lines)
   }
   pending += decoder.decode()
   if (pending) await print([pending])
-  return ''
 }
 
 /**

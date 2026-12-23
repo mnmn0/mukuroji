@@ -205,7 +205,7 @@ describe('GitHub deploy access template', () => {
   test.each([
     ['NotificationEmailSender', '/mukuroji/deploy/config/notification-email-sender', ['disabled', 'no-reply@example.com'], ['a', 'a@b', 'a b@example.com', 'a@example.com,b@example.com']],
     ['CognitoEmailSender', '/mukuroji/deploy/config/cognito-email-sender', ['disabled', 'no-reply@example.com'], ['a', 'a@b', 'a b@example.com', 'a@example.com,b@example.com']],
-    ['MonthlyCostBudgetUsd', '/mukuroji/deploy/config/monthly-cost-budget-usd', ['1', '99999.99', '100000'], ['0', '0.5', '-1', '100001', '20USD', 'disabled']],
+    ['MonthlyCostBudgetUsd', '/mukuroji/deploy/config/monthly-cost-budget-usd', ['1', '99999.99', '100000', '100000.0', '100000.00'], ['0', '0.5', '-1', '100001', '100000.01', '100000.000', '20USD', 'disabled']],
   ])('writes %s only when the operator set it, with no default value', (name, ssmName, accepted, rejected) => {
     expect(at('Parameters', name, 'Default')).toBe('');
     expect(at('Conditions', `Has${name}`)).toEqual({ 'Fn::Not': [{ 'Fn::Equals': [{ Ref: name }, ''] }] });
