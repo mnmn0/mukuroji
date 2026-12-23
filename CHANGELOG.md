@@ -24,6 +24,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Added
 
+- `get_task` に任意の `expectedProjectId`（渡されたときのタスクの Project、なければ `null`。`expectedCreatedAt`・`expectedKey` と一緒に渡す）を足しました。渡すと、タスクがその後で別の Project へ移っていれば、MCP を Project に絞っていても `out_of_scope` ではなく、中身を返さずに `conflict` にします。読んでいる間にタスクが変わったときは retryable な `conflict` です。GitHub Actions に渡した Work Item の workflow 例が使います（#931、ADR 0147）。
+- `get_task`・`start_task` と Public API の `POST /api/v1/work-items/{workItemId}/agent-runs` に任意の `expectedCreatedAt` と `expectedKey`（key のない Work Item は `null`、2 つは一緒に渡す）を足しました。渡すと、その ID の Work Item が渡されたときと同じ作成時刻・key のものでなければ（同じ ID で作り直された別の Work Item なら）`conflict`（`409 WorkItemRevisionConflict`）で着手しません。server は着手の transaction を読んだ作成時刻と key で fence します。`get_task` は違う Work Item の中身を返さずに `conflict` にします。GitHub Actions に渡した Work Item の workflow 例が使います（#931、ADR 0147）。
 - `get_task`・`get_next_task` のタスクに `origin`（本文の出どころ。`member`、社外の依頼の `external-request`、ほかの仕組みからの写しの
   `imported`。社外の 2 種類は受付の channel か連携先の `connector` を `channel` に、人が確かめた記録を `review` に持つ）を追加しました。
   `get_configuration` の `agentSettings` に `requireOriginReview` を追加し、on の Team では人が確かめていない社外由来のタスクを
@@ -203,6 +205,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
   server が古いと警告し、`search_sources` は使えません（#829）。
 - MCP API revision を 10 に上げました。server は revision 1〜10 を受け付けます。revision 9 以前の server に接続した新しい MCP は
   server が古いと警告し、タスクは `origin` なしで返り、`requireOriginReview` による着手の制限もありません（#930）。
+- MCP API revision を 11 に上げました。server は revision 1〜11 を受け付けます。revision 10 以前の server に接続した新しい MCP は
+  server が古いと警告します。その server は `start_task` の `expectedCreatedAt`・`expectedKey` を `400` で拒みます（#931）。
 - server API: Software factory が off の deploy でも、本人用 token の確認・発行・再発行
   （`/api/developer/me/agent-connection`、`POST /api/developer/me/api-keys`、`.../rotate`）と、管理者による本人用 token の
   rotate を `503` で断らないようにしました。Web の「agent を接続」は off では Workspace profile の設定例を出します。

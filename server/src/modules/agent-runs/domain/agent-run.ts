@@ -304,12 +304,50 @@ function readIdentifier(value: unknown, name: string): string {
  */
 export function readStartAgentRunRequest(value: unknown): ValidatedAgentRunStart {
   if (!isRecord(value)) throw new AgentRunError('validation_failed', 'Agent Run start body is required.')
-  assertKnownFields(value, ['expectedRevision', 'workflowStatusId', 'runtime', 'agentName', 'instanceId'], 'Agent Run start')
+  assertKnownFields(value, ['expectedRevision', 'workflowStatusId', 'runtime', 'agentName', 'instanceId', 'expectedCreatedAt', 'expectedKey'], 'Agent Run start')
+  if ((value.expectedCreatedAt === undefined) !== (value.expectedKey === undefined)) {
+    throw new AgentRunError('validation_failed', 'expectedCreatedAt and expectedKey are given together.', {
+      pointer: value.expectedCreatedAt === undefined ? '/expectedCreatedAt' : '/expectedKey',
+    })
+  }
   return {
     expectedRevision: readRevision(value.expectedRevision, 'expectedRevision', false),
     workflowStatusId: readIdentifier(value.workflowStatusId, 'workflowStatusId'),
     ...readAgentIdentity(value),
+    ...(value.expectedCreatedAt === undefined ? {} : {
+      expectedCreatedAt: readExpectedCreatedAt(value.expectedCreatedAt),
+      expectedKey: readExpectedKey(value.expectedKey),
+    }),
   }
+}
+
+/**
+ * Validates the key a start expects the Work Item to have.
+ *
+ * @param value - Untrusted value.
+ * @returns The key, or null for a Work Item without one.
+ * @throws AgentRunError when it is neither.
+ */
+function readExpectedKey(value: unknown): string | null {
+  if (value === null) return null
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/u.test(value)) {
+    throw new AgentRunError('validation_failed', 'expectedKey must be a Work Item key or null.', { pointer: '/expectedKey' })
+  }
+  return value
+}
+
+/**
+ * Validates the creation time a start expects the Work Item to have.
+ *
+ * @param value - Untrusted value.
+ * @returns The time, as a canonical UTC ISO 8601 string.
+ * @throws AgentRunError when it is not one.
+ */
+function readExpectedCreatedAt(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 32 || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
+    throw new AgentRunError('validation_failed', 'expectedCreatedAt must be a UTC ISO 8601 time.', { pointer: '/expectedCreatedAt' })
+  }
+  return value
 }
 
 /**

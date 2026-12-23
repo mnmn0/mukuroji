@@ -76,6 +76,14 @@ export type AgentRunDispatchOptionsResponse =
 export type CreateAgentRunDispatchRequest = {
   /** Repository whose workflow runs the agent; one of the dispatch options. */
   repositoryId: string
+  /**
+   * Creation time of the Work Item the assignee chose to hand off, as the screen showed it. The
+   * server refuses with `409 AgentDispatchWorkItemChanged` when the Work Item under the ID was
+   * created again since, so a hand-off never reaches a Work Item the assignee did not see.
+   */
+  expectedCreatedAt: string
+  /** Key of that Work Item, or null for one without a key; checked together with `expectedCreatedAt`. */
+  expectedKey: string | null
 }
 
 /** One hand-off of a Work Item to a GitHub Actions agent. */
@@ -120,7 +128,8 @@ export type ExchangeAgentRunDispatchRequest = {
  * checks them. The dispatch stays exchanged, so the member dispatches the Work Item again.
  *
  * - `member-inactive`: the dispatcher is no longer an active Workspace member.
- * - `not-assignee`: the dispatcher is no longer the Work Item's assignee, or the Work Item is gone.
+ * - `not-assignee`: the dispatcher is no longer the Work Item's assignee, the Work Item is gone or
+ *   was created again under the same ID, or it moved to another Project since the dispatch.
  * - `personal-credentials-disabled`: the dispatcher may no longer issue personal API keys.
  */
 export const AGENT_RUN_DISPATCH_EXCHANGE_FORBIDDEN_REASONS = [
@@ -162,8 +171,18 @@ export type ExchangeAgentRunDispatchResponse = {
   workItem: {
     /** Work Item ID. */
     id: string
-    /** Work Item key such as `ABC-123`, when it has one. */
+    /** Work Item key such as `ABC-123`, when it has one. Keys are never reused. */
     key?: string
+    /**
+     * Creation time of the dispatched Work Item. A Work Item that `get_task` returns with another
+     * key or creation time was created again under the same ID, and is not the one handed off.
+     */
+    createdAt: string
+    /**
+     * Revision the exchange checked and fenced the credential on. The agent starts the task with
+     * it, so a change after the exchange (such as a move to another Project) fails the start.
+     */
+    revision: number
   }
 }
 
@@ -182,18 +201,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *
  * @param value - Parsed JSON body.
  * @returns The request.
- * @throws TypeError when the body is not `{ repositoryId }` with a GitHub repository ID.
+ * @throws TypeError when the body is not `{ repositoryId, expectedCreatedAt, expectedKey }` with a GitHub
+ *   repository ID, a canonical UTC time, and a Work Item key or null.
  */
 export function parseCreateAgentRunDispatchRequest(value: unknown): CreateAgentRunDispatchRequest {
   if (!isRecord(value)) throw new TypeError('A dispatch body is required.')
-  const unknownField = Object.keys(value).find((key) => key !== 'repositoryId')
+  const unknownField = Object.keys(value).find((key) => !dispatchRequestFields.has(key))
   if (unknownField !== undefined) throw new TypeError(`The dispatch does not accept field "${unknownField}".`)
-  const repositoryId = value.repositoryId
+  const { expectedCreatedAt, expectedKey, repositoryId } = value
   if (typeof repositoryId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(repositoryId)) {
     throw new TypeError('repositoryId must be a GitHub repository ID.')
   }
-  return { repositoryId }
+  if (
+    typeof expectedCreatedAt !== 'string' || expectedCreatedAt.length > 32 ||
+    !Number.isFinite(Date.parse(expectedCreatedAt)) || new Date(expectedCreatedAt).toISOString() !== expectedCreatedAt
+  ) {
+    throw new TypeError('expectedCreatedAt must be the UTC ISO 8601 creation time of the Work Item.')
+  }
+  if (expectedKey !== null && (typeof expectedKey !== 'string' || !WORK_ITEM_KEY_PATTERN.test(expectedKey))) {
+    throw new TypeError('expectedKey must be the key of the Work Item, or null for one without a key.')
+  }
+  return { repositoryId, expectedCreatedAt, expectedKey }
 }
+
+/** Fields a dispatch request may carry. */
+const dispatchRequestFields = new Set(['repositoryId', 'expectedCreatedAt', 'expectedKey'])
+
+/** Shape of a Work Item key the dispatch request accepts, matching what a start accepts. */
+const WORK_ITEM_KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/u
 
 /**
  * Parses the body of an exchange request.
