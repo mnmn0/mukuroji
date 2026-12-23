@@ -6,9 +6,10 @@ import type { WeeklyReportTeamRoster } from '../../modules/notifications'
  * Adds to each Project of the rosters the members an Enterprise role makes managers of that
  * Project, so the workload overload check tells them as it tells manager members (ADR 0135).
  *
- * Only assignments scoped to the Project itself count, and only roles that also grant
- * `work-items.read`: delivery and the Inbox show a member's load only to readers of the Work Items
- * of a Project the member writes in, so a manager without it would be chosen and then dropped. A
+ * Only management assignments scoped to the Project itself count, and only while the member's direct
+ * roles, combined, also grant `work-items.read` on the Project: delivery and the Inbox show a member's
+ * load only to readers of the Work Items of a Project the member writes in, so a manager without it
+ * would be chosen and then dropped. A
  * Team-wide Enterprise manager is still left out, as the workload guide says, and a role given to a
  * directory group is left out because group membership is known only from the member's sign-in,
  * which the background job does not have.

@@ -1331,11 +1331,18 @@ function createWorkItemConditionCheckTarget(
 /**
  * Builds a condition check that fails when a Work Item left the Project it was read with.
  *
+ * A Work Item ID is reusable, so the Project alone does not say that the row is still the Work Item
+ * that was read: a Work Item deleted and created again in the same Project passes it. A caller whose
+ * write was authorized for one creation passes the generation it read as well; the check then names
+ * that creation too (ADR 0149).
+ *
  * @param tableName - Work Item table name.
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param projectId - Project the Work Item was read with, or undefined for a Team-only Work Item.
+ * @param expectedGeneration - Creation generation observed by the same read, for a caller that also
+ * fences it; omitted, only the Project is checked.
  * @returns Condition check for the same transaction.
  */
 export function createWorkItemProjectConditionCheck(
@@ -1344,11 +1351,20 @@ export function createWorkItemProjectConditionCheck(
   teamId: string,
   workItemId: string,
   projectId: string | undefined,
+  expectedGeneration?: ExpectedWorkItemGeneration,
 ): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
   const normalizedTableName = readRequiredString(tableName, 'Work Item table name is required.')
   const normalizedDirectoryId = readRequiredString(directoryId, 'Workspace ID is required.')
   const normalizedTeamId = readRequiredString(teamId, 'Team ID is required.')
   const normalizedWorkItemId = readRequiredString(workItemId, 'Work Item ID is required.')
+  const generation = expectedGeneration === undefined ? undefined : createWorkItemGenerationCondition(expectedGeneration)
+  const projectExpression = projectId === undefined
+    ? 'attribute_exists(issueId) AND attribute_not_exists(assignedProjectId)'
+    : 'attribute_exists(issueId) AND assignedProjectId = :assignedProjectId'
+  const values: Record<string, string> = {
+    ...(projectId === undefined ? {} : { ':assignedProjectId': readRequiredString(projectId, 'Project ID is required.') }),
+    ...generation?.values,
+  }
   return {
     ConditionCheck: {
       TableName: normalizedTableName,
@@ -1356,12 +1372,9 @@ export function createWorkItemProjectConditionCheck(
         directoryTeamId: createDirectoryTeamId(normalizedDirectoryId, normalizedTeamId),
         issueId: normalizedWorkItemId,
       },
-      ...(projectId === undefined
-        ? { ConditionExpression: 'attribute_exists(issueId) AND attribute_not_exists(assignedProjectId)' }
-        : {
-            ConditionExpression: 'attribute_exists(issueId) AND assignedProjectId = :assignedProjectId',
-            ExpressionAttributeValues: { ':assignedProjectId': readRequiredString(projectId, 'Project ID is required.') },
-          }),
+      ConditionExpression: generation === undefined ? projectExpression : `${projectExpression} AND ${generation.expression}`,
+      ...(generation === undefined ? {} : { ExpressionAttributeNames: generation.names }),
+      ...(Object.keys(values).length === 0 ? {} : { ExpressionAttributeValues: values }),
     },
   }
 }

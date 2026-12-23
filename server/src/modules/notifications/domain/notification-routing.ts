@@ -1,4 +1,5 @@
 import {
+  AGENT_RUN_COST_LIMIT_NOTIFICATION_REASON,
   AGENT_RUN_NOTIFICATION_REASONS,
   DEFAULT_NOTIFICATION_MUTES,
   NOTIFICATION_CATEGORIES,
@@ -51,7 +52,7 @@ export type NotificationRouting = {
  */
 const reasonCategories: ReadonlyArray<readonly [NotificationCategory, ReadonlySet<string>]> = [
   ['action', new Set([
-    'approval-requested', 'review-requested', ...AGENT_RUN_NOTIFICATION_REASONS,
+    'approval-requested', 'review-requested', ...AGENT_RUN_NOTIFICATION_REASONS, AGENT_RUN_COST_LIMIT_NOTIFICATION_REASON,
     'due', 'due-soon', 'overdue', 'overdue-reminder', 'stale',
     'escalation', 'triage-escalation', 'triage-sla',
     'timesheet', 'weekly-report', 'weekly-report-escalation', 'member-access-expiry', 'workload-overload',

@@ -406,11 +406,14 @@ const listReadConcurrency = 10
  * creation generation, so a move to another Project and a deletion take effect immediately, and so a
  * Work Item created under the ID of a deleted one is told apart from it (ADR 0149).
  *
+ * The accountable member comes with them, since the same read also says whom a notification about the
+ * Work Item is addressed to, such as the announcement a cost limit mark still owes (ADR 0149).
+ *
  * @param principal - Authorized reader.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @returns The assigned Project, undefined when unassigned, with the Work Item's creation generation;
- * null when no Work Item holds the ID.
+ * @returns The assigned Project, undefined when unassigned, with the Work Item's creation generation and
+ * its assignee; null when no Work Item holds the ID.
  */
 async function readWorkItemProjectAndGeneration(
   principal: WorkspacePrincipal,
@@ -421,6 +424,8 @@ async function readWorkItemProjectAndGeneration(
   assignedProjectId: string | undefined
   /** Creation generation of the Work Item. */
   generation: WorkItemGeneration
+  /** Member key of the Work Item's assignee; empty while it is unassigned. */
+  assigneeUserId: string
 } | null> {
   try {
     const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(
@@ -429,7 +434,11 @@ async function readWorkItemProjectAndGeneration(
       workItemId,
       { consistentIssueRead: true, includeEvents: false },
     )
-    return { assignedProjectId: detail.issue.assignedProjectId, generation: readWorkItemGeneration(detail.issue) }
+    return {
+      assignedProjectId: detail.issue.assignedProjectId,
+      generation: readWorkItemGeneration(detail.issue),
+      assigneeUserId: detail.issue.assigneeUserId,
+    }
   } catch (error) {
     // A deleted Work Item's runs are no longer visible to anyone.
     if (error instanceof ProjectDataError && error.status === 404) return null
@@ -576,10 +585,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                 principal.directoryId, teamId, current.assignedProjectId, input.runtime,
               )
               // The Work Item's AI cost limit is decided here for every transport too (ADR 0149).
-              await enforceWorkItemAgentCostLimit(
-                principal.directoryId, teamId, workItemId, readWorkItemGeneration(current), current.assignedProjectId, settings, now,
-                undefined, undefined, context.correlationId,
-              )
+              await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+                workItemId, generation: readWorkItemGeneration(current), projectId: current.assignedProjectId,
+                assigneeUserId: current.assigneeUserId,
+              }, settings, now, undefined, undefined, context.correlationId)
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
               // fails this start if another run starts meanwhile.
@@ -802,18 +811,20 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
     /**
      * Rechecks ownership and the requested Project before a report receipt replays. While the run is
      * still active, the AI cost check that follows a report runs again (ADR 0149), so a mark the first
-     * check could not place is placed once the retry of the report finds the cost at the limit.
+     * check could not place is placed once the retry of the report finds the cost at the limit. The
+     * notice of that mark commits with it, so however often the receipt replays, it is sent once.
      *
      * Reading the stored response back and changing the Work Item's admission state are kept apart: the
      * check only runs for a caller who could send a new report for this run now, which a report also
      * requires the Work Item to be assigned to. A former assignee of a reassigned Work Item still
-     * receives the response of the report they did send, and places no mark with it.
+     * receives the response of the report they did send, and places no mark and tells nobody with it.
      *
      * The run is read before the Work Item, so a Work Item deleted and created again under the same ID
      * between the two reads leaves the run and the Work Item of two creations. The run then belongs to a
      * Work Item nobody can read any more, and the successor has none of its runs, so the replay returns
      * the stored response without touching the successor's admission state: the check runs only for the
-     * run's own generation (ADR 0149).
+     * run's own generation, so the successor's assignee and managers are never told of a limit its runs
+     * never reached (ADR 0149).
      */
     async authorizeReport(credential, teamId, runId, instanceIdHash, assignedProjectId, correlationId) {
       const principal = await resolveWriter(credential, teamId)
@@ -821,11 +832,11 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       requireRequestedProject(workItemProjectId, assignedProjectId)
       if (run.state !== 'active' || workItemAssigneeUserId !== principal.userKey) return
       if (!isSameWorkItemGeneration(run.workItemGeneration, workItemGeneration)) return
-      await checkWorkItemAgentCostLimitAfterReport(
-        principal.directoryId, teamId, run.workItemId, workItemGeneration, workItemProjectId,
-        async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
-        undefined, undefined, correlationId,
-      )
+      await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
+        workItemId: run.workItemId, generation: workItemGeneration, projectId: workItemProjectId,
+        assigneeUserId: workItemAssigneeUserId,
+      }, async () => await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
+      undefined, undefined, correlationId)
     },
 
     /** Saves a structured report, its comment, and the run's renewed lease in one transaction. */
@@ -949,11 +960,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // The run keeps going, but once its Work Item's AI cost reached the limit the Work Item is marked,
       // so agents learn of it from the agent context (ADR 0149). A check still counting only saves how far
       // it read. The report has committed, so the check neither fails it nor holds its response long.
-      await checkWorkItemAgentCostLimitAfterReport(
-        principal.directoryId, teamId, run.workItemId, readWorkItemGeneration(detail.issue), detail.issue.assignedProjectId,
-        async () => settings,
-        undefined, undefined, context.correlationId,
-      )
+      await checkWorkItemAgentCostLimitAfterReport(principal.directoryId, teamId, {
+        workItemId: run.workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
+        assigneeUserId: detail.issue.assigneeUserId,
+      }, async () => settings, undefined, undefined, context.correlationId)
       return response
     },
 
@@ -987,10 +997,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
       // A take over starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
-      await enforceWorkItemAgentCostLimit(
-        principal.directoryId, teamId, workItemId, readWorkItemGeneration(detail.issue), detail.issue.assignedProjectId, settings, new Date(),
-        undefined, undefined, context.correlationId,
-      )
+      await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+        workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
+        assigneeUserId: detail.issue.assigneeUserId,
+      }, settings, new Date(), undefined, undefined, context.correlationId)
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
           reason: 'invalid_transition',
@@ -1141,10 +1151,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
       )
       // A resume starts a new run, so a Work Item whose AI cost reached its limit refuses it (ADR 0149).
-      const admission = await enforceWorkItemAgentCostLimit(
-        principal.directoryId, teamId, workItemId, readWorkItemGeneration(detail.issue), detail.issue.assignedProjectId, settings, new Date(),
-        undefined, undefined, context.correlationId,
-      )
+      const admission = await enforceWorkItemAgentCostLimit(principal.directoryId, teamId, {
+        workItemId, generation: readWorkItemGeneration(detail.issue), projectId: detail.issue.assignedProjectId,
+        assigneeUserId: detail.issue.assigneeUserId,
+      }, settings, new Date(), undefined, undefined, context.correlationId)
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
       if (holder) throw createAgentRunConflictError(describeHoldingRun(holder, new Date()), '/instanceId')
@@ -1321,15 +1331,18 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const settings = withVisibleProjectBriefs(principal, permission, resolved)
       const brief = resolveTeamAgentBrief(settings)
       // Like the run listings, a cost-limited Work Item is listed only when the caller can view the
-      // Project it is assigned to now; one without a Project is listed for every Team viewer.
+      // Project it is assigned to now; one without a Project is listed for every Team viewer. The same
+      // read gives the Project and the assignee an announcement that mark still owes is addressed from,
+      // so the listing makes good on it without reading the Work Item again (ADR 0149).
       const costLimitedWorkItemIds = await listCostLimitedWorkItemIdsForAgents(
         principal.directoryId, teamId, settings,
         async (workItemId, generation) => {
           const workItem = await readWorkItemProjectAndGeneration(principal, teamId, workItemId)
           // A Work Item created after the marked one was deleted holds its ID but none of its runs, so
           // its predecessor's mark is not reported for it.
-          return workItem !== null && isSameWorkItemGeneration(workItem.generation, generation) &&
-            canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer')
+          if (workItem === null || !isSameWorkItemGeneration(workItem.generation, generation)) return undefined
+          if (!canAccessAssignedProject(principal, permission, workItem.assignedProjectId, 'viewer')) return undefined
+          return { projectId: workItem.assignedProjectId, assigneeUserId: workItem.assigneeUserId }
         },
         undefined, correlationId,
       )
