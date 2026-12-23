@@ -120,6 +120,7 @@ import {
   createPlanningPath,
   createProjectIssuesPath,
   createProjectOverviewPath,
+  createProjectTabPath,
   createTeamIssuesPath,
   type PlanningViewId,
 } from '../../shared/routing/paths'
@@ -906,7 +907,7 @@ export function PlanningPage() {
           )}
           onOpenMilestone={(milestoneId) => navigate(createPlanningPath('timeline', milestoneId))}
           onOpenProject={(project) => navigate(
-            createProjectIssuesPath(project.projectId, project.teamId),
+            createProjectTabPath(project.projectId, project.teamId, 'plan'),
           )}
           onOpenProjectOverview={(project) => navigate(
             createProjectOverviewPath(project.projectId, project.teamId),

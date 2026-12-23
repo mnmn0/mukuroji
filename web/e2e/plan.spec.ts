@@ -1642,3 +1642,32 @@ test('Issue #866: holds files and printing while the view in the link cannot be 
   await expect(page.getByTestId('plan-export-table-csv')).toBeVisible()
   await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
 })
+
+test('Issue #866: shows the plan with its editing in the Project plan tab, fixed to the Project', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  await page.goto('/projects/refero/plan?teamId=core-team')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(rows).toHaveCount(2)
+  expect(listQueries.at(-1)?.get('projectId')).toBe('refero')
+  await expect(page.getByTestId('plan-scope-team')).toHaveCount(0)
+  const build = rows.filter({ hasText: 'Build the plan screen' })
+  await expect(build).toContainText('承認待ち: 12/10 に移動')
+  // The same editing as a Team's Tasks: bars move and lines can be selected together.
+  await expect(build.getByRole('button', { name: /Build the plan screen の日程/u })).toBeVisible()
+  await expect(page.getByTestId('plan-row-select')).toHaveCount(2)
+  await expect(page.getByTestId('plan-layout-calendar')).toBeVisible()
+
+  // Opening a Work Item shows it from the Work Item list, and going back shows the plan again.
+  await build.getByTestId('plan-row-open').click()
+  await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=build&mode=list')
+  await expect(page.getByTestId('plan')).toHaveCount(0)
+  await page.goBack()
+  await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+  await expect(rows).toHaveCount(2)
+
+  // The list's own links carry mode=list, so it stays open for them.
+  await page.goto('/projects/refero/plan?teamId=core-team&mode=list')
+  await expect(page.getByTestId('plan')).toHaveCount(0)
+})

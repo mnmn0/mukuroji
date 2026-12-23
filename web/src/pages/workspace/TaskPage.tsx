@@ -12,7 +12,8 @@ import type {
 } from '@mukuroji/contracts'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BlockerFunction } from 'react-router'
-import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { NavigationType, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { isProjectPlanPath, opensProjectPlanList } from '../../projects/model/projectPlanMode'
 import { canManageWorkspaceStructure, canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { resolveEnterpriseSessionErrorsAction } from '../../auth/enterpriseSessionErrors'
@@ -1070,7 +1071,7 @@ export function TaskPage() {
    * @param nextLocation - The location requested by the navigation.
    * @returns Whether the navigation must be blocked for discard confirmation.
    */
-  const shouldBlockDraftNavigation = useCallback<BlockerFunction>(({ currentLocation, nextLocation }) => {
+  const shouldBlockDraftNavigation = useCallback<BlockerFunction>(({ currentLocation, historyAction, nextLocation }) => {
     const nextSearchParams = new URLSearchParams(nextLocation.search)
     const nextRouteContext = resolveProjectTaskRouteContext({
       projectId,
@@ -1091,7 +1092,12 @@ export function TaskPage() {
       : nextRouteContext.resolvedSelectedIssue?.teamId ??
         nextRouteContext.interactionTeamId ?? ''
     const nextOwnerKey = JSON.stringify([nextTeamId, nextIssueId])
-    const pathChanged = currentLocation.pathname !== nextLocation.pathname
+    // Opening a Project's plan tab without a Work Item or the create form, such as from the tab
+    // link, replaces this list with the plan on the same path, so it leaves the drafts like a path
+    // change does.
+    const leavesProjectPlanList = isProjectPlanPath(nextLocation.pathname) &&
+      historyAction !== NavigationType.Replace && !opensProjectPlanList(nextLocation.search)
+    const pathChanged = currentLocation.pathname !== nextLocation.pathname || leavesProjectPlanList
     const changesCreateScope = pathChanged ||
       nextRouteContext.creationTeam?.id !== creationTeam?.id
     const shouldBlockCreate = createTaskDirtyRef.current &&
