@@ -2264,7 +2264,7 @@ async function executeAutomationWorkItemCreate(
     {
       ...configuredBody,
       ...withContributorAssignmentChange(configuredBody, contributorChange),
-      acceptanceCriteria: readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria),
+      acceptanceCriteria: readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria, 'automation'),
       ...newWorkItemProjectFence,
     },
     `automation:${context.execution.ruleId}`,

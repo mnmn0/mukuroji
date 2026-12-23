@@ -119,3 +119,45 @@ export const SubmitError: Story = {
     await expect(canvas.getByRole('alert')).toHaveTextContent('条件の文言を入力してください。')
   },
 }
+
+/** Met criteria marked by a person, an agent, and an automation, with one met criterion stored before markers. */
+const markedCriteria: WorkItemAcceptanceCriterion[] = [
+  { id: 'd'.repeat(32), text: 'リリースノートを確認した', satisfied: true, satisfiedBy: 'person' },
+  { id: 'e'.repeat(32), text: 'bun run server:test が成功する', satisfied: true, satisfiedBy: 'agent' },
+  { id: 'f'.repeat(32), text: '取り込んだ依頼の型が正しい', satisfied: true, satisfiedBy: 'automation' },
+  { id: '0'.repeat(32), text: '画面の文言を見直した', satisfied: true },
+]
+
+/** Each met criterion shows who marked it; one without a marker shows none. */
+export const Provenance: Story = {
+  args: { criteria: markedCriteria },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('人が確認')).toHaveAttribute('data-marker', 'person')
+    await expect(canvas.getByText('エージェントが記録')).toHaveAttribute('data-marker', 'agent')
+    await expect(canvas.getByText('自動化が記録')).toHaveAttribute('data-marker', 'automation')
+    await expect(canvasElement.querySelectorAll('[data-marker]')).toHaveLength(3)
+  },
+}
+
+/** English labels for who marked each criterion. */
+export const ProvenanceEnglish: Story = {
+  args: { criteria: markedCriteria, locale: 'en' },
+}
+
+/** Editing offers to confirm as a person every met criterion not marked by a person, also one without a marker. */
+export const Reconfirm: Story = {
+  args: { criteria: markedCriteria },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: '受け入れ条件を編集' }))
+    const confirms = canvas.getAllByRole('checkbox', { name: '人として確認する' })
+    await expect(confirms).toHaveLength(3)
+    await userEvent.click(confirms[0])
+    await expect(confirms[0]).toBeChecked()
+    // Unmarking the criterion drops the pending confirmation with the option.
+    const rows = canvas.getAllByTestId('work-item-acceptance-criterion-row')
+    await userEvent.click(within(rows[1]).getByRole('checkbox', { name: '満たした' }))
+    await expect(canvas.getAllByRole('checkbox', { name: '人として確認する' })).toHaveLength(2)
+  },
+}

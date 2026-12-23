@@ -218,6 +218,7 @@ Configuration の `completionGate` は、Work Item が completed category の st
 | 条件（policy の key） | 満たす状態 |
 | --- | --- |
 | `acceptance-criteria`（`acceptanceCriteria`） | 受け入れ条件がすべて `satisfied`。受け入れ条件が無い Work Item は満たす。同じ更新で送る `acceptanceCriteria` / `acceptanceCriteriaMarks` を反映した後の状態で判定する。 |
+| `acceptance-criteria-by-person`（`acceptanceCriteriaByPerson`） | 受け入れ条件がすべて `satisfied` で、満たした印を最後に付けたのが人（`satisfiedBy: "person"`）。agent（Public API・MCP・service account）や自動化が付けた印は満たさない。受け入れ条件が無い Work Item は満たす。 |
 | `no-pending-approvals`（`noPendingApprovals`） | Work Item の承認に判断待ち（pending）と変更要求（changes requested）が無い。 |
 | `human-approval`（`humanApproval`） | Work Item の承認が 1 件以上承認済み。承認者の role の指定はまだ無い。 |
 | `pull-requests-merged`（`pullRequestsMerged`） | agent が report に載せた pull request に open のものが無く、報告があれば 1 件以上が merge 済み。merge せずに close されたものは対象から外すが、すべてそうなら満たさない。 |

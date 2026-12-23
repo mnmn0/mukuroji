@@ -63,7 +63,7 @@ test('shows each saved Gate requirement in the configuration section', () => {
 
   expect(markup).toContain('Completion Gate')
   expect(markup.match(/<option value="required" selected="">/g)?.length).toBe(1)
-  expect(markup.match(/<option value="off" selected="">/g)?.length).toBe(5)
+  expect(markup.match(/<option value="off" selected="">/g)?.length).toBe(6)
   expect(markup).toContain('Every reported pull request is merged')
 })
 

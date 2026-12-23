@@ -3,6 +3,7 @@ import {
   WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH,
   type WorkItemAcceptanceCriterion,
   type WorkItemAcceptanceCriterionInput,
+  type WorkItemAcceptanceCriterionMarker,
 } from '@mukuroji/contracts'
 
 /** Form field that carries an open acceptance criteria draft with the Work Item editor form. */
@@ -20,7 +21,14 @@ export type AcceptanceCriterionDraftRow = {
   text: string
   /** Whether the condition is met. */
   satisfied: boolean
+  /** Who marked the stored criterion met; absent for a new row or one stored unmet. */
+  satisfiedBy?: WorkItemAcceptanceCriterionMarker
+  /** Whether the person saving the draft marks the met criterion again as their own confirmation. */
+  reconfirm?: boolean
 }
+
+/** Who may be recorded as having marked a criterion met. */
+const ACCEPTANCE_CRITERION_MARKERS: readonly WorkItemAcceptanceCriterionMarker[] = ['person', 'agent', 'automation']
 
 /**
  * Reason an acceptance criteria draft cannot be saved.
@@ -56,6 +64,7 @@ export function toAcceptanceCriterionDraftRows(
     criterionId: criterion.id,
     text: criterion.text,
     satisfied: criterion.satisfied,
+    ...(criterion.satisfiedBy ? { satisfiedBy: criterion.satisfiedBy } : {}),
   }))
 }
 
@@ -101,6 +110,7 @@ export function parseAcceptanceCriterionDraftRows(
       ...(row.criterionId ? { id: row.criterionId } : {}),
       text,
       satisfied: row.satisfied,
+      ...(row.satisfied && row.reconfirm === true ? { reconfirm: true } : {}),
     })
   }
   return { criteria }
@@ -125,14 +135,24 @@ export function countSatisfiedAcceptanceCriteria(
  *
  * @param rows - Rows of the open draft; absent while the saved list is only shown.
  * @param saved - Criteria stored on the Work Item.
- * @returns Criteria to evaluate, with a new row keyed by its draft key.
+ * @returns Criteria to evaluate, with a new row keyed by its draft key. A row the person marks met,
+ * newly, with `reconfirm`, or with changed text, counts as marked by a person, as the server records it.
  */
 export function selectCompletionGateAcceptanceCriteria(
   rows: readonly AcceptanceCriterionDraftRow[] | undefined,
   saved: readonly WorkItemAcceptanceCriterion[] | undefined,
 ): readonly WorkItemAcceptanceCriterion[] | undefined {
   if (rows === undefined) return saved
-  return rows.map((row) => ({ id: row.criterionId ?? row.key, text: row.text, satisfied: row.satisfied }))
+  return rows.map((row) => {
+    const criterion = { id: row.criterionId ?? row.key, text: row.text, satisfied: row.satisfied }
+    if (!row.satisfied) return criterion
+    // The server keeps an earlier marker only for a criterion that stays met with the same text.
+    const previous = saved?.find((savedCriterion) => savedCriterion.id === row.criterionId)
+    const keepsMarker = row.reconfirm !== true && previous?.satisfied === true && previous.text === row.text.trim()
+    if (!keepsMarker) return { ...criterion, satisfiedBy: 'person' as const }
+    // A criterion saved without a marker keeps none, so it does not count as confirmed by a person.
+    return previous.satisfiedBy === undefined ? criterion : { ...criterion, satisfiedBy: previous.satisfiedBy }
+  })
 }
 
 /**
@@ -175,8 +195,12 @@ export function readAcceptanceCriteriaDraftSubmission(formData: FormData): Accep
 function isAcceptanceCriterionDraftRow(value: unknown): value is AcceptanceCriterionDraftRow {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const criterionId: unknown = Reflect.get(value, 'criterionId')
+  const satisfiedBy: unknown = Reflect.get(value, 'satisfiedBy')
+  const reconfirm: unknown = Reflect.get(value, 'reconfirm')
   return typeof Reflect.get(value, 'key') === 'string' &&
     (criterionId === undefined || typeof criterionId === 'string') &&
     typeof Reflect.get(value, 'text') === 'string' &&
-    typeof Reflect.get(value, 'satisfied') === 'boolean'
+    typeof Reflect.get(value, 'satisfied') === 'boolean' &&
+    (satisfiedBy === undefined || ACCEPTANCE_CRITERION_MARKERS.some((marker) => marker === satisfiedBy)) &&
+    (reconfirm === undefined || typeof reconfirm === 'boolean')
 }

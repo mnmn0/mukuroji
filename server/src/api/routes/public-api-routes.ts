@@ -27,6 +27,7 @@ import {
   type WorkItemScheduleCalendarPolicy,
   createWorkItemTitleMatcher,
   haveSameWorkCalendarRules,
+  type WorkItemAcceptanceCriterionMarker,
 } from '@mukuroji/contracts'
 import type { Hono } from 'hono'
 import type { Context } from 'hono'
@@ -917,6 +918,8 @@ function keepSharedCalendarSource<TSchedule extends { calendarPolicy: WorkItemSc
  * @param authorizationSnapshot - Authorization the create is fenced on.
  * @param keepScheduleCalendar - Whether a given schedule keeps its calendar instead of taking the
  *   target's shared calendar.
+ * @param acceptanceCriteriaMarker - Who marks the satisfied acceptance criteria of the input: an agent
+ *   through the Public API, automation for the import worker.
  * @param importedOrigin - External origin an import row carried over; only the import worker passes it.
  * @returns The created Work Item.
  */
@@ -929,6 +932,7 @@ async function createCanonicalPublicWorkItem(
   idempotentCreate?: IdempotentWorkItemCreate,
   authorizationSnapshot?: WorkItemAuthorizationSnapshot,
   keepScheduleCalendar = false,
+  acceptanceCriteriaMarker: WorkItemAcceptanceCriterionMarker = 'agent',
   importedOrigin?: ExternalWorkItemOrigin,
 ) {
   rejectInternalPublicCreateWorkItemFields(input)
@@ -976,7 +980,7 @@ async function createCanonicalPublicWorkItem(
       ...configuredBody,
       assigneeUserId,
       ...withContributorAssignmentChange(configuredBody, contributorChange),
-      acceptanceCriteria: readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria),
+      acceptanceCriteria: readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria, acceptanceCriteriaMarker),
       ...(idempotentCreate
         ? {
             idempotentIssueId: idempotentCreate.issueId,
@@ -1418,7 +1422,7 @@ export async function updateCanonicalPublicWorkItem(
     throw new ProjectDataError(409, 'WorkItemRevisionConflict', 'Work Item revision does not match the expected revision.')
   }
   const acceptanceCriteria = readAcceptanceCriteriaChange(
-    criteriaChange, detail.issue.acceptanceCriteria ?? [], options.agentFenced === true,
+    criteriaChange, detail.issue.acceptanceCriteria ?? [], options.agentFenced === true, 'agent',
   )
   const effortChange = readWorkItemEffortChange(writableBody)
   const auditContext = createPublicMutationAuditContext(
@@ -3826,6 +3830,7 @@ export function createWorkItemImportWorkerDependencies(): WorkItemImportWorkerDe
           authorization.authorizationSnapshot,
           // Rows keep the Team calendar pinned when the job was staged (ADR 0058).
           true,
+          'automation',
           request.origin,
         )
       } catch (error) {
