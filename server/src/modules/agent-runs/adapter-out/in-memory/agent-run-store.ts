@@ -4,6 +4,7 @@ import {
   type AgentSettings,
   type ProjectAgentPolicy,
   type UpdateProjectAgentPolicyRequest,
+  type UpdateWorkItemAgentCostLimitRequest,
   type WorkspaceAgentDefaults,
 } from '@mukuroji/contracts'
 import {
@@ -29,8 +30,10 @@ import {
 import type { StoredAgentRunReport } from '../../domain/agent-run-report'
 import type { StoredAgentDispatch, StoredAgentDispatchClaim } from '../../domain/agent-dispatch'
 import {
+  isSameWorkItemCostLimitSave,
   WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostLimitSave,
   type WorkItemAgentCostMarkResult,
   type WorkItemAgentCostReadProgress,
   type WorkItemAgentCostRunCheckpoint,
@@ -185,6 +188,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   readonly #workspaceDefaultsReceipts = new Map<string, WorkspaceAgentDefaults>()
   /** Project agent policy each committed save key produced, by Team and key. */
   readonly #projectAgentPolicyReceipts = new Map<string, ProjectAgentPolicy>()
+  /** Work Item AI cost limit save each committed save key produced, by Team and key. */
+  readonly #workItemCostLimitReceipts = new Map<string, WorkItemAgentCostLimitSave>()
 
   /**
    * Seeds a run as the Work Item's newest run and, for an active run, its claim.
@@ -370,12 +375,16 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     limitMicroUsd: number,
     now: Date,
     workItemGenerationCheck?: AgentRunTransactItem,
+    extraItems: readonly AgentRunTransactItem[] = [],
     activeRunIds: readonly string[] = [],
+    announcementPending = false,
   ): Promise<WorkItemAgentCostMarkResult> {
     // The check on the canonical Work Item row is evaluated by its own table's writer; this store holds
     // no Work Items, so it accepts the item unchanged, as the condition checks of a run commit are
-    // accepted. A test that needs the generation to fail its check replaces this method.
+    // accepted. The announcement of a new mark writes to the audit table, which this store does not hold
+    // either. A test that needs the generation to fail its check replaces this method.
     void workItemGenerationCheck
+    void extraItems
     if (activeRunIds.length > WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS) {
       throw new RangeError('More runs are fenced with a Work Item AI cost mark than one transaction holds.')
     }
@@ -411,12 +420,114 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     ) {
       return 'rejected'
     }
-    const { projectId: _previousProjectId, ...row } = current ?? { teamId, workItemId, revision: 0 }
+    const { projectId: _previousProjectId, announcementPending: _previouslyPending, ...row } =
+      current ?? { teamId, workItemId, revision: 0 }
     this.state.workItemCostLimits.set(rowKey, {
       ...row, reachedLimitMicroUsd: limitMicroUsd, reachedAt: now.toISOString(), workItemGeneration: { ...generation },
       ...(projectId === undefined ? {} : { projectId }),
+      // Like the DynamoDB store's update, the flag belongs to the mark the row carries: a mark that owes
+      // its announcement records that it does, and one that owes nothing drops what an earlier mark owed.
+      ...(announcementPending ? { announcementPending: true } : {}),
     })
     return 'written'
+  }
+
+  /** @inheritdoc */
+  async announceWorkItemCostLimitMark(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: WorkItemGeneration,
+    reachedLimitMicroUsd: number,
+    reachedAt: string,
+    workItemGenerationCheck?: AgentRunTransactItem,
+    extraItems: readonly AgentRunTransactItem[] = [],
+  ): Promise<WorkItemAgentCostWriteResult> {
+    // The check on the canonical Work Item row is evaluated by its own table's writer, and the event the
+    // announcement carries is written to the audit table, neither of which this store holds. A test that
+    // needs either to fail replaces this method, as it does for the mark.
+    void workItemGenerationCheck
+    void extraItems
+    const rowKey = key(directoryId, teamId, workItemId)
+    const current = this.state.workItemCostLimits.get(rowKey)
+    // Like the conditional update of the DynamoDB store, the row must still owe the announcement of this
+    // very mark, so exactly one caller clears it and writes the notification with it.
+    if (
+      current?.announcementPending !== true ||
+      current.reachedLimitMicroUsd !== reachedLimitMicroUsd ||
+      current.reachedAt !== reachedAt ||
+      current.workItemGeneration === undefined ||
+      !isSameWorkItemGeneration(current.workItemGeneration, generation)
+    ) return 'rejected'
+    const { announcementPending: _pending, ...row } = current
+    this.state.workItemCostLimits.set(rowKey, row)
+    return 'written'
+  }
+
+  /** @inheritdoc */
+  async saveWorkItemCostLimit(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    update: UpdateWorkItemAgentCostLimitRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+    extraItems: readonly AgentRunTransactItem[],
+  ): Promise<WorkItemAgentCostLimit> {
+    const rowKey = key(directoryId, teamId, workItemId)
+    const receiptKey = `${directoryId}|${teamId}|${mutationKey}`
+    const receipt = this.#workItemCostLimitReceipts.get(receiptKey)
+    if (receipt) {
+      if (!isSameWorkItemCostLimitSave(receipt, workItemId, update)) {
+        throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Work Item AI cost limit save.')
+      }
+      const current = this.state.workItemCostLimits.get(rowKey)
+      if (current === undefined) throw createAgentRunIntegrityError()
+      return structuredClone(current)
+    }
+    // No await between the receipt and revision checks and the write, so concurrent saves see each other.
+    const { limitMicroUsd: _previousLimit, ...current } = this.state.workItemCostLimits.get(rowKey) ?? { teamId, workItemId, revision: 0 }
+    if (current.revision !== update.expectedRevision) {
+      throw new AgentRunError('conflict', 'The Work Item AI cost limit changed. Reload it before saving.', {
+        pointer: '/expectedRevision',
+      })
+    }
+    // The checks this store registered, such as the Team Agent settings revision a saved limit was read
+    // against, are evaluated like the items of the DynamoDB store's transaction. They are read after the
+    // row's own revision, as the real store reports a stale revision ahead of them. Items from other
+    // writers, the Work Item row's check and the audit write among them, are accepted unchanged.
+    if (extraItems.some((item) => !this.#holdsRegisteredCheck(item))) {
+      throw new AgentRunError(
+        'conflict',
+        'Your access to this Work Item, the Work Item itself, or the Team AI cost limit changed during the save. Reload it and try again.',
+      )
+    }
+    // Like the DynamoDB store, only the manager's fields change, so the mark is kept.
+    const saved: WorkItemAgentCostLimit = {
+      ...current,
+      revision: update.expectedRevision + 1,
+      ...(update.limitMicroUsd === null ? {} : { limitMicroUsd: update.limitMicroUsd }),
+      updatedAt: now.toISOString(),
+      updatedBy: actorMemberKey,
+    }
+    this.state.workItemCostLimits.set(rowKey, saved)
+    this.#workItemCostLimitReceipts.set(receiptKey, {
+      workItemId,
+      revision: saved.revision,
+      ...(saved.limitMicroUsd === undefined ? {} : { limitMicroUsd: saved.limitMicroUsd }),
+    })
+    return structuredClone(saved)
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined> {
+    const receipt = this.#workItemCostLimitReceipts.get(`${directoryId}|${teamId}|${mutationKey}`)
+    return receipt ? structuredClone(receipt) : undefined
   }
 
   /** @inheritdoc */
@@ -1188,6 +1299,16 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   #register(item: AgentRunTransactItem, effect: InMemoryEffect): AgentRunTransactItem {
     this.#effects.set(item, effect)
     return item
+  }
+
+  /**
+   * Tells whether a transaction item this store registered still holds, for a write that commits items
+   * the caller built. An item from another writer carries no effect here and is accepted unchanged.
+   * @param item - Transaction item of the caller's transaction.
+   * @returns Whether its condition holds against the current state.
+   */
+  #holdsRegisteredCheck(item: AgentRunTransactItem): boolean {
+    return this.#effects.get(item)?.check(this.state) ?? true
   }
 
   /**

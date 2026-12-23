@@ -8,6 +8,8 @@ import { registerSoftwareFactoryMiddleware } from './software-factory-middleware
 const SOFTWARE_FACTORY_REQUESTS: readonly (readonly [method: string, path: string])[] = [
   ['GET', '/api/teams/team-1/work-items/item-1/agent-runs'],
   ['GET', '/api/teams/team-1/work-items/item-1/agent-run-reports'],
+  ['GET', '/api/teams/team-1/work-items/item-1/agent-cost-limit'],
+  ['PUT', '/api/teams/team-1/work-items/item-1/agent-cost-limit'],
   ['POST', '/api/teams/team-1/work-items/item-1/agent-runs/run_1/reports/1/answer'],
   ['GET', '/api/teams/team-1/work-items/item-1/agent-runs/dispatch-options'],
   ['POST', '/api/teams/team-1/work-items/item-1/agent-runs/dispatches'],
@@ -135,6 +137,10 @@ test('the API app refuses Agent Run routes before authentication when SOFTWARE_F
     expect(await agentRuns.json()).toMatchObject({ code: 'SoftwareFactoryNotDeployed' })
     const board = await app.request('/api/teams/team-1/agent-runs')
     expect(board.status).toBe(503)
+    // A Work Item's AI cost limit cannot be changed either (ADR 0149).
+    const costLimit = await app.request('/api/teams/team-1/work-items/item-1/agent-cost-limit', { method: 'PUT' })
+    expect(costLimit.status).toBe(503)
+    expect(await costLimit.json()).toMatchObject({ code: 'SoftwareFactoryNotDeployed' })
     // WBS reads still reach the Public API, which asks for a credential.
     expect((await app.request('/api/v1/work-items')).status).toBe(401)
 

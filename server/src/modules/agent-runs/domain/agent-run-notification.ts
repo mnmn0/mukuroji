@@ -1,8 +1,9 @@
-import type {
-  AgentRunNotificationReason,
-  AgentRunOutcome,
-  AgentRunReportKind,
-  AgentSettings,
+import {
+  AGENT_RUN_COST_LIMIT_NOTIFICATION_REASON,
+  type AgentRunNotificationReason,
+  type AgentRunOutcome,
+  type AgentRunReportKind,
+  type AgentSettings,
 } from '@mukuroji/contracts'
 import type { StoredAgentRun } from './agent-run'
 
@@ -38,6 +39,27 @@ export function createAgentRunNotificationMetadata(
     ...(notification.projectId ? { projectId: notification.projectId } : {}),
     notificationTitle: agentRunNotificationTitles[notification.reason],
     notificationCandidates: [{ memberKey: run.assigneeUserId, reason: notification.reason }],
+  }
+}
+
+/**
+ * Builds the audit metadata that tells a Work Item's assignee and managers that its AI cost reached
+ * the limit (ADR 0149). It holds only the Project, a fixed title, and the recipients: never an amount.
+ * The Team's run notification switch does not apply, because the next run is refused either way.
+ *
+ * @param memberKeys - Assignee and managers; blanks and repeats are dropped.
+ * @param projectId - Project the Work Item is assigned to, if any; it scopes mutes and delivery checks.
+ * @returns Metadata fields to merge into the event.
+ */
+export function createWorkItemCostLimitNotificationMetadata(
+  memberKeys: readonly string[],
+  projectId: string | undefined,
+): Record<string, unknown> {
+  const recipients = [...new Set(memberKeys.map((memberKey) => memberKey.trim().toLowerCase()))].filter((memberKey) => memberKey !== '')
+  return {
+    ...(projectId ? { projectId } : {}),
+    notificationTitle: 'Agent cost limit reached',
+    notificationCandidates: recipients.map((memberKey) => ({ memberKey, reason: AGENT_RUN_COST_LIMIT_NOTIFICATION_REASON })),
   }
 }
 

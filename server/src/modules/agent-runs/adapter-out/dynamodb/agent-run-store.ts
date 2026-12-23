@@ -24,6 +24,7 @@ import {
   type AgentSettings,
   type ProjectAgentPolicy,
   type UpdateProjectAgentPolicyRequest,
+  type UpdateWorkItemAgentCostLimitRequest,
   type WorkspaceAgentDefaults,
 } from '@mukuroji/contracts'
 import {
@@ -53,7 +54,9 @@ import {
   WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
   WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
   WORK_ITEM_AGENT_COST_READ_SCHEMA_VERSION,
+  isSameWorkItemCostLimitSave,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostLimitSave,
   type WorkItemAgentCostMarkResult,
   type WorkItemAgentCostReadProgress,
   type WorkItemAgentCostRunCheckpoint,
@@ -512,20 +515,27 @@ export interface AgentRunStore {
    * predecessor's mark. Nothing compares the two creation times, so the mark does not depend on the
    * order of the clocks that stamped them; a write of an earlier generation that lands late read no mark,
    * its own generation, or a still earlier one, so it writes nothing once the successor's mark is there
-   * (ADR 0149). A new mark also records the Work Item's current Project.
+   * (ADR 0149). A new mark also records the Work Item's current Project. Only the mark's own fields are
+   * written, so a manager's limit saved meanwhile is kept.
    *
-   * A caller that replaces the mark of another generation also passes a `ConditionCheck` on the
-   * canonical Work Item row, which the write commits with as one transaction, so a Work Item deleted and
-   * created again while the check ran keeps this write out of its successor's row. Without one, and
-   * without a run to fence, the mark is a single conditional update, which is the same-generation path
-   * every ordinary check of a Work Item whose runs have all finished takes.
+   * A caller that announces the mark, and a caller that replaces the mark of another generation, also
+   * passes a `ConditionCheck` on the canonical Work Item row, so a Work Item deleted and created again
+   * while the check ran keeps this write out of its successor's row. The mark, that check, and the
+   * writes that announce a new mark commit as one transaction, so nobody is told of a mark that was not
+   * placed. Without `extraItems`, without that check, and without `activeRunIds` the mark is a single
+   * conditional update, which a mark of another generation that lands on a successor's row leaves inert:
+   * it limits nobody and the successor's own check replaces it. A mark of a Work Item whose runs have all
+   * finished, or whose finished runs reached the limit on their own, announcing nothing and replacing no
+   * other generation's mark, therefore stays that single conditional update.
    *
    * The runs the cost was added up for while they had not finished are fenced as well: each of them is
    * committed with a `ConditionCheck` that the run row is still `active`, so a run closed before its
    * lease between the count and this write, whose range then ends at its finish instead of at the lease
-   * the count read it to, leaves the mark out. The next check adds the cost up over the narrower ranges
-   * and marks the Work Item if it still reaches the limit, instead of a mark standing on usage that is no
-   * longer the Work Item's and being trusted ahead of every later count (ADR 0149).
+   * the count read it to, leaves the mark out, and its announcement with it. The next check adds the cost
+   * up over the narrower ranges and marks the Work Item if it still reaches the limit, instead of a mark
+   * standing on usage that is no longer the Work Item's and being trusted ahead of every later count
+   * (ADR 0149).
+   *
    * @param directoryId - Workspace ID.
    * @param teamId - Team ID.
    * @param workItemId - Work Item ID.
@@ -538,15 +548,22 @@ export interface AgentRunStore {
    * @param workItemGenerationCheck - Condition check on the canonical Work Item row, committed with the
    * mark, that asserts the Work Item still carries `generation`. Built by the caller, which owns the Work
    * Item table name and key, as the condition checks of a run commit are.
+   * @param extraItems - Writes that commit only with a new mark, such as the event that announces it.
    * @param activeRunIds - Runs the cost was added up for while they had not finished, each of which the
    * mark requires to be `active` still. The store owns the run rows, so it builds these checks itself.
    * At most {@link WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS}, which keeps the transaction within
-   * DynamoDB's item limit.
+   * DynamoDB's item limit, `extraItems` included.
+   * @param announcementPending - Whether the mark still owes its announcement, because the caller could
+   * not read whom to tell. The flag is written with the mark and removed by every mark that owes
+   * nothing, so it belongs to the mark the row carries and never outlives it
+   * ({@link announceWorkItemCostLimitMark}).
    * @returns `written` when the mark is new: the row still had no mark, a lower one of this generation,
    * or still the generation the caller read as another one. `rejected` when the row's own condition did
-   * not hold. `generation-not-confirmed` when the Work Item no longer carries `generation`.
-   * `active-run-not-confirmed` when one of `activeRunIds` has finished since it was counted.
+   * not hold. `generation-not-confirmed` when the Work Item no longer carries `generation`, which leaves
+   * the mark unplaced and its announcement unwritten. `active-run-not-confirmed` when one of
+   * `activeRunIds` has finished since it was counted, which leaves both unwritten as well.
    * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
+   * @throws The transaction's cancellation unchanged when one of `extraItems` caused it.
    * @throws RangeError when more than {@link WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS} runs are
    * fenced, which the caller bounds before it writes.
    */
@@ -560,8 +577,96 @@ export interface AgentRunStore {
     limitMicroUsd: number,
     now: Date,
     workItemGenerationCheck?: AgentRunTransactItem,
+    extraItems?: readonly AgentRunTransactItem[],
     activeRunIds?: readonly string[],
+    announcementPending?: boolean,
   ): Promise<WorkItemAgentCostMarkResult>
+  /**
+   * Announces a mark that was placed without its announcement, and clears what it owes in the same
+   * transaction (ADR 0149). The update removes the owed flag while the row still carries that very mark:
+   * the same creation generation, the same limit, and the same `reachedAt`. So exactly one caller clears
+   * it, and the notification its transaction carries is written exactly once, whatever number of checks
+   * find the mark owing. A mark that was replaced, raised, or re-placed since carries another time or
+   * limit, and the write holds nothing then.
+   *
+   * A caller that announces also passes the `ConditionCheck` on the canonical Work Item row, as the mark
+   * that announces does, so a Work Item deleted and created again since the mark was placed is not
+   * announced to its successor's assignee and managers. With neither that check nor `extraItems`, which is
+   * how a mark that turns out to tell nobody gives up what it owes, the write is a single conditional
+   * update.
+   *
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param generation - Creation generation the mark was placed on.
+   * @param reachedLimitMicroUsd - Limit of the mark as it was read.
+   * @param reachedAt - Time of the mark as it was read, which also names its notification.
+   * @param workItemGenerationCheck - Condition check on the canonical Work Item row, committed with the
+   * announcement, that asserts the Work Item still carries `generation`.
+   * @param extraItems - Writes that commit only with the clearing, namely the event that announces the
+   * mark.
+   * @returns `written` when this call cleared what the mark owed, so its `extraItems` were written.
+   * `rejected` when the row owes nothing any more or no longer carries that mark, which leaves them
+   * unwritten. `generation-not-confirmed` when the Work Item no longer carries `generation`.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
+   * @throws The transaction's cancellation unchanged when one of `extraItems` caused it, as a second
+   * announcement of the same mark does.
+   */
+  announceWorkItemCostLimitMark(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: WorkItemGeneration,
+    reachedLimitMicroUsd: number,
+    reachedAt: string,
+    workItemGenerationCheck?: AgentRunTransactItem,
+    extraItems?: readonly AgentRunTransactItem[],
+  ): Promise<WorkItemAgentCostWriteResult>
+  /**
+   * Saves or removes the limit a manager set for one Work Item alone, with revision CAS. Only the
+   * manager's fields are written, so the reached mark is kept; it stops applying by itself once the
+   * effective limit rises above it.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param workItemId - Work Item ID.
+   * @param update - Validated change; revision `0` matches a Work Item without a row or with a row
+   * that only a mark created.
+   * @param actorMemberKey - Manager who saves.
+   * @param now - Save time.
+   * @param mutationKey - Opaque key of this save. Every committed key keeps a receipt: a retry with
+   * the same key and change replays the save, and any other reuse is a conflict.
+   * @param extraItems - Checks that what authorized the save still holds, such as the caller's
+   * membership, the Work Item's Project and creation generation, and the Team Agent settings revision a
+   * saved limit was read against, with the audit write committed alongside them.
+   * @returns The Work Item's row as it is after the save or its replay.
+   * @throws AgentRunError `conflict` when the row's revision moved, the key was used for another change,
+   * or one of `extraItems` no longer holds, which asks the caller to reload the limit.
+   * @throws AgentRunError `temporarily_unavailable` when the request failed for a reason that may pass on retry.
+   */
+  saveWorkItemCostLimit(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    update: UpdateWorkItemAgentCostLimitRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+    extraItems: readonly AgentRunTransactItem[],
+  ): Promise<WorkItemAgentCostLimit>
+  /**
+   * Reads what an earlier save of one Work Item's own limit committed under this key, so a retry is told
+   * apart from a new save before the guards only a new save must pass (ADR 0149).
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param mutationKey - Opaque key of the save, as {@link saveWorkItemCostLimit} received it.
+   * @returns The committed save, or undefined when no save used the key.
+   * @throws AgentRunError `temporarily_unavailable` when the read failed for a reason that may pass on retry.
+   */
+  getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined>
   /**
    * Replaces the Project recorded with a mark that is still at the given limit, still belongs to the
    * same creation generation, and still records the Project the caller read, so the record follows a
@@ -1172,8 +1277,99 @@ function readStoredProjectAgentPolicy(
   }
 }
 
-/** Sort key prefix of the per-Work-Item AI cost limit rows of a Team (ADR 0149). */
+/**
+ * Sort key prefix of the per-Work-Item AI cost limit rows of a Team (ADR 0149). The receipt prefix
+ * separates the two with `-`, so a `begins_with` query on this prefix never reads a receipt.
+ */
 const workItemCostLimitKeyPrefix = 'work-item-cost-limit#'
+
+/** Update parts that give a Work Item AI cost limit row its identity when the update creates it. */
+type WorkItemCostLimitRowIdentity = {
+  /** `SET` clauses that write each identity field only when it is absent. */
+  set: string[]
+  /** Attribute names the clauses use. */
+  names: Record<string, string>
+  /** Attribute values the clauses use. */
+  values: Record<string, string | number>
+}
+
+/**
+ * Builds the update parts that create a Work Item AI cost limit row with its identity, so either the
+ * mark or a manager's save can create the row while each writes only its own fields.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns The `SET` clauses with their names and values.
+ */
+function createWorkItemCostLimitRowIdentity(directoryId: string, teamId: string, workItemId: string): WorkItemCostLimitRowIdentity {
+  return {
+    set: [
+      'SET #entityType = if_not_exists(#entityType, :entityType)',
+      '#schemaVersion = if_not_exists(#schemaVersion, :schemaVersion)',
+      '#workspaceId = if_not_exists(#workspaceId, :workspaceId)',
+      '#teamId = if_not_exists(#teamId, :teamId)',
+      '#workItemId = if_not_exists(#workItemId, :workItemId)',
+    ],
+    names: {
+      '#entityType': 'entityType',
+      '#schemaVersion': 'schemaVersion',
+      '#workspaceId': 'workspaceId',
+      '#teamId': 'teamId',
+      '#workItemId': 'workItemId',
+    },
+    values: {
+      ':entityType': 'work-item-cost-limit',
+      ':schemaVersion': WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+      ':workspaceId': directoryId,
+      ':teamId': teamId,
+      ':workItemId': workItemId,
+    },
+  }
+}
+
+/**
+ * Builds the sort key of a receipt of a manager's Work Item AI cost limit save.
+ *
+ * @param mutationKey - Opaque key of the save.
+ * @returns Sort key.
+ */
+function workItemCostLimitMutationRecordKey(mutationKey: string): string {
+  return `work-item-cost-limit-mutation#${mutationKey}`
+}
+
+/**
+ * Reads a stored receipt of a manager's Work Item AI cost limit save and fails closed on any
+ * unexpected shape.
+ *
+ * @param item - Stored receipt.
+ * @param directoryId - Expected Workspace ID.
+ * @param teamId - Expected Team ID.
+ * @returns What the save committed.
+ */
+function readStoredWorkItemCostLimitReceipt(
+  item: Record<string, unknown>,
+  directoryId: string,
+  teamId: string,
+): WorkItemAgentCostLimitSave {
+  const limit = item.limitMicroUsd
+  if (
+    item.entityType !== 'work-item-cost-limit-mutation' ||
+    item.schemaVersion !== WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION ||
+    item.workspaceId !== directoryId ||
+    item.teamId !== teamId ||
+    (limit !== undefined && !isWorkItemCostLimitMicroUsd(limit))
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  const revision = storedInteger(item, 'revision')
+  if (revision < 1) throw createAgentRunIntegrityError()
+  return {
+    workItemId: storedString(item, 'workItemId'),
+    revision,
+    ...(isWorkItemCostLimitMicroUsd(limit) ? { limitMicroUsd: limit } : {}),
+  }
+}
 
 /**
  * Builds the sort key of one Work Item's AI cost limit row.
@@ -1216,9 +1412,13 @@ function readStoredWorkItemCostLimit(
   const limit = item.limitMicroUsd
   const reached = item.reachedLimitMicroUsd
   const projectId = item.projectId
+  const announcementPending = item.announcementPending
   if (
     (limit !== undefined && !isWorkItemCostLimitMicroUsd(limit)) ||
     (reached !== undefined && !isWorkItemCostLimitMicroUsd(reached)) ||
+    // Only a mark can owe an announcement, and the flag is stored only while it owes one, so `false` is
+    // never written (ADR 0149).
+    (announcementPending !== undefined && (announcementPending !== true || reached === undefined)) ||
     (reached === undefined) !== (item.reachedAt === undefined) ||
     // A mark names the Work Item generation it was placed on, and only a mark does. Only a mark of a
     // Work Item created before keys existed names a generation without a key.
@@ -1246,6 +1446,7 @@ function readStoredWorkItemCostLimit(
       }
       : {}),
     ...(typeof projectId === 'string' ? { projectId } : {}),
+    ...(announcementPending === true ? { announcementPending } : {}),
     ...(revision === 0 ? {} : { updatedAt: storedTimestamp(item, 'updatedAt'), updatedBy: storedString(item, 'updatedBy') }),
   }
 }
@@ -1917,14 +2118,18 @@ function removeClause(names: readonly string[]): string {
 }
 
 /**
- * Classifies the cancellation of the two-item transaction that writes an AI cost row over the row of
- * another Work Item generation (ADR 0149): the row's own conditional update first, then the condition
- * check on the canonical Work Item row. A cancellation the Work Item's check caused means the Work Item
- * no longer carries the generation the cost check counted for, so the write was left out rather than
- * refused; the caller treats it as a write it skipped, and the next check writes the row instead.
+ * Classifies the cancellation of a transaction that writes an AI cost row behind the condition check on
+ * the canonical Work Item row (ADR 0149): the row's own conditional update first, then that check, then
+ * whatever else commits with it. A reading position saved over the row of another Work Item generation
+ * carries nothing further; the announcement a mark owed carries its event. A cancellation the Work Item's
+ * check caused means the Work Item no longer carries the generation the cost check counted for, so the
+ * write was left out rather than refused; the caller treats it as a write it skipped, and the next check
+ * writes the row instead. A cancellation an item past the check caused is raised, as it is for a mark.
+ * Marks are classified by `classifyWorkItemCostMarkFailure`, which also knows the items a mark carries.
  *
  * @param error - Value the command threw.
- * @param workItemGenerationCheck - The check sent with the write, if any.
+ * @param workItemGenerationCheck - The check sent with the write, if any, which is always its item at
+ * index 1.
  * @returns How the write ended.
  * @throws The error unchanged when it was not one of these cancellations.
  */
@@ -1932,22 +2137,25 @@ function classifyWorkItemCostTransactionFailure(
   error: unknown,
   workItemGenerationCheck: AgentRunTransactItem | undefined,
 ): WorkItemAgentCostWriteResult {
-  if (workItemGenerationCheck !== undefined) {
-    if (isConditionCheckFailure(error, 1, [workItemGenerationCheck])) return 'generation-not-confirmed'
-    if (isLeadingConditionalFailure(error, 1)) return 'rejected'
+  if (workItemGenerationCheck !== undefined && isConditionCheckFailure(error, 1, [workItemGenerationCheck])) {
+    return 'generation-not-confirmed'
   }
+  if (isLeadingConditionalFailure(error, 1)) return 'rejected'
   throw error
 }
 
 /**
  * Classifies the cancellation of the transaction that writes a Work Item's AI cost mark (ADR 0149). The
  * items are the row's own conditional update, then the condition check on the canonical Work Item row
- * when the mark replaces another generation's, then one check per run the cost was added up for while it
- * had not finished. Each of the three is told apart by its own index, so an item added between them
- * keeps the classification right.
+ * when the mark announces or replaces another generation's, then whatever the caller commits with a new
+ * mark, such as the event that announces it, then one check per run the cost was added up for while it
+ * had not finished. Each group is told apart by its own index, counted from the groups before it, so an
+ * item added between them keeps the classification right. A cancellation one of `extraItems` caused is
+ * raised, since nothing was written and the caller decides what an announcement that failed means.
  *
  * @param error - Value the command threw.
  * @param workItemGenerationCheck - The Work Item check sent with the mark, if any.
+ * @param extraItems - The writes sent with the mark, in transaction order.
  * @param activeRunChecks - The run checks sent with the mark, in transaction order.
  * @returns How the write ended.
  * @throws The error unchanged when it was not one of these cancellations.
@@ -1955,12 +2163,14 @@ function classifyWorkItemCostTransactionFailure(
 function classifyWorkItemCostMarkFailure(
   error: unknown,
   workItemGenerationCheck: AgentRunTransactItem | undefined,
+  extraItems: readonly AgentRunTransactItem[],
   activeRunChecks: readonly AgentRunTransactItem[],
 ): WorkItemAgentCostMarkResult {
   const generationItems = workItemGenerationCheck === undefined ? [] : [workItemGenerationCheck]
   if (isConditionCheckFailure(error, 1, generationItems)) return 'generation-not-confirmed'
-  if (isConditionCheckFailure(error, 1 + generationItems.length, activeRunChecks)) return 'active-run-not-confirmed'
-  if (generationItems.length + activeRunChecks.length > 0 && isLeadingConditionalFailure(error, 1)) return 'rejected'
+  const activeRunOffset = 1 + generationItems.length + extraItems.length
+  if (isConditionCheckFailure(error, activeRunOffset, activeRunChecks)) return 'active-run-not-confirmed'
+  if (activeRunOffset + activeRunChecks.length > 1 && isLeadingConditionalFailure(error, 1)) return 'rejected'
   throw error
 }
 
@@ -2557,11 +2767,14 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     limitMicroUsd: number,
     now: Date,
     workItemGenerationCheck?: AgentRunTransactItem,
+    extraItems: readonly AgentRunTransactItem[] = [],
     activeRunIds: readonly string[] = [],
+    announcementPending = false,
   ): Promise<WorkItemAgentCostMarkResult> {
     if (activeRunIds.length > WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS) {
       throw new RangeError('More runs are fenced with a Work Item AI cost mark than one transaction holds.')
     }
+    const identity = createWorkItemCostLimitRowIdentity(directoryId, teamId, workItemId)
     // The mark is a compare-and-set on the generation the caller read, so no condition compares the two
     // creation times: a check that read no mark of its own generation marks the row while it still has
     // none or still carries a lower mark of that generation, and any other generation read is replaced.
@@ -2593,60 +2806,57 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       // Each new mark records the Work Item's current Project, or removes the one a moved Work Item left,
       // and the key of a Work Item created before keys existed, which has none.
       UpdateExpression: [
-        'SET #entityType = if_not_exists(#entityType, :entityType)',
-        '#schemaVersion = if_not_exists(#schemaVersion, :schemaVersion)',
-        '#workspaceId = if_not_exists(#workspaceId, :workspaceId)',
-        '#teamId = if_not_exists(#teamId, :teamId)',
-        '#workItemId = if_not_exists(#workItemId, :workItemId)',
+        ...identity.set,
         '#revision = if_not_exists(#revision, :zero)',
         '#reached = :limit',
         '#reachedAt = :reachedAt',
         '#workItemCreatedAt = :ownCreatedAt',
         ...(projectId === undefined ? [] : ['#projectId = :projectId']),
         ...(generation.key === undefined ? [] : ['#workItemKey = :ownKey']),
+        // A mark that owes its announcement records that it does; one that owes nothing removes the
+        // flag below, so what the row owes always belongs to the mark it carries.
+        ...(announcementPending ? ['#announcementPending = :pending'] : []),
       ].join(', ') + removeClause([
         ...(projectId === undefined ? ['#projectId'] : []),
         ...(generation.key === undefined ? ['#workItemKey'] : []),
+        ...(announcementPending ? [] : ['#announcementPending']),
       ]),
       // Within the Work Item's own generation the mark only moves up, so a repeated or concurrent
       // finding of the same or a lower limit writes nothing and is not new.
       ConditionExpression: markCondition,
       ExpressionAttributeNames: {
-        '#entityType': 'entityType',
-        '#schemaVersion': 'schemaVersion',
-        '#workspaceId': 'workspaceId',
-        '#teamId': 'teamId',
-        '#workItemId': 'workItemId',
+        ...identity.names,
         '#revision': 'revision',
         '#reached': 'reachedLimitMicroUsd',
         '#reachedAt': 'reachedAt',
         '#workItemCreatedAt': 'workItemCreatedAt',
         '#workItemKey': 'workItemKey',
         '#projectId': 'projectId',
+        '#announcementPending': 'announcementPending',
       },
       ExpressionAttributeValues: {
-        ':entityType': 'work-item-cost-limit',
-        ':schemaVersion': WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
-        ':workspaceId': directoryId,
-        ':teamId': teamId,
-        ':workItemId': workItemId,
+        ...identity.values,
         ':zero': 0,
         ':limit': limitMicroUsd,
         ':reachedAt': now.toISOString(),
         ':ownCreatedAt': generation.createdAt,
         ...(generation.key === undefined ? {} : { ':ownKey': generation.key }),
+        // DynamoDB rejects a value the expressions never use, so the flag's value is sent only with it.
+        ...(announcementPending ? { ':pending': true } : {}),
         // Only the condition that replaces another generation reads these, and DynamoDB rejects a value
         // the expressions never use.
         ...(replacesAnotherGeneration ? workItemGenerationValues(expectedGeneration, 'expected') : {}),
         ...(projectId === undefined ? {} : { ':projectId': projectId }),
       },
     }
-    // The row's own write leads, the Work Item check keeps the place it has always had, and the run
-    // checks follow, so a cancellation names which of the three failed by its own index.
+    // The row's own write leads, the generation check keeps the place it has always had, the writes that
+    // tell people follow it, and the run checks come last, so a cancellation names which group failed by
+    // its own index.
     const activeRunChecks = activeRunIds.map((runId) => this.#activeRunCheck(directoryId, teamId, runId))
     const items: AgentRunTransactItem[] = [
       { Update: update },
       ...(workItemGenerationCheck === undefined ? [] : [workItemGenerationCheck]),
+      ...extraItems,
       ...activeRunChecks,
     ]
     try {
@@ -2658,7 +2868,62 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       return 'written'
     } catch (error) {
       if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return 'rejected'
-      return classifyWorkItemCostMarkFailure(error, workItemGenerationCheck, activeRunChecks)
+      return classifyWorkItemCostMarkFailure(error, workItemGenerationCheck, extraItems, activeRunChecks)
+    }
+  }
+
+  /** @inheritdoc */
+  async announceWorkItemCostLimitMark(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    generation: WorkItemGeneration,
+    reachedLimitMicroUsd: number,
+    reachedAt: string,
+    workItemGenerationCheck?: AgentRunTransactItem,
+    extraItems: readonly AgentRunTransactItem[] = [],
+  ): Promise<WorkItemAgentCostWriteResult> {
+    const update = {
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitRecordKey(workItemId) },
+      UpdateExpression: 'REMOVE #announcementPending',
+      // The row must still owe the announcement of this very mark: the flag is stored only while one is
+      // owed, and the limit, the time, and the generation together name the mark it was stored with. So
+      // the clearing and the notification commit for exactly one caller, however many checks find the
+      // mark owing, and a mark raised or replaced since, whose own write cleared or re-owed the flag,
+      // holds nothing here (ADR 0149).
+      ConditionExpression: 'attribute_exists(#announcementPending) AND #reached = :limit AND #reachedAt = :reachedAt AND ' +
+        storedWorkItemGenerationCondition(generation, 'own'),
+      ExpressionAttributeNames: {
+        '#announcementPending': 'announcementPending',
+        '#reached': 'reachedLimitMicroUsd',
+        '#reachedAt': 'reachedAt',
+        '#workItemCreatedAt': 'workItemCreatedAt',
+        '#workItemKey': 'workItemKey',
+      },
+      ExpressionAttributeValues: {
+        ':limit': reachedLimitMicroUsd,
+        ':reachedAt': reachedAt,
+        ...workItemGenerationValues(generation, 'own'),
+      },
+    }
+    // The row's own write leads and the generation check keeps the place it has with a mark, so a
+    // cancellation names which of them failed by its own index, as it does for the mark.
+    const items: AgentRunTransactItem[] = [
+      { Update: update },
+      ...(workItemGenerationCheck === undefined ? [] : [workItemGenerationCheck]),
+      ...extraItems,
+    ]
+    try {
+      if (items.length === 1) {
+        await this.#sendCostLimitCommand(new UpdateCommand(update))
+      } else {
+        await this.#sendCostLimitCommand(new TransactWriteCommand({ TransactItems: items }))
+      }
+      return 'written'
+    } catch (error) {
+      if (isAwsNamedError(error, 'ConditionalCheckFailedException')) return 'rejected'
+      return classifyWorkItemCostTransactionFailure(error, workItemGenerationCheck)
     }
   }
 
@@ -2683,6 +2948,138 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         ExpressionAttributeValues: { ':active': 'active' },
       },
     }
+  }
+
+  /** @inheritdoc */
+  async saveWorkItemCostLimit(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    update: UpdateWorkItemAgentCostLimitRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+    extraItems: readonly AgentRunTransactItem[],
+  ): Promise<WorkItemAgentCostLimit> {
+    const partition = createAgentRunPartition(directoryId, teamId)
+    const identity = createWorkItemCostLimitRowIdentity(directoryId, teamId, workItemId)
+    const revision = update.expectedRevision + 1
+    const limit = update.limitMicroUsd
+    try {
+      await this.#sendCostLimitCommand(new TransactWriteCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: this.#tableName,
+              Key: { directoryTeamId: partition, recordKey: workItemCostLimitRecordKey(workItemId) },
+              // Only the manager's fields change, so a mark placed meanwhile is kept.
+              UpdateExpression: [
+                ...identity.set,
+                '#revision = :revision',
+                '#updatedAt = :updatedAt',
+                '#updatedBy = :updatedBy',
+                ...(limit === null ? [] : ['#limit = :limit']),
+              ].join(', ') + (limit === null ? ' REMOVE #limit' : ''),
+              // Revision 0 matches a Work Item without a row, or with a row that only a mark created.
+              ConditionExpression: update.expectedRevision === 0
+                ? 'attribute_not_exists(#revision) OR #revision = :expectedRevision'
+                : '#revision = :expectedRevision',
+              ExpressionAttributeNames: {
+                ...identity.names,
+                '#revision': 'revision',
+                '#updatedAt': 'updatedAt',
+                '#updatedBy': 'updatedBy',
+                '#limit': 'limitMicroUsd',
+              },
+              ExpressionAttributeValues: {
+                ...identity.values,
+                ':expectedRevision': update.expectedRevision,
+                ':revision': revision,
+                ':updatedAt': now.toISOString(),
+                ':updatedBy': actorMemberKey,
+                ...(limit === null ? {} : { ':limit': limit }),
+              },
+            },
+          },
+          {
+            // A durable receipt per key: a committed key may only ever replay the save that used it.
+            Put: {
+              TableName: this.#tableName,
+              Item: {
+                directoryTeamId: partition,
+                recordKey: workItemCostLimitMutationRecordKey(mutationKey),
+                entityType: 'work-item-cost-limit-mutation',
+                schemaVersion: WORK_ITEM_AGENT_COST_LIMIT_SCHEMA_VERSION,
+                workspaceId: directoryId,
+                teamId,
+                workItemId,
+                revision,
+                ...(limit === null ? {} : { limitMicroUsd: limit }),
+                updatedAt: now.toISOString(),
+                updatedBy: actorMemberKey,
+              },
+              ConditionExpression: 'attribute_not_exists(recordKey)',
+            },
+          },
+          ...extraItems,
+        ],
+      }))
+    } catch (error) {
+      if (isLeadingConditionalFailure(error, 2)) {
+        const receipt = await this.#readWorkItemCostLimitReceipt(directoryId, teamId, mutationKey)
+        if (receipt === undefined) {
+          throw new AgentRunError('conflict', 'The Work Item AI cost limit changed. Reload it before saving.', {
+            pointer: '/expectedRevision',
+          })
+        }
+        if (!isSameWorkItemCostLimitSave(receipt, workItemId, update)) {
+          throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Work Item AI cost limit save.')
+        }
+      } else if (isConditionCheckFailure(error, 2, extraItems)) {
+        // The caller's membership or Enterprise control, the Work Item's Team or Project being active,
+        // the Work Item's Project or creation generation, or the Team Agent settings the Team limit was
+        // read from changed before the save committed.
+        throw new AgentRunError(
+          'conflict',
+          'Your access to this Work Item, the Work Item itself, or the Team AI cost limit changed during the save. Reload it and try again.',
+        )
+      } else {
+        throw error
+      }
+    }
+    // A replay answers with the row as it is now, since a mark or a later save may have changed it.
+    const saved = await this.getWorkItemCostLimit(directoryId, teamId, workItemId)
+    if (saved === undefined) throw createAgentRunIntegrityError()
+    return saved
+  }
+
+  /** @inheritdoc */
+  async getWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined> {
+    return await this.#readWorkItemCostLimitReceipt(directoryId, teamId, mutationKey)
+  }
+
+  /**
+   * Reads what an earlier save of a Work Item's own AI cost limit with this key committed.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param mutationKey - Opaque key of the save.
+   * @returns The committed save, or undefined when no save used the key.
+   */
+  async #readWorkItemCostLimitReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<WorkItemAgentCostLimitSave | undefined> {
+    const response = await this.#sendCostLimitCommand(new GetCommand({
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: workItemCostLimitMutationRecordKey(mutationKey) },
+      ConsistentRead: true,
+    }))
+    return response.Item === undefined ? undefined : readStoredWorkItemCostLimitReceipt(response.Item, directoryId, teamId)
   }
 
   /** @inheritdoc */
@@ -2813,8 +3210,9 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
    * such as throttling or a dropped connection, becomes a retryable `temporarily_unavailable` error;
    * any other failure, a failed condition included, reaches the caller unchanged.
    *
-   * @param command - Read, query, or update of cost limit rows, or the transaction that commits an
-   * update with a condition check on the canonical Work Item row.
+   * @param command - Read, query, or update of cost limit rows and their save receipts, or the
+   * transaction that commits an update with a condition check on the canonical Work Item row and the
+   * writes that announce a new mark.
    * @param signal - Deadline of a reading caller; the request is given up, in flight included, once it
    * fires. A write passes none, so the progress a check saved is not lost to its own deadline.
    * @returns The response.

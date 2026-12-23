@@ -12,6 +12,7 @@ export {
 export {
   canAssignEnterpriseRole,
   evaluateEnterpriseAccess,
+  expandEnterpriseOrgUnitScopes,
   ipMatchesCidr,
   isEnterpriseRoleCompatibleWithScope,
   isEnterpriseRoleGuestAssignable,
@@ -31,7 +32,9 @@ export {
 } from './domain/enterprise-authorization'
 export {
   evaluateEnterpriseProjectManager,
+  listEffectiveProjectManagerKeys,
   listEnterpriseProjectManagerKeys,
+  listEnterpriseTeamManagerKeys,
   type EnterpriseProjectManagerStatus,
 } from './domain/enterprise-project-managers'
 export {

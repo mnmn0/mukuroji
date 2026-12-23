@@ -53,11 +53,13 @@ export {
   coversWorkItemAgentCostRunRange,
   fitsWorkItemAgentCostCheckpointRecordKey,
   isWorkItemCostLimitReached,
+  readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
   WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS,
   workItemAgentCostCheckpointBound,
   workItemAgentCostRunBucketRange,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostMarkResult,
   type WorkItemAgentCostRunCheckpoint,
   type WorkItemAgentCostWriteResult,
 } from './domain/work-item-agent-cost-limit'
@@ -239,6 +241,7 @@ export {
 } from './adapter-in/schedules/agent-run-triage-sweep'
 export {
   createAgentRunNotificationMetadata,
+  createWorkItemCostLimitNotificationMetadata,
   selectAgentRunFinishNotification,
   selectAgentRunReportNotification,
   type AgentRunAssigneeNotification,
