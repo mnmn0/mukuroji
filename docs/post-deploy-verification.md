@@ -198,6 +198,8 @@ PR #671（Focus を担当者索引から読む）を含む commit を deploy し
 - メール（G-06、G-14）、alarm の通知（G-18）、予算の通知（G-19）は、**実際に受信すること**を必須とする。
   設定があることの確認だけでは `合格` にしない。
 - 上の 3 つの値のどれかが未設定なら、対応する項目（G-06、G-14、G-19）と検証全体を `未完` と記録する。
+  月額予算は、設定の有無も公開しない。GitHub Actions の log ではなく
+  [公開されない方法](../cdk/README.md#公開の-log-に出ない値を確かめる)で確かめ、結果は change record にだけ書く。
 - Web の復旧試験は R-01 として分けて記録し（Q-06 を解決）、**合格を #636 の完了条件にする**（Q-12 を解決）。
   `合格` でない間は #636 の完了を保留する。
 - 初回の Cognito のメールの送信元は、SES で**アドレスそのもの**を検証する。ドメインだけの検証では使えない。
@@ -222,6 +224,12 @@ PR #671（Focus を担当者索引から読む）を含む commit を deploy し
      選んで控える。`AWS_REGION=ap-northeast-1 bash scripts/rollback-web.sh`（引数なし。一覧を出すだけ）に、その SHA があることを確かめる。
      まだなければ、候補版になる最後の変更を merge する前に、その時点の `main` を一度 deploy しておく。
      候補版を最初の deploy にすると R-01 を試せず、後から SHA を増やすと G をすべて確かめ直すことになる。
+   - 前の版が stack の初回 deploy になるときは、結果をその SHA とともに[初回 deploy の記録](#1-回目)に書く。G-01 には書かない。
+     smoke test は `--runtime disabled` を付けて実行する。
+     `runtime-control-enable` と owner の初回サインインは行わず、候補版の deploy の後に行う（G-02、G-05）。
+     仮パスワードの期限は 7 日なので、切れていたら
+     [送り直す](../cdk/README.md#最初に一度だけ行うこと)（手順 7）。
+     すでにサインインを済ませていたら、G-05 は[新しい member で確かめる](#途中で修正が入り-sha-が変わったとき)。
    - 使う O 項目を決め、検証前に入れる変更を `main` に merge し終える。Q で決めた設定や、使う O 項目の設定
      （独自 domain の `cdk.json` など）の変更もここに含める。最後の merge でできた SHA が候補版になる。
 2. 検証が終わるまで `main` への merge を止め、先頭の SHA を控える。`deploy` は承認時ではなく実行時の設定を読むので、
@@ -262,8 +270,8 @@ smoke test と、その設定に関わる項目を確かめ直します。
 
 ### AI が無効であることの確認
 
-G-04 では次を確かめます。初回 deploy は、指定がなければ外部 AI を無効にします
-（[外部 AI provider の指定](../cdk/README.md#外部-ai-provider-の指定)）。
+G-04 では、候補版の deploy の後に次を確かめます。初回 deploy は、指定がなければ外部 AI を無効にし、その後の deploy は
+今の値を残します（[外部 AI provider の指定](../cdk/README.md#外部-ai-provider-の指定)）。
 
 ```sh
 # どちらの値も空
@@ -279,8 +287,9 @@ aws cloudwatch describe-alarms --region "$AWS_REGION" --alarm-name-prefix Mukuro
 
 ### メール・alarm・予算の通知を実際に受け取る
 
-先に、deploy の job の summary に `Not set by the operator:` の行がないことを確かめます。行があれば、そこに出ている値を指定して
-deploy し直すまで、対応する項目は `未完` です。
+先に、[公開されない方法](../cdk/README.md#公開の-log-に出ない値を確かめる)で、通知メールの送信元、Cognito のメールの送信元、
+月額予算の 3 つを deploy access stack に指定してあり、stack の今の値と同じことを確かめます。未指定の値があれば、
+指定して deploy し直すまで、対応する項目は `未完` です。job の summary では送信元の未設定しか分からず、予算の未設定は出ません。
 
 - **メール（G-06、G-14）**: 先に、`CognitoEmailSender` に指定したアドレスそのものが SES で検証済みであることを確かめる。
   ドメインだけの検証では使えない（[手順](../cdk/README.md#招待と再設定のメールを-ses-から送る)）。
@@ -305,11 +314,11 @@ deploy し直すまで、対応する項目は `未完` です。
 
 | ID | 確かめること | 出典 |
 | --- | --- | --- |
-| G-01 | 初回 deploy が成功し、smoke test に `fail` がない（Web の配信 `web:deploy` は deploy script が行う） | 本文 |
+| G-01 | 候補版の deploy が成功し、smoke test に `fail` がない。初回 deploy の結果は、前の版の SHA とともに別に記録する（Web の配信 `web:deploy` は deploy script が行う） | 本文 |
 | G-02 | `runtime-control-enable` を実行し、`/api/ready` が `ready` になる | 本文 |
 | G-03 | `validate-workspace-bootstrap.sh` が成功する | 本文 |
 | G-04 | 外部 AI と Software factory が無効（上の「AI が無効であることの確認」） | 本文の前提、#625 |
-| G-05 | owner の初回サインインと MFA | 本文 |
+| G-05 | 候補版で、owner の初回サインインと MFA（前の版で済ませていたら、新しい member の初回サインインと MFA） | 本文 |
 | G-06 | メンバーの招待。`CognitoEmailSender` で指定した送信元から招待メールが実際に届き、招待された人がサインインできる。パスワード再設定の確認コードも届く | 本文、#635、決定（2026-12-23） |
 | G-07 | Team と Project の作成 | 本文 |
 | G-08 | WBS: 階層の作成と Gantt の表示・日程変更 | 本文 |
@@ -400,13 +409,14 @@ Q-01、Q-02、Q-05、Q-06、Q-12 は[決定事項](#決定事項2026-12-23)で�
 
 - 結果は `未実施`、`未完`、`合格`、`不合格`、`対象外`（O だけ。使わないと決めた理由を証跡に書く）のどれかにします。
 - `未完` は、必要な値が未設定か、通知をまだ受け取っていないなど、始めたが確かめ終えていない状態です。足りないものを証跡に書きます。
+  予算が未設定なら、公開の記録には「理由は change record」とだけ書きます。
 - G に `合格` 以外の項目が 1 つでもあれば、その回の検証全体は合格にしません。
 - R-01 は検証全体の結果とは別に記録します。#636 を完了にできるのは、検証全体と R-01 の両方が `合格` のときだけです。
 - SHA は 40 文字、日時は日本時間で書きます。証跡は command の出力や画面の画像などへの link です。
-- deploy の job の log と summary は公開です。owner の email、メールの送信元、予算の額は出ませんが、環境の構成が分かるので、
+- deploy の job の log と summary は公開です。owner の email、メールの送信元、予算の額と設定の有無は出ませんが、環境の構成が分かるので、
   URL と run ID、run ID を含む `ApiRuntimeConfigurationRevision` は公開の記録に書かず、
   change record に置きます。ここには change record の番号などを書きます。
-- この repository は公開です。AWS の account ID、email、予算や実績の額、token、secret、社内の情報は書かず、アクセスを限った change record に置いて link します。
+- この repository は公開です。AWS の account ID、email、予算の額と設定の有無、実績の額、token、secret、社内の情報は書かず、アクセスを限った change record に置いて link します。
 - 記録を `main` に merge すると SHA が進みます。検証中は #636 か未 merge の PR に書き、その回が終わってから merge します。
 - Q は、決まったら G か O に移して行を足します。
 
@@ -418,9 +428,18 @@ Q-01、Q-02、Q-05、Q-06、Q-12 は[決定事項](#決定事項2026-12-23)で�
 | --- | --- | --- | --- |
 | `NotificationEmailSender` | 未確認 | | |
 | `CognitoEmailSender` | 未確認 | | |
-| `MonthlyCostBudgetUsd` | 未確認 | | |
+
+`MonthlyCostBudgetUsd` の設定の有無と額は、この表ではなく change record に書く。
+
+初回 deploy（候補版より前の版。G-01 とは別に記録する）:
+
+| 前の版の SHA | 日時 | 実施者 | deploy の結果 | smoke test（`--runtime disabled`）の結果 | 証跡 | 発見した問題の Issue |
+| --- | --- | --- | --- | --- | --- | --- |
+| | | | 未実施 | 未実施 | | |
 
 検証全体の結果: 未実施
+
+次の表の SHA には、候補版の SHA を書く。
 
 | ID | SHA | 日時 | 実施者 | 結果 | 証跡 | 発見した問題の Issue |
 | --- | --- | --- | --- | --- | --- | --- |

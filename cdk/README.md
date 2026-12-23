@@ -886,12 +886,14 @@ stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さず�
 
 - 指定した値は、初回でも更新でもそのまま stack に渡します。
 - 指定がなければ何も渡しません。初回は stack の既定（送信元は空、予算は 20）になり、更新では今の値が残ります。
-- 未設定の項目は、job の log と summary に `NOT SET` と名前が出ます。`Not set by the operator:` の行が出ているあいだ、
-  [先行 GA の検証](../docs/post-deploy-verification.md#先行-ga-の実-aws-検証636)は未完です。
+- 送信元が未設定なら、job の log と summary に `NOT SET` と名前が出ます。`Not set by the operator:` の行が出ているあいだ、
+  [先行 GA の検証](../docs/post-deploy-verification.md#先行-ga-の実-aws-検証636)は未完です。この行が出なくても、予算が未設定のことはあります。
 - 形式が正しくない値なら、`cdk deploy` の前に止まります。
-- job の log と summary は公開なので、送信元、月額予算、初期 owner の email の値は出しません。出るのは設定の状態
-  （`set (value hidden)`、`not passed (keeps the current value)`、`NOT SET`）だけです。
-  値は[公開されない方法](#公開の-log-に出ない値を確かめる)で確かめます。
+- job の log と summary は公開なので、送信元、月額予算、初期 owner の email の値は出しません。
+  - 送信元と初期 owner の email は、設定の状態（`set (value hidden)`、`not passed (keeps the current value)`、`NOT SET` など）だけが出ます。
+  - 月額予算は、指定したかどうかも出しません。未指定だと分かると、公開されている既定額から金額が分かるためです。
+    いつも `hidden (check it in AWS, see cdk/README.md)` と出ます。
+  - 値と予算の指定の有無は[公開されない方法](#公開の-log-に出ない値を確かめる)で確かめます。
 - 送信元は、先に SES で**アドレスそのもの**を検証しておきます（[手順](#招待と再設定のメールを-ses-から送る)）。`CognitoEmailSender` は、
   ドメインだけの検証では使えません。この経路は `CognitoEmailSesIdentity` を渡さず、stack がアドレス自体を identity として使うためです。
 
@@ -912,7 +914,8 @@ identity が残り、deploy 前に rule が止めます。先に[両方を空に
 
 #### 公開の log に出ない値を確かめる
 
-AWS の権限を持つ人が、CloudShell か手元の端末で次を実行します。出力を公開の Issue、PR、GitHub Actions には貼りません。
+AWS の権限を持つ人が、CloudShell か手元の端末で次を実行します。GitHub Actions では実行しません（log が公開されるため）。
+出力を公開の Issue や PR にも貼りません。
 
 ```sh
 # 次の deploy で渡す値（deploy access stack で指定した値）
@@ -923,9 +926,20 @@ aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji 
   --query "Stacks[0].Parameters[?contains(['InitialOwnerEmail','NotificationEmailSender','CognitoEmailSender','MonthlyCostBudgetUsd'], ParameterKey)].[ParameterKey,ParameterValue]"
 ```
 
-deploy が失敗したときの log では、email アドレスを `[address hidden]` に、予算に関わる行の数字をすべて `[number hidden]` に
-置き換えます。resource 名、失敗の理由の文、error code は残ります。置き換える前の理由は、CloudFormation console の
-`Mukuroji` stack の「イベント」で確かめます。
+予算は、1 つ目の出力に `/mukuroji/deploy/config/monthly-cost-budget-usd` の行があれば指定済み、なければ未指定です。
+2 つ目の出力の `MonthlyCostBudgetUsd` が、stack に反映された額です。未指定でも stack の既定か前回の値が出るので、
+指定の有無は 1 つ目の出力で判断します。
+
+`cdk deploy` の log は、値や指定の有無が分からないように次のように変えています。
+
+- email アドレスは `[address hidden]` に置き換えます。
+- 進捗の件数（`12/345` など）と、予算の resource（`MonthlyCostBudget`）の event は出しません。更新では、額が変わったときだけ
+  予算の event が出て、件数も増えるためです。ほかの resource の失敗で予算の作成や更新が取り消されたときも出しません。
+- 予算の resource 自体が失敗したときは、原因が分かるように event と理由を出し、理由の数字を `[number hidden]` に置き換えます。
+  その後に続く最後の error の数字も置き換えます。更新でこの失敗が出たときは、予算を変えようとしたことが log から分かります。
+- ほかの resource の event、失敗の理由、error code はそのまま残ります。
+
+出していない event と置き換える前の理由は、CloudFormation console の `Mukuroji` stack の「イベント」で確かめます。
 
 ### 最初に一度だけ行うこと
 
@@ -956,6 +970,7 @@ deploy が失敗したときの log では、email アドレスを `[address hid
    Claude の GitHub App は workflow file を push できないため、この 1 回は GitHub の画面から追加します。
 5. merge で動いた `Deploy` workflow の `Review deployments` で承認します。初回は 30〜40 分ほどかかります。
    先行 GA の検証（#636）では、承認の前に[検証する commit SHA を固定](../docs/post-deploy-verification.md#検証する-commit-sha-を固定する)します。
+   検証では前の版を先に deploy するので、手順 6 と 7 は候補版を deploy した後に行います。
 6. Actions → `Deploy` → `Run workflow` で `runtime-control-enable` を選んで実行し、承認します（約 30 分）。
    ここまで API は `/api/health` と `/api/ready` 以外（サインインの `/api/auth/*` を含む）に `503` を返すので、
    owner のサインインはこの後に行います。

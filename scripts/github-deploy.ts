@@ -60,6 +60,14 @@ export interface CommandResult {
 }
 
 /**
+ * Rewrites one output line, without its line break, before it is printed.
+ *
+ * @param line - Output line.
+ * @returns The line to print, or `undefined` to leave it out.
+ */
+export type LineFilter = (line: string) => string | undefined
+
+/**
  * Options for one external command.
  */
 export interface CommandOptions {
@@ -67,12 +75,12 @@ export interface CommandOptions {
   readonly cwd?: string
   /**
    * Streams output to the job log instead of capturing it. The log is public, so every line goes
-   * through this function first.
+   * through a filter first. Called once for standard output and once for standard error, whose lines
+   * arrive interleaved.
    *
-   * @param line - Output line without its line break.
-   * @returns The line to print.
+   * @returns The filter for one stream.
    */
-  readonly streamLine?: (line: string) => string
+  readonly createLineFilter?: () => LineFilter
 }
 
 /**
@@ -241,14 +249,26 @@ const ANSI_PATTERN = /\u001b\[[0-9;?]*[A-Za-z]/g
 /** Any email address; the local part is bounded so a long line cannot make matching slow. */
 const ANY_ADDRESS_PATTERN = /[^\s@,;<>"'`()[\]{}|=:/\\]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})*\.[a-z]{2,63}/gi
 
-/** Output lines that can carry the budget amount. */
-const BUDGET_LINE_PATTERN = /budget|\bamount\b|\bUSD\b/i
+/** Logical ID of the stack's AWS Budgets resource. */
+const BUDGET_RESOURCE = 'MonthlyCostBudget'
 
-/** Start of a `--progress events` line of `cdk deploy`: stack, progress, time, and status. */
-const CDK_EVENT_PATTERN = /^\S+ \| (?:\s*\d+\/\d+ \| )?[^|]*\| [A-Z_]+[^|]*\| /
+/** Mentions of the budget resource or its parameter, by the names only they have. */
+const BUDGET_NAME_PATTERN = /MonthlyCostBudget|AWS::Budgets/
+
+/** Other output lines of a command that gets the budget amount and could repeat it. */
+const BUDGET_WORD_PATTERN = /budget|\bamount\b|\bUSD\b/i
+
+/** A `--progress events` line of `cdk deploy`: stack, progress, time, status, type, and the rest. */
+const CDK_EVENT_PATTERN = /^(\S+ \| )(?:\s*\d+(?:\/\s*\d+)? \| )?([^|]*\| )([A-Z_]+)([^|]*\| )([^|]*\| )(.*)$/
+
+/** Line of `cdk deploy` that lists the resources it waits for, with the progress before it. */
+const CDK_IN_PROGRESS_PATTERN = /^\s*\d+(?:\/\s*\d+)? (Currently in progress: )(.*)$/
 
 /** Resource heading of the failure report that `cdk deploy` prints, such as `Stack/Id (Type Id)`. */
 const CDK_RESOURCE_HEADING_PATTERN = /^\S+\/\S+ +\(/
+
+/** Reason of a resource that CloudFormation stopped because another one failed. */
+const CANCELLED_PATTERN = /Resource \w+ cancell?ed\s*$/i
 
 /**
  * Hides values that must not reach the public job log and summary.
@@ -263,32 +283,44 @@ export interface OutputRedactor {
   /**
    * Hides email addresses.
    *
-   * @param text - Text of this script.
-   * @returns The text to print.
+   * @param text - Text to print.
+   * @returns The text without addresses.
    */
   readonly redactAddresses: (text: string) => string
   /**
-   * Hides email addresses, and every number on lines about the budget.
+   * Starts the output of one command.
    *
-   * @param line - One output line of another program.
-   * @returns The line to print.
+   * @param getsBudget - Whether the command gets or reads the budget amount.
+   * @returns A function that creates the filter of each output stream of this command.
    */
-  readonly redactLine: (line: string) => string
+  readonly startCommand: (getsBudget: boolean) => () => LineFilter
+}
+
+/**
+ * Hides every number in a text.
+ *
+ * @param text - Text about the budget.
+ * @returns The text without numbers.
+ */
+function redactNumbers(text: string): string {
+  return text.replace(/\d+(?:[.,]\d+)*(?:e[+-]?\d+)?/gi, HIDDEN_NUMBER)
 }
 
 /**
  * Creates the redactor of one operation.
  *
  * The budget amount is never compared with the output: a short amount such as `50` also occurs in
- * unrelated numbers, and hiding exactly those would reveal it. Instead every number is hidden on
- * lines about the budget, whatever the amount is. The reason text and error codes stay readable.
+ * unrelated numbers, and hiding exactly those would reveal it. Instead every number is hidden where
+ * the output is about the budget, whatever the amount is.
  *
- * @returns A redactor that keeps track of multi-line failure reports across the lines it gets.
+ * Whether the operator set the amount is hidden too, because the stack default is public. On an
+ * update, CloudFormation reports the budget only when it changes, so its events and the number of
+ * changed resources are left out. A budget that really failed is still reported with its reason.
+ *
+ * @returns The redactor.
  */
 export function createOutputRedactor(): OutputRedactor {
   const addresses = new Set<string>()
-  let aboutBudget = false
-  let budgetFailed = false
   const redactAddresses = (text: string): string => {
     let redacted = text
     // Longest first, so an address that contains another one is hidden as a whole.
@@ -297,6 +329,58 @@ export function createOutputRedactor(): OutputRedactor {
     }
     return redacted.replace(ANY_ADDRESS_PATTERN, HIDDEN_ADDRESS)
   }
+  const startCommand = (getsBudget: boolean) => {
+    // Shared by both streams: events are on standard output, the final error on standard error.
+    let budgetFailed = false
+    return (): LineFilter => {
+      // What the last event or heading of this stream was about; its reason can span more lines.
+      let about: 'budget' | 'left out' | 'another resource' | 'unknown' = 'unknown'
+      return (line) => {
+        const text = redactAddresses(line.replace(ANSI_PATTERN, ''))
+        if (!getsBudget) return BUDGET_NAME_PATTERN.test(text) ? redactNumbers(text) : text
+
+        const inProgress = CDK_IN_PROGRESS_PATTERN.exec(text)
+        if (inProgress) {
+          const others = (inProgress[2] ?? '').split(', ').filter((name) => name !== BUDGET_RESOURCE)
+          return others.length === 0 ? undefined : `${inProgress[1]}${others.join(', ')}`
+        }
+
+        const event = CDK_EVENT_PATTERN.exec(text)
+        if (event) {
+          const [, stack = '', time = '', status = '', padding = '', type = '', rest = ''] = event
+          const prefix = stack + time + status + padding + type
+          if (BUDGET_NAME_PATTERN.test(type)) {
+            if (!status.endsWith('FAILED') || CANCELLED_PATTERN.test(rest)) {
+              about = 'left out'
+              return undefined
+            }
+            about = 'budget'
+            budgetFailed = true
+            return prefix + redactNumbers(rest)
+          }
+          about = 'another resource'
+          // The stack lists what failed, including resources that were only cancelled.
+          return prefix + (budgetFailed ? rest : rest.replace(
+            /\[([^\]]*)\]/g,
+            (list, names: string) => names.includes(BUDGET_RESOURCE)
+              ? `[${names.split(', ').filter((name) => name !== BUDGET_RESOURCE).join(', ')}]`
+              : list,
+          ))
+        }
+
+        if (CDK_RESOURCE_HEADING_PATTERN.test(text)) {
+          about = BUDGET_NAME_PATTERN.test(text) ? 'budget' : 'another resource'
+          return text
+        }
+        const continues = text === '' || /^\s/.test(text)
+        if (about === 'left out' && text !== '' && continues) return undefined
+        if (about === 'another resource' && continues) return text
+        if (about !== 'budget') about = BUDGET_WORD_PATTERN.test(text) ? 'budget' : 'unknown'
+        // The final error can repeat the reason of the failed budget without naming it.
+        return about === 'budget' || budgetFailed ? redactNumbers(text) : text
+      }
+    }
+  }
   return {
     addAddress: (address) => {
       if (!address) return
@@ -304,20 +388,7 @@ export function createOutputRedactor(): OutputRedactor {
       addresses.add(encodeURIComponent(address))
     },
     redactAddresses,
-    redactLine: (line) => {
-      const text = redactAddresses(line.replace(ANSI_PATTERN, ''))
-      const eventPrefix = CDK_EVENT_PATTERN.exec(text)?.[0] ?? ''
-      if (BUDGET_LINE_PATTERN.test(text)) {
-        aboutBudget = true
-        if (eventPrefix.includes('FAILED')) budgetFailed = true
-      } else if (eventPrefix || CDK_RESOURCE_HEADING_PATTERN.test(text)) {
-        aboutBudget = false
-      }
-      // A reason can continue on later lines. After the budget itself failed, the final error can
-      // repeat its reason without naming the budget, so only events of other resources are kept.
-      if (!aboutBudget && (!budgetFailed || eventPrefix)) return text
-      return eventPrefix + text.slice(eventPrefix.length).replace(/\d+(?:[.,]\d+)*(?:e[+-]?\d+)?/gi, HIDDEN_NUMBER)
-    },
+    startCommand,
   }
 }
 
@@ -722,17 +793,17 @@ export function resolveAiExternalProviders(
 export interface OperatorSettingsReport {
   /** Action by stack parameter name, without values. */
   readonly actions: ReadonlyMap<string, string>
-  /** Stack parameters without an operator's value after this deploy. */
+  /** Senders without an operator's value after this deploy; never the budget. */
   readonly unset: readonly string[]
 }
 
 /**
  * Describes the operator's settings for the job log and summary, which are public: only whether each
- * one is set, never its value.
+ * sender is set, never a value.
  *
  * A setting that is not passed keeps the stack's value on an update and takes the stack's default on
- * a create. A sender counts as unset when the stack ends up without one. The budget counts as unset
- * whenever the configuration has none, because the stack default looks like a chosen amount.
+ * a create. A sender counts as unset when the stack ends up without one. The budget always has the
+ * same text: the stack default is public, so showing that nothing is set would reveal the amount.
  *
  * @param settings - Explicit values by stack parameter name.
  * @param before - Stack before the deploy, or `undefined` when it does not exist.
@@ -746,18 +817,22 @@ export function describeOperatorSettings(
   const actions = new Map<string, string>()
   const unset: string[] = []
   for (const { stackParameter, email } of OPERATOR_SETTINGS) {
+    if (!email) {
+      actions.set(stackParameter, 'hidden (check it in AWS, see cdk/README.md)')
+      continue
+    }
     const configured = settings.get(stackParameter)
     const kept = current?.get(stackParameter)
     if (configured !== undefined) {
       actions.set(stackParameter, configured ? 'set (value hidden)' : 'disabled (empty)')
     } else if (current === undefined) {
       actions.set(stackParameter, 'NOT SET (stack default)')
-    } else if (email && kept) {
+    } else if (kept) {
       actions.set(stackParameter, 'not passed (keeps the current value)')
     } else {
       actions.set(stackParameter, 'NOT SET (keeps the current value)')
     }
-    if (email ? !(configured ?? kept) : configured === undefined) unset.push(stackParameter)
+    if (!(configured ?? kept)) unset.push(stackParameter)
   }
   return { actions, unset }
 }
@@ -806,7 +881,7 @@ export function buildStackParameters(
  * Runs a command whose output goes to the job log and fails on a non-zero exit code.
  *
  * @param dependencies - Command runner.
- * @param redactor - Hides values in the output.
+ * @param createLineFilter - Creates the filter of each output stream.
  * @param command - Program and arguments.
  * @param description - What the command does, for the error message.
  * @param cwd - Working directory relative to the repository root.
@@ -814,13 +889,13 @@ export function buildStackParameters(
  */
 async function runStreaming(
   dependencies: GitHubDeployDependencies,
-  redactor: OutputRedactor,
+  createLineFilter: () => LineFilter,
   command: readonly string[],
   description: string,
   cwd?: string,
 ): Promise<void> {
   const result = await dependencies.run(command, {
-    streamLine: redactor.redactLine,
+    createLineFilter,
     ...(cwd === undefined ? {} : { cwd }),
   })
   if (result.exitCode !== 0) throw new GitHubDeployError(`${description} failed with exit code ${result.exitCode}.`)
@@ -990,7 +1065,7 @@ async function deploy(
   if (unsetNotice) dependencies.log(unsetNotice)
   const outputsFile = join(dependencies.workDirectory, 'cdk-outputs.json')
   // Without --silent, bun prints the command line with every parameter value.
-  await runStreaming(dependencies, redactor, [
+  await runStreaming(dependencies, redactor.startCommand(true), [
     'bun', 'run', '--silent', 'cdk', 'deploy', context.stackName,
     '--ci', '--require-approval', 'never', '--progress', 'events',
     '--outputs-file', outputsFile,
@@ -1000,7 +1075,7 @@ async function deploy(
   const outputs = await dependencies.readText(outputsFile)
   const digest = new Bun.CryptoHasher('sha256').update(outputs).digest('hex')
 
-  await runStreaming(dependencies, redactor, ['bash', 'scripts/deploy-web.sh'], 'scripts/deploy-web.sh')
+  await runStreaming(dependencies, redactor.startCommand(false), ['bash', 'scripts/deploy-web.sh'], 'scripts/deploy-web.sh')
 
   const after = await readStack(dependencies, context.region, context.stackName)
   const webUrl = after?.outputs.get('WebUrl')
@@ -1051,7 +1126,10 @@ export async function runGitHubDeploy(
   timing: GitHubDeployTiming = { healthPollMilliseconds: 10_000, healthAttempts: 30 },
 ): Promise<string | undefined> {
   const redactor = createOutputRedactor()
-  const redactLines = (text: string): string => text.split('\n').map(redactor.redactLine).join('\n')
+  const redactLines = (text: string): string => {
+    const filter = redactor.startCommand(true)()
+    return text.split('\n').map(filter).filter((line) => line !== undefined).join('\n')
+  }
   try {
     return await runOperation(operation, context, {
       ...dependencies,
@@ -1095,16 +1173,16 @@ async function runOperation(
     case 'deploy':
       return deploy(context, dependencies, redactor, timing)
     case 'runtime-control-enable':
-      await runStreaming(dependencies, redactor, ['bun', 'scripts/runtime-control.ts', 'enable'], 'scripts/runtime-control.ts')
+      await runStreaming(dependencies, redactor.startCommand(false), ['bun', 'scripts/runtime-control.ts', 'enable'], 'scripts/runtime-control.ts')
       return undefined
     case 'runtime-control-disable':
-      await runStreaming(dependencies, redactor, ['bun', 'scripts/runtime-control.ts', 'disable'], 'scripts/runtime-control.ts')
+      await runStreaming(dependencies, redactor.startCommand(false), ['bun', 'scripts/runtime-control.ts', 'disable'], 'scripts/runtime-control.ts')
       return undefined
     case 'runtime-control-disable-all-at-once':
       // Emergency stop decided by the incident commander: AppConfig.AllAtOnce instead of the canary.
       await runStreaming(
         dependencies,
-        redactor,
+        redactor.startCommand(false),
         ['bun', 'scripts/runtime-control.ts', 'disable', '--all-at-once'],
         'scripts/runtime-control.ts',
       )
@@ -1113,7 +1191,7 @@ async function runOperation(
       if (!/^[0-9a-f]{40}$/.test(context.webReleaseCommit)) {
         throw new GitHubDeployError('web-rollback needs web_release_commit, a full 40-character commit SHA.')
       }
-      await runStreaming(dependencies, redactor, ['bash', 'scripts/rollback-web.sh', context.webReleaseCommit], 'scripts/rollback-web.sh')
+      await runStreaming(dependencies, redactor.startCommand(false), ['bash', 'scripts/rollback-web.sh', context.webReleaseCommit], 'scripts/rollback-web.sh')
       return undefined
   }
 }
@@ -1132,10 +1210,10 @@ async function runCommand(command: readonly string[], options: CommandOptions = 
     stdout: 'pipe',
     stderr: 'pipe',
   })
-  const { streamLine } = options
+  const { createLineFilter } = options
   const [stdout, stderr, exitCode] = await Promise.all([
-    streamLine ? streamLines(child.stdout, process.stdout, streamLine) : new Response(child.stdout).text(),
-    streamLine ? streamLines(child.stderr, process.stderr, streamLine) : new Response(child.stderr).text(),
+    createLineFilter ? streamLines(child.stdout, process.stdout, createLineFilter()) : new Response(child.stdout).text(),
+    createLineFilter ? streamLines(child.stderr, process.stderr, createLineFilter()) : new Response(child.stderr).text(),
     child.exited,
   ])
   return { exitCode, stdout, stderr }
@@ -1146,16 +1224,17 @@ async function runCommand(command: readonly string[], options: CommandOptions = 
  *
  * @param source - Output of a command.
  * @param target - Stream of this process.
- * @param streamLine - Rewrites each line before it is printed.
+ * @param filter - Rewrites or leaves out each line before it is printed.
  * @returns An empty string: streamed output is not captured.
  */
 async function streamLines(
   source: ReadableStream<Uint8Array>,
   target: NodeJS.WriteStream,
-  streamLine: (line: string) => string,
+  filter: LineFilter,
 ): Promise<string> {
   // Waits for each write, because `process.exit` drops output that is still queued.
-  const write = (text: string): Promise<void> => new Promise((resolve, reject) => {
+  const print = (lines: readonly string[]): Promise<void> => new Promise((resolve, reject) => {
+    const text = lines.map(filter).filter((line) => line !== undefined).map((line) => `${line}\n`).join('')
     target.write(text, (error) => (error ? reject(error) : resolve()))
   })
   const decoder = new TextDecoder()
@@ -1163,10 +1242,10 @@ async function streamLines(
   for await (const chunk of source) {
     const lines = (pending + decoder.decode(chunk, { stream: true })).split('\n')
     pending = lines.pop() ?? ''
-    if (lines.length > 0) await write(lines.map((line) => `${streamLine(line)}\n`).join(''))
+    if (lines.length > 0) await print(lines)
   }
   pending += decoder.decode()
-  if (pending) await write(`${streamLine(pending)}\n`)
+  if (pending) await print([pending])
   return ''
 }
 
