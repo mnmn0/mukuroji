@@ -978,10 +978,15 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
   commit した上限も event も失われず、続けて編集しても `revision` の CAS が黙った上書きを防ぐ。request と key を browser に
   残せば確認を続けられるが、残した request の期限・破棄・別の利用者や tab との共有を決めることになり、まれな場合の
   ために見合わないので、受け入れる。
-- 送り直しへの `409` が示すのは、答えた時点でその key の保存が commit していないことである。最初の送信がまだ処理中で、
-  断る根拠になった状態がその処理のあいだに元へ戻ると（archive した Team・Project の復元、消した Team の上限の
-  入れ直しなど）、最初の送信はそのあとに commit しうる。処理は API の Lambda の timeout（20 秒）で終わるので、起きるのは
-  その短いあいだに2つの操作が重なったときだけである。閉じるには断った key を記録する書き込みが要るので、受け入れる。
+- 送り直しへの `409` が示すのは、答えた時点でその key の保存が commit していないことである。最初の送信がまだ処理中だと、
+  そのあとに commit しうる。たとえば次の場合である。1つは、断る根拠になった状態がその処理のあいだに元へ戻る場合である
+  （archive した Team・Project の復元、消した Team の上限の入れ直しなど）。もう1つは、送り直しが transaction の
+  ConditionCheck で断られたが、保存はまだ許される値への変更で、まだその行を読んでいない最初の送信が変わったあとの値を
+  読んで通る場合である。たとえば、別の manager が関係のない Agent settings の値を保存したとき、呼び出した人の member の
+  version や Enterprise の権限の revision が権限を保ったまま上がったとき、タスクが Team の別の Project へ移り（Project
+  から外れる・入るを含む）呼び出した人が移った先でも manager のままのときで、これらはほかの操作が1つ重なるだけで
+  起きる。どれも、最初の送信が API の Lambda の timeout（20 秒）で終わるまでのあいだに限られる。保存された上限は監査ログに残り、続く編集は
+  `revision` の CAS が守る。閉じるには断った key を記録する書き込みが要るので、受け入れる。
 - Web から GitHub Actions へ Work Item を渡す dispatch（ADR 0147）は Run を始めないので、この判定を通らない。
   dispatch は上限に達した Work Item でも workflow を起動し、agent の `start_task` がこの判定で `409` を受ける。
   上限は守られるが、workflow の起動と Actions の実行時間はむだになり、member は失敗を workflow の結果で知る。
