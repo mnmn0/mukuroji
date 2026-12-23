@@ -44,7 +44,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.confirmSave': 'Confirm save',
   'agentSettings.workItemCostLimit.reset': 'Use the Team limit',
   'agentSettings.workItemCostLimit.saved': 'The AI cost limit was saved.',
-  'agentSettings.workItemCostLimit.savedToReplaced': 'This save was applied to the earlier Work Item, which has since been deleted and created again under the same ID. It did not change the limit of the current Work Item.',
+  'agentSettings.workItemCostLimit.savedToReplaced': 'This save was applied to the earlier Work Item, which has since been deleted and created again under the same ID. The values shown are those of the current Work Item, which keeps the limit set for this ID unless it was changed since. Check the limit and change it if needed.',
   'agentSettings.workItemCostLimit.conflict': 'The limit, the Work Item, or your access changed after it was loaded, so it was not saved. The latest values are loaded; check them and save again.',
   'agentSettings.workItemCostLimit.conflictNotReloaded': 'The limit, the Work Item, or your access changed after it was loaded, so this was not saved. Load the latest values, check them, and save again.',
   'agentSettings.workItemCostLimit.teamLimitMissing': 'The Team sets no limit per Work Item, so a limit for this Work Item cannot be saved. Set the Team’s limit in Agent settings first.',

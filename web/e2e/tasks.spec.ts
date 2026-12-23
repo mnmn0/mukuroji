@@ -11811,6 +11811,76 @@ test.describe('authenticated task page', () => {
     await expect(costLimit.getByRole('button', { name: '上限を保存' })).toBeDisabled()
   })
 
+  for (const { newerLimit, typed, title } of [
+    { newerLimit: false, typed: false, title: '上限が外れて表示されたら同じ要求で確かめる' },
+    { newerLimit: true, typed: false, title: '別の人が上限を決めていたら、その上限を新しい要求で外す' },
+    { newerLimit: true, typed: true, title: '額を入力したままでも、別の人が決めた上限を新しい要求で外す' },
+  ]) test(`Issue #935: 応答を失った「Team の上限に戻す」は、${title}`, async ({ page }) => {
+    const teamAmounts = { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 18_750_000, spentIsLowerBound: false }
+    const saves: { /** Request body. */ body: unknown; /** Idempotency-Key header. */ key: string | undefined }[] = []
+    let revision = 1
+    let ownLimitMicroUsd: number | undefined = 60_000_000
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+      if (route.request().method() === 'PUT') {
+        const key = route.request().headers()['idempotency-key']
+        const replayed = saves.some((save) => save.key === key)
+        saves.push({ body: route.request().postDataJSON(), key })
+        // A replay commits nothing and answers with the current state, as the server does.
+        if (!replayed) {
+          revision += 1
+          ownLimitMicroUsd = undefined
+        }
+        if (saves.length === 1) {
+          if (newerLimit) {
+            revision += 1
+            ownLimitMicroUsd = 80_000_000
+          }
+          await route.abort('connectionreset')
+          return
+        }
+      }
+      await route.fulfill({
+        json: {
+          workItemId: decodeURIComponent(workItemId),
+          workItemGeneration: agentCostLimitGeneration,
+          revision,
+          limited: false,
+          hasLimit: true,
+          canManage: true,
+          amounts: ownLimitMicroUsd === undefined
+            ? teamAmounts
+            : { ...teamAmounts, workItemLimitMicroUsd: ownLimitMicroUsd, effectiveLimitMicroUsd: ownLimitMicroUsd },
+        },
+      })
+    })
+    await page.clock.install()
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    await expect(costLimit).toContainText('上限 $60.00')
+    if (typed) await costLimit.getByLabel('この Work Item だけの上限(USD)').fill('70')
+    await costLimit.getByRole('button', { name: 'Team の上限に戻す' }).click()
+    await expect(costLimit.getByRole('alert')).toHaveText('上限を保存できませんでした。もう一度お試しください。')
+
+    await page.clock.runFor(30_000)
+    await expect(costLimit).toContainText(newerLimit ? '上限 $80.00' : '上限 $20.00')
+    await costLimit.getByRole('button', { name: newerLimit ? 'Team の上限に戻す' : '保存を確かめる' }).click()
+
+    await expect(costLimit.getByRole('status')).toHaveText('AI 費用の上限を保存しました。')
+    await expect(costLimit).toContainText('上限 $20.00')
+    await expect(costLimit.getByRole('button', { name: 'Team の上限に戻す' })).toHaveCount(0)
+    expect(saves).toHaveLength(2)
+    expect(saves[0]?.key).toBeTruthy()
+    expect(saves[0]?.body).toEqual({ expectedRevision: 1, expectedWorkItemGeneration: agentCostLimitGeneration, limitMicroUsd: null })
+    if (newerLimit) {
+      expect(saves[1]?.key).not.toBe(saves[0]?.key)
+      expect(saves[1]?.body).toEqual({ expectedRevision: 3, expectedWorkItemGeneration: agentCostLimitGeneration, limitMicroUsd: null })
+    } else {
+      expect(saves[1]).toEqual(saves[0])
+    }
+  })
+
   // The save finds the archive itself, or the archive commits after the save was validated and refuses its
   // commit as a conflict, which only the reload that follows explains. The first is read again only by the
   // periodic read; the second by the reload and then the display, whose failure stops the periodic reads.

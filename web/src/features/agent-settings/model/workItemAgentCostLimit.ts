@@ -132,3 +132,25 @@ export function readWorkItemAgentCostLimitConfirmation(
   // Another amount, or the same one typed from another state, is a new save with its own Idempotency-Key.
   return request !== undefined && JSON.stringify(request) === JSON.stringify(unconfirmed) ? 'limit' : undefined
 }
+
+/**
+ * Builds the removal that the reset action sends. A removal whose answer was lost is sent as it was only
+ * while the Work Item shows no limit of its own, so the answer tells whether that save committed. Once a
+ * limit is shown again, sending the lost removal would replay it and report success while that limit
+ * stays, so the new removal starts from the state shown, even while an older edit is still typed.
+ *
+ * @param unconfirmed - The latest save, while its outcome is unknown.
+ * @param confirms - What sending that save again confirms, if anything.
+ * @param base - Limit revision and Work Item creation the typed edit started from, or the state shown.
+ * @param shown - Limit revision and Work Item creation of the state shown.
+ * @returns Request body of the removal.
+ */
+export function createWorkItemAgentCostLimitRemoval(
+  unconfirmed: UpdateWorkItemAgentCostLimitRequest | undefined,
+  confirms: WorkItemAgentCostLimitConfirmation | undefined,
+  base: WorkItemAgentCostLimitEditBase,
+  shown: WorkItemAgentCostLimitEditBase,
+): UpdateWorkItemAgentCostLimitRequest {
+  if (unconfirmed?.limitMicroUsd !== null) return createWorkItemAgentCostLimitChange(null, base)
+  return confirms === 'removal' ? unconfirmed : createWorkItemAgentCostLimitChange(null, shown)
+}

@@ -2,7 +2,7 @@ import type { UpdateWorkItemAgentCostLimitRequest } from '@mukuroji/contracts'
 import { useState } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
 import {
-  createWorkItemAgentCostLimitChange,
+  createWorkItemAgentCostLimitRemoval,
   createWorkItemAgentCostLimitRequest,
   readWorkItemAgentCostLimitConfirmation,
   readWorkItemAgentCostLimitDisplay,
@@ -94,10 +94,7 @@ export function WorkItemAgentCostLimitContainer({
         setDraftState({ base: { revision: base.revision, workItemGeneration: base.workItemGeneration }, value })
       }}
       onReset={() => {
-        // A removal whose answer was lost is sent as it was, so the retry answers for that save even
-        // after the periodic read moved the state an edit starts from.
-        if (unconfirmed?.limitMicroUsd === null) save(unconfirmed)
-        else if (base) save(createWorkItemAgentCostLimitChange(null, base))
+        if (base && state) save(createWorkItemAgentCostLimitRemoval(unconfirmed, confirms, base, state))
       }}
       onRetry={() => {
         void query.mutate()

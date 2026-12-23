@@ -10,6 +10,7 @@ import {
 } from '../src/features/agent-settings/fixtures'
 import {
   createWorkItemAgentCostLimitChange,
+  createWorkItemAgentCostLimitRemoval,
   createWorkItemAgentCostLimitRequest,
   readWorkItemAgentCostLimitConfirmation,
   readWorkItemAgentCostLimitDisplay,
@@ -110,6 +111,19 @@ describe('Work Item AI cost limit confirmation', () => {
     const unconfirmed = createWorkItemAgentCostLimitChange(null, base)
     expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, undefined, undefined)).toBe('removal')
     expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, undefined, 40_000_000)).toBeUndefined()
+  })
+
+  test('sends a lost removal as it was only while no limit is shown, and otherwise removes the limit shown', () => {
+    const lost = createWorkItemAgentCostLimitChange(null, base)
+    const shown = { ...base, revision: 3 }
+    expect(createWorkItemAgentCostLimitRemoval(lost, 'removal', shown, shown)).toEqual(lost)
+    // Another manager set a limit since: replaying the lost removal would leave that limit in place.
+    expect(createWorkItemAgentCostLimitRemoval(lost, undefined, shown, shown)).toEqual({ ...lost, expectedRevision: 3 })
+    // An amount typed before the removal keeps its older base, which would build the lost removal again.
+    expect(createWorkItemAgentCostLimitRemoval(lost, undefined, base, shown)).toEqual({ ...lost, expectedRevision: 3 })
+    // While the state has not moved, the request is the same one, so it keeps its Idempotency-Key.
+    expect(createWorkItemAgentCostLimitRemoval(lost, undefined, base, base)).toEqual(lost)
+    expect(createWorkItemAgentCostLimitRemoval(undefined, undefined, base, shown)).toEqual(lost)
   })
 })
 
