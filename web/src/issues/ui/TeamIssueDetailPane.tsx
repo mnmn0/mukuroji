@@ -463,6 +463,7 @@ function IssueDetailContent({
     commentCount: collaboration?.comments.length ?? 0,
     locale,
     onAnswered: collaboration?.refresh,
+    projectId: issue.assignedProjectId ?? undefined,
     teamId: issue.teamId,
     workItemId: issue.id,
   })

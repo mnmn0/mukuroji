@@ -8,6 +8,7 @@ import type {
   AgentRunVerificationStatus,
 } from '@mukuroji/contracts'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
+import type { AgentRunAnswerBriefLabels } from './AgentRunAnswerBriefForm'
 
 /** Locale-aware text of report chips. */
 export type AgentRunReportChipsLabels = {
@@ -25,6 +26,8 @@ export type AgentRunReportChipsLabels = {
   decisionNeeded: string
   /** Text of the answer to a blocker or hand-off. */
   answer: AgentRunReportAnswerLabels
+  /** Text of the form that adds an answer to an agent brief. */
+  answerBrief: AgentRunAnswerBriefLabels
   /** Text of a reported pull request's provider status. */
   artifactStatus: AgentRunArtifactStatusLabels
 }
@@ -107,6 +110,22 @@ export function createAgentRunReportChipsLabels(locale: Locale): AgentRunReportC
       failed: t('workItems.agentRunReports.answer.failed'),
       conflict: t('workItems.agentRunReports.answer.conflict'),
       tooLong: t('workItems.agentRunReports.answer.tooLong'),
+    },
+    answerBrief: {
+      open: t('workItems.agentRunReports.answerBrief.open'),
+      label: t('workItems.agentRunReports.answerBrief.label'),
+      description: t('workItems.agentRunReports.answerBrief.description'),
+      target: t('workItems.agentRunReports.answerBrief.target'),
+      teamTarget: t('workItems.agentRunReports.answerBrief.teamTarget'),
+      projectTarget: t('workItems.agentRunReports.answerBrief.projectTarget'),
+      entry: t('workItems.agentRunReports.answerBrief.entry'),
+      submit: t('workItems.agentRunReports.answerBrief.submit'),
+      cancel: t('workItems.agentRunReports.answerBrief.cancel'),
+      saved: t('workItems.agentRunReports.answerBrief.saved'),
+      conflict: t('workItems.agentRunReports.answerBrief.conflict'),
+      forbidden: t('workItems.agentRunReports.answerBrief.forbidden'),
+      tooLong: t('workItems.agentRunReports.answerBrief.tooLong'),
+      failed: t('workItems.agentRunReports.answerBrief.failed'),
     },
     artifactStatus: {
       states: {
