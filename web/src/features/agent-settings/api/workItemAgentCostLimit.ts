@@ -44,7 +44,7 @@ export async function getWorkItemAgentCostLimit(
  * @param input - Limit fenced by the revision and the Work Item creation it was read with, or `null` to follow the Team limit.
  * @param mutationContext - Idempotency and correlation identifiers shared by retries of this save.
  * @returns The Work Item's state after the save, or only what the save committed when its Work Item was
- * created again since.
+ * deleted since.
  */
 export async function updateWorkItemAgentCostLimit(
   accessToken: string,
@@ -69,7 +69,7 @@ export async function updateWorkItemAgentCostLimit(
 }
 
 /**
- * Validates the answer to a save whose Work Item was created again since, read from an untrusted response.
+ * Validates the answer to a save whose Work Item was deleted since, read from an untrusted response.
  *
  * @param value - Unknown JSON value.
  * @returns What the save committed, or undefined when the shape is not supported.

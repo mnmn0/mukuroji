@@ -1,4 +1,3 @@
-import type { WorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
 import useSWR from 'swr'
 import { isArchivedScopeError } from '../api/errors'
 import { getWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
@@ -59,43 +58,8 @@ export function useWorkItemAgentCostLimit(accessToken: string | undefined, teamI
 }
 
 /**
- * Updates the limit shown for the Work Item. With a state it shows that state without a read; without
- * one it reads the limit again and shows the result, or its failure over the values read earlier.
+ * Reads the limit on display again and resolves once the result, or its failure, is shown. A save never
+ * passes a state here: only the query knows which of its reads is the latest, so an answer that arrives
+ * late could otherwise replace a newer one.
  */
-export type MutateWorkItemAgentCostLimit = (
-  state?: WorkItemAgentCostLimitResponse,
-  options?: {
-    /** Whether to read the limit again after showing the state. */
-    revalidate: boolean
-  },
-) => Promise<unknown>
-
-/**
- * Reads a Work Item's AI cost limit again after a refused save, and reports why the read failed. The
- * read is made here with the save's own access token instead of being taken from the query's state: the
- * query moves to another key when the token is refreshed, and the state left under the old key may hold
- * the error of a read made long before.
- *
- * @param accessToken - Access token the save was sent with.
- * @param teamId - Team that owns the Work Item.
- * @param workItemId - Work Item ID.
- * @param mutateLimit - Mutator of the query on display, which shows the state read or reads again itself.
- * @returns The read's error, or undefined when it succeeded.
- */
-export async function reloadWorkItemAgentCostLimit(
-  accessToken: string,
-  teamId: string,
-  workItemId: string,
-  mutateLimit: MutateWorkItemAgentCostLimit,
-): Promise<unknown> {
-  let state: WorkItemAgentCostLimitResponse
-  try {
-    state = await getWorkItemAgentCostLimit(accessToken, teamId, workItemId)
-  } catch (error) {
-    // A mutation cannot put a failure on display, so the query reads again and shows its own.
-    await mutateLimit()
-    return error
-  }
-  await mutateLimit(state, { revalidate: false })
-  return undefined
-}
+export type RefreshWorkItemAgentCostLimit = () => Promise<unknown>

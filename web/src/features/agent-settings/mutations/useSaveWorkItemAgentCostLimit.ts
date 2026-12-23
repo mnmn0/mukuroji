@@ -1,14 +1,10 @@
 import type { UpdateWorkItemAgentCostLimitRequest, UpdateWorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
-import { useCallback, useRef, useState } from 'react'
-import {
-  createMutationFingerprint,
-  createMutationRequestRunner,
-  type MutationRequestRunner,
-} from '../../../shared/api/mutationHeaders'
+import { useRef, useState } from 'react'
+import { createMutationRequestContext, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
 import { AgentSettingsApiError, isArchivedScopeError } from '../api/errors'
-import { updateWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
+import { getWorkItemAgentCostLimit, updateWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
 import { isWorkItemAgentCostLimitChangedSinceSave } from '../model/workItemAgentCostLimit'
-import { reloadWorkItemAgentCostLimit, type MutateWorkItemAgentCostLimit } from '../queries/useWorkItemAgentCostLimit'
+import type { RefreshWorkItemAgentCostLimit } from '../queries/useWorkItemAgentCostLimit'
 import {
   readAgentSettingsSaveFailure,
   shouldRetainAgentSettingsSaveContext,
@@ -46,15 +42,15 @@ export type WorkItemAgentCostLimitSaveFeedback =
   }
   | {
     /**
-     * The save committed, but for a Work Item that was deleted and created again under the same ID
-     * since. The Work Item on the page is another one, whose limit is read again.
+     * The save committed, but for a Work Item that was deleted since. Another Work Item may hold its ID
+     * now, or none.
      */
     kind: 'saved-to-replaced'
   }
   | {
     /**
-     * The save committed, but the limit was saved again since, so the limit shown and in effect is that
-     * later one. It happens mostly when a save whose answer was lost is sent again.
+     * The save committed, but the limit was saved again since, so that later limit is the one in effect.
+     * It happens mostly when a save whose answer was lost is sent again.
      */
     kind: 'saved-then-changed'
   }
@@ -67,8 +63,24 @@ export type UseSaveWorkItemAgentCostLimitOptions = {
   teamId: string
   /** Work Item ID. */
   workItemId: string
-  /** Mutator of the Work Item's AI cost limit query, which receives the saved or reloaded state. */
-  mutateLimit: MutateWorkItemAgentCostLimit
+  /** Reads the Work Item's AI cost limit on display again. */
+  refreshLimit: RefreshWorkItemAgentCostLimit
+}
+
+/** One save of the limit as it is sent, and sent again to confirm it. */
+export type WorkItemAgentCostLimitSaveAttempt = {
+  /** The change to save, with the revision and the Work Item creation it was started from. */
+  request: UpdateWorkItemAgentCostLimitRequest
+  /** Idempotency-Key and correlation ID of every send of this save. */
+  context: MutationRequestContext
+}
+
+/** What is known after a save was sent. */
+export type WorkItemAgentCostLimitSaveResult = {
+  /** What the manager is told. */
+  feedback: WorkItemAgentCostLimitSaveFeedback
+  /** The save itself while nothing tells yet whether it committed. */
+  pending?: WorkItemAgentCostLimitSaveAttempt
 }
 
 /** Save action and its state for one Work Item's AI cost limit. */
@@ -78,14 +90,21 @@ export type WorkItemAgentCostLimitSave = {
   /** Outcome of the latest save, if any. */
   feedback?: WorkItemAgentCostLimitSaveFeedback
   /**
-   * The latest save while its outcome is unknown: it failed in a way that may have reached the server.
-   * Sending the same request again reuses its Idempotency-Key, so the answer tells whether it committed.
+   * The save whose outcome is unknown, because it failed in a way that may have reached the server. No
+   * other save starts until it is confirmed or discarded.
    */
-  unconfirmed?: UpdateWorkItemAgentCostLimitRequest
+  pending?: UpdateWorkItemAgentCostLimitRequest
   /** Clears the outcome after the manager edits again. */
   clearFeedback: () => void
-  /** Saves the limit and resolves with its outcome, or undefined when a save is already in flight. */
+  /** Saves the limit and resolves with its outcome, or undefined when a save is in flight or pending. */
   save: (request: UpdateWorkItemAgentCostLimitRequest) => Promise<WorkItemAgentCostLimitSaveFeedback | undefined>
+  /**
+   * Sends the pending save again exactly as it was, with its Idempotency-Key, and resolves with its
+   * outcome, or undefined when there is nothing to send.
+   */
+  confirmPending: () => Promise<WorkItemAgentCostLimitSaveFeedback | undefined>
+  /** Forgets the pending save and its Idempotency-Key without learning whether it committed. */
+  discardPending: () => void
 }
 
 /**
@@ -108,33 +127,35 @@ export function readWorkItemAgentCostLimitSaveFailure(
 }
 
 /**
- * Reloads the limit after a refusal that means the loaded state is stale: a conflict, a lost grant, or a
- * vanished Work Item. An archive that commits while a save runs refuses it as an ordinary conflict, so
- * when the reload names an archived Team or Project, that is what refused the save.
- *
- * An archive the save already reported is not read again, because the read cannot help: after a Project
- * archive it answers a system administrator with the same values and `canManage: true`, and after a Team
- * archive it is refused with `TeamNotFound` for everyone.
+ * Tells whether an archive explains a refused save. An archive that commits while a save runs refuses it
+ * as an ordinary conflict, so after a refusal that means the loaded state is stale (a conflict, a lost
+ * grant, or a vanished Work Item) the limit is read once, and only the read's error is used. The read is
+ * made with the save's own access token instead of being taken from the query's state: the query moves to
+ * another key when the token is refreshed, and may still hold the error of a read made long before.
  *
  * @param refusal - Feedback of the refused save.
- * @param reloadLimit - Reads the limit again and resolves with the read's error, if any.
+ * @param readLimit - Reads the limit with the access token of the save.
  * @param refusedForArchive - Whether the save before this one was refused because the Team or Project is archived.
- * @returns `scope-archived` when the reload confirmed the archive, otherwise the refusal as it was.
+ * @returns `scope-archived` when the read confirmed the archive, otherwise the refusal as it was.
  */
-export async function reloadAfterRefusedWorkItemAgentCostLimitSave(
+export async function classifyRefusedWorkItemAgentCostLimitSave(
   refusal: WorkItemAgentCostLimitSaveFeedback,
-  reloadLimit: () => Promise<unknown>,
+  readLimit: () => Promise<unknown>,
   refusedForArchive = false,
 ): Promise<WorkItemAgentCostLimitSaveFeedback> {
   if (refusal.kind !== 'conflict' && refusal.kind !== 'forbidden' && refusal.kind !== 'not-found') return refusal
-  const reloadError = await reloadLimit()
-  return isArchivedScopeError(reloadError, refusedForArchive) ? { kind: 'scope-archived' } : refusal
+  try {
+    await readLimit()
+    return refusal
+  } catch (error) {
+    return isArchivedScopeError(error, refusedForArchive) ? { kind: 'scope-archived' } : refusal
+  }
 }
 
 /**
  * Tells whether the typed amount stays after a save, so the manager can send it again as typed. An
  * archived Team or Project refuses the save against state a reload does not change, so the amount saves
- * once that Team or Project is restored; after any other refusal the edit starts from the reloaded state.
+ * once that Team or Project is restored; after any other refusal the edit starts from the state read again.
  *
  * @param outcome - Outcome of the save.
  * @returns Whether the typed amount is kept.
@@ -144,83 +165,85 @@ export function keepsWorkItemAgentCostLimitDraft(outcome: WorkItemAgentCostLimit
 }
 
 /**
- * Sends one save of a Work Item's AI cost limit. A retry of the same change after a failure that may
- * have reached the server carries the same Idempotency-Key, so the server replays the committed save.
- * The change alone decides that: the access token may be refreshed between the two sends, and the
- * server binds the key to the member itself.
- *
- * @param runner - Keeps the Idempotency-Key of a failed save for its retry.
- * @param accessToken - Session access token of the manager.
- * @param teamId - Team that owns the Work Item.
- * @param workItemId - Work Item ID.
- * @param request - The change to save.
- * @returns The Work Item's state after the save, or only what the save committed when its Work Item was
- * created again since.
- */
-export async function sendWorkItemAgentCostLimitSave(
-  runner: MutationRequestRunner,
-  accessToken: string,
-  teamId: string,
-  workItemId: string,
-  request: UpdateWorkItemAgentCostLimitRequest,
-): Promise<UpdateWorkItemAgentCostLimitResponse> {
-  const fingerprint = await createMutationFingerprint(teamId, workItemId, JSON.stringify(request))
-  return await runner.run(
-    `work-item-agent-cost-limit:${teamId}:${workItemId}`,
-    fingerprint,
-    (context) => updateWorkItemAgentCostLimit(accessToken, teamId, workItemId, request, context),
-    shouldRetainAgentSettingsSaveContext,
-  )
-}
-
-/**
- * Shows the result of a committed save. An answer for a Work Item that was created again since is not
- * the state of the one on the page, so it is not shown as such: the limit is read again instead. An
- * answer that already holds a later save is shown, but not reported as the limit that was saved.
+ * Reads what a committed save means for the manager. The answer decides the message alone and is never
+ * put on display.
  *
  * @param request - The save that committed.
- * @param saved - Answer to the save.
- * @param mutateLimit - Mutator of the Work Item's AI cost limit query.
+ * @param answer - Answer to the save.
  * @returns Feedback for the save.
  */
-export async function showSavedWorkItemAgentCostLimit(
+export function readWorkItemAgentCostLimitSaved(
   request: UpdateWorkItemAgentCostLimitRequest,
-  saved: UpdateWorkItemAgentCostLimitResponse,
-  mutateLimit: MutateWorkItemAgentCostLimit,
-): Promise<WorkItemAgentCostLimitSaveFeedback> {
-  if ('workItemReplaced' in saved) {
-    await mutateLimit()
-    return { kind: 'saved-to-replaced' }
-  }
-  await mutateLimit(saved, { revalidate: false })
-  return { kind: isWorkItemAgentCostLimitChangedSinceSave(request, saved) ? 'saved-then-changed' : 'saved' }
+  answer: UpdateWorkItemAgentCostLimitResponse,
+): WorkItemAgentCostLimitSaveFeedback {
+  if ('workItemReplaced' in answer) return { kind: 'saved-to-replaced' }
+  return { kind: isWorkItemAgentCostLimitChangedSinceSave(request, answer) ? 'saved-then-changed' : 'saved' }
 }
 
 /**
- * Owns the revision-fenced save of one Work Item's AI cost limit. Each new body gets a fresh
- * Idempotency-Key; retrying the identical body after a network failure reuses the previous one. A
- * refusal that depends on the server's state reloads it, so the block shows what changed.
+ * Sends one save of a Work Item's AI cost limit and tells what is known afterwards. Whatever the
+ * outcome, the limit on display is read again before the outcome is reported (ADR 0149).
  *
- * @param options - Authentication, Work Item, and the limit query's mutator.
- * @returns Save action, pending state, feedback, and the save still to confirm.
+ * A first send leaves the save pending when it failed in a way that may have reached the server. A
+ * resend settles it with an answer to the save, a commit or a refusal; any other failure, such as an
+ * expired session, says nothing about the send before, so the save stays pending.
+ *
+ * @param attempt - The save, with the Idempotency-Key its resends share.
+ * @param target - Access token, Work Item, and how to read the limit on display again.
+ * @param history - Whether the same save was sent before, and whether the save before was refused for an archive.
+ * @returns The outcome, with the save itself while it stays pending.
  */
-export function useSaveWorkItemAgentCostLimit({
-  accessToken,
-  mutateLimit,
-  teamId,
-  workItemId,
-}: UseSaveWorkItemAgentCostLimitOptions): WorkItemAgentCostLimitSave {
-  const runnerRef = useRef<MutationRequestRunner | null>(null)
-  if (runnerRef.current === null) runnerRef.current = createMutationRequestRunner()
-  const runner = runnerRef.current
+export async function sendWorkItemAgentCostLimitSave(
+  attempt: WorkItemAgentCostLimitSaveAttempt,
+  { accessToken, refreshLimit, teamId, workItemId }: UseSaveWorkItemAgentCostLimitOptions,
+  { refusedForArchive, resent }: {
+    /** Whether this is a resend of a pending save. */
+    resent: boolean
+    /** Whether the save before this one was refused because the Team or Project is archived. */
+    refusedForArchive: boolean
+  },
+): Promise<WorkItemAgentCostLimitSaveResult> {
+  let result: WorkItemAgentCostLimitSaveResult
+  try {
+    const answer = await updateWorkItemAgentCostLimit(accessToken, teamId, workItemId, attempt.request, attempt.context)
+    result = { feedback: readWorkItemAgentCostLimitSaved(attempt.request, answer) }
+  } catch (error) {
+    const feedback = await classifyRefusedWorkItemAgentCostLimitSave(
+      readWorkItemAgentCostLimitSaveFailure(error, attempt.request, refusedForArchive),
+      () => getWorkItemAgentCostLimit(accessToken, teamId, workItemId),
+      refusedForArchive,
+    )
+    const unsettled = resent ? feedback.kind === 'error' : shouldRetainAgentSettingsSaveContext(error)
+    result = unsettled ? { feedback, pending: attempt } : { feedback }
+  }
+  await refreshLimit()
+  return result
+}
+
+/**
+ * Owns the revision-fenced save of one Work Item's AI cost limit. A save whose outcome is unknown stays
+ * pending, and the manager either sends that same save again or discards it.
+ *
+ * @param options - Authentication, Work Item, and how to read the limit on display again.
+ * @returns Save, confirm, and discard actions with the state they leave.
+ */
+export function useSaveWorkItemAgentCostLimit(options: UseSaveWorkItemAgentCostLimitOptions): WorkItemAgentCostLimitSave {
   const savingRef = useRef(false)
   const [isSaving, setIsSaving] = useState(false)
   const [feedback, setFeedback] = useState<WorkItemAgentCostLimitSaveFeedback>()
-  const [unconfirmed, setUnconfirmed] = useState<UpdateWorkItemAgentCostLimitRequest>()
+  const [pending, setPending] = useState<WorkItemAgentCostLimitSaveAttempt>()
   const refusedForArchive = feedback?.kind === 'scope-archived'
 
-  const save = useCallback(async (
-    request: UpdateWorkItemAgentCostLimitRequest,
+  /**
+   * Sends a save unless one is already in flight, and keeps what it leaves.
+   *
+   * @param attempt - The save to send.
+   * @param resent - Whether it is the pending save.
+   * @returns Outcome of the save, or undefined when another one is in flight.
+   */
+  const send = async (
+    attempt: WorkItemAgentCostLimitSaveAttempt,
+    resent: boolean,
   ): Promise<WorkItemAgentCostLimitSaveFeedback | undefined> => {
     if (savingRef.current) return undefined
     savingRef.current = true
@@ -228,30 +251,27 @@ export function useSaveWorkItemAgentCostLimit({
     // Until the save answers, an archive that refused the one before still explains a failed read.
     if (!refusedForArchive) setFeedback(undefined)
     try {
-      const saved = await sendWorkItemAgentCostLimitSave(runner, accessToken, teamId, workItemId, request)
-      const outcome = await showSavedWorkItemAgentCostLimit(request, saved, mutateLimit)
-      setUnconfirmed(undefined)
-      setFeedback(outcome)
-      return outcome
-    } catch (error) {
-      const refusal = readWorkItemAgentCostLimitSaveFailure(error, request, refusedForArchive)
-      const outcome = await reloadAfterRefusedWorkItemAgentCostLimitSave(
-        refusal, () => reloadWorkItemAgentCostLimit(accessToken, teamId, workItemId, mutateLimit), refusedForArchive,
-      )
-      setUnconfirmed(shouldRetainAgentSettingsSaveContext(error) ? request : undefined)
-      setFeedback(outcome)
-      return outcome
+      const result = await sendWorkItemAgentCostLimitSave(attempt, options, { resent, refusedForArchive })
+      setPending(result.pending)
+      setFeedback(result.feedback)
+      return result.feedback
     } finally {
       savingRef.current = false
       setIsSaving(false)
     }
-  }, [accessToken, mutateLimit, refusedForArchive, runner, teamId, workItemId])
+  }
 
   return {
     clearFeedback: () => setFeedback(undefined),
+    confirmPending: async () => pending && send(pending, true),
+    discardPending: () => {
+      if (savingRef.current) return
+      setPending(undefined)
+      setFeedback(undefined)
+    },
     feedback,
     isSaving,
-    save,
-    unconfirmed,
+    ...(pending ? { pending: pending.request } : {}),
+    save: async (request) => pending ? undefined : send({ request, context: createMutationRequestContext() }, false),
   }
 }

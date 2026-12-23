@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, within } from 'storybook/test'
+import { expect, fn, userEvent, within } from 'storybook/test'
 import {
   workItemAgentCostLimitLowerBoundFixture,
   workItemAgentCostLimitManagerLimitedFixture,
@@ -28,6 +28,8 @@ const meta = {
     invalid: false,
     isSaving: false,
     locale: 'en',
+    onConfirmPending: fn(),
+    onDiscardPending: fn(),
     onDraftChange: fn(),
     onReset: fn(),
     onRetry: fn(),
@@ -92,23 +94,51 @@ export const ManagerOwnLimit: Story = {
   },
 }
 
-/** The answer to a save was lost, and a later read shows the same limit, so the manager can confirm it. */
+/** The answer to a save was lost, so only confirming or discarding that save is offered. */
 export const ManagerConfirmsSave: Story = {
   args: {
-    canSave: true,
-    confirms: 'limit',
     display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
-    draft: '50',
+    draft: '60',
     feedback: { kind: 'error' },
+    pending: {
+      expectedRevision: 1,
+      expectedWorkItemGeneration: workItemAgentCostLimitOwnLimitFixture.workItemGeneration,
+      limitMicroUsd: 60_000_000,
+    },
   },
-  play: async ({ canvasElement }) => {
+  play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('button', { name: 'Confirm save' })).toBeEnabled()
-    await expect(canvas.getByRole('alert')).toHaveTextContent('The result of the save was not received.')
+    await expect(canvas.getByRole('alert')).toHaveTextContent('The result of setting this Work Item’s limit to $60.00 was not received.')
+    await expect(canvas.queryByRole('textbox')).toBeNull()
+    await expect(canvas.queryByRole('button', { name: 'Use the Team limit' })).toBeNull()
+    await userEvent.click(canvas.getByRole('button', { name: 'Confirm save' }))
+    await expect(args.onConfirmPending).toHaveBeenCalledOnce()
+    await userEvent.click(canvas.getByRole('button', { name: 'Discard and edit again' }))
+    await expect(args.onDiscardPending).toHaveBeenCalledOnce()
   },
 }
 
-/** A retried save had been applied before the Work Item was deleted and created again under the same ID. */
+/** The answer to a removal was lost and the Team removed its limit since; the save can still be confirmed. */
+export const ManagerConfirmsRemovalWithoutTeamLimit: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitNoTeamLimitFixture),
+    feedback: { kind: 'error' },
+    pending: {
+      expectedRevision: 1,
+      expectedWorkItemGeneration: workItemAgentCostLimitNoTeamLimitFixture.workItemGeneration,
+      limitMicroUsd: null,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/The Team sets no AI cost limit per Work Item/)).toBeVisible()
+    await expect(canvas.getByRole('alert')).toHaveTextContent('The result of returning to the Team limit was not received.')
+    await expect(canvas.getByRole('button', { name: 'Confirm save' })).toBeEnabled()
+    await expect(canvas.getByRole('button', { name: 'Discard and edit again' })).toBeEnabled()
+  },
+}
+
+/** A retried save had been applied before the Work Item was deleted. */
 export const SavedToReplacedWorkItem: Story = {
   args: {
     display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitManagerLimitedFixture),
@@ -119,7 +149,7 @@ export const SavedToReplacedWorkItem: Story = {
   },
 }
 
-/** A retried save had been applied, but the limit was changed again since, so the limit shown is a later one. */
+/** A retried save had been applied, but the limit was changed again since. */
 export const SavedThenChanged: Story = {
   args: {
     display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),

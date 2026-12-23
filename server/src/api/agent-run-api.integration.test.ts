@@ -8950,6 +8950,50 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 3, limitMicroUsd: 4_000_000 })
   })
 
+  test('answers a retry with its own save when the Work Item is deleted without a successor while the retry runs', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')).status).toBe(200)
+    expect((await save({ expectedRevision: 1, limitMicroUsd: 4_000_000 }, 'later-save')).status).toBe(200)
+
+    // The Work Item is deleted once the retry has reached its save, so the read after it fails.
+    let failure = new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
+    let saved = false
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      saved = true
+      return saveLimit(...args)
+    }
+    const base = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...base,
+        /**
+         * Reads the Work Item until the save, and fails after it.
+         *
+         * @param args - Work Item and read options.
+         * @returns The Work Item's detail.
+         */
+        async getTeamIssueDetail(...args) {
+          if (saved) throw failure
+          return base.getTeamIssueDetail(...args)
+        },
+      }),
+    })
+    const replayed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 1, limitMicroUsd: 3_000_000,
+    })
+
+    // Only the missing Work Item is read as deleted; a read that failed otherwise tells nothing.
+    for (const [status, code] of [[502, 'DynamoDbUnavailable'], [404, 'TeamNotFound']] as const) {
+      saved = false
+      failure = new ProjectDataError(status, code, 'The read failed.')
+      expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')).status).toBe(status)
+    }
+  })
+
   test('names an archived Team in the refusal of the read, so the Web does not offer a reload', async () => {
     await configureLimitedWorkItem(1_000_000, 5_000_000, 'admin')
     // An archived Team is left out of the active directory, like one that never existed.

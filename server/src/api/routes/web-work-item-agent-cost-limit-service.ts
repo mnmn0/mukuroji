@@ -23,7 +23,7 @@ import {
   type WorkItemGeneration,
 } from '../../modules/agent-runs'
 import { ProjectDataError } from '../../modules/directory'
-import { createWorkItemProjectConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
+import { createWorkItemProjectConditionCheck, isTeamIssueNotFoundError } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
 import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
 import {
   markWorkItemAgentCostLimitWhenReached,
@@ -118,10 +118,10 @@ function canWriteWorkItemAgentCostLimit(principal: WorkspacePrincipal, teamId: s
 }
 
 /**
- * Builds the answer to a save whose Work Item was deleted and created again after the save committed
- * (ADR 0149). It carries only what the save committed for the deleted Work Item. The row now belongs to
- * the Work Item holding the ID, and the caller was authorized for that one alone, so neither the row nor
- * the deleted Work Item's mark is reported.
+ * Builds the answer to a save whose Work Item was deleted after the save committed, whether or not
+ * another Work Item holds the ID now (ADR 0149). It carries only what the save committed for the deleted
+ * Work Item: the row belongs to whichever Work Item holds the ID, and nobody can read the deleted one any
+ * more, so neither the row nor the deleted Work Item's mark is reported.
  *
  * @param workItemId - Work Item ID the save named.
  * @param update - The committed change.
@@ -150,8 +150,7 @@ function toReplacedWorkItemSaveResponse(
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param generation - Creation the save was made for.
- * @returns False when the ID belongs to another Work Item now.
- * @throws ProjectDataError 404 when no Work Item holds the ID anymore.
+ * @returns False when another Work Item holds the ID now, or none does.
  */
 async function isCurrentWorkItemGeneration(
   directoryId: string,
@@ -159,10 +158,16 @@ async function isCurrentWorkItemGeneration(
   workItemId: string,
   generation: WorkItemGeneration,
 ): Promise<boolean> {
-  const { issue } = await workItemDependencies.teamIssues.getTeamIssueDetail(
-    directoryId, teamId, workItemId, { consistentIssueRead: true, includeEvents: false },
-  )
-  return isSameWorkItemGeneration(readWorkItemGeneration(issue), generation)
+  try {
+    const { issue } = await workItemDependencies.teamIssues.getTeamIssueDetail(
+      directoryId, teamId, workItemId, { consistentIssueRead: true, includeEvents: false },
+    )
+    return isSameWorkItemGeneration(readWorkItemGeneration(issue), generation)
+  } catch (error) {
+    // The save has committed, so a Work Item deleted without a successor must not turn it into a 404.
+    if (isTeamIssueNotFoundError(error)) return false
+    throw error
+  }
 }
 
 /**
@@ -357,7 +362,7 @@ function isTransientActiveScopeReadFailure(error: unknown): boolean {
  * @param body - Untrusted request body.
  * @param auditContext - Audit context of the request.
  * @returns The Work Item's limit after the save, with amounts, or only what the save committed when its
- * Work Item was created again since.
+ * Work Item was deleted since.
  */
 export async function updateWebWorkItemAgentCostLimit(
   principal: WorkspacePrincipal,
@@ -490,7 +495,7 @@ export async function updateWebWorkItemAgentCostLimit(
   const marked = check === 'newly-reached' || check === 'reached'
   const row = marked ? await store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId) ?? saved : saved
   // A row at another revision than this save's was saved to again since. That save may be a successor's:
-  // the Work Item may have been deleted and created again after it was read above, which a replay never
+  // the Work Item may have been deleted, and created again, after it was read above, which a replay never
   // notices because it commits none of the condition checks. The row then says nothing about the Work Item
   // this save was made for, so the save is answered alone, like a retry that arrives later (ADR 0149).
   if (

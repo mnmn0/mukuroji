@@ -815,7 +815,7 @@ export type WorkItemAgentCostLimitGeneration = {
 
 /**
  * Response of the Web `GET /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`, and of the `PUT`
- * unless the saved Work Item was created again ({@link UpdateWorkItemAgentCostLimitResponse}): whether new runs on the Work Item are refused for its AI cost, and what the caller may do (ADR 0149).
+ * unless the saved Work Item was deleted ({@link UpdateWorkItemAgentCostLimitResponse}): whether new runs on the Work Item are refused for its AI cost, and what the caller may do (ADR 0149).
  */
 export type WorkItemAgentCostLimitResponse = {
   /** Work Item ID. */
@@ -841,14 +841,14 @@ export type WorkItemAgentCostLimitResponse = {
 
 /**
  * Answer of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit` to a save that
- * committed for a Work Item deleted and created again under the same ID since (ADR 0149). It confirms
- * what the save committed and nothing else: it is not the state of the Work Item that now holds the ID,
- * and it carries no cost and no reached mark of the deleted one, which the caller may no longer see.
+ * committed for a Work Item deleted since (ADR 0149). It confirms what the save committed and nothing
+ * else: it is not the state of the Work Item that holds the ID now, if one does, and it carries no cost
+ * and no reached mark of the deleted one, which the caller may no longer see.
  */
 export type WorkItemAgentCostLimitReplacedSaveResponse = {
   /** Tells this answer from {@link WorkItemAgentCostLimitResponse}, which never carries the field. */
   workItemReplaced: true
-  /** Work Item ID, which another Work Item holds now. */
+  /** Work Item ID, which another Work Item holds now, or none. */
   workItemId: string
   /** Creation of the deleted Work Item the save was made for. */
   workItemGeneration: WorkItemAgentCostLimitGeneration
@@ -860,7 +860,7 @@ export type WorkItemAgentCostLimitReplacedSaveResponse = {
 
 /**
  * Response of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`: the Work Item's
- * state after the save, or only what the save committed when its Work Item was created again since.
+ * state after the save, or only what the save committed when its Work Item was deleted since.
  */
 export type UpdateWorkItemAgentCostLimitResponse =
   | WorkItemAgentCostLimitResponse

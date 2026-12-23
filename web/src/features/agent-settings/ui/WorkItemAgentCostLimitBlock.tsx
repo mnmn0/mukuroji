@@ -1,6 +1,7 @@
+import type { UpdateWorkItemAgentCostLimitRequest } from '@mukuroji/contracts'
 import { useId } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../../shared/i18n/i18n'
-import type { WorkItemAgentCostLimitConfirmation, WorkItemAgentCostLimitDisplay } from '../model/workItemAgentCostLimit'
+import type { WorkItemAgentCostLimitDisplay } from '../model/workItemAgentCostLimit'
 import type { WorkItemAgentCostLimitSaveFeedback } from '../mutations/useSaveWorkItemAgentCostLimit'
 import type { WorkItemAgentCostLimitLoadFailure } from '../queries/useWorkItemAgentCostLimit'
 
@@ -19,13 +20,13 @@ export type WorkItemAgentCostLimitBlockProps = {
   draft: string
   /** Whether the typed amount cannot be saved. */
   invalid: boolean
-  /** Whether the typed amount is valid and differs from the saved one, or its save is still to confirm. */
+  /** Whether the typed amount is valid and differs from the saved one. */
   canSave: boolean
   /**
-   * The save whose answer was lost although the Work Item already shows what it asked for. Its action
-   * stays available, named as a confirmation, so the manager can find out whether it committed.
+   * The save whose outcome is unknown. While there is one, only confirming or discarding it is offered,
+   * whatever the Work Item shows.
    */
-  confirms?: WorkItemAgentCostLimitConfirmation
+  pending?: UpdateWorkItemAgentCostLimitRequest
   /** Whether a save is in flight. */
   isSaving: boolean
   /** Outcome of the latest save. */
@@ -38,6 +39,10 @@ export type WorkItemAgentCostLimitBlockProps = {
   onSave: () => void
   /** Removes the Work Item's own limit so the Team limit applies. */
   onReset: () => void
+  /** Sends the pending save again to learn whether it committed. */
+  onConfirmPending: () => void
+  /** Forgets the pending save and returns to editing from the state shown. */
+  onDiscardPending: () => void
 }
 
 /** Message of each save outcome other than a conflict, whose message depends on what the reload found. */
@@ -63,7 +68,6 @@ const feedbackMessageKeys = {
  */
 export function WorkItemAgentCostLimitBlock({
   canSave,
-  confirms,
   display,
   draft,
   feedback,
@@ -71,10 +75,13 @@ export function WorkItemAgentCostLimitBlock({
   isSaving,
   loadFailure,
   locale,
+  onConfirmPending,
+  onDiscardPending,
   onDraftChange,
   onReset,
   onRetry,
   onSave,
+  pending,
 }: WorkItemAgentCostLimitBlockProps) {
   const idPrefix = useId()
   const t = createTranslator(locale)
@@ -91,9 +98,9 @@ export function WorkItemAgentCostLimitBlock({
   const formatUsd = (microUsd: number) => usd.format(microUsd / 1_000_000)
 
   const ownLimitMicroUsd = !display || display.kind === 'hidden' ? undefined : display.ownLimitMicroUsd
-  const showInput = display?.kind === 'limit' && display.canManage
+  const showInput = !pending && display?.kind === 'limit' && display.canManage
   // Without a Team limit an amount would be refused, but removing a waiting own limit still works.
-  const showReset = (ownLimitMicroUsd !== undefined || confirms === 'removal') && (showInput || display?.kind === 'no-team-limit')
+  const showReset = !pending && ownLimitMicroUsd !== undefined && (showInput || display?.kind === 'no-team-limit')
   // An archived Team or Project fails every read until it is restored. The editor saves again after the
   // restore without a read, so beside it a retry would only fail; without it, reading again is the way back.
   const waitsForRestore = loadFailure === 'scope-archived' && (showInput || showReset)
@@ -117,7 +124,7 @@ export function WorkItemAgentCostLimitBlock({
       )}
     </div>
   ) : null
-  if (!display || (display.kind === 'hidden' && !feedback)) return loadError
+  if (!pending && (!display || (display.kind === 'hidden' && !feedback))) return loadError
 
   const titleId = `${idPrefix}-title`
   const inputId = `${idPrefix}-limit`
@@ -131,14 +138,16 @@ export function WorkItemAgentCostLimitBlock({
         // Until a read after the refusal succeeds, the values shown may predate it.
         ? t(loadFailure
           ? 'agentSettings.workItemCostLimit.conflictNotReloaded'
-          : feedback.setsLimit && display.kind === 'no-team-limit'
+          : feedback.setsLimit && display?.kind === 'no-team-limit'
             ? 'agentSettings.workItemCostLimit.teamLimitMissing'
             : 'agentSettings.workItemCostLimit.conflict')
         : feedback.kind === 'invalid'
           ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
-          : t(feedback.kind === 'error' && confirms
-            ? 'agentSettings.workItemCostLimit.saveUnconfirmed'
-            : feedbackMessageKeys[feedback.kind])
+          : feedback.kind === 'error' && pending
+            ? pending.limitMicroUsd === null
+              ? t('agentSettings.workItemCostLimit.pendingRemoval')
+              : t('agentSettings.workItemCostLimit.pendingLimit').replace('{limit}', formatUsd(pending.limitMicroUsd))
+            : t(feedbackMessageKeys[feedback.kind])
   const committed = feedback?.kind === 'saved' || feedback?.kind === 'saved-to-replaced' || feedback?.kind === 'saved-then-changed'
 
   return (
@@ -151,7 +160,7 @@ export function WorkItemAgentCostLimitBlock({
 
       {loadError}
 
-      {display.kind === 'limit' && display.limited ? (
+      {display?.kind === 'limit' && display.limited ? (
         <p
           className="rounded-md border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-3 py-2 text-xs font-semibold leading-5 text-[var(--workbench-warning)]"
           data-testid="work-item-agent-cost-limit-reached"
@@ -161,7 +170,7 @@ export function WorkItemAgentCostLimitBlock({
         </p>
       ) : null}
 
-      {display.kind === 'limit' && display.amounts ? (
+      {display?.kind === 'limit' && display.amounts ? (
         <div className="grid min-w-0 gap-0.5" data-testid="work-item-agent-cost-limit-amounts">
           <p className="text-xs font-semibold text-[var(--workbench-text)]">
             {t(display.amounts.spentIsLowerBound ? 'agentSettings.workItemCostLimit.spentAtLeast' : 'agentSettings.workItemCostLimit.spent')
@@ -176,7 +185,7 @@ export function WorkItemAgentCostLimitBlock({
         </div>
       ) : null}
 
-      {display.kind === 'no-team-limit' ? (
+      {display?.kind === 'no-team-limit' ? (
         <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]">
           {t('agentSettings.workItemCostLimit.noTeamLimit')}
           {ownLimitMicroUsd === undefined
@@ -214,17 +223,13 @@ export function WorkItemAgentCostLimitBlock({
                   value={draft}
                 />
                 <button className="workbench-button-primary min-h-[44px] px-3" disabled={!canSave || isSaving} type="submit">
-                  {isSaving ? t('agentSettings.saving') : t(confirms === 'limit'
-                    ? 'agentSettings.workItemCostLimit.confirmSave'
-                    : 'agentSettings.workItemCostLimit.save')}
+                  {isSaving ? t('agentSettings.saving') : t('agentSettings.workItemCostLimit.save')}
                 </button>
               </>
             ) : null}
             {showReset ? (
               <button className="workbench-button-secondary min-h-[44px] px-3" disabled={isSaving} onClick={onReset} type="button">
-                {t(confirms === 'removal'
-                  ? 'agentSettings.workItemCostLimit.confirmSave'
-                  : 'agentSettings.workItemCostLimit.reset')}
+                {t('agentSettings.workItemCostLimit.reset')}
               </button>
             ) : null}
           </div>
@@ -239,6 +244,17 @@ export function WorkItemAgentCostLimitBlock({
             </p>
           ) : null}
         </form>
+      ) : null}
+
+      {pending ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <button className="workbench-button-primary min-h-[44px] px-3" disabled={isSaving} onClick={onConfirmPending} type="button">
+            {t(isSaving ? 'agentSettings.saving' : 'agentSettings.workItemCostLimit.confirmSave')}
+          </button>
+          <button className="workbench-button-secondary min-h-[44px] px-3" disabled={isSaving} onClick={onDiscardPending} type="button">
+            {t('agentSettings.workItemCostLimit.discardPending')}
+          </button>
+        </div>
       ) : null}
 
       {feedback && feedbackMessage ? (
