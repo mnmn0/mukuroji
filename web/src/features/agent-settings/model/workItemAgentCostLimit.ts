@@ -3,7 +3,7 @@ import type {
   WorkItemAgentCostLimitGeneration,
   WorkItemAgentCostLimitResponse,
 } from '@mukuroji/contracts'
-import { readWorkItemCostLimitInput } from './workItemCostLimitInput'
+import { formatWorkItemCostLimitInput, readWorkItemCostLimitInput } from './workItemCostLimitInput'
 
 /** Spent cost against the limit that applies, for a caller who may see the Work Item's cost. */
 export type WorkItemAgentCostLimitAmountsView = {
@@ -84,19 +84,20 @@ export function readWorkItemAgentCostLimitDisplay(state: WorkItemAgentCostLimitR
 export type WorkItemAgentCostLimitEditBase = Pick<WorkItemAgentCostLimitResponse, 'revision' | 'workItemGeneration'>
 
 /**
- * Tells whether the limit was read for the Work Item whose detail is on display. The two are read
- * separately, so the limit may already be that of another Work Item created under the same ID. Both
- * halves must match, as the server compares them (ADR 0149).
+ * Tells whether the limit was read for one creation of a Work Item, such as the one whose detail is on
+ * display or the one an edit was started on. Each is read separately, so the limit may already be that of
+ * another Work Item created under the same ID. Both halves must match, as the server compares them
+ * (ADR 0149).
  *
- * @param displayed - Creation time and key of the Work Item on display.
+ * @param generation - Creation time and key of the Work Item.
  * @param state - The AI cost limit as the server returned it.
  * @returns Whether both belong to the same creation of the Work Item.
  */
-export function isWorkItemAgentCostLimitOfDisplayed(
-  displayed: WorkItemAgentCostLimitGeneration,
+export function isWorkItemAgentCostLimitOfGeneration(
+  generation: WorkItemAgentCostLimitGeneration,
   { workItemGeneration }: Pick<WorkItemAgentCostLimitResponse, 'workItemGeneration'>,
 ): boolean {
-  return displayed.createdAt === workItemGeneration.createdAt && displayed.key === workItemGeneration.key
+  return generation.createdAt === workItemGeneration.createdAt && generation.key === workItemGeneration.key
 }
 
 /**
@@ -127,6 +128,56 @@ export function createWorkItemAgentCostLimitChange(
   base: WorkItemAgentCostLimitEditBase,
 ): UpdateWorkItemAgentCostLimitRequest {
   return { expectedRevision: base.revision, expectedWorkItemGeneration: base.workItemGeneration, limitMicroUsd }
+}
+
+/** The amount a manager typed, with what the edit started from. */
+export type WorkItemAgentCostLimitDraft = {
+  /**
+   * Limit revision and Work Item creation the edit started from. They are kept through the periodic
+   * reads, so the save is refused when either changed while the manager was typing.
+   */
+  base: WorkItemAgentCostLimitEditBase
+  /** USD amount as typed. */
+  value: string
+}
+
+/** What the editor of a Work Item's own limit holds. */
+export type WorkItemAgentCostLimitEdit = {
+  /** USD amount in the input: the typed one, or the Work Item's own limit. */
+  value: string
+  /** What a save sends back; undefined before the first read. */
+  base?: WorkItemAgentCostLimitEditBase
+  /** Save of the amount, or undefined when it is blank or not valid. */
+  request?: UpdateWorkItemAgentCostLimitRequest
+  /** Whether the amount is valid and differs from the Work Item's own limit. */
+  canSave: boolean
+  /** Whether the typed amount was dropped because the Work Item it was typed for was created again. */
+  draftDiscarded: boolean
+}
+
+/**
+ * Decides what the editor holds. An amount typed for a Work Item that was deleted and created again under
+ * the same ID is dropped, since a save from its base is always refused; the next edit starts from the
+ * limit of the Work Item there is now. A save in flight keeps its amount until it is reported.
+ *
+ * @param draft - The amount typed, if any.
+ * @param state - The AI cost limit as last read, if it was.
+ * @param isSaving - Whether a save is in flight.
+ * @returns What the editor holds.
+ */
+export function readWorkItemAgentCostLimitEdit(
+  draft: WorkItemAgentCostLimitDraft | undefined,
+  state: WorkItemAgentCostLimitResponse | undefined,
+  isSaving: boolean,
+): WorkItemAgentCostLimitEdit {
+  const draftDiscarded = draft !== undefined && state !== undefined && !isSaving
+    && !isWorkItemAgentCostLimitOfGeneration(draft.base.workItemGeneration, state)
+  const kept = draftDiscarded ? undefined : draft
+  const ownLimitMicroUsd = state?.amounts?.workItemLimitMicroUsd
+  const value = kept?.value ?? (ownLimitMicroUsd === undefined ? '' : formatWorkItemCostLimitInput(ownLimitMicroUsd))
+  const base = kept?.base ?? state
+  const request = base && createWorkItemAgentCostLimitRequest(value, base)
+  return { value, base, request, canSave: request !== undefined && request.limitMicroUsd !== ownLimitMicroUsd, draftDiscarded }
 }
 
 /**

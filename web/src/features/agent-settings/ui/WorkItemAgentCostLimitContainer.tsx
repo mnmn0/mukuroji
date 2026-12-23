@@ -3,12 +3,11 @@ import { useState } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
 import {
   createWorkItemAgentCostLimitChange,
-  createWorkItemAgentCostLimitRequest,
-  isWorkItemAgentCostLimitOfDisplayed,
+  isWorkItemAgentCostLimitOfGeneration,
   readWorkItemAgentCostLimitDisplay,
-  type WorkItemAgentCostLimitEditBase,
+  readWorkItemAgentCostLimitEdit,
+  type WorkItemAgentCostLimitDraft,
 } from '../model/workItemAgentCostLimit'
-import { formatWorkItemCostLimitInput } from '../model/workItemCostLimitInput'
 import {
   keepsWorkItemAgentCostLimitDraft,
   useSaveWorkItemAgentCostLimit,
@@ -34,17 +33,6 @@ export type WorkItemAgentCostLimitContainerProps = {
   locale: Locale
 }
 
-/** The amount a manager typed, with what the edit started from. */
-type WorkItemAgentCostLimitDraftState = {
-  /**
-   * Limit revision and Work Item creation the edit started from. They are kept through the periodic
-   * reads, so the save is refused when either changed while the manager was typing.
-   */
-  base: WorkItemAgentCostLimitEditBase
-  /** USD amount as typed. */
-  value: string
-}
-
 /**
  * Connects the Work Item AI cost limit block to its query and save.
  *
@@ -58,15 +46,11 @@ export function WorkItemAgentCostLimitContainer({
   teamId,
   workItemId,
 }: WorkItemAgentCostLimitContainerProps) {
-  const [draftState, setDraftState] = useState<WorkItemAgentCostLimitDraftState>()
+  const [draft, setDraft] = useState<WorkItemAgentCostLimitDraft>()
   const query = useWorkItemAgentCostLimit(accessToken, teamId, workItemId)
   const saving = useSaveWorkItemAgentCostLimit({ accessToken, refreshLimit: query.refresh, teamId, workItemId })
   const state = query.data
-  const display = state ? readWorkItemAgentCostLimitDisplay(state) : undefined
-  const ownLimitMicroUsd = display && display.kind !== 'hidden' ? display.ownLimitMicroUsd : undefined
-  const draft = draftState?.value ?? (ownLimitMicroUsd === undefined ? '' : formatWorkItemCostLimitInput(ownLimitMicroUsd))
-  const base = draftState?.base ?? state
-  const request = base && createWorkItemAgentCostLimitRequest(draft, base)
+  const { base, canSave, draftDiscarded, request, value } = readWorkItemAgentCostLimitEdit(draft, state, saving.isSaving)
 
   /**
    * Waits for a save and, unless it stays pending or failed for a reason the manager can retry as typed,
@@ -80,33 +64,37 @@ export function WorkItemAgentCostLimitContainer({
    */
   const finish = (saved: Promise<WorkItemAgentCostLimitSaveResult | undefined>) => {
     void saved.then((result) => {
-      if (result && !result.pending && !keepsWorkItemAgentCostLimitDraft(result.feedback)) setDraftState(undefined)
+      if (result && !result.pending && !keepsWorkItemAgentCostLimitDraft(result.feedback)) setDraft(undefined)
     })
   }
 
   return (
     <WorkItemAgentCostLimitBlock
-      canSave={request !== undefined && request.limitMicroUsd !== ownLimitMicroUsd}
-      display={display}
-      draft={draft}
+      canSave={canSave}
+      display={state && readWorkItemAgentCostLimitDisplay(state)}
+      draft={value}
+      draftDiscarded={draftDiscarded}
       feedback={saving.feedback}
-      invalid={draft.trim() !== '' && request === undefined}
+      invalid={value.trim() !== '' && request === undefined}
       isSaving={saving.isSaving}
       loadFailure={readWorkItemAgentCostLimitLoadFailure(query.error, saving.feedback?.kind === 'scope-archived')}
       locale={locale}
       onConfirmPending={() => finish(saving.confirmPending())}
       onDiscardPending={() => {
         saving.discardPending()
-        setDraftState(undefined)
+        setDraft(undefined)
       }}
-      onDraftChange={(value) => {
+      onDraftChange={(typed) => {
         if (!base) return
         // The archive keeps refusing whatever amount is typed, so its explanation stays until the next save.
         if (saving.feedback?.kind !== 'scope-archived') saving.clearFeedback()
-        setDraftState({ base: { revision: base.revision, workItemGeneration: base.workItemGeneration }, value })
+        setDraft({ base: { revision: base.revision, workItemGeneration: base.workItemGeneration }, value: typed })
       }}
       onReset={() => {
-        if (base) finish(saving.save(createWorkItemAgentCostLimitChange(null, base)))
+        if (!base) return
+        // A save in flight shows the typed amount, so one that was dropped must not come back with it.
+        if (draftDiscarded) setDraft(undefined)
+        finish(saving.save(createWorkItemAgentCostLimitChange(null, base)))
       }}
       onRetry={() => {
         void query.refresh()
@@ -115,7 +103,7 @@ export function WorkItemAgentCostLimitContainer({
         if (request) finish(saving.save(request))
       }}
       pending={saving.pending}
-      workItemReplaced={state !== undefined && !isWorkItemAgentCostLimitOfDisplayed(displayedWorkItem, state)}
+      workItemReplaced={state !== undefined && !isWorkItemAgentCostLimitOfGeneration(displayedWorkItem, state)}
     />
   )
 }

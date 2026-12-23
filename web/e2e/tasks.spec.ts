@@ -11928,6 +11928,40 @@ test.describe('authenticated task page', () => {
     await expect(costLimit).toContainText('上限 $60.00')
   })
 
+  test('Issue #935: 閉じる前に始まった読み直しが期限で終わっても、開き直したあとに読んだ値を失敗にしない', async ({ page }) => {
+    await mockAgentCostLimit(page, { revision: 1, ownLimitMicroUsd: 50_000_000 })
+    let stallNextRead = false
+    let stalledReads = 0
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (stallNextRead && route.request().method() === 'GET') {
+        stallNextRead = false
+        stalledReads += 1
+        return
+      }
+      await route.fallback()
+    })
+    await page.clock.install()
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    await expect(costLimit).toContainText('上限 $50.00')
+    stallNextRead = true
+    await page.clock.runFor(30_000)
+    await expect.poll(() => stalledReads).toBe(1)
+    await page.getByTestId('task-detail-close').click()
+    await expect(costLimit).toHaveCount(0)
+    await page.getByTestId('task-open-detail-wireframe').click()
+    await costLimit.getByLabel('この Work Item だけの上限(USD)').fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(costLimit).toContainText('上限 $60.00')
+    const aborted = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/agent-cost-limit'))
+    await page.clock.runFor(30_000)
+    await aborted
+    await page.clock.runFor(1_000)
+    await expect(costLimit.getByText('AI 費用の上限を読み込めませんでした。')).toHaveCount(0)
+    await expect(costLimit).toContainText('上限 $60.00')
+  })
+
   test('Issue #935: Run 欄を開いたままでも、AI 費用が上限に届いたことを読み直して示す', async ({ page }) => {
     let spentMicroUsd = 18_750_000
     await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
@@ -12037,6 +12071,44 @@ test.describe('authenticated task page', () => {
     await expect(input).toHaveCount(0)
     await expect(costLimit.getByRole('button')).toHaveCount(0)
     expect(saves).toEqual([])
+  })
+
+  test('Issue #935: 詳細も作り直された Work Item に替わったら、前の Work Item に入力した額を保存させず、入力し直した額を保存する', async ({ page }) => {
+    const successor = { createdAt: '2026-06-02T00:00:00.000Z' }
+    const mock = await mockAgentCostLimit(page)
+    await page.clock.install()
+    const detailUrl = /\/api\/teams\/core-team\/issues\/wireframe$/
+    const detailResponse = page.waitForResponse(detailUrl)
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const detail: { /** Work Item as the page first shows it. */ issue: TeamIssue } = await (await detailResponse).json()
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    const save = costLimit.getByRole('button', { name: '上限を保存' })
+    await expect(costLimit).toContainText('費用 $18.75 / 上限 $20.00')
+    await input.fill('60')
+    // The Work Item is created again under the open form; the limit is read before the detail.
+    mock.workItemGeneration = successor
+    await page.clock.runFor(30_000)
+    await expect(costLimit).toContainText('ページを再読み込みしてください。')
+    await expect(input).toHaveCount(0)
+    await page.route(detailUrl, (route) => route.fulfill({ json: { ...detail, issue: { ...detail.issue, ...successor } } }))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+
+    await expect(costLimit.getByRole('status')).toHaveText(
+      'この Work Item は削除されて同じ ID で作り直されたため、入力した額を取り消しました。表示中の上限を確かめて、必要なら入力し直してください。',
+    )
+    await expect(input).toHaveValue('')
+    await expect(save).toBeDisabled()
+    expect(mock.saves).toEqual([])
+
+    await input.fill('70')
+    await expect(costLimit.getByRole('status')).toHaveCount(0)
+    await save.click()
+    await expect(costLimit).toContainText('上限 $70.00')
+    expect(mock.saves.map(({ body }) => body)).toEqual([
+      { expectedRevision: 0, expectedWorkItemGeneration: successor, limitMicroUsd: 70_000_000 },
+    ])
   })
 
   test('Issue #935: key がなくても作成時刻が違う Work Item には、上限の保存を適用しない', async ({ page }) => {

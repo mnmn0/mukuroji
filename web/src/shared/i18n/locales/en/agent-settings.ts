@@ -45,6 +45,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.discardPending': 'Discard and edit again',
   'agentSettings.workItemCostLimit.reset': 'Use the Team limit',
   'agentSettings.workItemCostLimit.workItemReplaced': 'This AI cost limit belongs to another Work Item that was created under the same ID, not to the one shown on this page, so it cannot be changed here. Reload the page.',
+  'agentSettings.workItemCostLimit.draftDiscarded': 'This Work Item was deleted and created again under the same ID, so the amount you typed was discarded. Check the limit shown and type it again if needed.',
   'agentSettings.workItemCostLimit.saved': 'The AI cost limit was saved.',
   'agentSettings.workItemCostLimit.savedThenChanged': 'This save was applied, but the limit has been changed since, possibly by someone else. Check the current limit and change it if needed.',
   'agentSettings.workItemCostLimit.savedToReplaced': 'This save was applied to the earlier Work Item, which has since been deleted. If the Work Item was created again under the same ID, it keeps the limit set for this ID unless it was changed since. Check the current limit and change it if needed.',

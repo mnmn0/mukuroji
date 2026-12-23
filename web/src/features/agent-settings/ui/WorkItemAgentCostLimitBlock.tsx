@@ -18,6 +18,11 @@ export type WorkItemAgentCostLimitBlockProps = {
   locale: Locale
   /** The Work Item's own limit in USD as the manager typed it. */
   draft: string
+  /**
+   * Whether an amount typed earlier was dropped because the Work Item was deleted and created again under
+   * the same ID. The editor then holds the limit shown.
+   */
+  draftDiscarded: boolean
   /** Whether the typed amount cannot be saved. */
   invalid: boolean
   /** Whether the typed amount is valid and differs from the saved one. */
@@ -86,6 +91,7 @@ export function WorkItemAgentCostLimitBlock({
   canSave,
   display,
   draft,
+  draftDiscarded,
   feedback,
   invalid,
   isSaving,
@@ -225,6 +231,16 @@ export function WorkItemAgentCostLimitBlock({
       {withholdsEditing ? (
         <p className="text-xs font-semibold leading-5 text-[var(--workbench-text)]" data-testid="work-item-agent-cost-limit-replaced">
           {t('agentSettings.workItemCostLimit.workItemReplaced')}
+        </p>
+      ) : null}
+
+      {showInput && draftDiscarded ? (
+        <p
+          className="text-xs font-semibold leading-5 text-[var(--workbench-text)]"
+          data-testid="work-item-agent-cost-limit-draft-discarded"
+          role="status"
+        >
+          {t('agentSettings.workItemCostLimit.draftDiscarded')}
         </p>
       ) : null}
 

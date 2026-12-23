@@ -25,6 +25,7 @@ const meta = {
   args: {
     canSave: false,
     draft: '',
+    draftDiscarded: false,
     invalid: false,
     isSaving: false,
     locale: 'en',
@@ -107,6 +108,21 @@ export const ManagerWorkItemReplaced: Story = {
     await expect(canvas.getByTestId('work-item-agent-cost-limit-replaced')).toHaveTextContent('Reload the page.')
     await expect(canvas.queryByRole('textbox')).toBeNull()
     await expect(canvas.queryByRole('button')).toBeNull()
+  },
+}
+
+/** The Work Item was created again while a manager typed, so the amount was dropped and the editor starts over. */
+export const ManagerDraftDiscarded: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '50',
+    draftDiscarded: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('status')).toHaveTextContent('the amount you typed was discarded')
+    await expect(canvas.getByRole('textbox')).toHaveValue('50')
+    await expect(canvas.getByRole('button', { name: 'Save limit' })).toBeDisabled()
   },
 }
 

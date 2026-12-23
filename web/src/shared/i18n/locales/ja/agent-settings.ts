@@ -45,6 +45,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.discardPending': '確かめずに編集し直す',
   'agentSettings.workItemCostLimit.reset': 'Team の上限に戻す',
   'agentSettings.workItemCostLimit.workItemReplaced': 'この AI 費用の上限は、同じ ID で作り直された別の Work Item のもので、この画面に表示中の Work Item のものではないため、ここでは変更できません。ページを再読み込みしてください。',
+  'agentSettings.workItemCostLimit.draftDiscarded': 'この Work Item は削除されて同じ ID で作り直されたため、入力した額を取り消しました。表示中の上限を確かめて、必要なら入力し直してください。',
   'agentSettings.workItemCostLimit.saved': 'AI 費用の上限を保存しました。',
   'agentSettings.workItemCostLimit.savedThenChanged': 'この保存は済みましたが、そのあとに上限が変更されています（別の人の変更かもしれません）。現在の上限を確かめて、必要なら変更してください。',
   'agentSettings.workItemCostLimit.savedToReplaced': 'この保存は、削除される前の Work Item に適用されました。同じ ID で作り直された Work Item があれば、この ID に決めた上限は、そのあとに変更されていないかぎり引き継がれています。現在の上限を確かめて、必要なら変更してください。',

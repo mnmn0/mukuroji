@@ -12,8 +12,9 @@ import {
   createWorkItemAgentCostLimitChange,
   createWorkItemAgentCostLimitRequest,
   isWorkItemAgentCostLimitChangedSinceSave,
-  isWorkItemAgentCostLimitOfDisplayed,
+  isWorkItemAgentCostLimitOfGeneration,
   readWorkItemAgentCostLimitDisplay,
+  readWorkItemAgentCostLimitEdit,
 } from '../src/features/agent-settings/model/workItemAgentCostLimit'
 import { formatWorkItemCostLimitInput } from '../src/features/agent-settings/model/workItemCostLimitInput'
 import {
@@ -23,7 +24,7 @@ import {
 } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
 import {
   createLatestWorkItemAgentCostLimitRefresh,
-  createWorkItemAgentCostLimitReader,
+  readLatestWorkItemAgentCostLimit,
   readWorkItemAgentCostLimitLoadFailure,
 } from '../src/features/agent-settings/queries/useWorkItemAgentCostLimit'
 import {
@@ -68,6 +69,7 @@ function renderBlock(
       canSave={false}
       display={readWorkItemAgentCostLimitDisplay(state)}
       draft={draft}
+      draftDiscarded={false}
       feedback={feedback}
       invalid={false}
       isSaving={false}
@@ -324,7 +326,6 @@ describe('Work Item AI cost limit read deadline', () => {
     }
     globalThis.fetch = fakeFetch
     jest.useFakeTimers()
-    const read = createWorkItemAgentCostLimitReader()
     let loadError: unknown
     let settled = false
     const sent = sendWorkItemAgentCostLimitSave({
@@ -332,7 +333,7 @@ describe('Work Item AI cost limit read deadline', () => {
       context: { correlationId: 'correlation-1', idempotencyKey: 'idempotency-1' },
     }, {
       accessToken: 'token',
-      refreshLimit: createLatestWorkItemAgentCostLimitRefresh(() => read('token', 'team-platform', 'work-item-42').catch((error: unknown) => {
+      refreshLimit: createLatestWorkItemAgentCostLimitRefresh(() => readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42').catch((error: unknown) => {
         loadError = error
       })),
       teamId: 'team-platform',
@@ -377,34 +378,110 @@ describe('Work Item AI cost limit read deadline', () => {
     ])
     globalThis.fetch = fakeFetch
     jest.useFakeTimers()
-    const read = createWorkItemAgentCostLimitReader()
-    const stalled = read('token', 'team-platform', 'work-item-42')
+    const stalled = readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42')
     jest.advanceTimersByTime(10_000)
-    const later = read('token', 'team-platform', 'work-item-42')
+    const later = readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42')
     answers[1]?.(Response.json(workItemAgentCostLimitOwnLimitFixture))
     expect(await later).toEqual(workItemAgentCostLimitOwnLimitFixture)
     jest.advanceTimersByTime(20_000)
     expect(await stalled).toEqual(workItemAgentCostLimitOwnLimitFixture)
 
     // The latest read fails for itself, and one for another access token does not stand in for it.
-    const latest = read('token', 'team-platform', 'work-item-42')
-    const refreshed = read('refreshed-token', 'team-platform', 'work-item-42')
+    const latest = readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42')
+    const refreshed = readLatestWorkItemAgentCostLimit('refreshed-token', 'team-platform', 'work-item-42')
     answers[3]?.(Response.json(workItemAgentCostLimitOwnLimitFixture))
     expect(await refreshed).toEqual(workItemAgentCostLimitOwnLimitFixture)
     jest.advanceTimersByTime(30_000)
     await expect(latest).rejects.toThrow()
+  })
+
+  test('ends a read left behind by a closed Work Item as the latest one, and still fails when that one failed', async () => {
+    /** What each request in turn is answered with; a request without an answer runs into its deadline. */
+    const answers = new Map<number, Response>()
+    let requests = 0
+    /**
+     * Answers a request with the response the test set for it, if any.
+     *
+     * @param _input - Requested URL or request.
+     * @param init - Request options.
+     * @returns The answer, or one that never arrives.
+     */
+    const fakeFetch: typeof fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+      requests += 1
+      return answers.get(requests) ?? neverAnswer(init)
+    }
+    globalThis.fetch = fakeFetch
+    jest.useFakeTimers()
+    // The periodic read stalls and the Work Item is closed; opened again, one read fails and the next succeeds.
+    const stalled = readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42')
+    jest.advanceTimersByTime(10_000)
+    answers.set(2, Response.json({ code: 'internal', message: 'Failed.' }, { status: 500 }))
+    await expect(readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42')).rejects.toThrow()
+    answers.set(3, Response.json(workItemAgentCostLimitOwnLimitFixture))
+    await readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42')
+    jest.advanceTimersByTime(20_000)
+    expect(await stalled).toEqual(workItemAgentCostLimitOwnLimitFixture)
+
+    // Nothing of those reads is left to stand in for a later one that fails.
+    const replaced = readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42')
+    const latest = readLatestWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42')
+    const outcomes = Promise.allSettled([replaced, latest])
+    jest.advanceTimersByTime(30_000)
+    expect((await outcomes).map(({ status }) => status)).toEqual(['rejected', 'rejected'])
+    expect(jest.getTimerCount()).toBe(0)
+  })
+})
+
+describe('Work Item AI cost limit typed for a Work Item created again', () => {
+  const successor = {
+    ...workItemAgentCostLimitOwnLimitFixture,
+    workItemGeneration: { ...workItemAgentCostLimitOwnLimitFixture.workItemGeneration, createdAt: '2027-01-01T00:00:00.000Z' },
+  }
+  const { revision, workItemGeneration: typedFor } = workItemAgentCostLimitOwnLimitFixture
+  const draft = { base: { revision, workItemGeneration: typedFor }, value: '60' }
+
+  test('keeps the amount and what it was started from while the Work Item is the same', () => {
+    const later = { ...workItemAgentCostLimitOwnLimitFixture, revision: revision + 1 }
+    expect(readWorkItemAgentCostLimitEdit(draft, later, false)).toEqual({
+      value: '60', base: draft.base, request: createWorkItemAgentCostLimitChange(60_000_000, draft.base), canSave: true, draftDiscarded: false,
+    })
+  })
+
+  test('drops the amount instead of saving it from the earlier Work Item, and starts the next edit from the new one', () => {
+    const edit = readWorkItemAgentCostLimitEdit(draft, successor, false)
+    expect(edit).toMatchObject({ value: '50', canSave: false, draftDiscarded: true })
+    expect(edit.base?.workItemGeneration).toEqual(successor.workItemGeneration)
+    const retyped = { base: { revision: successor.revision, workItemGeneration: successor.workItemGeneration }, value: '60' }
+    expect(readWorkItemAgentCostLimitEdit(retyped, successor, false)).toMatchObject({
+      request: createWorkItemAgentCostLimitChange(60_000_000, retyped.base), canSave: true, draftDiscarded: false,
+    })
+  })
+
+  test('holds the amount of a save in flight', () => {
+    expect(readWorkItemAgentCostLimitEdit(draft, successor, true)).toMatchObject({ value: '60', base: draft.base, draftDiscarded: false })
+  })
+
+  test('tells the manager beside the editor, and not over a pending save or another Work Item', () => {
+    const message = t('agentSettings.workItemCostLimit.draftDiscarded')
+    expect(renderBlock(successor, '50', undefined, 'en', { draftDiscarded: true })).toContain(message)
+    expect(renderBlock(successor, '50', undefined, 'en', { draftDiscarded: true, workItemReplaced: true })).not.toContain(message)
+    const pending = createWorkItemAgentCostLimitChange(60_000_000, draft.base)
+    const html = renderBlock(successor, '50', { kind: 'error' }, 'en', { draftDiscarded: true, pending })
+    expect(html).not.toContain(message)
+    expect(html).toContain(t('agentSettings.workItemCostLimit.confirmSave'))
+    expect(html).toContain(t('agentSettings.workItemCostLimit.discardPending'))
   })
 })
 
 describe('Work Item AI cost limit of the Work Item on display', () => {
   test('matches only the same creation time and key', () => {
     const state = { workItemGeneration }
-    expect(isWorkItemAgentCostLimitOfDisplayed({ ...workItemGeneration }, state)).toBe(true)
-    expect(isWorkItemAgentCostLimitOfDisplayed({ ...workItemGeneration, key: 'PLAT-43' }, state)).toBe(false)
-    expect(isWorkItemAgentCostLimitOfDisplayed({ ...workItemGeneration, createdAt: '2026-12-02T00:00:00.000Z' }, state)).toBe(false)
+    expect(isWorkItemAgentCostLimitOfGeneration({ ...workItemGeneration }, state)).toBe(true)
+    expect(isWorkItemAgentCostLimitOfGeneration({ ...workItemGeneration, key: 'PLAT-43' }, state)).toBe(false)
+    expect(isWorkItemAgentCostLimitOfGeneration({ ...workItemGeneration, createdAt: '2026-12-02T00:00:00.000Z' }, state)).toBe(false)
     const { createdAt } = workItemGeneration
-    expect(isWorkItemAgentCostLimitOfDisplayed({ createdAt }, state)).toBe(false)
-    expect(isWorkItemAgentCostLimitOfDisplayed({ createdAt }, { workItemGeneration: { createdAt } })).toBe(true)
+    expect(isWorkItemAgentCostLimitOfGeneration({ createdAt }, state)).toBe(false)
+    expect(isWorkItemAgentCostLimitOfGeneration({ createdAt }, { workItemGeneration: { createdAt } })).toBe(true)
   })
 
   test('offers a manager no edit of the limit of a Work Item other than the one on display', () => {
