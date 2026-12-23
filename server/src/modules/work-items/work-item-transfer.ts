@@ -5,6 +5,7 @@ import {
   type CanonicalWorkItem,
   type CreateWorkItemInput,
   type CustomFieldValue,
+  type ExternalWorkItemOrigin,
   type WorkItemPriority,
   type WorkItemSchedule,
   type WorkItemScheduleCalendarPolicy,
@@ -14,6 +15,7 @@ import {
   normalizeWorkItemSchedule,
   WorkItemScheduleError,
 } from './domain/work-item-schedule'
+import { isStoredWorkItemOrigin } from './domain/work-item-origin'
 import {
   WORK_ITEM_IMPORT_CONTRIBUTORS_TARGET_FIELD,
   WORK_ITEM_IMPORT_STRUCTURE_TARGET_FIELDS,
@@ -73,6 +75,11 @@ export type WorkItemTransferPreviewRow = {
   errors: WorkItemTransferRowError[]
   /** 他の row を参照する構造の値です。構造の target field を mapping したときだけ持ちます。 */
   structure?: WorkItemImportRowStructure
+  /**
+   * External origin the row carries, such as a developer export row of another Team. Kept without
+   * a check: the importing credential cannot check text for a person (ADR 0148).
+   */
+  origin?: ExternalWorkItemOrigin
 }
 
 /** Import dry-run の集計と row-level report です。 */
@@ -121,8 +128,11 @@ export class WorkItemTransferError extends Error {
 export { WORK_ITEM_IMPORT_MAX_BYTES, WORK_ITEM_IMPORT_MAX_ROWS }
 
 const requiredTargetFields = ['title', 'assigneeUserId', 'schedule'] as const
+/** Target fields of a row's origin, which a developer export writes as `origin.kind` and `origin.channel`. */
+const originTargetFields = ['origin.kind', 'origin.channel'] as const
 const supportedTargetFields = new Set([
   ...requiredTargetFields,
+  ...originTargetFields,
   'description',
   'assignedProjectId',
   'workflowStatusId',
@@ -415,6 +425,7 @@ function mapImportRow(
   const structure = structureFields.size > 0
     ? readWorkItemImportRowStructure(row, read, structureFields, errors)
     : undefined
+  const origin = readImportOrigin(read('origin.kind'), read('origin.channel'), row, errors)
   const customFieldValues: Record<string, CustomFieldValue> = {}
 
   for (const [targetField] of mapping) {
@@ -432,6 +443,7 @@ function mapImportRow(
     row,
     errors,
     ...(structure ? { structure } : {}),
+    ...(origin ? { origin } : {}),
     input: {
       title,
       assigneeUserId,
@@ -445,6 +457,36 @@ function mapImportRow(
       ...(Object.keys(customFieldValues).length > 0 ? { customFieldValues } : {}),
     },
   }
+}
+
+/**
+ * Reads the origin of one import row. A row without an origin, or with `member`, was written by a
+ * member; an external origin keeps its kind and channel and drops any check, because only a person
+ * reading the text in this Workspace can check it (ADR 0148).
+ *
+ * @param kind - Mapped `origin.kind` value.
+ * @param channel - Mapped `origin.channel` value.
+ * @param row - One-based source row.
+ * @param errors - Row errors to add to.
+ * @returns The external origin, or `undefined` for a member-written row or an invalid origin.
+ */
+function readImportOrigin(
+  kind: unknown,
+  channel: unknown,
+  row: number,
+  errors: WorkItemTransferRowError[],
+): ExternalWorkItemOrigin | undefined {
+  if (kind === undefined && channel === undefined) return undefined
+  if (kind === 'member' && channel === undefined) return undefined
+  const candidate = { kind, channel }
+  if (isStoredWorkItemOrigin(candidate)) return { kind: candidate.kind, channel: candidate.channel }
+  errors.push({
+    row,
+    field: 'origin',
+    code: 'InvalidWorkItemOrigin',
+    message: 'origin.kind must be member, external-request, or imported, and an external origin needs a known origin.channel.',
+  })
+  return undefined
 }
 
 /** Structure target fields, whose text values are trimmed when read. */

@@ -55,7 +55,7 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
    runtime policy、claim の fence はそのまま効き、dispatch のための例外は作らない。
 2. dispatch row は AgentRunsTable の Team partition（`<directoryId>#team#<teamId>`）に置く。sort key は
    `agent-dispatch#<dispatchId>`、`entityType = agent-dispatch`。field は `schemaVersion`・`workspaceId`・`teamId`・
-   `dispatchId`・`workItemId`・`workItemKey`（あれば）・`memberId`・`repositoryId`・`installationId`・`repository`・
+   `dispatchId`・`workItemId`・`workItemKey`（あれば）・`workItemCreatedAt`（予約で読んだ Work Item の作成時刻）・`memberId`・`repositoryId`・`installationId`・`repository`・
    `state`（`sending` / `dispatched` / `failed` / `exchanged`）・`createdAt`・`exchangeDeadline`（作成から 30 分）。
    `dispatchId` は `dsp_` に、Workspace・Team・Work Item・member・Idempotency-Key の SHA-256 の先頭 32 桁（16 進）を続ける。
    行は作成から 1 日で DynamoDB TTL が消す。TTL 属性は AgentRunsTable にすでにある `usageExpiresAt`（ADR 0061）を使う。
@@ -87,7 +87,11 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
      `work-items.write` から導く Project の member 権限（Project の Work Item はその Project、Project のない Work Item は Team の
      `teams.write` か Team のどれかの Project）と同じ条件で判定する。予約の transaction は、Project のない Work Item でも
      認可に使った Project の member 行（Enterprise の権限なら CONTROL の版）を条件に入れ、commit 前に外された権限では送らない。
-   - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId }`、`Idempotency-Key` 必須。
+   - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId, expectedCreatedAt, expectedKey }`、
+     `Idempotency-Key` 必須。`expectedCreatedAt`・`expectedKey`（key のない Work Item は `null`）は assignee の画面が表示している
+     Work Item の作成時刻と key で、server が読んだ Work Item と違えば（画面を開いた後に同じ ID で作り直されていれば）
+     `409 AgentDispatchWorkItemChanged` で断り、予約しない。担当者が見ていない Work Item を渡さないためで、予約の transaction は
+     読んだ作成時刻と key で fence するので、判定から commit までに作り直されても同じである。
      Work Item の member 権限を求め、同じ判定で断る（`409 AgentDispatchBlocked` と `blockedReason`）。応答は `201`
      `{ dispatch: { dispatchId, repository, state, createdAt }, actionsUrl }`。
    Enterprise の権限は `work-items.read` / `work-items.write`。Software factory を外した deploy では既存の gate が `503` で断る。
@@ -155,6 +159,71 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
 9. Agent Run の整合性検査は 2 種類の行を `agent-dispatch` / `agent-dispatch-claim` として見分け、件数 `dispatches` に数え、
    内容は検査しない（Agent settings と同じ扱い）。tenant の export と削除は、行の `workspaceId` で AgentRunsTable の他の行と
    同じように見つける。
+10. 交換（PR 2）は Cognito も API key も使わない公開 endpoint で、要求全体を信頼しない。
+    - OIDC token は server が手元で検証する。署名は RS256 だけを受け付け、鍵は
+      `https://token.actions.githubusercontent.com/.well-known/jwks` から読んで 1 時間使い回す。知らない `kid` の token が来たら
+      読み直すが、読み直しは 1 分に 1 回まで、1 回 5 秒で打ち切る。読み直しに失敗しても、前に読めた鍵は使い続ける。ただし最後に
+      読めてから 1 日を過ぎた鍵は使わず、`503` で断る（GitHub が外した鍵は、読み直せない間も 1 日で効かなくなる）。`iss` は完全一致、`aud` は deploy の正規 origin
+      （`WEB_APP_ORIGINS` の先頭。PR 1 が `client_payload` の `origin` に入れる値）で、origin がない deploy はすべて `503` で断る。
+      `exp`・`nbf`・`iat` は 30 秒のずれを許す。`repository_id`・`repository`・`event_name`・`run_id`・`actor` がない token は断る。
+    - dispatch は deploy の Workspace（`MUKUROJI_WORKSPACE_DIRECTORY_ID`）の、body の `teamId` の Team partition だけで探す。
+      token が不正、dispatch がない、`repository_id` が dispatch の repository でない、`event_name` が `repository_dispatch`
+      でない、`dispatched` でない、`exchangeDeadline` を過ぎた、のどれも同じ `401 AgentTokenExchangeRejected` にし、どれに当たった
+      かは server の log にだけ書く。endpoint から dispatch の有無を探れないようにするためである。body の形が壊れていれば、
+      token が正しいときだけ `400 InvalidAgentTokenExchange` にする。body は 1 KiB まで（超えれば `413`）。
+    - dispatch は「`dispatched` で `exchangeDeadline` が今より後」を条件に `exchanged` にし、`exchangedAt` を書く。今の時刻は
+      書く前に取るので、期限の直前に読んだ交換が期限を過ぎてから table に届くことがある。その間に別の dispatch が切れた claim を
+      取っていれば、両方の repository に key が渡りうる。そこで同じ transaction で、claim row が今もこの dispatch
+      （`dispatchId` と `expiresAt`）を指すことも条件にする。同じ transaction で audit event `agent-run.dispatch-exchanged` を書く。actor は service `github-actions:<repositoryId>` で、
+      `metadata` に token の `run_id`・`repository`・`actor` を持つ。
+    - claim row は残し、`expiresAt` で切れるのを待つ。交換から agent の `start_task` までの間は Agent Run の claim がまだないので、
+      残した claim がその間の 2 件目の dispatch を止め、`start_task` の後は Run の claim が引き継ぐ。
+    - 消費の後で、dispatcher が今も Workspace の有効な member であること、今も Work Item の assignee であること、今も個人 API key
+      を発行できること（Web の `POST /api/developer/me/api-keys` と同じく、Workspace での `work-items.write` と Workspace の policy）
+      を確かめる。どれかが外れれば `403 AgentTokenExchangeForbidden` と `reason`（`member-inactive` / `not-assignee` /
+      `personal-credentials-disabled`。contract の `AGENT_RUN_DISPATCH_EXCHANGE_FORBIDDEN_REASONS`）を返す。dispatch は
+      `exchanged` のまま戻さず、member は claim が切れてから渡し直す。
+    - repository は予約した Work Item の世代（作成時刻と key、ADR 0149）に対して選ばれたので、予約に Work Item の作成時刻も
+      記録し、交換で読んだ Work Item の世代と比べる。予約の後に削除され同じ ID で作り直された Work Item は、担当者が同じでも
+      `not-assignee` として key を渡さない。repository は予約したときの Project の候補から選ぶので、予約に Work Item の
+      Project（`workItemProjectId`、なければ省く）も記録し、交換で読んだ Project と違えば（移った・なくなった・付いた）同じく
+      `not-assignee` にする。
+    - 交換の後の変更は、agent の着手で止める。交換の応答は Work Item の作成時刻と、key の書き込みを fence した revision を
+      返す。workflow 例の agent は `get_task` に交換の作成時刻と key（`expectedCreatedAt`・`expectedKey`）を渡し、MCP はその ID の
+      Work Item が違えば中身を返さずに `conflict` にするので、作り直された別の Work Item の本文や受け入れ条件は agent に渡らない。agent はそのとき着手せずに止まる。同じなら `start_task` に交換の revision
+      （`expectedRevision`）と作成時刻・key（`expectedCreatedAt`・`expectedKey`、key がなければ `null`）を渡す。着手の transaction は読んだ revision と世代で
+      fence されるので、交換の後に Project の移動などで revision が進めば、また同じ ID で作り直されていれば `conflict` で
+      着手しない。着手を断られた agent は `report_progress` を呼ばず job の log に理由を出して止まる（Run のない報告は今の
+      Work Item を読み直して書くので、作り直された別の Work Item に古い依頼の報告を残さない）。MCP は交換で読んだ Project に絞られる。
+      交換で Project のなかった Work Item では MCP は Project に絞られないので、agent は `get_task` に交換の Project
+      （`expectedProjectId`、なければ `null`）も渡し、MCP は交換の後で別の Project へ移ったタスクの中身を返さずに `conflict` にする。
+      関連 Document や質問の続きを読む tool は渡したときの Project を受け取らないので、workflow 例の agent は `start_task` が通るまでそれらを呼ばない。
+      着手できた agent だけが Run ID を checkout の外（job の `$RUNNER_TEMP`、`--add-dir` で agent に書かせる）の印の file に書き、workflow 例の最後の step はそれがなければ job を失敗にする（着手しないまま正常に終わった job も緑にしない。repository の file や `git clean` は判定に混ざらない）。この step は agent の step が失敗したときも動き（準備の step で止まった job では動かない）、印がないときは着手後に印を書けず止まった場合もあるので、また着手した後で agent の step が失敗したときも、渡し直す前に Mukuroji で Work Item の状態を確かめるよう案内する。
+    - key の `api-key.created` の audit event は、交換の `agent-run.dispatch-exchanged` と同じ correlation ID を持つ。
+    - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
+      Workspace の policy、Work Item の revision と世代（作成時刻と key。ADR 0149）、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。
+      role の変更も version を進めるので、資格を読んだ後の変更はすべて書き込みを止める）、発行資格を決めた Enterprise の
+      CONTROL・OrgUnit の revision（従来の Workspace role で決まる member でも、読んだ後に Enterprise の割り当てが足されれば資格が変わるので付ける）、
+      消費で確かめたのと同じ claim row の条件（今もこの dispatch の `dispatchId` と `expiresAt` を指す）である。claim を付けるのは、
+      消費が期限の直前で、確かめる間に予約の期限が過ぎて後の予約が claim を取ったとき、先の repository に key が渡らないようにする
+      ためである。claim の条件で負けたときは、消費で claim を失ったときと同じ `401 AgentTokenExchangeRejected` にする。policy 以外は別 module の table の行なので、それぞれの module が作った条件を
+      Developer Platform の書き込みに渡す（予約の transaction で Developer Platform の policy の条件を使うのと同じ向きの借り方）。
+      Developer Platform の port は SDK の型を持たない条件（table・key・式・値）で受け、DynamoDB の store が `ConditionCheck`
+      にする。担当を外して戻した場合も revision が進むので、どれかが変わっていれば key は書かれない。条件で負けたら確認を
+      やり直して、外れた理由（`member-inactive` / `not-assignee` / `personal-credentials-disabled`）を返す。確認が通っても
+      Work Item の revision・世代が違えば `not-assignee` にし、何も変わっていなければ元のエラーを返す。key の書き込みより
+      後の変更は、交換が済んだ後の変更と同じ扱いになる。in-memory の store は他 module の条件を評価しない。
+    - sign-in の group（system administrator と、Enterprise の権限が対応づける directory group）は identity provider にあり、
+      table の行ではないので書き込みの条件にできない。key を書いた後で group を読み直し、変わっていれば発行資格を決め直す。
+      資格がなくなっていれば key を返さずに失効させ、その理由（`member-inactive` / `personal-credentials-disabled`）にする。
+      group や資格の読み直し自体が失敗したときも key を返さずに失効させ、`503` にする。どちらも secret を渡していない key を
+      残さないためで、後の渡し直しは新しい key を作るだけで前の key に触れない。読み直しより後の group の変更は、交換が済んだ
+      後の変更と同じ扱いになる。失効は一度だけ試み、失敗すれば log に書く。そのときも secret は応答に出ないので誰も使えないが、
+      key は 6 時間後に切れるまで active のまま一覧に残る。
+    - key の名前は `GitHub agent <Work Item key>`（key のない Work Item は `dispatchId`）。応答は `Cache-Control: no-store` で、
+      token は log にも audit にも書かない。
+    - Software factory を外した deploy では既存の gate が `503` で断り、GitHub App のない deploy は webhook と同じく `404` にする。
+      読み取り専用の保守中は credential を発行する書き込みなので断る（読み取り専用でも通す `POST` の一覧に載せない）。
 
 ## 検討した選択肢
 
@@ -217,5 +286,12 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   TTL の時刻ではなく行が実際に消えたことを確かめてから旧版の検査に戻す。まだ一度も deploy していないので、
   この切り戻しの手順は文書に書くだけにして、仕組みは足さない。
 - PR 1 は Public API と MCP の tool を変えないので `CHANGELOG.md` は更新しない。PR 2 の交換 endpoint は `/api/v1` の外に置き、
-  OIDC token で認証する。PR 3 で利用者ガイドを更新する。
-- 更新した文書: `docs/software-factory.md`、`docs/github-integration.md`、`docs/architecture.md`。
+  OIDC token で認証し、MCP からは呼ばないので、これも `CHANGELOG.md` を更新しない。PR 3 で利用者ガイドを更新する。
+- 交換は dispatch を消費してから key を発行する。key の発行は Developer Platform の別の書き込みで、同じ transaction に入れられない
+  ためである。消費の後で確認が外れたり、key の発行が一時的に失敗したりすると、dispatch は `exchanged` のまま credential を
+  渡さない。workflow は失敗し、member は claim が切れてから（dispatch の記録から最長 30 分）渡し直す。
+- 交換で発行した key は 6 時間で切れる。Run がそれより長く続くと、agent はその後 Public API を呼べない。
+- 更新した文書: `docs/software-factory.md`、`docs/github-integration.md`、`docs/architecture.md`（PR 1 と PR 2）。
+  PR 3 は `docs/guide/coding-agent.md` に手順を書き、workflow の例 `docs/examples/github-agent-workflow.yml` を足した。
+  利用者が repository に置く workflow は、`client_payload` の `origin` を workflow に書いた origin と照合し、`mcp.mjs` を
+  固定した version と SHA-256 で照合してから起動する。

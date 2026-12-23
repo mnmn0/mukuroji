@@ -8,7 +8,7 @@ import {
   artifactStatusRecordKeyPrefix,
   parseArtifactStatus,
 } from './adapter-out/dynamodb/agent-run-artifact-status-store'
-import { isArtifactRepositoryAllowed, isFinalArtifactStatus, readPullRequestArtifactReference } from './index'
+import { countUnrecognizedPullRequestArtifacts, isArtifactRepositoryAllowed, isFinalArtifactStatus, readPullRequestArtifactReference, type StoredAgentRunReport } from './index'
 
 test('recognizes GitHub pull requests and GitLab merge requests by URL only', () => {
   expect(readPullRequestArtifactReference('https://github.com/Org/Repo/pull/12')).toEqual({
@@ -32,13 +32,37 @@ test('recognizes GitHub pull requests and GitLab merge requests by URL only', ()
   }
 })
 
-test('an empty allowlist admits any repository, and only merged pull requests are final', () => {
+test('counts distinct reported pull request URLs that name no readable pull request', () => {
+  /**
+   * Builds a stored progress report that names pull request artifacts.
+   *
+   * @param urls - Pull request URLs the report names.
+   * @returns The stored report.
+   */
+  const report = (urls: string[]): StoredAgentRunReport => ({
+    schemaVersion: 1, runId: 'run', teamId: 'team', workItemId: 'item', sequence: 1, kind: 'progress', commentId: 'comment',
+    verifications: [], createdAt: '2026-11-26T00:00:00.000Z', directoryId: 'workspace', createdBy: 'member',
+    artifacts: urls.map((url) => ({ type: 'pull-request', url })),
+  })
+  expect(countUnrecognizedPullRequestArtifacts([
+    report(['https://bitbucket.org/org/repo/pull-requests/1', 'https://github.com/org/repo/pull/1']),
+    report(['https://bitbucket.org/org/repo/pull-requests/1', 'https://github.com/org/repo/issues/2']),
+  ])).toBe(2)
+  expect(countUnrecognizedPullRequestArtifacts([])).toBe(0)
+})
+
+test('an empty allowlist admits any repository, and only merged pull requests whose checks succeeded and review is approved are final', () => {
   expect(isArtifactRepositoryAllowed([], 'org/repo')).toBeTrue()
   expect(isArtifactRepositoryAllowed(['org/repo'], 'org/repo')).toBeTrue()
   expect(isArtifactRepositoryAllowed(['org/repo'], 'org/other')).toBeFalse()
   const base = { url: 'https://github.com/org/repo/pull/1', provider: 'github', repository: 'org/repo', number: 1, checkedAt: '2026-11-26T00:00:00.000Z' } as const
   const pull = { draft: false, headSha: 'a'.repeat(40), checks: 'success', review: 'none' } as const
-  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged' } })).toBeTrue()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', review: 'approved' } })).toBeTrue()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged' } })).toBeFalse()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', review: 'changes-requested' } })).toBeFalse()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', review: 'approved', checks: 'pending' } })).toBeFalse()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', review: 'approved', checks: 'failure' } })).toBeFalse()
+  expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'merged', review: 'approved', checks: 'none' } })).toBeFalse()
   expect(isFinalArtifactStatus({ ...base, verification: 'verified', pullRequest: { ...pull, state: 'closed' } })).toBeFalse()
   expect(isFinalArtifactStatus({ ...base, verification: 'unverified', unverifiedReason: 'unavailable' })).toBeFalse()
 })

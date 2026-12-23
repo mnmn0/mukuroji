@@ -259,6 +259,7 @@ test('saves Agent settings and reads them back', async ({ request }) => {
         allowTakeoverAfterLeaseExpiry: true,
         readyStatusIds: ['todo'],
         requireAcceptanceCriteria: false,
+        requireOriginReview: false,
         projectBriefs: {},
         fileFailedRunsToTriage: false,
         fileStalledRunsToTriage: false,

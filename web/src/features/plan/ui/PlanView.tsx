@@ -5,13 +5,14 @@ import type {
   WorkItemScheduleOperation,
   WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
 import {
   createBulkItemIdentity,
   updateBulkItemSelection,
   type BulkOperationSelection,
 } from '../../../bulk-operations/model/bulkOperation'
 import type { PlanBulkHandlers } from '../mutations/usePlanBulkEdit'
+import { PlanOutputButtons, type PlanViewUnsettled } from './PlanOutputButtons'
 import { BulkOperationToolbar, type BulkOperationProjectOption } from '../../../bulk-operations/ui/BulkOperationToolbar'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
@@ -41,6 +42,7 @@ import {
 import { TeamIssuesApiError } from '../../../issues/api/errors'
 import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
 import { planLayouts, type PlanLayout } from '../model/planCalendar'
+import { fillPlanText } from '../model/planExport'
 import { PlanCalendar } from './PlanCalendar'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
@@ -89,6 +91,8 @@ export type PlanViewProps = {
   includeCompleted: boolean
   /** Changes whether completed Work Items stay in the plan. */
   onIncludeCompletedChange: (includeCompleted: boolean) => void
+  /** Whether "Include completed" waits for the saved view to be read, as the filters do. */
+  includeCompletedDisabled?: boolean
   /** Opens one Work Item. */
   onOpenWorkItem: (workItem: CanonicalWorkItem) => void
   /** Starts a new Work Item in the scope; without it the create button is hidden. */
@@ -111,6 +115,27 @@ export type PlanViewProps = {
   onLayoutChange?: (layout: PlanLayout) => void
   /** Day the Workspace week starts on, for the calendar; Monday when omitted. */
   weekStartDay?: WorkspaceWeekStartDay
+  /** Saved views and filters, shown under the scope switch; none on a plan without views. */
+  viewControls?: ReactNode
+  /**
+   * Why the lines shown are the built-in view standing in for a saved view that could not be
+   * opened, when they are. Exports and printing wait for the saved view, so nothing leaves with
+   * lines it would hide.
+   */
+  viewUnsettled?: PlanViewUnsettled
+  /**
+   * Name of the view the lines come from, printed and drawn into the image title and given to the
+   * table files, so a reader can tell a filtered plan from the whole one; the built-in plan's name
+   * when omitted.
+   */
+  viewName?: string
+  /** Whether the view's filters were changed on the screen and not saved, which the output says. */
+  viewChanged?: boolean
+  /**
+   * Removes the view's filters; given while some filter is set, so an empty plan says that the
+   * filters hide its tasks and offers to clear them.
+   */
+  onClearFilters?: () => void
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
   today: string
   /** Translation function for the current locale. */
@@ -135,6 +160,7 @@ export function PlanView({
   plan,
   includeCompleted,
   onIncludeCompletedChange,
+  includeCompletedDisabled = false,
   onOpenWorkItem,
   onCreate,
   describeWorkItem,
@@ -143,6 +169,11 @@ export function PlanView({
   layout = 'timeline',
   onLayoutChange,
   weekStartDay = 1,
+  viewControls,
+  viewUnsettled,
+  viewName,
+  viewChanged = false,
+  onClearFilters,
   today,
   t,
 }: PlanViewProps) {
@@ -306,12 +337,21 @@ export function PlanView({
     else if (selectedProjectId) onScopeChange({ kind: 'project', teamId, projectId: selectedProjectId })
   }
 
+  // A saved view is named as one, so a reader can tell it from the built-in plan even when it was
+  // given the built-in plan's name.
+  const shownViewName = viewName === undefined ? t('plan.views.builtIn') : fillPlanText(t('plan.export.savedView'), { view: viewName })
+  const outputViewName = viewChanged ? fillPlanText(t('plan.export.viewChanged'), { view: shownViewName }) : shownViewName
+
   return (
-    <section className="grid gap-3" data-testid="plan" ref={sectionRef}>
+    <section className="grid gap-3" data-print-root="plan" data-testid="plan" ref={sectionRef}>
+      {/* The title names where the paper came from, so only the plan's own print, which waits for
+          the view and for schedule changes, carries it; a browser print of the page gets none. */}
+      {viewUnsettled ? null : <p className="hidden text-sm font-semibold" data-print-only="" data-testid="plan-print-title">{fillPlanText(t('plan.export.title'), { view: outputViewName, date: today })}</p>}
       <div className="flex flex-wrap items-center gap-3">
         {onScopeChange ? (
           <div
             aria-label={t('plan.scope.label')}
+            data-print-hidden=""
             className="inline-flex overflow-hidden rounded-[7px] border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)]"
             role="group"
           >
@@ -335,7 +375,7 @@ export function PlanView({
           </div>
         ) : null}
         {onScopeChange && scope.kind === 'project' ? (
-          <label className="flex items-center gap-2 text-sm" htmlFor={projectSelectId}>
+          <label className="flex items-center gap-2 text-sm" data-print-hidden="" htmlFor={projectSelectId}>
             <span className="sr-only">{t('plan.project.label')}</span>
             <select
               className="workbench-input min-h-[44px] px-2 text-sm"
@@ -353,6 +393,7 @@ export function PlanView({
         {onLayoutChange ? (
           <div
             aria-label={t('plan.layout.label')}
+            data-print-hidden=""
             className="inline-flex overflow-hidden rounded-[7px] border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)]"
             role="group"
           >
@@ -374,10 +415,11 @@ export function PlanView({
             ))}
           </div>
         ) : null}
-        <label className="flex min-h-[44px] items-center gap-2 text-sm">
+        <label className="flex min-h-[44px] items-center gap-2 text-sm" data-print-hidden="">
           <input
             checked={includeCompleted}
             data-testid="plan-include-completed"
+            disabled={includeCompletedDisabled}
             onChange={(event) => onIncludeCompletedChange(event.target.checked)}
             type="checkbox"
           />
@@ -387,6 +429,7 @@ export function PlanView({
         {onCreate ? (
           <button
             className="workbench-button-primary min-h-[44px] px-4 text-sm font-semibold"
+            data-print-hidden=""
             data-testid="plan-create"
             onClick={onCreate}
             type="button"
@@ -395,13 +438,14 @@ export function PlanView({
           </button>
         ) : null}
       </div>
+      {viewControls ? <div data-print-hidden="">{viewControls}</div> : null}
       {onScopeChange && projects.length === 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-no-projects">{t('plan.noProjects')}</p>
       ) : null}
       {plan.failedProjectCount > 0 ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-project-records-unavailable" role="status">
           <span>{t('plan.projectRecordsUnavailable').replace('{count}', String(plan.failedProjectCount))}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-print-hidden="" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -409,7 +453,7 @@ export function PlanView({
       {plan.hierarchyUnavailable ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-hierarchy-unavailable" role="status">
           <span>{t('plan.hierarchyUnavailable')}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-print-hidden="" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -427,12 +471,20 @@ export function PlanView({
         />
       ) : null}
       {layout === 'timeline' && scheduleChange && plan.rows.some((row) => row.planned) ? (
-        <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
+        <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-print-hidden="" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
       ) : null}
       {plan.annotationsLoading && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-annotations-loading" role="status">
           {t('plan.annotationsLoading')}
         </p>
+      ) : null}
+      {/*
+        Output waits for the WBS numbers, baselines and pending changes, so no file leaves them out,
+        and an image is drawn on the period of the current lines rather than the scale kept while
+        a bar is being changed.
+      */}
+      {layout === 'timeline' && !plan.isLoading && !plan.annotationsLoading && !plan.error && plan.rows.length > 0 ? (
+        <PlanOutputButtons changing={changing} viewName={outputViewName} {...(viewUnsettled ? { viewUnsettled } : {})} incomplete={plan.shownIncomplete} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
       ) : null}
       {/*
         The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope
@@ -441,7 +493,7 @@ export function PlanView({
         scope starts with no lines selected and only lines on the plan are sent.
       */}
       {bulkEdit ? (
-        <div className={layout === 'timeline' ? undefined : 'hidden'} data-testid="plan-bulk-toolbar">
+        <div className={layout === 'timeline' ? undefined : 'hidden'} data-print-hidden="" data-testid="plan-bulk-toolbar">
         <BulkOperationToolbar
           onApply={bulkEdit.handlers.apply}
           // Apply, retry, resume and undo all report here. The visit is the one this toolbar was
@@ -484,9 +536,14 @@ export function PlanView({
       ) : plan.isLoading ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-loading" role="status">{t('plan.loading')}</p>
       ) : plan.rows.length === 0 ? (
-        <p className="workbench-panel px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
-          {t('plan.empty')}
-        </p>
+        <div className="workbench-panel flex flex-wrap items-center gap-2 px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
+          <span>{t(onClearFilters ? 'plan.emptyFiltered' : 'plan.empty')}</span>
+          {onClearFilters ? (
+            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-testid="plan-empty-clear-filters" onClick={onClearFilters} type="button">
+              {t('plan.filters.clear')}
+            </button>
+          ) : null}
+        </div>
       ) : layout === 'calendar' ? (
         <PlanCalendar
           key={scopeKey}
@@ -500,11 +557,11 @@ export function PlanView({
           weekStartDay={weekStartDay}
         />
       ) : (
-        <div className="workbench-panel overflow-x-auto">
+        <div className="workbench-panel overflow-x-auto" data-print-overflow="">
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
             aria-hidden="true"
-            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14' : 'ps-3'}`}
+            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14 print:ps-3' : 'ps-3'}`}
           >
             <span>{t('plan.column.wbs')}</span>
             <span>{t('plan.column.title')}</span>
@@ -520,7 +577,7 @@ export function PlanView({
                 // The scope is part of the key, so a drag begun in another scope never carries over.
                 <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
                   {bulkSelectable ? (
-                    <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center">
+                    <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center" data-print-hidden="">
                       <input
                         aria-label={`${t('bulk.selectItem')}: ${row.workItem.title}`}
                         checked={selectedKeys.has(createBulkItemIdentity(row.workItem.teamId, row.workItem.id))}

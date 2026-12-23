@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(746)
-  expect(new Set(inventory).size).toBe(742)
+  expect(inventory).toHaveLength(751)
+  expect(new Set(inventory).size).toBe(747)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -216,6 +216,9 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/agent-policy')
   expect(inventory).toContain('GET /api/workspace/agent-defaults')
   expect(inventory).toContain('PUT /api/workspace/agent-defaults')
+  // A Work Item's own AI cost limit (#935, ADR 0149).
+  expect(inventory).toContain('GET /api/teams/:teamId/work-items/:workItemId/agent-cost-limit')
+  expect(inventory).toContain('PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit')
   expect(inventory).toContain('GET /api/developer/me/agent-connection')
   expect(inventory).toContain('POST /api/developer/me/api-keys')
   expect(inventory).toContain('POST /api/developer/me/api-keys/:apiKeyId/rotate')
@@ -270,6 +273,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   // Reported pull request status (#353, ADR 0103) is part of Software factory.
   expect(inventory).toContain('GET /api/teams/:teamId/work-items/:workItemId/artifact-statuses')
   expect(inventory).toContain('ALL /api/teams/:teamId/work-items/:workItemId/artifact-statuses')
+  expect(inventory).toContain('ALL /api/teams/:teamId/work-items/:workItemId/agent-cost-limit')
   expect(inventory).not.toContain('ALL /api/developer/me/api-keys/:apiKeyId/rotate')
   // Slack destinations (#399): the caller's own, a Team channel, and a Project channel.
   expect(inventory).toContain('PUT /api/notification-preferences/slack-destination')
@@ -294,6 +298,9 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
   // GitHub App webhook and the pull request review inbox (#775, ADR 0079).
   expect(inventory).toContain('POST /api/integrations/github/webhook')
+  // Exchange of a dispatch for the GitHub Actions agent's credential (ADR 0147), and its Software factory gate.
+  expect(inventory).toContain('POST /api/integrations/github/agent-token')
+  expect(inventory).toContain('ALL /api/integrations/github/agent-token')
   expect(inventory).toContain('GET /api/me/pull-requests')
   expect(inventory).toContain('PUT /api/me/github-login')
   expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
@@ -306,6 +313,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '82fb7a1799dbfa385c67c80ef662343eb2c90c2fffaa8bc2efc956284ab3dcfb',
+    '0f1c5c44c3b63239a274016791f7e72406d9d46fc8c44cd533a676ea5525cbee',
   )
 })

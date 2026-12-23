@@ -1380,7 +1380,9 @@ export function TaskPage() {
       onCreated: handleCreatedTask,
       projectId,
     })
-    const createdMutation = await taskCreateMutation.createTask(input, {
+    // A copy of external text names its source, so the server keeps that origin (ADR 0148).
+    const duplicateOf = context?.duplicate?.duplicateOf
+    const createdMutation = await taskCreateMutation.createTask(duplicateOf ? { ...input, duplicateOf } : input, {
       projectId: targetProjectId,
       teamId: targetTeamId,
     })

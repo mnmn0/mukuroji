@@ -82,6 +82,8 @@ export function createAgentDispatchItems(
           dispatchId: dispatch.dispatchId,
           workItemId: dispatch.workItemId,
           ...(dispatch.workItemKey === undefined ? {} : { workItemKey: dispatch.workItemKey }),
+          workItemCreatedAt: dispatch.workItemCreatedAt,
+          ...(dispatch.workItemProjectId === undefined ? {} : { workItemProjectId: dispatch.workItemProjectId }),
           memberId: dispatch.memberId,
           repositoryId: dispatch.repositoryId,
           installationId: dispatch.installationId,
@@ -164,6 +166,48 @@ export function createAgentDispatchFailureItems(
       },
     },
   ]
+}
+
+/**
+ * Builds the writes that consume a dispatch once: the workflow's exchange moves it from
+ * `dispatched` to `exchanged`. The claim row stays and expires on its own, so the Work Item is not
+ * dispatched again while the agent starts its Run.
+ *
+ * @param tableName - Agent Runs table name.
+ * @param partition - Team partition of the dispatch.
+ * @param dispatch - Dispatch as read.
+ * @param exchangedAt - Exchange time.
+ * @returns The state update, conditioned on the dispatch still being `dispatched` before its deadline,
+ * then a check that the Work Item's claim still names this reservation. The exchange time is taken
+ * before the write, so the deadline alone could let an exchange that reached the table late commit
+ * after another dispatch took the expired claim.
+ */
+export function createAgentDispatchExchangeItems(
+  tableName: string,
+  partition: string,
+  dispatch: StoredAgentDispatch,
+  exchangedAt: Date,
+): DispatchTransactItem[] {
+  return [{
+    Update: {
+      TableName: tableName,
+      Key: { directoryTeamId: partition, recordKey: agentDispatchRecordKey(dispatch.dispatchId) },
+      UpdateExpression: 'SET #state = :exchanged, #exchangedAt = :now',
+      // ISO 8601 UTC times of the same format compare in time order.
+      ConditionExpression: '#state = :dispatched AND #exchangeDeadline > :now',
+      ExpressionAttributeNames: { '#state': 'state', '#exchangedAt': 'exchangedAt', '#exchangeDeadline': 'exchangeDeadline' },
+      ExpressionAttributeValues: { ':exchanged': 'exchanged', ':dispatched': 'dispatched', ':now': exchangedAt.toISOString() },
+    },
+  }, {
+    ConditionCheck: {
+      TableName: tableName,
+      Key: { directoryTeamId: partition, recordKey: agentDispatchClaimRecordKey(dispatch.workItemId) },
+      // The claim's expiry comes from the reservation, so it names this reservation, not a later one.
+      ConditionExpression: '#dispatchId = :dispatchId AND #expiresAt = :expiresAt',
+      ExpressionAttributeNames: { '#dispatchId': 'dispatchId', '#expiresAt': 'expiresAt' },
+      ExpressionAttributeValues: { ':dispatchId': dispatch.dispatchId, ':expiresAt': dispatch.exchangeDeadline },
+    },
+  }]
 }
 
 /**
@@ -299,7 +343,9 @@ export function parseAgentDispatch(
     item.teamId !== expected.teamId ||
     item.dispatchId !== expected.dispatchId ||
     !isAgentDispatchState(item.state) ||
-    (item.workItemKey !== undefined && (typeof item.workItemKey !== 'string' || item.workItemKey === ''))
+    (item.workItemKey !== undefined && (typeof item.workItemKey !== 'string' || item.workItemKey === '')) ||
+    (item.workItemProjectId !== undefined && (typeof item.workItemProjectId !== 'string' || item.workItemProjectId === '')) ||
+    (item.state === 'exchanged') !== (item.exchangedAt !== undefined)
   ) {
     throw createAgentRunIntegrityError()
   }
@@ -309,6 +355,8 @@ export function parseAgentDispatch(
     dispatchId: expected.dispatchId,
     workItemId: storedString(item, 'workItemId'),
     ...(typeof item.workItemKey === 'string' ? { workItemKey: item.workItemKey } : {}),
+    workItemCreatedAt: storedTimestamp(item, 'workItemCreatedAt'),
+    ...(typeof item.workItemProjectId === 'string' ? { workItemProjectId: item.workItemProjectId } : {}),
     memberId: storedString(item, 'memberId'),
     repositoryId: storedString(item, 'repositoryId'),
     installationId: storedString(item, 'installationId'),
@@ -317,6 +365,7 @@ export function parseAgentDispatch(
     state: item.state,
     createdAt: storedTimestamp(item, 'createdAt'),
     exchangeDeadline: storedTimestamp(item, 'exchangeDeadline'),
+    ...(item.exchangedAt === undefined ? {} : { exchangedAt: storedTimestamp(item, 'exchangedAt') }),
   }
 }
 

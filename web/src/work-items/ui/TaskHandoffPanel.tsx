@@ -10,13 +10,17 @@ import {
   type TaskHandoffInput,
   type TaskHandoffLoadState,
 } from '../model/taskHandoff'
+import { useAgentRunDispatchOptions } from '../queries/useAgentRunDispatchOptions'
 import { useWorkItemAgentRuns } from '../queries/useWorkItemAgentRuns'
+import { useDispatchWorkItemToAgent } from '../mutations/useDispatchWorkItemToAgent'
 import type { AgentReadySettings } from '../model/agentReadyTransition'
 import { AgentReadyAction } from './AgentReadyAction'
+import { GitHubAgentDispatchAction } from './GitHubAgentDispatchAction'
+import { toGitHubAgentDispatchOptionsState } from './gitHubAgentDispatchOptionsState'
 
 /** Inputs for the saved-task handoff disclosure. */
 export type TaskHandoffPanelProps = Omit<TaskHandoffInput, 'agentRuns' | 'documents'> & {
-  /** Session access token used to read Agent Runs and linked Documents; without it the brief says they were not read. */
+  /** Session access token used to read Agent Runs, linked Documents, and the GitHub hand-off; without it the brief says they were not read and the hand-off is hidden. */
   accessToken?: string
   /** Saves a new workflow status for the one-step Ready action; omitted when the viewer cannot edit the task. */
   onMoveToStatus?: (workflowStatusId: string) => Promise<void>
@@ -43,7 +47,8 @@ function toLoadState<Data, Value>(
 
 /**
  * Scopes clipboard feedback and preview state to the exact saved task snapshot.
- * Agent Runs and linked Documents are read with the same requests as their detail panels.
+ * Agent Runs and linked Documents are read with the same requests as their detail panels, and the
+ * assignee can hand the task to a GitHub Actions agent from the same disclosure.
  * @param props - Visible saved task, access token, and localized handoff labels.
  * @returns A revision-keyed preview and copy control with manual clipboard fallback.
  */
@@ -68,6 +73,17 @@ export function TaskHandoffPanel({ accessToken, onMoveToStatus, ...props }: Task
   }))
   const settings = useTeamAgentSettings(canRead ? accessToken : undefined, task.teamId)
   const readySettings = toLoadState(canRead, settings.data, settings.error, (data): AgentReadySettings => data)
+  const dispatchOptions = useAgentRunDispatchOptions(canRead ? accessToken : undefined, task.teamId, task.id, task.revision)
+  const dispatchToAgent = useDispatchWorkItemToAgent({
+    accessToken,
+    refreshOptions: dispatchOptions.mutate,
+    teamId: task.teamId,
+    workItemId: task.id,
+    // The hand-off names the Work Item this screen shows, not whatever the ID names when it arrives.
+    workItemCreatedAt: task.createdAt,
+    workItemKey: task.key ?? null,
+  })
+  const dispatchOptionsState = toGitHubAgentDispatchOptionsState(dispatchOptions.data, dispatchOptions.error, dispatchOptions.isLoading)
   const brief = createTaskHandoffBrief({ ...props, agentRuns, documents })
   // The disclosure stays outside the keyed snapshot so a background run or Document refresh does not close it.
   return (
@@ -84,6 +100,16 @@ export function TaskHandoffPanel({ accessToken, onMoveToStatus, ...props }: Task
         t={props.t}
         task={task}
       />
+      {canRead ? (
+        <GitHubAgentDispatchAction
+          // Its own key: sibling keys must differ from the Ready action's, and both reset per Work Item.
+          key={`github-dispatch:${task.teamId}:${task.id}`}
+          onDispatch={dispatchToAgent}
+          onRetry={() => void dispatchOptions.mutate()}
+          options={dispatchOptionsState}
+          t={props.t}
+        />
+      ) : null}
       <TaskHandoffSnapshot brief={brief} key={brief} revision={task.revision} t={props.t} />
     </details>
   )

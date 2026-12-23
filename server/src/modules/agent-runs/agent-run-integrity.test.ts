@@ -146,8 +146,10 @@ function healthyRows(): Record<string, unknown>[] {
     // The Project agent runtime policy and its receipt (ADR 0137) are counted, not checked.
     { directoryTeamId: partition, recordKey: 'project-agent-policy#refero' },
     { directoryTeamId: partition, recordKey: 'project-agent-policy-mutation#key' },
-    // The Work Item AI cost limit row and its cost read progress row (ADR 0149) are counted, not checked.
+    // The Work Item AI cost limit row, its receipt, and its cost read progress row (ADR 0149) are counted,
+    // not checked.
     { directoryTeamId: partition, recordKey: 'work-item-cost-limit#task-1' },
+    { directoryTeamId: partition, recordKey: 'work-item-cost-limit-mutation#key' },
     { directoryTeamId: partition, recordKey: 'work-item-cost-read#task-1' },
   ]
 }
@@ -201,7 +203,7 @@ describe('checkAgentRunPartition', () => {
     const result = checkAgentRunPartition(team, healthyRows())
     expect(result.findings).toEqual([])
     expect(result.counts).toEqual({
-      rows: 15,
+      rows: 16,
       runs: 3,
       activeRuns: 1,
       finishedRuns: 2,
@@ -211,7 +213,7 @@ describe('checkAgentRunPartition', () => {
       revocations: 1,
       reports: 1,
       watermarks: 1,
-      settings: 6,
+      settings: 7,
       artifactStatuses: 0,
       dispatches: 0,
     })
@@ -329,10 +331,21 @@ describe('checkAgentRunPartition', () => {
     expect(codes([...healthyRows(), { directoryTeamId: partition, recordKey: 'something-else' }])).toEqual(['AGENT_RUN_ROW_UNRECOGNIZED'])
   })
 
+  test('accepts a pull request report generation row and checks it against its key', () => {
+    const row = {
+      directoryTeamId: partition, recordKey: 'agent-run-pr-reports#task-1', entityType: 'agent-run-pr-reports',
+      workspaceId: team.directoryId, workItemId: 'task-1', generation: 3,
+    }
+    expect(checkAgentRunPartition(team, [...healthyRows(), row]).findings).toEqual([])
+    expect(codes([...healthyRows(), { ...row, workItemId: 'task-2' }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+    expect(codes([...healthyRows(), { ...row, generation: 0 }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+    expect(codes([...healthyRows(), { ...row, workspaceId: 'other-workspace' }])).toEqual(['AGENT_RUN_ROW_MALFORMED'])
+  })
+
   test('counts the rows of a dispatch to a GitHub Actions agent without reporting them as unrecognized', () => {
     const dispatch = createAgentDispatch({
       directoryId: team.directoryId, teamId: team.teamId, dispatchId: 'dsp_0123456789abcdef0123456789abcdef',
-      workItemId: 'task-4', workItemKey: 'ABC-4', memberId: 'member-secret-1', repositoryId: '42',
+      workItemId: 'task-4', workItemKey: 'ABC-4', workItemCreatedAt: '2026-12-01T00:00:00.000Z', memberId: 'member-secret-1', repositoryId: '42',
       installationId: '7', repository: 'org/repo', correlationId: 'request-1', now: startedAt,
     })
     const [dispatchRow, claimRow] = builder.createDispatchItems(dispatch).map(putItem)
@@ -340,7 +353,7 @@ describe('checkAgentRunPartition', () => {
     const result = checkAgentRunPartition(team, [...healthyRows(), dispatchRow, claimRow])
     expect(result.findings).toEqual([])
     expect(result.counts.dispatches).toBe(2)
-    expect(result.counts.rows).toBe(17)
+    expect(result.counts.rows).toBe(18)
   })
 
   test('accepts pull request artifact status and refresh rows, and checks them against their keys', () => {
