@@ -1570,14 +1570,21 @@ test('Issue #866: says a reviewed change cannot be saved once the line turns rea
   // The server still refuses the save on a line the list shows as editable.
   await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
   await expect(build.getByTestId('plan-row-read-only')).toHaveCount(0)
-  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/confirm$/, (route) =>
-    route.fulfill({ status: 403, json: { code: 'ProjectAccessDenied', message: 'Denied.' } }))
+  const refused: unknown[] = []
+  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/confirm$/, (route) => {
+    refused.push(route.request().postDataJSON())
+    return route.fulfill({ status: 403, json: { code: 'ProjectAccessDenied', message: 'Denied.' } })
+  })
   await bar.focus()
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('Enter')
   await confirm.click()
   await expect(page.getByTestId('plan-schedule-preview-forbidden')).toBeVisible()
   await expect(confirm).toBeDisabled()
+  // The save was sent once and refused; the disabled button sends nothing more.
+  expect(refused).toHaveLength(1)
+  await confirm.click({ force: true })
+  expect(refused).toHaveLength(1)
   expect(changes.confirms).toHaveLength(0)
 })
 
