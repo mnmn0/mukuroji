@@ -821,7 +821,7 @@ role を引き受けられるのは `mnmn0/mukuroji` の `production` Environmen
 | --- | --- |
 | [`deploy-access/github-deploy-access.template.json`](deploy-access/github-deploy-access.template.json) | 一度だけ作る CloudFormation stack。GitHub の OIDC provider、deploy role、alarm 用 SNS topic 2 つ、deploy の非 secret 値（SSM `/mukuroji/deploy/config/`）。 |
 | [`deploy-access/deploy.workflow.yml`](deploy-access/deploy.workflow.yml) | `.github/workflows/deploy.yml` に置く workflow。`scripts/github-deploy.ts` を呼ぶだけです。 |
-| [`../scripts/github-deploy.ts`](../scripts/github-deploy.ts) | deploy の手順。SSM から値を読み、`cdk deploy`、`scripts/deploy-web.sh`、`/api/health` の commit 確認を行います。 |
+| [`../scripts/github-deploy.ts`](../scripts/github-deploy.ts) | deploy の手順。asset を準備し、SSM から値を読み、`cdk deploy`、`scripts/deploy-web.sh`、`/api/health` の commit 確認を行います。 |
 
 deploy role 自身が持つ権限は、CDK bootstrap の deploy / file-publishing / lookup role を引き受けること、
 `Mukuroji` stack の参照、Web bucket への upload と CloudFront の invalidation、runtime control の AppConfig 操作、
@@ -888,7 +888,7 @@ stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さず�
 - 指定がなければ何も渡しません。初回は stack の既定（送信元は空、予算は 20）になり、更新では今の値が残ります。
 - 送信元が未設定なら、job の log と summary に `NOT SET` と名前が出ます。`Not set by the operator:` の行が出ているあいだ、
   [先行 GA の検証](../docs/post-deploy-verification.md#先行-ga-の実-aws-検証636)は未完です。この行が出なくても、予算が未設定のことはあります。
-- 形式が正しくない値なら、`cdk deploy` の前に止まります。
+- 形式が正しくない値なら、`cdk deploy` の前に止まります（[準備](#deploy-の-log-に出るもの)の後です）。
 - job の log と summary は公開なので、送信元、月額予算、初期 owner の email の値は出しません。
   - 送信元と初期 owner の email は、設定の状態（`set (value hidden)`、`not passed (keeps the current value)`、`NOT SET` など）だけが出ます。
   - 月額予算は、指定したかどうかも出しません。未指定だと分かると、公開されている既定額から金額が分かるためです。
@@ -930,24 +930,50 @@ aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji 
 2 つ目の出力の `MonthlyCostBudgetUsd` が、stack に反映された額です。未指定でも stack の既定か前回の値が出るので、
 指定の有無は 1 つ目の出力で判断します。
 
-`cdk deploy` の log は、値や指定の有無が分からないように次のように変えています。
+出していない event と理由は、CloudFormation console の `Mukuroji` stack の「イベント」で確かめます。
 
-- email アドレスは `[address hidden]` に置き換えます。
-- 進捗の件数（`12/345` など）と、予算の resource（`MonthlyCostBudget`）の event は出しません。更新では、額が変わったときだけ
-  予算の event が出て、件数も増えるためです。ほかの resource の失敗で予算の作成や更新が取り消されたときも出しません。
+#### deploy の log に出るもの
+
+`deploy` は CDK を 2 回に分けて動かします。
+
+1. **準備**（`cdk publish-assets`）: stack の合成、Lambda の bundle、asset の upload を行います。SSM の設定を読む前に動かすので、
+   予算額も email アドレスも渡りません。出力は全部そのまま log に出ます。job が取り消されても、それまでの出力は残ります。
+   この command は `Mukuroji` stack を読みません。合成のときに AWS の今の値を調べることも `--no-lookups` で止めています。
+   `cdk publish-assets` は、固定している CDK CLI では `--unstable` で有効にする機能です。CLI の版を上げるときは、この command と
+   option が変わっていないか、`cdk deploy --app` が asset をもう一度 upload しないかを確かめます。
+2. **反映**（`cdk deploy`）: 準備で作った assembly に値を渡して deploy します。asset はもう一度 build も upload もしません。
+
+準備が先なので、SSM の設定の間違いは準備の後に分かります。`cdk deploy` の前に止まることは変わりません。
+
+反映の log には、次の安全だと分かっているものだけを、届いた順に出します。ほかの行は、内容によらず出しません。
+
+- 予算と stack 以外の resource の event と、失敗の報告（理由と error code を含む）。email アドレスは `[address hidden]` に置き換えます。
+- stack 自体の event は状態だけです。理由は、予算の失敗や parameter の値を繰り返すことがあるので出しません。
+- 予算の resource（`MonthlyCostBudget`）の event と進捗の件数は出しません。更新では、額が変わったときだけ予算の event が出て、
+  件数も増えるためです。ほかの resource の失敗で予算の作成や更新が取り消されたときも出しません。
 - 予算の resource 自体が失敗したときは、失敗したことと、決まった文の要約だけを出します（[調べ方](#予算の作成や更新が失敗したとき)）。
   AWS が返した理由は、金額、アドレス、既定値を含み得るので出しません。更新でこの失敗が出たときは、予算を変えようとしたことが log から分かります。
-- 予算の理由を繰り返しているかもしれない行は、`[output about the monthly budget left out]` に置き換えるか、出しません。
-- ほかの resource の event、失敗の理由、error code は、届いた順にそのまま出ます（email アドレスだけ置き換えます）。
-- 標準 error のうち、予算の失敗を繰り返しているかどうかをすぐに判断できない行は、200 行まで控えます。控え始めたことは log に出ます。
-  `cdk deploy` が終わったとき、予算が失敗していなければ控えた行を出し、失敗していれば出しません。
-  job の取り消しや時間切れで止まったときも、控えた行は出ません。
-- 16,384 文字を超える行は `[long line left out]` に置き換えます。
+- 反映が失敗したときは、終了コードと、どこまで進んだかを示す決まった文を出します（[調べ方](#反映が失敗したとき)）。
 
-log に出なかったほかの resource の理由も、CloudFormation console の「イベント」で読めます。stack を作る前の失敗（権限や asset の upload など）で
-控えた行が出なかったときは、`deploy` をもう一度実行して最後まで待つか、手元で原因を確かめます。
+`aws` CLI が失敗したときは、AWS の error code と操作の名前だけを出します。code がなければ CLI の
+[終了コード](https://docs.aws.amazon.com/cli/latest/userguide/cli-usage-returncodes.html)を出します（253 は設定か認証情報の問題です）。
 
-出していない event と置き換える前の理由は、CloudFormation console の `Mukuroji` stack の「イベント」で確かめます。
+#### 反映が失敗したとき
+
+log の最後の行から、調べる場所が分かります。どれも AWS の権限を持つ人が確かめ、理由を公開の Issue や PR に貼りません。
+
+| log の文 | 進んだところ | 理由を読む場所 |
+| --- | --- | --- |
+| `CloudFormation had started to change resources.` | resource の変更中 | CloudFormation console の stack の「イベント」 |
+| `It ended while CloudFormation prepared the change set.` | change set の作成中 | console の stack の「変更セット」にある失敗した change set の「ステータスの理由」。change set がなければ、CloudTrail の `CreateChangeSet` の error |
+| `It ended before it asked CloudFormation for a change set.` | change set を頼む前 | CloudTrail の `AssumeRole` など、拒否された request の error |
+
+- 先頭に `The AWS credentials of the job had expired.` と付いたときは、認証の期限切れです。CloudFormation が変更を始めていたら、
+  stack の更新が終わるのを待ってから `deploy` を実行し直します。
+- `bun could not run: <code>.` は、program を起動できなかったことを示します（`ENOENT` は program がない）。
+- change set を頼む前の network の失敗、CDK CLI 自体の異常終了、runner の強制終了は、console にも CloudTrail にも残りません。
+  log に出るのは上の文と終了コード（signal で止まったときは 128 + signal の番号）だけです。`deploy` を実行し直し、
+  続くときは手元の CDK CLI で `cdk deploy` を動かして出力を読みます。
 
 #### 予算の作成や更新が失敗したとき
 
