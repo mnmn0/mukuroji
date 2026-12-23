@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  buildMaskCommand,
   buildRuntimeConfigurationRevision,
   buildStackParameters,
   DEPLOY_SECRETS_PATH,
@@ -230,6 +231,14 @@ describe('parseGitHubDeployOperation', () => {
   test('rejects unknown and extra arguments', () => {
     expect(() => parseGitHubDeployOperation(['destroy'])).toThrow(GitHubDeployError)
     expect(() => parseGitHubDeployOperation(['deploy', 'extra'])).toThrow(GitHubDeployError)
+  })
+})
+
+describe('buildMaskCommand', () => {
+  test('escapes what the runner decodes, so the exact value is masked', () => {
+    expect(buildMaskCommand('notify@example.com')).toBe('::add-mask::notify@example.com')
+    expect(buildMaskCommand('a%25b@example.com')).toBe('::add-mask::a%2525b@example.com')
+    expect(buildMaskCommand('a\r\nb')).toBe('::add-mask::a%0D%0Ab')
   })
 })
 
@@ -497,14 +506,19 @@ describe('runGitHubDeploy', () => {
     })
 
     test.each([['first deploy', false], ['update', true]])('%s passes explicit settings and hides addresses', async (_name, stackExists) => {
-      const fake = fakeDependencies({ stackExists, storedSecrets: storedSecrets(), config: explicit })
+      const stackParameters = stackExists
+        ? { NotificationEmailSender: 'old-notify@example.com', CognitoEmailSender: 'old-invite@example.com' }
+        : undefined
+      const fake = fakeDependencies({ stackExists, stackParameters, storedSecrets: storedSecrets(), config: explicit })
       await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
       expect(passed(fake)).toEqual([
         'NotificationEmailSender=notify@example.com',
         'CognitoEmailSender=invite@example.com',
         'MonthlyCostBudgetUsd=45.50',
       ])
-      expect(fake.maskedBeforeDeploy).toEqual(expect.arrayContaining(['notify@example.com', 'invite@example.com']))
+      expect(fake.maskedBeforeDeploy).toEqual(expect.arrayContaining([
+        'notify@example.com', 'invite@example.com', ...Object.values(stackParameters ?? {}),
+      ]))
       const reported = [...fake.logs, ...fake.summaries].join('\n')
       expect(reported).not.toMatch(/notify@|invite@/)
       expect(reported).toContain('| NotificationEmailSender | set (address hidden) |')
@@ -526,6 +540,9 @@ describe('runGitHubDeploy', () => {
       expect(summary).toContain('| MonthlyCostBudgetUsd | NOT SET (keeps the current value, 20) |')
       expect(summary).toContain('Not set by the operator: CognitoEmailSender, MonthlyCostBudgetUsd.')
       expect([...fake.logs, summary].join('\n')).not.toContain('kept@example.com')
+      expect(fake.maskedBeforeDeploy).toContain('kept@example.com')
+      expect(fake.maskedBeforeDeploy).not.toContain('20')
+      expect(fake.maskedBeforeDeploy).not.toContain('')
     })
 
     test('disabled clears a sender and still counts as not set', async () => {
@@ -537,6 +554,7 @@ describe('runGitHubDeploy', () => {
       })
       await runGitHubDeploy('deploy', context, fake.dependencies, fastTiming)
       expect(passed(fake)).toContain('NotificationEmailSender=')
+      expect(fake.maskedBeforeDeploy).toContain('old@example.com')
       expect(fake.summaries.join('')).toContain('Not set by the operator: NotificationEmailSender.')
     })
 

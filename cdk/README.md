@@ -890,6 +890,8 @@ stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さず�
   [先行 GA の検証](../docs/post-deploy-verification.md#先行-ga-の実-aws-検証636)は未完です。
 - 形式が正しくない値なら、`cdk deploy` の前に止まります。
 - アドレスは job の log と summary に出しません。log は公開で、`bun` と `cdk` が引数を表示するためです。
+  **月額予算の金額は隠さず、公開の log と summary に出ます**（指定がない更新では、stack の今の金額が出ます）。
+  summary には初期 owner の email の行もあります。送信元に同じアドレスを使うと、その行から分かるので、別のアドレスにします。
 - 送信元は、先に SES で**アドレスそのもの**を検証しておきます（[手順](#招待と再設定のメールを-ses-から送る)）。`CognitoEmailSender` は、
   ドメインだけの検証では使えません。この経路は `CognitoEmailSesIdentity` を渡さず、stack がアドレス自体を identity として使うためです。
 
@@ -904,6 +906,9 @@ aws cloudformation deploy --region "$AWS_REGION" --stack-name MukurojiGitHubDepl
 ```
 
 一度指定した値を空に戻しても、stack の値は変わりません。送信元をなくすときは `disabled`、予算を変えるときは新しい金額を指定します。
+
+手元からの deploy などで stack に `CognitoEmailSesIdentity` を指定してある場合、`CognitoEmailSender` を `disabled` にするだけでは
+identity が残り、deploy 前に rule が止めます。先に[両方を空にする手順](#招待と再設定のメールを-ses-から送る)で戻してください。
 
 ### 最初に一度だけ行うこと
 
@@ -1103,8 +1108,9 @@ stack が作る user pool は、招待メール（仮パスワード）と確認
 送信元も `no-reply@verificationemail.com` になります。全社のメンバーを招待する前に、次の手順で SES から送るように
 切り替えます。通知 Email（`NotificationEmailSender`）と同じアドレスと identity を使えます。
 
-1. stack と同じ region の SES で、送信元アドレスかそのドメインを検証します。ドメインの場合は Easy DKIM の
-   CNAME を DNS に追加し、SPF / DMARC も設定します。user pool は stack と同じ region の identity だけを使います。
+1. stack と同じ region の SES で、送信元アドレスかそのドメインを検証します。GitHub Actions から deploy する stack では
+   ドメインだけの検証は使えないので、送信元アドレスそのものを検証します（[理由](#メールの送信元と月額予算の指定)）。
+   ドメインの場合は Easy DKIM の CNAME を DNS に追加し、SPF / DMARC も設定します。user pool は stack と同じ region の identity だけを使います。
 
    ```sh
    aws sesv2 create-email-identity --region "$AWS_REGION" --email-identity example.com

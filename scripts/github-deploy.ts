@@ -198,6 +198,18 @@ interface OperatorSetting {
   readonly email: boolean
 }
 
+/**
+ * Builds the GitHub Actions command that hides a value in the rest of the job log.
+ *
+ * The runner decodes `%25`, `%0D` and `%0A` in the command, so an unescaped `%` would mask another value.
+ *
+ * @param value - Value to hide.
+ * @returns The workflow command line to print.
+ */
+export function buildMaskCommand(value: string): string {
+  return `::add-mask::${value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}`
+}
+
 /** Email address format of the stack's sender parameters. */
 const EMAIL_PATTERN = /^(?=.{1,254}$)[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/
 
@@ -841,10 +853,12 @@ async function deploy(
     ? ''
     : `Not set by the operator: ${operatorSettings.unset.join(', ')}. The GA verification (#636) stays incomplete until they are set.`
   if (unsetNotice) dependencies.log(unsetNotice)
-  // bun and cdk echo the command line, and the job log is public.
+  // The job log is public: bun and cdk echo the command line, and stack events can name an address the stack already holds.
   for (const { stackParameter, email } of OPERATOR_SETTINGS) {
-    const value = configuration.operatorSettings.get(stackParameter)
-    if (email && value) dependencies.mask(value)
+    if (!email) continue
+    for (const value of [configuration.operatorSettings.get(stackParameter), before?.parameters.get(stackParameter)]) {
+      if (value) dependencies.mask(value)
+    }
   }
 
   const outputsFile = join(dependencies.workDirectory, 'cdk-outputs.json')
@@ -1001,7 +1015,7 @@ async function main(): Promise<number> {
       run: runCommand,
       generateSecret: () => randomBytes(32).toString('hex'),
       mask: (value) => {
-        if (inActions) console.log(`::add-mask::${value}`)
+        if (inActions) console.log(buildMaskCommand(value))
       },
       fetchJson: requestJson,
       readText: (path) => readFile(path, 'utf8'),

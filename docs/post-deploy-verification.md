@@ -133,9 +133,10 @@ unset MUKUROJI_SMOKE_ACCESS_TOKEN
 既定では Cognito が自分で送ります（1 日 50 通、送信元 `no-reply@verificationemail.com`）。手順は
 [cdk/README.md の「招待と再設定のメールを SES から送る」](../cdk/README.md#招待と再設定のメールを-ses-から送る) です。
 
-- [ ] 初期 owner に仮パスワードのメールが届いた（Cognito の既定の送信）。
-- [ ] SES の identity を検証し、`CognitoEmailSender` を指定して deploy した。smoke test の `cognito-email` が `pass`
-      （sandbox の間は `warn`）。
+- [ ] 初期 owner に仮パスワードのメールが届いた。初回の deploy で `CognitoEmailSender` を指定していなければ Cognito の既定の送信元、
+      指定していればそのアドレスから届く。
+- [ ] SES の identity を検証し（GitHub Actions から deploy する stack では、送信元アドレスそのもの）、
+      `CognitoEmailSender` を指定して deploy した。smoke test の `cognito-email` が `pass`（sandbox の間は `warn`）。
 - [ ] 自分宛てに member を招待し、指定の送信元から招待メールが届いた。link が `WebUrl` の `/login` を指す。
 - [ ] login 画面の「パスワードを忘れた場合」で確認コードが届いた。
 - [ ] `NotificationEmailSender` を指定し、通知を 1 件起こして届くことを確かめる（先行 GA の検証では必須）。
@@ -186,7 +187,7 @@ PR #671（Focus を担当者索引から読む）を含む commit を deploy し
 - **GA に必須（G）**: #625 の「対象」に名前がある機能か、AWS への deploy と運用で、#636 が確認を求めているもの。
 - **任意連携（O）**: 外部サービスの設定か任意 module が要るもの、または #625 の「対象外」（Software factory と AI）。使うときだけ試験し、
   使わないなら GA を止めない。
-- **Web の復旧試験（R）**: 2 つの SHA が要るので、同じ SHA で確かめる G とは分けて記録する。
+- **Web の復旧試験（R）**: 2 つの SHA が要るので、同じ SHA で確かめる G とは分けて記録する。合格は #636 の完了条件にする。
 - **GA 後の追跡（P）**: GA の判定に含めないもの。
 - **迷う点（Q）**: #625 と #636 だけでは決められないもの。Shinji が決めて G か O に移すか、GA 後の作業にする。
 
@@ -197,7 +198,10 @@ PR #671（Focus を担当者索引から読む）を含む commit を deploy し
 - メール（G-06、G-14）、alarm の通知（G-18）、予算の通知（G-19）は、**実際に受信すること**を必須とする。
   設定があることの確認だけでは `合格` にしない。
 - 上の 3 つの値のどれかが未設定なら、対応する項目（G-06、G-14、G-19）と検証全体を `未完` と記録する。
-- Web の復旧試験は R-01 として分ける（Q-06 を解決）。
+- Web の復旧試験は R-01 として分けて記録し（Q-06 を解決）、**合格を #636 の完了条件にする**（Q-12 を解決）。
+  `合格` でない間は #636 の完了を保留する。
+- 初回の Cognito のメールの送信元は、SES で**アドレスそのもの**を検証する。ドメインだけの検証では使えない。
+  ドメイン単位の identity は、必要になったときに別の PR で対応する。
 - 1 か月目の実費は GA 後に P-01 で追跡し、GA の判定に含めない（Q-05 を解決）。
 
 ### 検証する commit SHA を固定する
@@ -205,9 +209,23 @@ PR #671（Focus を担当者索引から読む）を含む commit を deploy し
 すべての G 項目と、使うと決めた O 項目を、同じ commit SHA で確かめます。`Deploy` は `main` への merge のたびに動き、`main` の先頭しか deploy できないため、
 検証中に `main` が進むと同じ SHA を deploy し直せません。
 
-1. 通知メールの送信元、Cognito のメールの送信元、月額予算を deploy access stack に指定する。使う O 項目を決め、検証前に入れる変更を `main` に merge し終える。`.github/workflows/deploy.yml` の追加と、Q で決めた設定や
-   使う O 項目の設定（独自 domain の `cdk.json` など）の変更もここに含める。
-2. 検証が終わるまで `main` への merge を止め、先頭の SHA を控える。その SHA の CI がすべて成功していることを確かめる。
+1. 次の順に準備する。
+   - stack と同じ region の SES で、Cognito のメールの送信元アドレスそのものを検証する。ドメインだけの検証では使えない
+     （[手順](../cdk/README.md#招待と再設定のメールを-ses-から送る)）。検証していないと deploy が失敗することがある。
+     通知メールの送信元も、アドレスかそのドメインを検証する（[条件](notifications.md#email-配信)）。検証していなくても
+     deploy は成功し、通知が届かないだけなので、先に確かめておく。
+   - SES が sandbox の間は、宛先も検証済みでないと届かない。初回の deploy から送信元を指定するなら、先に sandbox を
+     解除するか、初期 owner のアドレスも検証する。
+   - 通知メールの送信元、Cognito のメールの送信元、月額予算を deploy access stack に指定する。
+   - `.github/workflows/deploy.yml` を追加して `main` に merge する（[手順](../cdk/README.md#最初に一度だけ行うこと)）。
+   - R-01 で戻す先になる、候補版より前の SHA を用意する。同じ stack への `deploy` が成功し、最後の upload から 180 日以内のものを
+     選んで控える。`AWS_REGION=ap-northeast-1 bash scripts/rollback-web.sh`（引数なし。一覧を出すだけ）に、その SHA があることを確かめる。
+     まだなければ、候補版になる最後の変更を merge する前に、その時点の `main` を一度 deploy しておく。
+     候補版を最初の deploy にすると R-01 を試せず、後から SHA を増やすと G をすべて確かめ直すことになる。
+   - 使う O 項目を決め、検証前に入れる変更を `main` に merge し終える。Q で決めた設定や、使う O 項目の設定
+     （独自 domain の `cdk.json` など）の変更もここに含める。最後の merge でできた SHA が候補版になる。
+2. 検証が終わるまで `main` への merge を止め、先頭の SHA を控える。`deploy` は承認時ではなく実行時の設定を読むので、
+   予算の試験を除き、deploy access stack の値も変えない。その SHA の CI がすべて成功していることを確かめる。
 
    ```sh
    export SHA="$(gh api repos/mnmn0/mukuroji/commits/main --jq .sha)"
@@ -264,17 +282,22 @@ aws cloudwatch describe-alarms --region "$AWS_REGION" --alarm-name-prefix Mukuro
 先に、deploy の job の summary に `Not set by the operator:` の行がないことを確かめます。行があれば、そこに出ている値を指定して
 deploy し直すまで、対応する項目は `未完` です。
 
-- **メール（G-06、G-14）**: 自分宛てに member を招待し、パスワード再設定の確認コードと、通知（即時と digest）も受け取る。
+- **メール（G-06、G-14）**: 先に、`CognitoEmailSender` に指定したアドレスそのものが SES で検証済みであることを確かめる。
+  ドメインだけの検証では使えない（[手順](../cdk/README.md#招待と再設定のメールを-ses-から送る)）。
+  `NotificationEmailSender` は、アドレスかそのドメインが検証済みであることを確かめる。次に、自分宛てに member を招待し、パスワード再設定の確認コードと、通知（即時と digest）も受け取る。
   どのメールも、送信元が指定したアドレスであることを確かめる。
 - **alarm（G-18）**: primary と secondary の両方の宛先で、同じ alarm のメールを受け取る。実際に発報した alarm がなければ、
   `aws cloudwatch set-alarm-state` で 1 つの alarm を一時的に `ALARM` にする。次の評価で元の状態に戻ったことも確かめる。
+  `RuntimeControlConfigurationFailureAlarm` は使わない。AppConfig がこの alarm を見ていて、展開中の runtime control の変更を取り消すことがある。
 - **予算（G-19）**: 今月の実績が指定した予算の 80% に届いていなければ、次の順で予算を一時的に下げる。
   1. 決めた予算の額を控える。
-  2. deploy access stack の `MonthlyCostBudgetUsd` を、今月の実績が 80% を超える額（下限は `1`）にして `deploy` を実行する。
-     実績が $0.80 以下なら、超えるまで待つ。
-  3. alert メールを受け取る。Budgets の評価は最大 1 日ほど遅れる。届くまでは `未完` とする。
-  4. `MonthlyCostBudgetUsd` を控えた額に戻して `deploy` を実行し、`MonthlyCostBudget` の額が戻ったことを確かめる。
+  2. deploy access stack の `MonthlyCostBudgetUsd` を、今月の実績が 80〜100% の間に入る額（実績 ÷ 0.9 が目安。下限は `1`）にして
+     `deploy` を実行する。実績が $0.80 以下なら、超えるまで待つ。
+  3. alert メールを受け取る。Budgets の評価は最大 1 日ほど遅れる。2 日待っても届かなければ `未完` と記録し、待つのをやめて 4 へ進む。
+  4. **メールが届いても届かなくても、途中の deploy が失敗しても**、`MonthlyCostBudgetUsd` を控えた額に戻して `deploy` を実行し、`MonthlyCostBudget` の額が戻ったことを確かめる。
      空に戻すと下げた額が残るので、必ず金額を指定する。
+  5. 実績の alert は[予算の期間ごとに 1 回だけ](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-best-practices.html)なので、
+     額を戻しても、試験で届いた alert はその月にもう届かないことがある。月末までは Cost Explorer で実績を確かめる。
 
   どちらの deploy も同じ SHA で行い、`ApiRuntimeConfigurationRevision` を change record に書く。
 
@@ -312,20 +335,29 @@ deploy し直すまで、対応する項目は `未完` です。
 
 | ID | 確かめること | 出典 |
 | --- | --- | --- |
-| R-01 | Web を前の release に戻し、その後に候補版へ戻せる | 本文、決定（2026-12-23） |
+| R-01 | Web を前の release に戻せる。その後に候補版を再適用し、候補版が正しく動く | 本文、決定（2026-12-23） |
+
+R-01 の `合格` は #636 の完了条件です。`未実施`、`未完`、`不合格` の間は #636 の完了を保留します。
 
 前の release と候補版の 2 つの SHA を記録します。前の release は、候補版より前に同じ stack へ deploy した commit です。
 まだ 1 つの SHA しか deploy していなければ試せないので、`未完` と記録します。
+前の release は[検証する commit SHA を固定する](#検証する-commit-sha-を固定する)の準備で用意します。
 
 1. 候補版の SHA が本番で動いていることを、上の「検証する commit SHA を固定する」の 4 で確かめる。
+   引数なしの `scripts/rollback-web.sh` の一覧に 2 つの SHA があることも確かめる。どちらかがなければ始めず、`未完` と記録する。
 2. `web-rollback` を、`web_release_commit` に前の release の SHA を指定して実行する。
 3. Help 画面の Web build が前の release の SHA になり、画面が開けることを確かめる。戻るのは Web だけなので、`/api/health` は
-   候補版の SHA のままで、「バージョンが異なります」のお知らせが出る。
+   候補版の SHA のままで、「バージョンが異なります」のお知らせが出る。結果を「前の release への復旧」の行に書く。
 4. `web-rollback` を、候補版の SHA を指定してもう一度実行する。
 5. 候補版に戻ったことを確かめ直す。Help 画面と `/api/health` がどちらも候補版の SHA を返し、お知らせが消え、
    `bun run deploy:smoke -- --expect-commit "$SHA"` に `fail` がないこと。G-24 と G-25 も確かめ直す。
+   結果を「候補版の再適用後の動作確認」の行に書く。
+
+両方の行が `合格` のときだけ、R-01 を `合格` とします。
 
 試験の間は Web が候補版ではないので、G と O の項目を確かめない。候補版に戻せなければ、R-01 を `不合格` とし、G の検証も止める。
+このときは `main` への merge を止めたまま、候補版の SHA で `deploy` を実行して Web を配信し直し、手順 5 を確かめる。
+これで直っても、その回の R-01 は `不合格` のままにし、原因を直してから試験をやり直す。
 
 ### GA 後の追跡（GA の判定に含めない）
 
@@ -352,7 +384,7 @@ deploy し直すまで、対応する項目は `未完` です。
 
 ### 迷う点（未決定）
 
-Q-01、Q-02、Q-05、Q-06 は[決定事項](#決定事項2026-12-23)で解決したので、欠番です。
+Q-01、Q-02、Q-05、Q-06、Q-12 は[決定事項](#決定事項2026-12-23)で解決したので、欠番です。
 
 | ID | 項目 | 迷う理由 | 出典 |
 | --- | --- | --- | --- |
@@ -363,14 +395,13 @@ Q-01、Q-02、Q-05、Q-06 は[決定事項](#決定事項2026-12-23)で解決し
 | Q-09 | Work Item の import（4 MiB 近い source と、6 MB を超える Lambda event） | Work Item は範囲内だが、import は #625 に書かれていない。結果に合わせて `docs/public-api.md` を直す作業も含む。 | [#394](https://github.com/mnmn0/mukuroji/issues/636#issuecomment-7128534975) |
 | Q-10 | 稼働超過の知らせ（毎日 9:00 JST） | 連携なしでも動く job だが、稼働計画は #625 に書かれていない。 | [#875](https://github.com/mnmn0/mukuroji/issues/636#issuecomment-7673718406) |
 | Q-11 | この文書の上の章にあり、#636 にない項目（祝日の取得、Update のダイジェスト、data migration の実 STS、Focus の backfill） | 祝日（#634）と data migration（#637）は `ga-wbs` だが、#636 の確認項目には入っていない。 | この文書 |
-| Q-12 | R-01 が `合格` でないとき、検証全体の合格と #636 の完了を止めるか | 本文は Web の rollback を確認項目に挙げている。決定事項は同一 SHA の検証と分けることだけを決めていて、判定への影響は決めていない。 | 本文、決定（2026-12-23） |
 
 ### 結果の記録
 
 - 結果は `未実施`、`未完`、`合格`、`不合格`、`対象外`（O だけ。使わないと決めた理由を証跡に書く）のどれかにします。
 - `未完` は、必要な値が未設定か、通知をまだ受け取っていないなど、始めたが確かめ終えていない状態です。足りないものを証跡に書きます。
 - G に `合格` 以外の項目が 1 つでもあれば、その回の検証全体は合格にしません。
-- R-01 の結果が検証全体に影響するかは未決定です（Q-12）。決まるまでは、R-01 が `合格` でないことを検証全体の結果に添えて書きます。
+- R-01 は検証全体の結果とは別に記録します。#636 を完了にできるのは、検証全体と R-01 の両方が `合格` のときだけです。
 - SHA は 40 文字、日時は日本時間で書きます。証跡は command の出力や画面の画像などへの link です。
 - deploy の job の summary には owner の email が出ます。run ID からも同じ画面を開けるので、URL と run ID、
   run ID を含む `ApiRuntimeConfigurationRevision` は公開の記録に書かず、
@@ -431,9 +462,12 @@ Q-01、Q-02、Q-05、Q-06 は[決定事項](#決定事項2026-12-23)で解決し
 
 Web の復旧試験:
 
-| ID | 候補版の SHA | 前の release の SHA | 日時 | 実施者 | 結果 | 候補版へ戻した後の再確認 | 証跡 | 発見した問題の Issue |
+R-01 の結果: 未実施
+
+| ID | 段階 | Web の SHA | `/api/health` の SHA | 日時 | 実施者 | 結果 | 証跡 | 発見した問題の Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| R-01 | | | | | 未実施 | 未実施 | | |
+| R-01 | 前の release への復旧 | | | | | 未実施 | | |
+| R-01 | 候補版の再適用後の動作確認 | | | | | 未実施 | | |
 
 GA 後の追跡:
 
