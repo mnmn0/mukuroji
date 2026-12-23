@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import {
   AUTOMATION_SCHEMA_VERSION,
@@ -312,10 +313,13 @@ test('Issue #866: drags a bar to move its dates, reviews what moves with it, and
   const listQueries = await mockWorkspace(page)
   const changes = await mockScheduleChanges(page)
   await page.goto('/teams/core-team/tasks')
+  // Measure once the WBS, baselines and pending changes are read, so the lines no longer move.
+  await expect(page.getByTestId('plan-output')).toBeVisible()
 
   const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
   const bar = build.getByTestId('plan-bar-planned')
   await expect(bar).toHaveAccessibleName(/Build the plan screen/u)
+  await bar.scrollIntoViewIfNeeded()
   const track = await build.getByTestId('plan-track').boundingBox()
   const barBox = await bar.boundingBox()
   if (!track || !barBox) throw new Error('The bar is not drawn.')
@@ -355,6 +359,9 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
   // The review takes the focus, and gives it back to the bar when it closes.
   await expect(page.getByTestId('plan-schedule-preview')).toBeFocused()
+  // Paper waits for the review, so the proposed dates never print beside the saved plan.
+  await expect(page.getByTestId('plan-print-a4')).toBeDisabled()
+  await expect(page.getByTestId('plan-print-waiting')).toBeVisible()
   // Confirm turns on once the preview arrives; wait for it so the Tab order is settled.
   await expect(page.getByTestId('plan-schedule-confirm')).toBeEnabled()
   await page.keyboard.press('Tab')
@@ -363,6 +370,8 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
   await expect(bar).toBeFocused()
+  await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+  await expect(page.getByTestId('plan-print-waiting')).toHaveCount(0)
   expect(changes.confirms).toHaveLength(0)
 
   // A deadline has a single date, so Shift with the arrows moves it instead of resizing it.
@@ -521,9 +530,12 @@ test('Issue #866: Esc drops a drag in progress, and a refused preview says the c
   await mockWorkspace(page)
   const changes = await mockScheduleChanges(page)
   await page.goto('/teams/core-team/tasks')
+  // Measure once the WBS, baselines and pending changes are read, so the lines no longer move.
+  await expect(page.getByTestId('plan-output')).toBeVisible()
 
   const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
   const bar = build.getByTestId('plan-bar-planned')
+  await bar.scrollIntoViewIfNeeded()
   const track = await build.getByTestId('plan-track').boundingBox()
   const barBox = await bar.boundingBox()
   if (!track || !barBox) throw new Error('The bar is not drawn.')
@@ -1166,6 +1178,11 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   await page.route((url) => url.pathname === '/api/task-views', (route) => viewsFail
     ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
     : route.fallback())
+  // Every Project's records read, so only the saved views hold the files back.
+  await page.route('**/api/teams/*/projects/product-roadmap/raid-log', (route) => {
+    const [, , , teamId = ''] = new URL(route.request().url()).pathname.split('/')
+    return route.fulfill({ json: { teamId, projectId: 'product-roadmap', entries: [] } })
+  })
   await page.goto('/teams/core-team/tasks')
 
   const rows = page.getByTestId('plan-row')
@@ -1175,6 +1192,10 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   // A change made now would replace the default view once it is read, so the filters wait for the retry.
   await expect(keyword).toBeDisabled()
   await expect(page.getByTestId('plan-include-completed')).toBeDisabled()
+  // The three lines may include ones the default view hides, so nothing is exported or printed yet.
+  await expect(page.getByTestId('plan-export-view-unsettled')).toBeVisible()
+  await expect(page.getByTestId('plan-export-table-csv')).toHaveCount(0)
+  await expect(page.getByTestId('plan-print-a4')).toBeDisabled()
   viewsFail = false
   await page.getByTestId('plan-views-load-error').getByRole('button', { name: '再読み込み' }).click()
   await expect(page.getByTestId('plan-views-load-error')).toHaveCount(0)
@@ -1182,6 +1203,18 @@ test('Issue #866: shows the standard plan while saved views cannot be read, and 
   await expect(rows).toHaveCount(1)
   await expect(keyword).toBeEnabled()
   await expect(keyword).toHaveValue('build')
+  await expect(page.getByTestId('plan-export-view-unsettled')).toHaveCount(0)
+  await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+  const csvDownload = page.waitForEvent('download')
+  await page.getByTestId('plan-export-table-csv').click()
+  const csvFile = await csvDownload
+  const csv = await readFile(await csvFile.path(), 'utf8')
+  // Each line names the view, so a reader can tell the file from the whole plan.
+  expect(csv).toContain('ビュー')
+  expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18')
+  expect(csv).toMatch(/,保存ビュー「進行中」\r?\n/u)
+  expect(csv).not.toContain('Design the plan screen')
+  expect(csv).not.toContain('Update the roadmap')
 })
 
 test('Issue #866: keeps saved views closed while the Team settings cannot be read, and opens them after a retry', async ({ page }) => {
@@ -1217,6 +1250,9 @@ test('Issue #866: keeps saved views closed while the Team settings cannot be rea
   await expect(rows).toHaveCount(3)
   await expect(keyword).toBeDisabled()
   await expect(page.getByTestId('plan-include-completed')).toBeDisabled()
+  // Choosing the standard plan cannot settle the lines without the settings, so the note asks for them.
+  await expect(page.getByTestId('plan-export-view-unsettled')).toContainText('チームの設定を読み直してください')
+  await expect(page.getByTestId('plan-print-a4')).toBeDisabled()
   configurationFails = false
   await page.getByTestId('plan-views-configuration-error').getByRole('button', { name: '再読み込み' }).click()
   await expect(page.getByTestId('plan-views-configuration-error')).toHaveCount(0)
@@ -1224,6 +1260,109 @@ test('Issue #866: keeps saved views closed while the Team settings cannot be rea
   await expect(rows).toHaveCount(1)
   await expect(keyword).toBeEnabled()
   await expect(keyword).toHaveValue('build')
+  await expect(page.getByTestId('plan-export-view-unsettled')).toHaveCount(0)
+})
+
+test('Issue #866: downloads the plan as a table and an image, and prints only the plan', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  const output = page.getByTestId('plan-output')
+  await expect(output).toBeVisible()
+  // One Project's pending changes could not be read, so a file would leave them blank: files wait
+  // for a reload, while printing keeps the warning on paper.
+  await expect(page.getByTestId('plan-export-incomplete')).toBeVisible()
+  await expect(page.getByTestId('plan-export-table-csv')).toHaveCount(0)
+  await expect(page.getByTestId('plan-export-svg')).toHaveCount(0)
+  await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+  // Once the roadmap line is filtered out, the shown lines are whole and the files come back.
+  const keyword = page.getByTestId('plan-filters').getByLabel('キーワード')
+  await keyword.fill('Build')
+  await expect(page.getByTestId('plan-row')).toHaveCount(1)
+  await expect(page.getByTestId('plan-export-incomplete')).toHaveCount(0)
+  await expect(page.getByTestId('plan-export-table-csv')).toBeVisible()
+  await keyword.fill('')
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  await expect(page.getByTestId('plan-export-incomplete')).toBeVisible()
+  await page.evaluate(() => {
+    window.print = () => {
+      const root = document.querySelector<HTMLElement>('[data-print-root="plan"]')
+      document.body.dataset.e2ePrinted = [document.documentElement.dataset.printTarget, root?.dataset.printPaper, root?.style.getPropertyValue('zoom')].join(',')
+    }
+  })
+  const viewport = page.viewportSize()
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await page.getByTestId('plan-print-a4').click()
+  // The lines need 52rem, which fits across A4, so the plan is not shrunk to the screen width.
+  await expect(page.locator('body')).toHaveAttribute('data-e2e-printed', 'plan,a4,1')
+
+  await page.emulateMedia({ media: 'print' })
+  await expect(page.getByTestId('plan-row').first()).toBeVisible()
+  await expect(output).toBeHidden()
+  await expect(page.getByTestId('plan-print-title')).toBeVisible()
+  await expect(page.getByTestId('plan-print-title')).toHaveText('計画（標準の計画・2026-12-03 時点）')
+  // The warning stays on paper; only its reload button is left off.
+  await expect(page.getByTestId('plan-project-records-unavailable')).toBeVisible()
+  // A hidden button leaves the accessibility tree, so it is found as an element.
+  await expect(page.getByTestId('plan-project-records-unavailable').locator('button')).toHaveCount(1)
+  await expect(page.getByTestId('plan-project-records-unavailable').locator('button')).toBeHidden()
+  await expect(page.getByTestId('plan-scope-team')).toBeHidden()
+  // Without the selection column on paper, the heading starts where the lines start.
+  const origins = await page.getByTestId('plan-rows').evaluate((list) => {
+    const heading = list.previousElementSibling
+    const line = list.querySelector('[data-testid="plan-row"]')
+    return [
+      heading ? getComputedStyle(heading).paddingInlineStart : 'heading',
+      line ? getComputedStyle(line).paddingInlineStart : 'line',
+      heading?.getBoundingClientRect().left,
+      line?.getBoundingClientRect().left,
+    ]
+  })
+  expect(origins[0]).toBe(origins[1])
+  expect(origins[2]).toBe(origins[3])
+  await expect(page.getByLabel('メインサイドバー')).toBeHidden()
+
+  await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+  await expect(page.locator('html')).not.toHaveAttribute('data-print-target', /.*/)
+  // A browser print of the page, without the plan's print button, carries no title.
+  await expect(page.getByTestId('plan-print-title')).toBeHidden()
+  await page.emulateMedia({ media: 'screen' })
+  await expect(output).toBeVisible()
+  await expect(page.getByTestId('plan-print-title')).toBeHidden()
+  await expect(page.getByTestId('plan-project-records-unavailable').getByRole('button')).toBeVisible()
+  if (viewport) await page.setViewportSize(viewport)
+
+  await page.route('**/api/teams/*/projects/product-roadmap/raid-log', (route) => {
+    const [, , , teamId = ''] = new URL(route.request().url()).pathname.split('/')
+    return route.fulfill({ json: { teamId, projectId: 'product-roadmap', entries: [] } })
+  })
+  await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
+  await expect(page.getByTestId('plan-export-incomplete')).toHaveCount(0)
+
+  const csvDownload = page.waitForEvent('download')
+  await page.getByTestId('plan-export-table-csv').click()
+  const csvFile = await csvDownload
+  expect(csvFile.suggestedFilename()).toMatch(/^plan-\d{8}\.csv$/u)
+  const csv = await readFile(await csvFile.path(), 'utf8')
+  expect(csv).toContain('ベースライン開始日')
+  expect(csv).toContain('Build the plan screen')
+  expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18,2026-12-07,2026-12-15,3,Push the build back: 2026-12-10 に移動,標準の計画')
+
+  const svgDownload = page.waitForEvent('download')
+  await page.getByTestId('plan-export-svg').click()
+  const svgFile = await svgDownload
+  expect(svgFile.suggestedFilename()).toBe('plan-2026-12-03.svg')
+  const svg = await readFile(await svgFile.path(), 'utf8')
+  expect(svg).toMatch(/計画（標準の計画） 2026-\d{2}-\d{2}〜20\d{2}-\d{2}-\d{2}（2026-12-03 時点）/u)
+  expect(svg).toContain('Build the plan screen')
+
+  const pngDownload = page.waitForEvent('download')
+  await page.getByTestId('plan-export-png').click()
+  const png = await readFile(await (await pngDownload).path())
+  expect([...png.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  await expect(page.getByTestId('plan-export-image-error')).toHaveCount(0)
+
 })
 
 test('Issue #866: keeps the filters waiting until the saved view in the link is read', async ({ page }) => {
@@ -1268,4 +1407,28 @@ test('Issue #866: keeps the filters waiting until the saved view in the link is 
   await expect(page.getByTestId('plan-include-completed')).toBeEnabled()
   await expect(page.getByTestId('plan-row')).toHaveCount(1)
   await expect(page).toHaveURL(/view=build-view/u)
+})
+
+test('Issue #866: holds files and printing while the view in the link cannot be found, until the standard plan is chosen', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await mockTaskViews(page, [])
+  await page.route('**/api/teams/*/projects/product-roadmap/raid-log', (route) => {
+    const [, , , teamId = ''] = new URL(route.request().url()).pathname.split('/')
+    return route.fulfill({ json: { teamId, projectId: 'product-roadmap', entries: [] } })
+  })
+  await page.goto('/teams/core-team/tasks?view=gone-view')
+
+  // The saved views were read but the linked one is not among them, so the standard plan stands in
+  // for it and its lines may include ones the view hides.
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  await expect(page.getByTestId('plan-export-view-unsettled')).toBeVisible()
+  await expect(page.getByTestId('plan-export-table-csv')).toHaveCount(0)
+  await expect(page.getByTestId('plan-print-a4')).toBeDisabled()
+
+  await page.getByTestId('task-view-toolbar').getByRole('button', { name: '標準の計画' }).click()
+  await page.getByRole('menuitemradio', { name: /標準の計画/u }).click()
+  await expect(page.getByTestId('plan-export-view-unsettled')).toHaveCount(0)
+  await expect(page.getByTestId('plan-export-table-csv')).toBeVisible()
+  await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
 })

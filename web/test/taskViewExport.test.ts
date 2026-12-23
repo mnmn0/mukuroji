@@ -65,7 +65,7 @@ describe('view export', () => {
 
   test('writes a CSV that Excel reads as UTF-8 text and does not run formulas', async () => {
     const file = createTaskViewExportFile(
-      { columns: ['名前', 'メモ'], rows: [['=SUM(A1)', 'a,"b"'], ['-1', '']] },
+      { columns: ['名前', 'メモ'], rows: [['=SUM(A1)', 'a,"b"'], ['-1', ''], ['-0012', -3]] },
       'csv',
       'Project: A/B',
       new Date(2026, 10, 23),
@@ -75,7 +75,7 @@ describe('view export', () => {
     const bytes = new Uint8Array(await file.blob.arrayBuffer())
     expect(Array.from(bytes.subarray(0, 3))).toEqual([0xef, 0xbb, 0xbf])
     expect(new TextDecoder().decode(bytes.slice(3))).toBe(
-      "名前,メモ\r\n'=SUM(A1),\"a,\"\"b\"\"\"\r\n'-1,\r\n",
+      "名前,メモ\r\n'=SUM(A1),\"a,\"\"b\"\"\"\r\n'-1,\r\n'-0012,-3\r\n",
     )
     expect(escapeTaskViewCsvCell(' @cmd')).toBe("' @cmd")
   })

@@ -126,6 +126,11 @@ export type PlanRowsState = {
   failedProjectCount: number
   /** Whether the hierarchy of some Team could not be read; those lines show no WBS number. */
   hierarchyUnavailable: boolean
+  /**
+   * Whether a shown line misses its WBS number, baseline, or pending changes because its Team or
+   * Project could not be read; a failure that only touches lines the view hides leaves it false.
+   */
+  shownIncomplete: boolean
   /** Whether the WBS, baselines, or pending changes are still loading while the lines are shown. */
   annotationsLoading: boolean
   /** Reads the Work Items and their annotations again; settles once the reads are done. */

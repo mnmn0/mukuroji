@@ -87,6 +87,12 @@ export type PlanTaskView = {
    * the linked or default view once it arrives.
    */
   editable: boolean
+  /**
+   * Whether the shown rows are the ones the view selects, so they may leave the screen as files or
+   * print. It is false while the view is unknown or the built-in view stands in for a linked or
+   * default view that could not be opened; a failed re-read of views already read keeps it true.
+   */
+  settled: boolean
 }
 
 /**
@@ -152,5 +158,6 @@ export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
     sessionErrors: [configurationQuery.error, controller.loadError],
     ready: options.enabled && (configurationReady || configurationUnavailable) && !controller.isLoading,
     editable: options.enabled && configurationReady && !controller.isLoading && !controller.loadFailed,
+    settled: options.enabled && configurationReady && !controller.isLoading && !controller.standingIn,
   }
 }
