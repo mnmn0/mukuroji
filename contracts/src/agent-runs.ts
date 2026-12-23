@@ -785,6 +785,72 @@ export type TeamAgentSettingsResponse = AgentSettings & {
 }
 
 /**
+ * Amounts of one Work Item's AI cost limit, in millionths of US dollars (ADR 0149). Returned only to
+ * callers who may see the cost of every run of the Work Item (ADR 0111).
+ */
+export type WorkItemAgentCostLimitAmounts = {
+  /** The Team's limit per Work Item; absent when the Team sets none. */
+  teamLimitMicroUsd?: number
+  /** The limit a manager set for this Work Item alone; absent when it follows the Team limit. */
+  workItemLimitMicroUsd?: number
+  /**
+   * Limit that applies now: the Work Item's own limit, or else the Team's. Absent while the Team
+   * sets no limit, because a Work Item's own limit only adjusts the Team limit.
+   */
+  effectiveLimitMicroUsd?: number
+  /**
+   * Estimated cost of the Work Item's newest 1,000 runs, from the usage that has arrived so far. It is
+   * not cut at the limit. Each read goes on from where earlier reads and checks stopped, up to the usage
+   * read budget of one request; past the 1,000 runs, or while that budget leaves usage unread, it is a
+   * lower bound, which {@link spentIsLowerBound} reports. Read only while a limit applies, so absent when
+   * {@link effectiveLimitMicroUsd} is.
+   */
+  spentMicroUsd?: number
+  /**
+   * Whether usage past the newest 1,000 runs or past the usage read budget was left unread, so the
+   * Work Item spent at least {@link spentMicroUsd}. A later read counts further while only the budget
+   * left usage unread. Present exactly when {@link spentMicroUsd} is.
+   */
+  spentIsLowerBound?: boolean
+}
+
+/**
+ * Response of the Web `GET` and `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`:
+ * whether new runs on the Work Item are refused for its AI cost, and what the caller may do (ADR 0149).
+ */
+export type WorkItemAgentCostLimitResponse = {
+  /** Work Item ID. */
+  workItemId: string
+  /** Revision of the Work Item's own limit, sent back as `expectedRevision`; `0` while no manager saved one. */
+  revision: number
+  /**
+   * Whether the Work Item carries a reached mark that is in effect, so agents skip it and starting,
+   * resuming, or taking over a run fails with `cost_limit_exceeded`. The mark is placed when a start,
+   * resume, take over, report, or limit save finds the cost at or above the limit; usage that arrived
+   * since then is counted at the next of those checks.
+   */
+  limited: boolean
+  /** Whether a limit applies to the Work Item; a Work Item's own limit applies only while the Team sets one. */
+  hasLimit: boolean
+  /** Whether the caller may change the Work Item's own limit. */
+  canManage: boolean
+  /** Amounts, only for callers who may see the Work Item's cost; absent for everyone else. */
+  amounts?: WorkItemAgentCostLimitAmounts
+}
+
+/** Request body of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`. */
+export type UpdateWorkItemAgentCostLimitRequest = {
+  /** Revision the editor read; `0` while no manager saved a limit for the Work Item. */
+  expectedRevision: number
+  /**
+   * The Work Item's own limit in millionths of US dollars, above or below the Team limit, or `null`
+   * to follow the Team limit again. A number is a whole number of cents that
+   * {@link isWorkItemCostLimitMicroUsd} accepts, and needs the Team to set a limit.
+   */
+  limitMicroUsd: number | null
+}
+
+/**
  * Agent settings returned by `GET /api/v1/agent-settings`. The Public API schema is closed, so
  * fields added later are published through {@link AgentContext} instead.
  */

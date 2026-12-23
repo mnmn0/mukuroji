@@ -1,4 +1,11 @@
-import type { AgentSettings } from '@mukuroji/contracts'
+import {
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD,
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD,
+  isWorkItemCostLimitMicroUsd,
+  type AgentSettings,
+  type UpdateWorkItemAgentCostLimitRequest,
+} from '@mukuroji/contracts'
+import { AgentRunError } from './agent-run-error'
 import {
   AGENT_USAGE_BUCKET_SECONDS,
   agentUsageRunBucketRange,
@@ -46,11 +53,12 @@ export type WorkItemAgentCostMarkResult =
 /**
  * Most runs one mark write fences as still `active` (ADR 0149). A Work Item holds one claim, so only its
  * newest run can be unfinished and a check normally fences one run; a listing read while a take over
- * commits can show one more. DynamoDB commits at most 100 items in one transaction, and the mark and the
- * condition check on the canonical Work Item row take two of them, so this leaves room for the rest. A
- * check that counted more unfinished runs than this marks nothing and counts again.
+ * commits can show one more. DynamoDB commits at most 100 items in one transaction, and three of them
+ * are the mark's own fixed items: the row's update, the condition check on the canonical Work Item row,
+ * and the event that announces the mark. This leaves room for the rest. A check that counted more
+ * unfinished runs than this marks nothing and counts again.
  */
-export const WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS = 98
+export const WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS = 97
 
 /**
  * AI cost limit state of one Work Item (ADR 0149): the limit a manager set for it alone, and the mark
@@ -81,10 +89,85 @@ export type WorkItemAgentCostLimit = {
    * see the mark: the list of marked Work Items authorizes each one against its current Project.
    */
   projectId?: string
+  /**
+   * Present exactly while the mark still owes its announcement (ADR 0149): the check that placed it
+   * could not read whom to tell, so it committed the mark alone. Whatever reads the mark next while it
+   * is in effect reads the recipients again and commits the notification with the clearing of this flag:
+   * a refused start, resume, or take over, the check after a report, or a listing of the Team's
+   * cost-limited Work Items, which makes good on a bounded number of them per listing.
+   *
+   * Absent on every mark that was announced, and on every mark that tells nobody at all, whose
+   * announcing write clears the flag with no event. A limit raised above the mark leaves the flag as it
+   * is: the mark is out of effect, so nothing announces it, and a limit brought back to or below the
+   * mark puts the announcement it owes back in effect along with it. Only a later mark write on the row
+   * sets the flag again or removes it, so what the row owes always belongs to the mark it carries.
+   */
+  announcementPending?: true
   /** UTC ISO 8601 time of the manager's last limit change. */
   updatedAt?: string
   /** Member key of the manager who last changed the limit. */
   updatedBy?: string
+}
+
+/** What one manager's save of a Work Item's own limit committed, kept to replay a retried save. */
+export type WorkItemAgentCostLimitSave = Pick<WorkItemAgentCostLimit, 'workItemId' | 'revision' | 'limitMicroUsd'>
+
+/**
+ * Checks that a value is a record, so a request body can be read without assertions.
+ *
+ * @param value - Untrusted value.
+ * @returns True for a non-array object.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Validates a manager's change of a Work Item's own AI cost limit.
+ *
+ * @param value - Untrusted JSON body.
+ * @returns The validated change.
+ * @throws AgentRunError `validation_failed` naming the field that is wrong.
+ */
+export function readUpdateWorkItemAgentCostLimitRequest(value: unknown): UpdateWorkItemAgentCostLimitRequest {
+  if (!isRecord(value)) throw new AgentRunError('validation_failed', 'The Work Item AI cost limit body is required.')
+  const unknownField = Object.keys(value).find((field) => field !== 'expectedRevision' && field !== 'limitMicroUsd')
+  if (unknownField !== undefined) {
+    throw new AgentRunError('validation_failed', `The Work Item AI cost limit does not accept field "${unknownField}".`, {
+      pointer: `/${unknownField}`,
+    })
+  }
+  const { expectedRevision, limitMicroUsd } = value
+  if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    throw new AgentRunError('validation_failed', 'expectedRevision must be a non-negative integer.', { pointer: '/expectedRevision' })
+  }
+  if (limitMicroUsd !== null && !isWorkItemCostLimitMicroUsd(limitMicroUsd)) {
+    throw new AgentRunError(
+      'validation_failed',
+      `limitMicroUsd must be null or a multiple of ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} from ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
+      { pointer: '/limitMicroUsd' },
+    )
+  }
+  return { expectedRevision, limitMicroUsd }
+}
+
+/**
+ * Tells whether a committed save carried the same change as a retry, so the retry replays it
+ * instead of failing its revision check.
+ *
+ * @param saved - What the earlier save with the same key committed.
+ * @param workItemId - Work Item the retry names.
+ * @param update - Retried change.
+ * @returns Whether the retry replays that save.
+ */
+export function isSameWorkItemCostLimitSave(
+  saved: WorkItemAgentCostLimitSave,
+  workItemId: string,
+  update: UpdateWorkItemAgentCostLimitRequest,
+): boolean {
+  return saved.workItemId === workItemId &&
+    saved.revision === update.expectedRevision + 1 &&
+    saved.limitMicroUsd === (update.limitMicroUsd ?? undefined)
 }
 
 /**

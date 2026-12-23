@@ -167,7 +167,8 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `agent-dispatch#<dispatchId>` | GitHub Actions の agent への受け渡し（ADR 0147）。`sending` / `dispatched` / `failed` / `exchanged` を持ち、TTL（`usageExpiresAt`）で 1 日後に消える |
 | table | `directoryTeamId` | `agent-dispatch-claim#<sha256(workItemId)>` | 受け渡し中の Work Item に 2 件目を送らない claim。`expiresAt`（30 分後）を過ぎれば次の受け渡しが上書きする |
 | table | `directoryTeamId` | `work-item-cost-limit#<workItemId>` | Work Item ごとの AI 費用上限と超過の印（ADR 0149）。印は条件付き更新で上にだけ動く |
-| table | `directoryTeamId` | `work-item-cost-read#<workItemId>` | Work Item の AI 費用の判定が Run ごとにどこまで usage を読んだか（ADR 0149）。`revision` の条件付き更新で書く |
+| table | `directoryTeamId` | `work-item-cost-limit-mutation#<key hash>` | Work Item ごとの AI 費用上限の保存ごとの receipt。同じ key の再送を判定する |
+| table | `directoryTeamId` | `work-item-cost-read#<workItemId>` | Work Item の AI 費用の判定と manager の表示が Run ごとにどこまで usage を読んだか（ADR 0149）。`revision` の条件付き更新で書く |
 | table | `<directoryId>#workspace` | `agent-defaults` | Workspace の Agent 既定値（ADR 0099）。Team 設定の読み取り時に重ねる |
 | table | `<directoryId>#workspace` | `agent-defaults-mutation#<key hash>` | Workspace の Agent 既定値の保存ごとの receipt |
 | `WorkItemRunIndex` | `directoryTeamId#<workItemId>` | `<startedAt>#<runId>` | Work Item 詳細の Run 履歴 |
@@ -367,10 +368,12 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   条件にする（後者に「同じ世代で上限が低い」を含めるのは、同じ前任の印を読んだ後継の判定のうち低い上限の方が先に
   書いたときに、高い上限の判定が弾かれて効かない印が残るのを防ぐためである）。作成時刻の前後は
   条件にしないので、作り直しをまたいで時計が戻っても後継は印を置き換えられる。世代の違う印と位置を置き換える
-  書き込みは、Work Item 行がいまも判定の世代であることを確かめる ConditionCheck を同じ `TransactWriteItems` に
-  入れて送るので、判定の最中に作り直された Work Item の印と位置を前任の判定が消すことはない。位置の保存と
-  Project の記録は、自分の世代へ書く道では条件付き更新 1 件のままである。印は、世代をまたぐときか、数えた時点で
-  終わっていなかった Run が今も終わっていないことを確かめるときに transaction になる）。前の Work Item の
+  書き込みと、通知を伴う印すべては、Work Item 行がいまも判定の世代であることを確かめる ConditionCheck を
+  同じ `TransactWriteItems` に入れて送るので、判定の最中に作り直された Work Item の印と位置を前任の判定が
+  消すことも、その通知が後継の担当者と manager に届くこともない。位置の保存と Project の記録で transaction に
+  なるのは世代をまたぐ書き込みだけで、自分の世代へ書くふつうの道は条件付き更新 1 件のままである。印は通知を伴うので
+  「印の更新・Work Item の ConditionCheck・通知」の 3 item で送り、数えた時点で終わっていなかった Run があれば
+  その ConditionCheck がさらに後ろに付く（終わった Run の費用だけで上限に届いた判定を除く）。通知も世代またぎも Run の ConditionCheck もない印（audit table を設定しない deploy か、知らせる相手がいないときの、終わった Run だけで数えた印や、終わった Run の費用だけで上限に届いた印）だけが条件付き更新 1 件になる）。前の Work Item の
   Run は Run 一覧・分析・Project 予算では今までどおり見える。
 - 読む量は Run の数ではなく範囲の長さで増えるので、次のとおり抑える。費用が上限に届いたら、残りの page も Run も
   読まない。各 Run の最初の page より後の page は、1 回の判定の全 Run を合わせて 20 page
@@ -424,38 +427,44 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   終えた）は、短い範囲で数えた費用がすでに上限に届いているので足し直さない。
   一覧し直してから印を書くまでのあいだにも Run は lease より前で閉じられうるので、印は「数えた時点で
   終わっていなかった Run が今も `active` である」ConditionCheck を Run 1件ずつ同じ `TransactWriteItems` に入れて
-  書く（印の更新が先頭、世代をまたぐときの Work Item 行の ConditionCheck がその次、Run の ConditionCheck はその後ろ）。
+  書く（印の更新が先頭、通知を送るときと世代をまたぐときの Work Item 行の ConditionCheck がその次、通知と監査の
+  書き込みがその次、Run の ConditionCheck はその後ろ）。
   終わった Run 行はもう変わらず、lease は heartbeat で後ろにしか動かないので、`active` なら範囲は数えたときより
-  前では終わっていない。条件で弾かれたら印は付けず、数えている途中として扱う（start・resume・take over は 503）。
-  終わっていない Run の分まで数えて上限に届いた費用はこの書き込みでしか確定しないので、印が失敗したか待ち時間内に
-  答えなかったときも（条件で弾かれたのかどうかが分からないので）同じく数えている途中として扱う
-  （start・resume・take over は 503）。
+  前では終わっていない。条件で弾かれたら印も通知も残らず、数えている途中として扱う（start・resume・take over は 503）。
+  終わっていない Run の分まで数えて上限に届いた費用はこの transaction でしか確定しないので、transaction が失敗したか
+  待ち時間内に答えなかったときも（条件で弾かれたのかどうかが分からないので）同じく数えている途中として扱い、
+  通知も送らない（start・resume・take over は 503）。
   すべての Run が終わっていれば範囲はもう動かず、費用は書き込みの前に確定しているので、印が書けなくても `409` で断る。
   終わった Run の費用だけで上限に届いた判定も同じで、終わっていない Run は一覧し直さず ConditionCheck も付けない
-  （終わった Run の行はもう変わらないので、Run が閉じてもその費用は上限を下回らない）。
-  次の判定が今の範囲で数え直し、それでも上限に届いていれば印を付ける。Work Item は claim を1つしか持たないので
-  終わっていない Run は最新の1件だけ（引き継ぎの最中に読んだ一覧でもう1件）で、transaction の 100 件には収まる。
+  （終わった Run の行はもう変わらないので、Run が閉じてもその費用は上限を下回らない）。その印は Run を fence しないので、
+  書いている最中に Run が閉じても取り消されず、通知もそのまま送られる。
+  次の判定が今の範囲で数え直し、それでも上限に届いていれば印を付けて通知する。Work Item は claim を1つしか持たないので
+  終わっていない Run は最新の1件だけ（引き継ぎの最中に読んだ一覧でもう1件）で、印・Work Item 行の ConditionCheck・
+  通知の 3 件と合わせて transaction の 100 件には収まる
+  （`WORK_ITEM_AGENT_COST_MARK_MAX_ACTIVE_RUN_CHECKS` は 97）。
 - 新しい 1,000 件より古い Run は数えないので、Run が 1,000 件を超える Work Item では費用は下限になり、下限が上限に
   届かなければ Run は始まる（Run の一覧には読み進める位置がないため 503 にしない）。15 分より遅れて保存された
   usage（受信側は 7 日前まで受け付ける）は member の通し番号を上げるので、次の判定で数える。遅れた usage を出し続ける
   member の Run は毎回最初から読むので、20 page を超える Run があると数え終わるまで 503 が続く。
 - 読み取りが一時障害で失敗したときは判定を通さず、start・resume・take over を retryable な error で失敗させる
   （印と位置の行、usage、最新 Run の行、Work Item の Run 一覧の読み取りでは `503 temporarily_unavailable`）。
-  位置の保存の失敗は 503 にしない。集計し終えて上限未満なら `under`、未読が残るなら `counting`、
-  上限に届いていれば `409` で、失敗は warning に残すだけである。ただし終わった Run の費用だけでは上限に届かず、
-  終わっていない Run の分まで数えて届いた費用は印の ConditionCheck でしか確定しないので、印の書き込みが失敗したか
-  待ちきれなければ `counting` で 503 にする（上の印の項目）。位置が書けていなければ次の判定が同じところから読み直す
-  （上の「行の保存に失敗しても判定の結果はそのまま使う」）。
+  位置の保存、印と通知の書き込み、印の行の Project の書き直しの失敗は 503 にしない。集計し終えて上限未満なら
+  `under`、未読が残るなら `counting`、上限に届いていれば印と通知が書けたかに関わらず `409` で、失敗は warning に
+  残すだけである（「担当者への通知」）。ただし終わった Run の費用だけでは上限に届かず、終わっていない Run の分まで
+  数えて届いた費用は印の transaction が運ぶ
+  ConditionCheck でしか確定しないので、その transaction が失敗したか待ちきれなければ `counting` で 503 にする
+  （上の印の項目）。位置が書けていなければ
+  次の判定が同じところから読み直す（上の「行の保存に失敗しても判定の結果はそのまま使う」）。
   bucket の開始が 10 秒の境目にない usage 行は、位置に残しても次の判定が読めない壊れた行なので、読み飛ばさず
   同じ 503 で fail-closed にする。
 - start・resume・take over は、runtime の判定（ADR 0137）と同じ Public API の application 層で、費用が上限以上なら
   `409 conflict` の `errors[].code` `cost_limit_exceeded`（pointer `/workItemId`）で断る。判定は fence しない。
-  Team の上限は設定 row の revision の ConditionCheck で守られる。判定の読み取りは 10 秒
+  Team の上限は設定 row の revision の ConditionCheck で守られる。費用を数える読み取りは 10 秒
   （`WORK_ITEM_AGENT_COST_START_CHECK_TIMEOUT_MS`）で区切る。20 page の予算は各 Run の最初の page と Run の一覧を
   含まず、Run が 1,000 件あるとその最初の page だけで 5〜10 秒（推定）かかるので、Lambda の 20 秒の timeout で
   何も答えず位置も残さないより、期限で 503 を返して読んだ分の位置を残す。1 page に収まる Run も、終わっていて
   範囲が境目より前なら読み切った位置を残すので、再試行のたびに読む Run が減り、数回で判定が出る。
-  期限は最初の読み取り（最新 Run の行）より前に始め、判定が送るすべての読み取り（最新 Run の行、Run の一覧の
+  期限は最初の読み取り（最新 Run の行）より前に始め、費用を数えるために送るすべての読み取り（最新 Run の行、上限と印の行、Run の一覧の
   索引 Query と各 page の Run の強整合の `BatchGetItem`、位置の行、member の通し番号、usage の page）に渡して、
   AWS SDK の `abortSignal` で送信中の request も打ち切る。打ち切られた読み取りは期限の reason を投げ、判定は 500 ではなく
   数えている途中として 503 にする（打ち切りは一時障害の判定より先に見る）。期限は reason を付けずに `abort()` する
@@ -464,20 +473,25 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   （並列 10 の判定 3 回で 0 になる）。位置の保存と印の書き込みには期限を渡さず（送信中に打ち切ると書けたかどうかが
   分からなくなるため）、代わりに 1 件ごとに 2 秒（`WORK_ITEM_AGENT_COST_CHECK_WRITE_TIMEOUT_MS`）と、判定1回の
   合計予算（予算を始めた時点から「読み取りの期限 + 書き込み1件分の待ち」＝ start は 12 秒、report のあとは 7 秒）の
-  残りのうち短い方だけ待つ。世代の違う行へ書くときは Work Item を読み直さず、判定の世代から組み立てた
-  ConditionCheck を印または位置の更新と同じ `TransactWriteItems` に入れて送る（上の世代の項目）ので、
-  読み取りも待ちも増えず、予算から引くのは transaction 1 件分の待ちだけである。1 回の判定の書き込みは
-  最大 3 件（位置の保存 2 件と印 1 件）だが、合計予算により判定が期限に足すのは 1 件分だけになる。
-  start・resume・take over は期限を自分のすべての読み取りに渡し、書き込みも同じ予算の終わりを
-  共有するので、判定そのものが最初の読み取りから 12 秒で終わる。この 12 秒は判定だけの上限で、判定の前の認可と Work Item・settings の読み取りも、
-  判定の後の Run の読み取りと commit も含まないので、request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証では
-  ない。判定の前後の処理が速い request なら、判定が予算を使い切っても MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
+  残りのうち短い方だけ待つ。新しく印を付けるときの通知の宛先の読み取りも期限の外だが、印の書き込みと同じ 1 つの
+  待ちの中で待つ。効いている印が残している通知のやり直しも、その宛先の読み取りごと 1 つの待ちの中で待つ。
+  Work Item 行への ConditionCheck を入れる書き込み（通知を伴う印、印が残した通知のやり直し、世代の違う行へ書く
+  書き込み）は、その ConditionCheck を同じ transaction に入れて送るので、
+  確かめのための読み直しはなく、待ちも予算も書き込み 1 件分のままである。1 回の判定の
+  書き込みは最大 3 件（位置の保存 2 件と、宛先の読み取りを含む印 1 件。印が既に効いている判定は Run を読み直さない
+  ので、Project の書き直しと通知のやり直しの最大 2 件）だが、合計予算により判定が期限に足すのは
+  1 件分だけになる。start・resume・take over は期限を自分のすべての読み取りに渡し、書き込みも同じ
+  予算の終わりを共有するので、判定そのものが最初の読み取りから 12 秒で終わる。この 12 秒は判定だけの上限で、
+  判定の前の認可と Work Item・settings の読み取りも、判定の後の Run の読み取りと commit も含まないので、
+  request 全体が MCP の 15 秒（Lambda は 20 秒）に収まる保証ではない。判定の前後の処理が速い request なら、
+  判定が予算を使い切っても MCP の 15 秒に約 3 秒が残る。位置の保存を待ちきれなくても判定は読んだ費用のまま変えず（上限未満なら通し、
   数えている途中なら 503。書けていなければ次の判定が同じところから読み直す）、印を
   待ちきれなければ、すべての Run が終わっているか、終わった Run の費用だけで上限に届いていれば、費用は上限に
-  届いたままなので `409` で断り、終わっていない Run の分まで数えて届いた費用は印でしか確定しないので `counting` と
-  して 503 で断る（確かめられた書き込みだけを「新しく付いた印」とする）。
-  待つのをやめた書き込みは送られたままで、どれも条件付きなので後から届いても同じ行に収束する。
-  Run の一覧自体は索引の page 10 回と
+  届いたままなので `409` で断り、終わっていない Run の分まで数えて届いた費用は印の transaction でしか確定しないので
+  `counting` として 503 で断る（確かめられた書き込みだけを「新しく付いた印」とする）。
+  待つのをやめた書き込みは送られたままで、どれも条件付きなので後から届いても同じ行に収束する。印と通知は
+  1 つの TransactWrite なので、待ったあとに届いても通知は 1 回だけ。期限の近くで上限に届いた 409 は、この
+  待ちのぶんだけ期限より遅れて返ることがある。Run の一覧自体は索引の page 10 回と
   page ごとに 1 回の `BatchGetItem`（100 件の key、`ConsistentRead`）10 回、最初の page の最新 Run の読み取り 2 回の
   合計 22 request で 1〜2 秒（推定）なので期限に収まる。1 件ずつ並列 10 で読み直すと 100 回の往復で 5〜11 秒（推定）に
   なり、上限に近い Work Item は一覧だけで期限を使い切る。一覧できた Run だけ読んで位置を残す案は
@@ -498,27 +512,51 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   届いていたときに超過の印（`reachedLimitMicroUsd`・`reachedAt`）を付ける。印は条件付き更新で上にだけ動き、
   新しく付いたかどうかを返す。report のあとの判定が失敗しても report は失敗させず、金額なしの warning だけを残す。
   report の応答がこの判定を書き込みも含めて待つのは 5 秒（`WORK_ITEM_AGENT_COST_REPORT_CHECK_TIMEOUT_MS`）までで、期限を過ぎた
-  判定は次の page を新しく読みにいかず、送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
-  印を付けない（打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた費用が上限に
-  届いていれば、印と位置が応答のあとに書かれることがある。合計予算の 7 秒が区切るのはこの書き込みの待ちだけで、
-  判定全体ではない。同じキーの report の再送は、Run がまだ `active` で、
-  caller が今その Run に新しい report を送れる（Work Item の今の担当者である）なら判定をやり直す。担当を外れた
-  元担当者は保存済みの応答だけを受け取り、再送で印を付けることはできない。再送は Run を読んでから Work Item を
+  判定は次の page を新しく読みにいかず、費用を数える送信中の読み取りも start と同じ仕組みで打ち切り、上限未満のままの費用からは
+  印を付けない（通知もしない。打ち切りは失敗の warning に残さず、期限の warning だけを残す）。期限より前に数えた
+  費用が上限に届いていれば、印とその通知、位置が応答のあとに書かれることがある。合計予算の 7 秒が区切るのは
+  この書き込みの待ちだけで、判定全体ではない。
+  同じキーの report の再送は、Run がまだ `active` で、caller が今その Run に新しい report を送れる
+  （Work Item の今の担当者である）なら同じ判定（印と通知を含む）をやり直す。担当を外れた元担当者は保存済みの
+  応答だけを受け取り、再送で印を付けることも通知することもできない。再送は Run を読んでから Work Item を
   読むので、そのあいだに Work Item が同じ ID で作り直されていれば、Run の世代と読んだ Work Item の世代が食い違う。
-  その場合も保存済みの応答は返すが、判定はやり直さない（Run は消えた Work Item のもので、後継はその Run を持たない）。
-  やり直す再送は上限のない Team でも
+  その場合も保存済みの応答は返すが、判定はやり直さない（Run は消えた Work Item のもので、後継はその Run を
+  持たないので、後継の担当者と manager にも通知は行かない）。やり直す再送は上限のない Team でも
   Agent settings を読む（上限の有無はそれでしか分からない）。`getSettings` は Team の設定行と Workspace 既定の行を
   並列に強整合で読むので、読み取りは1件ではなく2件である。この読み取りは期限を張ってから始めるが、
   読み取り自体に期限は渡っていない（`getSettings` は `abortSignal` を取らない）ので、遅ければ判定は 5 秒の期限も
   7 秒の合計予算も過ぎてから、打ち切られた期限の下で何も読まずに終わる。応答が待つのは 5 秒までで変わらない。
 - 印は「いまの実効上限 ≤ 印の上限」かつ「印の世代 = いまの Work Item の世代」のあいだだけ
-  効く。Team manager が上限を上げると、行を消さなくても外れる。Work Item を同じ ID で作り直したときも外れる。
-  印が効いている Work Item は Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直す。
+  効く。Work Item に上限がなければ Team manager が Team の上限を上げると、Work Item に上限があれば manager が
+  その上限を上げると、行を消さなくても外れる。Work Item を同じ ID で作り直したときも外れる。
+  印が効いている Work Item は Run を読み直さずに断り、Project が変わっていれば印の行の `projectId` だけを書き直し、
+  印が通知を残していればその通知を送る（下の「印が新しく付いたとき」）。
   この書き直しは「印の上限が読んだときのまま」「世代が読んだときのまま」かつ
   「`projectId` が読んだときのまま（なければ `attribute_not_exists`）」を条件にする。書き込みには期限がなく、
   判定が待つのをやめた後も送られたままなので、条件がないと、移動前の
   Project を持つ遅れた書き込みが、後の判定が書いた移動後の Project を上書きしうるためである。条件で弾かれた
   書き込みは何も書かず、判定は印のとおり `409` で断る（error にはしない）。
+- 印が新しく付いたとき（印がない、前の印より上限が上がっていた、または削除された Work Item の印を同じ ID の後継が置き換えたとき）だけ、担当者と manager に
+  `agent-run-cost-limit` を通知する（「担当者への通知」）。断る経路（start・resume・take over）、report のあとの
+  判定とその再送、manager の保存のあとの判定のどれでも同じ。数えている途中の判定や、期限を過ぎて上限未満のまま止まった判定は印を付けないので
+  通知もせず、読み進めた判定が上限に届いて印を付けたときに 1 回だけ通知する。印と通知は 1 つの TransactWrite なので、
+  判定が待つのをやめた印が後から届いても、通知は 1 回だけ。その TransactWrite には Work Item 行の世代の
+  ConditionCheck も必ず入るので、判定の最中に同じ ID で作り直された Work Item の担当者と manager には届かない
+  （投影は Work Item が在ることと今の Project しか見ず、世代は見ない）。
+  宛先を読めなかったときは、知らせられるかどうかで Work Item が上限に達したかを決めないため、印だけを付けて
+  行に「通知がまだ残っている」印（`announcementPending`）を書く。効いている印を次に読んだもの（断られる
+  start・resume・take over、report のあとの判定、または下の `costLimitedWorkItemIds` の一覧）が宛先を読み直し、
+  通知とその field を消す条件付き更新を
+  同じ TransactWrite で書くので、通知は 1 回だけ届く。条件は「通知が残っていること」と「印の上限・`reachedAt`・
+  世代が読んだときのまま」で、通知の idempotency key も印の `reachedAt` から決めるので、やり直しが 2 件目の
+  event になることはない。この TransactWrite にも Work Item 行の世代の ConditionCheck が入る。
+  やり直しが失敗しても判定は印のとおり `409` で断り、金額なしの warning だけを残して次の判定か次の一覧が
+  また試す。
+  印を上げた・置き換えた判定はこの field を消す。manager が印の上限より上に上限を上げると、その印は効かなく
+  なるので通知も出ない（同じ上限以下へ戻すと、また効く印の通知として届く）。
+  その TransactWrite は上限の revision を条件にしないので、数えているあいだに manager が上限を上げると、
+  上げる前の上限についての通知が後から届くことがある。印は上がった上限のもとでは効かないので Run は止まらず、
+  食い違うのは通知の文面だけである（ADR 0149 の「結果」）。
 - `GET /v1/agent-context` の `costLimitedWorkItemIds` に印が効いている Work Item の ID を返す。金額は返さない。
   一覧は Run の一覧と同じく、印の付いた Work Item を読み直して今の Project で絞り、caller が見られる Project の
   Work Item だけを返す（印に記録した Project では絞らない）。Project のない Work Item は Team を見られる caller に返す。
@@ -533,9 +571,65 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   自分で判定するので、候補選定だけが遅れて分かる。保持中の Run や別 Team の候補選定は止めない）。一覧は最大
   1,000 件で切り、さらに応答全体（UTF-8 の JSON）が MCP が読む上限（2 MiB）から 64 KiB を残した大きさに収まる分だけを
   載せる（一覧以外の部分は削らない）。
+  この一覧は、効いている印のうち通知を残しているもの（`announcementPending`）のやり直しもする。印が付いた
+  Work Item は `get_next_task` が飛ばし、Run の最後の report で印が付いたときはその Run はもう終わっていて
+  report も来ず、Work Item ごとの上限の `GET`（下）は読むだけなので、判定だけに任せると一時的な失敗 1 回で
+  通知が永久に残るからである。一覧は Team の印の行を全件読み、
+  印の付いた Work Item を認可して読み直すので、宛先に要る「今の Project と担当者」はその読み直しのまま使う。
+  送るのは caller に認可した Work Item についてだけで、1 回の一覧あたり 2 件まで（残りはあとの一覧が送る）。
+  候補は、一覧が認可した印と、1,000 件の上限の先の印のうち、通知を残しているもの全部で、一覧ごとに無作為な位置から
+  順に選ぶ。送信が失敗し続ける印があっても、ほかの印の通知を止め続けない。上限の先の印は、順番が来たものだけを
+  答えが決まったあとに読み直して認可し、その印自身の認可が通った時点で送り始める。
+  一覧が認可済みの印は、読み直し中の前の印の分を除いても 2 件の枠に空きがあれば、読み直しを待たずに送る
+  （ID は一覧に載せず、その読み取りは一覧の答えに響かない）。
+  一覧の答えが決まったあとに送り、全件まとめて一覧を始めてから 1.5 秒（一覧自身の 3 秒の予算の半分）までだけ
+  待つので、一覧の答えも latency の上限も変わらない。答えが早く決まった一覧は待つ分だけ応答が遅れ、report の
+  案内を1回逃しうるが、次の report がまた出す。失敗は金額なしの warning だけを残して次の一覧か次の判定がまた試す。
+  caller が Project を閲覧できない Work Item は一覧に出ないので、その印のやり直しもしない。
 - 動いている Run は止めない。費用は telemetry が届いた分だけなので、上限を少し超えてから止まる。
-- 行の `limitMicroUsd`（Work Item だけの上限、Team の上限より優先）と `revision` は、manager が Work Item ごとに
-  上限を変える route（ADR 0149 の決定 7）のための項目で、まだ書く経路はない。
+- 行の `limitMicroUsd` は manager が Work Item だけに決めた上限で、Team の上限より優先する。Team の上限と同じく
+  1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が
+  あるときだけ効くので、Team に上限がないときは Work Item の上限の保存を `409`（pointer `/limitMicroUsd`）で断る
+  （外す保存は受け付ける）。断るのはまだ commit しうる保存だけで、同じ `Idempotency-Key` ですでに commit した
+  保存の再送は、Team の上限が消えたあとに届いても断らずに受け付け、そのときの行の状態を返す。
+  保存できるのは Workspace 管理者、Team manager（Enterprise の `teams.manage` を含む）、
+  Work Item の Project の manager で、判定は Run の費用の閲覧範囲（ADR 0111 の `readAgentRunCostAccess`）と同じ。
+  Project のない Work Item は Project の manager では保存できない。
+- 保存は `PUT /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` の body
+  `{ expectedRevision, limitMicroUsd }`（`null` で外して Team の上限に戻す）で、行の `revision` の CAS で守る。
+  印だけの行と行のない Work Item は revision 0。保存は manager の項目（`limitMicroUsd`・`revision`・`updatedAt`・
+  `updatedBy`）だけを書き、印には触れない。`Idempotency-Key` 由来の receipt row
+  （`work-item-cost-limit-mutation#<key hash>`）、caller の membership と Enterprise 制御の ConditionCheck、Work Item が
+  認可時の Project と作成世代（`createdAt` と key）のままであることの ConditionCheck、Team 行と、Project のある Work Item
+  ではその Project 行がアーカイブされていないことの ConditionCheck（archive された Team・Project の Work Item には上限を
+  保存できないが、Work Item 行も membership も archive を写さないため。行は強整合で読んでから条件にするので、
+  この強整合の読み取りより前に確定したアーカイブは、結果整合の認可の読み取りが見落としたものも認可のあとのものも
+  `404` で断り、読み取りのあと commit までに確定したアーカイブは transaction を取り消して `409` になる。その読み取りが
+  throttling・timeout・service の内部エラーで失敗したときは再試行できる `503`（`temporarily_unavailable`）にする。Project のない Work Item は Team 行だけ）、上限を設定する保存では
+  読んだ Team の Agent settings の revision の ConditionCheck（Work Item の上限は Team の上限があるときだけ効くので、
+  読んだあとに Team の上限が消えた保存は効かない上限と receipt を残さずに断る。外す保存には付けない）、
+  audit event `work-item-cost-limit.updated`（変更前後の
+  `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
+  ConditionCheck が落ちたときも `409` で、client は読み直してから保存し直す。
+  transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
+  保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
+  失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report
+  のあとと同じく位置を残すだけで印も通知もなく、保存は成功させて今の印のとおりに `limited` を返す。
+  判定はすでに読んでいる Work Item の `createdAt` と key を世代として使うので、印は同じ ID の前任の印を上へ
+  動かさずに置き換え、費用もこの Work Item 自身の Run と位置だけを数える。`limitMicroUsd` は世代を持たないので、
+  Work Item を同じ ID で作り直しても残る（保存自体は世代の項目を書かない）。
+- `GET` は Work Item を見られる人（Run の一覧と同じく Workspace の guest を含む）に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
+  （`canManage`）、保存に使う `revision` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
+  人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
+  実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
+  管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じく
+  `work-item-cost-read` 行の位置から続きの page の予算まで読み、進めた位置を判定と同じ規則（15 分前までに終わった
+  bucket）で同じ行に残す。行は `revision` の条件付き更新で書くので、表示と判定が並んでも二重には数えず、次の表示と
+  判定はそこから読み進める。表示は判定ではないので、予算を使い切っても `503` にせず、そこまでの費用を返す。
+  新しい 1,000 件より古い Run があるときか、page の予算を使い切って読み終えていないときは、`spentIsLowerBound` を
+  `true` にして費用が下限であることを返す。表示は印を付けず、通知もしない。`PUT` の応答の費用も同じ読み方で、
+  保存のあとの判定が残した位置から読む。`limited` も費用も `GET`・`PUT` が読んだ Work Item の世代（`createdAt` と
+  key）だけで決まるので、同じ ID で作り直した Work Item に前任の印も前任の Run の費用も出ない。
 
 ### Definition of Ready
 
@@ -721,6 +815,7 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
 | `kind: handoff` の report | `agent-run-handoff` | 同上 |
 | `failed` の finish | `agent-run-failed` | finish の audit event |
 | 停滞（`active` のまま lease 切れ） | `agent-run-stalled` | Triage 起票と同じ定期 worker が書く `agent-run.stalled` event |
+| Work Item の AI 費用が上限に届いた（新しい印） | `agent-run-cost-limit` | 印と同じ transaction で書く `agent-run.cost-limit-reached` event（下の AI 費用上限の通知） |
 
 - 通知は Run の audit event の `notificationCandidates` から作る。新しい stream consumer は増やさない。
   agent は担当者の credential で動くため、event の actor は担当者本人になる。通常は actor 本人への
@@ -734,6 +829,48 @@ Run が人の判断を必要とするとき、Work Item の担当者（Run の m
   instance ID とその hash、report の本文は入れない。report の本文は従来どおり comment として
   watcher に配信される。
 - 閉鎖中の Workspace には停滞を通知しない。event の transaction に Workspace が active である条件を含める。
+- AI 費用上限の通知（ADR 0149）は `notifyAssigneeOfRunEvents` に関係なく送る。次の Run は断られるので、知らせない
+  選択肢を置かない。宛先は担当者と、上限の endpoint で上限を変えられる manager だけにする。Project のある Work
+  Item では Project の manager（Team manager はすべての Project の manager なのでここに入る。Enterprise の
+  `projects.manage` を Team または Project に持つ member も含む）。Project のない Work Item では、Enterprise の
+  role が決めない member のうち Team のすべての Project に manager 行を持つ member に送る。endpoint は Project のない
+  Work Item で Enterprise の role を Team の `teams.manage` でしか読まないので、すべての Project の
+  `projects.manage` を持つだけの member には送らない。どちらの場合も、Enterprise の `teams.manage` を Team に持つ
+  member は上限を変えられる Team manager なので宛先に入れる。Project が 1 つもない Team でも同じ。endpoint の
+  route は Work Item の `work-items.write` も求めるので、Enterprise の role で manager になる member は、Work Item を
+  書けるときだけ宛先に入れる。request と同じく member に直接割り当てた role を合わせて判定するので、管理の権限と
+  `work-items.write` が別の role にあってもよい。Project のない Work Item は Team を読めないと開けないので、そこでは Team の
+  `teams.read` も求める。Enterprise の role が決める member は、その role が Project を管理する
+  あいだだけ manager として数え、manager 行が残っていても role が読むだけなら送らない（予算の閾値通知と同じ、
+  ADR 0105）。Workspace 管理者には送らない。
+  投影と外部 channel への配信の前には、宛先がまだ上限を変えられることを確かめる。今の担当者は Work Item を
+  読めればよい。それ以外の宛先は、Enterprise の role が決める member なら Project の `projects.manage` か Team の
+  `teams.manage`（Project のない Work Item では Team の `teams.manage` と `teams.read`）と、Work Item の `work-items.write` を、
+  role が決めない member なら Project の manager 行（Project のない Work Item では Team のすべての Project の
+  manager 行）を今も持つ必要がある。上限の endpoint と同じく、Project の範囲に付けた role の `teams.manage` は
+  数えず、Team を記録していない古い Project の範囲は、同じ ID の Project がほかの Team にないときだけ数える
+  （ADR 0028）。sign-in の group に割り当てた role はこの確認で group を
+  読んで判定するので、宛先を選ぶときに role が読むだけと分からず残った manager 行の member にも届かない。manager 行の
+  ない Enterprise の manager には届く。上限を変える `PUT` は Workspace の guest を断り、検証済みのドメインの外の member を
+  外部アクセスの権限上限で絞るので、この確認では guest と、権限上限に `work-items.write` がない外部の member を、
+  manager 行や role があっても外す。宛先を選ぶときは Workspace の role を読まないので、ここで外す。
+  event の actor は system（`system:agent-run-cost-limit`）なので、担当者本人にも actor の例外なしで届き、
+  担当者だけを対象にする reason でもないため manager にも届く。
+- 費用上限の event は印と同じ transaction で書くので、印 1 つにつき 1 回だけ通知する。idempotency key は Team・
+  Work Item・印の `reachedAt` の hash から決め、金額を入れない。宛先は key から決まる event ID を読めるので、
+  金額を key に入れると hash の総当たりで上限が分かるためである。同じ Work Item の別の印が同じミリ秒に付くと key が
+  重なり、後の印は event の書き込みで止まって次の判定で付く。通知、title、summary、metadata にも金額を入れない。
+  宛先の読み取りが失敗したときは、通知を残したまま印だけを付けて金額なしの warning を残し、次に効いている印を
+  読んだ判定か `costLimitedWorkItemIds` の一覧が同じ key で通知を送る（上の印の項目）。
+  transaction が失敗したときは印も付けず、金額なしの warning を残す。すべての Run が終わっているか、終わった Run の
+  費用だけで上限に届いていれば判定は「届いた」と
+  して start・resume・take over を `409 cost_limit_exceeded` のまま断り、終わった Run の費用だけでは上限に届かず、
+  終わっていない Run の分まで数えて届いた費用は
+  この transaction の ConditionCheck でしか確定しないので「数えている途中」として 503 で断る（上の印の項目）。
+  report はどちらも失敗させない。次の判定で印と通知をやり直す。
+  終わった Run の費用だけで上限に届いた判定の transaction は Run の ConditionCheck を持たないので、書いている最中に
+  その Run が閉じても取り消されず、印と通知はそのまま残る。
+  呼び出しは認証済み request の中なので、Workspace が active であることは request の認証で確かめる。
 - Automation trigger、Update Feed の entry、外部 chat 向けの report 要約 renderer は作らない。
   Automation は status と comment の trigger で足り、Update Feed は Project の status report の
   feed であり Work Item 単位の event を持たないためである。
@@ -881,6 +1018,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs?limit=` | Work Item 詳細に出す新しい順の Run（既定 20 件）と `hasMore`。table key を含む store cursor は返さない。各 Run に閲覧者が解放できるかどうか（`canRelease`）を付ける。 |
 | `POST /api/teams/{teamId}/agent-runs/{runId}/release` | `active` Run の解放。Run を開始した member、Work Item の現在の assignee、または Team manager に限る。解放済みへの再送は現在の Run を返す。 |
 | `GET /api/teams/{teamId}/agent-settings` / `PUT ...` | Agent settings の取得と、Team manager による `revision` CAS 付き更新。保存ごとに `Idempotency-Key` 由来の key の receipt row（`agent-settings-mutation#<key hash>`）を同じ transaction で書き、応答を失った同じ key と同じ値の再送は revision 不一致でも receipt の設定を返す。一度確定した key は、後で別の key の保存があっても、別の値や別の revision で再利用すると `409` にする。 |
+| `GET /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` / `PUT ...` | Work Item ごとの AI 費用上限の取得と、manager による `revision` CAS 付き更新（ADR 0149）。応答は `WorkItemAgentCostLimitResponse`（`workItemId`・`revision`・`limited`・`hasLimit`・`canManage`、費用を見られる人には `amounts`）。保存ごとに `Idempotency-Key` 由来の receipt row（`work-item-cost-limit-mutation#<key hash>`）を同じ transaction で書く。詳細は「Work Item ごとの AI 費用上限」。 |
 | `GET /api/teams/{teamId}/projects/{projectId}/agent-policy` / `PUT ...` | Project ごとの agent runtime policy の取得と、Project manager による `revision` CAS 付き更新（ADR 0137）。応答には閲覧者が保存できるかどうか（`canEdit`）を付ける。保存ごとに `Idempotency-Key` 由来の receipt row（`project-agent-policy-mutation#<key hash>`）を同じ transaction で書き、同じ key と同じ値の再送は revision 不一致でも receipt の policy を返す。 |
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatch-options` | Work Item を GitHub Actions の agent に渡せるか（ADR 0147）。Work Item の viewer に `available`、渡せない最初の理由 `blockedReason`、候補の repository を返す。 |
 | `POST /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatches` | Work Item の assignee が repository を選んで渡す。body は `repositoryId` と、画面が表示している Work Item の `expectedCreatedAt`・`expectedKey`（key がなければ `null`）、`Idempotency-Key` 必須。画面を開いた後に同じ ID で作り直された Work Item は `409 AgentDispatchWorkItemChanged` で断り、予約しない。応答は `201` の `dispatch` と `actionsUrl`。同じ key の再送は記録済みの dispatch を返し、GitHub に送り直さない。 |
