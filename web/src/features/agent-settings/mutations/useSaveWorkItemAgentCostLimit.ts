@@ -7,6 +7,7 @@ import {
 } from '../../../shared/api/mutationHeaders'
 import { AgentSettingsApiError, isArchivedScopeError } from '../api/errors'
 import { updateWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
+import { isWorkItemAgentCostLimitChangedSinceSave } from '../model/workItemAgentCostLimit'
 import { reloadWorkItemAgentCostLimit, type MutateWorkItemAgentCostLimit } from '../queries/useWorkItemAgentCostLimit'
 import {
   readAgentSettingsSaveFailure,
@@ -49,6 +50,13 @@ export type WorkItemAgentCostLimitSaveFeedback =
      * since. The Work Item on the page is another one, whose limit is read again.
      */
     kind: 'saved-to-replaced'
+  }
+  | {
+    /**
+     * The save committed, but the limit was saved again since, so the limit shown and in effect is that
+     * later one. It happens mostly when a save whose answer was lost is sent again.
+     */
+    kind: 'saved-then-changed'
   }
 
 /** Inputs of the Work Item AI cost limit save controller. */
@@ -167,13 +175,16 @@ export async function sendWorkItemAgentCostLimitSave(
 
 /**
  * Shows the result of a committed save. An answer for a Work Item that was created again since is not
- * the state of the one on the page, so it is not shown as such: the limit is read again instead.
+ * the state of the one on the page, so it is not shown as such: the limit is read again instead. An
+ * answer that already holds a later save is shown, but not reported as the limit that was saved.
  *
+ * @param request - The save that committed.
  * @param saved - Answer to the save.
  * @param mutateLimit - Mutator of the Work Item's AI cost limit query.
  * @returns Feedback for the save.
  */
 export async function showSavedWorkItemAgentCostLimit(
+  request: UpdateWorkItemAgentCostLimitRequest,
   saved: UpdateWorkItemAgentCostLimitResponse,
   mutateLimit: MutateWorkItemAgentCostLimit,
 ): Promise<WorkItemAgentCostLimitSaveFeedback> {
@@ -182,7 +193,7 @@ export async function showSavedWorkItemAgentCostLimit(
     return { kind: 'saved-to-replaced' }
   }
   await mutateLimit(saved, { revalidate: false })
-  return { kind: 'saved' }
+  return { kind: isWorkItemAgentCostLimitChangedSinceSave(request, saved) ? 'saved-then-changed' : 'saved' }
 }
 
 /**
@@ -218,7 +229,7 @@ export function useSaveWorkItemAgentCostLimit({
     if (!refusedForArchive) setFeedback(undefined)
     try {
       const saved = await sendWorkItemAgentCostLimitSave(runner, accessToken, teamId, workItemId, request)
-      const outcome = await showSavedWorkItemAgentCostLimit(saved, mutateLimit)
+      const outcome = await showSavedWorkItemAgentCostLimit(request, saved, mutateLimit)
       setUnconfirmed(undefined)
       setFeedback(outcome)
       return outcome

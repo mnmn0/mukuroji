@@ -44,6 +44,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.confirmSave': '保存を確かめる',
   'agentSettings.workItemCostLimit.reset': 'Team の上限に戻す',
   'agentSettings.workItemCostLimit.saved': 'AI 費用の上限を保存しました。',
+  'agentSettings.workItemCostLimit.savedThenChanged': 'この保存は済みましたが、そのあとに上限が変更されています（別の人の変更かもしれません）。表示しているのは現在の値なので、確かめて、必要なら変更してください。',
   'agentSettings.workItemCostLimit.savedToReplaced': 'この保存は、削除される前の Work Item に適用されました。表示しているのは、同じ ID で作り直されたいまの Work Item の値です。この ID に決めた上限は、そのあとに変更されていなければ引き継がれているので、確かめて、必要なら変更してください。',
   'agentSettings.workItemCostLimit.conflict': '読み込んだあとに上限・Work Item・権限のどれかが変わったため保存できませんでした。最新の値を読み込んだので、確かめてからもう一度保存してください。',
   'agentSettings.workItemCostLimit.conflictNotReloaded': '読み込んだあとに上限・Work Item・権限のどれかが変わったため保存できませんでした。最新の値を読み込み直し、確かめてからもう一度保存してください。',

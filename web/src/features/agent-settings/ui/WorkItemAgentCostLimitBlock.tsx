@@ -44,6 +44,7 @@ export type WorkItemAgentCostLimitBlockProps = {
 const feedbackMessageKeys = {
   saved: 'agentSettings.workItemCostLimit.saved',
   'saved-to-replaced': 'agentSettings.workItemCostLimit.savedToReplaced',
+  'saved-then-changed': 'agentSettings.workItemCostLimit.savedThenChanged',
   forbidden: 'agentSettings.workItemCostLimit.forbidden',
   'not-found': 'agentSettings.workItemCostLimit.notFound',
   // An archived Team or Project refuses the save until it is restored, which this block never learns
@@ -138,7 +139,7 @@ export function WorkItemAgentCostLimitBlock({
           : t(feedback.kind === 'error' && confirms
             ? 'agentSettings.workItemCostLimit.saveUnconfirmed'
             : feedbackMessageKeys[feedback.kind])
-  const committed = feedback?.kind === 'saved' || feedback?.kind === 'saved-to-replaced'
+  const committed = feedback?.kind === 'saved' || feedback?.kind === 'saved-to-replaced' || feedback?.kind === 'saved-then-changed'
 
   return (
     <section

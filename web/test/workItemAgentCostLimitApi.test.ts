@@ -179,22 +179,30 @@ describe('Work Item AI cost limit API', () => {
   })
 
   test('tells a save applied to the earlier Work Item from the current state, and reads that again', async () => {
-    const request = { expectedRevision: 0, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 }
+    const request = { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 }
     /** Sends the save through the real API client. */
     const send = () => updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', request, mutationContext)
     installFetch(replacedSave)
     const saved = await send()
     expect(saved).toEqual(replacedSave)
     const replaced = createRecordingMutator()
-    expect(await showSavedWorkItemAgentCostLimit(saved, replaced.mutateLimit)).toEqual({ kind: 'saved-to-replaced' })
+    expect(await showSavedWorkItemAgentCostLimit(request, saved, replaced.mutateLimit)).toEqual({ kind: 'saved-to-replaced' })
     // The answer is never put on display: the only update is a new read.
     expect(replaced.calls).toEqual([[]])
     expect(keepsWorkItemAgentCostLimitDraft({ kind: 'saved-to-replaced' })).toBe(false)
 
     installFetch(workItemAgentCostLimitOwnLimitFixture)
     const ordinary = createRecordingMutator()
-    expect(await showSavedWorkItemAgentCostLimit(await send(), ordinary.mutateLimit)).toEqual({ kind: 'saved' })
+    expect(await showSavedWorkItemAgentCostLimit(request, await send(), ordinary.mutateLimit)).toEqual({ kind: 'saved' })
     expect(ordinary.calls).toEqual([[workItemAgentCostLimitOwnLimitFixture, { revalidate: false }]])
+
+    // The limit was saved again since: the answer is the current state, but not what this save set.
+    const later = { ...workItemAgentCostLimitOwnLimitFixture, revision: 3 }
+    installFetch(later)
+    const changed = createRecordingMutator()
+    expect(await showSavedWorkItemAgentCostLimit(request, await send(), changed.mutateLimit)).toEqual({ kind: 'saved-then-changed' })
+    expect(changed.calls).toEqual([[later, { revalidate: false }]])
+    expect(keepsWorkItemAgentCostLimitDraft({ kind: 'saved-then-changed' })).toBe(false)
 
     // A malformed answer, or one with a whole state beside the flag, keeps the key for a retry.
     for (const body of [

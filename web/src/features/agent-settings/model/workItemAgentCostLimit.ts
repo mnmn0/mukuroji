@@ -134,6 +134,22 @@ export function readWorkItemAgentCostLimitConfirmation(
 }
 
 /**
+ * Tells whether the limit was saved again after a committed save. Each save raises the revision by one,
+ * and the server answers a save it already committed with the current state (ADR 0149), so any other
+ * revision than the one the save made belongs to a later save, whose limit is the one in effect.
+ *
+ * @param request - The save, or removal, that committed.
+ * @param answer - State of the Work Item that the server answered the save with.
+ * @returns Whether the state in the answer comes from a later save.
+ */
+export function isWorkItemAgentCostLimitChangedSinceSave(
+  request: UpdateWorkItemAgentCostLimitRequest,
+  answer: Pick<WorkItemAgentCostLimitResponse, 'revision'>,
+): boolean {
+  return answer.revision !== request.expectedRevision + 1
+}
+
+/**
  * Builds the removal that the reset action sends. A removal whose answer was lost is sent as it was only
  * while the Work Item shows no limit of its own, so the answer tells whether that save committed. Once a
  * limit is shown again, sending the lost removal would replay it and report success while that limit

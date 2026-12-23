@@ -12,6 +12,7 @@ import {
   createWorkItemAgentCostLimitChange,
   createWorkItemAgentCostLimitRemoval,
   createWorkItemAgentCostLimitRequest,
+  isWorkItemAgentCostLimitChangedSinceSave,
   readWorkItemAgentCostLimitConfirmation,
   readWorkItemAgentCostLimitDisplay,
 } from '../src/features/agent-settings/model/workItemAgentCostLimit'
@@ -111,6 +112,14 @@ describe('Work Item AI cost limit confirmation', () => {
     const unconfirmed = createWorkItemAgentCostLimitChange(null, base)
     expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, undefined, undefined)).toBe('removal')
     expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, undefined, 40_000_000)).toBeUndefined()
+  })
+
+  test('tells an answer that holds the save, or the removal, from one that holds a later save', () => {
+    for (const limitMicroUsd of [60_000_000, null]) {
+      const request = createWorkItemAgentCostLimitChange(limitMicroUsd, base)
+      expect(isWorkItemAgentCostLimitChangedSinceSave(request, { revision: 2 })).toBe(false)
+      expect(isWorkItemAgentCostLimitChangedSinceSave(request, { revision: 3 })).toBe(true)
+    }
   })
 
   test('sends a lost removal as it was only while no limit is shown, and otherwise removes the limit shown', () => {
@@ -314,6 +323,15 @@ describe('Work Item AI cost limit block', () => {
     expect(html).not.toContain(t('agentSettings.workItemCostLimit.saved'))
     expect(renderBlock(workItemAgentCostLimitManagerLimitedFixture, '', { kind: 'saved-to-replaced' }, 'ja'))
       .toContain('この保存は、削除される前の Work Item に適用されました。')
+  })
+
+  test('says that the limit shown is a later one than the save that was applied', () => {
+    const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '50', { kind: 'saved-then-changed' })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.savedThenChanged'))
+    expect(html).toContain('role="status"')
+    expect(html).not.toContain(t('agentSettings.workItemCostLimit.saved'))
+    expect(renderBlock(workItemAgentCostLimitOwnLimitFixture, '50', { kind: 'saved-then-changed' }, 'ja'))
+      .toContain('この保存は済みましたが、そのあとに上限が変更されています')
   })
 
   test('holds the typed amount while the save is pending', () => {

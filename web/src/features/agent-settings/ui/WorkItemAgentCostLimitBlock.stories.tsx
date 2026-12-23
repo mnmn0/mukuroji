@@ -119,6 +119,18 @@ export const SavedToReplacedWorkItem: Story = {
   },
 }
 
+/** A retried save had been applied, but the limit was changed again since, so the limit shown is a later one. */
+export const SavedThenChanged: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '50',
+    feedback: { kind: 'saved-then-changed' },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('status')).toHaveTextContent('the limit has been changed since')
+  },
+}
+
 /** The Team sets no limit, so a manager is told where to set one. */
 export const NoTeamLimit: Story = {
   args: { display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitNoTeamLimitFixture) },

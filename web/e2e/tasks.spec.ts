@@ -11881,6 +11881,72 @@ test.describe('authenticated task page', () => {
     }
   })
 
+  for (const { action, changedAfterRead, removal } of [
+    { action: '上限を保存', changedAfterRead: false, removal: false },
+    { action: '保存を確かめる', changedAfterRead: true, removal: false },
+    { action: '保存を確かめる', changedAfterRead: true, removal: true },
+  ]) test(`Issue #935: 応答を失った${removal ? '「Team の上限に戻す」' : '上限の保存'}を「${action}」で送り直し、別の人がそのあとに上限を変えていたら、済んだことと現在の値を示す`, async ({ page }) => {
+    const teamAmounts = { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 18_750_000, spentIsLowerBound: false }
+    const saves: { /** Request body. */ body: unknown; /** Idempotency-Key header. */ key: string | undefined }[] = []
+    let revision = 1
+    let ownLimitMicroUsd: number | undefined = 50_000_000
+    /** Saves another manager's limit. */
+    const saveByOther = () => {
+      revision += 1
+      ownLimitMicroUsd = 80_000_000
+    }
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+      if (route.request().method() === 'PUT') {
+        saves.push({ body: route.request().postDataJSON(), key: route.request().headers()['idempotency-key'] })
+        if (saves.length === 1) {
+          revision += 1
+          ownLimitMicroUsd = removal ? undefined : 60_000_000
+          if (!changedAfterRead) saveByOther()
+          await route.abort('connectionreset')
+          return
+        }
+      }
+      // The second save replays the first: it commits nothing and is answered with the current state.
+      await route.fulfill({
+        json: {
+          workItemId: decodeURIComponent(workItemId),
+          workItemGeneration: agentCostLimitGeneration,
+          revision,
+          limited: false,
+          hasLimit: true,
+          canManage: true,
+          amounts: ownLimitMicroUsd === undefined
+            ? teamAmounts
+            : { ...teamAmounts, workItemLimitMicroUsd: ownLimitMicroUsd, effectiveLimitMicroUsd: ownLimitMicroUsd },
+        },
+      })
+    })
+    await page.clock.install()
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await expect(costLimit).toContainText('上限 $50.00')
+    if (!removal) await input.fill('60')
+    await costLimit.getByRole('button', { name: removal ? 'Team の上限に戻す' : '上限を保存' }).click()
+    await expect(costLimit.getByRole('alert')).toHaveText('上限を保存できませんでした。もう一度お試しください。')
+
+    await page.clock.runFor(30_000)
+    await expect(costLimit).toContainText(!changedAfterRead ? '上限 $80.00' : removal ? '上限 $20.00' : '上限 $60.00')
+    if (changedAfterRead) saveByOther()
+    await costLimit.getByRole('button', { name: action }).click()
+
+    await expect(costLimit.getByRole('status')).toHaveText(
+      'この保存は済みましたが、そのあとに上限が変更されています（別の人の変更かもしれません）。表示しているのは現在の値なので、確かめて、必要なら変更してください。',
+    )
+    await expect(costLimit).toContainText('上限 $80.00')
+    await expect(input).toHaveValue('80')
+    expect(saves).toHaveLength(2)
+    expect(saves[0]?.key).toBeTruthy()
+    expect(saves[1]).toEqual(saves[0])
+  })
+
   // The save finds the archive itself, or the archive commits after the save was validated and refuses its
   // commit as a conflict, which only the reload that follows explains. The first is read again only by the
   // periodic read; the second by the reload and then the display, whose failure stops the periodic reads.
