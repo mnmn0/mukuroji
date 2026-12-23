@@ -58,6 +58,7 @@ import {
 import type {
   EnterpriseIdentityApplicationCapability,
   EnterpriseIdentityReadCapability,
+  EnterpriseSnapshotWithBreakGlassActivation,
   EnterpriseCustomRoleUpdateOptions,
   EnterpriseMemberRoleAssignmentCreateOptions,
   EnterpriseMemberRoleAssignmentDeleteOptions,
@@ -3033,16 +3034,68 @@ abstract class EnterpriseIdentityService implements EnterpriseIdentityApplicatio
       'Break-glass authentication session ID',
     )
     const state = await this.loadState(workspaceId)
-    const now = this.clock().getTime()
-    return state.breakGlassActivations.find((activation) =>
-      activation.actorMemberKey === memberKey &&
-      activation.authenticationSessionId === normalizedAuthenticationSessionId &&
-      !activation.revokedAt &&
-      Date.parse(activation.expiresAt) > now &&
-      state.breakGlassAccounts.some((account) =>
-        account.accountId === activation.accountId && account.status === 'active'
-      )
+    return findActiveBreakGlassActivation(
+      state,
+      memberKey,
+      normalizedAuthenticationSessionId,
+      this.clock().getTime(),
     )
+  }
+
+  /**
+   * Returns the snapshot and the member's active break-glass activation.
+   *
+   * The memory client reads them through the two public reads, so a test that replaces
+   * either one still controls what request authorization sees. The DynamoDB client
+   * overrides this to read the state once.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberKey - Canonical member key.
+   * @param authenticationSessionId - Current authentication session identifier.
+   * @returns The snapshot and the active activation, when one exists.
+   */
+  async getSnapshotWithActiveBreakGlassActivation(
+    workspaceId: string,
+    memberKey: string,
+    authenticationSessionId: string,
+  ): Promise<EnterpriseSnapshotWithBreakGlassActivation> {
+    const snapshot = await this.getSnapshot(workspaceId)
+    const breakGlassActivation = await this.getActiveBreakGlassActivation(
+      workspaceId,
+      memberKey,
+      authenticationSessionId,
+    )
+    return { snapshot, breakGlassActivation }
+  }
+
+  /**
+   * Reads the snapshot and the member's active break-glass activation from one state load.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberKey - Canonical member key.
+   * @param authenticationSessionId - Current authentication session identifier.
+   * @returns The snapshot and the active activation, when one exists.
+   */
+  protected async readSnapshotWithActiveBreakGlassActivation(
+    workspaceId: string,
+    memberKey: string,
+    authenticationSessionId: string,
+  ): Promise<EnterpriseSnapshotWithBreakGlassActivation> {
+    const normalizedWorkspaceId = requireText(workspaceId, 'Workspace ID')
+    const normalizedAuthenticationSessionId = requireText(
+      authenticationSessionId,
+      'Break-glass authentication session ID',
+    )
+    const state = await this.loadState(normalizedWorkspaceId)
+    return {
+      snapshot: toPublicSnapshot(state),
+      breakGlassActivation: findActiveBreakGlassActivation(
+        state,
+        memberKey,
+        normalizedAuthenticationSessionId,
+        this.clock().getTime(),
+      ),
+    }
   }
 
   /**
@@ -3297,6 +3350,29 @@ export class DynamoDbEnterpriseIdentityClient extends EnterpriseIdentityService 
         { cause: error },
       )
     }
+  }
+
+  /**
+   * Reads the snapshot and the member's active break-glass activation from one state load.
+   *
+   * Request authorization needs both on every request, and the state holds every SCIM
+   * record of the workspace, so reading them separately loaded it twice.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberKey - Canonical member key.
+   * @param authenticationSessionId - Current authentication session identifier.
+   * @returns The snapshot and the active activation, when one exists.
+   */
+  override async getSnapshotWithActiveBreakGlassActivation(
+    workspaceId: string,
+    memberKey: string,
+    authenticationSessionId: string,
+  ): Promise<EnterpriseSnapshotWithBreakGlassActivation> {
+    return await this.readSnapshotWithActiveBreakGlassActivation(
+      workspaceId,
+      memberKey,
+      authenticationSessionId,
+    )
   }
 
   /** CONTROL と bounded generation chain を強整合読みします。 */
@@ -4248,6 +4324,26 @@ export class DynamoDbEnterpriseIdentityReadClient implements EnterpriseIdentityR
       authenticationSessionId,
     )
   }
+
+  /**
+   * Returns the snapshot and the member's active break-glass activation from one state read.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberKey - Canonical member key.
+   * @param authenticationSessionId - Current authentication session identifier.
+   * @returns The snapshot and the active activation, when one exists.
+   */
+  async getSnapshotWithActiveBreakGlassActivation(
+    workspaceId: string,
+    memberKey: string,
+    authenticationSessionId: string,
+  ) {
+    return this.delegate.getSnapshotWithActiveBreakGlassActivation(
+      workspaceId,
+      memberKey,
+      authenticationSessionId,
+    )
+  }
 }
 
 /**
@@ -4500,6 +4596,32 @@ function createEmptyState(workspaceId: string): EnterpriseIdentityState {
     idempotencyFingerprints: {},
     idempotencyExpiresAt: {},
   }
+}
+
+/**
+ * Finds the member's unrevoked, unexpired activation whose recovery account is still active.
+ *
+ * @param state - Loaded Enterprise Identity state.
+ * @param memberKey - Canonical member key.
+ * @param authenticationSessionId - Normalized authentication session identifier.
+ * @param now - Current time in epoch milliseconds.
+ * @returns The active activation, when one exists.
+ */
+function findActiveBreakGlassActivation(
+  state: EnterpriseIdentityState,
+  memberKey: string,
+  authenticationSessionId: string,
+  now: number,
+) {
+  return state.breakGlassActivations.find((activation) =>
+    activation.actorMemberKey === memberKey &&
+    activation.authenticationSessionId === authenticationSessionId &&
+    !activation.revokedAt &&
+    Date.parse(activation.expiresAt) > now &&
+    state.breakGlassAccounts.some((account) =>
+      account.accountId === activation.accountId && account.status === 'active'
+    )
+  )
 }
 
 function toPublicSnapshot(state: EnterpriseIdentityState): EnterpriseIdentitySnapshot {

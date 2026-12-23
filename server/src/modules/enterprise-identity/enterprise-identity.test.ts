@@ -1486,6 +1486,65 @@ test('rejects break-glass activation when its recovery domain becomes managed', 
   expect(persistedAccount?.lastTestedAt).toBeUndefined()
 })
 
+test('reads the snapshot and the active break-glass activation from one DynamoDB state load', async () => {
+  const harness = createDynamoHarness()
+  const client = new DynamoDbEnterpriseIdentityClient(
+    'enterprise-identity',
+    tokenSecret,
+    harness.documentClient as never,
+    undefined,
+    () => now,
+  )
+  await client.putBreakGlassAccount({
+    workspaceId,
+    accountId: 'break-glass-1',
+    linkedMemberKey: 'recovery-user',
+    email: 'recovery@outside.example',
+    status: 'active',
+    requireMfa: true,
+    maximumActivationMinutes: 15,
+    mfaVerifiedAt: now.toISOString(),
+    revision: 1,
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  })
+  await client.activateBreakGlass(
+    workspaceId,
+    'break-glass-1',
+    'recovery-user',
+    'authentication-session',
+    'Recover access',
+    15,
+  )
+
+  const queriesBeforeSeparateReads = harness.queries.length
+  const snapshot = await client.getSnapshot(workspaceId)
+  const activation = await client.getActiveBreakGlassActivation(
+    workspaceId,
+    'recovery-user',
+    'authentication-session',
+  )
+  const separateReadQueries = harness.queries.length - queriesBeforeSeparateReads
+
+  const queriesBeforeCombinedRead = harness.queries.length
+  const combined = await client.getSnapshotWithActiveBreakGlassActivation(
+    workspaceId,
+    'recovery-user',
+    'authentication-session',
+  )
+  const combinedReadQueries = harness.queries.length - queriesBeforeCombinedRead
+
+  expect(separateReadQueries).toBeGreaterThan(0)
+  expect(combinedReadQueries * 2).toBe(separateReadQueries)
+  expect(combined).toEqual({ snapshot, breakGlassActivation: activation })
+  expect(combined.breakGlassActivation?.accountId).toBe('break-glass-1')
+  expect((await client.getSnapshotWithActiveBreakGlassActivation(
+    workspaceId,
+    'recovery-user',
+    'another-session',
+  )).breakGlassActivation).toBeUndefined()
+})
+
 test('claims and releases domains atomically with in-memory state', async () => {
   const client = new InMemoryEnterpriseIdentityClient(tokenSecret, () => now)
   await expect(client.putVerifiedDomain({
