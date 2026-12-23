@@ -11,7 +11,7 @@ type Send = (url: string) => Promise<Response>
 export type PageLoad =
   /** Every file arrived. `build` identifies the HTML by the files it names. */
   | { readonly state: 'complete', readonly build: string }
-  /** The Web app did not answer, or answered with a server error. */
+  /** The Web app did not answer; the Ingress may have answered in its place. */
   | { readonly state: 'outage', readonly reason: string }
   /** The Web app answered, but without a file that its own HTML names: two builds are mixed. */
   | { readonly state: 'broken', readonly reason: string }
@@ -71,7 +71,10 @@ export async function loadPage(origin: string, send: Send): Promise<PageLoad> {
     try {
       const response = await send(new URL(path, origin).href)
       const body = await response.text()
-      if (response.status >= 500) return { state: 'outage', reason: `${path}: ${response.status}` }
+      // The Web app sends this header with every answer. While no pod runs, the Ingress answers alone.
+      if (!response.headers.has('content-security-policy') || response.status >= 500) {
+        return { state: 'outage', reason: `${path}: ${response.status}` }
+      }
       const contentType = response.headers.get('content-type') ?? 'none'
       if (response.status !== 200) return { state: 'broken', reason: `${path}: ${response.status}` }
       if (!type.test(contentType)) return { state: 'broken', reason: `${path}: content type ${contentType}` }

@@ -32,6 +32,9 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version }}
 {{- /* No pod calls the Kubernetes API. */ -}}
 automountServiceAccountToken: false
 enableServiceLinks: false
+{{- /* Process 1 ignores SIGTERM until it installs a handler, so a pod stopped while it starts would
+run until its grace period ends. With a shared namespace, process 1 is the pause container. */}}
+shareProcessNamespace: true
 securityContext:
   runAsNonRoot: true
   seccompProfile:
@@ -145,6 +148,7 @@ env:
     "WORK_ITEM_IMPORT_BUCKET_NAME" .Values.objectStorage.workItemImportBucket
     "ALLOWED_ORIGINS" .Values.publicOrigin
     "WEB_APP_ORIGINS" .Values.publicOrigin
+    "AUTOMATION_INBOUND_WEBHOOK_BASE_URL" .Values.publicOrigin
     "NOTIFICATION_EMAIL_APP_ORIGIN" .Values.publicOrigin
     "NOTIFICATION_PUSH_APP_ORIGIN" .Values.publicOrigin
     "NOTIFICATION_SLACK_APP_ORIGIN" .Values.publicOrigin

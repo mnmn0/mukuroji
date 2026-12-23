@@ -133,9 +133,11 @@ object storage の認証情報には、bucket の versioning の設定を読む�
 **更新と rollback のたびに、Web が短い間止まります。** Web の image には自分の版のファイルだけが入っているので、
 新旧の pod が並ぶと、新しい版の HTML を受け取った browser が、古い pod に新しいファイルを求めて 404 になり、画面が開けません。
 これを避けるため、古い Web の pod を全て止めてから新しい pod を起動します（Deployment の `Recreate`）。利用者の少ない時間に更新してください。
+止まる時間は、使い捨ての kind クラスタで約 5 秒でした。image の取得や pod の起動に時間がかかると、その分延びます。
 
 - 止まっている間に開いた、または再読み込みした画面には、Ingress controller のエラー（Traefik では 503）が出ます。
-  PWA のオフライン画面は通信そのものができないときだけ出るので、この間は出ません。pod が起動したら再読み込みで直ります。
+  PWA のオフライン画面は通信そのものができないときだけ出るので、この間は出ません。再読み込みで直ります。
+  `helm upgrade --wait` が終わった直後も、Ingress controller が新しい pod に気づくまで少しの間 503 が残ることがあります。
 - 新しい Web の pod が起動できないと（image を取得できないなど）、Web は止まったままです。`helm rollback` で戻します。
 - image を変えず、chart の版か `objectStorage.endpoint` だけを変えたときも、Web の pod は入れ替わります。
 - API は止めずに1つずつ入れ替えるので、少しの間、新旧の API が並び、Web と API の版も違うことがあります。

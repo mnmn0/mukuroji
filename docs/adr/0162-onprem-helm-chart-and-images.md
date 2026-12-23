@@ -18,6 +18,8 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   任意の package を探す依存がそれを起こすためである。
 - Web の Deployment は `Recreate` とし、更新と rollback のたびに Web を短い間止める。image は自分の版のファイルだけを持つので、
   新旧の pod が並ぶと、ある版の HTML が名指す script を別の版の pod が 404 にし、画面が開けないためである。
+- pod の中の process 1 は pause コンテナにする（`shareProcessNamespace`）。process 1 は、受け口を登録するまで SIGTERM を無視するので、
+  起動中に止められた pod が猶予時間いっぱいまで動き続けるためである。
 - image の build には commit SHA を必須にする。Web と `/api/health` が同じ仕組みで版を示し、違いを画面で知らせる。
 - 秘密の値は values で受けない。chart は namespace に既にある Secret の名前だけを受け取る。環境ごとの値も image に入れない。
 - 未設定だと公開済みの固定値や pod ごとの乱数で動く秘密は、onprem では全て必須にし、無ければ起動を失敗させる。

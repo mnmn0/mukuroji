@@ -85,6 +85,9 @@ spec:
         checksum/configuration: {{ printf "%s %s" .Chart.Version $storage | sha256sum }}
     spec:
       {{- include "mukuroji.podSettings" . | nindent 6 }}
+      # The Web app stays down until the old pods end, and nginx otherwise waits for connections on
+      # which the Ingress controller never sent a request. Leaves 5 seconds after preStop.
+      terminationGracePeriodSeconds: 10
       containers:
         - name: web
           image: {{ include "mukuroji.image" .Values.image.web }}

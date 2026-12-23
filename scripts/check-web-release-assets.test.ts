@@ -5,13 +5,18 @@ const html = (build: string) => `<!doctype html><link rel="icon" href="/favicon.
   <script src="/theme.js"></script><script type="module" crossorigin src="/assets/index-${build}.js"></script>
   <link rel="modulepreload" href="/assets/vendor-${build}.js"><link rel="stylesheet" href="/assets/index-${build}.css">`
 
+/** Answers like the Web app, which sends its security headers with every status. */
+function answer(body: string, contentType: string, status = 200) {
+  return new Response(body, { status, headers: { 'content-type': contentType, 'content-security-policy': "default-src 'self'" } })
+}
+
 /** Serves one build's HTML with the files of another. */
 function serve(htmlBuild: string, assetBuild: string) {
   return async (url: string) => {
     const { pathname } = new URL(url)
-    if (pathname === '/') return new Response(html(htmlBuild), { headers: { 'content-type': 'text/html' } })
-    if (pathname !== '/theme.js' && !pathname.includes(`-${assetBuild}.`)) return new Response('', { status: 404 })
-    return new Response('', { headers: { 'content-type': pathname.endsWith('.css') ? 'text/css' : 'application/javascript' } })
+    if (pathname === '/') return answer(html(htmlBuild), 'text/html')
+    if (pathname !== '/theme.js' && !pathname.includes(`-${assetBuild}.`)) return answer('', 'text/html', 404)
+    return answer('', pathname.endsWith('.css') ? 'text/css' : 'application/javascript')
   }
 }
 
@@ -25,14 +30,16 @@ test('accepts a page whose files all arrive and reports one whose files belong t
 })
 
 test('reports HTML served in place of a file, and a page without files', async () => {
-  const page = async () => new Response(html('a'), { headers: { 'content-type': 'text/html' } })
+  const page = async () => answer(html('a'), 'text/html')
   expect(await loadPage('http://web', page)).toEqual({ state: 'broken', reason: '/theme.js: content type text/html' })
-  const empty = async () => new Response('<p>', { headers: { 'content-type': 'text/html' } })
+  const empty = async () => answer('<p>', 'text/html')
   expect(await loadPage('http://web', empty)).toMatchObject({ state: 'broken' })
 })
 
 test('tells an outage from a broken page', async () => {
   expect(await loadPage('http://web', async () => new Response('', { status: 503 }))).toEqual({ state: 'outage', reason: '/: 503' })
+  const ingress = async (url: string) => new URL(url).pathname === '/' ? answer(html('a'), 'text/html') : new Response('404 page not found', { status: 404 })
+  expect(await loadPage('http://web', ingress)).toEqual({ state: 'outage', reason: '/theme.js: 404' })
   expect(await loadPage('http://web', () => Promise.reject(new TypeError('refused')))).toEqual({ state: 'outage', reason: '/: TypeError' })
 })
 
