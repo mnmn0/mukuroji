@@ -679,8 +679,9 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    `limitMicroUsd` は世代を持たないので、作り直しても残る（決定 4）。保存は印の field に触れないので、
    「印と `workItemCreatedAt` はそろって在るかそろって無いか、`workItemKey` は印とだけ在る」という行の整合も崩さない。
    応答の金額は ADR 0111 の `readAgentRunCostAccess` で見られる人にだけ返す。`GET` は認可と行の読み取りのあいだに
-   別の Project で作り直された後継の上限を前任の manager に返さないよう、金額を返す前に、行のあとで Work Item を
-   強整合で読み直し、世代か Project が変わっていれば再試行できる `503`（`temporarily_unavailable`）で断る（後継を見られない人には `404`）。費用（`spentMicroUsd`）は上限で
+   作り直された後継の上限を前任の manager に返したり、前任の印を後継の上限と比べた到達状態を返したりしないよう、
+   金額を見られるかにかかわらず、行のあとで Work Item を強整合で読み直し、世代か Project が変わっていれば
+   再試行できる `503`（`temporarily_unavailable`）で断る（後継を見られない人には `404`）。費用（`spentMicroUsd`）は上限で
    読み止めず、判定と同じ位置から同じ予算まで読み、進めた位置を判定と同じ規則で同じ行に残す（`revision` の
    条件付き更新なので、表示と判定が並んでも二重には数えない）。表示は判定ではないので、予算を使い切っても
    `503` にせず、1,000 件より古い Run があるときと同じく下限（`spentIsLowerBound`）として返す。表示は印を

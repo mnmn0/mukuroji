@@ -9133,6 +9133,16 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
       expect(refused.body).toContain('temporarily_unavailable')
       expect(refused.body).not.toContain('3000000')
     }
+
+    // A viewer sees no amount, but the reached state would compare the deleted one's mark with the successor's limit.
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
+    const viewed = await readDuring(undefined, 'refero')
+    expect(viewed.status).toBe(200)
+    for (const [key, projectId] of [['CORE-2', 'refero'], [undefined, 'secret']] as const) {
+      const refused = await readDuring(key, projectId)
+      expect(refused.status).toBe(projectId === 'secret' ? 404 : 503)
+      expect(refused.body).not.toContain('"limited"')
+    }
   })
 
   test('names an archived Team in the refusal of the read, so the Web does not offer a reload', async () => {

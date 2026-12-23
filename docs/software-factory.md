@@ -635,8 +635,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   Work Item を同じ ID で作り直しても残る（保存自体は世代の項目を書かない）。
 - `GET` は Work Item を見られる人（Run の一覧と同じく Workspace の guest を含む）に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` と `workItemGeneration` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
-  人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額を返すときは、上限の行を読んだあとで Work Item を強整合で
-  読み直し、世代か Project が認可したときと違えば、後継の上限を前任のものとして返さないよう、金額を返さず再試行できる `503`（`temporarily_unavailable`）で答える（読み直しで見られなくなっていれば `404`）。金額（Team の上限、Work Item の上限、
+  人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額を見られない人にも、上限の行を読んだあとで Work Item を強整合で
+  読み直し、世代か Project が認可したときと違えば、後継の上限（と前任の印を後継の上限と比べた到達状態）を前任のものとして返さないよう、再試行できる `503`（`temporarily_unavailable`）で答える（読み直しで見られなくなっていれば `404`）。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
   管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じく
   `work-item-cost-read` 行の位置から続きの page の予算まで読み、進めた位置を判定と同じ規則（15 分前までに終わった
