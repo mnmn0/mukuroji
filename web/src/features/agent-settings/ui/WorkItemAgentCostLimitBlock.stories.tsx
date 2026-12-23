@@ -25,7 +25,6 @@ const meta = {
   args: {
     canSave: false,
     draft: '',
-    hasLoadError: false,
     invalid: false,
     isSaving: false,
     locale: 'en',
@@ -115,7 +114,7 @@ export const NoLimitViewer: Story = {
 
 /** The limit could not be read. */
 export const LoadError: Story = {
-  args: { hasLoadError: true },
+  args: { loadFailure: 'failed' },
   play: async ({ canvasElement }) => {
     await expect(within(canvasElement).getByRole('button', { name: 'Load the AI cost limit again' })).toBeVisible()
   },
@@ -125,7 +124,7 @@ export const LoadError: Story = {
 export const LoadErrorOverEarlierValues: Story = {
   args: {
     display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitManagerLimitedFixture),
-    hasLoadError: true,
+    loadFailure: 'failed',
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -135,12 +134,45 @@ export const LoadErrorOverEarlierValues: Story = {
   },
 }
 
+/**
+ * Reading the limit again fails because the Work Item's Team or Project was archived meanwhile. A retry
+ * cannot help, so the manager is told to save the typed amount after the restore.
+ */
+export const LoadErrorWhileArchived: Story = {
+  args: {
+    canSave: true,
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '60',
+    loadFailure: 'scope-archived',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('alert')).toHaveTextContent(/save the limit after the Project or Team is restored/)
+    await expect(canvas.queryByRole('button', { name: 'Load the AI cost limit again' })).toBeNull()
+    await expect(canvas.getByRole('textbox', { name: 'Limit for this Work Item only (USD)' })).toHaveValue('60')
+    await expect(canvas.getByRole('button', { name: 'Save limit' })).toBeEnabled()
+  },
+}
+
+/** Someone without the editor reads the limit of an archived Team or Project again after the restore. */
+export const ViewerLoadErrorWhileArchived: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitViewerLimitedFixture),
+    loadFailure: 'scope-archived',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('alert')).toHaveTextContent(/Load it again after the Project or Team is restored/)
+    await expect(canvas.getByRole('button', { name: 'Load the AI cost limit again' })).toBeVisible()
+  },
+}
+
 /** A save was refused and reading the latest values failed, so the block asks for them first. */
 export const ConflictNotReloaded: Story = {
   args: {
     display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
     feedback: { kind: 'conflict', setsLimit: true },
-    hasLoadError: true,
+    loadFailure: 'failed',
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)

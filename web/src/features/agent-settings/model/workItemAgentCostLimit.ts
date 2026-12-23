@@ -74,17 +74,37 @@ export function readWorkItemAgentCostLimitDisplay(state: WorkItemAgentCostLimitR
 }
 
 /**
+ * What an edit of a Work Item's own limit was started from. A save sends both back, so it is refused
+ * when someone changed the limit since, or when the ID now belongs to another Work Item.
+ */
+export type WorkItemAgentCostLimitEditBase = Pick<WorkItemAgentCostLimitResponse, 'revision' | 'workItemGeneration'>
+
+/**
  * Builds the save of a Work Item's own limit from the typed USD amount.
  *
  * @param text - USD amount as typed: positive, with at most two decimals.
- * @param expectedRevision - Revision the editor was started from.
+ * @param base - Limit revision and Work Item creation the edit was started from.
  * @returns Request body, or undefined when the amount is blank or not valid.
  */
 export function createWorkItemAgentCostLimitRequest(
   text: string,
-  expectedRevision: number,
+  base: WorkItemAgentCostLimitEditBase,
 ): UpdateWorkItemAgentCostLimitRequest | undefined {
   const input = readWorkItemCostLimitInput(text)
   if (!input.valid || input.microUsd === undefined) return undefined
-  return { expectedRevision, limitMicroUsd: input.microUsd }
+  return createWorkItemAgentCostLimitChange(input.microUsd, base)
+}
+
+/**
+ * Builds the save of a Work Item's own limit, or of its removal.
+ *
+ * @param limitMicroUsd - The limit in micro USD, or `null` to follow the Team limit again.
+ * @param base - Limit revision and Work Item creation the edit was started from.
+ * @returns Request body.
+ */
+export function createWorkItemAgentCostLimitChange(
+  limitMicroUsd: number | null,
+  base: WorkItemAgentCostLimitEditBase,
+): UpdateWorkItemAgentCostLimitRequest {
+  return { expectedRevision: base.revision, expectedWorkItemGeneration: base.workItemGeneration, limitMicroUsd }
 }

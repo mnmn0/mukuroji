@@ -8295,14 +8295,15 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
   }
 
   /**
-   * Saves the Work Item's own limit through the Web route.
+   * Saves the Work Item's own limit through the Web route, for the Work Item the fake Project clients
+   * return unless the body names another creation.
    *
    * @param body - Request body.
    * @param key - Idempotency key.
    * @returns The response.
    */
   function save(body: Record<string, unknown>, key: string) {
-    return app.request(url, { method: 'PUT', headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify(body) })
+    return app.request(url, { method: 'PUT', headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify({ expectedWorkItemGeneration: workItemGeneration, ...body }) })
   }
 
   /**
@@ -8325,12 +8326,12 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     const viewed = await app.request(url, { headers })
     expect(viewed.status).toBe(200)
     const viewerBody: unknown = await viewed.json()
-    expect(viewerBody).toEqual({ workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: false })
+    expect(viewerBody).toEqual({ workItemId: 'task-1', workItemGeneration, revision: 0, limited: true, hasLimit: true, canManage: false })
 
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
     const managed = await app.request(url, { headers })
     expect(await managed.json()).toEqual({
-      workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: true,
+      workItemId: 'task-1', workItemGeneration, revision: 0, limited: true, hasLimit: true, canManage: true,
       amounts: { teamLimitMicroUsd: 5_000_000, effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 5_000_000, spentIsLowerBound: false },
     })
 
@@ -8352,7 +8353,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect(runs.status).toBe(200)
     const viewed = await app.request(url, { headers })
     expect(viewed.status).toBe(200)
-    expect(await viewed.json()).toEqual({ workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: false })
+    expect(await viewed.json()).toEqual({ workItemId: 'task-1', workItemGeneration, revision: 0, limited: true, hasLimit: true, canManage: false })
 
     const refused = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'guest')
     expect(refused.status).toBe(403)
@@ -8498,7 +8499,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
       const raised = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'raise')
       expect(raised.status).toBe(200)
       expect(await raised.json()).toEqual({
-        workItemId: 'task-1', revision: 1, limited: false, hasLimit: true, canManage: true,
+        workItemId: 'task-1', workItemGeneration, revision: 1, limited: false, hasLimit: true, canManage: true,
         amounts: {
           teamLimitMicroUsd: 5_000_000, workItemLimitMicroUsd: 6_000_000, effectiveLimitMicroUsd: 6_000_000, spentMicroUsd: 5_000_000, spentIsLowerBound: false,
         },
@@ -8542,7 +8543,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
       const removed = await save({ expectedRevision: 1, limitMicroUsd: null }, 'remove')
       expect(removed.status).toBe(200)
       expect(await removed.json()).toEqual({
-        workItemId: 'task-1', revision: 2, limited: true, hasLimit: true, canManage: true,
+        workItemId: 'task-1', workItemGeneration, revision: 2, limited: true, hasLimit: true, canManage: true,
         amounts: { teamLimitMicroUsd: 5_000_000, effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 5_000_000, spentIsLowerBound: false },
       })
       expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
@@ -8555,7 +8556,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     // The caller manages Secret but only works in Refero, where the Work Item is.
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'member' }, { projectId: 'secret', role: 'manager' }]
     expect(await (await app.request(url, { headers })).json())
-      .toEqual({ workItemId: 'task-1', revision: 0, limited: false, hasLimit: true, canManage: false })
+      .toEqual({ workItemId: 'task-1', workItemGeneration, revision: 0, limited: false, hasLimit: true, canManage: false })
     const refused = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'other-project')
     expect(refused.status).toBe(403)
     expect(await refused.json()).toMatchObject({ code: 'WorkItemAgentCostLimitForbidden' })
@@ -8565,7 +8566,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }, { projectId: 'secret', role: 'manager' }]
     limitTeamCost(store, undefined)
     expect(await (await app.request(url, { headers })).json())
-      .toEqual({ workItemId: 'task-1', revision: 0, limited: false, hasLimit: false, canManage: true, amounts: {} })
+      .toEqual({ workItemId: 'task-1', workItemGeneration, revision: 0, limited: false, hasLimit: false, canManage: true, amounts: {} })
     const unlimited = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'no-team-limit')
     expect(unlimited.status).toBe(409)
     expect((await save({ expectedRevision: 0, limitMicroUsd: null }, 'clear')).status).toBe(200)
@@ -8802,7 +8803,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     limitTeamCost(store, undefined, { revision: 2 })
     const replayed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'retried')
     expect(replayed.status).toBe(200)
-    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', revision: 1, hasLimit: false, limited: false })
+    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', workItemGeneration, revision: 1, hasLimit: false, limited: false })
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
 
     // A save that has not committed is still refused while the Team sets no limit, and the same key with
@@ -8817,5 +8818,49 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect(await reused.json()).toMatchObject({ code: 'conflict', message: expect.stringContaining('Idempotency-Key') })
     // Nothing was written: the row still carries what the first send committed, at the same revision.
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+  })
+  test('refuses a limit typed for a Work Item that was deleted and created again under the same ID', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    let saves = 0
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      saves += 1
+      return saveLimit(...args)
+    }
+    expect(await (await app.request(url, { headers })).json()).toMatchObject({ workItemGeneration, revision: 0 })
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'before-recreate')).status).toBe(200)
+    expect(saves).toBe(1)
+
+    // The successor was created in the same millisecond, in the same Project, and the limit's revision
+    // stays, so only its key shows that the form was opened on another Work Item.
+    projectOptions.detailKeys = { 'task-1': 'CORE-2' }
+    const successor = { createdAt: workItemCreatedAt, key: 'CORE-2' }
+    const stale = await save({ expectedRevision: 1, limitMicroUsd: 4_000_000 }, 'after-recreate')
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toMatchObject({ code: 'conflict', message: expect.stringContaining('created again') })
+    // Neither a removal nor a retry of the committed save is answered for the successor.
+    expect((await save({ expectedRevision: 1, limitMicroUsd: null }, 'remove-after-recreate')).status).toBe(409)
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'before-recreate')).status).toBe(409)
+    expect(saves).toBe(1)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+
+    // After a reload the manager saves for the Work Item they now see. The key of the save made for its
+    // predecessor does not stand for the same change to it.
+    expect(await (await app.request(url, { headers })).json()).toMatchObject({ workItemGeneration: successor, revision: 1 })
+    const reused = await save({ expectedRevision: 0, expectedWorkItemGeneration: successor, limitMicroUsd: 3_000_000 }, 'before-recreate')
+    expect(reused.status).toBe(409)
+    expect(await reused.json()).toMatchObject({ message: expect.stringContaining('Idempotency-Key') })
+    const saved = await save({ expectedRevision: 1, expectedWorkItemGeneration: successor, limitMicroUsd: 4_000_000 }, 'reloaded')
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toMatchObject({ workItemGeneration: successor, revision: 2, amounts: { workItemLimitMicroUsd: 4_000_000 } })
+  })
+
+  test('names an archived Team in the refusal of the read, so the Web does not offer a reload', async () => {
+    await configureLimitedWorkItem(1_000_000, 5_000_000, 'admin')
+    // An archived Team is left out of the active directory, like one that never existed.
+    const read = await app.request('http://localhost/api/teams/archived-team/work-items/task-1/agent-cost-limit', { headers })
+    expect(read.status).toBe(404)
+    expect(await read.json()).toMatchObject({ code: 'TeamNotFound' })
   })
 })

@@ -93,6 +93,7 @@ export const agentSettingsConfigurationFixture: WorkItemConfiguration = {
 /** A Work Item whose agents are stopped by its AI cost, as someone who may not see amounts reads it. */
 export const workItemAgentCostLimitViewerLimitedFixture: WorkItemAgentCostLimitResponse = {
   workItemId: 'work-item-42',
+  workItemGeneration: { createdAt: '2026-12-01T00:00:00.000Z', key: 'PLAT-42' },
   revision: 0,
   limited: true,
   hasLimit: true,
@@ -120,6 +121,7 @@ export const workItemAgentCostLimitLowerBoundFixture: WorkItemAgentCostLimitResp
 /** A Work Item a manager gave its own limit of $50.00, which it is still under. */
 export const workItemAgentCostLimitOwnLimitFixture: WorkItemAgentCostLimitResponse = {
   workItemId: 'work-item-42',
+  workItemGeneration: { createdAt: '2026-12-01T00:00:00.000Z', key: 'PLAT-42' },
   revision: 2,
   limited: false,
   hasLimit: true,
@@ -136,6 +138,7 @@ export const workItemAgentCostLimitOwnLimitFixture: WorkItemAgentCostLimitRespon
 /** A Work Item of a Team that sets no AI cost limit, as a manager reads it. */
 export const workItemAgentCostLimitNoTeamLimitFixture: WorkItemAgentCostLimitResponse = {
   workItemId: 'work-item-42',
+  workItemGeneration: { createdAt: '2026-12-01T00:00:00.000Z', key: 'PLAT-42' },
   revision: 0,
   limited: false,
   hasLimit: false,

@@ -1,9 +1,14 @@
 import { useState } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
-import { createWorkItemAgentCostLimitRequest, readWorkItemAgentCostLimitDisplay } from '../model/workItemAgentCostLimit'
+import {
+  createWorkItemAgentCostLimitChange,
+  createWorkItemAgentCostLimitRequest,
+  readWorkItemAgentCostLimitDisplay,
+  type WorkItemAgentCostLimitEditBase,
+} from '../model/workItemAgentCostLimit'
 import { formatWorkItemCostLimitInput } from '../model/workItemCostLimitInput'
 import { useSaveWorkItemAgentCostLimit } from '../mutations/useSaveWorkItemAgentCostLimit'
-import { useWorkItemAgentCostLimit } from '../queries/useWorkItemAgentCostLimit'
+import { readWorkItemAgentCostLimitLoadFailure, useWorkItemAgentCostLimit } from '../queries/useWorkItemAgentCostLimit'
 import { WorkItemAgentCostLimitBlock } from './WorkItemAgentCostLimitBlock'
 
 /** Inputs of the Work Item AI cost limit block connected to the Web API. */
@@ -18,10 +23,13 @@ export type WorkItemAgentCostLimitContainerProps = {
   locale: Locale
 }
 
-/** The amount a manager typed, with the revision the edit started from. */
+/** The amount a manager typed, with what the edit started from. */
 type WorkItemAgentCostLimitDraftState = {
-  /** Revision the edit started from, sent as `expectedRevision`. */
-  baseRevision: number
+  /**
+   * Limit revision and Work Item creation the edit started from. They are kept through the periodic
+   * reads, so the save is refused when either changed while the manager was typing.
+   */
+  base: WorkItemAgentCostLimitEditBase
   /** USD amount as typed. */
   value: string
 }
@@ -45,8 +53,8 @@ export function WorkItemAgentCostLimitContainer({
   const display = state ? readWorkItemAgentCostLimitDisplay(state) : undefined
   const ownLimitMicroUsd = display && display.kind !== 'hidden' ? display.ownLimitMicroUsd : undefined
   const draft = draftState?.value ?? (ownLimitMicroUsd === undefined ? '' : formatWorkItemCostLimitInput(ownLimitMicroUsd))
-  const baseRevision = draftState?.baseRevision ?? state?.revision ?? 0
-  const request = createWorkItemAgentCostLimitRequest(draft, baseRevision)
+  const base = draftState?.base ?? state
+  const request = base && createWorkItemAgentCostLimitRequest(draft, base)
 
   /**
    * Saves a limit and, unless the save failed for a reason the manager can retry as typed, starts
@@ -56,7 +64,8 @@ export function WorkItemAgentCostLimitContainer({
    * @param limitMicroUsd - The Work Item's own limit, or `null` to follow the Team limit.
    */
   const save = (limitMicroUsd: number | null) => {
-    void saving.save({ expectedRevision: baseRevision, limitMicroUsd }).then((outcome) => {
+    if (!base) return
+    void saving.save(createWorkItemAgentCostLimitChange(limitMicroUsd, base)).then((outcome) => {
       // An archived Team or Project refuses the save against state a reload does not change, so the
       // amount stays as typed and saves once that Team or Project is restored, like any other retry.
       if (outcome && outcome.kind !== 'error' && outcome.kind !== 'invalid' && outcome.kind !== 'scope-archived') {
@@ -71,13 +80,15 @@ export function WorkItemAgentCostLimitContainer({
       display={display}
       draft={draft}
       feedback={saving.feedback}
-      hasLoadError={query.error !== undefined}
       invalid={draft.trim() !== '' && request === undefined}
       isSaving={saving.isSaving}
+      loadFailure={readWorkItemAgentCostLimitLoadFailure(query.error, saving.feedback?.kind === 'scope-archived')}
       locale={locale}
       onDraftChange={(value) => {
-        saving.clearFeedback()
-        setDraftState({ baseRevision, value })
+        if (!base) return
+        // The archive keeps refusing whatever amount is typed, so its explanation stays until the next save.
+        if (saving.feedback?.kind !== 'scope-archived') saving.clearFeedback()
+        setDraftState({ base: { revision: base.revision, workItemGeneration: base.workItemGeneration }, value })
       }}
       onReset={() => save(null)}
       onRetry={() => {

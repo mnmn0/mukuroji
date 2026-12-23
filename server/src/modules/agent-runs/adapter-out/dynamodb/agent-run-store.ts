@@ -1366,6 +1366,7 @@ function readStoredWorkItemCostLimitReceipt(
   if (revision < 1) throw createAgentRunIntegrityError()
   return {
     workItemId: storedString(item, 'workItemId'),
+    workItemGeneration: storedWorkItemGeneration(item),
     revision,
     ...(isWorkItemCostLimitMicroUsd(limit) ? { limitMicroUsd: limit } : {}),
   }
@@ -3013,6 +3014,9 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
                 workspaceId: directoryId,
                 teamId,
                 workItemId,
+                // The change is bound to the creation it was made for, like the rest of the body.
+                workItemCreatedAt: update.expectedWorkItemGeneration.createdAt,
+                ...(update.expectedWorkItemGeneration.key === undefined ? {} : { workItemKey: update.expectedWorkItemGeneration.key }),
                 revision,
                 ...(limit === null ? {} : { limitMicroUsd: limit }),
                 updatedAt: now.toISOString(),

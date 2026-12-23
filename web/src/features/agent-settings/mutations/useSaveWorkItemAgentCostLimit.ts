@@ -6,7 +6,7 @@ import {
   createMutationRequestRunner,
   type MutationRequestRunner,
 } from '../../../shared/api/mutationHeaders'
-import { AgentSettingsApiError } from '../api/errors'
+import { AgentSettingsApiError, isArchivedScopeError } from '../api/errors'
 import { updateWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
 import {
   readAgentSettingsSaveFailure,
@@ -68,27 +68,51 @@ export type WorkItemAgentCostLimitSave = {
 }
 
 /**
- * Server codes of the `404` the save answers once its commit-time check finds the Work Item's Team or,
- * when it has one, its Project archived or gone. Every other `404` means the Work Item itself.
- */
-const archivedScopeCodes: ReadonlySet<string> = new Set(['ProjectNotFound', 'TeamNotFound'])
-
-/**
  * Converts a failed save to the feedback the manager sees.
  *
  * @param error - Failure of the save request.
  * @param request - The refused save.
+ * @param refusedForArchive - Whether the save before this one was refused because the Team or Project is archived.
  * @returns Feedback for the failure.
  */
 export function readWorkItemAgentCostLimitSaveFailure(
   error: unknown,
   request: UpdateWorkItemAgentCostLimitRequest,
+  refusedForArchive = false,
 ): WorkItemAgentCostLimitSaveFeedback {
-  if (error instanceof AgentSettingsApiError && error.status === 404) {
-    return archivedScopeCodes.has(error.code ?? '') ? { kind: 'scope-archived' } : { kind: 'not-found' }
-  }
+  if (isArchivedScopeError(error, refusedForArchive)) return { kind: 'scope-archived' }
+  if (error instanceof AgentSettingsApiError && error.status === 404) return { kind: 'not-found' }
   const failure = readAgentSettingsSaveFailure(error)
   return failure.kind === 'conflict' ? { kind: 'conflict', setsLimit: request.limitMicroUsd !== null } : failure
+}
+
+/**
+ * Sends one save of a Work Item's AI cost limit. A retry of the same change after a failure that may
+ * have reached the server carries the same Idempotency-Key, so the server replays the committed save.
+ * The change alone decides that: the access token may be refreshed between the two sends, and the
+ * server binds the key to the member itself.
+ *
+ * @param runner - Keeps the Idempotency-Key of a failed save for its retry.
+ * @param accessToken - Session access token of the manager.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item ID.
+ * @param request - The change to save.
+ * @returns The Work Item's state after the save.
+ */
+export async function sendWorkItemAgentCostLimitSave(
+  runner: MutationRequestRunner,
+  accessToken: string,
+  teamId: string,
+  workItemId: string,
+  request: UpdateWorkItemAgentCostLimitRequest,
+): Promise<WorkItemAgentCostLimitResponse> {
+  const fingerprint = await createMutationFingerprint(teamId, workItemId, JSON.stringify(request))
+  return await runner.run(
+    `work-item-agent-cost-limit:${teamId}:${workItemId}`,
+    fingerprint,
+    (context) => updateWorkItemAgentCostLimit(accessToken, teamId, workItemId, request, context),
+    shouldRetainAgentSettingsSaveContext,
+  )
 }
 
 /**
@@ -111,6 +135,7 @@ export function useSaveWorkItemAgentCostLimit({
   const savingRef = useRef(false)
   const [isSaving, setIsSaving] = useState(false)
   const [feedback, setFeedback] = useState<WorkItemAgentCostLimitSaveFeedback>()
+  const refusedForArchive = feedback?.kind === 'scope-archived'
 
   const save = useCallback(async (
     request: UpdateWorkItemAgentCostLimitRequest,
@@ -118,21 +143,16 @@ export function useSaveWorkItemAgentCostLimit({
     if (savingRef.current) return undefined
     savingRef.current = true
     setIsSaving(true)
-    setFeedback(undefined)
+    // Until the save answers, an archive that refused the one before still explains a failed read.
+    if (!refusedForArchive) setFeedback(undefined)
     try {
-      const fingerprint = await createMutationFingerprint(accessToken, teamId, workItemId, JSON.stringify(request))
-      const saved = await runner.run(
-        `work-item-agent-cost-limit:${teamId}:${workItemId}`,
-        fingerprint,
-        (context) => updateWorkItemAgentCostLimit(accessToken, teamId, workItemId, request, context),
-        shouldRetainAgentSettingsSaveContext,
-      )
+      const saved = await sendWorkItemAgentCostLimitSave(runner, accessToken, teamId, workItemId, request)
       await mutateLimit(saved, { revalidate: false })
       const outcome: WorkItemAgentCostLimitSaveFeedback = { kind: 'saved' }
       setFeedback(outcome)
       return outcome
     } catch (error) {
-      const outcome = readWorkItemAgentCostLimitSaveFailure(error, request)
+      const outcome = readWorkItemAgentCostLimitSaveFailure(error, request, refusedForArchive)
       // A conflict, a lost grant, or a vanished Work Item means the loaded state is stale. An archived
       // Team or Project is not read again, because the read cannot help: after a Project archive it answers
       // a system administrator with the same values and `canManage: true`, and after a Team archive it is
@@ -146,7 +166,7 @@ export function useSaveWorkItemAgentCostLimit({
       savingRef.current = false
       setIsSaving(false)
     }
-  }, [accessToken, mutateLimit, runner, teamId, workItemId])
+  }, [accessToken, mutateLimit, refusedForArchive, runner, teamId, workItemId])
 
   return {
     clearFeedback: () => setFeedback(undefined),

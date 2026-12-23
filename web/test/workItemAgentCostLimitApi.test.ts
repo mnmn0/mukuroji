@@ -11,9 +11,15 @@ import {
   workItemAgentCostLimitOwnLimitFixture,
   workItemAgentCostLimitViewerLimitedFixture,
 } from '../src/features/agent-settings/fixtures'
-import { readWorkItemAgentCostLimitSaveFailure } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
+import {
+  readWorkItemAgentCostLimitSaveFailure,
+  sendWorkItemAgentCostLimitSave,
+} from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
+import { createMutationRequestRunner } from '../src/shared/api/mutationHeaders'
 
 const originalFetch = globalThis.fetch
+/** Creation of the Work Item the saves below were started from. */
+const expectedWorkItemGeneration = { createdAt: '2026-12-01T00:00:00.000Z', key: 'PLAT-42' }
 const mutationContext = { correlationId: 'correlation-1', idempotencyKey: 'idempotency-1' }
 
 afterEach(() => {
@@ -62,6 +68,9 @@ describe('Work Item AI cost limit response validation', () => {
       ...workItemAgentCostLimitManagerLimitedFixture,
       amounts: { ...workItemAgentCostLimitManagerLimitedFixture.amounts, spentMicroUsd: 0 },
     })?.amounts?.spentMicroUsd).toBe(0)
+    // A Work Item created before keys existed is named by its creation time alone.
+    const keyless = { ...workItemAgentCostLimitManagerLimitedFixture, workItemGeneration: { createdAt: '2026-01-01T00:00:00.000Z' } }
+    expect(readWorkItemAgentCostLimit(keyless)).toEqual(keyless)
     expect(readWorkItemAgentCostLimit(workItemAgentCostLimitLowerBoundFixture)).toEqual(workItemAgentCostLimitLowerBoundFixture)
   })
 
@@ -71,6 +80,10 @@ describe('Work Item AI cost limit response validation', () => {
       undefined,
       [],
       { ...manager, workItemId: '' },
+      { ...manager, workItemGeneration: undefined },
+      { ...manager, workItemGeneration: '2026-12-01T00:00:00.000Z' },
+      { ...manager, workItemGeneration: { key: 'PLAT-42' } },
+      { ...manager, workItemGeneration: { createdAt: '2026-12-01T00:00:00.000Z', key: 42 } },
       { ...manager, revision: -1 },
       { ...manager, revision: 1.5 },
       { ...manager, limited: 'yes' },
@@ -108,7 +121,7 @@ describe('Work Item AI cost limit API', () => {
   test('saves a limit or its removal with idempotency headers', async () => {
     const requests = installFetch(workItemAgentCostLimitOwnLimitFixture)
     const saved = await updateWorkItemAgentCostLimit(
-      'token', 'team-platform', 'work-item-42', { expectedRevision: 1, limitMicroUsd: 50_000_000 }, mutationContext,
+      'token', 'team-platform', 'work-item-42', { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 }, mutationContext,
     )
     expect(saved).toEqual(workItemAgentCostLimitOwnLimitFixture)
     const headers = new Headers(requests[0]?.init.headers)
@@ -116,15 +129,42 @@ describe('Work Item AI cost limit API', () => {
     expect(headers.get('Idempotency-Key')).toBe('idempotency-1')
     expect(headers.get('X-Correlation-Id')).toBe('correlation-1')
     expect(headers.get('Content-Type')).toBe('application/json')
-    expect(JSON.parse(String(requests[0]?.init.body))).toEqual({ expectedRevision: 1, limitMicroUsd: 50_000_000 })
+    expect(JSON.parse(String(requests[0]?.init.body))).toEqual({ expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 })
 
     const removal = installFetch(workItemAgentCostLimitManagerLimitedFixture)
-    await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', { expectedRevision: 2, limitMicroUsd: null }, mutationContext)
-    expect(JSON.parse(String(removal[0]?.init.body))).toEqual({ expectedRevision: 2, limitMicroUsd: null })
+    await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', { expectedRevision: 2, expectedWorkItemGeneration, limitMicroUsd: null }, mutationContext)
+    expect(JSON.parse(String(removal[0]?.init.body))).toEqual({ expectedRevision: 2, expectedWorkItemGeneration, limitMicroUsd: null })
+  })
+
+  test('retries the same change with its Idempotency-Key after a token refresh, and only that change', async () => {
+    const runner = createMutationRequestRunner()
+    const request = { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 }
+    const requests = installFetch({ message: 'Unavailable.' }, 503)
+    /**
+     * Sends a save the server fails to answer, which may still have been committed.
+     *
+     * @param accessToken - Token of the session at the time of the send.
+     * @param change - The change to save.
+     * @returns The Idempotency-Key the save carried.
+     */
+    const send = async (accessToken: string, change = request) => {
+      await sendWorkItemAgentCostLimitSave(runner, accessToken, 'team-platform', 'work-item-42', change).catch(() => undefined)
+      const headers = new Headers(requests.at(-1)?.init.headers)
+      expect(headers.get('Authorization')).toBe(`Bearer ${accessToken}`)
+      return headers.get('Idempotency-Key')
+    }
+
+    const key = await send('token-1')
+    expect(key).toBeTruthy()
+    expect(await send('token-2')).toBe(key)
+    // The same amount for the Work Item that took the ID since is another change.
+    const successor = { ...request, expectedWorkItemGeneration: { ...expectedWorkItemGeneration, key: 'PLAT-43' } }
+    expect(await send('token-2', successor)).not.toBe(key)
+    expect(requests).toHaveLength(3)
   })
 
   test('maps refused saves to what the manager is told', async () => {
-    const request = { expectedRevision: 0, limitMicroUsd: 1_000_000 }
+    const request = { expectedRevision: 0, expectedWorkItemGeneration, limitMicroUsd: 1_000_000 }
     const cases = [
       { status: 409, code: 'conflict', expected: { kind: 'conflict', setsLimit: true } },
       { status: 403, code: 'WorkItemAgentCostLimitForbidden', expected: { kind: 'forbidden' } },
@@ -141,7 +181,7 @@ describe('Work Item AI cost limit API', () => {
     }
     // A refused return to the Team limit is a conflict that set no limit.
     installFetch({ code: 'conflict', message: 'The revision changed.' }, 409)
-    const removal = { expectedRevision: 1, limitMicroUsd: null }
+    const removal = { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: null }
     const removalError = await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', removal, mutationContext)
       .catch((caught: unknown) => caught)
     expect(readWorkItemAgentCostLimitSaveFailure(removalError, removal)).toEqual({ kind: 'conflict', setsLimit: false })
@@ -149,24 +189,27 @@ describe('Work Item AI cost limit API', () => {
   })
 
   test('tells an archived Team or Project from a Work Item the manager can no longer see', async () => {
-    const request = { expectedRevision: 0, limitMicroUsd: 1_000_000 }
+    const request = { expectedRevision: 0, expectedWorkItemGeneration, limitMicroUsd: 1_000_000 }
     /**
      * Sends the save against a `404` and returns what the manager is told.
      *
      * @param body - Response body of the refusal.
+     * @param refusedForArchive - Whether the save before it was refused for the archive.
      * @returns Feedback for the refusal.
      */
-    const refuse = async (body: unknown) => {
+    const refuse = async (body: unknown, refusedForArchive = false) => {
       installFetch(body, 404)
       const error = await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', request, mutationContext)
         .catch((caught: unknown) => caught)
-      return readWorkItemAgentCostLimitSaveFailure(error, request)
+      return readWorkItemAgentCostLimitSaveFailure(error, request, refusedForArchive)
     }
 
     // Only the archive of the Work Item's Team or Project is named by its own code.
     expect(await refuse({ code: 'ProjectNotFound', message: 'Project was not found.' })).toEqual({ kind: 'scope-archived' })
     expect(await refuse({ code: 'TeamNotFound', message: 'Team was not found.' })).toEqual({ kind: 'scope-archived' })
     expect(await refuse({ code: 'not_found', message: 'Work Item was not found.' })).toEqual({ kind: 'not-found' })
+    // A manager who retries before the restore can no longer see the Work Item, for the same archive.
+    expect(await refuse({ code: 'not_found', message: 'Work Item was not found.' }, true)).toEqual({ kind: 'scope-archived' })
     expect(await refuse({ message: 'Issue was not found.' })).toEqual({ kind: 'not-found' })
   })
 })

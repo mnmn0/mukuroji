@@ -1,4 +1,5 @@
 import useSWR from 'swr'
+import { isArchivedScopeError } from '../api/errors'
 import { getWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
 
 /**
@@ -17,6 +18,27 @@ const workItemAgentCostLimitQueryConfig = {
   refreshInterval: workItemAgentCostLimitRefreshInterval,
   shouldRetryOnError: false,
 } as const
+
+/**
+ * Why the latest read of a Work Item's AI cost limit failed. `scope-archived` means its Team or Project
+ * is archived, so reading again fails until that is restored; `failed` may pass on a retry.
+ */
+export type WorkItemAgentCostLimitLoadFailure = 'failed' | 'scope-archived'
+
+/**
+ * Classifies a failed read of a Work Item's AI cost limit.
+ *
+ * @param error - Error of the latest read, or undefined when it succeeded.
+ * @param refusedForArchive - Whether the latest save was refused because the Team or Project is archived.
+ * @returns The failure, or undefined when the latest read succeeded.
+ */
+export function readWorkItemAgentCostLimitLoadFailure(
+  error: unknown,
+  refusedForArchive: boolean,
+): WorkItemAgentCostLimitLoadFailure | undefined {
+  if (error === undefined) return undefined
+  return isArchivedScopeError(error, refusedForArchive) ? 'scope-archived' : 'failed'
+}
 
 /**
  * Reads whether agents are stopped on one Work Item by its AI cost limit, and keeps it current while

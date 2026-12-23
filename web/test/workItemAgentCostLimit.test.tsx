@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { AgentSettingsApiError } from '../src/features/agent-settings/api/errors'
 import {
   workItemAgentCostLimitLowerBoundFixture,
   workItemAgentCostLimitManagerLimitedFixture,
@@ -13,6 +14,7 @@ import {
 } from '../src/features/agent-settings/model/workItemAgentCostLimit'
 import { formatWorkItemCostLimitInput } from '../src/features/agent-settings/model/workItemCostLimitInput'
 import type { WorkItemAgentCostLimitSaveFeedback } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
+import { readWorkItemAgentCostLimitLoadFailure } from '../src/features/agent-settings/queries/useWorkItemAgentCostLimit'
 import {
   WorkItemAgentCostLimitBlock,
   type WorkItemAgentCostLimitBlockProps,
@@ -20,6 +22,9 @@ import {
 import { createTranslator, type Locale } from '../src/shared/i18n/i18n'
 
 const t = createTranslator('en')
+
+/** Creation of the Work Item the edits below were started from. */
+const workItemGeneration = { createdAt: '2026-12-01T00:00:00.000Z', key: 'PLAT-42' }
 
 /** Ignores a block action the test does not exercise. */
 function ignore() {}
@@ -47,7 +52,6 @@ function renderBlock(
       display={readWorkItemAgentCostLimitDisplay(state)}
       draft={draft}
       feedback={feedback}
-      hasLoadError={false}
       invalid={false}
       isSaving={false}
       locale={locale}
@@ -61,21 +65,23 @@ function renderBlock(
 }
 
 describe('Work Item AI cost limit input', () => {
-  test('saves a positive USD amount with at most two decimals', () => {
-    expect(createWorkItemAgentCostLimitRequest('12.5', 3)).toEqual({ expectedRevision: 3, limitMicroUsd: 12_500_000 })
-    expect(createWorkItemAgentCostLimitRequest(' 0.01 ', 0)).toEqual({ expectedRevision: 0, limitMicroUsd: 10_000 })
-    expect(createWorkItemAgentCostLimitRequest('1000000', 0)?.limitMicroUsd).toBe(1_000_000_000_000)
+  test('saves a positive USD amount with at most two decimals, for the Work Item the edit was started on', () => {
+    expect(createWorkItemAgentCostLimitRequest('12.5', { revision: 3, workItemGeneration }))
+      .toEqual({ expectedRevision: 3, expectedWorkItemGeneration: workItemGeneration, limitMicroUsd: 12_500_000 })
+    expect(createWorkItemAgentCostLimitRequest(' 0.01 ', { revision: 0, workItemGeneration })?.limitMicroUsd).toBe(10_000)
+    expect(createWorkItemAgentCostLimitRequest('1000000', { revision: 0, workItemGeneration })?.limitMicroUsd).toBe(1_000_000_000_000)
   })
 
   test('saves a stored limit unchanged, since every limit is a whole number of cents', () => {
     for (const limitMicroUsd of [10_000, 12_340_000, 999_999_990_000]) {
-      expect(createWorkItemAgentCostLimitRequest(formatWorkItemCostLimitInput(limitMicroUsd), 2)).toEqual({ expectedRevision: 2, limitMicroUsd })
+      expect(createWorkItemAgentCostLimitRequest(formatWorkItemCostLimitInput(limitMicroUsd), { revision: 2, workItemGeneration })?.limitMicroUsd)
+        .toBe(limitMicroUsd)
     }
   })
 
   test('refuses a blank, zero, malformed, or too large amount', () => {
     for (const text of ['', '  ', '0', '0.00', '1.234', '-5', '1e3', '$5', '1,000', '1000000.01']) {
-      expect(createWorkItemAgentCostLimitRequest(text, 0)).toBeUndefined()
+      expect(createWorkItemAgentCostLimitRequest(text, { revision: 0, workItemGeneration })).toBeUndefined()
     }
   })
 })
@@ -179,14 +185,14 @@ describe('Work Item AI cost limit block', () => {
   })
 
   test('shows a failed read over the values read earlier, with a retry', () => {
-    const html = renderBlock(workItemAgentCostLimitManagerLimitedFixture, '40', undefined, 'en', { hasLoadError: true })
+    const html = renderBlock(workItemAgentCostLimitManagerLimitedFixture, '40', undefined, 'en', { loadFailure: 'failed' })
     expect(html).toContain(t('agentSettings.workItemCostLimit.loadError'))
     expect(html).toContain(t('agentSettings.workItemCostLimit.retry'))
     expect(html).toContain('Cost $20.48 / limit $20.00')
     // A viewer whose block was hidden cannot tell whether agents were stopped since.
     const hidden = { ...workItemAgentCostLimitViewerLimitedFixture, limited: false }
     expect(renderBlock(hidden)).toBe('')
-    expect(renderBlock(hidden, '', undefined, 'en', { hasLoadError: true })).toContain(t('agentSettings.workItemCostLimit.loadError'))
+    expect(renderBlock(hidden, '', undefined, 'en', { loadFailure: 'failed' })).toContain(t('agentSettings.workItemCostLimit.loadError'))
   })
 
   test('does not claim a refused save loaded the latest values while reading them fails', () => {
@@ -195,7 +201,7 @@ describe('Work Item AI cost limit block', () => {
       [workItemAgentCostLimitNoTeamLimitFixture, true],
       [workItemAgentCostLimitOwnLimitFixture, false],
     ] as const) {
-      const html = renderBlock(state, '', { kind: 'conflict', setsLimit }, 'en', { hasLoadError: true })
+      const html = renderBlock(state, '', { kind: 'conflict', setsLimit }, 'en', { loadFailure: 'failed' })
       expect(html).toContain(t('agentSettings.workItemCostLimit.conflictNotReloaded'))
       expect(html).not.toContain(t('agentSettings.workItemCostLimit.conflict'))
       expect(html).not.toContain(t('agentSettings.workItemCostLimit.teamLimitMissing'))
@@ -211,6 +217,40 @@ describe('Work Item AI cost limit block', () => {
     expect(html).toContain(t('agentSettings.workItemCostLimit.save'))
     expect(renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind: 'scope-archived' }, 'ja'))
       .toContain('この Work Item の Project または Team がアーカイブされたため、上限を保存できません。')
+  })
+
+  test('tells a manager to save after the restore, without a retry, when the archive fails the read', () => {
+    const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', undefined, 'en', { canSave: true, loadFailure: 'scope-archived' })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.loadScopeArchivedEditor'))
+    expect(html).not.toContain(t('agentSettings.workItemCostLimit.loadError'))
+    expect(html).not.toContain(t('agentSettings.workItemCostLimit.retry'))
+    expect(html).toContain('value="60"')
+    expect(html).toContain(t('agentSettings.workItemCostLimit.save'))
+    // After a refused save, the refusal alone says so, whether the save or its commit found the archive.
+    for (const feedback of [{ kind: 'scope-archived' }, { kind: 'conflict', setsLimit: true }] as const) {
+      const refused = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', feedback, 'en', { loadFailure: 'scope-archived' })
+      expect(refused).toContain(t('agentSettings.workItemCostLimit.scopeArchived'))
+      expect(refused.match(/role="alert"/gu)).toHaveLength(1)
+      expect(refused).not.toContain(t('agentSettings.workItemCostLimit.retry'))
+    }
+  })
+
+  test('offers a viewer of an archived Team or Project to load the limit after the restore', () => {
+    const html = renderBlock(workItemAgentCostLimitViewerLimitedFixture, '', undefined, 'en', { loadFailure: 'scope-archived' })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.loadScopeArchived'))
+    expect(html).toContain(t('agentSettings.workItemCostLimit.retry'))
+  })
+
+  test('tells a read the archive fails from one a retry may pass', () => {
+    const teamArchived = new AgentSettingsApiError(404, 'Team was not found.', 'TeamNotFound')
+    const hidden = new AgentSettingsApiError(404, 'Work Item was not found.', 'not_found')
+    expect(readWorkItemAgentCostLimitLoadFailure(undefined, true)).toBeUndefined()
+    expect(readWorkItemAgentCostLimitLoadFailure(teamArchived, false)).toBe('scope-archived')
+    expect(readWorkItemAgentCostLimitLoadFailure(hidden, false)).toBe('failed')
+    // A manager of an archived Project can no longer see its Work Items, which a refused save explains.
+    expect(readWorkItemAgentCostLimitLoadFailure(hidden, true)).toBe('scope-archived')
+    expect(readWorkItemAgentCostLimitLoadFailure(new AgentSettingsApiError(503, 'Unavailable.'), true)).toBe('failed')
+    expect(readWorkItemAgentCostLimitLoadFailure(new TypeError('Failed to fetch'), true)).toBe('failed')
   })
 
   test('holds the typed amount while the save is pending', () => {

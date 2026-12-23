@@ -555,6 +555,12 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    ConditionCheck には認可時の Project だけでなく読んだ世代（決定 2）も入れる。ID は使い回せるので、Project が同じまま
    同じ ID で作り直された Work Item は Project だけの条件を通ってしまい、その manager が認可されていない後継に上限が
    付き、保存のあとの判定が前任の費用で後継に印を付けうるからである。
+   この条件が守るのは `PUT` が読んだ Work Item だけで、manager が画面で見ていた Work Item ではない。`limitMicroUsd` と
+   `revision` は作り直しても残るので、画面を開いているあいだに作り直されると、`PUT` は後継を読んで認可し、前任のための額を
+   後継に付けてしまう。そこで `GET` は読んだ世代を `workItemGeneration`（`createdAt` と、あれば `key`）として返し、`PUT` は
+   それを `expectedWorkItemGeneration` として必ず受け取る。`PUT` が読んだ Work Item の世代と違えば、receipt を読む前に
+   `409`（pointer `/expectedWorkItemGeneration`）で断り、何も書かない。一致した世代は上の ConditionCheck が commit まで守る。
+   Web は編集を始めたときの世代を、定期的な読み直しで置き換えずに保存まで持つ。
    認可は active な directory で判定するため archive された Team・Project の Work Item には上限を保存できないが、
    Work Item 行は archive で消えも Project を失いもせず、membership と Enterprise 制御の条件も archive を写さないので、
    Team 行と、Project のある Work Item ではその Project 行が archive されていないこと
@@ -581,7 +587,7 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    その key ですでに commit した保存があれば断らずに保存へ進む。
    receipt は `attribute_not_exists` で書くので、key にすでに receipt のある request はどれも commit できない。
    receipt が決めるのは再送を受け付けるかどうかだけで、同じ変更なら受け付け、違う変更なら `409`（key の使い回し）で
-   断る。Team の上限が消えたあとに届いた再送に、最初の送信が受け取らなかった `409` を返す理由はないからである。
+   断る。比べる変更には世代も入る（receipt の行は `workItemCreatedAt` と、あれば `workItemKey` を持つ）。Team の上限が消えたあとに届いた再送に、最初の送信が受け取らなかった `409` を返す理由はないからである。
    受け付けた再送の応答は、receipt に保存した値ではなく、そのときの行の状態とそこから計算した `limited`・`hasLimit`・
    `amounts` とする。最初の保存のあとに印が付くことも、別の key の保存が上限を変えることもあるので、receipt の値を
    返すと client は古い状態を受け取るからである。応答は replay かどうかを示さない。client に要るのは今の状態だけで、

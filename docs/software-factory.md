@@ -596,7 +596,10 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   Work Item の Project の manager で、判定は Run の費用の閲覧範囲（ADR 0111 の `readAgentRunCostAccess`）と同じ。
   Project のない Work Item は Project の manager では保存できない。
 - 保存は `PUT /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` の body
-  `{ expectedRevision, limitMicroUsd }`（`null` で外して Team の上限に戻す）で、行の `revision` の CAS で守る。
+  `{ expectedRevision, expectedWorkItemGeneration, limitMicroUsd }`（`null` で外して Team の上限に戻す）で、行の
+  `revision` の CAS で守る。`expectedWorkItemGeneration` は `GET` が返した `workItemGeneration`（Work Item の `createdAt` と
+  key）で、`PUT` が読んだ Work Item の世代と違えば、何も書かずに `409` で断る。上限の行は世代を持たず、同じ ID で
+  作り直しても `revision` が変わらないので、これがないと、削除された Work Item の画面で入れた額が後継に付く。
   印だけの行と行のない Work Item は revision 0。保存は manager の項目（`limitMicroUsd`・`revision`・`updatedAt`・
   `updatedBy`）だけを書き、印には触れない。`Idempotency-Key` 由来の receipt row
   （`work-item-cost-limit-mutation#<key hash>`）、caller の membership と Enterprise 制御の ConditionCheck、Work Item が
@@ -611,7 +614,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   読んだ Team の Agent settings の revision の ConditionCheck（Work Item の上限は Team の上限があるときだけ効くので、
   読んだあとに Team の上限が消えた保存は効かない上限と receipt を残さずに断る。外す保存には付けない）、
   audit event `work-item-cost-limit.updated`（変更前後の
-  `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
+  `limitMicroUsd`）を同じ transaction で書く。receipt は世代も持ち、同じ key と同じ値（世代を含む）の再送は
+  今の行を返し、別の値での再利用は `409`。
   ConditionCheck が落ちたときも `409` で、client は読み直してから保存し直す。
   transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
@@ -621,7 +625,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   動かさずに置き換え、費用もこの Work Item 自身の Run と位置だけを数える。`limitMicroUsd` は世代を持たないので、
   Work Item を同じ ID で作り直しても残る（保存自体は世代の項目を書かない）。
 - `GET` は Work Item を見られる人（Run の一覧と同じく Workspace の guest を含む）に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
-  （`canManage`）、保存に使う `revision` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
+  （`canManage`）、保存に使う `revision` と `workItemGeneration` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
   人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
   管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じく
@@ -637,7 +641,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   `canManage` の人には Work Item の上限の入力と「Team の上限に戻す」（`limitMicroUsd: null`）を出す。Team に上限が
   ないときは入力を出さず、Team の Agent settings で設定するよう案内する。上限を設定する保存が `409` で断られ、
   読み直すと Team に上限がなかったときだけ、Team の上限がないことを理由として出す。それ以外の `409`（外す保存を
-  含む）は、編集を始めたときに読んだ上限の revision、または保存中に呼び出した人の権限・Work Item の Project や
+  含む）は、編集を始めたときに読んだ上限の revision か Work Item の作成世代、または保存中に呼び出した人の権限・Work Item の Project や
   作成世代・Work Item の Team や Project のアーカイブ・（上限を設定する保存では）Team の Agent settings の revision の
   どれかが変わったことを表すので、読み直してから、変わったことを出し確かめて保存し直すよう求める。
   保存が `404` で断られたときは、code が `TeamNotFound` か `ProjectNotFound` なら Work Item の Team か Project が
@@ -647,6 +651,12 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   アーカイブから復元されたあとに同じ額で保存し直せるようにする。ほかの `404` は Work Item を見られなくなったことと
   して扱い、ページの再読み込みを促す。Workspace 管理者や Team・Project の manager の権限は active な Project に
   限られるので、Project のアーカイブを読み取りが知ったあとの保存は `403` から `not_found` になり、こちらに入る。
+  ただし直前の保存がアーカイブを理由に断られていれば、続く保存と読み直しの `404` も同じアーカイブによるものとして扱う。
+  編集を始めたときの `revision` と `workItemGeneration` は、30 秒ごとの読み直しで値が変わっても入力と一緒に持ち続けて
+  保存に付ける。再送の `Idempotency-Key` は Team・Work Item・保存する内容だけで決め、access token の更新では変えない。
+  読み直しがアーカイブを理由に断られたときは、入力を出している人には再読み込みのボタンを出さず、復元したあとに保存する
+  よう案内する。入力のない人には、復元したあとに再読み込みするよう案内してボタンを残す。ほかの失敗ではボタンを出す。
+  保存の `409` のあとの読み直しがアーカイブを理由に断られたときも、保存を断られた理由としてアーカイブを出す。
 
 ### Definition of Ready
 
@@ -1002,7 +1012,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs?limit=` | Work Item 詳細に出す新しい順の Run（既定 20 件）と `hasMore`。table key を含む store cursor は返さない。各 Run に閲覧者が解放できるかどうか（`canRelease`）を付ける。 |
 | `POST /api/teams/{teamId}/agent-runs/{runId}/release` | `active` Run の解放。Run を開始した member、Work Item の現在の assignee、または Team manager に限る。解放済みへの再送は現在の Run を返す。 |
 | `GET /api/teams/{teamId}/agent-settings` / `PUT ...` | Agent settings の取得と、Team manager による `revision` CAS 付き更新。保存ごとに `Idempotency-Key` 由来の key の receipt row（`agent-settings-mutation#<key hash>`）を同じ transaction で書き、応答を失った同じ key と同じ値の再送は revision 不一致でも receipt の設定を返す。一度確定した key は、後で別の key の保存があっても、別の値や別の revision で再利用すると `409` にする。 |
-| `GET /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` / `PUT ...` | Work Item ごとの AI 費用上限の取得と、manager による `revision` CAS 付き更新（ADR 0149）。応答は `WorkItemAgentCostLimitResponse`（`workItemId`・`revision`・`limited`・`hasLimit`・`canManage`、費用を見られる人には `amounts`）。保存ごとに `Idempotency-Key` 由来の receipt row（`work-item-cost-limit-mutation#<key hash>`）を同じ transaction で書く。詳細は「Work Item ごとの AI 費用上限」。 |
+| `GET /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` / `PUT ...` | Work Item ごとの AI 費用上限の取得と、manager による `revision` CAS 付き更新（ADR 0149）。応答は `WorkItemAgentCostLimitResponse`（`workItemId`・`workItemGeneration`・`revision`・`limited`・`hasLimit`・`canManage`、費用を見られる人には `amounts`）。保存ごとに `Idempotency-Key` 由来の receipt row（`work-item-cost-limit-mutation#<key hash>`）を同じ transaction で書く。詳細は「Work Item ごとの AI 費用上限」。 |
 | `GET /api/teams/{teamId}/projects/{projectId}/agent-policy` / `PUT ...` | Project ごとの agent runtime policy の取得と、Project manager による `revision` CAS 付き更新（ADR 0137）。応答には閲覧者が保存できるかどうか（`canEdit`）を付ける。保存ごとに `Idempotency-Key` 由来の receipt row（`project-agent-policy-mutation#<key hash>`）を同じ transaction で書き、同じ key と同じ値の再送は revision 不一致でも receipt の policy を返す。 |
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatch-options` | Work Item を GitHub Actions の agent に渡せるか（ADR 0147）。Work Item の viewer に `available`、渡せない最初の理由 `blockedReason`、候補の repository を返す。 |
 | `POST /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatches` | Work Item の assignee が repository を選んで渡す。body は `repositoryId`、`Idempotency-Key` 必須。応答は `201` の `dispatch` と `actionsUrl`。同じ key の再送は記録済みの dispatch を返し、GitHub に送り直さない。 |

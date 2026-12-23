@@ -22,3 +22,24 @@ export class AgentSettingsApiError extends Error {
     this.code = code
   }
 }
+
+/** Server codes of a `404` that names the Work Item's Team or Project, archived or gone, as the missing part. */
+const archivedScopeCodes: ReadonlySet<string> = new Set(['ProjectNotFound', 'TeamNotFound'])
+
+/**
+ * Tells whether a request failed because the Work Item's Team or Project is archived or gone. Repeating
+ * it fails the same way until that Team or Project is restored; every other `404` means the Work Item
+ * itself is gone or no longer visible.
+ *
+ * Once the directory shows an archived Project, though, only a caller who sees every Project can still
+ * reach its Work Items, and anyone else gets the `404` of a Work Item they cannot see. After a save was
+ * refused for the archive, that `404` is the same archive.
+ *
+ * @param error - Failure of a request about one Work Item.
+ * @param refusedForArchive - Whether the latest save was refused because the Team or Project is archived.
+ * @returns Whether an archived Team or Project caused the failure.
+ */
+export function isArchivedScopeError(error: unknown, refusedForArchive: boolean): boolean {
+  return error instanceof AgentSettingsApiError && error.status === 404 &&
+    (refusedForArchive || archivedScopeCodes.has(error.code ?? ''))
+}

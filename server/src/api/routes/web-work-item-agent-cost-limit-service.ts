@@ -7,6 +7,7 @@ import {
 } from '../../modules/audit/audit'
 import {
   AgentRunError,
+  isSameWorkItemGeneration,
   isWorkItemCostLimitReached,
   readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
@@ -145,6 +146,7 @@ async function toWorkItemAgentCostLimitResponse(
   const effectiveLimit = settings.workItemCostLimitMicroUsd === undefined ? undefined : resolveWorkItemCostLimit(settings, row)
   const response: WorkItemAgentCostLimitResponse = {
     workItemId,
+    workItemGeneration: generation,
     revision: row?.revision ?? 0,
     limited: isWorkItemCostLimitReached(row, effectiveLimit, generation),
     hasLimit: effectiveLimit !== undefined,
@@ -283,6 +285,9 @@ function isTransientActiveScopeReadFailure(error: unknown): boolean {
  * (ADR 0149). Only the limit changes: the reached mark stays and stops applying by itself once the
  * effective limit rises above it. The body is validated only after the caller is authorized.
  *
+ * A save made for an earlier creation of the Work Item under the same ID is refused as `conflict` before
+ * anything is written, since the amount was meant for the Work Item that was deleted.
+ *
  * The save commits only while what authorized it still holds: the caller's membership and Enterprise
  * control, the Work Item's Team and, when it has one, its Project still being active, the Work Item's
  * Project and creation generation, and, for a save that sets a limit, the Team Agent settings the Team
@@ -313,6 +318,18 @@ export async function updateWebWorkItemAgentCostLimit(
   // Work Item the caller may not see.
   if (!costAccess.managesProject(projectId)) throw createWorkItemAgentCostLimitForbiddenError()
   const update = readUpdateWorkItemAgentCostLimitRequest(body)
+  // The Work Item read above authorized this save, but the manager typed the amount for the one they had
+  // open. A Work Item deleted and created again under the same ID in between keeps the limit's revision,
+  // so only its generation shows that it is another Work Item. Refusing here, before the receipt is read,
+  // also keeps a retry for the deleted Work Item from being answered with its successor's state. The
+  // condition check below holds the same generation until the save commits (ADR 0149).
+  if (!isSameWorkItemGeneration(update.expectedWorkItemGeneration, generation)) {
+    throw new AgentRunError(
+      'conflict',
+      'The Work Item was deleted and created again after its AI cost limit was read. Reload it before saving.',
+      { pointer: '/expectedWorkItemGeneration' },
+    )
+  }
   const store = workItemDependencies.agentRuns
   // A retry with the same Idempotency-Key replays the committed save instead of failing its revision check.
   const mutationKey = createHash('sha256')

@@ -2,13 +2,17 @@ import { useId } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../../shared/i18n/i18n'
 import type { WorkItemAgentCostLimitDisplay } from '../model/workItemAgentCostLimit'
 import type { WorkItemAgentCostLimitSaveFeedback } from '../mutations/useSaveWorkItemAgentCostLimit'
+import type { WorkItemAgentCostLimitLoadFailure } from '../queries/useWorkItemAgentCostLimit'
 
 /** Props of the Work Item AI cost limit block. */
 export type WorkItemAgentCostLimitBlockProps = {
   /** What to show; undefined while the first read is pending or after it failed. */
   display?: WorkItemAgentCostLimitDisplay
-  /** Whether the latest read failed; shown with a retry action, also over values read earlier. */
-  hasLoadError: boolean
+  /**
+   * Why the latest read failed, if it did; shown over values read earlier too. A retry action is offered
+   * except beside the editor of a Work Item whose Team or Project is archived, which no retry can read.
+   */
+  loadFailure?: WorkItemAgentCostLimitLoadFailure
   /** Display locale. */
   locale: Locale
   /** The Work Item's own limit in USD as the manager typed it. */
@@ -55,9 +59,9 @@ export function WorkItemAgentCostLimitBlock({
   display,
   draft,
   feedback,
-  hasLoadError,
   invalid,
   isSaving,
+  loadFailure,
   locale,
   onDraftChange,
   onReset,
@@ -78,12 +82,31 @@ export function WorkItemAgentCostLimitBlock({
    */
   const formatUsd = (microUsd: number) => usd.format(microUsd / 1_000_000)
 
-  const loadError = hasLoadError ? (
+  const ownLimitMicroUsd = !display || display.kind === 'hidden' ? undefined : display.ownLimitMicroUsd
+  const showInput = display?.kind === 'limit' && display.canManage
+  // Without a Team limit an amount would be refused, but removing a waiting own limit still works.
+  const showReset = ownLimitMicroUsd !== undefined && (showInput || display?.kind === 'no-team-limit')
+  // An archived Team or Project fails every read until it is restored. The editor saves again after the
+  // restore without a read, so beside it a retry would only fail; without it, reading again is the way back.
+  const waitsForRestore = loadFailure === 'scope-archived' && (showInput || showReset)
+  // A save the archive cancelled at commit answers like any other conflict, and the read that follows it
+  // finds the archive.
+  const refusedForArchive = feedback?.kind === 'scope-archived' || (feedback?.kind === 'conflict' && waitsForRestore)
+  // The refusal of the save already tells the manager to wait for the restore.
+  const loadError = loadFailure && !(waitsForRestore && refusedForArchive) ? (
     <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">
-      <span>{t('agentSettings.workItemCostLimit.loadError')}</span>
-      <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRetry} type="button">
-        {t('agentSettings.workItemCostLimit.retry')}
-      </button>
+      <span>
+        {t(waitsForRestore
+          ? 'agentSettings.workItemCostLimit.loadScopeArchivedEditor'
+          : loadFailure === 'scope-archived'
+            ? 'agentSettings.workItemCostLimit.loadScopeArchived'
+            : 'agentSettings.workItemCostLimit.loadError')}
+      </span>
+      {waitsForRestore ? null : (
+        <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRetry} type="button">
+          {t('agentSettings.workItemCostLimit.retry')}
+        </button>
+      )}
     </div>
   ) : null
   if (!display || (display.kind === 'hidden' && !feedback)) return loadError
@@ -92,22 +115,20 @@ export function WorkItemAgentCostLimitBlock({
   const inputId = `${idPrefix}-limit`
   const helpId = `${idPrefix}-help`
   const errorId = `${idPrefix}-error`
-  const ownLimitMicroUsd = display.kind === 'hidden' ? undefined : display.ownLimitMicroUsd
-  const showInput = display.kind === 'limit' && display.canManage
-  // Without a Team limit an amount would be refused, but removing a waiting own limit still works.
-  const showReset = ownLimitMicroUsd !== undefined && (showInput || display.kind === 'no-team-limit')
   const feedbackMessage = !feedback
     ? undefined
-    : feedback.kind === 'conflict'
-      // Until a read after the refusal succeeds, the values shown may predate it.
-      ? t(hasLoadError
-        ? 'agentSettings.workItemCostLimit.conflictNotReloaded'
-        : feedback.setsLimit && display.kind === 'no-team-limit'
-          ? 'agentSettings.workItemCostLimit.teamLimitMissing'
-          : 'agentSettings.workItemCostLimit.conflict')
-      : feedback.kind === 'invalid'
-        ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
-        : t(feedbackMessageKeys[feedback.kind])
+    : refusedForArchive
+      ? t(feedbackMessageKeys['scope-archived'])
+      : feedback.kind === 'conflict'
+        // Until a read after the refusal succeeds, the values shown may predate it.
+        ? t(loadFailure
+          ? 'agentSettings.workItemCostLimit.conflictNotReloaded'
+          : feedback.setsLimit && display.kind === 'no-team-limit'
+            ? 'agentSettings.workItemCostLimit.teamLimitMissing'
+            : 'agentSettings.workItemCostLimit.conflict')
+        : feedback.kind === 'invalid'
+          ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
+          : t(feedbackMessageKeys[feedback.kind])
 
   return (
     <section
