@@ -358,7 +358,8 @@ export type ListedWorkItemEditCheck = (context: TeamPermissionContext, assignedP
  *
  * An Enterprise principal's list context carries the roles of the read grant, viewer even for a
  * Project writer, so its right comes from `work-items.write`, the permission those endpoints
- * need, evaluated at the Project (or the Team and its Projects for a Work Item without one).
+ * need, evaluated at the Project. A Work Item without one needs `teams.write` at the Team or
+ * `work-items.write` at one of its Projects, as the Team member role check of the endpoints does.
  * Answers are kept per Team and Project, as a page repeats them.
  *
  * @param principal - Authenticated Workspace principal.
@@ -371,11 +372,14 @@ export function createListedWorkItemEditCheck(principal: WorkspacePrincipal): Li
     ? canWorkspaceBusinessWrite(principal)
     : principal.workspaceRole !== 'guest'
   const answers = new Map<string, boolean>()
-  /** Evaluates `work-items.write` at one Team or Project resource. */
-  const enterpriseWrites = (teamId: string, projectId: string | undefined) =>
-    hasEnterprisePermissionAtResource(principal, 'work-items.write', projectId
-      ? { workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId }
-      : { workspaceId: principal.directoryId, kind: 'team', targetId: teamId })
+  /** Evaluates `work-items.write` at one Project of a Team. */
+  const enterpriseWrites = (teamId: string, projectId: string) =>
+    hasEnterprisePermissionAtResource(principal, 'work-items.write',
+      { workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId })
+  /** Evaluates `teams.write` granted at the Team itself, as the Team member role check of the endpoints does. */
+  const enterpriseTeamWrites = (teamId: string) =>
+    hasEnterprisePermissionAtResource(principal, 'teams.write',
+      { workspaceId: principal.directoryId, kind: 'team', targetId: teamId })
   return (context, assignedProjectId) => {
     if (!canWrite) return false
     if (principal.isSystemAdmin) return true
@@ -386,8 +390,9 @@ export function createListedWorkItemEditCheck(principal: WorkspacePrincipal): Li
       ? canWriteTeamIssue(principal, context, assignedProjectId)
       : assignedProjectId
         ? enterpriseWrites(context.team.id, assignedProjectId)
-        // A Work Item without a Project needs the Team member role, which a writer of any of its Projects holds.
-        : enterpriseWrites(context.team.id, undefined) ||
+        // A Work Item without a Project needs the Team member role: `teams.write` at the Team, or a
+        // writer of any of its Projects. `work-items.write` at the Team alone does not grant it.
+        : enterpriseTeamWrites(context.team.id) ||
           context.team.projects.some((project) => enterpriseWrites(context.team.id, project.id))
     answers.set(key, answer)
     return answer

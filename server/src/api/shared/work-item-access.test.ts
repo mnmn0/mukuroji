@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import type { EnterpriseIdentitySnapshot } from '@mukuroji/contracts'
+import type { EnterpriseCustomRole, EnterpriseIdentitySnapshot } from '@mukuroji/contracts'
 import type { ProjectDirectoryTeamResponse } from '../../modules/directory'
 import type { EnterpriseAuthorizationEvaluationSnapshot } from './enterprise-access'
 import type { WorkspacePrincipal } from './project-access'
@@ -69,13 +69,58 @@ function readContext(): TeamPermissionContext {
  * @returns The principal.
  */
 function enterpriseMember(roleId: 'project:member' | 'project:viewer'): WorkspacePrincipal {
+  return enterprisePrincipal(
+    roleId,
+    { kind: 'project', workspaceId: 'workspace-1', targetId: 'project-1', parentTeamId: listTeam.id },
+    [],
+  )
+}
+
+/**
+ * Builds an Enterprise member who holds a custom role with the given permissions at a Team.
+ *
+ * @param team - Team the role is assigned at.
+ * @param permissions - Permissions of the custom role.
+ * @returns The principal.
+ */
+function enterpriseTeamRole(
+  team: ProjectDirectoryTeamResponse,
+  permissions: EnterpriseCustomRole['permissions'],
+): WorkspacePrincipal {
+  const customRole: EnterpriseCustomRole = {
+    workspaceId: 'workspace-1',
+    roleId: 'custom:team-role',
+    name: 'Team role',
+    permissions,
+    guestAssignable: false,
+    revision: 1,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+  }
+  return enterprisePrincipal(customRole.roleId, { kind: 'team', workspaceId: 'workspace-1', targetId: team.id }, [customRole])
+}
+
+/**
+ * Builds an Enterprise member of an authoritative Enterprise Workspace with one role assignment,
+ * as a list read sees them.
+ *
+ * @param roleId - Role of the assignment.
+ * @param scope - Resource the role is assigned at.
+ * @param customRoles - Custom roles of the Workspace.
+ * @returns The principal.
+ */
+function enterprisePrincipal(
+  roleId: EnterpriseIdentitySnapshot['roleAssignments'][number]['roleId'],
+  scope: EnterpriseIdentitySnapshot['roleAssignments'][number]['scope'],
+  customRoles: EnterpriseCustomRole[],
+): WorkspacePrincipal {
   const assignments: EnterpriseIdentitySnapshot['roleAssignments'] = [{
     workspaceId: 'workspace-1',
     assignmentId: 'assignment-1',
     principalKind: 'member',
     principalId: 'member-1',
     roleId,
-    scope: { kind: 'project', workspaceId: 'workspace-1', targetId: 'project-1', parentTeamId: listTeam.id },
+    scope,
     source: 'direct',
   }]
   const evaluation: EnterpriseAuthorizationEvaluationSnapshot = {
@@ -85,7 +130,7 @@ function enterpriseMember(roleId: 'project:member' | 'project:viewer'): Workspac
       workspaceId: 'workspace-1',
       identityProviders: [],
       domains: [],
-      customRoles: [],
+      customRoles,
       groupMappings: [],
       roleAssignments: assignments,
       scimUsers: [],
@@ -131,6 +176,15 @@ describe('createListedWorkItemEditCheck', () => {
     expect(canEdit(readContext(), 'project-2')).toBe(false)
     // A Work Item without a Project needs the Team member role, which a writer of one of its Projects holds.
     expect(canEdit(readContext(), undefined)).toBe(true)
+  })
+
+  test('needs teams.write at a Team without Projects, as the Team member role check does', () => {
+    const soloTeam: ProjectDirectoryTeamResponse = { id: 'team-solo', name: 'Solo', expanded: true, projects: [] }
+    const soloContext: TeamPermissionContext = { team: soloTeam, directory: { teams: [soloTeam] }, projectAccesses: [] }
+    expect(createListedWorkItemEditCheck(enterpriseTeamRole(soloTeam, ['work-items.read', 'work-items.write']))(soloContext, undefined))
+      .toBe(false)
+    expect(createListedWorkItemEditCheck(enterpriseTeamRole(soloTeam, ['work-items.read', 'work-items.write', 'teams.write']))(soloContext, undefined))
+      .toBe(true)
   })
 
   test('keeps an Enterprise Project viewer read-only', () => {

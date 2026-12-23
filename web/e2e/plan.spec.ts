@@ -1440,6 +1440,100 @@ test('Issue #866: drops a calendar move when a reload makes the card read-only',
   expect(changes.previews).toHaveLength(0)
 })
 
+test('Issue #866: stops a drag when a reload makes the line read-only, even after it becomes editable again', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  let reads = 0
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    reads += 1
+    // On the second read the viewer may no longer change the build; from the third read on they may again.
+    const served = reads !== 2
+      ? workItems
+      : workItems.map((workItem) => workItem.id === 'build' ? Object.assign({}, workItem, { viewerCanEdit: false }) : workItem)
+    return route.fulfill({ json: { workItems: served } })
+  })
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-output')).toBeVisible()
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  await bar.scrollIntoViewIfNeeded()
+  const track = await build.getByTestId('plan-track').boundingBox()
+  const barBox = await bar.boundingBox()
+  if (!track || !barBox) throw new Error('The bar is not drawn.')
+  const threeDays = (track.width * 3) / 36
+  const y = barBox.y + barBox.height / 2
+  await page.mouse.move(barBox.x + barBox.width / 3, y)
+  await page.mouse.down()
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays, y, { steps: 5 })
+  await expect(build.getByTestId('plan-row-open')).toContainText('12/10–')
+
+  /** Reads the plan again, as regaining focus does once the ten seconds a read is reused pass. */
+  const reload = async () => {
+    const readsBefore = reads
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect.poll(() => reads).toBeGreaterThan(readsBefore)
+  }
+  await reload()
+  await expect(build.getByTestId('plan-row-read-only')).toBeVisible()
+  await expect(build.getByTestId('plan-row-open')).toContainText('12/7–12/18')
+  await reload()
+  await expect(build.getByTestId('plan-row-read-only')).toHaveCount(0)
+
+  // The pointer moving on and letting go no longer carries the drag begun before.
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays * 2, y, { steps: 5 })
+  await page.mouse.up()
+  await expect(build.getByTestId('plan-row-open')).toContainText('12/7–12/18')
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(changes.previews).toHaveLength(0)
+})
+
+test('Issue #866: says a reviewed change cannot be saved once the line turns read-only or the save is refused', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  let reads = 0
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    reads += 1
+    // On the second read the viewer may no longer change the build; from the third read on they may again.
+    const served = reads !== 2
+      ? workItems
+      : workItems.map((workItem) => workItem.id === 'build' ? Object.assign({}, workItem, { viewerCanEdit: false }) : workItem)
+    return route.fulfill({ json: { workItems: served } })
+  })
+  await page.goto('/teams/core-team/tasks')
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  await bar.focus()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  const confirm = page.getByTestId('plan-schedule-confirm')
+  await expect(confirm).toBeEnabled()
+
+  await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
+  await expect(build.getByTestId('plan-row-read-only')).toBeVisible()
+  await expect(page.getByTestId('plan-schedule-preview-forbidden')).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  await page.getByTestId('plan-schedule-cancel').click()
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+
+  // The server still refuses the save on a line the list shows as editable.
+  await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
+  await expect(build.getByTestId('plan-row-read-only')).toHaveCount(0)
+  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/confirm$/, (route) =>
+    route.fulfill({ status: 403, json: { code: 'ProjectAccessDenied', message: 'Denied.' } }))
+  await bar.focus()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await confirm.click()
+  await expect(page.getByTestId('plan-schedule-preview-forbidden')).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  expect(changes.confirms).toHaveLength(0)
+})
+
 test('Issue #866: keeps the filters waiting until the saved view in the link is read', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)

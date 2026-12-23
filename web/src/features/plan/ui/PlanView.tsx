@@ -224,6 +224,13 @@ export function PlanView({
     setDraft(undefined)
   }
 
+  // A change under review on a line that a reload made read-only cannot be saved any more, so the
+  // review says why instead of offering to confirm it.
+  if (pending && pending.status !== 'forbidden' && pending.status !== 'saving' && plan.rows.some((row) =>
+    row.workItem.teamId === pending.row.workItem.teamId && row.workItem.id === pending.row.workItem.id && !isPlanRowEditable(row))) {
+    setPending({ ...pending, status: 'forbidden' })
+  }
+
   // A selected line keeps the revision it had when it was selected, so a change someone else made
   // since then is reported as a conflict instead of being overwritten. Lines that left the plan are
   // not sent.
@@ -326,7 +333,12 @@ export function PlanView({
         setPending((current) => current === change ? undefined : current)
       },
       (error: unknown) => setPending((current) => current === change
-        ? { ...change, status: error instanceof PlanSchedulePreviewStaleError ? 'stale' : 'save-error' }
+        ? {
+            ...change,
+            status: error instanceof PlanSchedulePreviewStaleError
+              ? 'stale'
+              : error instanceof TeamIssuesApiError && error.status === 403 ? 'forbidden' : 'save-error',
+          }
         : current),
     )
   }
@@ -598,7 +610,7 @@ export function PlanView({
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
-                    readOnly={!writable && Boolean(scheduleChange || bulkEdit)}
+                    readOnly={!writable}
                     row={row}
                     t={t}
                     today={today}
@@ -753,7 +765,7 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, 
         <button
           className="workbench-button-primary min-h-[44px] px-4 font-semibold"
           data-testid="plan-schedule-confirm"
-          disabled={blocked || !preview || status === 'saving' || status === 'loading' || status === 'stale'}
+          disabled={blocked || !preview || status === 'saving' || status === 'loading' || status === 'stale' || status === 'forbidden'}
           onClick={onConfirm}
           type="button"
         >
@@ -800,7 +812,7 @@ type PlanLineProps = {
   onOpen: () => void
   /** Bar editing of the line, when its schedule can be changed. */
   edit?: PlanBarEdit
-  /** Marks a line the caller may only read while other lines can be changed. */
+  /** Marks a line the viewer may only read, as the list reported it. */
   readOnly?: boolean
   /** Translation function. */
   t: PlanTranslator
@@ -870,7 +882,10 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
         {[assignee, dates, delay?.text].filter(Boolean).join(' · ')}
       </span>
     </button>
-      {timeline ? <PlanTrack {...(edit ? { edit } : {})} onOpen={onOpen} row={row} t={t} today={today} timeline={timeline} /> : <span />}
+      {timeline ? (
+        // A line that turns read-only draws its bars afresh, so a drag begun before stops with it.
+        <PlanTrack {...(edit ? { edit } : {})} key={readOnly ? 'read-only' : 'editable'} onOpen={onOpen} row={row} t={t} today={today} timeline={timeline} />
+      ) : <span />}
     </div>
   )
 }
