@@ -36,6 +36,9 @@ docker build -f helm/images/server.Dockerfile --build-arg MUKUROJI_APPLICATION_C
 docker build -f helm/images/web.Dockerfile --build-arg MUKUROJI_APPLICATION_COMMIT_SHA="$(git rev-parse HEAD)" -t registry.example.com/mukuroji/web:<tag> .
 ```
 
+`MUKUROJI_APPLICATION_COMMIT_SHA` は必須で、40 桁の commit SHA でないと build が失敗します。Web と `/api/health` がこの値を持ち、
+版が違うときに画面へ通知が出ます。server と web は同じ commit から作ってください。
+
 base image は digest で固定しています。Docker Hub の取得制限に当たる場合は、`BUILD_IMAGE` と `RUNTIME_IMAGE` の build 引数に、
 別の registry にある同じ digest の image を渡せます。
 
@@ -114,12 +117,45 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
    helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --wait --timeout 10m
    ```
 
-初期化 Job が先に動きます。schema の互換性、bucket、queue、table を確かめ、Floci に足りない table を作り、最後に worker の schema を更新します。
-途中の確認で失敗した場合、schema は変わりません。どこで失敗しても、動いている pod はそのまま残ります。
-理由は `kubectl --namespace mukuroji logs job/mukuroji-initialization` で読めます。
+初期化 Job が先に動き、次の順に進みます。
 
-更新後、開いたままの画面は古い asset を読めなくなることがあります。再読み込みで直ります。
-Secret や Floci の ConfigMap の中身だけを変えたときは pod が自動では入れ替わりません。`kubectl rollout restart deployment` で再起動します。
+1. worker の schema の互換性、2つの bucket があり versioning が `Enabled` であること、queue、user pool の client を確かめる
+2. Floci に足りない table を作り、設定にある全ての table と、監査 table の変更 stream があることを確かめる
+3. worker の schema を更新する
+
+確認で失敗した場合、schema は変わりません。Job が失敗すれば pod は入れ替わらず、動いている pod はそのまま残ります。
+理由は `kubectl --namespace mukuroji logs job/mukuroji-initialization` で読めます。
+Job は、S3 への書き込み権限、storage の CORS、利用者の browser から storage に届くかは確かめません。
+object storage の認証情報には、bucket の versioning の設定を読む権限（AWS の `s3:GetBucketVersioning` に当たるもの）も要ります。
+
+### 更新中の画面
+
+**更新と rollback のたびに、Web が短い間止まります。** Web の image には自分の版のファイルだけが入っているので、
+新旧の pod が並ぶと、新しい版の HTML を受け取った browser が、古い pod に新しいファイルを求めて 404 になり、画面が開けません。
+これを避けるため、古い Web の pod を全て止めてから新しい pod を起動します（Deployment の `Recreate`）。利用者の少ない時間に更新してください。
+
+- 止まっている間に開いた、または再読み込みした画面には、Ingress controller のエラー（Traefik では 503）が出ます。
+  PWA のオフライン画面は通信そのものができないときだけ出るので、この間は出ません。pod が起動したら再読み込みで直ります。
+- 新しい Web の pod が起動できないと（image を取得できないなど）、Web は止まったままです。`helm rollback` で戻します。
+- image を変えず、chart の版か `objectStorage.endpoint` だけを変えたときも、Web の pod は入れ替わります。
+- API は止めずに1つずつ入れ替えるので、少しの間、新旧の API が並び、Web と API の版も違うことがあります。
+  開いたままの画面は、読み込み時、画面へ戻った時、10 分ごとに版を比べ、違えば「画面とサーバーのバージョンが異なります」と再読み込みを勧めます。
+- 開いたままの画面は、まだ開いていないページへ移ると、古い版のファイルが無くエラー画面になることがあります。再読み込みで直ります。
+  入力中の内容は再読み込みで消えることがあるので、利用者には更新の前に保存するよう知らせてください。
+- PWA が cache するのは、一度読んだ版付きのファイルとオフライン画面だけです。HTML は cache しないので、再読み込みすれば新しい版になります。
+
+更新や rollback の間、HTML とその中の全ての script・stylesheet が同じ版でそろうことは、次の script で確かめられます。
+引数の `2` は、版が異なる2つの build を見るまで合格にしないという意味です。止まっていた時間も表示します。
+
+```sh
+bun scripts/check-web-release-assets.ts https://mukuroji.example.com 2 180
+```
+
+Secret や Floci の ConfigMap の中身だけを変えたときは pod が自動では入れ替わりません。API と worker を再起動します（Web はどちらも使いません）。
+
+```sh
+kubectl --namespace mukuroji rollout restart deployment/mukuroji-api deployment/mukuroji-worker
+```
 
 ## rollback
 
@@ -127,6 +163,8 @@ Secret や Floci の ConfigMap の中身だけを変えたときは pod が自�
 helm history mukuroji --namespace mukuroji
 helm rollback mukuroji <revision> --namespace mukuroji --wait --timeout 10m
 ```
+
+rollback でも Web は[更新中の画面](#更新中の画面)と同じように短い間止まります。
 
 rollback は image と設定を戻しますが、**PostgreSQL の schema とデータは戻しません**。戻し先の image の初期化 Job が、
 今の schema で動けるかを先に確かめます。
@@ -237,10 +275,12 @@ helm install mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --n
 開くには、Ingress controller を入れるか、`ingress.enabled: false` にして自分で振り分けます。
 `demo@example.com` / `Password123!` でサインインできます。
 
-- Floci の pod が入れ替わると、データと user pool が全て作り直されます。次の順に実行してください。
+- Floci の pod が入れ替わるか、クラスタの node や Docker を止めて起動し直すと、データと user pool が全て作り直されます。
+  次の順に実行してください。最初の行は、起動し直した Floci が、前の設定ファイルのまま準備完了と見えるのを避けるためです。
   `up.sh` が接続先の設定を書き直し、`helm upgrade` の初期化 Job が server の table を作り、最後に pod が新しい設定を読みます。
 
   ```sh
+  kubectl --kubeconfig "$KC" --context "$CTX" --namespace "$NS" rollout restart deployment/floci deployment/postgres
   helm/verify/up.sh "$KC" "$CTX" "$NS"
   helm upgrade mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --namespace "$NS" \
     --values helm/verify/values.yaml --values my-values.yaml --timeout 5m

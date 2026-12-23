@@ -16,6 +16,9 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   base image は digest で固定し、root 以外の user と読み取り専用の file system で動かす。
 - server image の起動には `bun --no-install` を使う。Bun は見つからない package を実行時に取得しようとし、
   任意の package を探す依存がそれを起こすためである。
+- Web の Deployment は `Recreate` とし、更新と rollback のたびに Web を短い間止める。image は自分の版のファイルだけを持つので、
+  新旧の pod が並ぶと、ある版の HTML が名指す script を別の版の pod が 404 にし、画面が開けないためである。
+- image の build には commit SHA を必須にする。Web と `/api/health` が同じ仕組みで版を示し、違いを画面で知らせる。
 - 秘密の値は values で受けない。chart は namespace に既にある Secret の名前だけを受け取る。環境ごとの値も image に入れない。
 - 未設定だと公開済みの固定値や pod ごとの乱数で動く秘密は、onprem では全て必須にし、無ければ起動を失敗させる。
   aws とローカル開発の動きは変えない。KMS の鍵しか受け付けない Google Calendar の接続は、onprem では使えないままにする。
@@ -25,7 +28,7 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   API の応答 header は、aws では CloudFront が付けるので、onprem の入口だけが付ける。
 - `MUKUROJI_ONPREM_DYNAMODB` で DynamoDB の接続先を `postgres`（互換層）と `floci` から選ぶ。worker の lock と checkpoint は常に PostgreSQL に置く。
   chart は `floci` だけを渡し、導入時の表示と文書で検証専用と示す。#947 が終わったら `postgres` に切り替える。
-- 初期化 Job は `pre-install`・`pre-upgrade`・`pre-rollback` の hook で動かす。読み取りだけの確認（schema の互換性・bucket・queue・table）を先に行い、worker の schema は最後に更新する。
+- 初期化 Job は `pre-install`・`pre-upgrade`・`pre-rollback` の hook で動かす。読み取りだけの確認（schema の互換性・bucket と versioning・queue・user pool の client・table）を先に行い、worker の schema は最後に更新する。
   失敗すれば Deployment は変わらず、動いている pod はそのまま残る。
 - worker の schema は前にだけ進める。migration ごとに「そのまま動かせる最も古い版」（`compatible_from`）を記録し、
   それより古い image への rollback は初期化 Job が断る。戻すには backup から PostgreSQL を復元する。
@@ -33,6 +36,10 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
 
 ## 検討した選択肢
 
+- **Web も rolling update にし、旧版のファイルを新しい image か共有の storage に残す**: 止まらないが、直前の image を build に渡す手順か、
+  書き込める共有 volume と古いファイルの掃除が要る。片方の版にしか無いファイルは rollback でも起きるので、前後どちらの版も残す必要がある。
+  検証専用の段階では手順を増やさず、短い停止を選ぶ。
+- **Ingress で利用者を同じ版の pod に固定する**: controller ごとに設定が違い、pod が消えた時点で固定も切れる。
 - **PostgreSQL や object storage を sub chart で同梱する**: すぐ試せるが、backup と更新の責任まで chart が持つように見える。ADR 0155 も外のものを指定すると決めている。
 - **values に秘密の値を書けるようにする**: 手順は短くなるが、release の履歴と利用者の Git に秘密が残る。
 - **migration を pod の起動時に動かす**: hook は要らないが、更新中に新旧の pod が動く順番と rollback の可否を、pod を替える前に確かめられない。

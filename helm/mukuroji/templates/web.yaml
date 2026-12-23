@@ -70,8 +70,9 @@ metadata:
 spec:
   replicas: {{ .Values.web.replicas }}
   strategy:
-    rollingUpdate:
-      maxUnavailable: 0
+    # An image contains only its own build. Pods of two builds behind one Service would answer the
+    # HTML of one build and 404 for its files, so the old pods stop before the new ones start.
+    type: Recreate
   selector:
     matchLabels:
       {{- include "mukuroji.selectorLabels" $labels | nindent 6 }}

@@ -46,6 +46,21 @@ export function prepareOnpremPlatform(environment: Record<string, string | undef
   return { database, dynamoDbBackend }
 }
 
+/**
+ * Refuses a DynamoDB backend without the audit change stream.
+ *
+ * Notifications and Automation start from that stream, which the compatibility layer lacks until
+ * #947. Stopping is safer than a worker that silently never sends them.
+ *
+ * @param backend - Selected DynamoDB backend.
+ * @throws Error when the backend has no change stream.
+ */
+export function requireChangeStream(backend: OnpremDynamoDbBackend): void {
+  if (backend !== 'floci') {
+    throw new Error('The onprem worker needs MUKUROJI_ONPREM_DYNAMODB=floci until the compatibility layer has a change stream (#947).')
+  }
+}
+
 /** Validated settings that only the onprem entries read. */
 export interface OnpremConfiguration {
   /** PostgreSQL connection URL. */

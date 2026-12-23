@@ -4,6 +4,8 @@
     "runtime-control.ts",
     "runtime-control.test.ts",
     "runtime-control-audit.ts",
+    "check-web-release-assets.ts",
+    "check-web-release-assets.test.ts",
     "github-deploy.ts",
     "github-deploy.test.ts",
     "dev-local.ts",

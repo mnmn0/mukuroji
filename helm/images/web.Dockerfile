@@ -5,6 +5,9 @@ ARG BUILD_IMAGE=docker.io/oven/bun:1.3.10@sha256:b86c67b531d87b4db11470d9b2bd0c5
 ARG RUNTIME_IMAGE=docker.io/nginxinc/nginx-unprivileged:1.29-alpine-slim@sha256:59678856b05324b7f6371f26eb1520be7fcd8bdc8ab380fc4913db8503e5a842
 FROM ${BUILD_IMAGE} AS build
 ARG MUKUROJI_APPLICATION_COMMIT_SHA=""
+# The Web app and the API each report this commit; an image without it could not tell that they differ.
+RUN echo "${MUKUROJI_APPLICATION_COMMIT_SHA}" | grep -Eqx '[0-9a-f]{40}' || \
+    { echo 'Pass --build-arg MUKUROJI_APPLICATION_COMMIT_SHA="$(git rev-parse HEAD)".' >&2; exit 1; }
 WORKDIR /src
 COPY package.json bun.lock ./
 COPY contracts/package.json contracts/

@@ -12,7 +12,7 @@ onprem の worker は複数の pod で動かすので（ADR 0155）、位置を�
 
 ## 決定
 
-- 入口は `server/src/handlers/onprem-worker.ts` とし、Lambda と同じ handler を呼ぶ。`workers:dev` はローカル開発用に残す。
+- 入口は `server/src/handlers/onprem-worker.ts` とし、Lambda と同じ handler を渡して `app/composition/onprem-worker.ts` の組み立てを呼ぶ。`workers:dev` はローカル開発用に残す。
 - 定期処理は処理ごと、stream は consumer ごとに、PostgreSQL の行で期限付きの lock（lease）を取った process だけが動かす。
   期限は 30 秒で、10 秒ごとに延ばす。期限の判定には PostgreSQL の時計だけを使う。
 - 取得のたびに lease の番号（token）を上げる。定期処理の記録と stream の checkpoint は、token が自分のもので期限内であることを
