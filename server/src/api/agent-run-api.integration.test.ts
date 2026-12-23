@@ -9075,6 +9075,64 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     }
   })
 
+  test('answers a save alone when its Work Item is deleted right after the commit, and without amounts when it moves away', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    let deleted = false
+    const base = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...base,
+        /**
+         * Reads the Work Item until it is deleted.
+         *
+         * @param args - Work Item and read options.
+         * @returns The Work Item's detail.
+         */
+        async getTeamIssueDetail(...args) {
+          if (deleted) throw new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
+          return base.getTeamIssueDetail(...args)
+        },
+      }),
+    })
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    /**
+     * Saves a limit of $3 for the first Work Item, in Refero, and changes the Work Item once it committed.
+     *
+     * @param expectedRevision - Revision of the limit before the save.
+     * @param change - Deletes, replaces, or moves the Work Item.
+     * @returns The body of the answer.
+     */
+    const saveBefore = async (expectedRevision: number, change: () => void): Promise<unknown> => {
+      deleted = false
+      projectOptions.detailKeys = {}
+      projectOptions.detailAssignedProjectIds = { 'task-1': 'refero' }
+      store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+        const row = await saveLimit(...args)
+        change()
+        return row
+      }
+      const response = await save({ expectedRevision, limitMicroUsd: 3_000_000 }, `save-${expectedRevision}`)
+      expect(response.status).toBe(200)
+      // Nobody saved to the row again, so its revision does not show the change.
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: expectedRevision + 1 })
+      return await response.json()
+    }
+
+    expect(await saveBefore(0, () => { deleted = true })).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 1, limitMicroUsd: 3_000_000,
+    })
+    expect(await saveBefore(1, () => { projectOptions.detailKeys = { 'task-1': 'CORE-2' } })).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 2, limitMicroUsd: 3_000_000,
+    })
+    // Still the same Work Item, so the save is confirmed, but its amounts are the other Project's by now.
+    expect(await saveBefore(2, () => { projectOptions.detailAssignedProjectIds = { 'task-1': 'secret' } })).toEqual({
+      workItemId: 'task-1', workItemGeneration, revision: 3, limited: false, hasLimit: true, canManage: false,
+    })
+    expect(await saveBefore(3, () => {})).toMatchObject({ revision: 4, canManage: true, amounts: { workItemLimitMicroUsd: 3_000_000 } })
+  })
+
   test('returns no amount of a Work Item created again between the authorization and the read of the limit', async () => {
     const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
     projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]

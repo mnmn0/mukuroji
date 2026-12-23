@@ -300,11 +300,11 @@ describe('Work Item AI cost limit API', () => {
     // The display is read again after every outcome, by the query itself.
     expect(refreshes).toBe(4)
 
-    // A conflict settles the save, whether it answers the first send or a resend.
-    for (const resent of [false, true]) {
-      installAnswers(conflict, shown)
-      expect(await send(resent)).toEqual({ feedback: { kind: 'conflict', setsLimit: true } })
-    }
+    // A conflict ends the save, but only on a first send does it mean that nothing was saved.
+    installAnswers(conflict, shown)
+    expect(await send(false)).toEqual({ feedback: { kind: 'conflict', setsLimit: true } })
+    installAnswers(conflict, shown)
+    expect(await send(true)).toEqual({ feedback: { kind: 'resend-conflict' } })
     // On a first send, an expired session means that nothing was saved.
     installAnswers(expired)
     expect(await send(false)).toEqual({ feedback: { kind: 'error' } })
@@ -360,9 +360,9 @@ describe('Work Item AI cost limit API', () => {
     installAnswers(shown)
     expect(await send(true, true)).toEqual({ feedback: { kind: 'saved' } })
 
-    // A conflict is answered after the receipt was read, so the first send saved nothing.
+    // A conflict is answered after the receipt was read, so the first send had saved nothing by then.
     installAnswers(conflict, shown)
-    expect(await send(true)).toEqual({ feedback: { kind: 'conflict', setsLimit: true } })
+    expect(await send(true)).toEqual({ feedback: { kind: 'resend-conflict' } })
     installAnswers(conflict, archived)
     expect(await send(true)).toEqual({ feedback: { kind: 'scope-archived' } })
   })
@@ -397,7 +397,7 @@ describe('Work Item AI cost limit API', () => {
       { status: 403, resent: true, expected: { feedback: { kind: 'forbidden' }, pending: attempt } },
       { status: 404, resent: true, expected: { feedback: { kind: 'not-found' }, pending: attempt } },
       { status: 403, resent: false, expected: { feedback: { kind: 'forbidden' } } },
-      { status: 409, resent: true, expected: { feedback: { kind: 'conflict', setsLimit: true } } },
+      { status: 409, resent: true, expected: { feedback: { kind: 'resend-conflict' } } },
     ]) {
       jest.useFakeTimers()
       const readStarted = Promise.withResolvers<void>()

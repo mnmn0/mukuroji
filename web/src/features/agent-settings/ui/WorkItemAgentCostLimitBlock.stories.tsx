@@ -377,6 +377,19 @@ export const ConflictNotReloaded: Story = {
   },
 }
 
+/** A pending save was sent again and refused, while the first send may still be applied. */
+export const ResendConflict: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    feedback: { kind: 'resend-conflict' },
+  },
+  play: async ({ canvasElement }) => {
+    const alert = within(canvasElement).getByRole('alert')
+    await expect(alert).toHaveTextContent(/The first one may still be applied/)
+    await expect(alert).not.toHaveTextContent(/not saved/)
+  },
+}
+
 /** A save is pending, so the typed amount is held until it completes. */
 export const Saving: Story = {
   args: {

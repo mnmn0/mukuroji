@@ -42,6 +42,14 @@ export type WorkItemAgentCostLimitSaveFeedback =
   }
   | {
     /**
+     * The server refused, for its current state, to commit a pending save that was sent again. The first
+     * send may still be running and commit after that refusal, so unlike a `conflict` this never means that
+     * nothing was saved (ADR 0149).
+     */
+    kind: 'resend-conflict'
+  }
+  | {
+    /**
      * The Work Item is gone, or the caller can no longer see it. An archive of its Team or Project
      * is reported as `scope-archived` instead, which the server names with its own code.
      */
@@ -201,15 +209,16 @@ export function readWorkItemAgentCostLimitSaved(
 }
 
 /**
- * Tells whether the refusal of a resend also settles the save sent before it. The server reads the
- * receipt of that save before it answers a `409`. A `403` or a `404`, which also names an archived Team
- * or Project, may be answered before the receipt counts. A `400` is answered before it too, and does not
- * prove that the first send was refused: an API rolled back in between can refuse a body that the version
- * before it saved. Any other failure, such as an expired session, never reaches the receipt. None of
- * these tells whether the save before committed (ADR 0149).
+ * Tells whether the refusal of a resend ends the pending save. The server reads the receipt of the first
+ * send before it answers a `409`, so that send had not committed by then, and sending it again tells
+ * nothing more. It may still commit afterwards, which only the limit read later shows. A `403` or a `404`,
+ * which also names an archived Team or Project, may be answered before the receipt counts. A `400` is
+ * answered before it too, and does not prove that the first send was refused: an API rolled back in between
+ * can refuse a body that the version before it saved. Any other failure, such as an expired session, never
+ * reaches the receipt. None of these tells whether the save before committed (ADR 0149).
  *
  * @param error - Failure of the resend.
- * @returns Whether the save is known not to have committed.
+ * @returns Whether the save had not committed when the resend was refused, so it is no longer pending.
  */
 function settlesResentWorkItemAgentCostLimitSave(error: unknown): boolean {
   return error instanceof AgentSettingsApiError && error.status === 409
@@ -225,7 +234,8 @@ function settlesResentWorkItemAgentCostLimitSave(error: unknown): boolean {
  * @returns Whether the outcome is reported only once the display was read again.
  */
 function describesReloadedWorkItemAgentCostLimit(outcome: WorkItemAgentCostLimitSaveFeedback): boolean {
-  return outcome.kind === 'conflict' || outcome.kind === 'saved-then-changed' || outcome.kind === 'saved-to-replaced'
+  return outcome.kind === 'conflict' || outcome.kind === 'resend-conflict'
+    || outcome.kind === 'saved-then-changed' || outcome.kind === 'saved-to-replaced'
 }
 
 /**
@@ -240,7 +250,8 @@ function describesReloadedWorkItemAgentCostLimit(outcome: WorkItemAgentCostLimit
  * includes one that did not answer within {@link saveTimeoutMilliseconds}. A
  * resend settles it with a commit or with a refusal made after the server looked for the earlier commit
  * (see {@link settlesResentWorkItemAgentCostLimitSave}); after any other failure the save stays pending,
- * and the feedback tells why it could not be confirmed.
+ * and the feedback tells why it could not be confirmed. A refusal that settles a resend is reported as
+ * `resend-conflict`, since the first send may still commit, unless the read after it finds an archive.
  *
  * @param attempt - The save, with the Idempotency-Key its resends share.
  * @param target - Access token, Work Item, and how to read the limit on display again.
@@ -265,11 +276,12 @@ export async function sendWorkItemAgentCostLimitSave(
     )
     result = { feedback: readWorkItemAgentCostLimitSaved(attempt.request, answer) }
   } catch (error) {
-    const feedback = await classifyRefusedWorkItemAgentCostLimitSave(
+    const refusal = await classifyRefusedWorkItemAgentCostLimitSave(
       readWorkItemAgentCostLimitSaveFailure(error, attempt.request, refusedForArchive),
       (signal) => getWorkItemAgentCostLimit(accessToken, teamId, workItemId, signal),
       refusedForArchive,
     )
+    const feedback: WorkItemAgentCostLimitSaveFeedback = resent && refusal.kind === 'conflict' ? { kind: 'resend-conflict' } : refusal
     // The status decides, not the feedback: a `409` that a read explains with an archive still settles the save.
     const unsettled = resent ? !settlesResentWorkItemAgentCostLimitSave(error) : shouldRetainAgentSettingsSaveContext(error)
     result = unsettled ? { feedback, pending: attempt } : { feedback }

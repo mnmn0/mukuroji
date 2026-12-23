@@ -57,7 +57,7 @@ export type WorkItemAgentCostLimitBlockProps = {
   onDiscardPending: () => void
 }
 
-/** Message of each save outcome other than a conflict, whose message depends on what the reload found. */
+/** Message of each save outcome other than the conflicts, whose message depends on what the reload found. */
 const feedbackMessageKeys = {
   saved: 'agentSettings.workItemCostLimit.saved',
   'saved-to-replaced': 'agentSettings.workItemCostLimit.savedToReplaced',
@@ -68,7 +68,7 @@ const feedbackMessageKeys = {
   // of, so the editor stays and the same amount saves once the restore happened, with no reload.
   'scope-archived': 'agentSettings.workItemCostLimit.scopeArchived',
   error: 'agentSettings.workItemCostLimit.saveError',
-} as const satisfies Record<Exclude<WorkItemAgentCostLimitSaveFeedback['kind'], 'conflict' | 'invalid'>, MessageKey>
+} as const satisfies Record<Exclude<WorkItemAgentCostLimitSaveFeedback['kind'], 'conflict' | 'resend-conflict' | 'invalid'>, MessageKey>
 
 /**
  * Why a pending save could not be confirmed, for each refusal that does not tell whether it committed. It
@@ -189,9 +189,16 @@ export function WorkItemAgentCostLimitBlock({
             : feedback.setsLimit && display?.kind === 'no-team-limit'
               ? 'agentSettings.workItemCostLimit.teamLimitMissing'
               : 'agentSettings.workItemCostLimit.conflict')
-        : feedback.kind === 'invalid'
-          ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
-          : t(feedbackMessageKeys[feedback.kind]))
+        : feedback.kind === 'resend-conflict'
+          // The first send may still commit, so none of these says that nothing was saved.
+          ? t(workItemReplaced
+            ? 'agentSettings.workItemCostLimit.resendConflictReplaced'
+            : loadFailure
+              ? 'agentSettings.workItemCostLimit.resendConflictNotReloaded'
+              : 'agentSettings.workItemCostLimit.resendConflict')
+          : feedback.kind === 'invalid'
+            ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
+            : t(feedbackMessageKeys[feedback.kind]))
   const committed = feedback?.kind === 'saved' || feedback?.kind === 'saved-to-replaced' || feedback?.kind === 'saved-then-changed'
 
   return (

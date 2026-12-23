@@ -132,7 +132,11 @@ describe('Work Item AI cost limit message after a save', () => {
     status: 200,
   }
 
-  for (const { title, answer, failedBefore, reread, message } of [
+  for (const { title, answer, failedBefore, reread, message, resent = false } of [
+    { title: 'a refused resend whose reload finds other values', answer: conflict, reread: changed, message: 'resendConflict', resent: true },
+    // The first send may still set the limit once the Team sets one again, so not even this says that it was not saved.
+    { title: 'a refused resend whose reload finds no Team limit', answer: conflict, reread: workItemAgentCostLimitNoTeamLimitFixture, message: 'resendConflict', resent: true },
+    { title: 'a refused resend whose reload fails', answer: conflict, reread: undefined, message: 'resendConflictNotReloaded', resent: true },
     { title: 'a conflict whose reload finds other values', answer: conflict, reread: changed, message: 'conflict' },
     { title: 'a conflict whose reload finds no Team limit', answer: conflict, reread: workItemAgentCostLimitNoTeamLimitFixture, message: 'teamLimitMissing' },
     { title: 'a conflict whose reload fails', answer: conflict, reread: undefined, message: 'conflictNotReloaded' },
@@ -168,13 +172,15 @@ describe('Work Item AI cost limit message after a save', () => {
       },
       teamId: 'team-platform',
       workItemId: before.workItemId,
-    }, { refusedForArchive: false, resent: true }).then((value) => {
+    }, { refusedForArchive: false, resent }).then((value) => {
       result = value
     })
     await started.promise
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(result).toBeUndefined()
-    const messages = ['conflict', 'conflictNotReloaded', 'teamLimitMissing', 'savedThenChanged', 'savedToReplaced'] as const
+    const messages = [
+      'conflict', 'conflictNotReloaded', 'resendConflict', 'resendConflictNotReloaded', 'teamLimitMissing', 'savedThenChanged', 'savedToReplaced',
+    ] as const
     for (const key of messages) expect(render()).not.toContain(t(`agentSettings.workItemCostLimit.${key}`))
 
     if (reread) {
@@ -544,6 +550,12 @@ describe('Work Item AI cost limit of the Work Item on display', () => {
     expect(html).toContain(t('agentSettings.workItemCostLimit.conflictReplaced'))
     expect(html).toContain(t('agentSettings.workItemCostLimit.workItemReplaced'))
     expect(html).not.toContain(t('agentSettings.workItemCostLimit.conflict'))
+  })
+
+  test('says only that the resend was refused when it found another Work Item', () => {
+    const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '', { kind: 'resend-conflict' }, 'en', { workItemReplaced: true })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.resendConflictReplaced'))
+    expect(html).not.toContain(t('agentSettings.workItemCostLimit.conflictReplaced'))
   })
 
   test('still offers to confirm or discard a pending save, and holds the form of a save in flight', () => {

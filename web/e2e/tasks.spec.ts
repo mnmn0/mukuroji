@@ -12290,6 +12290,36 @@ test.describe('authenticated task page', () => {
     expect(mock.saves[1]).toEqual(mock.saves[0])
   })
 
+  test('Issue #935: 応答を失った保存の送り直しが競合で断られたら、最初の保存が後から適用されうることを知らせ、適用されれば読み直して示す', async ({ page }) => {
+    const mock = await mockAgentCostLimit(page, { revision: 1, ownLimitMicroUsd: 50_000_000, loseNextSave: 'before' })
+    await page.clock.install()
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await input.fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(costLimit.getByRole('alert')).toContainText('保存の結果を受け取れませんでした。')
+    // Only the resend is refused; the reads that follow it answer.
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (route.request().method() === 'PUT') await route.fulfill({ status: 409, json: { code: 'conflict', message: 'The Agent settings changed.' } })
+      else await route.fallback()
+    })
+    await costLimit.getByRole('button', { name: '保存を確かめる' }).click()
+
+    await expect(costLimit.getByRole('alert').filter({ hasText: '最初に送った保存がこのあと適用されることがあります。' })).toBeVisible()
+    await expect(costLimit).not.toContainText('保存できませんでした')
+    await expect(costLimit.getByRole('button', { name: '保存を確かめる' })).toHaveCount(0)
+    await expect(input).toHaveValue('50')
+
+    // The first send commits only now, and the periodic read shows it.
+    mock.revision = 2
+    mock.ownLimitMicroUsd = 60_000_000
+    await page.clock.runFor(30_000)
+    await expect(costLimit).toContainText('上限 $60.00')
+    await expect(input).toHaveValue('60')
+  })
+
   test('Issue #935: 応答を失った保存は、Team の上限が外されたあとも確かめられる', async ({ page }) => {
     const mock = await mockAgentCostLimit(page, { loseNextSave: 'after' })
     await page.clock.install()

@@ -603,9 +603,10 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   key）で、`PUT` が読んだ Work Item の世代と違えば、何も書かずに `409` で断る。ただし同じ `Idempotency-Key` で同じ変更
   （世代を含む）をすでに commit していれば、前任への保存の再送なので、何も書かずにその保存の結果だけを
   返す（`{ workItemReplaced: true, workItemId, workItemGeneration, revision, limitMicroUsd }`。世代は前任のもので、外した保存の
-  `limitMicroUsd` は `null`。前任の印と費用は、見る権限を確かめていないので返さない）。再送が Work Item を読んだあとに
-  作り直されて後継の上限が保存されたときも、行の `revision` がこの保存の値と違えば Work Item を読み直して世代を確かめ、
-  同じ形で返す（Work Item が後継なしで削除されて見つからないときも同じ）。上限の行は世代を持たず、同じ ID で
+  `limitMicroUsd` は `null`。前任の印と費用は、見る権限を確かめていないので返さない）。`PUT` が Work Item を読んだあとに
+  削除されたり作り直されたりしたときも、保存のあとに行の `revision` に関わらず Work Item を強整合で読み直して世代を確かめ、
+  同じ形で返す（Work Item が後継なしで削除されて見つからないときも同じ）。読み直した Work Item が呼び出した人の管理しない
+  Project へ移っていれば、保存の成功を `amounts` なし・`canManage: false` で返す。上限の行は世代を持たず、同じ ID で
   作り直しても `revision` が変わらないので、これがないと、削除された Work Item の画面で入れた額が後継に付く。
   印だけの行と行のない Work Item は revision 0。保存は manager の項目（`limitMicroUsd`・`revision`・`updatedAt`・
   `updatedBy`）だけを書き、印には触れない。`Idempotency-Key` 由来の receipt row
@@ -701,7 +702,10 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   保存しようとした内容と次の2つのボタンだけを出す。表示中の上限が変わっても、Team の上限が外されても同じである。
   「保存を確かめる」は同じ request を同じ key で送る（access token は送るときのものを使う）。最初の送信が届いていなければ、
   このときに保存される。「確かめずに編集し直す」は request・key・入力を捨て、表示中の状態からの編集に戻る。
-  送り直しに成功の応答か、`409` の拒否が返れば request を捨てる。`403`・`404`（アーカイブされた Team・Project と、
+  送り直しに成功の応答か、`409` の拒否が返れば request を捨てる。送り直しへの `409` のあとでも、処理中だった最初の送信は
+  commit しうるので、アーカイブと分かったときを除き、上の `409` の文（Team の上限がないことを含む）の代わりに、送り直しが
+  断られたことと、最初の保存があとから適用されうることを示し、読み直した上限を確かめてから保存し直すよう求める。
+  `403`・`404`（アーカイブされた Team・Project と、
   後継なしに削除された Work Item を含む）と `400` は server が receipt から答える前に返すので、通信の失敗・`5xx`・`401` と
   同じく元の保存について何も分からない。`400` は、最初の送信のあとに API を切り戻し、古い版が body の項目を知らないときにも返る。
   このときは request を持ち続け、結果がまだ分からないことに、確かめられなかった理由

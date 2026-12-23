@@ -141,31 +141,36 @@ function toReplacedWorkItemSaveResponse(
 }
 
 /**
- * Tells whether the Work Item a committed save was made for still holds its ID, from a strongly
- * consistent read. Read after the cost limit row, a matching creation shows that the row was not yet a
- * successor's: the row itself names no creation for the manager's limit (ADR 0149). The caller was
- * already authorized for the save, and nothing of the Work Item read here is returned.
+ * Reads where the Work Item a committed save was made for is now, from a strongly consistent read. Read
+ * after the cost limit row, a matching creation shows that the row was not yet a successor's: the row
+ * itself names no creation for the manager's limit (ADR 0149). The caller was already authorized for the
+ * save, and nothing of the Work Item read here is returned.
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param generation - Creation the save was made for.
- * @returns False when another Work Item holds the ID now, or none does.
+ * @returns The Project the Work Item is in now, or undefined when another Work Item holds the ID, or none does.
  */
-async function isCurrentWorkItemGeneration(
+async function readSavedWorkItemPlacement(
   directoryId: string,
   teamId: string,
   workItemId: string,
   generation: WorkItemGeneration,
-): Promise<boolean> {
+): Promise<{
+  /** Project the Work Item is in now, or undefined when it has none. */
+  projectId: string | undefined
+} | undefined> {
   try {
     const { issue } = await workItemDependencies.teamIssues.getTeamIssueDetail(
       directoryId, teamId, workItemId, { consistentIssueRead: true, includeEvents: false },
     )
     return isSameWorkItemGeneration(readWorkItemGeneration(issue), generation)
+      ? { projectId: issue.assignedProjectId }
+      : undefined
   } catch (error) {
     // The save has committed, so a Work Item deleted without a successor must not turn it into a 404.
-    if (isTeamIssueNotFoundError(error)) return false
+    if (isTeamIssueNotFoundError(error)) return undefined
     throw error
   }
 }
@@ -374,13 +379,18 @@ function isTransientActiveScopeReadFailure(error: unknown): boolean {
  * limit was read from. Any of them changed meanwhile answers `conflict`, which asks the caller to reload
  * the limit and try again.
  *
+ * Once the limit row was read after the save, the Work Item is read again, like in the read above. One
+ * deleted since is reported as such. One moved to a Project the caller does not manage is answered without
+ * amounts, which may already be those of that Project's managers. The read answers the retryable error for a
+ * move instead; here that would report a committed save as failed, and a retry might no longer be allowed.
+ *
  * @param principal - Manager.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param body - Untrusted request body.
  * @param auditContext - Audit context of the request.
- * @returns The Work Item's limit after the save, with amounts, or only what the save committed when its
- * Work Item was deleted since.
+ * @returns The Work Item's limit after the save, with amounts while the caller manages the Project it is in,
+ * or only what the save committed when its Work Item was deleted since.
  */
 export async function updateWebWorkItemAgentCostLimit(
   principal: WorkspacePrincipal,
@@ -517,17 +527,15 @@ export async function updateWebWorkItemAgentCostLimit(
   // A mark placed now, or by a concurrent check, is not in the saved row, so the row is read again.
   const marked = check === 'newly-reached' || check === 'reached'
   const row = marked ? await store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId) ?? saved : saved
-  // A row at another revision than this save's was saved to again since. That save may be a successor's:
-  // the Work Item may have been deleted, and created again, after it was read above, which a replay never
-  // notices because it commits none of the condition checks. The row then says nothing about the Work Item
-  // this save was made for, so the save is answered alone, like a retry that arrives later (ADR 0149).
-  if (
-    row.revision !== update.expectedRevision + 1 &&
-    !await isCurrentWorkItemGeneration(principal.directoryId, teamId, workItemId, generation)
-  ) {
-    return toReplacedWorkItemSaveResponse(workItemId, update)
-  }
+  // The Work Item may have been deleted, and created again, since it was read above: after the commit, or at
+  // any time for a replay, which commits none of the condition checks. The row's revision does not tell,
+  // because a deletion leaves the row as it is and a successor's save only raises the revision. The save is
+  // then answered alone, like a retry that arrives later, so the manager learns where it went (ADR 0149).
+  const placement = await readSavedWorkItemPlacement(principal.directoryId, teamId, workItemId, generation)
+  if (placement === undefined) return toReplacedWorkItemSaveResponse(workItemId, update)
+  const managesProject = costAccess.managesProject(placement.projectId)
   return await toWorkItemAgentCostLimitResponse(
-    principal.directoryId, teamId, workItemId, generation, settings, row, true, true, now, auditContext.correlationId,
+    principal.directoryId, teamId, workItemId, generation, settings, row, managesProject,
+    managesProject && canWriteWorkItemAgentCostLimit(principal, teamId, placement.projectId), now, auditContext.correlationId,
   )
 }
