@@ -81,6 +81,11 @@ export interface CommandOptions {
    * @returns The filter for one stream.
    */
   readonly createLineFilter?: () => LineFilter
+  /**
+   * Prints standard error only after standard output has ended, so its filter already knows what
+   * standard output was about.
+   */
+  readonly errorAfterOutput?: boolean
 }
 
 /**
@@ -230,9 +235,6 @@ const EMAIL_PATTERN = /^(?=.{1,254}$)[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/
 /** Text shown instead of an email address in the public job log and summary. */
 const HIDDEN_ADDRESS = '[address hidden]'
 
-/** Text shown instead of a number on output lines about the budget. */
-const HIDDEN_NUMBER = '[number hidden]'
-
 /** Stack parameters that hold an email address. */
 const ADDRESS_PARAMETERS = [
   'InitialOwnerEmail',
@@ -242,7 +244,7 @@ const ADDRESS_PARAMETERS = [
   'CognitoEmailSender',
 ] as const
 
-/** ANSI escape sequences, which could otherwise split a value or be damaged by hiding digits. */
+/** ANSI escape sequences, which could otherwise split a value. */
 // eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\u001b\[[0-9;?]*[A-Za-z]/g
 
@@ -255,8 +257,49 @@ const BUDGET_RESOURCE = 'MonthlyCostBudget'
 /** Mentions of the budget resource or its parameter, by the names only they have. */
 const BUDGET_NAME_PATTERN = /MonthlyCostBudget|AWS::Budgets/
 
-/** Other output lines of a command that gets the budget amount and could repeat it. */
-const BUDGET_WORD_PATTERN = /budget|\bamount\b|\bUSD\b/i
+/** Any mention of the budget in output that is not one of the known layouts of `cdk deploy`. */
+const BUDGET_WORD_PATTERN = /budget/i
+
+/** Where an authorized person finds what the public log leaves out. */
+const BUDGET_GUIDE = 'Details are not shown here. An authorized person can read them in the CloudFormation console (see cdk/README.md).'
+
+/** Printed instead of a line that could repeat the reason of a budget failure. */
+const BUDGET_LINE_LEFT_OUT = `[output about the monthly budget left out] ${BUDGET_GUIDE}`
+
+/** Causes of a budget failure, in our own words. */
+const BUDGET_CAUSES = {
+  permission: 'the deploy has no permission to manage AWS Budgets',
+  limit: 'an AWS Budgets limit was reached',
+  input: 'AWS Budgets rejected an input value',
+  throttling: 'AWS throttled the request; run the deploy again later',
+  exists: 'a budget with the same name already exists',
+  missing: 'the budget no longer exists',
+  service: 'AWS had an internal or temporary error; run the deploy again later',
+} as const
+
+/** The only error codes that may be printed for the budget: CloudFormation handler and Budgets API codes. */
+const BUDGET_ERROR_CODES: ReadonlyMap<string, string> = new Map([
+  ['AccessDenied', BUDGET_CAUSES.permission],
+  ['AccessDeniedException', BUDGET_CAUSES.permission],
+  ['InvalidCredentials', BUDGET_CAUSES.permission],
+  ['ServiceLimitExceeded', BUDGET_CAUSES.limit],
+  ['CreationLimitExceededException', BUDGET_CAUSES.limit],
+  ['InvalidRequest', BUDGET_CAUSES.input],
+  ['InvalidParameterException', BUDGET_CAUSES.input],
+  ['Throttling', BUDGET_CAUSES.throttling],
+  ['ThrottlingException', BUDGET_CAUSES.throttling],
+  ['AlreadyExists', BUDGET_CAUSES.exists],
+  ['DuplicateRecordException', BUDGET_CAUSES.exists],
+  ['NotFound', BUDGET_CAUSES.missing],
+  ['NotFoundException', BUDGET_CAUSES.missing],
+  ['GeneralServiceException', BUDGET_CAUSES.service],
+  ['InternalErrorException', BUDGET_CAUSES.service],
+  ['InternalFailure', BUDGET_CAUSES.service],
+  ['NetworkFailure', BUDGET_CAUSES.service],
+  ['NotStabilized', BUDGET_CAUSES.service],
+  ['ServiceInternalError', BUDGET_CAUSES.service],
+  ['ServiceTimeout', BUDGET_CAUSES.service],
+])
 
 /** A `--progress events` line of `cdk deploy`: stack, progress, time, status, type, and the rest. */
 const CDK_EVENT_PATTERN = /^(\S+ \| )(?:\s*\d+(?:\/\s*\d+)? \| )?([^|]*\| )([A-Z_]+)([^|]*\| )([^|]*\| )(.*)$/
@@ -264,8 +307,14 @@ const CDK_EVENT_PATTERN = /^(\S+ \| )(?:\s*\d+(?:\/\s*\d+)? \| )?([^|]*\| )([A-Z
 /** Line of `cdk deploy` that lists the resources it waits for, with the progress before it. */
 const CDK_IN_PROGRESS_PATTERN = /^\s*\d+(?:\/\s*\d+)? (Currently in progress: )(.*)$/
 
-/** Resource heading of the failure report that `cdk deploy` prints, such as `Stack/Id (Type Id)`. */
-const CDK_RESOURCE_HEADING_PATTERN = /^\S+\/\S+ +\(/
+/** Resource heading of the failure report of `cdk deploy`: `Stack/Id  (AWS::Type Id)`. */
+const CDK_RESOURCE_HEADING_PATTERN = /^\S.*\/.*  \((?:\w+::[\w:]+ )?\w+\)$/
+
+/** Lines of `cdk deploy` around the failed resources that never contain a reason. */
+const CDK_FAILURE_CAPTION_PATTERN = /^\s*(?:Failed resources:|(?:❌\s+)?(?:\S+ failed: )?(?:\w+: )?Resource updates failed:)?$/
+
+/** Event text of a stack that only lists the resources that failed. */
+const STACK_FAILURE_LIST_PATTERN = /^\S+ (?:\(\S+\) )?(?:The following resource\(s\) failed to \w+: \[[\w, ]*\]\.?\s*)?$/
 
 /** Reason of a resource that CloudFormation stopped because another one failed. */
 const CANCELLED_PATTERN = /Resource \w+ cancell?ed\s*$/i
@@ -297,25 +346,32 @@ export interface OutputRedactor {
 }
 
 /**
- * Hides every number in a text.
+ * Describes why the budget failed without repeating any part of the reason AWS gave.
  *
- * @param text - Text about the budget.
- * @returns The text without numbers.
+ * @param reason - Reason of the failed event; it can contain the amount, addresses, or defaults.
+ * @returns One of our own sentences, with the error code only when it is a known one.
  */
-function redactNumbers(text: string): string {
-  return text.replace(/\d+(?:[.,]\d+)*(?:e[+-]?\d+)?/gi, HIDDEN_NUMBER)
+function summarizeBudgetFailure(reason: string): string {
+  // The code that CloudFormation itself reports wins over names inside the message.
+  const reported = /HandlerErrorCode: (\w+)/.exec(reason)?.[1]
+  const codes = reported === undefined ? (reason.match(/\b[A-Z][A-Za-z]*Exception\b/g) ?? []) : [reported]
+  for (const code of codes) {
+    const cause = BUDGET_ERROR_CODES.get(code)
+    if (cause !== undefined) return `Cause: ${cause} (${code}). ${BUDGET_GUIDE}`
+  }
+  return `The cause is not a known one. ${BUDGET_GUIDE}`
 }
 
 /**
  * Creates the redactor of one operation.
  *
  * The budget amount is never compared with the output: a short amount such as `50` also occurs in
- * unrelated numbers, and hiding exactly those would reveal it. Instead every number is hidden where
- * the output is about the budget, whatever the amount is.
+ * unrelated numbers, and hiding exactly those would reveal it. The reason of a budget failure is not
+ * printed at all, because its wording is not known in advance; a fixed summary replaces it.
  *
  * Whether the operator set the amount is hidden too, because the stack default is public. On an
  * update, CloudFormation reports the budget only when it changes, so its events and the number of
- * changed resources are left out. A budget that really failed is still reported with its reason.
+ * changed resources are left out. That a budget really failed is still reported.
  *
  * @returns The redactor.
  */
@@ -331,13 +387,15 @@ export function createOutputRedactor(): OutputRedactor {
   }
   const startCommand = (getsBudget: boolean) => {
     // Shared by both streams: events are on standard output, the final error on standard error.
+    // From then on, only lines that cannot contain the reason of the budget are printed.
     let budgetFailed = false
     return (): LineFilter => {
       // What the last event or heading of this stream was about; its reason can span more lines.
       let about: 'budget' | 'left out' | 'another resource' | 'unknown' = 'unknown'
+      let noticed = false
       return (line) => {
         const text = redactAddresses(line.replace(ANSI_PATTERN, ''))
-        if (!getsBudget) return BUDGET_NAME_PATTERN.test(text) ? redactNumbers(text) : text
+        if (!getsBudget) return BUDGET_NAME_PATTERN.test(text) ? BUDGET_LINE_LEFT_OUT : text
 
         const inProgress = CDK_IN_PROGRESS_PATTERN.exec(text)
         if (inProgress) {
@@ -356,28 +414,44 @@ export function createOutputRedactor(): OutputRedactor {
             }
             about = 'budget'
             budgetFailed = true
-            return prefix + redactNumbers(rest)
+            return `${prefix}${BUDGET_RESOURCE} ${summarizeBudgetFailure(rest)}`
           }
           about = 'another resource'
+          if (budgetFailed) {
+            // The stack can repeat the reason; other resources keep theirs.
+            const repeats = type.startsWith('AWS::CloudFormation::Stack') && !STACK_FAILURE_LIST_PATTERN.test(rest)
+            return prefix + (repeats ? BUDGET_LINE_LEFT_OUT : rest)
+          }
           // The stack lists what failed, including resources that were only cancelled.
-          return prefix + (budgetFailed ? rest : rest.replace(
+          const shown = rest.replace(
             /\[([^\]]*)\]/g,
             (list, names: string) => names.includes(BUDGET_RESOURCE)
               ? `[${names.split(', ').filter((name) => name !== BUDGET_RESOURCE).join(', ')}]`
               : list,
-          ))
+          )
+          return prefix + (BUDGET_NAME_PATTERN.test(shown) ? BUDGET_LINE_LEFT_OUT : shown)
         }
 
         if (CDK_RESOURCE_HEADING_PATTERN.test(text)) {
-          about = BUDGET_NAME_PATTERN.test(text) ? 'budget' : 'another resource'
-          return text
+          if (!BUDGET_NAME_PATTERN.test(text)) {
+            about = 'another resource'
+            return text
+          }
+          about = 'budget'
+          budgetFailed = true
+          return `${BUDGET_RESOURCE}: ${BUDGET_GUIDE}`
         }
-        const continues = text === '' || /^\s/.test(text)
-        if (about === 'left out' && text !== '' && continues) return undefined
-        if (about === 'another resource' && continues) return text
+        // The final messages start with a space too, but do not continue the lines before them.
+        if (/^\s*(?:❌|⚠)/.test(text)) about = 'unknown'
+        if (about === 'another resource' && /^(?:\s|$|Source Location:)/.test(text)) return text
+        if (about === 'left out' && /^\s/.test(text)) return undefined
+        if (CDK_FAILURE_CAPTION_PATTERN.test(text)) return text
         if (about !== 'budget') about = BUDGET_WORD_PATTERN.test(text) ? 'budget' : 'unknown'
-        // The final error can repeat the reason of the failed budget without naming it.
-        return about === 'budget' || budgetFailed ? redactNumbers(text) : text
+        if (about === 'unknown' && !budgetFailed) return text
+        // One notice per stream is enough.
+        if (noticed) return undefined
+        noticed = true
+        return BUDGET_LINE_LEFT_OUT
       }
     }
   }
@@ -884,7 +958,7 @@ export function buildStackParameters(
  * @param createLineFilter - Creates the filter of each output stream.
  * @param command - Program and arguments.
  * @param description - What the command does, for the error message.
- * @param cwd - Working directory relative to the repository root.
+ * @param options - Working directory and order of the streams.
  * @throws GitHubDeployError when the command fails.
  */
 async function runStreaming(
@@ -892,11 +966,11 @@ async function runStreaming(
   createLineFilter: () => LineFilter,
   command: readonly string[],
   description: string,
-  cwd?: string,
+  options: Pick<CommandOptions, 'cwd' | 'errorAfterOutput'> = {},
 ): Promise<void> {
   const result = await dependencies.run(command, {
+    ...options,
     createLineFilter,
-    ...(cwd === undefined ? {} : { cwd }),
   })
   if (result.exitCode !== 0) throw new GitHubDeployError(`${description} failed with exit code ${result.exitCode}.`)
 }
@@ -1070,7 +1144,7 @@ async function deploy(
     '--ci', '--require-approval', 'never', '--progress', 'events',
     '--outputs-file', outputsFile,
     ...parameters.flatMap((parameter) => ['--parameters', parameter]),
-  ], 'cdk deploy', 'cdk')
+  ], 'cdk deploy', { cwd: 'cdk', errorAfterOutput: true })
   // Only the size and digest are logged: the outputs name resources but stay in the runner.
   const outputs = await dependencies.readText(outputsFile)
   const digest = new Bun.CryptoHasher('sha256').update(outputs).digest('hex')
@@ -1211,9 +1285,24 @@ async function runCommand(command: readonly string[], options: CommandOptions = 
     stderr: 'pipe',
   })
   const { createLineFilter } = options
+  const output = createLineFilter
+    ? streamLines(child.stdout, process.stdout, createLineFilter())
+    : new Response(child.stdout).text()
+  /**
+   * Prints standard error, after standard output when the options ask for it.
+   *
+   * @param filter - Rewrites or leaves out each line.
+   * @returns An empty string: streamed output is not captured.
+   */
+  const printError = async (filter: LineFilter): Promise<string> => {
+    if (!options.errorAfterOutput) return streamLines(child.stderr, process.stderr, filter)
+    // Read at once, so a full pipe cannot stop the command.
+    const [held] = await Promise.all([new Response(child.stderr).blob(), output])
+    return streamLines(held.stream(), process.stderr, filter)
+  }
   const [stdout, stderr, exitCode] = await Promise.all([
-    createLineFilter ? streamLines(child.stdout, process.stdout, createLineFilter()) : new Response(child.stdout).text(),
-    createLineFilter ? streamLines(child.stderr, process.stderr, createLineFilter()) : new Response(child.stderr).text(),
+    output,
+    createLineFilter ? printError(createLineFilter()) : new Response(child.stderr).text(),
     child.exited,
   ])
   return { exitCode, stdout, stderr }

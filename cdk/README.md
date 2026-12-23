@@ -935,11 +935,40 @@ aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji 
 - email アドレスは `[address hidden]` に置き換えます。
 - 進捗の件数（`12/345` など）と、予算の resource（`MonthlyCostBudget`）の event は出しません。更新では、額が変わったときだけ
   予算の event が出て、件数も増えるためです。ほかの resource の失敗で予算の作成や更新が取り消されたときも出しません。
-- 予算の resource 自体が失敗したときは、原因が分かるように event と理由を出し、理由の数字を `[number hidden]` に置き換えます。
-  その後に続く最後の error の数字も置き換えます。更新でこの失敗が出たときは、予算を変えようとしたことが log から分かります。
-- ほかの resource の event、失敗の理由、error code はそのまま残ります。
+- 予算の resource 自体が失敗したときは、失敗したことと、決まった文の要約だけを出します（[調べ方](#予算の作成や更新が失敗したとき)）。
+  AWS が返した理由は、金額、アドレス、既定値を含み得るので出しません。更新でこの失敗が出たときは、予算を変えようとしたことが log から分かります。
+- 予算の理由を繰り返しているかもしれない行は、`[output about the monthly budget left out]` に置き換えるか、出しません。
+- ほかの resource の event、失敗の理由、error code は残ります（email アドレスだけ置き換えます）。予算も同時に失敗したときは、最後の error と、
+  複数行の理由の 2 行目以降が出ないことがあります。
+- 標準 error は、標準出力がすべて出た後にまとめて出します。
 
 出していない event と置き換える前の理由は、CloudFormation console の `Mukuroji` stack の「イベント」で確かめます。
+
+#### 予算の作成や更新が失敗したとき
+
+log の `MonthlyCostBudget` の行に、失敗したことと次のどれかが出ます。
+
+| log の要約 | 主な error code | 次にすること |
+| --- | --- | --- |
+| `the deploy has no permission to manage AWS Budgets` | `AccessDenied`、`AccessDeniedException` | CDK bootstrap の CloudFormation 実行 role と、組織の SCP が AWS Budgets の操作を許しているか確かめる |
+| `an AWS Budgets limit was reached` | `ServiceLimitExceeded`、`CreationLimitExceededException` | 使っていない予算を消すか、上限の引き上げを申請する |
+| `AWS Budgets rejected an input value` | `InvalidRequest`、`InvalidParameterException` | 下の手順で理由を読み、`MonthlyCostBudgetUsd` と `CostBudgetAlertEmail` の値を確かめる |
+| `AWS throttled the request` | `Throttling`、`ThrottlingException` | 時間を置いて `deploy` をやり直す |
+| `a budget with the same name already exists` | `AlreadyExists`、`DuplicateRecordException` | 同じ名前の予算を Budgets console で確かめる |
+| `the budget no longer exists` | `NotFound`、`NotFoundException` | stack の外で予算が消されていないか確かめる |
+| `AWS had an internal or temporary error` | `ServiceInternalError`、`InternalFailure` など | 時間を置いて `deploy` をやり直す |
+| `The cause is not a known one` | 出さない | 下の手順で理由を読む |
+
+AWS が返した理由は、権限を持つ人が CloudFormation console の `Mukuroji` stack の「イベント」で `MonthlyCostBudget` の行を見るか、
+CloudShell か手元の端末で次を実行して読みます。GitHub Actions では実行せず、出力は公開の Issue や PR に貼らずに change record に置きます。
+
+```sh
+aws cloudformation describe-stack-events --region "$AWS_REGION" --stack-name Mukuroji --output table \
+  --query "StackEvents[?LogicalResourceId=='MonthlyCostBudget'].[Timestamp,ResourceStatus,ResourceStatusReason]"
+```
+
+初回の deploy が失敗して stack が作り直された後は、stack 名では前の event を読めません。console の stack の一覧で
+「削除済み」を選んで開きます。
 
 ### 最初に一度だけ行うこと
 

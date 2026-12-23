@@ -305,6 +305,7 @@ aws cloudwatch describe-alarms --region "$AWS_REGION" --alarm-name-prefix Mukuro
   3. alert メールを受け取る。Budgets の評価は最大 1 日ほど遅れる。2 日待っても届かなければ `未完` と記録し、待つのをやめて 4 へ進む。
   4. **メールが届いても届かなくても、途中の deploy が失敗しても**、`MonthlyCostBudgetUsd` を控えた額に戻して `deploy` を実行し、`MonthlyCostBudget` の額が戻ったことを確かめる。
      空に戻すと下げた額が残るので、必ず金額を指定する。
+     予算の更新が失敗したときは、[調べ方](../cdk/README.md#予算の作成や更新が失敗したとき)に従う。理由は公開の log に出ない。
   5. 実績の alert は[予算の期間ごとに 1 回だけ](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-best-practices.html)なので、
      額を戻しても、試験で届いた alert はその月にもう届かないことがある。月末までは Cost Explorer で実績を確かめる。
 

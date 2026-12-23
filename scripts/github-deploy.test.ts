@@ -392,7 +392,7 @@ describe('runGitHubDeploy', () => {
     expect(webUrl).toBe('https://d111.cloudfront.net/')
 
     const cdk = fake.calls.find((call) => call.command[0] === 'bun' && call.command.includes('deploy'))
-    expect(cdk?.options).toEqual({ createLineFilter: expect.any(Function), cwd: 'cdk' })
+    expect(cdk?.options).toEqual({ createLineFilter: expect.any(Function), cwd: 'cdk', errorAfterOutput: true })
     expect(cdk?.command.slice(0, 6)).toEqual(['bun', 'run', '--silent', 'cdk', 'deploy', 'Mukuroji'])
     expect(cdk?.command).toContain('--require-approval')
     expect(cdk?.command).toContain('ApiRuntimeConfigurationRevision=gh-12345678901-2')
@@ -688,31 +688,83 @@ describe('createOutputRedactor', () => {
       .toBe('x [address hidden] [address hidden] [address hidden] aws-cdk@2.1132.0')
   })
 
-  test('hides every number of a budget failure, also on wrapped lines, and keeps other lines', () => {
+  const guide = 'Details are not shown here. An authorized person can read them in the CloudFormation console (see cdk/README.md).'
+  const leftOut = `[output about the monthly budget left out] ${guide}`
+
+  test('replaces the reason of a budget failure in every layout, and keeps other resources', () => {
     const filter = createOutputRedactor().startCommand(true)()
     expect([
       'Mukuroji |  4/90 | 1:02:03 AM | CREATE_COMPLETE | AWS::SQS::Queue | Queue50',
-      'Mukuroji |  5/90 | 1:02:04 AM | CREATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget rejected 50.0 or 5e1',
-      'details: value 50, HandlerErrorCode: InvalidRequest',
+      'Mukuroji |  5/90 | 1:02:04 AM | CREATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget reason one',
+      'reason two',
+      '  reason three',
       'Mukuroji |  6 | 1:02:05 AM | CREATE_FAILED | AWS::SQS::Queue | Queue50 limit 120',
       '\t at line 7',
-      'Mukuroji/MonthlyCostBudget  (AWS::Budgets::Budget MonthlyCostBudget)',
+      'Mukuroji | 6/90 | 1:02:05 AM | ROLLBACK_IN_PROGRESS | AWS::CloudFormation::Stack | Mukuroji The following resource(s) failed to create: [Queue50, MonthlyCostBudget]. ',
+      'Mukuroji | 6/90 | 1:02:05 AM | ROLLBACK_FAILED | AWS::CloudFormation::Stack | Mukuroji reason one',
       '',
-      '  value 1,234.50 is not accepted',
+      'Failed resources:',
+      'Mukuroji | 1:02:04 AM | CREATE_FAILED | AWS::Budgets::Budget | Mukuroji/MonthlyCostBudget (MonthlyCostBudget) reason one',
+      '❌  Mukuroji failed: ToolkitError: Resource updates failed:',
+      'Mukuroji/MonthlyCostBudget  (AWS::Budgets::Budget MonthlyCostBudget)',
+      '  reason one',
+      '',
+      '  reason two',
       'Mukuroji/Queue50  (AWS::SQS::Queue Queue50)',
       '  status 400',
+      'Source Location: Stack (/app/stack.ts:5:1)',
+      ' ❌  Mukuroji failed: reason one',
+      'reason two',
     ].map(filter)).toEqual([
       'Mukuroji | 1:02:03 AM | CREATE_COMPLETE | AWS::SQS::Queue | Queue50',
-      'Mukuroji | 1:02:04 AM | CREATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget rejected [number hidden] or [number hidden]',
-      'details: value [number hidden], HandlerErrorCode: InvalidRequest',
+      `Mukuroji | 1:02:04 AM | CREATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget The cause is not a known one. ${guide}`,
+      leftOut,
+      undefined,
       'Mukuroji | 1:02:05 AM | CREATE_FAILED | AWS::SQS::Queue | Queue50 limit 120',
       '\t at line 7',
-      'Mukuroji/MonthlyCostBudget  (AWS::Budgets::Budget MonthlyCostBudget)',
+      'Mukuroji | 1:02:05 AM | ROLLBACK_IN_PROGRESS | AWS::CloudFormation::Stack | Mukuroji The following resource(s) failed to create: [Queue50, MonthlyCostBudget]. ',
+      `Mukuroji | 1:02:05 AM | ROLLBACK_FAILED | AWS::CloudFormation::Stack | ${leftOut}`,
       '',
-      '  value [number hidden] is not accepted',
+      'Failed resources:',
+      `Mukuroji | 1:02:04 AM | CREATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget The cause is not a known one. ${guide}`,
+      '❌  Mukuroji failed: ToolkitError: Resource updates failed:',
+      `MonthlyCostBudget: ${guide}`,
+      undefined,
+      '',
+      undefined,
       'Mukuroji/Queue50  (AWS::SQS::Queue Queue50)',
       '  status 400',
+      'Source Location: Stack (/app/stack.ts:5:1)',
+      undefined,
+      undefined,
     ])
+  })
+
+  test.each([
+    ['(Service: Budgets, Status Code: 400) (HandlerErrorCode: AccessDenied)', 'the deploy has no permission to manage AWS Budgets (AccessDenied)'],
+    ['User is not allowed (Error Code: AccessDeniedException)', 'the deploy has no permission to manage AWS Budgets (AccessDeniedException)'],
+    ['(HandlerErrorCode: InvalidCredentials)', 'the deploy has no permission to manage AWS Budgets (InvalidCredentials)'],
+    ['(HandlerErrorCode: ServiceLimitExceeded)', 'an AWS Budgets limit was reached (ServiceLimitExceeded)'],
+    ['CreationLimitExceededException', 'an AWS Budgets limit was reached (CreationLimitExceededException)'],
+    ['(HandlerErrorCode: InvalidRequest)', 'AWS Budgets rejected an input value (InvalidRequest)'],
+    ['InvalidParameterException: 50', 'AWS Budgets rejected an input value (InvalidParameterException)'],
+    ['(HandlerErrorCode: Throttling)', 'AWS throttled the request; run the deploy again later (Throttling)'],
+    ['ThrottlingException', 'AWS throttled the request; run the deploy again later (ThrottlingException)'],
+    ['(HandlerErrorCode: AlreadyExists)', 'a budget with the same name already exists (AlreadyExists)'],
+    ['DuplicateRecordException', 'a budget with the same name already exists (DuplicateRecordException)'],
+    ['(HandlerErrorCode: NotFound)', 'the budget no longer exists (NotFound)'],
+    ['(HandlerErrorCode: ServiceInternalError)', 'AWS had an internal or temporary error; run the deploy again later (ServiceInternalError)'],
+    ['(HandlerErrorCode: Limit50)', undefined],
+    ['ThrottlingException for 50 (HandlerErrorCode: Usd50)', undefined],
+    ['FiftyDollarsException', undefined],
+    ['the default of $20 was refused', undefined],
+    ['', undefined],
+  ])('sums up the budget failure %j in fixed words', (reason, cause) => {
+    const line = createOutputRedactor().startCommand(true)()(
+      `Mukuroji | 5/90 | 1:02:04 AM | UPDATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget ${reason}`,
+    )
+    expect(line).toBe('Mukuroji | 1:02:04 AM | UPDATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget ' +
+      `${cause === undefined ? 'The cause is not a known one' : `Cause: ${cause}`}. ${guide}`)
   })
 
   test('leaves out a budget that did not fail itself, and keeps the numbers of the real failure', () => {
@@ -740,20 +792,20 @@ describe('createOutputRedactor', () => {
     )
   })
 
-  test('hides numbers in a final error on the other stream that repeats the reason without naming the budget', () => {
+  test('leaves out a final error on the other stream that repeats the reason without naming the budget', () => {
     const command = createOutputRedactor().startCommand(true)
     const [stdout, stderr] = [command(), command()]
     stdout('Mukuroji | 5/90 | 1:02:04 AM | CREATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget no')
     stdout('Mukuroji | 6/90 | 1:02:05 AM | ROLLBACK_IN_PROGRESS | AWS::CloudFormation::Stack | Mukuroji')
-    expect(stderr('Mukuroji failed: value 50 is not accepted')).toBe('Mukuroji failed: value [number hidden] is not accepted')
+    expect(stderr('Mukuroji failed: value 50 is not accepted')).toBe(leftOut)
   })
 
   test('keeps the state of each stream when their lines alternate', () => {
     const command = createOutputRedactor().startCommand(true)
     const [stdout, stderr] = [command(), command()]
-    expect(stderr('Mukuroji/MonthlyCostBudget  (AWS::Budgets::Budget MonthlyCostBudget)')).toContain('MonthlyCostBudget')
+    expect(stderr('Mukuroji/MonthlyCostBudget  (AWS::Budgets::Budget MonthlyCostBudget)')).toBe(`MonthlyCostBudget: ${guide}`)
     expect(stdout('Mukuroji | 6/90 | 1:02:05 AM | CREATE_FAILED | AWS::SQS::Queue | Queue')).toContain('Queue')
-    expect(stderr('  value 50')).toBe('  value [number hidden]')
+    expect(stderr('  value 50')).toBe(leftOut)
     expect(stdout('  status 400')).toBe('  status 400')
   })
 
@@ -769,7 +821,7 @@ describe('createOutputRedactor', () => {
       'dist/assets/ProjectBudgetPage-Bk50.js  12.34 kB',
       `HTTP 503, request 7f3a-1234, commit ${commitSha}`,
     ]) expect(filter(line)).toBe(line)
-    expect(filter('MonthlyCostBudgetUsd=50')).toBe('MonthlyCostBudgetUsd=[number hidden]')
+    expect(filter('MonthlyCostBudgetUsd=50')).toBe(leftOut)
   })
 
   test('stays fast on a long line', () => {
@@ -787,7 +839,9 @@ interface ScriptRunOptions {
   readonly settings?: Readonly<Record<string, string>>
   /** Parameter values of the existing stack; `undefined` for a first deploy. */
   readonly stackParameters?: Readonly<Record<string, string>>
-  /** What fails after printing the values it was given; `cdk` fails on the budget. */
+  /** Reason of the budget failure; `{amount}` and `{owner}` stand for the values of the stack. */
+  readonly reason?: string
+  /** What fails after printing the values it was given; `cdk` fails on the budget and a queue. */
   readonly failing?: 'cdk' | 'other-resource' | 'describe-stacks' | 'deploy-web' | 'spawn'
 }
 
@@ -846,11 +900,25 @@ else if (joined.startsWith('aws cloudformation describe-stacks')) {
   setTimeout(() => {
     process.stdout.write(owner.slice(7) + '\n')
     if (state.failing === 'cdk') {
-      const reason = 'Resource handler returned message: "budget limit ' + budget + ' or ' + Number(budget).toFixed(1) + ' rejected" (HandlerErrorCode: InvalidRequest)'
-      console.log(event('CREATE_FAILED', 'AWS::Budgets::Budget', '\x1b[31mMonthlyCostBudget ' + reason + '\x1b[39m'))
-      console.log('second line: ' + budget + ' for ' + owner)
-      console.error('Mukuroji/MonthlyCostBudget  (AWS::Budgets::Budget MonthlyCostBudget)\n  subscriber ' + owner +
-        '\n  amount\n  ' + budget + '\nsenders ' + stack.NotificationEmailSender + ' ' + stack.CognitoEmailSender)
+      const reason = state.reason.replaceAll('{amount}', budget).replaceAll('{owner}', owner)
+      const queue = 'Queue status 400, request 7f3a-1234'
+      const failed = (progress) => progress.replace(/ \d\/\d \|/, '')
+      const block = (heading, text) => heading + '\n' + text.match(/(?:[^]{1,30})(?: |\n|$)/g).map((line) => '  ' + line).join('\n')
+      // Arrives before the events, and starts with the layout that does not name the failed resource.
+      console.error('\n ❌  Mukuroji failed: The stack named Mukuroji failed to deploy: UPDATE_ROLLBACK_COMPLETE: ' + reason + ', ' + queue +
+        '\nsenders ' + stack.NotificationEmailSender + ' ' + stack.CognitoEmailSender +
+        '\n\n ❌  Mukuroji failed: ToolkitError: Resource updates failed:\n' +
+        block('Mukuroji/MonthlyCostBudget  (AWS::Budgets::Budget MonthlyCostBudget)', reason) + '\n\n' +
+        block('Mukuroji/Queue  (AWS::SQS::Queue Queue)', 'status 400, request 7f3a-1234') +
+        '\n\n ❌  Mukuroji failed: ' + reason)
+      setTimeout(() => {
+        const budgetEvent = event('CREATE_FAILED', 'AWS::Budgets::Budget', '\x1b[31mMonthlyCostBudget ' + reason + '\x1b[39m')
+        console.log(budgetEvent)
+        console.log(event('CREATE_FAILED', 'AWS::SQS::Queue', queue))
+        console.log(event('ROLLBACK_IN_PROGRESS', 'AWS::CloudFormation::Stack', 'Mukuroji The following resource(s) failed to create: [MonthlyCostBudget, Queue]. '))
+        console.log(event('ROLLBACK_FAILED', 'AWS::CloudFormation::Stack', 'Mukuroji ' + reason))
+        console.log('\nFailed resources:\n' + failed(budgetEvent) + '\n' + failed(event('CREATE_FAILED', 'AWS::SQS::Queue', queue)))
+      }, 50)
       process.exitCode = 1
       return
     }
@@ -859,7 +927,7 @@ else if (joined.startsWith('aws cloudformation describe-stacks')) {
     if (state.failing === 'other-resource') {
       console.log(event('CREATE_FAILED', 'AWS::SQS::Queue', 'Queue status 400, request 7f3a-1234'))
       if (changed) console.log(event('CREATE_FAILED', 'AWS::Budgets::Budget', 'MonthlyCostBudget Resource creation cancelled'))
-      console.log(event('ROLLBACK_IN_PROGRESS', 'AWS::CloudFormation::Stack', 'Mukuroji failed: [Queue' + (changed ? ', MonthlyCostBudget' : '') + '].'))
+      console.log(event('ROLLBACK_IN_PROGRESS', 'AWS::CloudFormation::Stack', 'Mukuroji The following resource(s) failed to create: [Queue' + (changed ? ', MonthlyCostBudget' : '') + ']. '))
       console.error('Mukuroji failed: Queue status 400, request 7f3a-1234')
       process.exitCode = 1
       return
@@ -927,6 +995,7 @@ async function runScriptNow(options: ScriptRunOptions): Promise<ScriptRun> {
       stackParameters: options.stackParameters,
       budget: options.settings?.['monthly-cost-budget-usd'] ?? options.stackParameters?.MonthlyCostBudgetUsd ?? '20',
       failing: options.failing,
+      reason: options.reason ?? 'Resource handler returned message: "budget limit {amount} rejected" (HandlerErrorCode: InvalidRequest)',
       webUrl: server.url.toString(),
     }))
     const summaryPath = join(root, 'summary.md')
@@ -1062,7 +1131,7 @@ describe('public job log and summary', () => {
       if (failing === 'other-resource') {
         expect(published).toContain('| Queue status 400, request 7f3a-1234')
         expect(published).toContain('\nMukuroji failed: Queue status 400, request 7f3a-1234')
-        expect(published).toContain('Mukuroji failed: [Queue].')
+        expect(published).toContain('failed to create: [Queue].')
         expect(published).not.toMatch(/AWS::Budgets|MonthlyCostBudget\b/)
       }
     },
@@ -1078,13 +1147,34 @@ describe('public job log and summary', () => {
     expect(run.cdkArguments.some((value) => value.startsWith('MonthlyCostBudgetUsd='))).toBe(false)
   }, SCRIPT_TEST_TIMEOUT)
 
-  test.concurrent('a failed budget still shows the resource, the reason, and the error code', async () => {
-    const { published } = await runScript({ settings: { 'monthly-cost-budget-usd': '50' }, failing: 'cdk' })
-    expect(published).toContain(
-      'Mukuroji | 1:02:03 AM | CREATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget Resource handler returned message: ' +
-        '"budget limit [number hidden] or [number hidden] rejected" (HandlerErrorCode: InvalidRequest)',
-    )
-    expect(published).toContain('cdk deploy failed with exit code 1.')
+  test.concurrent.each([
+    ['a known cause', 'limit {amount} for {owner} (HandlerErrorCode: AccessDenied)', 'Cause: the deploy has no permission to manage AWS Budgets (AccessDenied).'],
+    ['a short amount', 'value {amount} refused', undefined],
+    ['other spellings', 'BudgetLimit $50.00, USD 50, ¥50, €50, 1,234.50, 1.234,50, 5e1, fifty dollars', undefined],
+    ['the stack default', 'the default value $20 of the template was used', undefined],
+    ['addresses', 'subscribers {owner}, NOTIFY@EXAMPLE.COM and invite%40example.com', undefined],
+    ['several and long lines', `first {amount}\nsecond default ${'long '.repeat(40)}\n\n  third {owner} {amount}`, undefined],
+  ])('a budget failure with %s shows only a fixed text, and keeps the other failure', async (_name, reason, cause) => {
+    const runs = await Promise.all(['50', '45.50'].map((amount) => runScript({
+      settings: { ...senders, 'monthly-cost-budget-usd': amount },
+      stackParameters: { ...existing, MonthlyCostBudgetUsd: '20' },
+      reason,
+      failing: 'cdk',
+    })))
+    for (const { exitCode, published } of runs) {
+      expect(exitCode).toBe(1)
+      expect(published).toBe(runs[0]?.published ?? '')
+      expect(published).toContain(
+        `CREATE_FAILED | AWS::Budgets::Budget | MonthlyCostBudget ${cause ?? 'The cause is not a known one.'} Details are not shown here. ` +
+          'An authorized person can read them in the CloudFormation console (see cdk/README.md).',
+      )
+      // Nothing of the reason is left, whatever it says.
+      expect(published).not.toMatch(/example|(?<![\w.])(?:20|50|45\.50)(?![\w])|1,234|1\.234|5e1|fifty|refused|subscribers|default|first|second|third|long |HandlerErrorCode/i)
+      expect(published.match(/CREATE_FAILED \| AWS::SQS::Queue \| Queue status 400, request 7f3a-1234/g)).toHaveLength(2)
+      expect(published).toContain('Mukuroji/Queue  (AWS::SQS::Queue Queue)\n  status 400,')
+      expect(published).toContain('failed to create: [MonthlyCostBudget, Queue].')
+      expect(published).toContain('cdk deploy failed with exit code 1.')
+    }
   }, SCRIPT_TEST_TIMEOUT)
 
   test.concurrent('a program that cannot start is reported without its arguments', async () => {
