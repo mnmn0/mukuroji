@@ -146,8 +146,10 @@ function healthyRows(): Record<string, unknown>[] {
     // The Project agent runtime policy and its receipt (ADR 0137) are counted, not checked.
     { directoryTeamId: partition, recordKey: 'project-agent-policy#refero' },
     { directoryTeamId: partition, recordKey: 'project-agent-policy-mutation#key' },
-    // The Work Item AI cost limit row and its cost read progress row (ADR 0149) are counted, not checked.
+    // The Work Item AI cost limit row, its receipt, and its cost read progress row (ADR 0149) are counted,
+    // not checked.
     { directoryTeamId: partition, recordKey: 'work-item-cost-limit#task-1' },
+    { directoryTeamId: partition, recordKey: 'work-item-cost-limit-mutation#key' },
     { directoryTeamId: partition, recordKey: 'work-item-cost-read#task-1' },
   ]
 }
@@ -201,7 +203,7 @@ describe('checkAgentRunPartition', () => {
     const result = checkAgentRunPartition(team, healthyRows())
     expect(result.findings).toEqual([])
     expect(result.counts).toEqual({
-      rows: 15,
+      rows: 16,
       runs: 3,
       activeRuns: 1,
       finishedRuns: 2,
@@ -211,7 +213,7 @@ describe('checkAgentRunPartition', () => {
       revocations: 1,
       reports: 1,
       watermarks: 1,
-      settings: 6,
+      settings: 7,
       artifactStatuses: 0,
       dispatches: 0,
     })
@@ -351,7 +353,7 @@ describe('checkAgentRunPartition', () => {
     const result = checkAgentRunPartition(team, [...healthyRows(), dispatchRow, claimRow])
     expect(result.findings).toEqual([])
     expect(result.counts.dispatches).toBe(2)
-    expect(result.counts.rows).toBe(17)
+    expect(result.counts.rows).toBe(18)
   })
 
   test('accepts pull request artifact status and refresh rows, and checks them against their keys', () => {

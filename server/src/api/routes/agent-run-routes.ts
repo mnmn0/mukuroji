@@ -26,6 +26,11 @@ import {
   getWebProjectAgentPolicy,
   updateWebProjectAgentPolicy,
 } from './web-project-agent-policy-service'
+import {
+  WORK_ITEM_AGENT_COST_LIMIT_FORBIDDEN_CODE,
+  getWebWorkItemAgentCostLimit,
+  updateWebWorkItemAgentCostLimit,
+} from './web-work-item-agent-cost-limit-service'
 import { answerWebAgentRunReport } from './web-agent-run-answer-service'
 import {
   createWebAgentRunDispatch,
@@ -97,8 +102,11 @@ function toDispatchOptionsNotFound(error: unknown): unknown {
 function toAgentRunErrorResponse(c: Context, error: unknown): Response {
   if (error instanceof CognitoServiceError) return toCognitoDirectoryErrorResponse(c, error)
   if (error instanceof WorkspaceAccessError) return toWorkspaceAccessErrorResponse(c, error)
-  // The shared mapper does not know this route's own refusal, so it answers 403 here.
-  if (error instanceof ProjectDataError && error.code === 'ProjectAgentPolicyForbidden') {
+  // The shared mapper does not know these routes' own refusals, so it answers 403 here.
+  if (
+    error instanceof ProjectDataError &&
+    (error.code === 'ProjectAgentPolicyForbidden' || error.code === WORK_ITEM_AGENT_COST_LIMIT_FORBIDDEN_CODE)
+  ) {
     return c.json({ code: error.code, message: error.message }, 403)
   }
   if (error instanceof ProjectDataError || isTeamIssueNotFoundError(error)) return toProjectDataErrorResponse(c, error)
@@ -241,6 +249,37 @@ export function registerAgentRunRoutes(routeApp: Hono): void {
     try {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
       return c.json(await readWebWorkItemArtifactStatuses(principal, c.req.param('teamId'), c.req.param('workItemId')))
+    } catch (error) {
+      return toAgentRunErrorResponse(c, error)
+    }
+  })
+
+  routeApp.get('/api/teams/:teamId/work-items/:workItemId/agent-cost-limit', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      return c.json(await getWebWorkItemAgentCostLimit(
+        principal, c.req.param('teamId'), c.req.param('workItemId'), c.req.header('X-Correlation-Id')?.trim() || undefined,
+      ))
+    } catch (error) {
+      return toAgentRunErrorResponse(c, error)
+    }
+  })
+
+  routeApp.put('/api/teams/:teamId/work-items/:workItemId/agent-cost-limit', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      const body = await readJson(c.req)
+      return c.json(await updateWebWorkItemAgentCostLimit(
+        principal,
+        c.req.param('teamId'),
+        c.req.param('workItemId'),
+        body,
+        createRequestMutationContext(c, principal.directoryId, principal.actorId, principal.userKey, body),
+      ))
     } catch (error) {
       return toAgentRunErrorResponse(c, error)
     }

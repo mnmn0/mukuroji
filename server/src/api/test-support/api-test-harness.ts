@@ -1614,6 +1614,16 @@ function configureFakeProjectClients(
       /** Canonical owner Team when the test exercises duplicate Project IDs. */
       teamId?: string
     }>>
+    /**
+     * Members the fake Project member list returns, keyed by Project ID, instead of the default
+     * manager `demo@example.com`.
+     */
+    projectMembers?: Record<string, Array<{
+      /** Member key. */
+      id: string
+      /** Project role of the member. */
+      role: ProjectRole
+    }>>
     role?: ProjectRole
     /** Cognito current group membership fake が返す group 名です。 */
     cognitoUserGroups?: string[]
@@ -2456,28 +2466,38 @@ function configureFakeProjectClients(
       },
     }),
     projectDirectory: {
+      // The conditions are the ones `DynamoDbProjectDirectoryClient` builds, so a caller that commits
+      // these checks is tested against the archive condition it depends on; only the keys are the
+      // harness's own simpler form.
       async createActiveReferenceConditionChecks(directoryId, teamId, projectId) {
         if (projectId && !hasProjectAccess) {
           throw new ProjectDataError(404, 'ProjectNotFound', 'Project is unavailable.')
         }
-        return [
-          {
+        const checks: NonNullable<TransactWriteCommandInput['TransactItems']> = [{
+          ConditionCheck: {
+            TableName: 'DirectoryTable',
+            Key: { directoryId, entryKey: `TEAM#${teamId}` },
+            ConditionExpression: '#entryType = :entryType AND #teamId = :teamId AND attribute_not_exists(#archivedAt)',
+            ExpressionAttributeNames: { '#archivedAt': 'archivedAt', '#entryType': 'entryType', '#teamId': 'teamId' },
+            ExpressionAttributeValues: { ':entryType': 'team', ':teamId': teamId },
+          },
+        }]
+        // An empty Project ID counts as none here, as the refusal above reads it.
+        if (projectId) {
+          checks.push({
             ConditionCheck: {
               TableName: 'DirectoryTable',
-              Key: { directoryId, entryKey: `TEAM#${teamId}` },
-              ConditionExpression: 'attribute_exists(directoryId)',
+              Key: { directoryId, entryKey: `PROJECT#${projectId}` },
+              ConditionExpression:
+                '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND attribute_not_exists(#archivedAt)',
+              ExpressionAttributeNames: {
+                '#archivedAt': 'archivedAt', '#entryType': 'entryType', '#projectId': 'projectId', '#teamId': 'teamId',
+              },
+              ExpressionAttributeValues: { ':entryType': 'project', ':projectId': projectId, ':teamId': teamId },
             },
-          },
-          ...(projectId
-            ? [{
-                ConditionCheck: {
-                  TableName: 'DirectoryTable',
-                  Key: { directoryId, entryKey: `PROJECT#${projectId}` },
-                  ConditionExpression: 'attribute_exists(directoryId)',
-                },
-              }]
-            : []),
-        ]
+          })
+        }
+        return checks
       },
       async createProjectAccessConditionCheck(directoryId, projectId, memberKey) {
         if (!hasProjectAccess) return undefined
@@ -2653,6 +2673,16 @@ function configureFakeProjectClients(
       },
       async getProjectMembers(directoryId, projectId) {
         calls.memberReads.push({ directoryId, projectId })
+
+        const configuredMembers = options.projectMembers?.[projectId]
+        if (options.projectMembers) {
+          return {
+            projectId,
+            members: (configuredMembers ?? []).map((member) => ({
+              id: member.id, email: member.id, role: member.role, updatedAt: '2026-06-08T00:00:00.000Z',
+            })),
+          }
+        }
 
         return {
           projectId,

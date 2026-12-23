@@ -27,6 +27,7 @@ import { createConfiguredWeeklyReportReminderRevalidator } from '../app/composit
 import { createConfiguredPlanningMilestoneNotificationRevalidator } from '../app/composition/planning-milestone-notifications'
 import { createConfiguredGitHubPullRequestNotificationRevalidator } from '../app/composition/github-pull-request-notifications'
 import { createConfiguredChannelPostEnqueueDependencies } from '../app/composition/channel-post-enqueue'
+import { createConfiguredOrgStructureReader } from '../app/composition/org-structure-reader'
 
 const deletedFileCleanup = createDefaultDeletedFileCleanupDependencies()
 const workspaceSearchTableName = readOptionalEnvironment('WORKSPACE_SEARCH_TABLE_NAME')
@@ -41,6 +42,7 @@ const enterpriseIdentity: Pick<EnterpriseIdentityReadCapability, 'getSnapshot'> 
   enterpriseIdentityTableName
     ? new DynamoDbEnterpriseIdentityReadClient(enterpriseIdentityTableName)
     : undefined
+const orgStructure = createConfiguredOrgStructureReader(readOptionalEnvironment('PROJECT_DIRECTORY_TABLE_NAME'))
 
 const timesheetReminders = createConfiguredTimesheetReminderRevalidator(
   readOptionalEnvironment('ANALYTICS_TABLE_NAME'),
@@ -170,6 +172,7 @@ export async function handler(event: DynamoStreamEvent) {
     deletedFileCleanup,
     curatedContextSearch,
     enterpriseIdentity,
+    orgStructure,
     realtime,
     ...(timesheetReminders ? { timesheetReminders } : {}),
     ...(weeklyReportReminders ? { weeklyReportReminders } : {}),

@@ -14,6 +14,7 @@ import {
   type WeeklyReportReminderRevalidator,
 } from '../../modules/collaboration/adapter-in/events/collaboration-projection'
 import { DynamoDbEnterpriseIdentityReadClient } from '../../modules/enterprise-identity'
+import { DynamoDbProjectDirectoryClient } from '../../modules/directory'
 import { DynamoDbDocumentsClient } from '../../modules/documents/adapter-out/dynamodb/dynamo-db-documents-client'
 import { DynamoDbTriageClient } from '../../modules/triage'
 import { createApprovalNotificationReader } from '../../modules/files/adapter-out/dynamodb/approval-notification-reader'
@@ -62,6 +63,8 @@ export function createProductionNotificationDeliveryAuthorizer(
   const enterpriseIdentity = new DynamoDbEnterpriseIdentityReadClient(tables.identityTableName)
   const documents = new DynamoDbDocumentsClient({ autoCreateLocal: false })
   const triage = new DynamoDbTriageClient()
+  // Resolves OrgUnit-scoped Enterprise roles into Team scopes before the recipient recheck (ADR 0097).
+  const projectDirectory = new DynamoDbProjectDirectoryClient()
   const tenant = createProductionTenantAvailability()
   return async (delivery) => {
     if (!await tenant.isActive(delivery.workspaceId)) return false
@@ -77,7 +80,8 @@ export function createProductionNotificationDeliveryAuthorizer(
     // The repository may have been unlinked or moved to another Team since the notification was saved.
     if (!(await readGitHubPullRequestNotificationFence(event, tables.githubPullRequests, { checkSnapshot: false })).current) return false
     return authorizeNotificationDelivery(event, delivery.memberKey, enterpriseIdentity, createNotificationDeliveryAuthorizationCache(),
-    (request) => documents.get(request), (workspaceId, teamId, entryId) => triage.getEntry(workspaceId, teamId, entryId), readApproval)
+    (request) => documents.get(request), (workspaceId, teamId, entryId) => triage.getEntry(workspaceId, teamId, entryId), readApproval,
+    projectDirectory)
   }
 }
 
