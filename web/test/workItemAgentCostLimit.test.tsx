@@ -300,6 +300,30 @@ describe('Work Item AI cost limit block', () => {
     expect(renderBlock(workItemAgentCostLimitManagerLimitedFixture, '40', { kind: 'error' })).toContain(t('agentSettings.workItemCostLimit.saveError'))
   })
 
+  test('keeps saying that the outcome is unknown when a resend is refused, with the reason', () => {
+    const pending = createWorkItemAgentCostLimitChange(60_000_000, { revision: 1, workItemGeneration })
+    const unknown = t('agentSettings.workItemCostLimit.pendingLimit').replace('{limit}', '$60.00')
+    for (const [kind, reason, settledMessage] of [
+      ['forbidden', t('agentSettings.workItemCostLimit.pendingForbidden'), t('agentSettings.workItemCostLimit.forbidden')],
+      ['not-found', t('agentSettings.workItemCostLimit.pendingNotFound'), t('agentSettings.workItemCostLimit.notFound')],
+      ['scope-archived', t('agentSettings.workItemCostLimit.pendingScopeArchived'), t('agentSettings.workItemCostLimit.scopeArchived')],
+    ] as const) {
+      const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind }, 'en', { pending })
+      expect(html).toContain(`${unknown} ${reason}`)
+      expect(html).not.toContain(settledMessage)
+      expect(html).toContain(t('agentSettings.workItemCostLimit.confirmSave'))
+      expect(html).toContain(t('agentSettings.workItemCostLimit.discardPending'))
+      expect(html).not.toContain('<input')
+    }
+    // The archive that refused the resend also fails the read, which is not reported a second time.
+    const archived = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind: 'scope-archived' }, 'en', { loadFailure: 'scope-archived', pending })
+    expect(archived.match(/role="alert"/gu)).toHaveLength(1)
+    expect(archived).not.toContain(t('agentSettings.workItemCostLimit.retry'))
+    // A read that failed for another reason is.
+    expect(renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind: 'scope-archived' }, 'en', { loadFailure: 'failed', pending }))
+      .toContain(t('agentSettings.workItemCostLimit.loadError'))
+  })
+
   test('says that a save was applied to a Work Item that was deleted since', () => {
     const html = renderBlock(workItemAgentCostLimitManagerLimitedFixture, '', { kind: 'saved-to-replaced' })
     expect(html).toContain(t('agentSettings.workItemCostLimit.savedToReplaced'))

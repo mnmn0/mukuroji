@@ -580,6 +580,18 @@ type AgentCostLimitMock = {
   teamLimitMicroUsd?: number
   /** Drops the answer to the next save, `before` it commits or `after`. */
   loseNextSave?: 'before' | 'after'
+  /** Refusal of every read and save, made before a save's key is looked up. */
+  refusal?: {
+    /** HTTP status. */
+    status: number
+    /** Response body. */
+    json: {
+      /** Error code. */
+      code: string
+      /** Error message. */
+      message: string
+    }
+  }
   /** Saves received, in order. */
   readonly saves: {
     /** Request body. */
@@ -611,6 +623,10 @@ async function mockAgentCostLimit(page: Page, initial: Partial<AgentCostLimitMoc
       const body: UpdateWorkItemAgentCostLimitRequest = route.request().postDataJSON()
       const key = route.request().headers()['idempotency-key'] ?? ''
       mock.saves.push({ body, key })
+      if (mock.refusal) {
+        await route.fulfill(mock.refusal)
+        return
+      }
       const lost = mock.loseNextSave
       delete mock.loseNextSave
       if (lost === 'before') {
@@ -645,7 +661,11 @@ async function mockAgentCostLimit(page: Page, initial: Partial<AgentCostLimitMoc
         return
       }
     }
-    const { ownLimitMicroUsd, revision, teamLimitMicroUsd } = mock
+    const { ownLimitMicroUsd, refusal, revision, teamLimitMicroUsd } = mock
+    if (refusal) {
+      await route.fulfill(refusal)
+      return
+    }
     await route.fulfill({
       json: {
         workItemId: id,
@@ -11928,6 +11948,36 @@ test.describe('authenticated task page', () => {
     await expect(costLimit.getByRole('button')).toHaveText(['Team の上限に戻す'])
     expect(mock.saves).toHaveLength(2)
     expect(mock.saves[1]).toEqual(mock.saves[0])
+  })
+
+  for (const { title, refusal, reason } of [
+    { title: '権限がなく', refusal: { status: 403, json: { code: 'WorkItemAgentCostLimitForbidden', message: 'Forbidden.' } }, reason: '上限を変える権限がいまはないため、まだ確かめられません。' },
+    { title: 'Work Item が見つからず', refusal: { status: 404, json: { code: 'not_found', message: 'Work Item was not found.' } }, reason: '削除されたか、見られなくなったため、まだ確かめられません。' },
+    { title: 'アーカイブされていて', refusal: { status: 404, json: { code: 'TeamNotFound', message: 'Team was not found.' } }, reason: 'アーカイブされたため、まだ確かめられません。' },
+  ]) test(`Issue #935: 応答を失った保存は、${title}確かめられなくても持ち続け、断られなくなってから確かめられる`, async ({ page }) => {
+    const mock = await mockAgentCostLimit(page, { loseNextSave: 'after' })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const unknown = costLimit.getByRole('alert').filter({ hasText: '保存の結果を受け取れませんでした。' })
+    await costLimit.getByLabel('この Work Item だけの上限(USD)').fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(unknown).toBeVisible()
+    mock.refusal = refusal
+    await costLimit.getByRole('button', { name: '保存を確かめる' }).click()
+
+    await expect(unknown).toContainText(reason)
+    await expect(costLimit.getByRole('button', { name: '確かめずに編集し直す' })).toBeEnabled()
+    await expect(costLimit.getByRole('textbox')).toHaveCount(0)
+    delete mock.refusal
+    await costLimit.getByRole('button', { name: '保存を確かめる' }).click()
+
+    await expect(costLimit.getByRole('status')).toHaveText('AI 費用の上限を保存しました。')
+    await expect(costLimit.getByRole('alert')).toHaveCount(0)
+    await expect(costLimit.getByLabel('この Work Item だけの上限(USD)')).toHaveValue('60')
+    expect(mock.saves).toHaveLength(3)
+    expect(mock.saves[1]).toEqual(mock.saves[0])
+    expect(mock.saves[2]).toEqual(mock.saves[0])
   })
 
   test('Issue #935: 応答を失った保存を確かめずに編集し直すと、表示中の状態から新しい保存を送る', async ({ page }) => {

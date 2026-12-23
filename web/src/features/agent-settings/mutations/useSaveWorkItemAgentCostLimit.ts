@@ -90,19 +90,19 @@ export type WorkItemAgentCostLimitSave = {
   /** Outcome of the latest save, if any. */
   feedback?: WorkItemAgentCostLimitSaveFeedback
   /**
-   * The save whose outcome is unknown, because it failed in a way that may have reached the server. No
-   * other save starts until it is confirmed or discarded.
+   * The save whose outcome is unknown, because it failed in a way that may have reached the server and no
+   * resend settled it. No other save starts until it is confirmed or discarded.
    */
   pending?: UpdateWorkItemAgentCostLimitRequest
   /** Clears the outcome after the manager edits again. */
   clearFeedback: () => void
-  /** Saves the limit and resolves with its outcome, or undefined when a save is in flight or pending. */
-  save: (request: UpdateWorkItemAgentCostLimitRequest) => Promise<WorkItemAgentCostLimitSaveFeedback | undefined>
+  /** Saves the limit and resolves with what it leaves, or undefined when a save is in flight or pending. */
+  save: (request: UpdateWorkItemAgentCostLimitRequest) => Promise<WorkItemAgentCostLimitSaveResult | undefined>
   /**
-   * Sends the pending save again exactly as it was, with its Idempotency-Key, and resolves with its
-   * outcome, or undefined when there is nothing to send.
+   * Sends the pending save again exactly as it was, with its Idempotency-Key, and resolves with what it
+   * leaves, or undefined when there is nothing to send.
    */
-  confirmPending: () => Promise<WorkItemAgentCostLimitSaveFeedback | undefined>
+  confirmPending: () => Promise<WorkItemAgentCostLimitSaveResult | undefined>
   /** Forgets the pending save and its Idempotency-Key without learning whether it committed. */
   discardPending: () => void
 }
@@ -181,12 +181,27 @@ export function readWorkItemAgentCostLimitSaved(
 }
 
 /**
+ * Tells whether the refusal of a resend also settles the save sent before it. The server reads the
+ * receipt of that save before it answers a `409`, and a `400` refuses the same body on every send. A
+ * `403` or a `404`, which also names an archived Team or Project, may be answered before the receipt
+ * counts, and any other failure, such as an expired session, never reaches it, so neither tells whether
+ * the save before committed (ADR 0149).
+ *
+ * @param error - Failure of the resend.
+ * @returns Whether the save is known not to have committed.
+ */
+function settlesResentWorkItemAgentCostLimitSave(error: unknown): boolean {
+  return error instanceof AgentSettingsApiError && (error.status === 409 || error.status === 400)
+}
+
+/**
  * Sends one save of a Work Item's AI cost limit and tells what is known afterwards. Whatever the
  * outcome, the limit on display is read again before the outcome is reported (ADR 0149).
  *
  * A first send leaves the save pending when it failed in a way that may have reached the server. A
- * resend settles it with an answer to the save, a commit or a refusal; any other failure, such as an
- * expired session, says nothing about the send before, so the save stays pending.
+ * resend settles it with a commit or with a refusal made after the server looked for the earlier commit
+ * (see {@link settlesResentWorkItemAgentCostLimitSave}); after any other failure the save stays pending,
+ * and the feedback tells why it could not be confirmed.
  *
  * @param attempt - The save, with the Idempotency-Key its resends share.
  * @param target - Access token, Work Item, and how to read the limit on display again.
@@ -213,7 +228,8 @@ export async function sendWorkItemAgentCostLimitSave(
       () => getWorkItemAgentCostLimit(accessToken, teamId, workItemId),
       refusedForArchive,
     )
-    const unsettled = resent ? feedback.kind === 'error' : shouldRetainAgentSettingsSaveContext(error)
+    // The status decides, not the feedback: a `409` that a read explains with an archive still settles the save.
+    const unsettled = resent ? !settlesResentWorkItemAgentCostLimitSave(error) : shouldRetainAgentSettingsSaveContext(error)
     result = unsettled ? { feedback, pending: attempt } : { feedback }
   }
   await refreshLimit()
@@ -239,12 +255,12 @@ export function useSaveWorkItemAgentCostLimit(options: UseSaveWorkItemAgentCostL
    *
    * @param attempt - The save to send.
    * @param resent - Whether it is the pending save.
-   * @returns Outcome of the save, or undefined when another one is in flight.
+   * @returns What the save leaves, or undefined when another one is in flight.
    */
   const send = async (
     attempt: WorkItemAgentCostLimitSaveAttempt,
     resent: boolean,
-  ): Promise<WorkItemAgentCostLimitSaveFeedback | undefined> => {
+  ): Promise<WorkItemAgentCostLimitSaveResult | undefined> => {
     if (savingRef.current) return undefined
     savingRef.current = true
     setIsSaving(true)
@@ -254,7 +270,7 @@ export function useSaveWorkItemAgentCostLimit(options: UseSaveWorkItemAgentCostL
       const result = await sendWorkItemAgentCostLimitSave(attempt, options, { resent, refusedForArchive })
       setPending(result.pending)
       setFeedback(result.feedback)
-      return result.feedback
+      return result
     } finally {
       savingRef.current = false
       setIsSaving(false)

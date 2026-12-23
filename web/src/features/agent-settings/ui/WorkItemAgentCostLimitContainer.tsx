@@ -10,7 +10,7 @@ import { formatWorkItemCostLimitInput } from '../model/workItemCostLimitInput'
 import {
   keepsWorkItemAgentCostLimitDraft,
   useSaveWorkItemAgentCostLimit,
-  type WorkItemAgentCostLimitSaveFeedback,
+  type WorkItemAgentCostLimitSaveResult,
 } from '../mutations/useSaveWorkItemAgentCostLimit'
 import {
   readWorkItemAgentCostLimitLoadFailure,
@@ -64,15 +64,15 @@ export function WorkItemAgentCostLimitContainer({
   const request = base && createWorkItemAgentCostLimitRequest(draft, base)
 
   /**
-   * Waits for a save and, unless it failed for a reason the manager can retry as typed, starts the next
-   * edit from the state read again. The amount cannot be edited while the save is in flight, so no newer
-   * edit is discarded here.
+   * Waits for a save and, unless it stays pending or failed for a reason the manager can retry as typed,
+   * starts the next edit from the state read again. The amount cannot be edited while the save is in
+   * flight, so no newer edit is discarded here.
    *
-   * @param saved - Outcome of the save, or of the pending save sent again.
+   * @param saved - What the save leaves, or that of the pending save sent again.
    */
-  const finish = (saved: Promise<WorkItemAgentCostLimitSaveFeedback | undefined>) => {
-    void saved.then((outcome) => {
-      if (outcome && !keepsWorkItemAgentCostLimitDraft(outcome)) setDraftState(undefined)
+  const finish = (saved: Promise<WorkItemAgentCostLimitSaveResult | undefined>) => {
+    void saved.then((result) => {
+      if (result && !result.pending && !keepsWorkItemAgentCostLimitDraft(result.feedback)) setDraftState(undefined)
     })
   }
 

@@ -29,7 +29,7 @@ export type WorkItemAgentCostLimitBlockProps = {
   pending?: UpdateWorkItemAgentCostLimitRequest
   /** Whether a save is in flight. */
   isSaving: boolean
-  /** Outcome of the latest save. */
+  /** Outcome of the latest save; beside a pending save, why it could not be confirmed. */
   feedback?: WorkItemAgentCostLimitSaveFeedback
   /** Replaces the typed amount. */
   onDraftChange: (draft: string) => void
@@ -57,6 +57,16 @@ const feedbackMessageKeys = {
   'scope-archived': 'agentSettings.workItemCostLimit.scopeArchived',
   error: 'agentSettings.workItemCostLimit.saveError',
 } as const satisfies Record<Exclude<WorkItemAgentCostLimitSaveFeedback['kind'], 'conflict' | 'invalid'>, MessageKey>
+
+/**
+ * Why a pending save could not be confirmed, for each refusal that does not tell whether it committed. It
+ * follows the message that the result is still unknown.
+ */
+const pendingRefusalMessageKeys: Partial<Record<WorkItemAgentCostLimitSaveFeedback['kind'], MessageKey>> = {
+  forbidden: 'agentSettings.workItemCostLimit.pendingForbidden',
+  'not-found': 'agentSettings.workItemCostLimit.pendingNotFound',
+  'scope-archived': 'agentSettings.workItemCostLimit.pendingScopeArchived',
+}
 
 /**
  * Shows whether agents are stopped on a Work Item by its AI cost limit, the spent cost against the
@@ -107,8 +117,9 @@ export function WorkItemAgentCostLimitBlock({
   // A save the archive cancelled at commit answers like any other conflict. The reload that follows it
   // usually names the archive, but when that reload fails otherwise, only a later read finds it.
   const refusedForArchive = feedback?.kind === 'scope-archived' || (feedback?.kind === 'conflict' && waitsForRestore)
-  // The refusal of the save already tells the manager to wait for the restore.
-  const loadError = loadFailure && !(waitsForRestore && refusedForArchive) ? (
+  // The refusal of the save, a pending one too, already tells the manager to wait for the restore.
+  const refusalExplainsLoadFailure = refusedForArchive && (waitsForRestore || (pending && loadFailure === 'scope-archived'))
+  const loadError = loadFailure && !refusalExplainsLoadFailure ? (
     <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">
       <span>
         {t(waitsForRestore
@@ -130,9 +141,16 @@ export function WorkItemAgentCostLimitBlock({
   const inputId = `${idPrefix}-limit`
   const helpId = `${idPrefix}-help`
   const errorId = `${idPrefix}-error`
+  const pendingRefusalKey = feedback && pendingRefusalMessageKeys[feedback.kind]
+  const pendingMessage = pending && [
+    pending.limitMicroUsd === null
+      ? t('agentSettings.workItemCostLimit.pendingRemoval')
+      : t('agentSettings.workItemCostLimit.pendingLimit').replace('{limit}', formatUsd(pending.limitMicroUsd)),
+    ...(pendingRefusalKey ? [t(pendingRefusalKey)] : []),
+  ].join(' ')
   const feedbackMessage = !feedback
     ? undefined
-    : refusedForArchive
+    : pendingMessage ?? (refusedForArchive
       ? t(feedbackMessageKeys['scope-archived'])
       : feedback.kind === 'conflict'
         // Until a read after the refusal succeeds, the values shown may predate it.
@@ -143,11 +161,7 @@ export function WorkItemAgentCostLimitBlock({
             : 'agentSettings.workItemCostLimit.conflict')
         : feedback.kind === 'invalid'
           ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
-          : feedback.kind === 'error' && pending
-            ? pending.limitMicroUsd === null
-              ? t('agentSettings.workItemCostLimit.pendingRemoval')
-              : t('agentSettings.workItemCostLimit.pendingLimit').replace('{limit}', formatUsd(pending.limitMicroUsd))
-            : t(feedbackMessageKeys[feedback.kind])
+          : t(feedbackMessageKeys[feedback.kind]))
   const committed = feedback?.kind === 'saved' || feedback?.kind === 'saved-to-replaced' || feedback?.kind === 'saved-then-changed'
 
   return (

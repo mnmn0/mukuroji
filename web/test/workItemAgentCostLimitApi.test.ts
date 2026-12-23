@@ -255,7 +255,7 @@ describe('Work Item AI cost limit API', () => {
     // The display is read again after every outcome, by the query itself.
     expect(refreshes).toBe(4)
 
-    // A refusal settles the save, whether it answers the first send or a resend.
+    // A conflict settles the save, whether it answers the first send or a resend.
     for (const resent of [false, true]) {
       installAnswers(conflict, shown)
       expect(await send(resent)).toEqual({ feedback: { kind: 'conflict', setsLimit: true } })
@@ -264,6 +264,62 @@ describe('Work Item AI cost limit API', () => {
     installAnswers(expired)
     expect(await send(false)).toEqual({ feedback: { kind: 'error' } })
     expect(refreshes).toBe(7)
+  })
+
+  test('keeps a resent save pending when its refusal does not tell whether the first send committed', async () => {
+    const attempt = {
+      request: { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 },
+      context: mutationContext,
+    }
+    /**
+     * Sends the save once and returns what it leaves.
+     *
+     * @param resent - Whether it was sent before.
+     * @param refusedForArchive - Whether the send before it was refused for the archive.
+     * @returns The outcome, with the save while it stays pending.
+     */
+    const send = (resent: boolean, refusedForArchive = false) => sendWorkItemAgentCostLimitSave(attempt, {
+      accessToken: 'token',
+      /** Leaves the display as it is. */
+      refreshLimit: async () => undefined,
+      teamId: 'team-platform',
+      workItemId: 'work-item-42',
+    }, { refusedForArchive, resent })
+    const forbidden = [{ code: 'WorkItemAgentCostLimitForbidden', message: 'Forbidden.' }, 403] as const
+    const notFound = [{ code: 'not_found', message: 'Work Item was not found.' }, 404] as const
+    const archived = [{ code: 'ProjectNotFound', message: 'Project was not found.' }, 404] as const
+    const conflict = [{ code: 'conflict', message: 'The Work Item changed during the save.' }, 409] as const
+    const invalid = [{ code: 'validation_failed', message: 'limitMicroUsd is not valid.' }, 400] as const
+    const shown = [workItemAgentCostLimitOwnLimitFixture, 200] as const
+
+    // The server answers these before the receipt of the first send, so that send may have committed.
+    for (const { answers, feedback } of [
+      { answers: [forbidden, shown], feedback: { kind: 'forbidden' } },
+      { answers: [notFound, notFound], feedback: { kind: 'not-found' } },
+      { answers: [archived], feedback: { kind: 'scope-archived' } },
+      // The read after the refusal finds the archive that took the grant away.
+      { answers: [forbidden, archived], feedback: { kind: 'scope-archived' } },
+    ] as const) {
+      installAnswers(...answers)
+      expect(await send(true)).toEqual({ feedback, pending: attempt })
+      // The same refusal of a first send means that nothing was saved.
+      installAnswers(...answers)
+      expect(await send(false)).toEqual({ feedback })
+    }
+    // Once an archive refused the resend, a Work Item no longer visible is the same archive, still unsettled.
+    installAnswers(notFound)
+    expect(await send(true, true)).toEqual({ feedback: { kind: 'scope-archived' }, pending: attempt })
+    // After the restore, the same send learns the outcome.
+    installAnswers(shown)
+    expect(await send(true, true)).toEqual({ feedback: { kind: 'saved' } })
+
+    // These come after the receipt, or refuse the body on every send, so the first send saved nothing.
+    installAnswers(conflict, shown)
+    expect(await send(true)).toEqual({ feedback: { kind: 'conflict', setsLimit: true } })
+    installAnswers(conflict, archived)
+    expect(await send(true)).toEqual({ feedback: { kind: 'scope-archived' } })
+    installAnswers(invalid)
+    expect(await send(true)).toEqual({ feedback: { kind: 'invalid', message: 'limitMicroUsd is not valid.' } })
   })
 
   test('finds the archive behind a refusal with the token of the save, whatever the display shows', async () => {
