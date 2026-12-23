@@ -47,10 +47,14 @@ export function WorkItemAgentCostLimitContainer({
   workItemId,
 }: WorkItemAgentCostLimitContainerProps) {
   const [draft, setDraft] = useState<WorkItemAgentCostLimitDraft>()
+  // Amount in the input when the latest save started; read only while that save is in flight.
+  const [heldValue, setHeldValue] = useState('')
   const query = useWorkItemAgentCostLimit(accessToken, teamId, workItemId)
   const saving = useSaveWorkItemAgentCostLimit({ accessToken, refreshLimit: query.refresh, teamId, workItemId })
   const state = query.data
-  const { base, canSave, draftDiscarded, request, value } = readWorkItemAgentCostLimitEdit(draft, state, saving.isSaving)
+  const { base, canSave, draftDiscarded, request, value } = readWorkItemAgentCostLimitEdit(
+    draft, state, saving.isSaving ? heldValue : undefined,
+  )
 
   /**
    * Waits for a save and, unless it stays pending or failed for a reason the manager can retry as typed,
@@ -92,15 +96,18 @@ export function WorkItemAgentCostLimitContainer({
       }}
       onReset={() => {
         if (!base) return
-        // A save in flight shows the typed amount, so one that was dropped must not come back with it.
+        // The manager was already told of a dropped amount, so it must not be reported again after this save.
         if (draftDiscarded) setDraft(undefined)
+        setHeldValue(value)
         finish(saving.save(createWorkItemAgentCostLimitChange(null, base)))
       }}
       onRetry={() => {
         void query.refresh()
       }}
       onSave={() => {
-        if (request) finish(saving.save(request))
+        if (!request) return
+        setHeldValue(value)
+        finish(saving.save(request))
       }}
       pending={saving.pending}
       workItemReplaced={state !== undefined && !isWorkItemAgentCostLimitOfGeneration(displayedWorkItem, state)}

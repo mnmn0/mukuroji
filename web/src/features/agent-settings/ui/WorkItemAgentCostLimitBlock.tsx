@@ -11,7 +11,8 @@ export type WorkItemAgentCostLimitBlockProps = {
   display?: WorkItemAgentCostLimitDisplay
   /**
    * Why the latest read failed, if it did; shown over values read earlier too. A retry action is offered
-   * except beside the editor of a Work Item whose Team or Project is archived, which no retry can read.
+   * except when the Team or Project is archived, which no retry can read, and the editor or an unsettled
+   * save is the way on after the restore.
    */
   loadFailure?: WorkItemAgentCostLimitLoadFailure
   /** Display locale. */
@@ -141,16 +142,20 @@ export function WorkItemAgentCostLimitBlock({
   const refusedForArchive = feedback?.kind === 'scope-archived' || (feedback?.kind === 'conflict' && waitsForRestore)
   // The refusal of the save, a pending one too, already tells the manager to wait for the restore.
   const refusalExplainsLoadFailure = refusedForArchive && (waitsForRestore || (pending && loadFailure === 'scope-archived'))
+  // Until its outcome is known, a save, or the way to confirm it, is lost with a reload of the page.
+  const unsettled = pending !== undefined || isSaving
   const loadError = loadFailure && !refusalExplainsLoadFailure ? (
     <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">
       <span>
         {t(waitsForRestore
           ? 'agentSettings.workItemCostLimit.loadScopeArchivedEditor'
           : loadFailure === 'scope-archived'
-            ? 'agentSettings.workItemCostLimit.loadScopeArchived'
+            ? unsettled
+              ? 'agentSettings.workItemCostLimit.loadScopeArchivedUnsettled'
+              : 'agentSettings.workItemCostLimit.loadScopeArchived'
             : 'agentSettings.workItemCostLimit.loadError')}
       </span>
-      {waitsForRestore ? null : (
+      {waitsForRestore || (unsettled && loadFailure === 'scope-archived') ? null : (
         <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRetry} type="button">
           {t('agentSettings.workItemCostLimit.retry')}
         </button>
@@ -235,8 +240,7 @@ export function WorkItemAgentCostLimitBlock({
 
       {workItemReplaced ? (
         <p className="text-xs font-semibold leading-5 text-[var(--workbench-text)]" data-testid="work-item-agent-cost-limit-replaced">
-          {/* A reload would lose the save that is still to be settled. */}
-          {t(pending || isSaving
+          {t(unsettled
             ? 'agentSettings.workItemCostLimit.workItemReplacedUnsettled'
             : 'agentSettings.workItemCostLimit.workItemReplaced')}
         </p>

@@ -27,6 +27,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.title': 'AI 費用の上限',
   'agentSettings.workItemCostLimit.loadError': 'AI 費用の上限を読み込めませんでした。',
   'agentSettings.workItemCostLimit.loadScopeArchived': 'この Work Item の Project または Team がアーカイブされたため、AI 費用の上限を読み込めません。アーカイブから復元したあとに再読み込みしてください。',
+  'agentSettings.workItemCostLimit.loadScopeArchivedUnsettled': 'この Work Item の Project または Team がアーカイブされたため、最新の AI 費用の上限を読み込めません。保存の結果が分かるまで、ページを再読み込みしないでください。「保存を確かめる」が表示されているときは、アーカイブから復元したあとに押してください。',
   'agentSettings.workItemCostLimit.loadScopeArchivedEditor': 'この Work Item の Project または Team がアーカイブされたため、最新の AI 費用の上限を読み込めません。入力した額は残るので、アーカイブから復元したあとに上限を保存してください。',
   'agentSettings.workItemCostLimit.retry': 'AI 費用の上限を再読み込み',
   'agentSettings.workItemCostLimit.limited': 'AI 費用が上限に届いたため、agent はこの Work Item に着手・再開・引き継ぎできません。',

@@ -158,23 +158,24 @@ export type WorkItemAgentCostLimitEdit = {
 /**
  * Decides what the editor holds. An amount typed for a Work Item that was deleted and created again under
  * the same ID is dropped, since a save from its base is always refused; the next edit starts from the
- * limit of the Work Item there is now. A save in flight keeps its amount until it is reported.
+ * limit of the Work Item there is now. A save in flight, a removal too, keeps the amount shown when it
+ * started until it is reported, so a read that lands meanwhile never shows another Work Item's limit there.
  *
  * @param draft - The amount typed, if any.
  * @param state - The AI cost limit as last read, if it was.
- * @param isSaving - Whether a save is in flight.
+ * @param heldValue - Amount shown when the save in flight started, or undefined when none is in flight.
  * @returns What the editor holds.
  */
 export function readWorkItemAgentCostLimitEdit(
   draft: WorkItemAgentCostLimitDraft | undefined,
   state: WorkItemAgentCostLimitResponse | undefined,
-  isSaving: boolean,
+  heldValue: string | undefined,
 ): WorkItemAgentCostLimitEdit {
-  const draftDiscarded = draft !== undefined && state !== undefined && !isSaving
+  const draftDiscarded = draft !== undefined && state !== undefined && heldValue === undefined
     && !isWorkItemAgentCostLimitOfGeneration(draft.base.workItemGeneration, state)
   const kept = draftDiscarded ? undefined : draft
   const ownLimitMicroUsd = state?.amounts?.workItemLimitMicroUsd
-  const value = kept?.value ?? (ownLimitMicroUsd === undefined ? '' : formatWorkItemCostLimitInput(ownLimitMicroUsd))
+  const value = heldValue ?? kept?.value ?? (ownLimitMicroUsd === undefined ? '' : formatWorkItemCostLimitInput(ownLimitMicroUsd))
   const base = kept?.base ?? state
   const request = base && createWorkItemAgentCostLimitRequest(value, base)
   return { value, base, request, canSave: request !== undefined && request.limitMicroUsd !== ownLimitMicroUsd, draftDiscarded }

@@ -220,6 +220,28 @@ export const ManagerConfirmsSaveWhileArchived: Story = {
   },
 }
 
+/** A read found the archive while a save waits to be confirmed, so the manager is not told to reload. */
+export const ManagerConfirmsSaveAfterArchivedRead: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '60',
+    feedback: { kind: 'error' },
+    loadFailure: 'scope-archived',
+    pending: {
+      expectedRevision: 1,
+      expectedWorkItemGeneration: workItemAgentCostLimitOwnLimitFixture.workItemGeneration,
+      limitMicroUsd: 60_000_000,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/Do not reload the page until the result of the save is known/)).toBeVisible()
+    await expect(canvas.queryByRole('button', { name: 'Load the AI cost limit again' })).toBeNull()
+    await expect(canvas.getByRole('button', { name: 'Confirm save' })).toBeEnabled()
+    await expect(canvas.getByRole('button', { name: 'Discard and edit again' })).toBeEnabled()
+  },
+}
+
 /** The server refused the resend as invalid, which does not tell whether the first send committed either. */
 export const ManagerConfirmsSaveRefusedAsInvalid: Story = {
   args: {

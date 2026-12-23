@@ -9075,6 +9075,66 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     }
   })
 
+  test('returns no amount of a Work Item created again between the authorization and the read of the limit', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    const readLimit = store.getWorkItemCostLimit.bind(store)
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    await saveLimit(
+      workspaceId, 'core-team', 'task-1',
+      { expectedRevision: 0, expectedWorkItemGeneration: workItemGeneration, limitMicroUsd: 3_000_000 },
+      'other@example.com', new Date(), 'successor-save', [],
+    )
+    /** Replaces or moves the Work Item just before the row is read; does nothing until a read sets it. */
+    let change = () => {}
+    /**
+     * Applies the change, and then reads the row, as if the change committed after the authorization.
+     *
+     * @param args - Scope of the row.
+     * @returns The row.
+     */
+    store.getWorkItemCostLimit = async (...args: Parameters<typeof readLimit>) => {
+      change()
+      return await readLimit(...args)
+    }
+    /**
+     * Reads the limit while the Work Item changes from the first one, in Refero, to the given one.
+     *
+     * @param key - Key of the Work Item there is afterwards, or undefined when it is still the first one.
+     * @param projectId - Project it is in.
+     * @returns Status and body of the answer.
+     */
+    const readDuring = async (key: string | undefined, projectId: string) => {
+      projectOptions.detailKeys = {}
+      projectOptions.detailAssignedProjectIds = { 'task-1': 'refero' }
+      change = () => {
+        projectOptions.detailKeys = key === undefined ? {} : { 'task-1': key }
+        projectOptions.detailAssignedProjectIds = { 'task-1': projectId }
+      }
+      const response = await app.request(url, { headers })
+      return { status: response.status, body: await response.text() }
+    }
+
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const unchanged = await readDuring(undefined, 'refero')
+    expect(unchanged.status).toBe(200)
+    expect(unchanged.body).toContain('"workItemLimitMicroUsd":3000000')
+
+    // The caller manages only the deleted Work Item's Project, and cannot see its successor.
+    const hidden = await readDuring('CORE-2', 'secret')
+    expect(hidden.status).toBe(404)
+    expect(hidden.body).not.toContain('3000000')
+
+    // They may see the successor without managing it, or manage it as well; or the Work Item only moved.
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }, { projectId: 'secret', role: 'viewer' }]
+    for (const [key, projectId] of [['CORE-2', 'secret'], ['CORE-2', 'refero'], [undefined, 'secret']] as const) {
+      const refused = await readDuring(key, projectId)
+      expect(refused.status).toBe(503)
+      expect(refused.body).toContain('temporarily_unavailable')
+      expect(refused.body).not.toContain('3000000')
+    }
+  })
+
   test('names an archived Team in the refusal of the read, so the Web does not offer a reload', async () => {
     await configureLimitedWorkItem(1_000_000, 5_000_000, 'admin')
     // An archived Team is left out of the active directory, like one that never existed.

@@ -442,23 +442,40 @@ describe('Work Item AI cost limit typed for a Work Item created again', () => {
 
   test('keeps the amount and what it was started from while the Work Item is the same', () => {
     const later = { ...workItemAgentCostLimitOwnLimitFixture, revision: revision + 1 }
-    expect(readWorkItemAgentCostLimitEdit(draft, later, false)).toEqual({
+    expect(readWorkItemAgentCostLimitEdit(draft, later, undefined)).toEqual({
       value: '60', base: draft.base, request: createWorkItemAgentCostLimitChange(60_000_000, draft.base), canSave: true, draftDiscarded: false,
     })
   })
 
   test('drops the amount instead of saving it from the earlier Work Item, and starts the next edit from the new one', () => {
-    const edit = readWorkItemAgentCostLimitEdit(draft, successor, false)
+    const edit = readWorkItemAgentCostLimitEdit(draft, successor, undefined)
     expect(edit).toMatchObject({ value: '50', canSave: false, draftDiscarded: true })
     expect(edit.base?.workItemGeneration).toEqual(successor.workItemGeneration)
     const retyped = { base: { revision: successor.revision, workItemGeneration: successor.workItemGeneration }, value: '60' }
-    expect(readWorkItemAgentCostLimitEdit(retyped, successor, false)).toMatchObject({
+    expect(readWorkItemAgentCostLimitEdit(retyped, successor, undefined)).toMatchObject({
       request: createWorkItemAgentCostLimitChange(60_000_000, retyped.base), canSave: true, draftDiscarded: false,
     })
   })
 
   test('holds the amount of a save in flight', () => {
-    expect(readWorkItemAgentCostLimitEdit(draft, successor, true)).toMatchObject({ value: '60', base: draft.base, draftDiscarded: false })
+    expect(readWorkItemAgentCostLimitEdit(draft, successor, '60')).toMatchObject({ value: '60', base: draft.base, draftDiscarded: false })
+  })
+
+  test('holds the amount shown when a return to the Team limit started, not the limit of the Work Item read meanwhile', () => {
+    const successorLimit = { ...successor, amounts: { ...successor.amounts, workItemLimitMicroUsd: 80_000_000 } }
+    const started = readWorkItemAgentCostLimitEdit(undefined, workItemAgentCostLimitOwnLimitFixture, undefined).value
+    const { draftDiscarded, value } = readWorkItemAgentCostLimitEdit(undefined, successorLimit, started)
+    expect({ draftDiscarded, value }).toEqual({ draftDiscarded: false, value: '50' })
+    const saving = renderBlock(successorLimit, value, undefined, 'en', { isSaving: true, workItemReplaced: true })
+    expect(saving).toMatch(/<input[^>]*readOnly=""[^>]*value="50"/u)
+    expect(saving).not.toContain('80')
+    expect(saving).toContain(t('agentSettings.workItemCostLimit.workItemReplacedUnsettled'))
+    // Without an answer the removal stays to be confirmed or discarded, whichever Work Item was read.
+    const pending = createWorkItemAgentCostLimitChange(null, { revision, workItemGeneration: typedFor })
+    const unknown = renderBlock(successorLimit, value, { kind: 'error' }, 'en', { pending, workItemReplaced: true })
+    expect(unknown).toContain(t('agentSettings.workItemCostLimit.confirmSave'))
+    expect(unknown).toContain(t('agentSettings.workItemCostLimit.discardPending'))
+    expect(unknown).not.toContain('80')
   })
 
   test('tells the manager also when the Team removed its limit, so no editor is left', () => {
@@ -693,6 +710,25 @@ describe('Work Item AI cost limit block', () => {
       expect(refused).toContain(t('agentSettings.workItemCostLimit.scopeArchived'))
       expect(refused.match(/role="alert"/gu)).toHaveLength(1)
       expect(refused).not.toContain(t('agentSettings.workItemCostLimit.retry'))
+    }
+  })
+
+  test('does not ask for a reload, which loses the save, when the archive fails a read before the save is settled', () => {
+    const pending = createWorkItemAgentCostLimitChange(60_000_000, { revision: 1, workItemGeneration })
+    for (const locale of ['ja', 'en'] as const) {
+      const translate = createTranslator(locale)
+      const message = translate('agentSettings.workItemCostLimit.loadScopeArchivedUnsettled')
+      const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind: 'error' }, locale, { loadFailure: 'scope-archived', pending })
+      expect(html).toContain(message)
+      expect(html).toContain(translate('agentSettings.workItemCostLimit.confirmSave'))
+      expect(html).toContain(translate('agentSettings.workItemCostLimit.discardPending'))
+      // The editor is gone when a read during the save lost it, and with it the message beside it.
+      const saving = renderBlock(workItemAgentCostLimitViewerLimitedFixture, '', undefined, locale, { isSaving: true, loadFailure: 'scope-archived' })
+      expect(saving).toContain(message)
+      for (const unsettled of [html, saving]) {
+        expect(unsettled).not.toContain(translate('agentSettings.workItemCostLimit.loadScopeArchived'))
+        expect(unsettled).not.toContain(translate('agentSettings.workItemCostLimit.retry'))
+      }
     }
   })
 

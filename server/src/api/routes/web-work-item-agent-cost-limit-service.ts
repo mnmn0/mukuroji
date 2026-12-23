@@ -238,12 +238,21 @@ async function toWorkItemAgentCostLimitResponse(
  * guest included, like the Work Item's Run history. Only Work Item access authorizes it, so a guest
  * learns whether a limit applies and was reached, and never may change it.
  *
+ * The amounts are returned only when the Work Item is still the creation, and still in the Project, that
+ * the caller was authorized for once the row was read. The row's limit names no creation, so a Work Item
+ * created again under the same ID in another Project could otherwise show its limit to a manager of the
+ * deleted one's Project, labeled with the deleted one's generation. A change answers the retryable error
+ * instead of reading again here: such a change rarely falls inside one request, and the retry authorizes
+ * the caller against the Work Item there is now, like any other read.
+ *
  * @param principal - Viewer.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param correlationId - Correlation ID of the request, logged with every warning of the cost read.
  * @returns Whether a limit applies and was reached, the revision to save against, and the amounts
  * for a caller who may see the Work Item's cost.
+ * @throws AgentRunError `not_found` when the caller may not see the Work Item, and
+ * `temporarily_unavailable` when it was created again or moved to another Project during the read.
  */
 export async function getWebWorkItemAgentCostLimit(
   principal: WorkspacePrincipal,
@@ -259,6 +268,16 @@ export async function getWebWorkItemAgentCostLimit(
     readAgentRunCostAccess(principal, teamId),
   ])
   const managesProject = costAccess.managesProject(projectId)
+  if (managesProject) {
+    // Strongly consistent and after the row, so an unchanged Work Item shows the row was not yet a successor's.
+    const current = await loadViewableWorkItemProject(principal, teamId, workItemId)
+    if (current.projectId !== projectId || !isSameWorkItemGeneration(current.generation, generation)) {
+      throw new AgentRunError(
+        'temporarily_unavailable',
+        'The Work Item changed while its AI cost limit was read. Retry the request.',
+      )
+    }
+  }
   // Resolved the way a save resolves it, the route's `work-items.write` grant included, so the panel
   // offers the change exactly when a save would pass.
   const canManage = managesProject && canWriteWorkItemAgentCostLimit(principal, teamId, projectId)

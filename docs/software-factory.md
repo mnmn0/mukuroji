@@ -635,7 +635,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   Work Item を同じ ID で作り直しても残る（保存自体は世代の項目を書かない）。
 - `GET` は Work Item を見られる人（Run の一覧と同じく Workspace の guest を含む）に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
   （`canManage`）、保存に使う `revision` と `workItemGeneration` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
-  人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
+  人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額を返すときは、上限の行を読んだあとで Work Item を強整合で
+  読み直し、世代か Project が認可したときと違えば、後継の上限を前任のものとして返さないよう、金額を返さず再試行できる `503`（`temporarily_unavailable`）で答える（読み直しで見られなくなっていれば `404`）。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
   管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じく
   `work-item-cost-read` 行の位置から続きの page の予算まで読み、進めた位置を判定と同じ規則（15 分前までに終わった
@@ -671,6 +672,8 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   捨てたことを知らせる（Team の上限も外されて入力が出ないときも知らせる）。前任の世代を付けた保存は必ず `409` になるためである。
   読み直しがアーカイブを理由に断られたときは、入力を出している人には再読み込みのボタンを出さず、復元したあとに保存する
   よう案内する。入力のない人には、復元したあとに再読み込みするよう案内してボタンを残す。ほかの失敗ではボタンを出す。
+  ただし、保存中か結果が分からない保存があって入力を出していないときは、再読み込みすると保存を確かめられなくなるので、
+  再読み込みしないよう伝え、復元したあとに「保存を確かめる」を押すよう案内する（再読み込みのボタンは出さない）。
   保存の `409` のあとの読み直しがアーカイブ（`TeamNotFound` か `ProjectNotFound`）を理由に断られたときも、保存中に
   アーカイブされたと分かるので、保存がアーカイブを理由に断られたときと同じ理由を出し、入力した額を残す。
   ほかの `409` では入力を捨て、読み直した値から編集し直す。アーカイブかどうかは SWR の cache の error から推測せず、保存に

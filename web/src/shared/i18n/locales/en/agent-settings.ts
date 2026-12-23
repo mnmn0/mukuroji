@@ -27,6 +27,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.title': 'AI cost limit',
   'agentSettings.workItemCostLimit.loadError': 'The AI cost limit could not be loaded.',
   'agentSettings.workItemCostLimit.loadScopeArchived': 'This Work Item’s Project or Team was archived, so its AI cost limit cannot be loaded. Load it again after the Project or Team is restored.',
+  'agentSettings.workItemCostLimit.loadScopeArchivedUnsettled': 'This Work Item’s Project or Team was archived, so the latest AI cost limit cannot be loaded. Do not reload the page until the result of the save is known. If “Confirm save” is shown, press it after the Project or Team is restored.',
   'agentSettings.workItemCostLimit.loadScopeArchivedEditor': 'This Work Item’s Project or Team was archived, so the latest AI cost limit cannot be loaded. The amount you typed stays; save the limit after the Project or Team is restored.',
   'agentSettings.workItemCostLimit.retry': 'Load the AI cost limit again',
   'agentSettings.workItemCostLimit.limited': 'The AI cost reached its limit, so agents cannot start, resume, or take over this Work Item.',
