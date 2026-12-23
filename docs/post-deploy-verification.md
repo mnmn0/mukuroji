@@ -136,7 +136,8 @@ unset MUKUROJI_SMOKE_ACCESS_TOKEN
 - [ ] 初期 owner に仮パスワードのメールが届いた。初回の deploy で `CognitoEmailSender` を指定していなければ Cognito の既定の送信元、
       指定していればそのアドレスから届く。
 - [ ] SES の identity を検証し（GitHub Actions から deploy する stack では、送信元アドレスそのもの）、
-      `CognitoEmailSender` を指定して deploy した。smoke test の `cognito-email` が `pass`（sandbox の間は `warn`）。
+      `CognitoEmailSender` を指定して deploy した。`CognitoEmailSesIdentity` を指定してある stack で送信元を変えるときは、
+      先に [identity も見直した](../cdk/README.md#メールの送信元と月額予算の指定)。smoke test の `cognito-email` が `pass`（sandbox の間は `warn`）。
 - [ ] 自分宛てに member を招待し、指定の送信元から招待メールが届いた。link が `WebUrl` の `/login` を指す。
 - [ ] login 画面の「パスワードを忘れた場合」で確認コードが届いた。
 - [ ] `NotificationEmailSender` を指定し、通知を 1 件起こして届くことを確かめる（先行 GA の検証では必須）。
@@ -214,6 +215,7 @@ PR #671（Focus を担当者索引から読む）を含む commit を deploy し
 1. 次の順に準備する。
    - stack と同じ region の SES で、Cognito のメールの送信元アドレスそのものを検証する。ドメインだけの検証では使えない
      （[手順](../cdk/README.md#招待と再設定のメールを-ses-から送る)）。検証していないと deploy が失敗することがある。
+     stack に `CognitoEmailSesIdentity` を指定してある場合だけ、送信元を変える前に[その identity も見直す](../cdk/README.md#メールの送信元と月額予算の指定)。
      通知メールの送信元も、アドレスかそのドメインを検証する（[条件](notifications.md#email-配信)）。検証していなくても
      deploy は成功し、通知が届かないだけなので、先に確かめておく。
    - SES が sandbox の間は、宛先も検証済みでないと届かない。初回の deploy から送信元を指定するなら、先に sandbox を

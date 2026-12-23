@@ -912,6 +912,11 @@ aws cloudformation deploy --region "$AWS_REGION" --stack-name MukurojiGitHubDepl
 手元からの deploy などで stack に `CognitoEmailSesIdentity` を指定してある場合、`CognitoEmailSender` を `disabled` にするだけでは
 identity が残り、deploy 前に rule が止めます。先に[両方を空にする手順](#招待と再設定のメールを-ses-から送る)で戻してください。
 
+同じ stack で `CognitoEmailSender` を別のアドレスに変えるときも、前の identity が残り、新しいアドレス自体より優先されます。その identity が
+新しいアドレスを認可しないと、アドレスを検証してあっても deploy が失敗することがあります。先に手元の deploy で、新しい `CognitoEmailSender` と一緒に
+`CognitoEmailSesIdentity` を空にするか（新しいアドレスそのものを検証した場合）、新しいアドレスを認可する identity に変えてください。
+今の identity が新しいアドレスも認可するなら（同じドメインの identity など）、そのままで構いません。`CognitoEmailSesIdentity` を指定したことがない stack には当てはまりません。
+
 #### 公開の log に出ない値を確かめる
 
 AWS の権限を持つ人が、CloudShell か手元の端末で次を実行します。GitHub Actions では実行しません（log が公開されるため）。
@@ -1233,6 +1238,8 @@ stack が作る user pool は、招待メール（仮パスワード）と確認
 Cognito の既定の送信機能に戻すときは、`CognitoEmailSender` と `CognitoEmailSesIdentity` の両方を空にして deploy します
 （例: `--parameters CognitoEmailSender= --parameters CognitoEmailSesIdentity=`）。`CognitoEmailSesIdentity` だけが残っていると
 rule が deploy 前に止めます。文面はどちらでも同じです。
+`CognitoEmailSesIdentity` を指定した stack で送信元を別のアドレスに変えるときは、identity も
+[一緒に見直します](#メールの送信元と月額予算の指定)。
 既存の user pool を渡す場合、stack は user pool のメール設定を変えないため、`CognitoEmailSender` を指定すると
 deploy 前に rule が止めます。既存の user pool では Cognito console の「メッセージング」で SES を設定してください。
 
