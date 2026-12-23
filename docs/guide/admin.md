@@ -615,7 +615,7 @@ model は、運用者が設定した Amazon Bedrock の model に加えて、Cla
 - キーが登録されていない provider の model で生成すると、「API キーが登録されていません」と表示されます。
 - 外部の model を選ぶと、AI に送る内容（メンバー名などは仮名に置き換えた後のもの）は AWS の外の提供元へ送られます。
   社外に出したくない Workspace では、許可する model を Bedrock の model だけにしてください。
-- この欄が出ないときは、運用者が外部 provider を無効にしています（[`cdk/README.md`](../../cdk/README.md) の `AiExternalProviders`）。
+- この欄が出ないときは、運用者が外部 provider を無効にしています（[`cdk/README.md`](../../cdk/README.md#外部-ai-provider-の指定) の `AiExternalProviders`。GitHub Actions からの初回 deploy では、指定しない限り無効です）。
 
 ### AI の今月の利用量と月の上限
 
