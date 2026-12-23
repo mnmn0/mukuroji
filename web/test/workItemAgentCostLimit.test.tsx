@@ -461,6 +461,20 @@ describe('Work Item AI cost limit typed for a Work Item created again', () => {
     expect(readWorkItemAgentCostLimitEdit(draft, successor, true)).toMatchObject({ value: '60', base: draft.base, draftDiscarded: false })
   })
 
+  test('tells the manager also when the Team removed its limit, so no editor is left', () => {
+    const message = t('agentSettings.workItemCostLimit.draftDiscardedNoTeamLimit')
+    const waitingOwnLimit = { ...workItemAgentCostLimitNoTeamLimitFixture, amounts: { workItemLimitMicroUsd: 30_000_000 } }
+    for (const state of [workItemAgentCostLimitNoTeamLimitFixture, waitingOwnLimit]) {
+      const html = renderBlock(state, '', undefined, 'en', { draftDiscarded: true })
+      expect(html).toContain(message)
+      expect(html).not.toContain('<input')
+      expect(renderBlock(state)).not.toContain(message)
+      expect(renderBlock(state, '', undefined, 'en', { draftDiscarded: true, workItemReplaced: true })).not.toContain(message)
+      const pending = createWorkItemAgentCostLimitChange(60_000_000, draft.base)
+      expect(renderBlock(state, '', { kind: 'error' }, 'en', { draftDiscarded: true, pending })).not.toContain(message)
+    }
+  })
+
   test('tells the manager beside the editor, and not over a pending save or another Work Item', () => {
     const message = t('agentSettings.workItemCostLimit.draftDiscarded')
     expect(renderBlock(successor, '50', undefined, 'en', { draftDiscarded: true })).toContain(message)
@@ -484,17 +498,28 @@ describe('Work Item AI cost limit of the Work Item on display', () => {
     expect(isWorkItemAgentCostLimitOfGeneration({ createdAt }, { workItemGeneration: { createdAt } })).toBe(true)
   })
 
-  test('offers a manager no edit of the limit of a Work Item other than the one on display', () => {
+  test('shows a manager neither the state nor an edit of the limit of a Work Item other than the one on display', () => {
     const waitingOwnLimit = { ...workItemAgentCostLimitNoTeamLimitFixture, amounts: { workItemLimitMicroUsd: 30_000_000 } }
     for (const state of [workItemAgentCostLimitManagerLimitedFixture, workItemAgentCostLimitOwnLimitFixture, waitingOwnLimit]) {
       const html = renderBlock(state, '60', undefined, 'en', { canSave: true, workItemReplaced: true })
       expect(html).toContain(t('agentSettings.workItemCostLimit.workItemReplaced'))
       expect(html).not.toContain('<input')
       expect(html).not.toContain('<button')
+      expect(html).not.toContain('$')
+      expect(html).not.toContain('work-item-agent-cost-limit-reached')
+      expect(html).not.toContain(t('agentSettings.workItemCostLimit.noTeamLimit'))
     }
-    // Whoever could not edit the limit anyway is told nothing.
-    expect(renderBlock(workItemAgentCostLimitViewerLimitedFixture, '', undefined, 'en', { workItemReplaced: true }))
-      .not.toContain(t('agentSettings.workItemCostLimit.workItemReplaced'))
+  })
+
+  test('tells a viewer that the limit of another Work Item is not shown, instead of that agents are stopped', () => {
+    for (const locale of ['ja', 'en'] as const) {
+      const html = renderBlock(workItemAgentCostLimitViewerLimitedFixture, '', undefined, locale, { workItemReplaced: true })
+      expect(html).toContain(createTranslator(locale)('agentSettings.workItemCostLimit.workItemReplaced'))
+      expect(html).not.toContain('work-item-agent-cost-limit-reached')
+    }
+    // Nothing is withheld from a viewer for whom there was nothing to show.
+    const unlimited = { ...workItemAgentCostLimitViewerLimitedFixture, limited: false }
+    expect(renderBlock(unlimited, '', undefined, 'en', { workItemReplaced: true })).toBe('')
   })
 
   test('does not ask to save again after a conflict that found another Work Item', () => {
@@ -510,9 +535,15 @@ describe('Work Item AI cost limit of the Work Item on display', () => {
     expect(html).toContain(t('agentSettings.workItemCostLimit.confirmSave'))
     expect(html).toContain(t('agentSettings.workItemCostLimit.discardPending'))
     expect(html).not.toContain('<input')
+    expect(html).not.toContain('work-item-agent-cost-limit-amounts')
+    // A reload would lose the save, so neither state asks for one.
+    expect(html).toContain(t('agentSettings.workItemCostLimit.workItemReplacedUnsettled'))
+    expect(html).not.toContain(t('agentSettings.workItemCostLimit.workItemReplaced'))
     const saving = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', undefined, 'en', { canSave: true, isSaving: true, workItemReplaced: true })
     expect(saving).toMatch(/<input[^>]*readOnly=""/u)
     expect(saving.match(/<button[^>]*disabled=""/gu)).toHaveLength(2)
+    expect(saving).not.toContain('work-item-agent-cost-limit-amounts')
+    expect(saving).not.toContain(t('agentSettings.workItemCostLimit.workItemReplaced'))
   })
 })
 

@@ -20,7 +20,7 @@ export type WorkItemAgentCostLimitBlockProps = {
   draft: string
   /**
    * Whether an amount typed earlier was dropped because the Work Item was deleted and created again under
-   * the same ID. The editor then holds the limit shown.
+   * the same ID. The editor, if there is one, then holds the limit shown.
    */
   draftDiscarded: boolean
   /** Whether the typed amount cannot be saved. */
@@ -35,8 +35,9 @@ export type WorkItemAgentCostLimitBlockProps = {
   /** Whether a save is in flight. */
   isSaving: boolean
   /**
-   * Whether the limit shown belongs to another Work Item than the one whose detail is on display, created
-   * under the same ID. Editing it is then not offered; a pending save can still be confirmed or discarded.
+   * Whether {@link display} belongs to another Work Item than the one whose detail is on display, created
+   * under the same ID. Whoever would see it is then told so instead, and cannot edit it; a pending save can
+   * still be confirmed or discarded.
    */
   workItemReplaced: boolean
   /** Outcome of the latest save; beside a pending save, why it could not be confirmed. */
@@ -82,7 +83,7 @@ const pendingRefusalMessageKeys: Partial<Record<WorkItemAgentCostLimitSaveFeedba
 /**
  * Shows whether agents are stopped on a Work Item by its AI cost limit, the spent cost against the
  * limit for those who may see amounts, and lets a manager set the Work Item's own limit or return to
- * the Team limit.
+ * the Team limit. None of it is shown while it belongs to another Work Item than the one on display.
  *
  * @param props - Display state, typed amount, and actions.
  * @returns The block, or nothing when there is nothing to show.
@@ -120,14 +121,18 @@ export function WorkItemAgentCostLimitBlock({
    */
   const formatUsd = (microUsd: number) => usd.format(microUsd / 1_000_000)
 
+  // Read for another Work Item, it would pass for the state of the one on display.
+  const shownState = workItemReplaced ? undefined : display
   const ownLimitMicroUsd = !display || display.kind === 'hidden' ? undefined : display.ownLimitMicroUsd
   const canInput = !pending && display?.kind === 'limit' && display.canManage
   // Without a Team limit an amount would be refused, but removing a waiting own limit still works.
   const canReset = !pending && ownLimitMicroUsd !== undefined && (canInput || display?.kind === 'no-team-limit')
   // A save in flight keeps its held form until it is reported, even when a read finds the other Work Item.
-  const withholdsEditing = workItemReplaced && !isSaving && (canInput || canReset)
+  const withholdsEditing = workItemReplaced && !isSaving
   const showInput = canInput && !withholdsEditing
   const showReset = canReset && !withholdsEditing
+  // The typed amount is gone whether or not the Team still sets a limit, without which there is no input.
+  const showDraftDiscarded = draftDiscarded && !withholdsEditing && (canInput || (!pending && display?.kind === 'no-team-limit'))
   // An archived Team or Project fails every read until it is restored. The editor saves again after the
   // restore without a read, so beside it a retry would only fail; without it, reading again is the way back.
   const waitsForRestore = loadFailure === 'scope-archived' && (showInput || showReset)
@@ -172,7 +177,7 @@ export function WorkItemAgentCostLimitBlock({
       : feedback.kind === 'conflict'
         // Once the ID belongs to another Work Item, there is nothing to check and save again here.
         // Until a read after the refusal succeeds, the values shown may predate it.
-        ? t(withholdsEditing
+        ? t(workItemReplaced
           ? 'agentSettings.workItemCostLimit.conflictReplaced'
           : loadFailure
             ? 'agentSettings.workItemCostLimit.conflictNotReloaded'
@@ -194,32 +199,32 @@ export function WorkItemAgentCostLimitBlock({
 
       {loadError}
 
-      {display?.kind === 'limit' && display.limited ? (
+      {shownState?.kind === 'limit' && shownState.limited ? (
         <p
           className="rounded-md border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-3 py-2 text-xs font-semibold leading-5 text-[var(--workbench-warning)]"
           data-testid="work-item-agent-cost-limit-reached"
         >
           {t('agentSettings.workItemCostLimit.limited')}
-          {display.canManage ? ` ${t('agentSettings.workItemCostLimit.limitedManageHint')}` : null}
+          {shownState.canManage ? ` ${t('agentSettings.workItemCostLimit.limitedManageHint')}` : null}
         </p>
       ) : null}
 
-      {display?.kind === 'limit' && display.amounts ? (
+      {shownState?.kind === 'limit' && shownState.amounts ? (
         <div className="grid min-w-0 gap-0.5" data-testid="work-item-agent-cost-limit-amounts">
           <p className="text-xs font-semibold text-[var(--workbench-text)]">
-            {t(display.amounts.spentIsLowerBound ? 'agentSettings.workItemCostLimit.spentAtLeast' : 'agentSettings.workItemCostLimit.spent')
-              .replace('{spent}', formatUsd(display.amounts.spentMicroUsd))
-              .replace('{limit}', formatUsd(display.amounts.limitMicroUsd))}
+            {t(shownState.amounts.spentIsLowerBound ? 'agentSettings.workItemCostLimit.spentAtLeast' : 'agentSettings.workItemCostLimit.spent')
+              .replace('{spent}', formatUsd(shownState.amounts.spentMicroUsd))
+              .replace('{limit}', formatUsd(shownState.amounts.limitMicroUsd))}
           </p>
           <p className="text-xs font-medium text-[var(--workbench-muted)]">
-            {display.amounts.source === 'team' || display.amounts.teamLimitMicroUsd === undefined
+            {shownState.amounts.source === 'team' || shownState.amounts.teamLimitMicroUsd === undefined
               ? t('agentSettings.workItemCostLimit.sourceTeam')
-              : t('agentSettings.workItemCostLimit.sourceWorkItem').replace('{team}', formatUsd(display.amounts.teamLimitMicroUsd))}
+              : t('agentSettings.workItemCostLimit.sourceWorkItem').replace('{team}', formatUsd(shownState.amounts.teamLimitMicroUsd))}
           </p>
         </div>
       ) : null}
 
-      {display?.kind === 'no-team-limit' ? (
+      {shownState?.kind === 'no-team-limit' ? (
         <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]">
           {t('agentSettings.workItemCostLimit.noTeamLimit')}
           {ownLimitMicroUsd === undefined
@@ -228,19 +233,24 @@ export function WorkItemAgentCostLimitBlock({
         </p>
       ) : null}
 
-      {withholdsEditing ? (
+      {workItemReplaced ? (
         <p className="text-xs font-semibold leading-5 text-[var(--workbench-text)]" data-testid="work-item-agent-cost-limit-replaced">
-          {t('agentSettings.workItemCostLimit.workItemReplaced')}
+          {/* A reload would lose the save that is still to be settled. */}
+          {t(pending || isSaving
+            ? 'agentSettings.workItemCostLimit.workItemReplacedUnsettled'
+            : 'agentSettings.workItemCostLimit.workItemReplaced')}
         </p>
       ) : null}
 
-      {showInput && draftDiscarded ? (
+      {showDraftDiscarded ? (
         <p
           className="text-xs font-semibold leading-5 text-[var(--workbench-text)]"
           data-testid="work-item-agent-cost-limit-draft-discarded"
           role="status"
         >
-          {t('agentSettings.workItemCostLimit.draftDiscarded')}
+          {t(showInput
+            ? 'agentSettings.workItemCostLimit.draftDiscarded'
+            : 'agentSettings.workItemCostLimit.draftDiscardedNoTeamLimit')}
         </p>
       ) : null}
 

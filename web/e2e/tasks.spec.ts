@@ -12032,7 +12032,7 @@ test.describe('authenticated task page', () => {
     await expect(costLimit.getByRole('button', { name: '上限を保存' })).toBeEnabled()
   })
 
-  test('Issue #935: 同じ ID で作り直された Work Item の上限を読んだら、表示中の Work Item からは編集させない', async ({ page }) => {
+  test('Issue #935: 同じ ID で作り直された Work Item の上限を読んだら、費用も上限も出さず、表示中の Work Item からは編集させない', async ({ page }) => {
     const successor = { ...agentCostLimitGeneration, key: 'CORE-2' }
     const amounts = { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 18_750_000, spentIsLowerBound: false }
     let recreated = false
@@ -12066,8 +12066,8 @@ test.describe('authenticated task page', () => {
     // The periodic read shows the successor, whose limit has the same revision, under the open form.
     recreated = true
     await page.clock.runFor(30_000)
-    await expect(costLimit).toContainText('費用 $0.00 / 上限 $20.00')
-    await expect(costLimit).toContainText('同じ ID で作り直された別の Work Item のもので')
+    await expect(costLimit).toContainText('この画面に表示中の Work Item のものではないため、表示していません。')
+    await expect(costLimit).not.toContainText('$')
     await expect(input).toHaveCount(0)
     await expect(costLimit.getByRole('button')).toHaveCount(0)
     expect(saves).toEqual([])
@@ -12248,7 +12248,7 @@ test.describe('authenticated task page', () => {
     { title: '「Team の上限に戻す」', removal: true, status: 'AI 費用の上限を保存しました。', shown: '上限 $20.00' },
     { title: '上限の保存（別の人がそのあとに上限を変更）', removal: false, meanwhile: 'changed', status: 'この保存は済みましたが、そのあとに上限が変更されています', shown: '上限 $80.00' },
     { title: '「Team の上限に戻す」（別の人がそのあとに上限を変更）', removal: true, meanwhile: 'changed', status: 'この保存は済みましたが、そのあとに上限が変更されています', shown: '上限 $80.00' },
-    { title: '「Team の上限に戻す」（作り直された Work Item で上限を変更）', removal: true, meanwhile: 'recreated', status: 'この保存は、削除される前の Work Item に適用されました。', shown: '上限 $80.00' },
+    { title: '「Team の上限に戻す」（作り直された Work Item で上限を変更）', removal: true, meanwhile: 'recreated', status: 'この保存は、削除される前の Work Item に適用されました。', shown: 'この画面に表示中の Work Item のものではないため、表示していません。' },
   ]) test(`Issue #935: 応答を失った${title}は、表示が変わっても同じ要求で確かめる`, async ({ page }) => {
     const mock = await mockAgentCostLimit(page, { revision: 1, ownLimitMicroUsd: 50_000_000, loseNextSave: 'after' })
     await page.clock.install()
@@ -12276,9 +12276,11 @@ test.describe('authenticated task page', () => {
 
     await expect(costLimit.getByRole('status')).toContainText(status)
     await expect(costLimit).toContainText(shown)
-    // The recreated Work Item is not the one on display, so its limit is not offered for editing.
-    if (meanwhile === 'recreated') await expect(input).toHaveCount(0)
-    else await expect(input).toHaveValue(meanwhile !== undefined ? '80' : removal ? '' : '60')
+    // The recreated Work Item is not the one on display, so its limit is neither shown nor offered for editing.
+    if (meanwhile === 'recreated') {
+      await expect(costLimit).not.toContainText('$')
+      await expect(input).toHaveCount(0)
+    } else await expect(input).toHaveValue(meanwhile !== undefined ? '80' : removal ? '' : '60')
     await expect(costLimit.getByRole('button', { name: '保存を確かめる' })).toHaveCount(0)
     expect(mock.saves).toHaveLength(2)
     expect(mock.saves[0]?.key).toBeTruthy()

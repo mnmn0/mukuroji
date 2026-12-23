@@ -96,7 +96,7 @@ export const ManagerOwnLimit: Story = {
   },
 }
 
-/** The limit was read for a Work Item created again under the same ID, so nothing can be changed from here. */
+/** The limit was read for a Work Item created again under the same ID, so none of it is shown or can be changed. */
 export const ManagerWorkItemReplaced: Story = {
   args: {
     display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
@@ -106,8 +106,22 @@ export const ManagerWorkItemReplaced: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByTestId('work-item-agent-cost-limit-replaced')).toHaveTextContent('Reload the page.')
+    await expect(canvas.queryByText(/\$/)).toBeNull()
     await expect(canvas.queryByRole('textbox')).toBeNull()
     await expect(canvas.queryByRole('button')).toBeNull()
+  },
+}
+
+/** A viewer is not told that agents are stopped when that was read for another Work Item under the same ID. */
+export const ViewerWorkItemReplaced: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitViewerLimitedFixture),
+    workItemReplaced: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('work-item-agent-cost-limit-replaced')).toHaveTextContent('Reload the page.')
+    await expect(canvas.queryByTestId('work-item-agent-cost-limit-reached')).toBeNull()
   },
 }
 
@@ -123,6 +137,19 @@ export const ManagerDraftDiscarded: Story = {
     await expect(canvas.getByRole('status')).toHaveTextContent('the amount you typed was discarded')
     await expect(canvas.getByRole('textbox')).toHaveValue('50')
     await expect(canvas.getByRole('button', { name: 'Save limit' })).toBeDisabled()
+  },
+}
+
+/** The Team removed its limit as well, so the dropped amount is reported without an editor to type it again. */
+export const ManagerDraftDiscardedWithoutTeamLimit: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitNoTeamLimitFixture),
+    draftDiscarded: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('status')).toHaveTextContent('the amount you typed was discarded')
+    await expect(canvas.queryByRole('textbox')).toBeNull()
   },
 }
 
