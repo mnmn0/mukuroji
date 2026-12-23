@@ -161,7 +161,7 @@ Helm の `--timeout` が Job の失敗より先に来ると、release は `pendi
 - 通常の停止では lock をすぐ返します。pod が強制終了した場合は、lock が切れる 30 秒ほど後に別の pod が続けます。
 - 処理の途中で止まると、同じ処理や record をもう一度実行することがあります。通知と Automation は event ごとに一度だけ記録するので、画面には重ねて出ません。
   Webhook など外部への送信は、同じものが2回届くことがあります。
-  途中で止まった Automation は、最大 5 分ほど後に続きから実行されます。
+  途中で止まった Automation は、5〜6 分ほど後に続きから実行されます。終わった action は繰り返しません。
 - lock を失う、処理が制限時間を超える、または stream が作り直されると、process は自分で終了し Kubernetes が起動し直します。
 - worker が全て止まっていた間の定期処理は、再開後に1回だけ実行します。
 
@@ -203,6 +203,7 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 まだ確かめていないこと:
 
 - SQS の実際の message の処理と、Slack・メール・Webhook など外部への送信
+- worker の schema が変わる版の間での更新（今の schema は1版だけなので、版の番号を手で進めて rollback の拒否を確かめた）
 - Floci 以外の S3 互換 storage、TLS で接続する PostgreSQL、Traefik 以外の Ingress controller
 
 ### worker が動かす処理
@@ -249,6 +250,7 @@ helm install mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --n
   ```
 
   この `helm upgrade` に `--wait` は付けません。再起動するまで API が Ready にならないためです。
+  再起動の直後の数秒間は、サインインや操作が失敗することがあります。少し待って、サインインし直してください。
 - `kind load` が node の containerd の版を扱えずに失敗する場合は、kind を node image と合う版に上げるか、
   `docker save <image> | docker exec -i mukuroji-verify-control-plane ctr -n k8s.io images import -` で入れます。
 
