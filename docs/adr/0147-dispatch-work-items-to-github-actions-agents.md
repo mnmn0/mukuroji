@@ -87,7 +87,11 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
      `work-items.write` から導く Project の member 権限（Project の Work Item はその Project、Project のない Work Item は Team の
      `teams.write` か Team のどれかの Project）と同じ条件で判定する。予約の transaction は、Project のない Work Item でも
      認可に使った Project の member 行（Enterprise の権限なら CONTROL の版）を条件に入れ、commit 前に外された権限では送らない。
-   - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId }`、`Idempotency-Key` 必須。
+   - `POST /api/teams/:teamId/work-items/:workItemId/agent-runs/dispatches`: body `{ repositoryId, expectedCreatedAt, expectedKey }`、
+     `Idempotency-Key` 必須。`expectedCreatedAt`・`expectedKey`（key のない Work Item は `null`）は assignee の画面が表示している
+     Work Item の作成時刻と key で、server が読んだ Work Item と違えば（画面を開いた後に同じ ID で作り直されていれば）
+     `409 AgentDispatchWorkItemChanged` で断り、予約しない。担当者が見ていない Work Item を渡さないためで、予約の transaction は
+     読んだ作成時刻と key で fence するので、判定から commit までに作り直されても同じである。
      Work Item の member 権限を求め、同じ判定で断る（`409 AgentDispatchBlocked` と `blockedReason`）。応答は `201`
      `{ dispatch: { dispatchId, repository, state, createdAt }, actionsUrl }`。
    Enterprise の権限は `work-items.read` / `work-items.write`。Software factory を外した deploy では既存の gate が `503` で断る。
@@ -181,7 +185,20 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
       `exchanged` のまま戻さず、member は claim が切れてから渡し直す。
     - repository は予約した Work Item の世代（作成時刻と key、ADR 0149）に対して選ばれたので、予約に Work Item の作成時刻も
       記録し、交換で読んだ Work Item の世代と比べる。予約の後に削除され同じ ID で作り直された Work Item は、担当者が同じでも
-      `not-assignee` として key を渡さない。
+      `not-assignee` として key を渡さない。repository は予約したときの Project の候補から選ぶので、予約に Work Item の
+      Project（`workItemProjectId`、なければ省く）も記録し、交換で読んだ Project と違えば（移った・なくなった・付いた）同じく
+      `not-assignee` にする。
+    - 交換の後の変更は、agent の着手で止める。交換の応答は Work Item の作成時刻と、key の書き込みを fence した revision を
+      返す。workflow 例の agent は `get_task` に交換の作成時刻と key（`expectedCreatedAt`・`expectedKey`）を渡し、MCP はその ID の
+      Work Item が違えば中身を返さずに `conflict` にするので、作り直された別の Work Item の本文や受け入れ条件は agent に渡らない。agent はそのとき着手せずに止まる。同じなら `start_task` に交換の revision
+      （`expectedRevision`）と作成時刻・key（`expectedCreatedAt`・`expectedKey`、key がなければ `null`）を渡す。着手の transaction は読んだ revision と世代で
+      fence されるので、交換の後に Project の移動などで revision が進めば、また同じ ID で作り直されていれば `conflict` で
+      着手しない。着手を断られた agent は `report_progress` を呼ばず job の log に理由を出して止まる（Run のない報告は今の
+      Work Item を読み直して書くので、作り直された別の Work Item に古い依頼の報告を残さない）。MCP は交換で読んだ Project に絞られる。
+      交換で Project のなかった Work Item では MCP は Project に絞られないので、agent は `get_task` に交換の Project
+      （`expectedProjectId`、なければ `null`）も渡し、MCP は交換の後で別の Project へ移ったタスクの中身を返さずに `conflict` にする。
+      関連 Document や質問の続きを読む tool は渡したときの Project を受け取らないので、workflow 例の agent は `start_task` が通るまでそれらを呼ばない。
+      着手できた agent だけが Run ID を checkout の外（job の `$RUNNER_TEMP`、`--add-dir` で agent に書かせる）の印の file に書き、workflow 例の最後の step はそれがなければ job を失敗にする（着手しないまま正常に終わった job も緑にしない。repository の file や `git clean` は判定に混ざらない）。この step は agent の step が失敗したときも動き（準備の step で止まった job では動かない）、印がないときは着手後に印を書けず止まった場合もあるので、また着手した後で agent の step が失敗したときも、渡し直す前に Mukuroji で Work Item の状態を確かめるよう案内する。
     - key の `api-key.created` の audit event は、交換の `agent-run.dispatch-exchanged` と同じ correlation ID を持つ。
     - 確かめてから key を書くまでの間の変更も拾う。確かめた行を、key の書き込みと同じ transaction の条件にする。対象は
       Workspace の policy、Work Item の revision と世代（作成時刻と key。ADR 0149）、dispatcher の member 行（発行資格を読む前に読んだ version で有効なこと。
@@ -275,3 +292,6 @@ Public API の client として Work Item を取る（`docs/software-factory.md`
   渡さない。workflow は失敗し、member は claim が切れてから（dispatch の記録から最長 30 分）渡し直す。
 - 交換で発行した key は 6 時間で切れる。Run がそれより長く続くと、agent はその後 Public API を呼べない。
 - 更新した文書: `docs/software-factory.md`、`docs/github-integration.md`、`docs/architecture.md`（PR 1 と PR 2）。
+  PR 3 は `docs/guide/coding-agent.md` に手順を書き、workflow の例 `docs/examples/github-agent-workflow.yml` を足した。
+  利用者が repository に置く workflow は、`client_payload` の `origin` を workflow に書いた origin と照合し、`mcp.mjs` を
+  固定した version と SHA-256 で照合してから起動する。

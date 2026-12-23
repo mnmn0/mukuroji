@@ -49,6 +49,12 @@ export type StoredAgentDispatch = {
    * (ADR 0149), so the exchange refuses a Work Item deleted and created again under the same ID.
    */
   workItemCreatedAt: string
+  /**
+   * Project the Work Item belonged to when the dispatch was recorded; absent for a Work Item without
+   * one. The repository was chosen among that Project's candidates, so the exchange refuses a Work
+   * Item that moved to another Project since.
+   */
+  workItemProjectId?: string
   /** Member who dispatched the Work Item; its assignee when the dispatch was recorded. */
   memberId: string
   /** GitHub's numeric repository ID, as a decimal string. */
@@ -253,6 +259,7 @@ export type AgentDispatchErrorCode =
   | 'IdempotencyKeyExpired'
   | 'AgentDispatchBlocked'
   | 'AgentDispatchRepositoryNotLinked'
+  | 'AgentDispatchWorkItemChanged'
   | 'AgentDispatchFailed'
   | 'AgentDispatchConflict'
   | 'AgentDispatchGitHubRejected'
@@ -299,6 +306,19 @@ export function createAgentDispatchBlockedError(reason: AgentRunDispatchBlockedR
   return new AgentDispatchError('AgentDispatchBlocked', `The Work Item cannot be handed to an agent now (${reason}).`, {
     blockedReason: reason,
   })
+}
+
+/**
+ * Builds the refusal of a dispatch whose Work Item is no longer the one the assignee chose: the ID
+ * now names a Work Item created again after the screen read it.
+ *
+ * @returns Conflict error.
+ */
+export function createAgentDispatchWorkItemChangedError(): AgentDispatchError {
+  return new AgentDispatchError(
+    'AgentDispatchWorkItemChanged',
+    'The Work Item was created again under the same ID after it was shown; read it again before handing it off.',
+  )
 }
 
 /**

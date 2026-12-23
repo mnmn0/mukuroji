@@ -344,6 +344,98 @@ describe('agent task lifecycle', () => {
     })
   })
 
+  test('starts a handed task only while it is the one created at the handed time (ADR 0147)', async () => {
+    const { service, api } = fixture([task('one')])
+    const inputs: unknown[] = []
+    const startRun = api.startRun.bind(api)
+    api.startRun = async (id, input, key) => {
+      inputs.push(input)
+      return startRun(id, input, key)
+    }
+    await expect(service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000901', { createdAt: '2020-01-01T00:00:00.000Z', key: 'ONE-1' }))
+      .rejects.toMatchObject({ code: 'conflict' })
+    expect(inputs).toEqual([])
+    const started = await service.transition('one', 1, 'coding', 'start', '00000000-0000-4000-8000-000000000902', { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-1' })
+    expect(started).toHaveProperty('run')
+    // The server checks it again in the start transaction.
+    expect(inputs).toEqual([expect.objectContaining({ expectedCreatedAt: '2026-09-01T00:00:00.000Z', expectedKey: 'ONE-1' })])
+  })
+
+  test('reads a handed task only while it is the one created at the handed time (ADR 0147)', async () => {
+    const { service, api } = fixture([task('one', { key: 'ONE-1' })])
+    const detailReads: string[] = []
+    const acceptanceCriteria = api.acceptanceCriteria.bind(api)
+    api.acceptanceCriteria = async (id) => {
+      detailReads.push(id)
+      return acceptanceCriteria(id)
+    }
+    for (const handed of [
+      { createdAt: '2020-01-01T00:00:00.000Z', key: 'ONE-1' },
+      { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-999' },
+      { createdAt: '2026-09-01T00:00:00.000Z', key: null },
+    ]) {
+      await expect(service.get('one', handed)).rejects.toMatchObject({ code: 'conflict' })
+    }
+    // Nothing about another task under the ID was read for the agent.
+    expect(detailReads).toEqual([])
+    expect(await service.get('one', { createdAt: '2026-09-01T00:00:00.000Z', key: 'ONE-1' })).toMatchObject({ task: { id: 'one', key: 'ONE-1' } })
+    expect(detailReads).toEqual(['one'])
+  })
+
+  test('reads a handed task only while it stays in the Project it was handed in (ADR 0147)', async () => {
+    const { service, api } = fixture([task('none', { key: 'NONE-1' }), task('core', { key: 'CORE-1', assignedProjectId: 'p1' })])
+    const detailReads: string[] = []
+    const acceptanceCriteria = api.acceptanceCriteria.bind(api)
+    api.acceptanceCriteria = async (id) => {
+      detailReads.push(id)
+      return acceptanceCriteria(id)
+    }
+    const createdAt = '2026-09-01T00:00:00.000Z'
+    // Handed without a Project, now in one; handed in one Project, now in another or in none.
+    await expect(service.get('core', { createdAt, key: 'CORE-1', projectId: null })).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.get('core', { createdAt, key: 'CORE-1', projectId: 'p2' })).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.get('none', { createdAt, key: 'NONE-1', projectId: 'p1' })).rejects.toMatchObject({ code: 'conflict' })
+    expect(detailReads).toEqual([])
+    expect(await service.get('none', { createdAt, key: 'NONE-1', projectId: null })).toMatchObject({ task: { id: 'none' } })
+    expect(await service.get('core', { createdAt, key: 'CORE-1', projectId: 'p1' })).toMatchObject({ task: { id: 'core' } })
+    expect(detailReads).toEqual(['none', 'core'])
+  })
+
+  test('refuses a handed task moved into a Project while its details were read (ADR 0147)', async () => {
+    const { service, api } = fixture([task('none', { key: 'NONE-1' })])
+    const get = api.get.bind(api)
+    let moved = false
+    api.get = async (id) => ({ ...(await get(id)), ...(moved ? { assignedProjectId: 'p1' } : {}) })
+    const acceptanceCriteria = api.acceptanceCriteria.bind(api)
+    api.acceptanceCriteria = async (id) => {
+      moved = true
+      return acceptanceCriteria(id)
+    }
+    await expect(service.get('none', { createdAt: '2026-09-01T00:00:00.000Z', key: 'NONE-1', projectId: null })).rejects.toMatchObject({ code: 'conflict' })
+  })
+
+  test('asks for another read of a handed task that moved to a Project and back while its details were read (ADR 0147)', async () => {
+    const { service, api } = fixture([task('none', { key: 'NONE-1' })])
+    const get = api.get.bind(api)
+    let reads = 0
+    // The second read sees the task back without a Project, at a later revision.
+    api.get = async (id) => {
+      const read = await get(id)
+      reads += 1
+      return reads > 1 ? { ...read, revision: read.revision + 2 } : read
+    }
+    await expect(service.get('none', { createdAt: '2026-09-01T00:00:00.000Z', key: 'NONE-1', projectId: null }))
+      .rejects.toMatchObject({ code: 'conflict', retryable: true })
+  })
+
+  test('refuses a handed task moved out of the configured Project as conflict, not out_of_scope (ADR 0147)', async () => {
+    const { api } = fixture([task('core', { key: 'CORE-1', assignedProjectId: 'p2' })])
+    const scoped = createAgentTasks(api, { ...baseScope, assignedProjectId: 'p1' })
+    await expect(scoped.get('core', { createdAt: '2026-09-01T00:00:00.000Z', key: 'CORE-1', projectId: 'p1' }))
+      .rejects.toMatchObject({ code: 'conflict', retryable: false })
+    await expect(scoped.get('core')).rejects.toMatchObject({ code: 'out_of_scope' })
+  })
+
   test('skips tasks whose AI cost reached their limit, for a resume and for a start (ADR 0149)', async () => {
     const settings = fixture().api.agentSettings
     let costLimitedWorkItemIds: string[] = []

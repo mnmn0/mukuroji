@@ -76,6 +76,7 @@ export {
   AgentDispatchExchangeError,
   createAgentDispatch,
   createAgentDispatchBlockedError,
+  createAgentDispatchWorkItemChangedError,
   createAgentDispatchExchangeForbiddenError,
   createAgentDispatchExchangeRejectedError,
   decideAgentDispatchBlock,
