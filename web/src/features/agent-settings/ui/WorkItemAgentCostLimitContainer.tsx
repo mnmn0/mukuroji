@@ -1,8 +1,10 @@
+import type { UpdateWorkItemAgentCostLimitRequest } from '@mukuroji/contracts'
 import { useState } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
 import {
   createWorkItemAgentCostLimitChange,
   createWorkItemAgentCostLimitRequest,
+  readWorkItemAgentCostLimitConfirmation,
   readWorkItemAgentCostLimitDisplay,
   type WorkItemAgentCostLimitEditBase,
 } from '../model/workItemAgentCostLimit'
@@ -10,7 +12,6 @@ import { formatWorkItemCostLimitInput } from '../model/workItemCostLimitInput'
 import { keepsWorkItemAgentCostLimitDraft, useSaveWorkItemAgentCostLimit } from '../mutations/useSaveWorkItemAgentCostLimit'
 import {
   readWorkItemAgentCostLimitLoadFailure,
-  useReloadWorkItemAgentCostLimit,
   useWorkItemAgentCostLimit,
 } from '../queries/useWorkItemAgentCostLimit'
 import { WorkItemAgentCostLimitBlock } from './WorkItemAgentCostLimitBlock'
@@ -52,32 +53,33 @@ export function WorkItemAgentCostLimitContainer({
 }: WorkItemAgentCostLimitContainerProps) {
   const [draftState, setDraftState] = useState<WorkItemAgentCostLimitDraftState>()
   const query = useWorkItemAgentCostLimit(accessToken, teamId, workItemId)
-  const reloadLimit = useReloadWorkItemAgentCostLimit(accessToken, teamId, workItemId)
-  const saving = useSaveWorkItemAgentCostLimit({ accessToken, mutateLimit: query.mutate, reloadLimit, teamId, workItemId })
+  const saving = useSaveWorkItemAgentCostLimit({ accessToken, mutateLimit: query.mutate, teamId, workItemId })
   const state = query.data
   const display = state ? readWorkItemAgentCostLimitDisplay(state) : undefined
   const ownLimitMicroUsd = display && display.kind !== 'hidden' ? display.ownLimitMicroUsd : undefined
   const draft = draftState?.value ?? (ownLimitMicroUsd === undefined ? '' : formatWorkItemCostLimitInput(ownLimitMicroUsd))
   const base = draftState?.base ?? state
   const request = base && createWorkItemAgentCostLimitRequest(draft, base)
+  const { unconfirmed } = saving
+  const confirms = readWorkItemAgentCostLimitConfirmation(unconfirmed, request, ownLimitMicroUsd)
 
   /**
    * Saves a limit and, unless the save failed for a reason the manager can retry as typed, starts
    * the next edit from the state the server returned or reloaded. The amount cannot be edited while
    * the save is pending, so no newer edit is discarded here.
    *
-   * @param limitMicroUsd - The Work Item's own limit, or `null` to follow the Team limit.
+   * @param change - The Work Item's own limit, or its removal, with what the edit started from.
    */
-  const save = (limitMicroUsd: number | null) => {
-    if (!base) return
-    void saving.save(createWorkItemAgentCostLimitChange(limitMicroUsd, base)).then((outcome) => {
+  const save = (change: UpdateWorkItemAgentCostLimitRequest) => {
+    void saving.save(change).then((outcome) => {
       if (outcome && !keepsWorkItemAgentCostLimitDraft(outcome)) setDraftState(undefined)
     })
   }
 
   return (
     <WorkItemAgentCostLimitBlock
-      canSave={request !== undefined && request.limitMicroUsd !== ownLimitMicroUsd}
+      canSave={request !== undefined && (request.limitMicroUsd !== ownLimitMicroUsd || confirms === 'limit')}
+      confirms={confirms}
       display={display}
       draft={draft}
       feedback={saving.feedback}
@@ -91,12 +93,17 @@ export function WorkItemAgentCostLimitContainer({
         if (saving.feedback?.kind !== 'scope-archived') saving.clearFeedback()
         setDraftState({ base: { revision: base.revision, workItemGeneration: base.workItemGeneration }, value })
       }}
-      onReset={() => save(null)}
+      onReset={() => {
+        // A removal whose answer was lost is sent as it was, so the retry answers for that save even
+        // after the periodic read moved the state an edit starts from.
+        if (unconfirmed?.limitMicroUsd === null) save(unconfirmed)
+        else if (base) save(createWorkItemAgentCostLimitChange(null, base))
+      }}
       onRetry={() => {
         void query.mutate()
       }}
       onSave={() => {
-        if (request) save(request.limitMicroUsd)
+        if (request) save(request)
       }}
     />
   )

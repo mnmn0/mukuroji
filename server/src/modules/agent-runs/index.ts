@@ -60,7 +60,6 @@ export {
   workItemAgentCostCheckpointBound,
   workItemAgentCostRunBucketRange,
   type WorkItemAgentCostLimit,
-  type WorkItemAgentCostLimitSave,
   type WorkItemAgentCostMarkResult,
   type WorkItemAgentCostRunCheckpoint,
   type WorkItemAgentCostWriteResult,

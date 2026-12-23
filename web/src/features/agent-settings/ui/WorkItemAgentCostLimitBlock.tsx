@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../../shared/i18n/i18n'
-import type { WorkItemAgentCostLimitDisplay } from '../model/workItemAgentCostLimit'
+import type { WorkItemAgentCostLimitConfirmation, WorkItemAgentCostLimitDisplay } from '../model/workItemAgentCostLimit'
 import type { WorkItemAgentCostLimitSaveFeedback } from '../mutations/useSaveWorkItemAgentCostLimit'
 import type { WorkItemAgentCostLimitLoadFailure } from '../queries/useWorkItemAgentCostLimit'
 
@@ -19,8 +19,13 @@ export type WorkItemAgentCostLimitBlockProps = {
   draft: string
   /** Whether the typed amount cannot be saved. */
   invalid: boolean
-  /** Whether the typed amount is valid and differs from the saved one. */
+  /** Whether the typed amount is valid and differs from the saved one, or its save is still to confirm. */
   canSave: boolean
+  /**
+   * The save whose answer was lost although the Work Item already shows what it asked for. Its action
+   * stays available, named as a confirmation, so the manager can find out whether it committed.
+   */
+  confirms?: WorkItemAgentCostLimitConfirmation
   /** Whether a save is in flight. */
   isSaving: boolean
   /** Outcome of the latest save. */
@@ -38,6 +43,7 @@ export type WorkItemAgentCostLimitBlockProps = {
 /** Message of each save outcome other than a conflict, whose message depends on what the reload found. */
 const feedbackMessageKeys = {
   saved: 'agentSettings.workItemCostLimit.saved',
+  'saved-to-replaced': 'agentSettings.workItemCostLimit.savedToReplaced',
   forbidden: 'agentSettings.workItemCostLimit.forbidden',
   'not-found': 'agentSettings.workItemCostLimit.notFound',
   // An archived Team or Project refuses the save until it is restored, which this block never learns
@@ -56,6 +62,7 @@ const feedbackMessageKeys = {
  */
 export function WorkItemAgentCostLimitBlock({
   canSave,
+  confirms,
   display,
   draft,
   feedback,
@@ -85,7 +92,7 @@ export function WorkItemAgentCostLimitBlock({
   const ownLimitMicroUsd = !display || display.kind === 'hidden' ? undefined : display.ownLimitMicroUsd
   const showInput = display?.kind === 'limit' && display.canManage
   // Without a Team limit an amount would be refused, but removing a waiting own limit still works.
-  const showReset = ownLimitMicroUsd !== undefined && (showInput || display?.kind === 'no-team-limit')
+  const showReset = (ownLimitMicroUsd !== undefined || confirms === 'removal') && (showInput || display?.kind === 'no-team-limit')
   // An archived Team or Project fails every read until it is restored. The editor saves again after the
   // restore without a read, so beside it a retry would only fail; without it, reading again is the way back.
   const waitsForRestore = loadFailure === 'scope-archived' && (showInput || showReset)
@@ -128,7 +135,10 @@ export function WorkItemAgentCostLimitBlock({
             : 'agentSettings.workItemCostLimit.conflict')
         : feedback.kind === 'invalid'
           ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
-          : t(feedbackMessageKeys[feedback.kind])
+          : t(feedback.kind === 'error' && confirms
+            ? 'agentSettings.workItemCostLimit.saveUnconfirmed'
+            : feedbackMessageKeys[feedback.kind])
+  const committed = feedback?.kind === 'saved' || feedback?.kind === 'saved-to-replaced'
 
   return (
     <section
@@ -203,13 +213,17 @@ export function WorkItemAgentCostLimitBlock({
                   value={draft}
                 />
                 <button className="workbench-button-primary min-h-[44px] px-3" disabled={!canSave || isSaving} type="submit">
-                  {isSaving ? t('agentSettings.saving') : t('agentSettings.workItemCostLimit.save')}
+                  {isSaving ? t('agentSettings.saving') : t(confirms === 'limit'
+                    ? 'agentSettings.workItemCostLimit.confirmSave'
+                    : 'agentSettings.workItemCostLimit.save')}
                 </button>
               </>
             ) : null}
             {showReset ? (
               <button className="workbench-button-secondary min-h-[44px] px-3" disabled={isSaving} onClick={onReset} type="button">
-                {t('agentSettings.workItemCostLimit.reset')}
+                {t(confirms === 'removal'
+                  ? 'agentSettings.workItemCostLimit.confirmSave'
+                  : 'agentSettings.workItemCostLimit.reset')}
               </button>
             ) : null}
           </div>
@@ -228,8 +242,8 @@ export function WorkItemAgentCostLimitBlock({
 
       {feedback && feedbackMessage ? (
         <p
-          className={`text-xs font-semibold ${feedback.kind === 'saved' ? 'text-[var(--workbench-success)]' : 'text-[var(--workbench-danger)]'}`}
-          role={feedback.kind === 'saved' ? 'status' : 'alert'}
+          className={`text-xs font-semibold ${committed ? 'text-[var(--workbench-success)]' : 'text-[var(--workbench-danger)]'}`}
+          role={committed ? 'status' : 'alert'}
         >
           {feedbackMessage}
         </p>

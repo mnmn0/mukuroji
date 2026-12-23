@@ -791,8 +791,7 @@ export type WorkItemAgentCostLimitAmounts = {
    * not cut at the limit. Each read goes on from where earlier reads and checks stopped, up to the usage
    * read budget of one request; past the 1,000 runs, or while that budget leaves usage unread, it is a
    * lower bound, which {@link spentIsLowerBound} reports. Read only while a limit applies, so absent when
-   * {@link effectiveLimitMicroUsd} is. Also absent from the answer to a retried save whose Work Item was
-   * deleted and created again after the save committed.
+   * {@link effectiveLimitMicroUsd} is.
    */
   spentMicroUsd?: number
   /**
@@ -815,8 +814,8 @@ export type WorkItemAgentCostLimitGeneration = {
 }
 
 /**
- * Response of the Web `GET` and `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`:
- * whether new runs on the Work Item are refused for its AI cost, and what the caller may do (ADR 0149).
+ * Response of the Web `GET /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`, and of the `PUT`
+ * unless the saved Work Item was created again ({@link UpdateWorkItemAgentCostLimitResponse}): whether new runs on the Work Item are refused for its AI cost, and what the caller may do (ADR 0149).
  */
 export type WorkItemAgentCostLimitResponse = {
   /** Work Item ID. */
@@ -840,6 +839,33 @@ export type WorkItemAgentCostLimitResponse = {
   amounts?: WorkItemAgentCostLimitAmounts
 }
 
+/**
+ * Answer of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit` to a save that
+ * committed for a Work Item deleted and created again under the same ID since (ADR 0149). It confirms
+ * what the save committed and nothing else: it is not the state of the Work Item that now holds the ID,
+ * and it carries no cost and no reached mark of the deleted one, which the caller may no longer see.
+ */
+export type WorkItemAgentCostLimitReplacedSaveResponse = {
+  /** Tells this answer from {@link WorkItemAgentCostLimitResponse}, which never carries the field. */
+  workItemReplaced: true
+  /** Work Item ID, which another Work Item holds now. */
+  workItemId: string
+  /** Creation of the deleted Work Item the save was made for. */
+  workItemGeneration: WorkItemAgentCostLimitGeneration
+  /** Revision of the limit the save committed. */
+  revision: number
+  /** Limit the save committed in millionths of US dollars, or `null` when it returned to the Team limit. */
+  limitMicroUsd: number | null
+}
+
+/**
+ * Response of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`: the Work Item's
+ * state after the save, or only what the save committed when its Work Item was created again since.
+ */
+export type UpdateWorkItemAgentCostLimitResponse =
+  | WorkItemAgentCostLimitResponse
+  | WorkItemAgentCostLimitReplacedSaveResponse
+
 /** Request body of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`. */
 export type UpdateWorkItemAgentCostLimitRequest = {
   /** Revision the editor read; `0` while no manager saved a limit for the Work Item. */
@@ -847,7 +873,8 @@ export type UpdateWorkItemAgentCostLimitRequest = {
   /**
    * Creation of the Work Item the editor read. The save is refused with `409` when the Work Item was
    * deleted and created again under the same ID since, so the limit never lands on its successor. A retry
-   * of a save that had committed before that is answered with what it committed for this creation.
+   * of a save that had committed before that is answered with
+   * {@link WorkItemAgentCostLimitReplacedSaveResponse}.
    */
   expectedWorkItemGeneration: WorkItemAgentCostLimitGeneration
   /**

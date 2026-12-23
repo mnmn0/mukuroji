@@ -8890,23 +8890,64 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
       return mark(...args)
     }
 
-    // The answer names the deleted Work Item and carries neither its successor's limit nor its mark.
+    // The answer confirms the save alone: neither the successor's limit nor either Work Item's mark or cost.
     const replayed = await save(change, 'lost-answer')
     expect(replayed.status).toBe(200)
     expect(await replayed.json()).toEqual({
+      workItemReplaced: true,
       workItemId: 'task-1',
       workItemGeneration,
       revision: 1,
-      limited: false,
-      hasLimit: true,
-      canManage: true,
-      amounts: { teamLimitMicroUsd: 5_000_000, workItemLimitMicroUsd: 3_000_000, effectiveLimitMicroUsd: 3_000_000 },
+      limitMicroUsd: 3_000_000,
     })
     // The same change under a key that committed nothing was never saved.
     expect((await save(change, 'never-saved')).status).toBe(409)
     expect(writes).toEqual([])
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toEqual(row)
     expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')).toEqual(progress)
+  })
+
+  test('answers a retry with its own save when the Work Item is created again and saved to while the retry runs', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')).status).toBe(200)
+    expect((await save({ expectedRevision: 1, limitMicroUsd: null }, 'lost-removal')).status).toBe(200)
+
+    // While the Work Item is still the one the save was made for, a replay shows the row as it is now.
+    const current = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')
+    expect(current.status).toBe(200)
+    const currentBody: unknown = await current.json()
+    expect(currentBody).toMatchObject({ workItemGeneration, revision: 2, amounts: { effectiveLimitMicroUsd: 5_000_000 } })
+    expect(currentBody).not.toHaveProperty('workItemReplaced')
+
+    // The retry has read the first Work Item when its successor takes the ID and saves its own limit.
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    const successor = { createdAt: workItemCreatedAt, key: 'CORE-2' }
+    let retries = 0
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      retries += 1
+      if (retries === 1) {
+        projectOptions.detailKeys = { 'task-1': 'CORE-2' }
+        await saveLimit(
+          workspaceId, 'core-team', 'task-1',
+          { expectedRevision: 2, expectedWorkItemGeneration: successor, limitMicroUsd: 4_000_000 },
+          'other@example.com', new Date(), 'successor-save', [],
+        )
+      }
+      return saveLimit(...args)
+    }
+    const replayed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')
+    expect(retries).toBe(1)
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 1, limitMicroUsd: 3_000_000,
+    })
+    // A removal is confirmed as one, not as a missing limit.
+    const removal = await save({ expectedRevision: 1, limitMicroUsd: null }, 'lost-removal')
+    expect(await removal.json()).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 2, limitMicroUsd: null,
+    })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 3, limitMicroUsd: 4_000_000 })
   })
 
   test('names an archived Team in the refusal of the read, so the Web does not offer a reload', async () => {

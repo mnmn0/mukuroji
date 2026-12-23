@@ -3,6 +3,7 @@ import { AgentSettingsApiError } from '../src/features/agent-settings/api/errors
 import {
   getWorkItemAgentCostLimit,
   readWorkItemAgentCostLimit,
+  readWorkItemAgentCostLimitReplacedSave,
   updateWorkItemAgentCostLimit,
 } from '../src/features/agent-settings/api/workItemAgentCostLimit'
 import {
@@ -16,7 +17,9 @@ import {
   readWorkItemAgentCostLimitSaveFailure,
   reloadAfterRefusedWorkItemAgentCostLimitSave,
   sendWorkItemAgentCostLimitSave,
+  showSavedWorkItemAgentCostLimit,
 } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
+import { reloadWorkItemAgentCostLimit, type MutateWorkItemAgentCostLimit } from '../src/features/agent-settings/queries/useWorkItemAgentCostLimit'
 import { createMutationRequestRunner } from '../src/shared/api/mutationHeaders'
 
 const originalFetch = globalThis.fetch
@@ -60,7 +63,44 @@ function installFetch(body: unknown, status = 200): RecordedRequest[] {
   return requests
 }
 
+/**
+ * Records how the limit on display is updated.
+ *
+ * @returns The mutator, and the arguments of each call it received.
+ */
+function createRecordingMutator() {
+  const calls: Parameters<MutateWorkItemAgentCostLimit>[] = []
+  /**
+   * Records one update of the display.
+   *
+   * @param args - State to show and its options; none to read the limit again.
+   */
+  const mutateLimit: MutateWorkItemAgentCostLimit = async (...args) => {
+    calls.push(args)
+  }
+  return { calls, mutateLimit }
+}
+
+/** Answer to a save whose Work Item was created again under the same ID since. */
+const replacedSave = {
+  workItemReplaced: true, workItemId: 'work-item-42', workItemGeneration: expectedWorkItemGeneration, revision: 1, limitMicroUsd: 50_000_000,
+} as const
+
 describe('Work Item AI cost limit response validation', () => {
+  test('accepts only what a save committed for a Work Item that was created again', () => {
+    expect(readWorkItemAgentCostLimitReplacedSave(replacedSave)).toEqual(replacedSave)
+    expect(readWorkItemAgentCostLimitReplacedSave({ ...replacedSave, limitMicroUsd: null })).toEqual({ ...replacedSave, limitMicroUsd: null })
+    for (const value of [
+      undefined,
+      { ...replacedSave, workItemReplaced: false },
+      { ...replacedSave, workItemId: '' },
+      { ...replacedSave, workItemGeneration: undefined },
+      { ...replacedSave, revision: -1 },
+      { ...replacedSave, limitMicroUsd: undefined },
+      { ...replacedSave, limitMicroUsd: 5_000_001 },
+    ]) expect(readWorkItemAgentCostLimitReplacedSave(value)).toBeUndefined()
+  })
+
   test('accepts the state with and without amounts', () => {
     expect(readWorkItemAgentCostLimit(workItemAgentCostLimitViewerLimitedFixture)).toEqual(workItemAgentCostLimitViewerLimitedFixture)
     expect(readWorkItemAgentCostLimit(workItemAgentCostLimitOwnLimitFixture)).toEqual(workItemAgentCostLimitOwnLimitFixture)
@@ -136,6 +176,56 @@ describe('Work Item AI cost limit API', () => {
     const removal = installFetch(workItemAgentCostLimitManagerLimitedFixture)
     await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', { expectedRevision: 2, expectedWorkItemGeneration, limitMicroUsd: null }, mutationContext)
     expect(JSON.parse(String(removal[0]?.init.body))).toEqual({ expectedRevision: 2, expectedWorkItemGeneration, limitMicroUsd: null })
+  })
+
+  test('tells a save applied to the earlier Work Item from the current state, and reads that again', async () => {
+    const request = { expectedRevision: 0, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 }
+    /** Sends the save through the real API client. */
+    const send = () => updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', request, mutationContext)
+    installFetch(replacedSave)
+    const saved = await send()
+    expect(saved).toEqual(replacedSave)
+    const replaced = createRecordingMutator()
+    expect(await showSavedWorkItemAgentCostLimit(saved, replaced.mutateLimit)).toEqual({ kind: 'saved-to-replaced' })
+    // The answer is never put on display: the only update is a new read.
+    expect(replaced.calls).toEqual([[]])
+    expect(keepsWorkItemAgentCostLimitDraft({ kind: 'saved-to-replaced' })).toBe(false)
+
+    installFetch(workItemAgentCostLimitOwnLimitFixture)
+    const ordinary = createRecordingMutator()
+    expect(await showSavedWorkItemAgentCostLimit(await send(), ordinary.mutateLimit)).toEqual({ kind: 'saved' })
+    expect(ordinary.calls).toEqual([[workItemAgentCostLimitOwnLimitFixture, { revalidate: false }]])
+
+    // A malformed answer, or one with a whole state beside the flag, keeps the key for a retry.
+    for (const body of [
+      { ...replacedSave, workItemId: 'work-item-7' },
+      { ...workItemAgentCostLimitOwnLimitFixture, workItemReplaced: true },
+      { ...workItemAgentCostLimitOwnLimitFixture, workItemReplaced: false },
+    ]) {
+      installFetch(body)
+      expect(await send().catch((caught: unknown) => caught)).toMatchObject({ status: 502 })
+    }
+  })
+
+  test('reads the limit again with the token of the save, whatever the display shows', async () => {
+    // A read of its own names the archive, and the display then shows its own failure.
+    const requests = installFetch({ code: 'TeamNotFound', message: 'Team was not found.' }, 404)
+    const failed = createRecordingMutator()
+    const error = await reloadWorkItemAgentCostLimit('token-of-save', 'team-platform', 'work-item-42', failed.mutateLimit)
+    expect(error).toMatchObject({ status: 404, code: 'TeamNotFound' })
+    expect(requests).toHaveLength(1)
+    expect(new Headers(requests[0]?.init.headers).get('Authorization')).toBe('Bearer token-of-save')
+    expect(failed.calls).toEqual([[]])
+
+    // A read that succeeds reports no failure, so an error an earlier read left behind explains nothing.
+    installFetch(workItemAgentCostLimitOwnLimitFixture)
+    const restored = createRecordingMutator()
+    const outcome = await reloadAfterRefusedWorkItemAgentCostLimitSave(
+      { kind: 'conflict', setsLimit: true },
+      () => reloadWorkItemAgentCostLimit('token-of-save', 'team-platform', 'work-item-42', restored.mutateLimit),
+    )
+    expect(outcome).toEqual({ kind: 'conflict', setsLimit: true })
+    expect(restored.calls).toEqual([[workItemAgentCostLimitOwnLimitFixture, { revalidate: false }]])
   })
 
   test('retries the same change with its Idempotency-Key after a token refresh, and only that change', async () => {

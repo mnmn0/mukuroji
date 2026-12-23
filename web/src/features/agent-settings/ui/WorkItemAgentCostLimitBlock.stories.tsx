@@ -92,6 +92,33 @@ export const ManagerOwnLimit: Story = {
   },
 }
 
+/** The answer to a save was lost, and a later read shows the same limit, so the manager can confirm it. */
+export const ManagerConfirmsSave: Story = {
+  args: {
+    canSave: true,
+    confirms: 'limit',
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '50',
+    feedback: { kind: 'error' },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('button', { name: 'Confirm save' })).toBeEnabled()
+    await expect(canvas.getByRole('alert')).toHaveTextContent('The result of the save was not received.')
+  },
+}
+
+/** A retried save had been applied before the Work Item was deleted and created again under the same ID. */
+export const SavedToReplacedWorkItem: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitManagerLimitedFixture),
+    feedback: { kind: 'saved-to-replaced' },
+  },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('status')).toHaveTextContent('This save was applied to the earlier Work Item')
+  },
+}
+
 /** The Team sets no limit, so a manager is told where to set one. */
 export const NoTeamLimit: Story = {
   args: { display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitNoTeamLimitFixture) },

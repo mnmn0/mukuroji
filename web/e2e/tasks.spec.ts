@@ -11749,11 +11749,74 @@ test.describe('authenticated task page', () => {
     await expect(input).toHaveValue('')
   })
 
+  for (const recreated of [false, true]) test(`Issue #935: 応答を失った上限の保存は、同じ額が表示されたあとも同じ要求で確かめられる${recreated ? '（作り直された Work Item）' : ''}`, async ({ page }) => {
+    const amounts = { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 18_750_000, spentIsLowerBound: false }
+    const own = { ...amounts, workItemLimitMicroUsd: 60_000_000, effectiveLimitMicroUsd: 60_000_000 }
+    const saves: { /** Request body. */ body: unknown; /** Idempotency-Key header. */ key: string | undefined }[] = []
+    let successorSpentMicroUsd = 0
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+      const id = decodeURIComponent(workItemId)
+      if (route.request().method() === 'PUT') {
+        saves.push({ body: route.request().postDataJSON(), key: route.request().headers()['idempotency-key'] })
+        if (saves.length === 1) {
+          await route.abort('connectionreset')
+          return
+        }
+        if (recreated) {
+          successorSpentMicroUsd = 2_000_000
+          await route.fulfill({
+            json: { workItemReplaced: true, workItemId: id, workItemGeneration: agentCostLimitGeneration, revision: 1, limitMicroUsd: 60_000_000 },
+          })
+          return
+        }
+      }
+      const saved = saves.length > 0
+      await route.fulfill({
+        json: {
+          workItemId: id,
+          workItemGeneration: saved && recreated ? { ...agentCostLimitGeneration, key: 'CORE-2' } : agentCostLimitGeneration,
+          revision: saved ? 1 : 0,
+          limited: false,
+          hasLimit: true,
+          canManage: true,
+          amounts: saved ? { ...own, ...(recreated ? { spentMicroUsd: successorSpentMicroUsd } : {}) } : amounts,
+        },
+      })
+    })
+    await page.clock.install()
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await expect(costLimit).toContainText('費用 $18.75 / 上限 $20.00')
+    await input.fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(costLimit.getByRole('alert')).toHaveText('上限を保存できませんでした。もう一度お試しください。')
+
+    // The periodic read shows the same amount, which does not tell whose save it came from.
+    await page.clock.runFor(30_000)
+    await expect(costLimit).toContainText('上限 $60.00')
+    await expect(costLimit.getByRole('alert')).toContainText('保存の結果を受け取れませんでした。')
+    await costLimit.getByRole('button', { name: '保存を確かめる' }).click()
+
+    await expect(costLimit.getByRole('status')).toContainText(recreated
+      ? 'この保存は、削除される前の Work Item に適用されました。'
+      : 'AI 費用の上限を保存しました。')
+    expect(saves).toHaveLength(2)
+    expect(saves[0]?.key).toBeTruthy()
+    expect(saves[1]).toEqual(saves[0])
+    // The block shows the Work Item that now holds the ID, read again right after the answer.
+    if (recreated) await expect(costLimit).toContainText('費用 $2.00 / 上限 $60.00')
+    await expect(costLimit.getByRole('button', { name: '上限を保存' })).toBeDisabled()
+  })
+
   // The save finds the archive itself, or the archive commits after the save was validated and refuses its
-  // commit as a conflict, which only the reload that follows explains.
+  // commit as a conflict, which only the reload that follows explains. The first is read again only by the
+  // periodic read; the second by the reload and then the display, whose failure stops the periodic reads.
   for (const refusedSave of [
-    { title: '404', status: 404, json: { code: 'TeamNotFound', message: 'Team was not found.' } },
-    { title: '保存中のアーカイブによる 409', status: 409, json: { code: 'conflict', message: 'The Work Item changed during the save.' } },
+    { title: '404', status: 404, json: { code: 'TeamNotFound', message: 'Team was not found.' }, failedReads: 1 },
+    { title: '保存中のアーカイブによる 409', status: 409, json: { code: 'conflict', message: 'The Work Item changed during the save.' }, failedReads: 2 },
   ]) test(`Issue #935: アーカイブで保存を断られ（${refusedSave.title}）、読み直しも失敗しても、入力を残して再読み込みを勧めず、復元後に保存できる`, async ({ page }) => {
     const amounts = { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 18_750_000, spentIsLowerBound: false }
     let archived = false
@@ -11796,7 +11859,7 @@ test.describe('authenticated task page', () => {
     await expect(input).toHaveValue('60')
 
     await page.clock.runFor(30_000)
-    await expect.poll(() => failedReads).toBe(1)
+    await expect.poll(() => failedReads).toBe(refusedSave.failedReads)
     await expect(refusal).toHaveCount(1)
     await expect(refusal).toContainText('アーカイブから復元すると、また保存できます。')
     await expect(costLimit.getByRole('button', { name: 'AI 費用の上限を再読み込み' })).toHaveCount(0)

@@ -108,3 +108,27 @@ export function createWorkItemAgentCostLimitChange(
 ): UpdateWorkItemAgentCostLimitRequest {
   return { expectedRevision: base.revision, expectedWorkItemGeneration: base.workItemGeneration, limitMicroUsd }
 }
+
+/** Which save the manager can still confirm by sending it again: one that set a limit, or its removal. */
+export type WorkItemAgentCostLimitConfirmation = 'limit' | 'removal'
+
+/**
+ * Tells whether a save whose answer was lost asks for what the Work Item already shows. The value shown
+ * does not tell whether that save committed it or someone else saved the same amount, so the manager
+ * stays able to send the same request, which the server answers from the original save (ADR 0149).
+ *
+ * @param unconfirmed - The latest save, while its outcome is unknown.
+ * @param request - The save the typed amount asks for, if it is valid.
+ * @param ownLimitMicroUsd - The Work Item's own limit as read last, if any.
+ * @returns What sending the save again confirms, or undefined when there is nothing to confirm.
+ */
+export function readWorkItemAgentCostLimitConfirmation(
+  unconfirmed: UpdateWorkItemAgentCostLimitRequest | undefined,
+  request: UpdateWorkItemAgentCostLimitRequest | undefined,
+  ownLimitMicroUsd: number | undefined,
+): WorkItemAgentCostLimitConfirmation | undefined {
+  if (unconfirmed === undefined || (unconfirmed.limitMicroUsd ?? undefined) !== ownLimitMicroUsd) return undefined
+  if (unconfirmed.limitMicroUsd === null) return 'removal'
+  // Another amount, or the same one typed from another state, is a new save with its own Idempotency-Key.
+  return request !== undefined && JSON.stringify(request) === JSON.stringify(unconfirmed) ? 'limit' : undefined
+}

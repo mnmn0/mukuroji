@@ -1,5 +1,5 @@
-import { useCallback } from 'react'
-import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
+import type { WorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
+import useSWR from 'swr'
 import { isArchivedScopeError } from '../api/errors'
 import { getWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
 
@@ -42,18 +42,6 @@ export function readWorkItemAgentCostLimitLoadFailure(
 }
 
 /**
- * Builds the SWR key of a Work Item's AI cost limit.
- *
- * @param accessToken - Session access token.
- * @param teamId - Team that owns the Work Item.
- * @param workItemId - Work Item ID.
- * @returns Key the query and its reload share.
- */
-function createWorkItemAgentCostLimitKey(accessToken: string, teamId: string, workItemId: string) {
-  return ['work-item-agent-cost-limit', accessToken, teamId, workItemId] as const
-}
-
-/**
  * Reads whether agents are stopped on one Work Item by its AI cost limit, and keeps it current while
  * the Work Item stays open.
  *
@@ -64,30 +52,50 @@ function createWorkItemAgentCostLimitKey(accessToken: string, teamId: string, wo
  */
 export function useWorkItemAgentCostLimit(accessToken: string | undefined, teamId: string, workItemId: string) {
   return useSWR(
-    accessToken ? createWorkItemAgentCostLimitKey(accessToken, teamId, workItemId) : null,
+    accessToken ? (['work-item-agent-cost-limit', accessToken, teamId, workItemId] as const) : null,
     ([, token, currentTeamId, currentWorkItemId]) => getWorkItemAgentCostLimit(token, currentTeamId, currentWorkItemId),
     workItemAgentCostLimitQueryConfig,
   )
 }
 
 /**
- * Reads a Work Item's AI cost limit again and reports why the read failed. SWR keeps the error of a
- * reload in the query's state instead of rejecting, so a caller that acts on the failure reads it there.
+ * Updates the limit shown for the Work Item. With a state it shows that state without a read; without
+ * one it reads the limit again and shows the result, or its failure over the values read earlier.
+ */
+export type MutateWorkItemAgentCostLimit = (
+  state?: WorkItemAgentCostLimitResponse,
+  options?: {
+    /** Whether to read the limit again after showing the state. */
+    revalidate: boolean
+  },
+) => Promise<unknown>
+
+/**
+ * Reads a Work Item's AI cost limit again after a refused save, and reports why the read failed. The
+ * read is made here with the save's own access token instead of being taken from the query's state: the
+ * query moves to another key when the token is refreshed, and the state left under the old key may hold
+ * the error of a read made long before.
  *
- * @param accessToken - Session access token.
+ * @param accessToken - Access token the save was sent with.
  * @param teamId - Team that owns the Work Item.
  * @param workItemId - Work Item ID.
- * @returns Action that reloads the query and resolves with the read's error, or undefined when it succeeded.
+ * @param mutateLimit - Mutator of the query on display, which shows the state read or reads again itself.
+ * @returns The read's error, or undefined when it succeeded.
  */
-export function useReloadWorkItemAgentCostLimit(
+export async function reloadWorkItemAgentCostLimit(
   accessToken: string,
   teamId: string,
   workItemId: string,
-): () => Promise<unknown> {
-  const { cache, mutate } = useSWRConfig()
-  return useCallback(async (): Promise<unknown> => {
-    const key = createWorkItemAgentCostLimitKey(accessToken, teamId, workItemId)
-    await mutate(key)
-    return cache.get(unstable_serialize(key))?.error
-  }, [accessToken, cache, mutate, teamId, workItemId])
+  mutateLimit: MutateWorkItemAgentCostLimit,
+): Promise<unknown> {
+  let state: WorkItemAgentCostLimitResponse
+  try {
+    state = await getWorkItemAgentCostLimit(accessToken, teamId, workItemId)
+  } catch (error) {
+    // A mutation cannot put a failure on display, so the query reads again and shows its own.
+    await mutateLimit()
+    return error
+  }
+  await mutateLimit(state, { revalidate: false })
+  return undefined
 }

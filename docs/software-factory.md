@@ -600,8 +600,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   `{ expectedRevision, expectedWorkItemGeneration, limitMicroUsd }`（`null` で外して Team の上限に戻す）で、行の
   `revision` の CAS で守る。`expectedWorkItemGeneration` は `GET` が返した `workItemGeneration`（Work Item の `createdAt` と
   key）で、`PUT` が読んだ Work Item の世代と違えば、何も書かずに `409` で断る。ただし同じ `Idempotency-Key` で同じ変更
-  （世代を含む）をすでに commit していれば、前任への保存の再送なので、何も書かずにその保存の結果（前任の
-  `workItemGeneration` と、commit した `revision`・上限。費用 `spentMicroUsd` は省く）を返す。上限の行は世代を持たず、同じ ID で
+  （世代を含む）をすでに commit していれば、前任への保存の再送なので、何も書かずにその保存の結果だけを
+  返す（`{ workItemReplaced: true, workItemId, workItemGeneration, revision, limitMicroUsd }`。世代は前任のもので、外した保存の
+  `limitMicroUsd` は `null`。前任の印と費用は、見る権限を確かめていないので返さない）。再送が Work Item を読んだあとに
+  作り直されて後継の上限が保存されたときも、行の `revision` がこの保存の値と違えば Work Item を読み直して世代を確かめ、
+  同じ形で返す。上限の行は世代を持たず、同じ ID で
   作り直しても `revision` が変わらないので、これがないと、削除された Work Item の画面で入れた額が後継に付く。
   印だけの行と行のない Work Item は revision 0。保存は manager の項目（`limitMicroUsd`・`revision`・`updatedAt`・
   `updatedBy`）だけを書き、印には触れない。`Idempotency-Key` 由来の receipt row
@@ -661,7 +664,11 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   よう案内する。入力のない人には、復元したあとに再読み込みするよう案内してボタンを残す。ほかの失敗ではボタンを出す。
   保存の `409` のあとの読み直しがアーカイブ（`TeamNotFound` か `ProjectNotFound`）を理由に断られたときも、保存中に
   アーカイブされたと分かるので、保存がアーカイブを理由に断られたときと同じ理由を出し、入力した額を残す。
-  ほかの `409` では入力を捨て、読み直した値から編集し直す。
+  ほかの `409` では入力を捨て、読み直した値から編集し直す。この読み直しは SWR の cache の error から推測せず、保存に
+  使った access token で `GET` を直接呼んで判定する。保存中に token が替わると、前の key に古い error が残りうるためである。
+  保存が通信の失敗か `5xx` で終わり、結果が分からないあいだは、読み直した値が保存しようとした内容（外す保存なら上限なし）と
+  同じでもボタンを「保存を確かめる」として残す。押すと同じ request を同じ `Idempotency-Key` で送り、元の保存の結果を受け取る。
+  `workItemReplaced` の応答は cache に書かず、前の Work Item に保存されたことを示してすぐに読み直す。
 
 ### Definition of Ready
 

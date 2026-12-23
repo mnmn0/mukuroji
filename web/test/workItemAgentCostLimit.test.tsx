@@ -9,7 +9,9 @@ import {
   workItemAgentCostLimitViewerLimitedFixture,
 } from '../src/features/agent-settings/fixtures'
 import {
+  createWorkItemAgentCostLimitChange,
   createWorkItemAgentCostLimitRequest,
+  readWorkItemAgentCostLimitConfirmation,
   readWorkItemAgentCostLimitDisplay,
 } from '../src/features/agent-settings/model/workItemAgentCostLimit'
 import { formatWorkItemCostLimitInput } from '../src/features/agent-settings/model/workItemCostLimitInput'
@@ -83,6 +85,31 @@ describe('Work Item AI cost limit input', () => {
     for (const text of ['', '  ', '0', '0.00', '1.234', '-5', '1e3', '$5', '1,000', '1000000.01']) {
       expect(createWorkItemAgentCostLimitRequest(text, { revision: 0, workItemGeneration })).toBeUndefined()
     }
+  })
+})
+
+describe('Work Item AI cost limit confirmation', () => {
+  const base = { revision: 1, workItemGeneration }
+
+  test('offers to confirm a save whose answer was lost while the Work Item shows the same limit', () => {
+    const unconfirmed = createWorkItemAgentCostLimitChange(40_000_000, base)
+    const typed = createWorkItemAgentCostLimitRequest('40', base)
+    expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, typed, 40_000_000)).toBe('limit')
+    // While the limit shown differs, sending the save again is an ordinary save.
+    expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, typed, undefined)).toBeUndefined()
+    expect(readWorkItemAgentCostLimitConfirmation(undefined, typed, 40_000_000)).toBeUndefined()
+    // Only the same request carries the Idempotency-Key of the lost save.
+    expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, createWorkItemAgentCostLimitRequest('50', base), 40_000_000)).toBeUndefined()
+    expect(readWorkItemAgentCostLimitConfirmation(
+      unconfirmed, createWorkItemAgentCostLimitRequest('40', { ...base, revision: 2 }), 40_000_000,
+    )).toBeUndefined()
+    expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, undefined, 40_000_000)).toBeUndefined()
+  })
+
+  test('offers to confirm a removal whose answer was lost once the limit is gone', () => {
+    const unconfirmed = createWorkItemAgentCostLimitChange(null, base)
+    expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, undefined, undefined)).toBe('removal')
+    expect(readWorkItemAgentCostLimitConfirmation(unconfirmed, undefined, 40_000_000)).toBeUndefined()
   })
 })
 
@@ -251,6 +278,28 @@ describe('Work Item AI cost limit block', () => {
     expect(readWorkItemAgentCostLimitLoadFailure(hidden, true)).toBe('scope-archived')
     expect(readWorkItemAgentCostLimitLoadFailure(new AgentSettingsApiError(503, 'Unavailable.'), true)).toBe('failed')
     expect(readWorkItemAgentCostLimitLoadFailure(new TypeError('Failed to fetch'), true)).toBe('failed')
+  })
+
+  test('keeps the action of a save whose answer was lost, named as a confirmation', () => {
+    const limit = renderBlock(workItemAgentCostLimitOwnLimitFixture, '50', { kind: 'error' }, 'en', { canSave: true, confirms: 'limit' })
+    expect(limit).toMatch(/<button(?![^>]*disabled)[^>]*type="submit"[^>]*>Confirm save</u)
+    expect(limit).toContain(t('agentSettings.workItemCostLimit.saveUnconfirmed'))
+    expect(limit).not.toContain(t('agentSettings.workItemCostLimit.saveError'))
+    expect(limit).toContain(t('agentSettings.workItemCostLimit.reset'))
+    // The removed limit is no longer shown, so only the confirmation keeps its action on the page.
+    const removal = renderBlock(workItemAgentCostLimitManagerLimitedFixture, '', { kind: 'error' }, 'en', { confirms: 'removal' })
+    expect(removal).toMatch(/type="button"[^>]*>Confirm save</u)
+    expect(removal).toContain(t('agentSettings.workItemCostLimit.save'))
+    expect(renderBlock(workItemAgentCostLimitManagerLimitedFixture, '40', { kind: 'error' })).toContain(t('agentSettings.workItemCostLimit.saveError'))
+  })
+
+  test('says that a save was applied to the Work Item that was created again since', () => {
+    const html = renderBlock(workItemAgentCostLimitManagerLimitedFixture, '', { kind: 'saved-to-replaced' })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.savedToReplaced'))
+    expect(html).toContain('role="status"')
+    expect(html).not.toContain(t('agentSettings.workItemCostLimit.saved'))
+    expect(renderBlock(workItemAgentCostLimitManagerLimitedFixture, '', { kind: 'saved-to-replaced' }, 'ja'))
+      .toContain('この保存は、削除される前の Work Item に適用されました。')
   })
 
   test('holds the typed amount while the save is pending', () => {

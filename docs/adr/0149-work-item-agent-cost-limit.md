@@ -564,11 +564,20 @@ Run の時間帯と instance hash で照合する（ADR 0061）。保存時に�
    その保存の結果を返す。前任への保存が commit したあとで応答が失われ、Work Item が作り直されてから再送が届いた場合で、
    `409` だけを返すと manager は「保存されなかった」と「前任に保存された」を区別できないからである。receipt がないか、
    別の変更なら `409` のままにする。
-   この応答は前任のもので、`workItemGeneration`・`revision`・Work Item の上限は receipt の値、`limited` は前任の世代の印で
-   決める。いまの行は後継が使っているので、下の「そのときの行の状態を返す」再送とは違い、行の上限と `revision` は返さない。
-   返した世代は前任のものなので、この応答から始めた次の保存も `409` になり、後継には届かない。費用（`spentMicroUsd`）は
-   省く。費用の読み取りは、後継と共有する位置の行に書きうるからである。
-   Web は編集を始めたときの世代を、定期的な読み直しで置き換えずに保存まで持つ。
+   この応答は、ふつうの応答とは別の形にする。`workItemReplaced: true` と、保存が commit した `workItemId`・
+   `workItemGeneration`（前任の世代）・`revision`・`limitMicroUsd`（外した保存では `null`）だけを持つ。いまの行は後継が
+   使っているので返さず、前任の印（`limited`）も費用も返さない。認可したのは後継の Project に対する権限だけで、呼び出した人が
+   前任をいまも見られるとは限らず、保存を確かめるのにも要らないからである。
+   作り直しは、`PUT` が Work Item を読んだあとにも起きる。新しい保存は上の ConditionCheck で断られるが、再送は何も
+   commit しないので条件が働かず、後継が保存した上限の行を前任の状態として返してしまう。行の `limitMicroUsd` と `revision` は
+   世代を持たず、行だけでは見分けられない。そこで、保存のあとに読んだ行の `revision` がこの保存の値と違うときは、行のあとで
+   Work Item を強整合で読み直し、世代が変わっていれば同じ形で答える。変わっていなければ、行を読んだ時点でも前任のままなので、
+   下のとおり行の状態を返す。`revision` が同じなら行の上限はこの保存のものなので、読み直さない。
+   Web は編集を始めたときの世代を、定期的な読み直しで置き換えずに保存まで持つ。`workItemReplaced` の応答は現在の状態として
+   表示せず、前の Work Item に保存されたことを示して、すぐに読み直す。
+   応答が失われた保存（通信の失敗か `5xx`）のあとに、定期的な読み直しが同じ額を返しても、Web は保存のボタンを
+   「保存を確かめる」として残し、同じ request を同じ `Idempotency-Key` で送れるようにする。現在の額だけでは、自分の保存が
+   commit したのか、別の人が同じ額を保存したのかを区別できないからである。
    認可は active な directory で判定するため archive された Team・Project の Work Item には上限を保存できないが、
    Work Item 行は archive で消えも Project を失いもせず、membership と Enterprise 制御の条件も archive を写さないので、
    Team 行と、Project のある Work Item ではその Project 行が archive されていないこと

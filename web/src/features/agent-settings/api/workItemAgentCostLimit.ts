@@ -1,8 +1,10 @@
 import {
   isWorkItemCostLimitMicroUsd,
   type UpdateWorkItemAgentCostLimitRequest,
+  type UpdateWorkItemAgentCostLimitResponse,
   type WorkItemAgentCostLimitAmounts,
   type WorkItemAgentCostLimitGeneration,
+  type WorkItemAgentCostLimitReplacedSaveResponse,
   type WorkItemAgentCostLimitResponse,
 } from '@mukuroji/contracts'
 import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
@@ -41,7 +43,8 @@ export async function getWorkItemAgentCostLimit(
  * @param workItemId - Work Item ID.
  * @param input - Limit fenced by the revision and the Work Item creation it was read with, or `null` to follow the Team limit.
  * @param mutationContext - Idempotency and correlation identifiers shared by retries of this save.
- * @returns The Work Item's state after the save.
+ * @returns The Work Item's state after the save, or only what the save committed when its Work Item was
+ * created again since.
  */
 export async function updateWorkItemAgentCostLimit(
   accessToken: string,
@@ -49,7 +52,7 @@ export async function updateWorkItemAgentCostLimit(
   workItemId: string,
   input: UpdateWorkItemAgentCostLimitRequest,
   mutationContext: MutationRequestContext,
-): Promise<WorkItemAgentCostLimitResponse> {
+): Promise<UpdateWorkItemAgentCostLimitResponse> {
   const data = await requestJson(createWorkItemAgentCostLimitPath(teamId, workItemId), accessToken, {
     body: JSON.stringify(input),
     headers: {
@@ -58,7 +61,33 @@ export async function updateWorkItemAgentCostLimit(
     },
     method: 'PUT',
   })
-  return requireWorkItemAgentCostLimit(data, workItemId)
+  // An answer that carries the field, in whatever shape, is never read as the Work Item's current state.
+  if (!isRecord(data) || data.workItemReplaced === undefined) return requireWorkItemAgentCostLimit(data, workItemId)
+  const replaced = readWorkItemAgentCostLimitReplacedSave(data)
+  if (!replaced || replaced.workItemId !== workItemId) throw createUnexpectedResponseError()
+  return replaced
+}
+
+/**
+ * Validates the answer to a save whose Work Item was created again since, read from an untrusted response.
+ *
+ * @param value - Unknown JSON value.
+ * @returns What the save committed, or undefined when the shape is not supported.
+ */
+export function readWorkItemAgentCostLimitReplacedSave(value: unknown): WorkItemAgentCostLimitReplacedSaveResponse | undefined {
+  if (!isRecord(value)) return undefined
+  const { workItemReplaced, workItemId, revision, limitMicroUsd } = value
+  const workItemGeneration = readWorkItemGeneration(value.workItemGeneration)
+  if (
+    workItemReplaced !== true ||
+    typeof workItemId !== 'string' || workItemId === '' ||
+    workItemGeneration === undefined ||
+    !isNonnegativeSafeInteger(revision) ||
+    (limitMicroUsd !== null && !isWorkItemCostLimitMicroUsd(limitMicroUsd))
+  ) {
+    return undefined
+  }
+  return { workItemReplaced, workItemId, workItemGeneration, revision, limitMicroUsd }
 }
 
 /**
@@ -137,10 +166,17 @@ function readAmounts(value: unknown): WorkItemAgentCostLimitAmounts | undefined 
  */
 function requireWorkItemAgentCostLimit(data: unknown, workItemId: string): WorkItemAgentCostLimitResponse {
   const state = readWorkItemAgentCostLimit(data)
-  if (!state || state.workItemId !== workItemId) {
-    throw new AgentSettingsApiError(502, 'The Work Item AI cost limit returned an unexpected response.')
-  }
+  if (!state || state.workItemId !== workItemId) throw createUnexpectedResponseError()
   return state
+}
+
+/**
+ * Builds the error of a response whose body is not one the limit's API returns.
+ *
+ * @returns Error with status `502`, so a save keeps its Idempotency-Key for a retry.
+ */
+function createUnexpectedResponseError(): AgentSettingsApiError {
+  return new AgentSettingsApiError(502, 'The Work Item AI cost limit returned an unexpected response.')
 }
 
 /**
