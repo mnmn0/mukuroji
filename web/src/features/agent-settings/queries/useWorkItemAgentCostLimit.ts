@@ -53,25 +53,46 @@ export function readWorkItemAgentCostLimitLoadFailure(
  */
 export type RefreshWorkItemAgentCostLimit = () => Promise<unknown>
 
+/** One read started through a refresh, and the signal that a later read has replaced it. */
+type LatestWorkItemAgentCostLimitRead = {
+  /** Settles as the read does. */
+  settled: Promise<PromiseSettledResult<unknown>>
+  /** Resolves as soon as a later read replaces this one. */
+  replaced: Promise<void>
+  /** Marks this read as replaced. */
+  markReplaced: () => void
+}
+
 /**
  * Makes every call that starts a read wait for the latest one. SWR ends a replaced read as soon as its own
- * request does, while the state on display is still the one from before.
+ * request does, while the state on display is still the one from before. A waiter moves on to the later
+ * read as soon as it starts, so a replaced read that never ends does not hold it.
  *
  * @param startRead - Starts a read that replaces the one in flight, and ends with it.
  * @returns Starts a read and settles as the latest read does.
  */
 export function createLatestWorkItemAgentCostLimitRefresh(startRead: () => Promise<unknown>): RefreshWorkItemAgentCostLimit {
-  let latest: Promise<unknown> | undefined
+  let latest: LatestWorkItemAgentCostLimitRead | undefined
   return async () => {
-    let awaited = startRead()
-    latest = awaited
+    let markReplaced = () => {}
+    const replaced = new Promise<void>((resolve) => {
+      markReplaced = resolve
+    })
+    const started: LatestWorkItemAgentCostLimitRead = {
+      settled: Promise.allSettled([startRead()]).then(([outcome]) => outcome),
+      replaced,
+      markReplaced,
+    }
+    latest?.markReplaced()
+    latest = started
+    let awaited = started
     for (;;) {
-      const [outcome] = await Promise.allSettled([awaited])
-      if (latest === awaited) {
+      const outcome = await Promise.race([awaited.settled, awaited.replaced.then(() => undefined)])
+      if (latest === awaited && outcome !== undefined) {
         if (outcome.status === 'rejected') throw outcome.reason
         return outcome.value
       }
-      awaited = latest
+      awaited = latest ?? awaited
     }
   }
 }

@@ -250,6 +250,20 @@ describe('Work Item AI cost limit message after a save', () => {
     reads[2]?.reject(new Error('The latest read failed.'))
     await expect(third).rejects.toThrow('The latest read failed.')
   })
+
+  test('moves on to the later read while a replaced read never ends', async () => {
+    const reads: PromiseWithResolvers<string>[] = []
+    const refresh = createLatestWorkItemAgentCostLimitRefresh(() => {
+      const read = Promise.withResolvers<string>()
+      reads.push(read)
+      return read.promise
+    })
+    const first = refresh()
+    const second = refresh()
+    // The first read stays pending for good; the waiter follows the retry that replaced it.
+    reads[1]?.resolve('latest')
+    expect(await Promise.all([first, second])).toEqual(['latest', 'latest'])
+  })
 })
 
 describe('Work Item AI cost limit display', () => {
