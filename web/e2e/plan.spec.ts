@@ -1456,6 +1456,12 @@ test('Issue #866: drops a calendar drag when a reload makes the card read-only, 
   await page.goto('/teams/core-team/tasks?layout=calendar')
 
   const calendar = page.getByTestId('plan-calendar')
+  /**
+   * Finds the calendar cell of a day.
+   *
+   * @param date - Day as `YYYY-MM-DD`.
+   * @returns The cell of that day.
+   */
   const day = (date: string) => calendar.locator(`[data-date="${date}"]`)
   const card = day('2026-12-07').getByTestId('plan-calendar-card')
   await expect(card).toHaveAttribute('draggable', 'true')
