@@ -303,12 +303,14 @@ describe('Work Item AI cost limit block', () => {
   test('keeps saying that the outcome is unknown when a resend is refused, with the reason', () => {
     const pending = createWorkItemAgentCostLimitChange(60_000_000, { revision: 1, workItemGeneration })
     const unknown = t('agentSettings.workItemCostLimit.pendingLimit').replace('{limit}', '$60.00')
-    for (const [kind, reason, settledMessage] of [
-      ['forbidden', t('agentSettings.workItemCostLimit.pendingForbidden'), t('agentSettings.workItemCostLimit.forbidden')],
-      ['not-found', t('agentSettings.workItemCostLimit.pendingNotFound'), t('agentSettings.workItemCostLimit.notFound')],
-      ['scope-archived', t('agentSettings.workItemCostLimit.pendingScopeArchived'), t('agentSettings.workItemCostLimit.scopeArchived')],
+    const refusal = 'expectedWorkItemGeneration is not supported.'
+    for (const [feedback, reason, settledMessage] of [
+      [{ kind: 'forbidden' }, t('agentSettings.workItemCostLimit.pendingForbidden'), t('agentSettings.workItemCostLimit.forbidden')],
+      [{ kind: 'not-found' }, t('agentSettings.workItemCostLimit.pendingNotFound'), t('agentSettings.workItemCostLimit.notFound')],
+      [{ kind: 'scope-archived' }, t('agentSettings.workItemCostLimit.pendingScopeArchived'), t('agentSettings.workItemCostLimit.scopeArchived')],
+      [{ kind: 'invalid', message: refusal }, t('agentSettings.workItemCostLimit.pendingInvalid'), t('agentSettings.workItemCostLimit.invalid').replace('{message}', refusal)],
     ] as const) {
-      const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind }, 'en', { pending })
+      const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', feedback, 'en', { pending })
       expect(html).toContain(`${unknown} ${reason}`)
       expect(html).not.toContain(settledMessage)
       expect(html).toContain(t('agentSettings.workItemCostLimit.confirmSave'))

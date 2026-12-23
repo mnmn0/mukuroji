@@ -161,6 +161,28 @@ export const ManagerConfirmsSaveWhileArchived: Story = {
   },
 }
 
+/** The server refused the resend as invalid, which does not tell whether the first send committed either. */
+export const ManagerConfirmsSaveRefusedAsInvalid: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '60',
+    feedback: { kind: 'invalid', message: 'expectedWorkItemGeneration is not supported.' },
+    pending: {
+      expectedRevision: 1,
+      expectedWorkItemGeneration: workItemAgentCostLimitOwnLimitFixture.workItemGeneration,
+      limitMicroUsd: 60_000_000,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('alert')).toHaveTextContent('The result of setting this Work Item’s limit to $60.00 was not received.')
+    await expect(canvas.getByRole('alert')).toHaveTextContent('The server refused this save as invalid, so the result is still unknown.')
+    await expect(canvas.queryByRole('textbox')).toBeNull()
+    await expect(canvas.getByRole('button', { name: 'Confirm save' })).toBeEnabled()
+    await expect(canvas.getByRole('button', { name: 'Discard and edit again' })).toBeEnabled()
+  },
+}
+
 /** A retried save had been applied before the Work Item was deleted. */
 export const SavedToReplacedWorkItem: Story = {
   args: {

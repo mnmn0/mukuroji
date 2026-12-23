@@ -182,16 +182,17 @@ export function readWorkItemAgentCostLimitSaved(
 
 /**
  * Tells whether the refusal of a resend also settles the save sent before it. The server reads the
- * receipt of that save before it answers a `409`, and a `400` refuses the same body on every send. A
- * `403` or a `404`, which also names an archived Team or Project, may be answered before the receipt
- * counts, and any other failure, such as an expired session, never reaches it, so neither tells whether
- * the save before committed (ADR 0149).
+ * receipt of that save before it answers a `409`. A `403` or a `404`, which also names an archived Team
+ * or Project, may be answered before the receipt counts. A `400` is answered before it too, and does not
+ * prove that the first send was refused: an API rolled back in between can refuse a body that the version
+ * before it saved. Any other failure, such as an expired session, never reaches the receipt. None of
+ * these tells whether the save before committed (ADR 0149).
  *
  * @param error - Failure of the resend.
  * @returns Whether the save is known not to have committed.
  */
 function settlesResentWorkItemAgentCostLimitSave(error: unknown): boolean {
-  return error instanceof AgentSettingsApiError && (error.status === 409 || error.status === 400)
+  return error instanceof AgentSettingsApiError && error.status === 409
 }
 
 /**

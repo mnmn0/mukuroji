@@ -64,6 +64,7 @@ const feedbackMessageKeys = {
  */
 const pendingRefusalMessageKeys: Partial<Record<WorkItemAgentCostLimitSaveFeedback['kind'], MessageKey>> = {
   forbidden: 'agentSettings.workItemCostLimit.pendingForbidden',
+  invalid: 'agentSettings.workItemCostLimit.pendingInvalid',
   'not-found': 'agentSettings.workItemCostLimit.pendingNotFound',
   'scope-archived': 'agentSettings.workItemCostLimit.pendingScopeArchived',
 }

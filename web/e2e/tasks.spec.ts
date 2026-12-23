@@ -580,7 +580,7 @@ type AgentCostLimitMock = {
   teamLimitMicroUsd?: number
   /** Drops the answer to the next save, `before` it commits or `after`. */
   loseNextSave?: 'before' | 'after'
-  /** Refusal of every read and save, made before a save's key is looked up. */
+  /** Refusal of every save, and unless it is a `400` of every read, made before a save's key is looked up. */
   refusal?: {
     /** HTTP status. */
     status: number
@@ -662,7 +662,8 @@ async function mockAgentCostLimit(page: Page, initial: Partial<AgentCostLimitMoc
       }
     }
     const { ownLimitMicroUsd, refusal, revision, teamLimitMicroUsd } = mock
-    if (refusal) {
+    // A `400` refuses the body of a save, which a read does not have.
+    if (refusal && refusal.status !== 400) {
       await route.fulfill(refusal)
       return
     }
@@ -11954,6 +11955,7 @@ test.describe('authenticated task page', () => {
     { title: '権限がなく', refusal: { status: 403, json: { code: 'WorkItemAgentCostLimitForbidden', message: 'Forbidden.' } }, reason: '上限を変える権限がいまはないため、まだ確かめられません。' },
     { title: 'Work Item が見つからず', refusal: { status: 404, json: { code: 'not_found', message: 'Work Item was not found.' } }, reason: '削除されたか、見られなくなったため、まだ確かめられません。' },
     { title: 'アーカイブされていて', refusal: { status: 404, json: { code: 'TeamNotFound', message: 'Team was not found.' } }, reason: 'アーカイブされたため、まだ確かめられません。' },
+    { title: '古い API に無効な内容として断られ', refusal: { status: 400, json: { code: 'validation_failed', message: 'expectedWorkItemGeneration is not supported.' } }, reason: 'サーバーがこの保存の内容を無効として断ったため、まだ確かめられません。' },
   ]) test(`Issue #935: 応答を失った保存は、${title}確かめられなくても持ち続け、断られなくなってから確かめられる`, async ({ page }) => {
     const mock = await mockAgentCostLimit(page, { loseNextSave: 'after' })
     await page.goto('/teams/core-team/issues?issueId=wireframe')

@@ -289,7 +289,7 @@ describe('Work Item AI cost limit API', () => {
     const notFound = [{ code: 'not_found', message: 'Work Item was not found.' }, 404] as const
     const archived = [{ code: 'ProjectNotFound', message: 'Project was not found.' }, 404] as const
     const conflict = [{ code: 'conflict', message: 'The Work Item changed during the save.' }, 409] as const
-    const invalid = [{ code: 'validation_failed', message: 'limitMicroUsd is not valid.' }, 400] as const
+    const invalid = [{ code: 'validation_failed', message: 'expectedWorkItemGeneration is not supported.' }, 400] as const
     const shown = [workItemAgentCostLimitOwnLimitFixture, 200] as const
 
     // The server answers these before the receipt of the first send, so that send may have committed.
@@ -299,6 +299,8 @@ describe('Work Item AI cost limit API', () => {
       { answers: [archived], feedback: { kind: 'scope-archived' } },
       // The read after the refusal finds the archive that took the grant away.
       { answers: [forbidden, archived], feedback: { kind: 'scope-archived' } },
+      // An API rolled back since the first send refuses a body that the version before it saved.
+      { answers: [invalid], feedback: { kind: 'invalid', message: 'expectedWorkItemGeneration is not supported.' } },
     ] as const) {
       installAnswers(...answers)
       expect(await send(true)).toEqual({ feedback, pending: attempt })
@@ -313,13 +315,11 @@ describe('Work Item AI cost limit API', () => {
     installAnswers(shown)
     expect(await send(true, true)).toEqual({ feedback: { kind: 'saved' } })
 
-    // These come after the receipt, or refuse the body on every send, so the first send saved nothing.
+    // A conflict is answered after the receipt was read, so the first send saved nothing.
     installAnswers(conflict, shown)
     expect(await send(true)).toEqual({ feedback: { kind: 'conflict', setsLimit: true } })
     installAnswers(conflict, archived)
     expect(await send(true)).toEqual({ feedback: { kind: 'scope-archived' } })
-    installAnswers(invalid)
-    expect(await send(true)).toEqual({ feedback: { kind: 'invalid', message: 'limitMicroUsd is not valid.' } })
   })
 
   test('finds the archive behind a refusal with the token of the save, whatever the display shows', async () => {

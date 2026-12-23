@@ -58,6 +58,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.pendingLimit': 'この Work Item だけの上限を {limit} にする保存の結果を受け取れませんでした。「保存を確かめる」を押すと、同じ保存を送り直して結果を確かめます。まだ届いていなければ、送り直したときに保存されます。',
   'agentSettings.workItemCostLimit.pendingRemoval': 'Team の上限に戻す保存の結果を受け取れませんでした。「保存を確かめる」を押すと、同じ保存を送り直して結果を確かめます。まだ届いていなければ、送り直したときに保存されます。',
   'agentSettings.workItemCostLimit.pendingForbidden': 'この Work Item の上限を変える権限がいまはないため、まだ確かめられません。権限が戻ったあとに「保存を確かめる」を押してください。',
+  'agentSettings.workItemCostLimit.pendingInvalid': 'サーバーがこの保存の内容を無効として断ったため、まだ確かめられません。画面とサーバーのバージョンが合っていないのかもしれません。しばらくしてから「保存を確かめる」を押してください。確かめるのをやめるときは「確かめずに編集し直す」を押してください。',
   'agentSettings.workItemCostLimit.pendingNotFound': 'この Work Item が削除されたか、見られなくなったため、まだ確かめられません。また見られるようになったら「保存を確かめる」を押してください。確かめるのをやめるときは「確かめずに編集し直す」を押してください。',
   'agentSettings.workItemCostLimit.pendingScopeArchived': 'この Work Item の Project または Team がアーカイブされたため、まだ確かめられません。アーカイブから復元したあとに「保存を確かめる」を押してください。',
   'agentSettings.intake.help': '障害対応中やリリース前などに off にすると、agent はタスクの着手・再開・引き継ぎができなくなります。実行中の Run は、終わるか解放するまで続きます。',
