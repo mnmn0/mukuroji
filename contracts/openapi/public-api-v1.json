@@ -5678,7 +5678,7 @@
             "type": "string"
           },
           "workflowStatusId": {
-            "description": "Target workflow status. Moving into a `completed` category status is checked against the Team's completion Gate; while a required condition is unmet the request fails with `409 conflict` and one `errors[]` entry per unmet condition, each with `code: gate_not_satisfied` and a message that starts with the condition (`acceptance-criteria`, `no-pending-approvals`, `human-approval`, `pull-requests-merged`, `pull-request-checks`, or `pull-request-reviews`). Marks sent with `acceptanceCriteriaMarks` in the same request count.",
+            "description": "Target workflow status. Moving into a `completed` category status is checked against the Team's completion Gate; while a required condition is unmet the request fails with `409 conflict` and one `errors[]` entry per unmet condition, each with `code: gate_not_satisfied` and a message that starts with the condition (`acceptance-criteria`, `acceptance-criteria-by-person`, `no-pending-approvals`, `human-approval`, `pull-requests-merged`, `pull-request-checks`, or `pull-request-reviews`). Marks sent with `acceptanceCriteriaMarks` in the same request count.",
             "type": "string"
           }
         },
@@ -6097,6 +6097,15 @@
             "description": "Whether the condition is met.",
             "type": "boolean"
           },
+          "satisfiedBy": {
+            "description": "Who last marked the condition met; present only while it is met. person: a person signed in to Mukuroji. agent: a developer credential or service account. automation: an Automation rule, an import, or another app-owned job.",
+            "enum": [
+              "person",
+              "agent",
+              "automation"
+            ],
+            "type": "string"
+          },
           "text": {
             "description": "Condition text.",
             "maxLength": 1024,
@@ -6119,6 +6128,13 @@
             "pattern": "^[0-9a-f]{32}$",
             "type": "string"
           },
+          "reconfirm": {
+            "description": "Records the caller as the one who marked an already met criterion met, for example a person confirming an agent's mark. Needs `satisfied: true`; when omitted, a criterion that stays met with the same text keeps its previous marker.",
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
           "satisfied": {
             "description": "Whether the condition is met; omitted means not met.",
             "type": "boolean"
@@ -6137,7 +6153,7 @@
       },
       "WorkItemAcceptanceCriterionMark": {
         "additionalProperties": false,
-        "description": "Marks one existing acceptance criterion met or unmet.",
+        "description": "Marks one existing acceptance criterion met or unmet. A mark that sets a criterion met records the caller as the one who marked it, also when it was already met.",
         "properties": {
           "id": {
             "description": "ID of an existing criterion.",
@@ -6222,9 +6238,10 @@
         "description": "One completion Gate condition with whether the Work Item meets it. New condition values may be added later; clients should show an unknown condition by its message.",
         "properties": {
           "condition": {
-            "description": "acceptance-criteria: every acceptance criterion is satisfied. no-pending-approvals: no approval is pending or has changes requested. human-approval: at least one approval is approved. pull-requests-merged: no reported pull request is still open, and one was merged when any was reported. pull-request-checks: every reported pull request that is open or merged has successful checks. pull-request-reviews: every reported pull request that is open or merged is approved. The pull request conditions are unavailable while a reported pull request cannot be verified through the Workspace's connector.",
+            "description": "acceptance-criteria: every acceptance criterion is satisfied. acceptance-criteria-by-person: every acceptance criterion is satisfied and was last marked met by a person, not by an agent or an automation. no-pending-approvals: no approval is pending or has changes requested. human-approval: at least one approval is approved. pull-requests-merged: no reported pull request is still open, and one was merged when any was reported. pull-request-checks: every reported pull request that is open or merged has successful checks. pull-request-reviews: every reported pull request that is open or merged is approved. The pull request conditions are unavailable while a reported pull request cannot be verified through the Workspace's connector.",
             "enum": [
               "acceptance-criteria",
+              "acceptance-criteria-by-person",
               "no-pending-approvals",
               "human-approval",
               "pull-requests-merged",

@@ -198,18 +198,19 @@ test('reads the cost-limited tasks from agent-context alone, and none from an ol
 
 test('reads acceptance criteria from their endpoint and treats an older server as having none', async () => {
   const criterion = { id: 'a'.repeat(32), text: 'Tests pass', satisfied: false }
+  const marked = { id: 'b'.repeat(32), text: 'Docs updated', satisfied: true, satisfiedBy: 'agent' }
   const paths: string[] = []
   const api = createAgentWorkItemApi(config, async (url) => {
     paths.push(`${url.pathname}${url.search}`)
     if (url.pathname === '/api/v1/work-items/task/acceptance-criteria') {
-      return Response.json({ schemaVersion: 1, teamId: 'team', workItemId: 'task', revision: 3, items: [criterion] })
+      return Response.json({ schemaVersion: 1, teamId: 'team', workItemId: 'task', revision: 3, items: [criterion, marked] })
     }
     if (url.pathname === '/api/v1/work-items/other/acceptance-criteria') {
       return Response.json({ schemaVersion: 1, teamId: 'team', workItemId: 'task', revision: 3, items: [] })
     }
     return Response.json({ status: 404, code: 'not_found', retryable: false }, { status: 404 })
   })
-  expect(await api.acceptanceCriteria('task')).toEqual([criterion])
+  expect(await api.acceptanceCriteria('task')).toEqual([criterion, marked])
   expect(paths[0]).toBe('/api/v1/work-items/task/acceptance-criteria?teamId=team')
   expect(await api.acceptanceCriteria('legacy')).toEqual([])
   await expect(api.acceptanceCriteria('other')).rejects.toMatchObject({ code: 'invalid_response' })

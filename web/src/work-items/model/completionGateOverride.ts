@@ -21,6 +21,7 @@ export function readCompletionGateOverrideSubmission(
 /** Label of each completion Gate condition, shared by the Team settings and the Work Item checklist. */
 export const COMPLETION_GATE_CONDITION_LABEL_KEYS = {
   'acceptance-criteria': 'workItems.configuration.completionGate.condition.acceptance-criteria',
+  'acceptance-criteria-by-person': 'workItems.configuration.completionGate.condition.acceptance-criteria-by-person',
   'no-pending-approvals': 'workItems.configuration.completionGate.condition.no-pending-approvals',
   'human-approval': 'workItems.configuration.completionGate.condition.human-approval',
   'pull-requests-merged': 'workItems.configuration.completionGate.condition.pull-requests-merged',

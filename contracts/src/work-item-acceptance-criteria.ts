@@ -4,6 +4,15 @@ export const WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT = 20
 /** Maximum length in characters of one acceptance criterion's text. */
 export const WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH = 1024
 
+/**
+ * Who marked an acceptance criterion met, recorded by the server from the caller (ADR 0146).
+ *
+ * - `person`: a person signed in to Mukuroji.
+ * - `agent`: a developer credential (Public API, MCP, coding agents) or an enterprise service account.
+ * - `automation`: an Automation rule, an import, or another app-owned job.
+ */
+export type WorkItemAcceptanceCriterionMarker = 'person' | 'agent' | 'automation'
+
 /** One condition a Work Item must meet before it is accepted. */
 export type WorkItemAcceptanceCriterion = {
   /** Stable server-assigned ID within the Work Item (32 lowercase hex digits); reports and comments may refer to it. */
@@ -12,6 +21,8 @@ export type WorkItemAcceptanceCriterion = {
   text: string
   /** Whether the condition is met. */
   satisfied: boolean
+  /** Who last marked the condition met; present only while it is met. */
+  satisfiedBy?: WorkItemAcceptanceCriterionMarker
 }
 
 /** One acceptance criterion in a complete replacement list sent with a Work Item update. */
@@ -22,6 +33,12 @@ export type WorkItemAcceptanceCriterionInput = {
   text: string
   /** Whether the condition is met; omitted means not met. */
   satisfied?: boolean
+  /**
+   * Marks a criterion that is already met again, so it records the caller as the one who marked it,
+   * as a mark sent with `acceptanceCriteriaMarks` does. Without it, a criterion that stays met keeps
+   * who marked it. Only `true` is accepted, and only with `satisfied: true`.
+   */
+  reconfirm?: true
 }
 
 /** One acceptance criterion sent with a new Work Item; the server assigns its ID. */
@@ -32,7 +49,10 @@ export type WorkItemAcceptanceCriterionCreateInput = {
   satisfied?: boolean
 }
 
-/** Marks one existing acceptance criterion met or unmet without restating the rest of the list. */
+/**
+ * Marks one existing acceptance criterion met or unmet without restating the rest of the list. A
+ * mark that sets a criterion met records the caller as the one who marked it, also when it was met.
+ */
 export type WorkItemAcceptanceCriterionMark = {
   /** ID of an existing criterion. */
   id: string

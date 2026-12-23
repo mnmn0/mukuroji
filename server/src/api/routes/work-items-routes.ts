@@ -315,6 +315,7 @@ import {
   filterRequestConversionCustomFieldValues,
   getWorkItemConfigurationTableName,
   prepareConfiguredCreateWorkItem,
+  workspacePrincipalAcceptanceCriterionMarker,
   type WorkflowRulePrincipal,
 } from '../shared/work-item-configuration'
 import {
@@ -5082,7 +5083,10 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         resolvedConfiguration,
         [],
       )
-      const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
+      const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(
+        configuredBody.acceptanceCriteria,
+        workspacePrincipalAcceptanceCriterionMarker(principal),
+      )
       // A copy of external text stays external; the check is not copied (ADR 0148).
       const importedOrigin = duplicateSource
         ? await readDuplicatedWorkItemOrigin(principal, duplicateSource)
@@ -5712,7 +5716,12 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         resolvedConfiguration,
         detail.issue.contributorAssignments ?? [],
       )
-      const acceptanceCriteria = readAcceptanceCriteriaChange(configuredBody, detail.issue.acceptanceCriteria ?? [], false)
+      const acceptanceCriteria = readAcceptanceCriteriaChange(
+        configuredBody,
+        detail.issue.acceptanceCriteria ?? [],
+        false,
+        workspacePrincipalAcceptanceCriterionMarker(principal),
+      )
       const effortChange = readWorkItemEffortChange(configuredBody)
 
       const response = await hydrateUpdateTeamIssueResponse(

@@ -163,6 +163,29 @@ test('fails pull request conditions closed when a pull request cannot be verifie
   expect(unavailable({ items: [], incomplete: false, unrecognizedCount: 1 })).toEqual(['unavailable'])
 })
 
+test('requires every acceptance criterion to be marked met by a person for the by-person condition', () => {
+  /**
+   * Evaluates a Gate that requires the by-person condition for the given acceptance criteria.
+   *
+   * @param acceptanceCriteria - Criteria the Work Item holds.
+   * @returns The conditions the Gate reports as not satisfied.
+   */
+  const evaluate = (acceptanceCriteria: Parameters<typeof evaluateWorkItemCompletionGate>[1]['acceptanceCriteria']) =>
+    evaluateWorkItemCompletionGate({ acceptanceCriteriaByPerson: 'required' }, { acceptanceCriteria, approvalSummary: undefined })
+  expect(evaluate([])).toEqual([])
+  expect(evaluate([{ id: 'a', text: 'Done', satisfied: true, satisfiedBy: 'person' }])).toEqual([])
+  expect(evaluate([
+    { id: 'a', text: 'Done', satisfied: true, satisfiedBy: 'person' },
+    { id: 'b', text: 'Agent says done', satisfied: true, satisfiedBy: 'agent' },
+    { id: 'c', text: 'Open', satisfied: false },
+  ])).toEqual([{
+    condition: 'acceptance-criteria-by-person',
+    requirement: 'required',
+    reason: 'unmet',
+    message: '2 of 3 acceptance criteria are not marked met by a person.',
+  }])
+})
+
 test('does not judge a pull request status that went stale without being read again', () => {
   const checkedAt = Date.parse('2026-12-15T00:00:00.000Z')
   const open = reportedPullRequest({ state: 'open' })
