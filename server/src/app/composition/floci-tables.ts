@@ -34,6 +34,8 @@ export async function ensureFlociTables(input: FlociTablesInput): Promise<void> 
   await ensureLocalPlanningTable(input.planningTableName, dynamoDb)
   const dependencies = createProductionWorkItemDependencies()
   const initializer = 'onprem-init'
+  // The Work Item client also creates its event history table.
+  await dependencies.teamIssues.listWorkItemKeyPrefixes(workspaceId)
   await dependencies.requestIntake.listForms(workspaceId)
   await dependencies.workItemConfigurations.getWorkspaceConfiguration(workspaceId)
   await dependencies.documents.getAuthorizationRevision(workspaceId)
