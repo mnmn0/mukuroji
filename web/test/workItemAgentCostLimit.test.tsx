@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AgentSettingsApiError } from '../src/features/agent-settings/api/errors'
 import {
@@ -15,7 +15,11 @@ import {
   readWorkItemAgentCostLimitDisplay,
 } from '../src/features/agent-settings/model/workItemAgentCostLimit'
 import { formatWorkItemCostLimitInput } from '../src/features/agent-settings/model/workItemCostLimitInput'
-import type { WorkItemAgentCostLimitSaveFeedback } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
+import {
+  sendWorkItemAgentCostLimitSave,
+  type WorkItemAgentCostLimitSaveFeedback,
+  type WorkItemAgentCostLimitSaveResult,
+} from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
 import { readWorkItemAgentCostLimitLoadFailure } from '../src/features/agent-settings/queries/useWorkItemAgentCostLimit'
 import {
   WorkItemAgentCostLimitBlock,
@@ -23,7 +27,12 @@ import {
 } from '../src/features/agent-settings/ui/WorkItemAgentCostLimitBlock'
 import { createTranslator, type Locale } from '../src/shared/i18n/i18n'
 
+const originalFetch = globalThis.fetch
 const t = createTranslator('en')
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+})
 
 /** Creation of the Work Item the edits below were started from. */
 const workItemGeneration = { createdAt: '2026-12-01T00:00:00.000Z', key: 'PLAT-42' }
@@ -98,6 +107,82 @@ describe('Work Item AI cost limit after a save', () => {
       const request = createWorkItemAgentCostLimitChange(limitMicroUsd, base)
       expect(isWorkItemAgentCostLimitChangedSinceSave(request, { revision: 2 })).toBe(false)
       expect(isWorkItemAgentCostLimitChangedSinceSave(request, { revision: 3 })).toBe(true)
+    }
+  })
+})
+
+describe('Work Item AI cost limit message after a save', () => {
+  const request = createWorkItemAgentCostLimitChange(50_000_000, { revision: 1, workItemGeneration })
+  const before = workItemAgentCostLimitOwnLimitFixture
+  const changed = { ...before, revision: 3 }
+  const conflict = { body: { code: 'conflict', message: 'The limit changed.' }, status: 409 }
+  const replaced = {
+    body: {
+      workItemReplaced: true, workItemId: before.workItemId, workItemGeneration, revision: 2, limitMicroUsd: 50_000_000,
+    },
+    status: 200,
+  }
+
+  for (const { title, answer, failedBefore, reread, message } of [
+    { title: 'a conflict whose reload finds other values', answer: conflict, reread: changed, message: 'conflict' },
+    { title: 'a conflict whose reload finds no Team limit', answer: conflict, reread: workItemAgentCostLimitNoTeamLimitFixture, message: 'teamLimitMissing' },
+    { title: 'a conflict whose reload fails', answer: conflict, reread: undefined, message: 'conflictNotReloaded' },
+    { title: 'a conflict whose reload succeeds after a failed read', answer: conflict, failedBefore: true, reread: changed, message: 'conflict' },
+    { title: 'a save that another one followed', answer: { body: changed, status: 200 }, reread: changed, message: 'savedThenChanged' },
+    { title: 'a save of a Work Item deleted since', answer: replaced, reread: changed, message: 'savedToReplaced' },
+  ] as const) test(`reports ${title} only once the display was read again`, async () => {
+    /**
+     * Refuses or answers the save, and answers the read that looks for an archive.
+     *
+     * @param _input - Requested URL or request.
+     * @param init - Request options.
+     * @returns The answer to the request.
+     */
+    const fakeFetch: typeof fetch = async (_input: RequestInfo | URL, init?: RequestInit) => init?.method === 'PUT'
+      ? Response.json(answer.body, { status: answer.status })
+      : Response.json(before)
+    globalThis.fetch = fakeFetch
+    let shown: Parameters<typeof renderBlock>[0] = before
+    let loadFailure: WorkItemAgentCostLimitBlockProps['loadFailure'] = failedBefore ? 'failed' : undefined
+    let result: WorkItemAgentCostLimitSaveResult | undefined
+    const held = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    /** Renders the block over what is on display now, with the outcome if it was reported. */
+    const render = () => renderBlock(shown, '', result?.feedback, 'en', { loadFailure })
+
+    const sent = sendWorkItemAgentCostLimitSave({ request, context: { correlationId: 'correlation-1', idempotencyKey: 'idempotency-1' } }, {
+      accessToken: 'token',
+      /** Holds the read of the display until the test lets it end. */
+      refreshLimit: () => {
+        started.resolve()
+        return held.promise
+      },
+      teamId: 'team-platform',
+      workItemId: before.workItemId,
+    }, { refusedForArchive: false, resent: true }).then((value) => {
+      result = value
+    })
+    await started.promise
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(result).toBeUndefined()
+    const messages = ['conflict', 'conflictNotReloaded', 'teamLimitMissing', 'savedThenChanged', 'savedToReplaced'] as const
+    for (const key of messages) expect(render()).not.toContain(t(`agentSettings.workItemCostLimit.${key}`))
+
+    if (reread) {
+      shown = reread
+      loadFailure = undefined
+      held.resolve()
+    } else {
+      loadFailure = 'failed'
+      held.reject(new Error('The read failed.'))
+    }
+    await sent
+    expect(result?.pending).toBeUndefined()
+    const html = render()
+    for (const key of messages) {
+      const text = t(`agentSettings.workItemCostLimit.${key}`)
+      if (key === message) expect(html).toContain(text)
+      else expect(html).not.toContain(text)
     }
   })
 })

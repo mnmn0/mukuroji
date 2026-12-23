@@ -11840,7 +11840,7 @@ test.describe('authenticated task page', () => {
     )
     await expect(costLimit).not.toContainText('この Work Item を読み込めなくなりました。')
     // The display is read again after the save, which still grants the manager the editor.
-    expect(reads).toBe(2)
+    await expect.poll(() => reads).toBe(2)
     await expect(input).toHaveValue('60')
     await expect(costLimit.getByRole('button', { name: '上限を保存' })).toBeEnabled()
   })
@@ -11957,7 +11957,8 @@ test.describe('authenticated task page', () => {
 
     // The save is reported, and the form usable again, while both reads are still held.
     await expect(costLimit.getByRole('status')).toHaveText('AI 費用の上限を保存しました。')
-    await expect(input).toBeEnabled()
+    await expect(input).toBeEditable()
+    await expect(costLimit.getByRole('button', { name: 'Team の上限に戻す' })).toBeEnabled()
     await expect.poll(() => heldReads.length).toBe(2)
     await expect(costLimit).toContainText('上限 $50.00')
     const [answerOlder, answerNewer] = heldReads
@@ -11968,6 +11969,54 @@ test.describe('authenticated task page', () => {
     await page.clock.runFor(1_000)
     await expect(costLimit).toContainText('上限 $60.00')
     await expect(input).toHaveValue('60')
+  })
+
+  for (const { title, change, shown, message } of [
+    {
+      title: '別の人が上限を変えたこと',
+      change: { revision: 2, ownLimitMicroUsd: 80_000_000 },
+      shown: '費用 $18.75 / 上限 $80.00',
+      message: '読み込んだあとに上限・Work Item・権限のどれかが変わったため保存できませんでした。最新の値を読み込んだので、確かめてからもう一度保存してください。',
+    },
+    {
+      title: 'Team の上限が外されたこと',
+      change: { revision: 2, teamLimitMicroUsd: undefined },
+      shown: 'この Work Item だけの上限 $50.00 は、Team が上限を設定するまで効きません。',
+      message: 'Team が Work Item ごとの上限を設定していないため、この Work Item だけの上限は保存できません。先に Team のエージェント設定で上限を設定してください。',
+    },
+  ]) test(`Issue #935: 保存が断られた理由が${title}なら、読み直しが終わってから知らせる`, async ({ page }) => {
+    const mock = await mockAgentCostLimit(page, { revision: 1, ownLimitMicroUsd: 50_000_000 })
+    let displayReads = 0
+    let refused = false
+    let releaseRead = () => {}
+    const readHeld = new Promise<void>((resolve) => { releaseRead = resolve })
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (route.request().method() === 'PUT') refused = true
+      else if (refused) {
+        displayReads += 1
+        // The first read after the refusal only looks for an archive; the second one is for the display.
+        if (displayReads === 2) await readHeld
+      }
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await expect(costLimit).toContainText('上限 $50.00')
+    await input.fill('60')
+    Object.assign(mock, change)
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+
+    await expect.poll(() => displayReads).toBe(2)
+    await expect(costLimit.getByRole('button', { name: '保存しています…' })).toBeDisabled()
+    await expect(input).not.toBeEditable()
+    await expect(costLimit).toContainText('費用 $18.75 / 上限 $50.00')
+    await expect(costLimit.getByRole('alert')).toHaveCount(0)
+
+    releaseRead()
+    await expect(costLimit.getByRole('alert')).toHaveText(message)
+    await expect(costLimit).toContainText(shown)
   })
 
   for (const { title, removal, meanwhile, status, shown } of [

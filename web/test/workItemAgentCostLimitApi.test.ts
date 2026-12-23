@@ -211,7 +211,7 @@ describe('Work Item AI cost limit API', () => {
     }
   })
 
-  test('reports a save without waiting for the display to be read again, whether that read hangs or fails', async () => {
+  test('reports a save, a pending one, or another refusal without waiting for the display to be read again, whether that read hangs or fails', async () => {
     const attempt = {
       request: { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 },
       context: mutationContext,
@@ -231,6 +231,7 @@ describe('Work Item AI cost limit API', () => {
         for (const [answer, result] of [
           [[workItemAgentCostLimitOwnLimitFixture, 200], { feedback: { kind: 'saved' } }],
           ['lost', { feedback: { kind: 'error' }, pending: attempt }],
+          [[{ code: 'ProjectNotFound', message: 'Project was not found.' }, 404], { feedback: { kind: 'scope-archived' } }],
         ] as const) {
           let refreshes = 0
           installAnswers(answer)

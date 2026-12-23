@@ -63,7 +63,10 @@ export type UseSaveWorkItemAgentCostLimitOptions = {
   teamId: string
   /** Work Item ID. */
   workItemId: string
-  /** Starts reading the Work Item's AI cost limit on display again; a save does not wait for it. */
+  /**
+   * Starts reading the Work Item's AI cost limit on display again. A save waits for it only when its
+   * outcome is explained by what that read finds.
+   */
   refreshLimit: RefreshWorkItemAgentCostLimit
 }
 
@@ -196,10 +199,25 @@ function settlesResentWorkItemAgentCostLimitSave(error: unknown): boolean {
 }
 
 /**
+ * Tells whether the message of an outcome speaks of the limit on display after the save. A conflict says
+ * that the latest values are loaded, that loading them failed, or that the Team sets no limit; a save that
+ * was followed by another one, or that went to a deleted Work Item, asks to check the current limit. Over
+ * the values from before the save, each of these would be wrong.
+ *
+ * @param outcome - Outcome of the save.
+ * @returns Whether the outcome is reported only once the display was read again.
+ */
+function describesReloadedWorkItemAgentCostLimit(outcome: WorkItemAgentCostLimitSaveFeedback): boolean {
+  return outcome.kind === 'conflict' || outcome.kind === 'saved-then-changed' || outcome.kind === 'saved-to-replaced'
+}
+
+/**
  * Sends one save of a Work Item's AI cost limit and tells what is known afterwards. Whatever the
- * outcome, a new read of the limit on display is started before the outcome is reported, but the outcome
- * does not wait for it: that read has no time limit, and a slow one would hold back the message and the
- * actions on a pending save (ADR 0149).
+ * outcome, a new read of the limit on display is started before the outcome is reported. An outcome whose
+ * message speaks of the reloaded limit (see {@link describesReloadedWorkItemAgentCostLimit}) is reported
+ * once that read succeeded or failed, and never leaves the save pending. Any other outcome does not wait:
+ * the read has no time limit, and a slow one would hold back the message and the actions on a pending
+ * save (ADR 0149).
  *
  * A first send leaves the save pending when it failed in a way that may have reached the server. A
  * resend settles it with a commit or with a refusal made after the server looked for the earlier commit
@@ -236,7 +254,8 @@ export async function sendWorkItemAgentCostLimitSave(
     result = unsettled ? { feedback, pending: attempt } : { feedback }
   }
   // Starting the read already discards any older one still in flight. The query shows a failure of its own.
-  void refreshLimit().catch(() => undefined)
+  const reread = refreshLimit().catch(() => undefined)
+  if (describesReloadedWorkItemAgentCostLimit(result.feedback)) await reread
   return result
 }
 

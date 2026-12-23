@@ -66,8 +66,10 @@ export function WorkItemAgentCostLimitContainer({
   /**
    * Waits for a save and, unless it stays pending or failed for a reason the manager can retry as typed,
    * drops the typed amount so the next edit starts from the state on display. The amount cannot be edited
-   * while the save is in flight, so no newer edit is discarded here. The read started by the save may still
-   * be running: an edit begun before it lands carries the older revision, and the server refuses its save.
+   * while the save is in flight, so no newer edit is discarded here. After a conflict, or a save that was
+   * followed by another one or went to a deleted Work Item, the display was read again by then. After any
+   * other outcome that read may still be running: an edit begun before it lands carries the older revision,
+   * and the server refuses its save.
    *
    * @param saved - What the save leaves, or that of the pending save sent again.
    */
