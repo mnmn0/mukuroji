@@ -1440,6 +1440,47 @@ test('Issue #866: drops a calendar move when a reload makes the card read-only',
   expect(changes.previews).toHaveLength(0)
 })
 
+test('Issue #866: drops a calendar drag when a reload makes the card read-only, even after it becomes editable again', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  let reads = 0
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    reads += 1
+    // On the second read the viewer may no longer change the build; from the third read on they may again.
+    const served = reads !== 2
+      ? workItems
+      : workItems.map((workItem) => workItem.id === 'build' ? Object.assign({}, workItem, { viewerCanEdit: false }) : workItem)
+    return route.fulfill({ json: { workItems: served } })
+  })
+  await page.goto('/teams/core-team/tasks?layout=calendar')
+
+  const calendar = page.getByTestId('plan-calendar')
+  const day = (date: string) => calendar.locator(`[data-date="${date}"]`)
+  const card = day('2026-12-07').getByTestId('plan-calendar-card')
+  await expect(card).toHaveAttribute('draggable', 'true')
+  const dataTransfer = await page.evaluateHandle(() => new DataTransfer())
+  await card.dispatchEvent('dragstart', { dataTransfer })
+
+  /** Reads the plan again, as regaining focus does once the ten seconds a read is reused pass. */
+  const reload = async () => {
+    const readsBefore = reads
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect.poll(() => reads).toBeGreaterThan(readsBefore)
+  }
+  await reload()
+  await expect(card).toHaveAttribute('draggable', 'false')
+  await reload()
+  await expect(card).toHaveAttribute('draggable', 'true')
+
+  // Letting go of the drag begun before no longer reviews a move.
+  await day('2026-12-10').dispatchEvent('dragover', { dataTransfer })
+  await day('2026-12-10').dispatchEvent('drop', { dataTransfer })
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(changes.previews).toHaveLength(0)
+})
+
 test('Issue #866: stops a drag when a reload makes the line read-only, even after it becomes editable again', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
   await mockWorkspace(page)

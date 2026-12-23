@@ -77,6 +77,11 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
     setDraft(undefined)
     setDroppedMove(storedDraft)
   }
+  // A drag in progress is dropped for good the same way, so a drop after the card is editable
+  // again does not bring it back.
+  if (dragged && !rows.some((row) => createPlanRowKey(row) === createPlanRowKey(dragged) && row.workItem.revision === dragged.workItem.revision && isPlanRowEditable(row))) {
+    setDragged(undefined)
+  }
   const droppedRowKey = droppedMove?.rowKey
   const layout = createPlanCalendarMonth(rows, month, weekStartDay, draft)
   const editable = onScheduleChange !== undefined

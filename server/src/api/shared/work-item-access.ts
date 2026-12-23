@@ -358,8 +358,9 @@ export type ListedWorkItemEditCheck = (context: TeamPermissionContext, assignedP
  *
  * An Enterprise principal's list context carries the roles of the read grant, viewer even for a
  * Project writer, so its right comes from `work-items.write`, the permission those endpoints
- * need, evaluated at the Project. A Work Item without one needs `teams.write` at the Team or
- * `work-items.write` at one of its Projects, as the Team member role check of the endpoints does.
+ * need, evaluated at the Project. A Work Item without one needs both `teams.write` and
+ * `work-items.write` at the Team, or `work-items.write` at one of its Projects, as the Team member
+ * role check and the route permission of the endpoints do.
  * Answers are kept per Team and Project, as a page repeats them.
  *
  * @param principal - Authenticated Workspace principal.
@@ -376,6 +377,10 @@ export function createListedWorkItemEditCheck(principal: WorkspacePrincipal): Li
   const enterpriseWrites = (teamId: string, projectId: string) =>
     hasEnterprisePermissionAtResource(principal, 'work-items.write',
       { workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId })
+  /** Evaluates `work-items.write` granted at the Team itself, as the Team's Work Item routes require. */
+  const enterpriseTeamWorkItemWrites = (teamId: string) =>
+    hasEnterprisePermissionAtResource(principal, 'work-items.write',
+      { workspaceId: principal.directoryId, kind: 'team', targetId: teamId })
   /** Evaluates `teams.write` granted at the Team itself, as the Team member role check of the endpoints does. */
   const enterpriseTeamWrites = (teamId: string) =>
     hasEnterprisePermissionAtResource(principal, 'teams.write',
@@ -390,9 +395,10 @@ export function createListedWorkItemEditCheck(principal: WorkspacePrincipal): Li
       ? canWriteTeamIssue(principal, context, assignedProjectId)
       : assignedProjectId
         ? enterpriseWrites(context.team.id, assignedProjectId)
-        // A Work Item without a Project needs the Team member role: `teams.write` at the Team, or a
-        // writer of any of its Projects. `work-items.write` at the Team alone does not grant it.
-        : enterpriseTeamWrites(context.team.id) ||
+        // A Work Item without a Project needs the Team member role, `teams.write` at the Team or a
+        // writer of any of its Projects, and the `work-items.write` that the Team's Work Item
+        // routes require. Neither Team grant is enough alone.
+        : enterpriseTeamWrites(context.team.id) && enterpriseTeamWorkItemWrites(context.team.id) ||
           context.team.projects.some((project) => enterpriseWrites(context.team.id, project.id))
     answers.set(key, answer)
     return answer

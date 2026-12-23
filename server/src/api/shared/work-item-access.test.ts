@@ -178,13 +178,16 @@ describe('createListedWorkItemEditCheck', () => {
     expect(canEdit(readContext(), undefined)).toBe(true)
   })
 
-  test('needs teams.write at a Team without Projects, as the Team member role check does', () => {
+  test('needs teams.write and work-items.write at a Team without Projects, as its routes do', () => {
     const soloTeam: ProjectDirectoryTeamResponse = { id: 'team-solo', name: 'Solo', expanded: true, projects: [] }
     const soloContext: TeamPermissionContext = { team: soloTeam, directory: { teams: [soloTeam] }, projectAccesses: [] }
     expect(createListedWorkItemEditCheck(enterpriseTeamRole(soloTeam, ['work-items.read', 'work-items.write']))(soloContext, undefined))
       .toBe(false)
     expect(createListedWorkItemEditCheck(enterpriseTeamRole(soloTeam, ['work-items.read', 'work-items.write', 'teams.write']))(soloContext, undefined))
       .toBe(true)
+    // The Team member role without the Work Item write grant is still refused by the routes.
+    expect(createListedWorkItemEditCheck(enterpriseTeamRole(soloTeam, ['work-items.read', 'teams.write']))(soloContext, undefined))
+      .toBe(false)
   })
 
   test('keeps an Enterprise Project viewer read-only', () => {
