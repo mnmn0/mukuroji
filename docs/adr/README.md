@@ -179,3 +179,5 @@
 | [0155](0155-onprem-helm-deployment.md) | onprem は Helm chart で Kubernetes に配布する | 提案 |
 | [0156](0156-onprem-dynamodb-compat-postgres-storage.md) | DynamoDB 互換層は PostgreSQL の3つの表に保存し、key ごとの advisory lock と1つの transaction で書く | 提案 |
 | [0160](0160-disable-external-ai-on-first-github-deploy.md) | GitHub Actions からの初回 deploy は、指定がなければ外部 AI provider を無効にする | 提案 |
+| [0161](0161-onprem-worker-leases-and-checkpoints.md) | onprem の worker は PostgreSQL の期限付き lock と checkpoint で、複数 pod でも定期処理と stream を1つずつ動かす | 提案 |
+| [0162](0162-onprem-helm-chart-and-images.md) | onprem の chart は server と Web の2つの image を、既存の Secret と初期化 Job で動かす | 提案 |

@@ -24,6 +24,8 @@ export type DynamoAttributeValue = {
  * DynamoDB Streams record の database image です。
  */
 export type DynamoStreamImage = {
+  /** 変更された item の primary key です。 */
+  Keys?: Record<string, DynamoAttributeValue>
   /** mutation 後の DynamoDB item です。 */
   NewImage?: Record<string, DynamoAttributeValue>
   /** Lambda partial batch response で checkpoint に使う stream sequence number です。 */

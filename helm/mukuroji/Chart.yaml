@@ -1,0 +1,7 @@
+apiVersion: v2
+name: mukuroji
+description: Mukuroji on Kubernetes. Verification only until onprem authentication and storage are finished (Issue 942).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"

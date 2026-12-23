@@ -1,0 +1,95 @@
+# Values of the Mukuroji chart. docs/onprem-helm.md explains the installation.
+# Secrets are never set here: the chart only names Secrets that already exist in the namespace.
+
+image:
+  # Images are not published yet; build them with helm/images/*.Dockerfile and push them to your registry.
+  server:
+    repository: ""
+    tag: ""
+    # Set the digest to pin the image; it takes precedence over the tag.
+    digest: ""
+  web:
+    repository: ""
+    tag: ""
+    digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Origin users open, such as https://mukuroji.example.com. http is accepted for localhost only.
+publicOrigin: ""
+
+ingress:
+  enabled: true
+  className: ""
+  annotations: {}
+  # Existing kubernetes.io/tls Secret for the host of publicOrigin.
+  tlsSecretName: ""
+
+# PostgreSQL holds the worker's leases, progress, and dead letters.
+postgres:
+  existingSecret: ""
+  # Key whose value is the connection URL, such as postgres://user:password@host:5432/mukuroji?sslmode=require
+  urlKey: url
+
+# Existing Secret with the application's own keys.
+application:
+  existingSecret: ""
+  auditPseudonymKey: audit-pseudonym-key
+  tokenHashSecretKey: token-hash-secret
+  publicApiCursorSecretKey: public-api-cursor-secret
+
+# S3-compatible storage. Both buckets must exist and have versioning enabled.
+objectStorage:
+  # Endpoint that pods and browsers both reach: browsers use presigned URLs on the same host.
+  endpoint: ""
+  region: us-east-1
+  # Puts the bucket in the path instead of the host name.
+  forcePathStyle: true
+  fileBucket: ""
+  workItemImportBucket: ""
+  existingSecret: ""
+  accessKeyIdKey: access-key-id
+  secretAccessKeyKey: secret-access-key
+
+# Until Issues 946 to 948 are finished, DynamoDB, its change stream, Cognito, and SQS come from the
+# Floci emulator. The emulator has no authentication and is for verification only.
+floci:
+  # The Service must be named floci in the release namespace: the server accepts no other host name.
+  endpoint: http://floci:4566
+  # Existing ConfigMap with the environment Floci's setup produced (user pool, queues, table names).
+  existingConfigMap: ""
+
+api:
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { memory: 1Gi }
+  # Time to finish the requests in progress when a pod stops.
+  terminationGracePeriodSeconds: 60
+
+worker:
+  # Every pod consumes queues. Each periodic job and stream runs in one pod at a time.
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { memory: 1Gi }
+  # Time to finish the job in progress when a pod stops. A job that is cut off runs again elsewhere.
+  terminationGracePeriodSeconds: 300
+
+web:
+  replicas: 2
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
+# Job that migrates the worker tables and checks the dependencies before pods start.
+initialization:
+  activeDeadlineSeconds: 600
+  backoffLimit: 3
+
+# Additional non-secret environment of the API, the worker, and the initialization Job.
+extraEnv: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

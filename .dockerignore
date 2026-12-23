@@ -1,0 +1,16 @@
+# Build context of helm/images/*.Dockerfile: only what the images are built from, so local secrets
+# (.env, .floci/generated) and dependencies of the host never reach a layer.
+*
+!package.json
+!bun.lock
+!LICENSE
+!NOTICE
+!contracts
+!server
+!web
+!cdk/package.json
+**/node_modules
+**/dist
+**/.env*
+**/*.test.ts
+**/*.test.tsx

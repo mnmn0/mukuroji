@@ -1,0 +1,38 @@
+{{- $labels := dict "root" $ "component" "initialization" }}
+# Runs before the pods of a new revision, and on a rollback with the image being rolled back to, so
+# an image that cannot use the current database stops the rollback before any pod is replaced.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "mukuroji.fullname" . }}-initialization
+  labels:
+    {{- include "mukuroji.labels" $labels | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade,pre-rollback
+    # The finished Job stays until the next run so its log can be read.
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  activeDeadlineSeconds: {{ .Values.initialization.activeDeadlineSeconds }}
+  backoffLimit: {{ .Values.initialization.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        {{- include "mukuroji.selectorLabels" $labels | nindent 8 }}
+    spec:
+      {{- include "mukuroji.podSettings" . | nindent 6 }}
+      restartPolicy: Never
+      containers:
+        - name: initialization
+          image: {{ include "mukuroji.image" .Values.image.server }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [/app/onprem-init.js]
+          {{- include "mukuroji.serverEnv" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            {{- include "mukuroji.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}

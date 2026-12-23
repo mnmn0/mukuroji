@@ -1,0 +1,218 @@
+# オンプレへの Helm での導入
+
+Kubernetes に mukuroji を導入・更新・rollback する手順と、今の制約です。設計の理由は
+[ADR 0155](adr/0155-onprem-helm-deployment.md)、[ADR 0161](adr/0161-onprem-worker-leases-and-checkpoints.md)、
+[ADR 0162](adr/0162-onprem-helm-chart-and-images.md) にあります。AWS への deploy は [`cdk/README.md`](../cdk/README.md) を参照してください。
+
+> **今の chart は検証専用です。本番に使わないでください。**
+> DynamoDB・変更 stream・サインイン（Cognito）・SQS に、認証も保存の保証も無い AWS の代用品 Floci を使います。
+> 実データを入れないでください。[今の制約](#今の制約) が解消するまで本番利用はできません。
+
+## 構成
+
+| 要素 | 動くもの | 数 |
+| --- | --- | --- |
+| API | server image の `/app/onprem-api.js` | 複数 pod |
+| worker | server image の `/app/onprem-worker.js` | 複数 pod。定期処理と stream は1つの pod だけが動かす |
+| 初期化 Job | server image の `/app/onprem-init.js` | 導入・更新・rollback の前に1回 |
+| Web | web image（nginx） | 複数 pod |
+| Ingress | `/api` は API、それ以外は Web | 1つ |
+
+chart に含まれず、先に用意するもの:
+
+- Kubernetes（kind の 1.36 で確認）、Helm 3（3.19 で確認）、Ingress controller（Traefik 3.6 で確認）
+- PostgreSQL（17 で確認）。worker の lock、読み取り位置、dead letter を保存する
+- S3 互換の storage と、versioning を有効にした bucket 2つ（添付ファイル用、取り込み用）
+- 今の段階では Floci
+
+## 導入
+
+### 1. image を作る
+
+image はまだ公開していません。リポジトリの root で作り、クラスタから取得できる registry に置きます。
+
+```sh
+docker build -f helm/images/server.Dockerfile --build-arg MUKUROJI_APPLICATION_COMMIT_SHA="$(git rev-parse HEAD)" -t registry.example.com/mukuroji/server:<tag> .
+docker build -f helm/images/web.Dockerfile --build-arg MUKUROJI_APPLICATION_COMMIT_SHA="$(git rev-parse HEAD)" -t registry.example.com/mukuroji/web:<tag> .
+```
+
+base image は digest で固定しています。Docker Hub の取得制限に当たる場合は、`BUILD_IMAGE` と `RUNTIME_IMAGE` の build 引数に、
+別の registry にある同じ digest の image を渡せます。
+
+### 2. Secret を作る
+
+chart は秘密の値を受け取りません。導入先の namespace に Secret を先に作り、values には名前だけを書きます。
+
+| values | Secret の既定の key | 中身 |
+| --- | --- | --- |
+| `postgres.existingSecret` | `url` | `postgres://user:password@host:5432/db?sslmode=require` |
+| `application.existingSecret` | `audit-pseudonym-key`、`token-hash-secret`、`public-api-cursor-secret` | それぞれ別の乱数（`openssl rand -hex 32`） |
+| `objectStorage.existingSecret` | `access-key-id`、`secret-access-key` | S3 互換 storage の認証情報 |
+
+`application` の3つは導入後に変えないでください。監査ログの仮名、発行済み token、取得中の一覧の続きが照合できなくなります。
+
+### 3. values を書いて導入する
+
+```yaml
+image:
+  server: { repository: registry.example.com/mukuroji/server, tag: "<tag>" }
+  web: { repository: registry.example.com/mukuroji/web, tag: "<tag>" }
+publicOrigin: https://mukuroji.example.com
+ingress:
+  className: traefik
+  tlsSecretName: mukuroji-tls
+postgres: { existingSecret: mukuroji-postgres }
+application: { existingSecret: mukuroji-application }
+objectStorage:
+  endpoint: https://s3.example.com
+  fileBucket: mukuroji-files
+  workItemImportBucket: mukuroji-imports
+  existingSecret: mukuroji-object-storage
+floci: { existingConfigMap: mukuroji-floci }
+```
+
+```sh
+helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --wait --timeout 10m
+```
+
+- 値は `values.schema.json` で検査します。必須の値が空なら、導入の前に失敗します。
+- `objectStorage.endpoint` は pod と利用者の browser の両方から届く URL にします。browser は署名付き URL で直接読み書きします。
+  storage 側の CORS で `publicOrigin` を許可してください。
+- 大きな request を通す場合は、Ingress controller の本文の上限を `ingress.annotations` で上げます。
+- 秘密でない環境変数は `extraEnv` で足せます。
+
+## 更新
+
+1. PostgreSQL の backup を取る。後で戻せるかどうかはこの backup で決まります。
+2. 新しい image を registry に置き、values の tag または digest を変える。
+3. 更新する。
+
+   ```sh
+   helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --wait --timeout 10m
+   ```
+
+初期化 Job が先に動き、worker の schema を更新して依存先に届くことを確かめます。失敗した場合、動いている pod は変わりません。
+理由は `kubectl --namespace mukuroji logs job/mukuroji-initialization` で読めます。
+
+更新後、開いたままの画面は古い asset を読めなくなることがあります。再読み込みで直ります。
+Secret や Floci の ConfigMap の中身だけを変えたときは pod が自動では入れ替わりません。`kubectl rollout restart deployment` で再起動します。
+
+## rollback
+
+```sh
+helm history mukuroji --namespace mukuroji
+helm rollback mukuroji <revision> --namespace mukuroji --wait --timeout 10m
+```
+
+rollback は image と設定を戻しますが、**PostgreSQL の schema とデータは戻しません**。戻し先の image の初期化 Job が、
+今の schema で動けるかを先に確かめます。
+
+| 状況 | 結果 | すること |
+| --- | --- | --- |
+| schema が変わっていない、または互換のある変更だけ | そのまま戻る | なし |
+| 戻し先が今の schema で動けない | 初期化 Job が `needs a release with schema version N or later` で失敗し、動いている pod はそのまま残る | 新しい版で直して更新する。どうしても戻すなら下の手順 |
+
+動けない版へ戻す手順（backup 以降の書き込みは失われます）:
+
+1. `kubectl scale deployment --replicas 0` で API と worker を止める。
+2. 更新前に取った backup から PostgreSQL を復元する。DynamoDB の代わり（今は Floci）と S3 のデータも、同じ時点に揃える。
+3. `helm rollback` を実行する。
+
+Helm の `--timeout` が Job の失敗より先に来ると、release は `pending-rollback`（更新なら `pending-upgrade`）のまま残り、
+次の `helm upgrade` が `another operation is in progress` で断られます。動いている revision を指定して
+`helm rollback mukuroji <動いている revision>` を実行すると解消します。
+
+## 運用
+
+### 複数の worker pod
+
+- 定期処理と stream は、PostgreSQL の lock を持つ pod だけが動かします。
+- 通常の停止では lock をすぐ返します。pod が強制終了した場合は、lock が切れる 30 秒ほど後に別の pod が続けます。
+- 処理の途中で止まると、同じ処理や record をもう一度実行することがあります。通知と Automation は event ごとに一度だけ記録するので、画面には重ねて出ません。
+  Webhook など外部への送信は、同じものが2回届くことがあります。
+  途中で止まった Automation は、最大 5 分ほど後に続きから実行されます。
+- lock を失う、処理が制限時間を超える、または stream が作り直されると、process は自分で終了し Kubernetes が起動し直します。
+- worker が全て止まっていた間の定期処理は、再開後に1回だけ実行します。
+
+### 状態を調べる
+
+worker の log は1行ごとの JSON で、`event` が `worker.` で始まります。`"level":"error"` を監視してください。
+
+```sql
+-- 今どの pod が何を動かしているか
+select name, holder, expires_at from mukuroji_worker_leases where expires_at > now();
+-- 定期処理の最後の結果
+select name, to_timestamp(slot * 60) as slot, finished_at, error from mukuroji_worker_schedule_runs order by name;
+-- 4回失敗して飛ばした stream の record
+select consumer, sequence_number, event_id, item_keys, error, failed_at from mukuroji_worker_dead_letters order by failed_at;
+```
+
+dead letter は自動では再実行しません。`error` の原因を直し、`item_keys` の監査 event をもとに結果を確かめてください。
+`worker.stream.gap` の log は、worker が 24 時間以上止まり、stream から消えた record があることを示します。
+
+## 今の制約
+
+| 項目 | 今の状態 | 解消する Issue |
+| --- | --- | --- |
+| サインイン | Floci の Cognito を使う。SSO と SCIM は使えない | #946 |
+| DynamoDB と変更 stream | Floci に置く。PostgreSQL の互換層はまだ全 table に対応しない | #947 |
+| SQS、メール、Realtime、KMS など | Floci を使うか、動かない | #948 |
+| image の公開、CI での chart の検査、backup の手順 | なし | #949 |
+
+ほかの制約:
+
+- `NODE_ENV=production` では動きません。本番の設定は Floci の接続先を拒否するためです。
+- Floci の Service 名は `floci` に限られます。検証用の Floci はデータを保存せず、再起動で全て消えます。
+- 画面の Realtime 更新は動きません。再読み込みで反映されます。
+- 接続元の IP address を区別しません。IP ごとの試行制限は全利用者で共有され、監査ログにも IP address は残りません。
+- tenant の停止・削除などの lifecycle 操作は無効です。
+- Google Calendar と Outlook の接続は、認証情報を暗号化する KMS の鍵が無いので使えません。
+
+### worker が動かす処理
+
+| AWS | onprem の worker |
+| --- | --- |
+| `ScheduledJobsFunction`（Automation・Triage・Agent Run・Slack・Email・Push・Analytics・期限通知・Cycle・member 期限・受信箱の要約・祝日・Agent 分析） | 動く。`calendar-time-off-refresh` は `CALENDAR_CREDENTIAL_KMS_KEY_ID` があるときだけ |
+| Connector の定期取得 | 動く |
+| 監査 stream の投影と Automation event | 動く |
+| SQS: Work Item の取り込み、Webhook 配送、Connector 同期 | 受信まで確認。実際の message の処理はこの構成では未確認 |
+| 監査ログの書き出し、Slack の受信、GitHub の同期・照合 | 動かない |
+| WebSocket、SCIM、SSO の保守 stream、tenant の lifecycle | 動かない |
+| ファイルの malware 検査、復元訓練、AI 補助の監視 stream | 動かない |
+
+動く処理でも、Slack・メール・外部 Connector への送信には、それぞれの接続設定が別に要ります。この構成での外部への送信は未確認です。
+
+## 使い捨てクラスタで確かめる
+
+専用の kubeconfig を作り、毎回 context を明示します。普段の `~/.kube/config` は使いません。
+
+```sh
+export KC="$PWD/kubeconfig-verify" CTX=kind-mukuroji-verify NS=mukuroji-verify
+kind create cluster --name mukuroji-verify --kubeconfig "$KC"
+helm/verify/up.sh "$KC" "$CTX" "$NS"
+kind load docker-image <server image> <web image> --name mukuroji-verify
+helm install mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --namespace "$NS" \
+  --values helm/verify/values.yaml --values my-values.yaml --wait --timeout 5m
+```
+
+`my-values.yaml` には `image`、`publicOrigin`、`ingress.className` を書きます。`up.sh` は kind と k3d 以外の context を拒否します。
+開くには、Ingress controller を入れるか、`ingress.enabled: false` にして自分で振り分けます。
+`demo@example.com` / `Password123!` でサインインできます。
+
+- Floci の pod が入れ替わると、データと user pool が全て作り直されます。`up.sh` をもう一度実行し、
+  `kubectl rollout restart deployment` で API と worker を起動し直してください。
+- `kind load` が node の containerd の版を扱えずに失敗する場合は、kind を node image と合う版に上げるか、
+  `docker save <image> | docker exec -i mukuroji-verify-control-plane ctr -n k8s.io images import -` で入れます。
+
+終わったらクラスタを消します。
+
+```sh
+kind delete cluster --name mukuroji-verify --kubeconfig "$KC"
+```
+
+chart だけを変えたときは、少なくとも次を確かめます。
+
+```sh
+helm lint --strict helm/mukuroji --values helm/verify/values.yaml --values my-values.yaml
+helm template mukuroji helm/mukuroji --values helm/verify/values.yaml --values my-values.yaml
+```

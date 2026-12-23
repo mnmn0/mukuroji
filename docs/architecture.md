@@ -271,5 +271,5 @@ main への merge には `static-analysis`・`strict-typecheck`・`application-u
 | 自動化・外部連携 | [`automation.md`](automation.md)、[`public-api.md`](public-api.md)、[`external-chat-sync.md`](external-chat-sync.md) |
 | Software factory | [`software-factory.md`](software-factory.md)、[`coding-agent-mcp.md`](coding-agent-mcp.md)、[`ai-assistance.md`](ai-assistance.md) |
 | ID・テナント・監査 | [`enterprise-identity.md`](enterprise-identity.md)、[`tenant-administration.md`](tenant-administration.md)、[`event-audit.md`](event-audit.md) |
-| 運用 | [`operational-readiness.md`](operational-readiness.md)、[`restore-drill.md`](restore-drill.md)、[`data-integrity.md`](data-integrity.md)、[`data-migration.md`](data-migration.md) |
+| 運用 | [`operational-readiness.md`](operational-readiness.md)、[`restore-drill.md`](restore-drill.md)、[`data-integrity.md`](data-integrity.md)、[`data-migration.md`](data-migration.md)、[`onprem-helm.md`](onprem-helm.md) |
 | Web | [`web-quality-gates.md`](web-quality-gates.md)、[`web-structure-migration.md`](web-structure-migration.md)、[`frontend-data-access.md`](frontend-data-access.md)、[`pwa.md`](pwa.md) |

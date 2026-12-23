@@ -1,0 +1,42 @@
+# 0162. onprem の chart は server と Web の2つの image を、既存の Secret と初期化 Job で動かす
+
+- 状態: 提案
+- 日付: 2026-12-23
+- 関連: Issue #942、#945、#946、#947、#948、#949、ADR 0153（platform の切り替え）、ADR 0155（Helm での配布）、ADR 0161（worker の lock）
+
+## 背景
+
+ADR 0155 は onprem を Helm chart で配布すると決め、chart と image の中身を #945 に残した。
+認証（#946）、互換層の全 table 対応（#947）、S3・SQS などの置き換え（#948）はまだ無く、今の server は Floci を代わりに使わないと動かない。
+Floci には認証も保存の保証も無いので、この段階の chart を本番に使えると誤解させない形が要る。
+
+## 決定
+
+- image は2つにする。`server` は API・worker・初期化 Job の3つの入口を持ち、起動引数で選ぶ。`web` は build 済みの静的ファイルを nginx で配る。
+  base image は digest で固定し、root 以外の user と読み取り専用の file system で動かす。
+- server image の起動には `bun --no-install` を使う。Bun は見つからない package を実行時に取得しようとし、
+  任意の package を探す依存がそれを起こすためである。
+- 秘密の値は values で受けない。chart は namespace に既にある Secret の名前だけを受け取る。環境ごとの値も image に入れない。
+- `/api` は API へ、それ以外は Web へ、同じ host の Ingress で振り分ける。Web の応答 header は CloudFront と同じ内容を nginx が付ける。
+  API の応答 header は、aws では CloudFront が付けるので、onprem の入口だけが付ける。
+- `MUKUROJI_ONPREM_DYNAMODB` で DynamoDB の接続先を `postgres`（互換層）と `floci` から選ぶ。worker の lock と checkpoint は常に PostgreSQL に置く。
+  chart は `floci` だけを渡し、導入時の表示と文書で検証専用と示す。#947 が終わったら `postgres` に切り替える。
+- 初期化 Job は `pre-install`・`pre-upgrade`・`pre-rollback` の hook で動かし、worker の schema を更新して、table・bucket・queue に届くことを確かめる。
+  失敗すれば Deployment は変わらず、動いている pod はそのまま残る。
+- worker の schema は前にだけ進める。migration ごとに「そのまま動かせる最も古い版」（`compatible_from`）を記録し、
+  それより古い image への rollback は初期化 Job が断る。戻すには backup から PostgreSQL を復元する。
+- 検証用の依存（Floci と PostgreSQL）は chart に含めず、`helm/verify/` に分ける。起動 script は kind と k3d の context だけを受け付ける。
+
+## 検討した選択肢
+
+- **PostgreSQL や object storage を sub chart で同梱する**: すぐ試せるが、backup と更新の責任まで chart が持つように見える。ADR 0155 も外のものを指定すると決めている。
+- **values に秘密の値を書けるようにする**: 手順は短くなるが、release の履歴と利用者の Git に秘密が残る。
+- **migration を pod の起動時に動かす**: hook は要らないが、更新中に新旧の pod が動く順番と rollback の可否を、pod を替える前に確かめられない。
+- **下りの migration を用意する**: rollback のたびにデータを捨てる処理を保つことになり、試されないまま残りやすい。
+- **#946〜#948 が終わるまで chart を出さない**: chart・image・worker の lock は置き換え先に関係なく決められ、先に検証できる。
+
+## 結果
+
+- この版の chart は検証専用で、本番には使えない。今の制約は [オンプレへの Helm での導入](../onprem-helm.md) に書く。
+- aws の deploy は変わらない。
+- image の公開と、CI での chart の検査は #949 で行う。

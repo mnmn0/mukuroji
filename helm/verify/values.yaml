@@ -1,0 +1,12 @@
+# Chart values for the dependencies in this directory. Set image.*, publicOrigin, and ingress.* yourself.
+postgres:
+  existingSecret: mukuroji-postgres
+application:
+  existingSecret: mukuroji-application
+objectStorage:
+  endpoint: http://floci:4566
+  fileBucket: mukuroji-files-local
+  workItemImportBucket: mukuroji-work-item-import-local
+  existingSecret: mukuroji-object-storage
+floci:
+  existingConfigMap: mukuroji-floci

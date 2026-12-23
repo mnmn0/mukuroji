@@ -1,0 +1,133 @@
+{{- define "mukuroji.fullname" -}}
+{{- if contains .Chart.Name .Release.Name -}}
+{{- .Release.Name | trunc 50 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 50 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Labels that select pods. Call with (dict "root" $ "component" "api"). */}}
+{{- define "mukuroji.selectorLabels" -}}
+app.kubernetes.io/name: {{ .root.Chart.Name }}
+app.kubernetes.io/instance: {{ .root.Release.Name }}
+app.kubernetes.io/component: {{ .component }}
+{{- end -}}
+
+{{- define "mukuroji.labels" -}}
+{{ include "mukuroji.selectorLabels" . }}
+app.kubernetes.io/managed-by: {{ .root.Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version }}
+{{- end -}}
+
+{{- define "mukuroji.image" -}}
+{{- if .digest -}}
+{{ .repository }}@{{ .digest }}
+{{- else -}}
+{{ .repository }}:{{ .tag }}
+{{- end -}}
+{{- end -}}
+
+{{/* Pod settings shared by every workload. */}}
+{{- define "mukuroji.podSettings" -}}
+{{- /* No pod calls the Kubernetes API. */ -}}
+automountServiceAccountToken: false
+enableServiceLinks: false
+securityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{- define "mukuroji.containerSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop: [ALL]
+{{- end -}}
+
+{{/*
+Environment of the server image. It is written into each pod instead of a ConfigMap, because the
+initialization hook runs before the chart's own ConfigMaps exist and because a changed value then
+restarts the pods. NODE_ENV is not set to production: production mode refuses the Floci endpoints.
+*/}}
+{{- define "mukuroji.serverEnv" -}}
+envFrom:
+  - configMapRef:
+      name: {{ .Values.floci.existingConfigMap }}
+env:
+  - name: MUKUROJI_PLATFORM
+    value: onprem
+  - name: MUKUROJI_ONPREM_DYNAMODB
+    value: floci
+  - name: MUKUROJI_LOCAL_AWS_RUNTIME
+    value: floci
+  - name: MUKUROJI_POSTGRES_URL
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.postgres.existingSecret }}
+        key: {{ .Values.postgres.urlKey }}
+  - name: MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.application.existingSecret }}
+        key: {{ .Values.application.auditPseudonymKey }}
+  - name: ENTERPRISE_IDENTITY_TOKEN_HASH_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.application.existingSecret }}
+        key: {{ .Values.application.tokenHashSecretKey }}
+  - name: PUBLIC_API_CURSOR_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.application.existingSecret }}
+        key: {{ .Values.application.publicApiCursorSecretKey }}
+  - name: AWS_ACCESS_KEY_ID
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.objectStorage.existingSecret }}
+        key: {{ .Values.objectStorage.accessKeyIdKey }}
+  - name: AWS_SECRET_ACCESS_KEY
+    valueFrom:
+      secretKeyRef:
+        name: {{ .Values.objectStorage.existingSecret }}
+        key: {{ .Values.objectStorage.secretAccessKeyKey }}
+  {{- $endpoint := .Values.floci.endpoint }}
+  {{- $settings := dict
+    "AWS_REGION" .Values.objectStorage.region
+    "AWS_ENDPOINT_URL" $endpoint
+    "AWS_ENDPOINT_URL_S3" .Values.objectStorage.endpoint
+    "AWS_ENDPOINT_URL_SQS" $endpoint
+    "SQS_ENDPOINT" $endpoint
+    "DYNAMODB_ENDPOINT" $endpoint
+    "COGNITO_ENDPOINT" $endpoint
+    "MUKUROJI_S3_FORCE_PATH_STYLE" (toString .Values.objectStorage.forcePathStyle)
+    "FILE_BUCKET_NAME" .Values.objectStorage.fileBucket
+    "WORK_ITEM_IMPORT_BUCKET_NAME" .Values.objectStorage.workItemImportBucket
+    "ALLOWED_ORIGINS" .Values.publicOrigin
+    "WEB_APP_ORIGINS" .Values.publicOrigin
+    "NOTIFICATION_EMAIL_APP_ORIGIN" .Values.publicOrigin
+    "NOTIFICATION_PUSH_APP_ORIGIN" .Values.publicOrigin
+    "NOTIFICATION_SLACK_APP_ORIGIN" .Values.publicOrigin
+    "PORT" "3000"
+  }}
+  {{- range $name, $value := merge (deepCopy .Values.extraEnv) $settings }}
+  - name: {{ $name }}
+    value: {{ $value | quote }}
+  {{- end }}
+{{- end -}}
