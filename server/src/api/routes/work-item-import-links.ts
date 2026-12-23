@@ -488,7 +488,8 @@ async function replaceImportAcceptanceCriteria(
     // like any non-interactive caller.
     CREDENTIAL_WORKFLOW_RULE_PRINCIPAL,
   )
-  const acceptanceCriteria = readAcceptanceCriteriaChange(configuredBody, existing, false)
+  // An import is an app-owned job, whoever started it.
+  const acceptanceCriteria = readAcceptanceCriteriaChange(configuredBody, existing, false, 'automation')
   const response = await workItemDependencies.teamIssues.updateTeamIssue(
     directoryId,
     teamId,

@@ -2,10 +2,17 @@ import {
   WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT,
   WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH,
   type WorkItemAcceptanceCriterion,
+  type WorkItemAcceptanceCriterionMarker,
 } from '@mukuroji/contracts'
 
 /** Fields of one acceptance criterion on input. */
-const INPUT_FIELDS = new Set(['id', 'text', 'satisfied'])
+const INPUT_FIELDS = new Set(['id', 'text', 'satisfied', 'reconfirm'])
+
+/** Fields of one stored acceptance criterion. */
+const STORED_FIELDS = new Set(['id', 'text', 'satisfied', 'satisfiedBy'])
+
+/** Who may be recorded as having marked a criterion met. */
+const MARKERS: ReadonlySet<string> = new Set<WorkItemAcceptanceCriterionMarker>(['person', 'agent', 'automation'])
 
 /** Fields of one acceptance criterion mark. */
 const MARK_FIELDS = new Set(['id', 'satisfied'])
@@ -37,13 +44,16 @@ export type AcceptanceCriteriaNormalizationContext = {
   readonly existing: readonly WorkItemAcceptanceCriterion[]
   /** Creates an identifier for a new criterion. */
   readonly createCriterionId: () => string
+  /** Who makes the change; recorded on each criterion the change marks met. */
+  readonly marker: WorkItemAcceptanceCriterionMarker
 }
 
 /**
  * Validates and normalizes a complete replacement list of acceptance criteria.
  *
  * Existing criteria are matched by `id`, so clients cannot invent identifiers; an entry without an
- * ID is a new criterion and receives a new one.
+ * ID is a new criterion and receives a new one. A criterion that becomes met, or one sent with
+ * `reconfirm`, records the caller as its marker; one that stays met keeps its marker.
  *
  * @param value - Untrusted `acceptanceCriteria` request value.
  * @param context - Current criteria and the identifier factory.
@@ -85,21 +95,58 @@ export function normalizeAcceptanceCriteria(
     if (satisfied !== undefined && typeof satisfied !== 'boolean') {
       throw new WorkItemAcceptanceCriteriaError('An acceptance criterion `satisfied` must be a boolean.')
     }
-    return { id, text: readCriterionText(Reflect.get(candidate, 'text')), satisfied: satisfied === true }
+    const reconfirm: unknown = Reflect.get(candidate, 'reconfirm')
+    if (reconfirm !== undefined && (reconfirm !== true || satisfied !== true)) {
+      throw new WorkItemAcceptanceCriteriaError('An acceptance criterion `reconfirm` must be true and needs `satisfied: true`.')
+    }
+    return markCriterion(
+      { id, text: readCriterionText(Reflect.get(candidate, 'text')), satisfied: satisfied === true },
+      context.existing.find((criterion) => criterion.id === id),
+      context.marker,
+      reconfirm === true,
+    )
   })
 }
 
 /**
+ * Records who marked a criterion met.
+ *
+ * @param criterion - Criterion after the change, without a marker.
+ * @param previous - The same criterion before the change, if it existed.
+ * @param marker - Who makes the change.
+ * @param remarked - Whether the change marks the criterion met explicitly, even if it already was.
+ * @returns The criterion with the caller as marker when it becomes met, is marked again, or has its
+ * text changed; the previous marker when it stays met with the same text; and no marker when it is
+ * not met.
+ */
+function markCriterion(
+  criterion: Omit<WorkItemAcceptanceCriterion, 'satisfiedBy'>,
+  previous: WorkItemAcceptanceCriterion | undefined,
+  marker: WorkItemAcceptanceCriterionMarker,
+  remarked: boolean,
+): WorkItemAcceptanceCriterion {
+  if (!criterion.satisfied) return criterion
+  // A changed text is a new requirement, so the earlier confirmation does not carry over to it.
+  if (!remarked && previous?.satisfied && previous.text === criterion.text) {
+    return previous.satisfiedBy === undefined ? criterion : { ...criterion, satisfiedBy: previous.satisfiedBy }
+  }
+  return { ...criterion, satisfiedBy: marker }
+}
+
+/**
  * Applies marks that set existing criteria met or unmet, keeping every other criterion as stored.
+ * A mark that sets a criterion met records the caller as its marker, also when it already was met.
  *
  * @param value - Untrusted `acceptanceCriteriaMarks` request value.
  * @param existing - Criteria currently stored on the Work Item.
+ * @param marker - Who makes the change.
  * @returns The stored criteria with the marks applied.
  * @throws WorkItemAcceptanceCriteriaError when a mark is malformed, repeated, or names no criterion.
  */
 export function applyAcceptanceCriteriaMarks(
   value: unknown,
   existing: readonly WorkItemAcceptanceCriterion[],
+  marker: WorkItemAcceptanceCriterionMarker,
 ): WorkItemAcceptanceCriterion[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT) {
     throw new WorkItemAcceptanceCriteriaError(
@@ -128,7 +175,12 @@ export function applyAcceptanceCriteriaMarks(
     }
     marks.set(id, satisfied)
   }
-  return existing.map((criterion) => ({ ...criterion, satisfied: marks.get(criterion.id) ?? criterion.satisfied }))
+  return existing.map((criterion) => {
+    const mark = marks.get(criterion.id)
+    if (mark === undefined) return criterion
+    const { satisfiedBy: _previousMarker, ...unmarked } = criterion
+    return markCriterion({ ...unmarked, satisfied: mark }, criterion, marker, true)
+  })
 }
 
 /**
@@ -173,14 +225,16 @@ export function isStoredAcceptanceCriterionList(value: unknown): value is WorkIt
  */
 function isStoredAcceptanceCriterion(value: unknown): value is WorkItemAcceptanceCriterion {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  if (Object.keys(value).some((key) => !INPUT_FIELDS.has(key))) return false
+  if (Object.keys(value).some((key) => !STORED_FIELDS.has(key))) return false
   const id: unknown = Reflect.get(value, 'id')
   const text: unknown = Reflect.get(value, 'text')
   const satisfied: unknown = Reflect.get(value, 'satisfied')
+  const satisfiedBy: unknown = Reflect.get(value, 'satisfiedBy')
   return typeof id === 'string' &&
     CRITERION_ID_PATTERN.test(id) &&
     isCriterionText(text) &&
-    typeof satisfied === 'boolean'
+    typeof satisfied === 'boolean' &&
+    (satisfiedBy === undefined || (satisfied && typeof satisfiedBy === 'string' && MARKERS.has(satisfiedBy)))
 }
 
 /**

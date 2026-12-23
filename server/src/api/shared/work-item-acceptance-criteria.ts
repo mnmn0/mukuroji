@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { WorkItemAcceptanceCriterion } from '@mukuroji/contracts'
+import type { WorkItemAcceptanceCriterion, WorkItemAcceptanceCriterionMarker } from '@mukuroji/contracts'
 import { ProjectDataError } from '../../modules/directory'
 import {
   WorkItemAcceptanceCriteriaError,
@@ -19,6 +19,7 @@ import {
  * @param body - Configured update body.
  * @param existing - Criteria currently stored on the Work Item.
  * @param satisfactionOnly - Whether the caller may change only `satisfied`.
+ * @param marker - Who makes the change; recorded on each criterion it marks met (ADR 0146).
  * @returns The normalized replacement list, or undefined when the body has neither field.
  * @throws ProjectDataError when the change is invalid (400) or changes more than an agent may (403).
  */
@@ -26,6 +27,7 @@ export function readAcceptanceCriteriaChange(
   body: { acceptanceCriteria?: unknown; acceptanceCriteriaMarks?: unknown },
   existing: readonly WorkItemAcceptanceCriterion[],
   satisfactionOnly: boolean,
+  marker: WorkItemAcceptanceCriterionMarker,
 ): WorkItemAcceptanceCriterion[] | undefined {
   const replaces = 'acceptanceCriteria' in body
   const marks = 'acceptanceCriteriaMarks' in body
@@ -36,10 +38,11 @@ export function readAcceptanceCriteriaChange(
   let criteria: WorkItemAcceptanceCriterion[]
   try {
     criteria = marks
-      ? applyAcceptanceCriteriaMarks(body.acceptanceCriteriaMarks, existing)
+      ? applyAcceptanceCriteriaMarks(body.acceptanceCriteriaMarks, existing, marker)
       : normalizeAcceptanceCriteria(body.acceptanceCriteria, {
         existing,
         createCriterionId: () => randomUUID().replaceAll('-', ''),
+        marker,
       })
   } catch (error) {
     if (error instanceof WorkItemAcceptanceCriteriaError) {
@@ -64,16 +67,21 @@ export function readAcceptanceCriteriaChange(
  * names an ID is rejected. An empty list means no criteria.
  *
  * @param value - Untrusted `acceptanceCriteria` create value.
+ * @param marker - Who creates the Work Item; recorded on each criterion created met.
  * @returns The normalized criteria with new IDs, or undefined when there are none.
  * @throws ProjectDataError (400) when the list is invalid.
  */
-export function readNewWorkItemAcceptanceCriteria(value: unknown): WorkItemAcceptanceCriterion[] | undefined {
+export function readNewWorkItemAcceptanceCriteria(
+  value: unknown,
+  marker: WorkItemAcceptanceCriterionMarker,
+): WorkItemAcceptanceCriterion[] | undefined {
   if (value === undefined) return undefined
   let criteria: WorkItemAcceptanceCriterion[]
   try {
     criteria = normalizeAcceptanceCriteria(value, {
       existing: [],
       createCriterionId: () => randomUUID().replaceAll('-', ''),
+      marker,
     })
   } catch (error) {
     if (error instanceof WorkItemAcceptanceCriteriaError) {

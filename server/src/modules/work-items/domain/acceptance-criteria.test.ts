@@ -17,19 +17,19 @@ describe('acceptance criteria', () => {
     let next = 0
     const normalized = normalizeAcceptanceCriteria(
       [{ id: existing[1]?.id, text: 'Docs updated', satisfied: false }, { text: '  Deployed  ', satisfied: true }],
-      { existing, createCriterionId: () => `${next++}`.padStart(32, 'f') },
+      { existing, createCriterionId: () => `${next++}`.padStart(32, 'f'), marker: 'person' },
     )
     expect(normalized).toEqual([
       { id: 'b'.repeat(32), text: 'Docs updated', satisfied: false },
-      { id: `${'f'.repeat(31)}0`, text: 'Deployed', satisfied: true },
+      { id: `${'f'.repeat(31)}0`, text: 'Deployed', satisfied: true, satisfiedBy: 'person' },
     ])
-    expect(() => normalizeAcceptanceCriteria([{ id: 'c'.repeat(32), text: 'Invented' }], { existing, createCriterionId: () => 'x' }))
+    expect(() => normalizeAcceptanceCriteria([{ id: 'c'.repeat(32), text: 'Invented' }], { existing, createCriterionId: () => 'x', marker: 'person' }))
       .toThrow(WorkItemAcceptanceCriteriaError)
   })
 
   test('applies marks to the stored list and rejects marks that name no single criterion', () => {
-    expect(applyAcceptanceCriteriaMarks([{ id: 'a'.repeat(32), satisfied: true }], existing)).toEqual([
-      { ...existing[0], satisfied: true }, existing[1],
+    expect(applyAcceptanceCriteriaMarks([{ id: 'a'.repeat(32), satisfied: true }], existing, 'agent')).toEqual([
+      { ...existing[0], satisfied: true, satisfiedBy: 'agent' }, existing[1],
     ])
     for (const marks of [
       [],
@@ -39,8 +39,43 @@ describe('acceptance criteria', () => {
       [{ id: 'a'.repeat(32), satisfied: true, text: 'Reworded' }],
       'a',
     ]) {
-      expect(() => applyAcceptanceCriteriaMarks(marks, existing)).toThrow(WorkItemAcceptanceCriteriaError)
+      expect(() => applyAcceptanceCriteriaMarks(marks, existing, 'agent')).toThrow(WorkItemAcceptanceCriteriaError)
     }
+  })
+
+  test('records who marked a criterion met, keeps it while the criterion stays met, and drops it when unmet', () => {
+    const byAgent = [
+      { id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, satisfiedBy: 'agent' as const },
+      { id: 'b'.repeat(32), text: 'Docs updated', satisfied: true, satisfiedBy: 'agent' as const },
+    ]
+    const context = { existing: byAgent, createCriterionId: () => 'f'.repeat(32), marker: 'person' as const }
+    // A person saving the list again does not take over the agent's marks.
+    expect(normalizeAcceptanceCriteria(byAgent.map(({ id, text }) => ({ id, text, satisfied: true })), context))
+      .toEqual(byAgent)
+    // A changed text is a new requirement, so an agent rewriting a person's confirmed criterion marks it itself.
+    const byPerson = byAgent.map((criterion) => ({ ...criterion, satisfiedBy: 'person' as const }))
+    expect(normalizeAcceptanceCriteria(
+      [{ id: 'a'.repeat(32), text: 'Tests pass on CI', satisfied: true }, { id: 'b'.repeat(32), text: '  Docs updated ', satisfied: true }],
+      { ...context, existing: byPerson, marker: 'agent' },
+    )).toEqual([
+      { id: 'a'.repeat(32), text: 'Tests pass on CI', satisfied: true, satisfiedBy: 'agent' },
+      { id: 'b'.repeat(32), text: 'Docs updated', satisfied: true, satisfiedBy: 'person' },
+    ])
+    // `reconfirm` and an unmark record the person or drop the marker.
+    expect(normalizeAcceptanceCriteria([
+      { id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, reconfirm: true },
+      { id: 'b'.repeat(32), text: 'Docs updated', satisfied: false },
+    ], context)).toEqual([
+      { id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, satisfiedBy: 'person' },
+      { id: 'b'.repeat(32), text: 'Docs updated', satisfied: false },
+    ])
+    expect(() => normalizeAcceptanceCriteria([{ id: 'a'.repeat(32), text: 'Tests pass', satisfied: false, reconfirm: true }], context))
+      .toThrow(WorkItemAcceptanceCriteriaError)
+    expect(() => normalizeAcceptanceCriteria([{ id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, satisfiedBy: 'person' }], context))
+      .toThrow(WorkItemAcceptanceCriteriaError)
+    // A mark that sets a met criterion met again records the caller.
+    expect(applyAcceptanceCriteriaMarks([{ id: 'a'.repeat(32), satisfied: true }], byAgent, 'person')[0])
+      .toEqual({ id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, satisfiedBy: 'person' })
   })
 
   test('tells a satisfaction-only change from an edit of the list', () => {

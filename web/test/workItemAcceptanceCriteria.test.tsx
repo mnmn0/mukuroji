@@ -146,7 +146,62 @@ test('the completion Gate reads the open draft instead of the saved criteria', (
   ]
   expect(selectCompletionGateAcceptanceCriteria(rows, allMet)).toEqual([
     { id: 'a'.repeat(32), text: 'Tests pass', satisfied: false },
+    // Saved without a marker, it stays unmarked until someone confirms it, as the server keeps it.
     { id: 'b'.repeat(32), text: 'Docs updated', satisfied: true },
     { id: 'new-1', text: 'Release notes', satisfied: false },
   ])
+})
+
+test('keeps who marked a criterion met, and lets a person confirm an agent mark as their own', () => {
+  const byAgent: WorkItemAcceptanceCriterion[] = criteria.map((criterion) => ({ ...criterion, satisfied: true, satisfiedBy: 'agent' }))
+  const rows = toAcceptanceCriterionDraftRows(byAgent).map((row, index) => index === 0 ? { ...row, reconfirm: true } : row)
+
+  expect(selectCompletionGateAcceptanceCriteria(rows, byAgent)?.map((criterion) => criterion.satisfiedBy)).toEqual(['person', 'agent'])
+  const rewritten = toAcceptanceCriterionDraftRows(byAgent).map((row, index) => index === 1 ? { ...row, text: 'Docs and guide updated' } : row)
+  expect(selectCompletionGateAcceptanceCriteria(rewritten, byAgent)?.map((criterion) => criterion.satisfiedBy)).toEqual(['agent', 'person'])
+  const unmarked: WorkItemAcceptanceCriterion[] = criteria.map((criterion) => ({ ...criterion, satisfied: true }))
+  expect(selectCompletionGateAcceptanceCriteria(toAcceptanceCriterionDraftRows(unmarked), unmarked)?.map((criterion) => criterion.satisfiedBy))
+    .toEqual([undefined, undefined])
+  expect(parseAcceptanceCriterionDraftRows(rows)).toEqual({
+    criteria: [
+      { id: 'a'.repeat(32), text: 'Tests pass', satisfied: true, reconfirm: true },
+      { id: 'b'.repeat(32), text: 'Docs updated', satisfied: true },
+    ],
+  })
+  const formData = new FormData()
+  formData.set(ACCEPTANCE_CRITERIA_DRAFT_FORM_FIELD, serializeAcceptanceCriterionDraftRows(rows))
+  expect(readAcceptanceCriteriaDraftSubmission(formData)).toEqual(parseAcceptanceCriterionDraftRows(rows))
+
+  const shown = renderToStaticMarkup(
+    <WorkItemAcceptanceCriteriaEditor
+      criteria={byAgent}
+      draftState={{ draft: { nextRowNumber: 1 }, setDraft: () => undefined }}
+      locale="en"
+    />,
+  )
+  expect(shown.match(/Marked by an agent/gu)).toHaveLength(2)
+
+  const editing = renderToStaticMarkup(
+    <WorkItemAcceptanceCriteriaEditor
+      criteria={byAgent}
+      draftState={{ draft: { nextRowNumber: 1, rows }, setDraft: () => undefined }}
+      formId="editor"
+      locale="en"
+    />,
+  )
+  expect(editing.match(/Confirm as a person/gu)).toHaveLength(2)
+  // A saved met criterion with no recorded marker can be confirmed too, but a new row cannot.
+  const unmarkedRows = [
+    ...toAcceptanceCriterionDraftRows(criteria.map((criterion) => ({ ...criterion, satisfied: true }))),
+    { ...createEmptyAcceptanceCriterionDraftRow('new-1'), text: 'Release notes', satisfied: true },
+  ]
+  const unmarkedEditing = renderToStaticMarkup(
+    <WorkItemAcceptanceCriteriaEditor
+      criteria={criteria}
+      draftState={{ draft: { nextRowNumber: 2, rows: unmarkedRows }, setDraft: () => undefined }}
+      formId="editor"
+      locale="en"
+    />,
+  )
+  expect(unmarkedEditing.match(/Confirm as a person/gu)).toHaveLength(2)
 })

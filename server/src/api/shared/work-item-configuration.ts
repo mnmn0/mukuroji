@@ -8,6 +8,7 @@ import {
   type WorkItemTypeChangeResolution,
   type WorkflowRuleActor,
   type WorkflowRuleWorkItemState,
+  type WorkItemAcceptanceCriterionMarker,
 } from '@mukuroji/contracts'
 import { type WorkItemDependencies } from '../../app/composition/app-dependencies'
 import {
@@ -68,6 +69,31 @@ export type WorkflowRulePrincipal =
     /** A developer credential, never a person acting directly. */
     kind: 'credential'
   }
+
+/**
+ * Tells who an acceptance criterion marked met by this principal was marked by (ADR 0146).
+ *
+ * @param rulePrincipal - Who makes the change.
+ * @returns `person` for a person, `agent` for a developer credential or service account, and
+ * `automation` for an app-owned job.
+ */
+export function acceptanceCriterionMarkerOf(rulePrincipal: WorkflowRulePrincipal): WorkItemAcceptanceCriterionMarker {
+  if (rulePrincipal.kind === 'person') return 'person'
+  return rulePrincipal.kind === 'credential' ? 'agent' : 'automation'
+}
+
+/**
+ * Tells who an acceptance criterion marked met by a principal signed in to a Team route was marked
+ * by: an enterprise service account counts as an agent, like its workflow rule principal.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @returns `agent` for a service account, else `person`.
+ */
+export function workspacePrincipalAcceptanceCriterionMarker(
+  principal: Pick<WorkspacePrincipal, 'principalKind'>,
+): WorkItemAcceptanceCriterionMarker {
+  return principal.principalKind === 'service-account' ? 'agent' : 'person'
+}
 
 /** Rule principal of an Automation rule or another app-owned job. */
 export const AUTOMATION_WORKFLOW_RULE_PRINCIPAL: WorkflowRulePrincipal = { kind: 'automation' }
@@ -396,7 +422,7 @@ export async function prepareConfiguredCreateWorkItem(
       state: () => createWorkflowRuleWorkItemState(
         input.schedule,
         // The create body's criteria are normalized the same way the create route stores them.
-        readNewWorkItemAcceptanceCriteria(input.acceptanceCriteria)?.length ?? 0,
+        readNewWorkItemAcceptanceCriteria(input.acceptanceCriteria, acceptanceCriterionMarkerOf(rulePrincipal))?.length ?? 0,
         customFieldValues,
       ),
     })
