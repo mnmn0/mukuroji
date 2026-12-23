@@ -889,9 +889,9 @@ stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さず�
 - 未設定の項目は、job の log と summary に `NOT SET` と名前が出ます。`Not set by the operator:` の行が出ているあいだ、
   [先行 GA の検証](../docs/post-deploy-verification.md#先行-ga-の実-aws-検証636)は未完です。
 - 形式が正しくない値なら、`cdk deploy` の前に止まります。
-- アドレスは job の log と summary に出しません。log は公開で、`bun` と `cdk` が引数を表示するためです。
-  **月額予算の金額は隠さず、公開の log と summary に出ます**（指定がない更新では、stack の今の金額が出ます）。
-  summary には初期 owner の email の行もあります。送信元に同じアドレスを使うと、その行から分かるので、別のアドレスにします。
+- job の log と summary は公開なので、送信元、月額予算、初期 owner の email の値は出しません。出るのは設定の状態
+  （`set (value hidden)`、`not passed (keeps the current value)`、`NOT SET`）だけです。
+  値は[公開されない方法](#公開の-log-に出ない値を確かめる)で確かめます。
 - 送信元は、先に SES で**アドレスそのもの**を検証しておきます（[手順](#招待と再設定のメールを-ses-から送る)）。`CognitoEmailSender` は、
   ドメインだけの検証では使えません。この経路は `CognitoEmailSesIdentity` を渡さず、stack がアドレス自体を identity として使うためです。
 
@@ -909,6 +909,23 @@ aws cloudformation deploy --region "$AWS_REGION" --stack-name MukurojiGitHubDepl
 
 手元からの deploy などで stack に `CognitoEmailSesIdentity` を指定してある場合、`CognitoEmailSender` を `disabled` にするだけでは
 identity が残り、deploy 前に rule が止めます。先に[両方を空にする手順](#招待と再設定のメールを-ses-から送る)で戻してください。
+
+#### 公開の log に出ない値を確かめる
+
+AWS の権限を持つ人が、CloudShell か手元の端末で次を実行します。出力を公開の Issue、PR、GitHub Actions には貼りません。
+
+```sh
+# 次の deploy で渡す値（deploy access stack で指定した値）
+aws ssm get-parameters-by-path --region "$AWS_REGION" --path /mukuroji/deploy/config \
+  --query 'Parameters[].[Name,Value]' --output table
+# stack の今の値
+aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji --output table \
+  --query "Stacks[0].Parameters[?contains(['InitialOwnerEmail','NotificationEmailSender','CognitoEmailSender','MonthlyCostBudgetUsd'], ParameterKey)].[ParameterKey,ParameterValue]"
+```
+
+deploy が失敗したときの log では、email アドレスを `[address hidden]` に、予算に関わる行の数字をすべて `[number hidden]` に
+置き換えます。resource 名、失敗の理由の文、error code は残ります。置き換える前の理由は、CloudFormation console の
+`Mukuroji` stack の「イベント」で確かめます。
 
 ### 最初に一度だけ行うこと
 

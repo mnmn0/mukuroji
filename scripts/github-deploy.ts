@@ -65,8 +65,14 @@ export interface CommandResult {
 export interface CommandOptions {
   /** Working directory relative to the repository root. */
   readonly cwd?: string
-  /** Whether to stream output to the job log instead of capturing it. */
-  readonly stream?: boolean
+  /**
+   * Streams output to the job log instead of capturing it. The log is public, so every line goes
+   * through this function first.
+   *
+   * @param line - Output line without its line break.
+   * @returns The line to print.
+   */
+  readonly streamLine?: (line: string) => string
 }
 
 /**
@@ -194,7 +200,7 @@ interface OperatorSetting {
   readonly pattern: RegExp
   /** Accepted format, for the error message. */
   readonly expected: string
-  /** Whether the value is an email address: hidden from the public job log, and `disabled` clears it. */
+  /** Whether the value is an email address, which `disabled` clears. No value is shown in the job log. */
   readonly email: boolean
 }
 
@@ -212,6 +218,111 @@ export function buildMaskCommand(value: string): string {
 
 /** Email address format of the stack's sender parameters. */
 const EMAIL_PATTERN = /^(?=.{1,254}$)[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/
+
+/** Text shown instead of an email address in the public job log and summary. */
+const HIDDEN_ADDRESS = '[address hidden]'
+
+/** Text shown instead of a number on output lines about the budget. */
+const HIDDEN_NUMBER = '[number hidden]'
+
+/** Stack parameters that hold an email address. */
+const ADDRESS_PARAMETERS = [
+  'InitialOwnerEmail',
+  'InitialOwnerUsername',
+  'CostBudgetAlertEmail',
+  'NotificationEmailSender',
+  'CognitoEmailSender',
+] as const
+
+/** ANSI escape sequences, which could otherwise split a value or be damaged by hiding digits. */
+// eslint-disable-next-line no-control-regex
+const ANSI_PATTERN = /\u001b\[[0-9;?]*[A-Za-z]/g
+
+/** Any email address; the local part is bounded so a long line cannot make matching slow. */
+const ANY_ADDRESS_PATTERN = /[^\s@,;<>"'`()[\]{}|=:/\\]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})*\.[a-z]{2,63}/gi
+
+/** Output lines that can carry the budget amount. */
+const BUDGET_LINE_PATTERN = /budget|\bamount\b|\bUSD\b/i
+
+/** Start of a `--progress events` line of `cdk deploy`: stack, progress, time, and status. */
+const CDK_EVENT_PATTERN = /^\S+ \| (?:\s*\d+\/\d+ \| )?[^|]*\| [A-Z_]+[^|]*\| /
+
+/** Resource heading of the failure report that `cdk deploy` prints, such as `Stack/Id (Type Id)`. */
+const CDK_RESOURCE_HEADING_PATTERN = /^\S+\/\S+ +\(/
+
+/**
+ * Hides values that must not reach the public job log and summary.
+ */
+export interface OutputRedactor {
+  /**
+   * Hides an address that {@link redactAddresses} could not recognize by its form.
+   *
+   * @param address - Address to hide; empty is ignored.
+   */
+  readonly addAddress: (address: string) => void
+  /**
+   * Hides email addresses.
+   *
+   * @param text - Text of this script.
+   * @returns The text to print.
+   */
+  readonly redactAddresses: (text: string) => string
+  /**
+   * Hides email addresses, and every number on lines about the budget.
+   *
+   * @param line - One output line of another program.
+   * @returns The line to print.
+   */
+  readonly redactLine: (line: string) => string
+}
+
+/**
+ * Creates the redactor of one operation.
+ *
+ * The budget amount is never compared with the output: a short amount such as `50` also occurs in
+ * unrelated numbers, and hiding exactly those would reveal it. Instead every number is hidden on
+ * lines about the budget, whatever the amount is. The reason text and error codes stay readable.
+ *
+ * @returns A redactor that keeps track of multi-line failure reports across the lines it gets.
+ */
+export function createOutputRedactor(): OutputRedactor {
+  const addresses = new Set<string>()
+  let aboutBudget = false
+  let budgetFailed = false
+  const redactAddresses = (text: string): string => {
+    let redacted = text
+    // Longest first, so an address that contains another one is hidden as a whole.
+    for (const address of [...addresses].sort((left, right) => right.length - left.length)) {
+      redacted = redacted.replace(new RegExp(address.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&'), 'gi'), HIDDEN_ADDRESS)
+    }
+    return redacted.replace(ANY_ADDRESS_PATTERN, HIDDEN_ADDRESS)
+  }
+  return {
+    addAddress: (address) => {
+      if (!address) return
+      addresses.add(address)
+      addresses.add(encodeURIComponent(address))
+    },
+    redactAddresses,
+    redactLine: (line) => {
+      const text = redactAddresses(line.replace(ANSI_PATTERN, ''))
+      const eventPrefix = CDK_EVENT_PATTERN.exec(text)?.[0] ?? ''
+      if (BUDGET_LINE_PATTERN.test(text)) {
+        aboutBudget = true
+        if (eventPrefix.includes('FAILED')) budgetFailed = true
+      } else if (eventPrefix || CDK_RESOURCE_HEADING_PATTERN.test(text)) {
+        aboutBudget = false
+      }
+      // A reason can continue on later lines. After the budget itself failed, the final error can
+      // repeat its reason without naming the budget, so only events of other resources are kept.
+      if (!aboutBudget && (!budgetFailed || eventPrefix)) return text
+      return eventPrefix + text.slice(eventPrefix.length).replace(/\d+(?:[.,]\d+)*(?:e[+-]?\d+)?/gi, HIDDEN_NUMBER)
+    },
+  }
+}
+
+/** Email address format of the stack's `InitialOwnerEmail`. */
+const OWNER_EMAIL_PATTERN = /^[^A-Z\s@]+@[^A-Z\s@]+$/
 
 /** Settings passed to the stack only when the operator set them; none has a default here. */
 const OPERATOR_SETTINGS: readonly OperatorSetting[] = [
@@ -411,7 +522,7 @@ async function aws(dependencies: GitHubDeployDependencies, args: readonly string
  * @param dependencies - Command runner.
  * @param region - AWS Region.
  * @returns The configuration.
- * @throws GitHubDeployError when a required value is missing or an optional value is not accepted.
+ * @throws GitHubDeployError when a required value is missing or a value is not accepted.
  */
 export async function readDeployConfiguration(
   dependencies: GitHubDeployDependencies,
@@ -452,12 +563,16 @@ export async function readDeployConfiguration(
     } else if (setting.pattern.test(value)) {
       operatorSettings.set(setting.stackParameter, value)
     } else {
-      // The value is left out: it may be an address, and the job log is public.
+      // The value is left out, because the job log is public.
       throw new GitHubDeployError(`${DEPLOY_CONFIG_PATH}/${setting.ssmName} must be ${setting.expected}.`)
     }
   }
+  const initialOwnerEmail = required('initial-owner-email')
+  if (!OWNER_EMAIL_PATTERN.test(initialOwnerEmail)) {
+    throw new GitHubDeployError(`${DEPLOY_CONFIG_PATH}/initial-owner-email must be a lowercase email address.`)
+  }
   return {
-    initialOwnerEmail: required('initial-owner-email'),
+    initialOwnerEmail,
     workspaceDirectoryId: required('workspace-directory-id'),
     alarmPrimaryTopicName: required('alarm-primary-topic-name'),
     alarmSecondaryTopicName: required('alarm-secondary-topic-name'),
@@ -605,14 +720,15 @@ export function resolveAiExternalProviders(
  * What one deploy does with the {@link OPERATOR_SETTINGS}.
  */
 export interface OperatorSettingsReport {
-  /** Action by stack parameter name; email addresses are not included. */
+  /** Action by stack parameter name, without values. */
   readonly actions: ReadonlyMap<string, string>
   /** Stack parameters without an operator's value after this deploy. */
   readonly unset: readonly string[]
 }
 
 /**
- * Describes the operator's settings for the job log and summary, which are public.
+ * Describes the operator's settings for the job log and summary, which are public: only whether each
+ * one is set, never its value.
  *
  * A setting that is not passed keeps the stack's value on an update and takes the stack's default on
  * a create. A sender counts as unset when the stack ends up without one. The budget counts as unset
@@ -633,13 +749,13 @@ export function describeOperatorSettings(
     const configured = settings.get(stackParameter)
     const kept = current?.get(stackParameter)
     if (configured !== undefined) {
-      actions.set(stackParameter, email ? (configured ? 'set (address hidden)' : 'disabled (empty)') : configured)
+      actions.set(stackParameter, configured ? 'set (value hidden)' : 'disabled (empty)')
     } else if (current === undefined) {
       actions.set(stackParameter, 'NOT SET (stack default)')
     } else if (email && kept) {
-      actions.set(stackParameter, 'not passed (keeps the current address)')
+      actions.set(stackParameter, 'not passed (keeps the current value)')
     } else {
-      actions.set(stackParameter, `NOT SET (keeps the current value${kept ? `, ${kept}` : ''})`)
+      actions.set(stackParameter, 'NOT SET (keeps the current value)')
     }
     if (email ? !(configured ?? kept) : configured === undefined) unset.push(stackParameter)
   }
@@ -690,6 +806,7 @@ export function buildStackParameters(
  * Runs a command whose output goes to the job log and fails on a non-zero exit code.
  *
  * @param dependencies - Command runner.
+ * @param redactor - Hides values in the output.
  * @param command - Program and arguments.
  * @param description - What the command does, for the error message.
  * @param cwd - Working directory relative to the repository root.
@@ -697,11 +814,15 @@ export function buildStackParameters(
  */
 async function runStreaming(
   dependencies: GitHubDeployDependencies,
+  redactor: OutputRedactor,
   command: readonly string[],
   description: string,
   cwd?: string,
 ): Promise<void> {
-  const result = await dependencies.run(command, { stream: true, ...(cwd === undefined ? {} : { cwd }) })
+  const result = await dependencies.run(command, {
+    streamLine: redactor.redactLine,
+    ...(cwd === undefined ? {} : { cwd }),
+  })
   if (result.exitCode !== 0) throw new GitHubDeployError(`${description} failed with exit code ${result.exitCode}.`)
 }
 
@@ -792,6 +913,7 @@ export function describeDeployedChanges(
  *
  * @param context - Workflow run values.
  * @param dependencies - Side effects.
+ * @param redactor - Hides values in command output.
  * @param timing - Health check timing.
  * @returns The canonical Web URL.
  * @throws GitHubDeployError when a step fails.
@@ -799,6 +921,7 @@ export function describeDeployedChanges(
 async function deploy(
   context: GitHubDeployContext,
   dependencies: GitHubDeployDependencies,
+  redactor: OutputRedactor,
   timing: GitHubDeployTiming,
 ): Promise<string> {
   const head = await dependencies.run(['git', 'rev-parse', 'HEAD'])
@@ -818,8 +941,20 @@ async function deploy(
     )
   }
   const revision = buildRuntimeConfigurationRevision(context.runId, context.runAttempt)
+  // Addresses are hidden from the moment they are read. The budget is not masked: hiding a number as
+  // short as `50` everywhere would reveal it, so nothing prints it instead.
+  const hideAddress = (address: string | undefined): void => {
+    if (!address) return
+    redactor.addAddress(address)
+    dependencies.mask(address)
+  }
   const configuration = await readDeployConfiguration(dependencies, context.region)
+  hideAddress(configuration.initialOwnerEmail)
+  for (const { stackParameter, email } of OPERATOR_SETTINGS) {
+    if (email) hideAddress(configuration.operatorSettings.get(stackParameter))
+  }
   const before = await readStack(dependencies, context.region, context.stackName)
+  for (const name of ADDRESS_PARAMETERS) hideAddress(before?.parameters.get(name))
   if (before?.status === 'ROLLBACK_COMPLETE') {
     dependencies.log(
       `${context.stackName} is ROLLBACK_COMPLETE after a failed first create. cdk deploy deletes it and creates it again; ` +
@@ -853,17 +988,10 @@ async function deploy(
     ? ''
     : `Not set by the operator: ${operatorSettings.unset.join(', ')}. The GA verification (#636) stays incomplete until they are set.`
   if (unsetNotice) dependencies.log(unsetNotice)
-  // The job log is public: bun and cdk echo the command line, and stack events can name an address the stack already holds.
-  for (const { stackParameter, email } of OPERATOR_SETTINGS) {
-    if (!email) continue
-    for (const value of [configuration.operatorSettings.get(stackParameter), before?.parameters.get(stackParameter)]) {
-      if (value) dependencies.mask(value)
-    }
-  }
-
   const outputsFile = join(dependencies.workDirectory, 'cdk-outputs.json')
-  await runStreaming(dependencies, [
-    'bun', 'run', 'cdk', 'deploy', context.stackName,
+  // Without --silent, bun prints the command line with every parameter value.
+  await runStreaming(dependencies, redactor, [
+    'bun', 'run', '--silent', 'cdk', 'deploy', context.stackName,
     '--ci', '--require-approval', 'never', '--progress', 'events',
     '--outputs-file', outputsFile,
     ...parameters.flatMap((parameter) => ['--parameters', parameter]),
@@ -872,7 +1000,7 @@ async function deploy(
   const outputs = await dependencies.readText(outputsFile)
   const digest = new Bun.CryptoHasher('sha256').update(outputs).digest('hex')
 
-  await runStreaming(dependencies, ['bash', 'scripts/deploy-web.sh'], 'scripts/deploy-web.sh')
+  await runStreaming(dependencies, redactor, ['bash', 'scripts/deploy-web.sh'], 'scripts/deploy-web.sh')
 
   const after = await readStack(dependencies, context.region, context.stackName)
   const webUrl = after?.outputs.get('WebUrl')
@@ -890,7 +1018,7 @@ async function deploy(
     `| ApiRuntimeConfigurationRevision | \`${revision}\` |`,
     `| CDK outputs SHA-256 | \`${digest}\` |`,
     `| WorkspaceDirectoryId | \`${configuration.workspaceDirectoryId}\` |`,
-    `| InitialOwnerEmail | \`${configuration.initialOwnerEmail}\` |`,
+    '| InitialOwnerEmail | set (value hidden) |',
     `| Alarm topics | \`${configuration.alarmPrimaryTopicName}\`, \`${configuration.alarmSecondaryTopicName}\` |`,
     `| ApiAllowedOrigins | ${apiAllowedOrigins ? `\`${apiAllowedOrigins}\`` : 'stack default'} |`,
     `| AiExternalProviders | ${aiExternalProvidersAction} |`,
@@ -922,21 +1050,61 @@ export async function runGitHubDeploy(
   dependencies: GitHubDeployDependencies,
   timing: GitHubDeployTiming = { healthPollMilliseconds: 10_000, healthAttempts: 30 },
 ): Promise<string | undefined> {
+  const redactor = createOutputRedactor()
+  const redactLines = (text: string): string => text.split('\n').map(redactor.redactLine).join('\n')
+  try {
+    return await runOperation(operation, context, {
+      ...dependencies,
+      // Captured error output ends up in error messages; standard output is parsed and never printed.
+      run: async (command, options) => {
+        const result = await dependencies.run(command, options)
+        return { ...result, stderr: redactLines(result.stderr) }
+      },
+      log: (line) => dependencies.log(redactor.redactAddresses(line)),
+      summary: (markdown) => dependencies.summary(redactor.redactAddresses(markdown)),
+    }, redactor, timing)
+  } catch (error) {
+    if (error instanceof GitHubDeployError) throw new GitHubDeployError(redactor.redactAddresses(error.message))
+    // An uncaught error would be printed with its properties, so only its redacted text is kept.
+    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    throw new GitHubDeployError(`Unexpected error: ${redactLines(detail)}`)
+  }
+}
+
+/**
+ * Runs the selected operation with side effects that already hide values.
+ *
+ * @param operation - Operation to run.
+ * @param context - Workflow run values.
+ * @param dependencies - Side effects.
+ * @param redactor - Hides values in command output.
+ * @param timing - Health check timing.
+ * @returns The canonical Web URL after `deploy`, otherwise `undefined`.
+ * @throws GitHubDeployError when the operation fails.
+ */
+async function runOperation(
+  operation: GitHubDeployOperation,
+  context: GitHubDeployContext,
+  dependencies: GitHubDeployDependencies,
+  redactor: OutputRedactor,
+  timing: GitHubDeployTiming,
+): Promise<string | undefined> {
   if (!context.region) throw new GitHubDeployError('AWS_REGION is required.')
   if (!/^[0-9a-f]{40}$/.test(context.commitSha)) throw new GitHubDeployError('GITHUB_SHA must be a full commit SHA.')
   switch (operation) {
     case 'deploy':
-      return deploy(context, dependencies, timing)
+      return deploy(context, dependencies, redactor, timing)
     case 'runtime-control-enable':
-      await runStreaming(dependencies, ['bun', 'scripts/runtime-control.ts', 'enable'], 'scripts/runtime-control.ts')
+      await runStreaming(dependencies, redactor, ['bun', 'scripts/runtime-control.ts', 'enable'], 'scripts/runtime-control.ts')
       return undefined
     case 'runtime-control-disable':
-      await runStreaming(dependencies, ['bun', 'scripts/runtime-control.ts', 'disable'], 'scripts/runtime-control.ts')
+      await runStreaming(dependencies, redactor, ['bun', 'scripts/runtime-control.ts', 'disable'], 'scripts/runtime-control.ts')
       return undefined
     case 'runtime-control-disable-all-at-once':
       // Emergency stop decided by the incident commander: AppConfig.AllAtOnce instead of the canary.
       await runStreaming(
         dependencies,
+        redactor,
         ['bun', 'scripts/runtime-control.ts', 'disable', '--all-at-once'],
         'scripts/runtime-control.ts',
       )
@@ -945,7 +1113,7 @@ export async function runGitHubDeploy(
       if (!/^[0-9a-f]{40}$/.test(context.webReleaseCommit)) {
         throw new GitHubDeployError('web-rollback needs web_release_commit, a full 40-character commit SHA.')
       }
-      await runStreaming(dependencies, ['bash', 'scripts/rollback-web.sh', context.webReleaseCommit], 'scripts/rollback-web.sh')
+      await runStreaming(dependencies, redactor, ['bash', 'scripts/rollback-web.sh', context.webReleaseCommit], 'scripts/rollback-web.sh')
       return undefined
   }
 }
@@ -961,15 +1129,45 @@ async function runCommand(command: readonly string[], options: CommandOptions = 
   const repositoryRoot = join(import.meta.dir, '..')
   const child = Bun.spawn([...command], {
     cwd: options.cwd === undefined ? repositoryRoot : join(repositoryRoot, options.cwd),
-    stdout: options.stream ? 'inherit' : 'pipe',
-    stderr: options.stream ? 'inherit' : 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
   })
+  const { streamLine } = options
   const [stdout, stderr, exitCode] = await Promise.all([
-    options.stream ? '' : new Response(child.stdout).text(),
-    options.stream ? '' : new Response(child.stderr).text(),
+    streamLine ? streamLines(child.stdout, process.stdout, streamLine) : new Response(child.stdout).text(),
+    streamLine ? streamLines(child.stderr, process.stderr, streamLine) : new Response(child.stderr).text(),
     child.exited,
   ])
   return { exitCode, stdout, stderr }
+}
+
+/**
+ * Copies output line by line as it arrives, so a value split over two chunks is still recognized.
+ *
+ * @param source - Output of a command.
+ * @param target - Stream of this process.
+ * @param streamLine - Rewrites each line before it is printed.
+ * @returns An empty string: streamed output is not captured.
+ */
+async function streamLines(
+  source: ReadableStream<Uint8Array>,
+  target: NodeJS.WriteStream,
+  streamLine: (line: string) => string,
+): Promise<string> {
+  // Waits for each write, because `process.exit` drops output that is still queued.
+  const write = (text: string): Promise<void> => new Promise((resolve, reject) => {
+    target.write(text, (error) => (error ? reject(error) : resolve()))
+  })
+  const decoder = new TextDecoder()
+  let pending = ''
+  for await (const chunk of source) {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split('\n')
+    pending = lines.pop() ?? ''
+    if (lines.length > 0) await write(lines.map((line) => `${streamLine(line)}\n`).join(''))
+  }
+  pending += decoder.decode()
+  if (pending) await write(`${streamLine(pending)}\n`)
+  return ''
 }
 
 /**

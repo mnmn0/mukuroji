@@ -290,7 +290,7 @@ deploy し直すまで、対応する項目は `未完` です。
   `aws cloudwatch set-alarm-state` で 1 つの alarm を一時的に `ALARM` にする。次の評価で元の状態に戻ったことも確かめる。
   `RuntimeControlConfigurationFailureAlarm` は使わない。AppConfig がこの alarm を見ていて、展開中の runtime control の変更を取り消すことがある。
 - **予算（G-19）**: 今月の実績が指定した予算の 80% に届いていなければ、次の順で予算を一時的に下げる。
-  1. 決めた予算の額を控える。
+  1. 決めた予算の額を change record に控える。額は job の log に出ないので、[公開されない方法](../cdk/README.md#公開の-log-に出ない値を確かめる)で確かめる。
   2. deploy access stack の `MonthlyCostBudgetUsd` を、今月の実績が 80〜100% の間に入る額（実績 ÷ 0.9 が目安。下限は `1`）にして
      `deploy` を実行する。実績が $0.80 以下なら、超えるまで待つ。
   3. alert メールを受け取る。Budgets の評価は最大 1 日ほど遅れる。2 日待っても届かなければ `未完` と記録し、待つのをやめて 4 へ進む。
@@ -403,10 +403,10 @@ Q-01、Q-02、Q-05、Q-06、Q-12 は[決定事項](#決定事項2026-12-23)で�
 - G に `合格` 以外の項目が 1 つでもあれば、その回の検証全体は合格にしません。
 - R-01 は検証全体の結果とは別に記録します。#636 を完了にできるのは、検証全体と R-01 の両方が `合格` のときだけです。
 - SHA は 40 文字、日時は日本時間で書きます。証跡は command の出力や画面の画像などへの link です。
-- deploy の job の summary には owner の email が出ます。run ID からも同じ画面を開けるので、URL と run ID、
-  run ID を含む `ApiRuntimeConfigurationRevision` は公開の記録に書かず、
+- deploy の job の log と summary は公開です。owner の email、メールの送信元、予算の額は出ませんが、環境の構成が分かるので、
+  URL と run ID、run ID を含む `ApiRuntimeConfigurationRevision` は公開の記録に書かず、
   change record に置きます。ここには change record の番号などを書きます。
-- この repository は公開です。AWS の account ID、email、token、secret、社内の情報は書かず、アクセスを限った change record に置いて link します。
+- この repository は公開です。AWS の account ID、email、予算や実績の額、token、secret、社内の情報は書かず、アクセスを限った change record に置いて link します。
 - 記録を `main` に merge すると SHA が進みます。検証中は #636 か未 merge の PR に書き、その回が終わってから merge します。
 - Q は、決まったら G か O に移して行を足します。
 
