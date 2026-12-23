@@ -211,6 +211,49 @@ describe('Work Item AI cost limit API', () => {
     }
   })
 
+  test('reports a save without waiting for the display to be read again, whether that read hangs or fails', async () => {
+    const attempt = {
+      request: { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 },
+      context: mutationContext,
+    }
+    const unhandled: unknown[] = []
+    /**
+     * Collects a rejection nobody handled.
+     *
+     * @param reason - Reason of the rejection.
+     */
+    const collect = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', collect)
+    try {
+      for (const fails of [false, true]) {
+        for (const [answer, result] of [
+          [[workItemAgentCostLimitOwnLimitFixture, 200], { feedback: { kind: 'saved' } }],
+          ['lost', { feedback: { kind: 'error' }, pending: attempt }],
+        ] as const) {
+          let refreshes = 0
+          installAnswers(answer)
+          expect(await sendWorkItemAgentCostLimitSave(attempt, {
+            accessToken: 'token',
+            /** Starts a read of the display that fails, or never ends. */
+            refreshLimit: () => {
+              refreshes += 1
+              return fails ? Promise.reject(new Error('The read failed.')) : new Promise(() => undefined)
+            },
+            teamId: 'team-platform',
+            workItemId: 'work-item-42',
+          }, { refusedForArchive: false, resent: false })).toEqual(result)
+          expect(refreshes).toBe(1)
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', collect)
+    }
+  })
+
   test('keeps a save pending until an answer settles it, and sends it again exactly as it was', async () => {
     const attempt = {
       request: { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 },

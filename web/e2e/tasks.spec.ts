@@ -570,8 +570,8 @@ const agentCostLimitGeneration = { createdAt: '2026-06-01T00:00:00.000Z', key: '
 
 /** One Work Item's AI cost limit as {@link mockAgentCostLimit} holds it; a test changes it to act for someone else. */
 type AgentCostLimitMock = {
-  /** Key of the Work Item that holds the ID now. */
-  workItemKey: string
+  /** Creation of the Work Item that holds the ID now. */
+  workItemGeneration: UpdateWorkItemAgentCostLimitRequest['expectedWorkItemGeneration']
   /** Revision of the limit. */
   revision: number
   /** The Work Item's own limit in micro USD, if any. */
@@ -612,13 +612,12 @@ type AgentCostLimitMock = {
  */
 async function mockAgentCostLimit(page: Page, initial: Partial<AgentCostLimitMock> = {}): Promise<AgentCostLimitMock> {
   const mock: AgentCostLimitMock = {
-    workItemKey: agentCostLimitGeneration.key, revision: 0, teamLimitMicroUsd: 20_000_000, saves: [], ...initial,
+    workItemGeneration: agentCostLimitGeneration, revision: 0, teamLimitMicroUsd: 20_000_000, saves: [], ...initial,
   }
   const committed = new Map<string, string>()
   await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
     const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
     const id = decodeURIComponent(workItemId)
-    const generation = { ...agentCostLimitGeneration, key: mock.workItemKey }
     if (route.request().method() === 'PUT') {
       const body: UpdateWorkItemAgentCostLimitRequest = route.request().postDataJSON()
       const key = route.request().headers()['idempotency-key'] ?? ''
@@ -633,7 +632,9 @@ async function mockAgentCostLimit(page: Page, initial: Partial<AgentCostLimitMoc
         await route.abort('connectionreset')
         return
       }
-      const sameWorkItem = body.expectedWorkItemGeneration.key === mock.workItemKey
+      // Like the server's `isSameWorkItemGeneration`, both halves must match.
+      const sameWorkItem = body.expectedWorkItemGeneration.createdAt === mock.workItemGeneration.createdAt
+        && body.expectedWorkItemGeneration.key === mock.workItemGeneration.key
       const replayed = committed.get(key) === JSON.stringify(body)
       if (!replayed) {
         if (committed.has(key) || !sameWorkItem || body.expectedRevision !== mock.revision) {
@@ -670,7 +671,7 @@ async function mockAgentCostLimit(page: Page, initial: Partial<AgentCostLimitMoc
     await route.fulfill({
       json: {
         workItemId: id,
-        workItemGeneration: generation,
+        workItemGeneration: mock.workItemGeneration,
         revision,
         limited: false,
         hasLimit: teamLimitMicroUsd !== undefined,
@@ -11887,6 +11888,88 @@ test.describe('authenticated task page', () => {
     await expect(input).toHaveValue('')
   })
 
+  test('Issue #935: key が同じでも作成時刻が違う Work Item には、上限の保存を適用しない', async ({ page }) => {
+    const mock = await mockAgentCostLimit(page)
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await expect(costLimit).toContainText('費用 $18.75 / 上限 $20.00')
+    await input.fill('60')
+    mock.workItemGeneration = { ...agentCostLimitGeneration, createdAt: '2026-06-02T00:00:00.000Z' }
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+
+    await expect(costLimit.getByRole('alert')).toContainText('読み込んだあとに上限・Work Item・権限のどれかが変わったため保存できませんでした。')
+    await expect(input).toHaveValue('')
+    expect(mock.saves.map(({ body }) => body)).toEqual([
+      { expectedRevision: 0, expectedWorkItemGeneration: agentCostLimitGeneration, limitMicroUsd: 60_000_000 },
+    ])
+    expect(mock.revision).toBe(0)
+    expect(mock.ownLimitMicroUsd).toBeUndefined()
+  })
+
+  test('Issue #935: 保存の結果は読み直しを待たずに知らせ、保存前に始まった読み取りが遅れて届いても表示を戻さない', async ({ page }) => {
+    await mockAgentCostLimit(page, { revision: 1, ownLimitMicroUsd: 50_000_000 })
+    /** Reads held back, in the order they started; each entry answers its read. */
+    const heldReads: (() => Promise<void>)[] = []
+    let holding = false
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (!holding || route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      // The first held read started before the save, so it answers with the limit from before it.
+      const beforeSave = heldReads.length === 0
+      heldReads.push(async () => {
+        if (!beforeSave) {
+          await route.fallback()
+          return
+        }
+        const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
+        await route.fulfill({
+          json: {
+            workItemId: decodeURIComponent(workItemId),
+            workItemGeneration: agentCostLimitGeneration,
+            revision: 1,
+            limited: false,
+            hasLimit: true,
+            canManage: true,
+            amounts: {
+              workItemLimitMicroUsd: 50_000_000, teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 50_000_000,
+              spentMicroUsd: 18_750_000, spentIsLowerBound: false,
+            },
+          },
+        })
+        await (await route.request().response())?.finished()
+      })
+    })
+    await page.clock.install()
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await expect(costLimit).toContainText('上限 $50.00')
+    holding = true
+    await page.clock.runFor(30_000)
+    await expect.poll(() => heldReads.length).toBe(1)
+    await input.fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+
+    // The save is reported, and the form usable again, while both reads are still held.
+    await expect(costLimit.getByRole('status')).toHaveText('AI 費用の上限を保存しました。')
+    await expect(input).toBeEnabled()
+    await expect.poll(() => heldReads.length).toBe(2)
+    await expect(costLimit).toContainText('上限 $50.00')
+    const [answerOlder, answerNewer] = heldReads
+    await answerNewer?.()
+    await expect(costLimit).toContainText('上限 $60.00')
+    await answerOlder?.()
+    // Lets the page handle the late answer before the display is checked.
+    await page.clock.runFor(1_000)
+    await expect(costLimit).toContainText('上限 $60.00')
+    await expect(input).toHaveValue('60')
+  })
+
   for (const { title, removal, meanwhile, status, shown } of [
     { title: '上限の保存', removal: false, status: 'AI 費用の上限を保存しました。', shown: '上限 $60.00' },
     { title: '「Team の上限に戻す」', removal: true, status: 'AI 費用の上限を保存しました。', shown: '上限 $20.00' },
@@ -11907,7 +11990,7 @@ test.describe('authenticated task page', () => {
       ? 'Team の上限に戻す保存の結果を受け取れませんでした。'
       : 'この Work Item だけの上限を $60.00 にする保存の結果を受け取れませんでした。')
     if (meanwhile !== undefined) {
-      if (meanwhile === 'recreated') mock.workItemKey = 'CORE-2'
+      if (meanwhile === 'recreated') mock.workItemGeneration = { ...agentCostLimitGeneration, key: 'CORE-2' }
       mock.revision += 1
       mock.ownLimitMicroUsd = 80_000_000
       await page.clock.runFor(30_000)

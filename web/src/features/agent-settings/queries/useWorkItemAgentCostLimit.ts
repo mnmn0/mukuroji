@@ -58,8 +58,11 @@ export function useWorkItemAgentCostLimit(accessToken: string | undefined, teamI
 }
 
 /**
- * Reads the limit on display again and resolves once the result, or its failure, is shown. A save never
- * passes a state here: only the query knows which of its reads is the latest, so an answer that arrives
- * late could otherwise replace a newer one.
+ * Reads the limit on display again and resolves once the result, or its failure, is shown. The call itself
+ * starts the read and makes the query ignore the limit any older read still in flight returns, so a caller
+ * need not wait for it: SWR's `mutate()` without data drops the marker of the older read and sets the new
+ * one before it returns. Only a failure of the older read can still show, until a read succeeds. A save
+ * never passes a state here: only the query knows which of its reads is the latest, so an answer that
+ * arrives late could otherwise replace a newer one.
  */
 export type RefreshWorkItemAgentCostLimit = () => Promise<unknown>

@@ -63,7 +63,7 @@ export type UseSaveWorkItemAgentCostLimitOptions = {
   teamId: string
   /** Work Item ID. */
   workItemId: string
-  /** Reads the Work Item's AI cost limit on display again. */
+  /** Starts reading the Work Item's AI cost limit on display again; a save does not wait for it. */
   refreshLimit: RefreshWorkItemAgentCostLimit
 }
 
@@ -197,7 +197,9 @@ function settlesResentWorkItemAgentCostLimitSave(error: unknown): boolean {
 
 /**
  * Sends one save of a Work Item's AI cost limit and tells what is known afterwards. Whatever the
- * outcome, the limit on display is read again before the outcome is reported (ADR 0149).
+ * outcome, a new read of the limit on display is started before the outcome is reported, but the outcome
+ * does not wait for it: that read has no time limit, and a slow one would hold back the message and the
+ * actions on a pending save (ADR 0149).
  *
  * A first send leaves the save pending when it failed in a way that may have reached the server. A
  * resend settles it with a commit or with a refusal made after the server looked for the earlier commit
@@ -233,7 +235,8 @@ export async function sendWorkItemAgentCostLimitSave(
     const unsettled = resent ? !settlesResentWorkItemAgentCostLimitSave(error) : shouldRetainAgentSettingsSaveContext(error)
     result = unsettled ? { feedback, pending: attempt } : { feedback }
   }
-  await refreshLimit()
+  // Starting the read already discards any older one still in flight. The query shows a failure of its own.
+  void refreshLimit().catch(() => undefined)
   return result
 }
 
