@@ -1,4 +1,8 @@
-import type { UpdateWorkItemAgentCostLimitRequest, WorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
+import type {
+  UpdateWorkItemAgentCostLimitRequest,
+  WorkItemAgentCostLimitGeneration,
+  WorkItemAgentCostLimitResponse,
+} from '@mukuroji/contracts'
 import { readWorkItemCostLimitInput } from './workItemCostLimitInput'
 
 /** Spent cost against the limit that applies, for a caller who may see the Work Item's cost. */
@@ -78,6 +82,22 @@ export function readWorkItemAgentCostLimitDisplay(state: WorkItemAgentCostLimitR
  * when someone changed the limit since, or when the ID now belongs to another Work Item.
  */
 export type WorkItemAgentCostLimitEditBase = Pick<WorkItemAgentCostLimitResponse, 'revision' | 'workItemGeneration'>
+
+/**
+ * Tells whether the limit was read for the Work Item whose detail is on display. The two are read
+ * separately, so the limit may already be that of another Work Item created under the same ID. Both
+ * halves must match, as the server compares them (ADR 0149).
+ *
+ * @param displayed - Creation time and key of the Work Item on display.
+ * @param state - The AI cost limit as the server returned it.
+ * @returns Whether both belong to the same creation of the Work Item.
+ */
+export function isWorkItemAgentCostLimitOfDisplayed(
+  displayed: WorkItemAgentCostLimitGeneration,
+  { workItemGeneration }: Pick<WorkItemAgentCostLimitResponse, 'workItemGeneration'>,
+): boolean {
+  return displayed.createdAt === workItemGeneration.createdAt && displayed.key === workItemGeneration.key
+}
 
 /**
  * Builds the save of a Work Item's own limit from the typed USD amount.

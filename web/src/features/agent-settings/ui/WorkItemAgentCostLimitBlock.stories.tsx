@@ -34,6 +34,7 @@ const meta = {
     onReset: fn(),
     onRetry: fn(),
     onSave: fn(),
+    workItemReplaced: false,
   },
 } satisfies Meta<typeof WorkItemAgentCostLimitBlock>
 
@@ -91,6 +92,21 @@ export const ManagerOwnLimit: Story = {
     await expect(canvas.getByText('This limit is for this Work Item only (the Team’s limit is $20.00).')).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Save limit' })).toBeDisabled()
     await expect(canvas.getByRole('button', { name: 'Use the Team limit' })).toBeEnabled()
+  },
+}
+
+/** The limit was read for a Work Item created again under the same ID, so nothing can be changed from here. */
+export const ManagerWorkItemReplaced: Story = {
+  args: {
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '50',
+    workItemReplaced: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('work-item-agent-cost-limit-replaced')).toHaveTextContent('Reload the page.')
+    await expect(canvas.queryByRole('textbox')).toBeNull()
+    await expect(canvas.queryByRole('button')).toBeNull()
   },
 }
 

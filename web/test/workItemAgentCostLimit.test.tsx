@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, jest, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AgentSettingsApiError } from '../src/features/agent-settings/api/errors'
 import {
@@ -12,6 +12,7 @@ import {
   createWorkItemAgentCostLimitChange,
   createWorkItemAgentCostLimitRequest,
   isWorkItemAgentCostLimitChangedSinceSave,
+  isWorkItemAgentCostLimitOfDisplayed,
   readWorkItemAgentCostLimitDisplay,
 } from '../src/features/agent-settings/model/workItemAgentCostLimit'
 import { formatWorkItemCostLimitInput } from '../src/features/agent-settings/model/workItemCostLimitInput'
@@ -22,6 +23,7 @@ import {
 } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
 import {
   createLatestWorkItemAgentCostLimitRefresh,
+  createWorkItemAgentCostLimitReader,
   readWorkItemAgentCostLimitLoadFailure,
 } from '../src/features/agent-settings/queries/useWorkItemAgentCostLimit'
 import {
@@ -34,6 +36,7 @@ const originalFetch = globalThis.fetch
 const t = createTranslator('en')
 
 afterEach(() => {
+  jest.useRealTimers()
   globalThis.fetch = originalFetch
 })
 
@@ -75,6 +78,7 @@ function renderBlock(
       onReset={ignore}
       onRetry={ignore}
       onSave={ignore}
+      workItemReplaced={false}
       {...overrides}
     />,
   )
@@ -263,6 +267,175 @@ describe('Work Item AI cost limit message after a save', () => {
     // The first read stays pending for good; the waiter follows the retry that replaced it.
     reads[1]?.resolve('latest')
     expect(await Promise.all([first, second])).toEqual(['latest', 'latest'])
+  })
+})
+
+describe('Work Item AI cost limit read deadline', () => {
+  /**
+   * Leaves a request unanswered until its signal ends it.
+   *
+   * @param init - Request options.
+   * @returns A promise that only rejects, once the request is aborted.
+   */
+  const neverAnswer = (init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+  })
+
+  /** Lets every promise callback that is due run, which fake timers leave alone. */
+  const flush = async () => {
+    for (let turn = 0; turn < 50; turn += 1) await Promise.resolve()
+  }
+
+  for (const { title, answer, feedback, message } of [
+    {
+      title: 'a conflict',
+      answer: { body: { code: 'conflict', message: 'The limit changed.' }, status: 409 },
+      feedback: { kind: 'conflict', setsLimit: true },
+      message: 'conflictNotReloaded',
+    },
+    {
+      title: 'a save that another one followed',
+      answer: { body: { ...workItemAgentCostLimitOwnLimitFixture, revision: 9 }, status: 200 },
+      feedback: { kind: 'saved-then-changed' },
+      message: 'savedThenChanged',
+    },
+    {
+      title: 'a save of a Work Item deleted since',
+      answer: {
+        body: { workItemReplaced: true, workItemId: 'work-item-42', workItemGeneration, revision: 2, limitMicroUsd: 50_000_000 },
+        status: 200,
+      },
+      feedback: { kind: 'saved-to-replaced' },
+      message: 'savedToReplaced',
+    },
+  ] as const) test(`reports ${title} after 30 seconds when its reload never answers, and gives the editor back`, async () => {
+    let reads = 0
+    /**
+     * Answers the save and the read that looks for an archive, and never the reload of the display.
+     *
+     * @param _input - Requested URL or request.
+     * @param init - Request options.
+     * @returns The answer, or one that never arrives.
+     */
+    const fakeFetch: typeof fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') return Response.json(answer.body, { status: answer.status })
+      reads += 1
+      return answer.status === 409 && reads === 1 ? Response.json(workItemAgentCostLimitOwnLimitFixture) : neverAnswer(init)
+    }
+    globalThis.fetch = fakeFetch
+    jest.useFakeTimers()
+    const read = createWorkItemAgentCostLimitReader()
+    let loadError: unknown
+    let settled = false
+    const sent = sendWorkItemAgentCostLimitSave({
+      request: createWorkItemAgentCostLimitChange(50_000_000, { revision: 1, workItemGeneration }),
+      context: { correlationId: 'correlation-1', idempotencyKey: 'idempotency-1' },
+    }, {
+      accessToken: 'token',
+      refreshLimit: createLatestWorkItemAgentCostLimitRefresh(() => read('token', 'team-platform', 'work-item-42').catch((error: unknown) => {
+        loadError = error
+      })),
+      teamId: 'team-platform',
+      workItemId: 'work-item-42',
+    }, { refusedForArchive: false, resent: false }).finally(() => {
+      settled = true
+    })
+    // Reading the bodies of the answers takes real turns of the event loop before the reload starts.
+    while (reads < (answer.status === 409 ? 2 : 1)) await new Promise((resolve) => setImmediate(resolve))
+    jest.advanceTimersByTime(29_999)
+    await flush()
+    expect(settled).toBe(false)
+    jest.advanceTimersByTime(1)
+
+    expect(await sent).toEqual({ feedback })
+    expect(jest.getTimerCount()).toBe(0)
+    const loadFailure = readWorkItemAgentCostLimitLoadFailure(loadError, false)
+    expect(loadFailure).toBe('failed')
+    const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '50', feedback, 'en', { canSave: true, loadFailure })
+    expect(html).toContain(t(`agentSettings.workItemCostLimit.${message}`))
+    expect(html).toContain(t('agentSettings.workItemCostLimit.retry'))
+    expect(html).toContain(t('agentSettings.workItemCostLimit.save'))
+    expect(html).not.toMatch(/readOnly=|disabled=""/u)
+  })
+
+  test('ends a replaced read that reaches its deadline as the later read of the same Work Item', async () => {
+    /** Answers one held request. */
+    type Answer = (response: Response) => void
+    const answers: Answer[] = []
+    /**
+     * Holds each request until the test answers it or its signal ends it.
+     *
+     * @param _input - Requested URL or request.
+     * @param init - Request options.
+     * @returns The answer the test gives.
+     */
+    const fakeFetch: typeof fetch = (_input: RequestInfo | URL, init?: RequestInit) => Promise.race([
+      neverAnswer(init),
+      new Promise<Response>((resolve) => {
+        answers.push(resolve)
+      }),
+    ])
+    globalThis.fetch = fakeFetch
+    jest.useFakeTimers()
+    const read = createWorkItemAgentCostLimitReader()
+    const stalled = read('token', 'team-platform', 'work-item-42')
+    jest.advanceTimersByTime(10_000)
+    const later = read('token', 'team-platform', 'work-item-42')
+    answers[1]?.(Response.json(workItemAgentCostLimitOwnLimitFixture))
+    expect(await later).toEqual(workItemAgentCostLimitOwnLimitFixture)
+    jest.advanceTimersByTime(20_000)
+    expect(await stalled).toEqual(workItemAgentCostLimitOwnLimitFixture)
+
+    // The latest read fails for itself, and one for another access token does not stand in for it.
+    const latest = read('token', 'team-platform', 'work-item-42')
+    const refreshed = read('refreshed-token', 'team-platform', 'work-item-42')
+    answers[3]?.(Response.json(workItemAgentCostLimitOwnLimitFixture))
+    expect(await refreshed).toEqual(workItemAgentCostLimitOwnLimitFixture)
+    jest.advanceTimersByTime(30_000)
+    await expect(latest).rejects.toThrow()
+  })
+})
+
+describe('Work Item AI cost limit of the Work Item on display', () => {
+  test('matches only the same creation time and key', () => {
+    const state = { workItemGeneration }
+    expect(isWorkItemAgentCostLimitOfDisplayed({ ...workItemGeneration }, state)).toBe(true)
+    expect(isWorkItemAgentCostLimitOfDisplayed({ ...workItemGeneration, key: 'PLAT-43' }, state)).toBe(false)
+    expect(isWorkItemAgentCostLimitOfDisplayed({ ...workItemGeneration, createdAt: '2026-12-02T00:00:00.000Z' }, state)).toBe(false)
+    const { createdAt } = workItemGeneration
+    expect(isWorkItemAgentCostLimitOfDisplayed({ createdAt }, state)).toBe(false)
+    expect(isWorkItemAgentCostLimitOfDisplayed({ createdAt }, { workItemGeneration: { createdAt } })).toBe(true)
+  })
+
+  test('offers a manager no edit of the limit of a Work Item other than the one on display', () => {
+    const waitingOwnLimit = { ...workItemAgentCostLimitNoTeamLimitFixture, amounts: { workItemLimitMicroUsd: 30_000_000 } }
+    for (const state of [workItemAgentCostLimitManagerLimitedFixture, workItemAgentCostLimitOwnLimitFixture, waitingOwnLimit]) {
+      const html = renderBlock(state, '60', undefined, 'en', { canSave: true, workItemReplaced: true })
+      expect(html).toContain(t('agentSettings.workItemCostLimit.workItemReplaced'))
+      expect(html).not.toContain('<input')
+      expect(html).not.toContain('<button')
+    }
+    // Whoever could not edit the limit anyway is told nothing.
+    expect(renderBlock(workItemAgentCostLimitViewerLimitedFixture, '', undefined, 'en', { workItemReplaced: true }))
+      .not.toContain(t('agentSettings.workItemCostLimit.workItemReplaced'))
+  })
+
+  test('does not ask to save again after a conflict that found another Work Item', () => {
+    const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '', { kind: 'conflict', setsLimit: true }, 'en', { workItemReplaced: true })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.conflictReplaced'))
+    expect(html).toContain(t('agentSettings.workItemCostLimit.workItemReplaced'))
+    expect(html).not.toContain(t('agentSettings.workItemCostLimit.conflict'))
+  })
+
+  test('still offers to confirm or discard a pending save, and holds the form of a save in flight', () => {
+    const pending = createWorkItemAgentCostLimitChange(60_000_000, { revision: 1, workItemGeneration })
+    const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind: 'error' }, 'en', { pending, workItemReplaced: true })
+    expect(html).toContain(t('agentSettings.workItemCostLimit.confirmSave'))
+    expect(html).toContain(t('agentSettings.workItemCostLimit.discardPending'))
+    expect(html).not.toContain('<input')
+    const saving = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', undefined, 'en', { canSave: true, isSaving: true, workItemReplaced: true })
+    expect(saving).toMatch(/<input[^>]*readOnly=""/u)
+    expect(saving.match(/<button[^>]*disabled=""/gu)).toHaveLength(2)
   })
 })
 

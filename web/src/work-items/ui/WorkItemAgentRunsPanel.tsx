@@ -1,4 +1,4 @@
-import type { AgentRunActivity, AgentRunUsage, AgentRunView } from '@mukuroji/contracts'
+import type { AgentRunActivity, AgentRunUsage, AgentRunView, WorkItemAgentCostLimitGeneration } from '@mukuroji/contracts'
 import { useMemo, useState, type ReactNode } from 'react'
 import { WorkItemAgentCostLimitContainer } from '../../features/agent-settings/ui/WorkItemAgentCostLimitContainer'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
@@ -48,6 +48,8 @@ export type WorkItemAgentRunsPanelContainerProps = {
   teamId: string
   /** Work Item ID. */
   workItemId: string
+  /** Creation time and key of the Work Item whose detail is on display. */
+  displayedWorkItem: WorkItemAgentCostLimitGeneration
   /** Display locale. */
   locale: Locale
 }
@@ -71,6 +73,7 @@ const stateBadgeClasses: Record<AgentRunDisplayState, string> = {
  */
 export function WorkItemAgentRunsPanelContainer({
   accessToken,
+  displayedWorkItem,
   locale,
   teamId,
   workItemId,
@@ -107,7 +110,15 @@ export function WorkItemAgentRunsPanelContainer({
       runs={data?.items ?? []}
       usageTotal={data?.usageTotal}
       activityTotal={data?.activityTotal}
-      costLimit={<WorkItemAgentCostLimitContainer accessToken={accessToken} locale={locale} teamId={teamId} workItemId={workItemId} />}
+      costLimit={(
+        <WorkItemAgentCostLimitContainer
+          accessToken={accessToken}
+          displayedWorkItem={displayedWorkItem}
+          locale={locale}
+          teamId={teamId}
+          workItemId={workItemId}
+        />
+      )}
     />
   )
 }

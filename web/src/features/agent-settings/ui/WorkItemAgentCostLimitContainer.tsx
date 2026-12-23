@@ -1,8 +1,10 @@
+import type { WorkItemAgentCostLimitGeneration } from '@mukuroji/contracts'
 import { useState } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
 import {
   createWorkItemAgentCostLimitChange,
   createWorkItemAgentCostLimitRequest,
+  isWorkItemAgentCostLimitOfDisplayed,
   readWorkItemAgentCostLimitDisplay,
   type WorkItemAgentCostLimitEditBase,
 } from '../model/workItemAgentCostLimit'
@@ -26,6 +28,8 @@ export type WorkItemAgentCostLimitContainerProps = {
   teamId: string
   /** Work Item ID. */
   workItemId: string
+  /** Creation time and key of the Work Item whose detail is on display; the limit is edited only for that one. */
+  displayedWorkItem: WorkItemAgentCostLimitGeneration
   /** Display locale. */
   locale: Locale
 }
@@ -49,6 +53,7 @@ type WorkItemAgentCostLimitDraftState = {
  */
 export function WorkItemAgentCostLimitContainer({
   accessToken,
+  displayedWorkItem,
   locale,
   teamId,
   workItemId,
@@ -110,6 +115,7 @@ export function WorkItemAgentCostLimitContainer({
         if (request) finish(saving.save(request))
       }}
       pending={saving.pending}
+      workItemReplaced={state !== undefined && !isWorkItemAgentCostLimitOfDisplayed(displayedWorkItem, state)}
     />
   )
 }

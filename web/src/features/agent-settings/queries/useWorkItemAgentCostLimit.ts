@@ -2,6 +2,7 @@ import type { WorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
 import { useState } from 'react'
 import useSWR from 'swr'
 import { isArchivedScopeError } from '../api/errors'
+import { runWithDeadline } from '../api/requestDeadline'
 import { getWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
 
 /**
@@ -10,6 +11,13 @@ import { getWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
  * Each read counts on from where the last one stopped and writes only when that position moves.
  */
 const workItemAgentCostLimitRefreshInterval = 30_000
+
+/**
+ * Time one read of the limit may take, response body included. A read that never answers would keep a
+ * save that waits for it in flight, and stop the periodic reads without a retry on display. It is the
+ * same as for a save, and longer than the 20 seconds after which the Web API itself gives up.
+ */
+const workItemAgentCostLimitReadTimeoutMilliseconds = 30_000
 
 /**
  * SWR options for a Work Item's AI cost limit. Failures stay visible with a retry action instead of
@@ -46,8 +54,8 @@ export function readWorkItemAgentCostLimitLoadFailure(
  * Reads the limit on display again and resolves once the result, or its failure, is shown. The call itself
  * starts the read and makes the query ignore the limit any older read still in flight returns, so a caller
  * waits for it only to speak of what it found: SWR's `mutate()` without data drops the marker of the older read and sets the new
- * one before it returns. Only a failure of the older read can still show, until a read succeeds. When a
- * later call replaces the read, such as the retry offered beside that failure, this one resolves with the
+ * one before it returns. A failure of the older read does not show either
+ * (see {@link createWorkItemAgentCostLimitReader}). When a later call replaces the read, such as the retry offered beside that failure, this one resolves with the
  * latest read instead of its own. A save never passes a state here: only the query knows which of its
  * reads is the latest, so an answer that arrives late could otherwise replace a newer one.
  */
@@ -97,6 +105,42 @@ export function createLatestWorkItemAgentCostLimitRefresh(startRead: () => Promi
   }
 }
 
+/** Reads the AI cost limit of the Work Item that the access token, Team ID, and Work Item ID name. */
+export type WorkItemAgentCostLimitReader = (
+  accessToken: string,
+  teamId: string,
+  workItemId: string,
+) => Promise<WorkItemAgentCostLimitResponse>
+
+/**
+ * Creates the reader behind the query. Every read ends within
+ * {@link workItemAgentCostLimitReadTimeoutMilliseconds}. A read that fails after a later one of the same
+ * target started ends as that later read does: SWR ignores the value of a replaced read but shows its
+ * failure, so a stalled read that reaches its deadline would otherwise cover newer values with an error.
+ *
+ * @returns The reader, which remembers its latest read.
+ */
+export function createWorkItemAgentCostLimitReader(): WorkItemAgentCostLimitReader {
+  let latest: {
+    /** Access token, Team ID, and Work Item ID of the read. */
+    target: string
+    /** Settles as the read does, or as the one that replaced it. */
+    settled: Promise<WorkItemAgentCostLimitResponse>
+  } | undefined
+  return (accessToken, teamId, workItemId) => {
+    const target = JSON.stringify([accessToken, teamId, workItemId])
+    const settled: Promise<WorkItemAgentCostLimitResponse> = runWithDeadline(
+      workItemAgentCostLimitReadTimeoutMilliseconds,
+      (signal) => getWorkItemAgentCostLimit(accessToken, teamId, workItemId, signal),
+    ).catch((error: unknown) => {
+      if (latest && latest.settled !== settled && latest.target === target) return latest.settled
+      throw error
+    })
+    latest = { target, settled }
+    return settled
+  }
+}
+
 /** The Work Item's AI cost limit as last read, and how to read it again. */
 export type WorkItemAgentCostLimitQuery = {
   /** State of the latest successful read, or undefined before one. */
@@ -121,9 +165,10 @@ export function useWorkItemAgentCostLimit(
   teamId: string,
   workItemId: string,
 ): WorkItemAgentCostLimitQuery {
+  const [read] = useState(createWorkItemAgentCostLimitReader)
   const { data, error, mutate } = useSWR(
     accessToken ? (['work-item-agent-cost-limit', accessToken, teamId, workItemId] as const) : null,
-    ([, token, currentTeamId, currentWorkItemId]) => getWorkItemAgentCostLimit(token, currentTeamId, currentWorkItemId),
+    ([, token, currentTeamId, currentWorkItemId]) => read(token, currentTeamId, currentWorkItemId),
     workItemAgentCostLimitQueryConfig,
   )
   // SWR keeps one `mutate` for the life of the component and points it at the current key.

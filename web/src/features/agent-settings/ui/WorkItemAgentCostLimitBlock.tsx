@@ -29,6 +29,11 @@ export type WorkItemAgentCostLimitBlockProps = {
   pending?: UpdateWorkItemAgentCostLimitRequest
   /** Whether a save is in flight. */
   isSaving: boolean
+  /**
+   * Whether the limit shown belongs to another Work Item than the one whose detail is on display, created
+   * under the same ID. Editing it is then not offered; a pending save can still be confirmed or discarded.
+   */
+  workItemReplaced: boolean
   /** Outcome of the latest save; beside a pending save, why it could not be confirmed. */
   feedback?: WorkItemAgentCostLimitSaveFeedback
   /** Replaces the typed amount. */
@@ -93,6 +98,7 @@ export function WorkItemAgentCostLimitBlock({
   onRetry,
   onSave,
   pending,
+  workItemReplaced,
 }: WorkItemAgentCostLimitBlockProps) {
   const idPrefix = useId()
   const t = createTranslator(locale)
@@ -109,9 +115,13 @@ export function WorkItemAgentCostLimitBlock({
   const formatUsd = (microUsd: number) => usd.format(microUsd / 1_000_000)
 
   const ownLimitMicroUsd = !display || display.kind === 'hidden' ? undefined : display.ownLimitMicroUsd
-  const showInput = !pending && display?.kind === 'limit' && display.canManage
+  const canInput = !pending && display?.kind === 'limit' && display.canManage
   // Without a Team limit an amount would be refused, but removing a waiting own limit still works.
-  const showReset = !pending && ownLimitMicroUsd !== undefined && (showInput || display?.kind === 'no-team-limit')
+  const canReset = !pending && ownLimitMicroUsd !== undefined && (canInput || display?.kind === 'no-team-limit')
+  // A save in flight keeps its held form until it is reported, even when a read finds the other Work Item.
+  const withholdsEditing = workItemReplaced && !isSaving && (canInput || canReset)
+  const showInput = canInput && !withholdsEditing
+  const showReset = canReset && !withholdsEditing
   // An archived Team or Project fails every read until it is restored. The editor saves again after the
   // restore without a read, so beside it a retry would only fail; without it, reading again is the way back.
   const waitsForRestore = loadFailure === 'scope-archived' && (showInput || showReset)
@@ -154,12 +164,15 @@ export function WorkItemAgentCostLimitBlock({
     : pendingMessage ?? (refusedForArchive
       ? t(feedbackMessageKeys['scope-archived'])
       : feedback.kind === 'conflict'
+        // Once the ID belongs to another Work Item, there is nothing to check and save again here.
         // Until a read after the refusal succeeds, the values shown may predate it.
-        ? t(loadFailure
-          ? 'agentSettings.workItemCostLimit.conflictNotReloaded'
-          : feedback.setsLimit && display?.kind === 'no-team-limit'
-            ? 'agentSettings.workItemCostLimit.teamLimitMissing'
-            : 'agentSettings.workItemCostLimit.conflict')
+        ? t(withholdsEditing
+          ? 'agentSettings.workItemCostLimit.conflictReplaced'
+          : loadFailure
+            ? 'agentSettings.workItemCostLimit.conflictNotReloaded'
+            : feedback.setsLimit && display?.kind === 'no-team-limit'
+              ? 'agentSettings.workItemCostLimit.teamLimitMissing'
+              : 'agentSettings.workItemCostLimit.conflict')
         : feedback.kind === 'invalid'
           ? t('agentSettings.workItemCostLimit.invalid').replace('{message}', feedback.message)
           : t(feedbackMessageKeys[feedback.kind]))
@@ -206,6 +219,12 @@ export function WorkItemAgentCostLimitBlock({
           {ownLimitMicroUsd === undefined
             ? null
             : ` ${t('agentSettings.workItemCostLimit.ownLimitWaiting').replace('{limit}', formatUsd(ownLimitMicroUsd))}`}
+        </p>
+      ) : null}
+
+      {withholdsEditing ? (
+        <p className="text-xs font-semibold leading-5 text-[var(--workbench-text)]" data-testid="work-item-agent-cost-limit-replaced">
+          {t('agentSettings.workItemCostLimit.workItemReplaced')}
         </p>
       ) : null}
 

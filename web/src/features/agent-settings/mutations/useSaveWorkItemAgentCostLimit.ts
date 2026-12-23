@@ -2,6 +2,7 @@ import type { UpdateWorkItemAgentCostLimitRequest, UpdateWorkItemAgentCostLimitR
 import { useRef, useState } from 'react'
 import { createMutationRequestContext, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
 import { AgentSettingsApiError, isArchivedScopeError } from '../api/errors'
+import { runWithDeadline } from '../api/requestDeadline'
 import { getWorkItemAgentCostLimit, updateWorkItemAgentCostLimit } from '../api/workItemAgentCostLimit'
 import { isWorkItemAgentCostLimitChangedSinceSave } from '../model/workItemAgentCostLimit'
 import type { RefreshWorkItemAgentCostLimit } from '../queries/useWorkItemAgentCostLimit'
@@ -143,23 +144,6 @@ export function readWorkItemAgentCostLimitSaveFailure(
 }
 
 /**
- * Runs a request that is aborted when it does not end in time.
- *
- * @param milliseconds - Time the request may take.
- * @param run - Starts the request with the signal that aborts it.
- * @returns What the request returns; it rejects with the abort once the time is up.
- */
-async function runWithDeadline<Result>(milliseconds: number, run: (signal: AbortSignal) => Promise<Result>): Promise<Result> {
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), milliseconds)
-  try {
-    return await run(controller.signal)
-  } finally {
-    clearTimeout(timeoutId)
-  }
-}
-
-/**
  * Tells whether an archive explains a refused save. An archive that commits while a save runs refuses it
  * as an ordinary conflict, so after a refusal that means the loaded state is stale (a conflict, a lost
  * grant, or a vanished Work Item) the limit is read once, and only the read's error is used. The read is
@@ -248,9 +232,9 @@ function describesReloadedWorkItemAgentCostLimit(outcome: WorkItemAgentCostLimit
  * Sends one save of a Work Item's AI cost limit and tells what is known afterwards. Whatever the
  * outcome, a new read of the limit on display is started before the outcome is reported. An outcome whose
  * message speaks of the reloaded limit (see {@link describesReloadedWorkItemAgentCostLimit}) is reported
- * once that read succeeded or failed, and never leaves the save pending. Any other outcome does not wait:
- * the read of the display has no time limit, and a slow one would hold back the message and the actions on a pending
- * save (ADR 0149).
+ * once that read succeeded or failed, and never leaves the save pending; the read fails by its own
+ * deadline, so the save always ends. Any other outcome does not wait: a slow read would hold back the
+ * message and the actions on a pending save (ADR 0149).
  *
  * A first send leaves the save pending when it failed in a way that may have reached the server, which
  * includes one that did not answer within {@link saveTimeoutMilliseconds}. A
