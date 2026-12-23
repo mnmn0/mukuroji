@@ -178,3 +178,4 @@
 | [0154](0154-onprem-dynamodb-compatibility-layer.md) | onprem の DynamoDB は PostgreSQL 上の互換層を DynamoDBClient の requestHandler に差し込んで動かす | 提案 |
 | [0155](0155-onprem-helm-deployment.md) | onprem は Helm chart で Kubernetes に配布する | 提案 |
 | [0156](0156-onprem-dynamodb-compat-postgres-storage.md) | DynamoDB 互換層は PostgreSQL の3つの表に保存し、key ごとの advisory lock と1つの transaction で書く | 提案 |
+| [0160](0160-disable-external-ai-on-first-github-deploy.md) | GitHub Actions からの初回 deploy は、指定がなければ外部 AI provider を無効にする | 提案 |

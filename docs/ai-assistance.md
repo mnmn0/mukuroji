@@ -11,7 +11,7 @@ Bedrock は CDK 未設定で無効です（外部 provider は下の [External p
 (`ap-northeast-3`) からだけ呼び出せるため、この model ID を使う stack はそのどちらかへ
 deployします。Tokyo からは Tokyo と Osaka の両方へ route されます。
 
-CDK deploy では次の parameter を固定します。Bedrock の全項目が未設定で、`AiExternalProviders` も空なら、providerも永続storeも初期化せず、保存済みpolicyにかかわらず生成を拒否します（`AiExternalProviders` は既定で `anthropic,openai` です）。設定画面に無効状態を表示し、個人設定から有効化できません。Webはserverのavailabilityを使いますが、緊急時には `VITE_AI_ASSISTANCE_ENABLED=false` でもUIを隠せます。既存stackでの無効化は[CDK手順](../cdk/README.md#optional-sso-and-ai)に従い、Bedrock の全値と `AiExternalProviders` を空にしてruntime revisionを更新します。
+CDK deploy では次の parameter を固定します。Bedrock の全項目が未設定で、`AiExternalProviders` も空なら、providerも永続storeも初期化せず、保存済みpolicyにかかわらず生成を拒否します（`AiExternalProviders` の stack の既定は `anthropic,openai` です。GitHub Actions からの初回 deploy は、指定がなければ空を渡して無効にします。[外部 AI provider の指定](../cdk/README.md#外部-ai-provider-の指定)）。設定画面に無効状態を表示し、個人設定から有効化できません。Webはserverのavailabilityを使いますが、緊急時には `VITE_AI_ASSISTANCE_ENABLED=false` でもUIを隠せます。既存stackでの無効化は[CDK手順](../cdk/README.md#optional-sso-and-ai)に従い、Bedrock の全値と `AiExternalProviders` を空にしてruntime revisionを更新します。
 
 | Parameter | Contract |
 | --- | --- |
@@ -251,7 +251,7 @@ Anthropic modelを初めて使うaccountでは、deploy前にBedrock model acces
 
 Bedrock に加えて、Claude API（Anthropic）と OpenAI を接続先に選べます（[ADR 0036](adr/0036-ai-external-provider-workspace-keys.md)）。
 
-- **Deploy switch**: `AiExternalProviders`（既定 `anthropic,openai`、空で無効）を `AI_ASSISTANCE_EXTERNAL_PROVIDERS`
+- **Deploy switch**: `AiExternalProviders`（stack の既定 `anthropic,openai`、空で無効。GitHub Actions からの初回 deploy は指定がなければ空）を `AI_ASSISTANCE_EXTERNAL_PROVIDERS`
   として API に渡します。未設定・空の server は外部 provider を一切読み込みません。Bedrock が未設定でも
   外部 provider が1つでもあれば AI は有効になり、既定 policy は全外部 model を許可します。
 - **Model catalog**: model ID は全 provider で一意で、server の catalog（`ai-assistance-model-catalog.ts`）が

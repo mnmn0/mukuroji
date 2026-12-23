@@ -13,7 +13,9 @@
  * and the secret ones from SecureString parameters under `/mukuroji/deploy/secrets/`. Before the
  * stack exists it generates any missing secret and stores it without overwriting; once the stack
  * exists a missing secret stops the deploy, because a new value would change audit IDs and token
- * hashes. It then runs `cdk deploy`, publishes the Web app with `scripts/deploy-web.sh`, and checks
+ * hashes. A first deploy also turns external AI providers off unless
+ * `/mukuroji/deploy/config/ai-external-providers` names some; later deploys keep the stack's value
+ * unless that parameter exists. It then runs `cdk deploy`, publishes the Web app with `scripts/deploy-web.sh`, and checks
  * that `/api/health` reports the deployed commit. The workflow only calls this script, so later
  * changes to the deploy steps go through a normal pull request.
  */
@@ -170,7 +172,40 @@ export interface DeployConfiguration {
   readonly alarmSecondaryTopicName: string
   /** Comma-separated CORS origins, or empty to use the stack's `WebUrl`. */
   readonly apiAllowedOrigins: string
+  /**
+   * Explicit `AiExternalProviders` stack value, where empty turns external AI off; `undefined` when
+   * the operator set nothing.
+   */
+  readonly aiExternalProviders: string | undefined
 }
+
+/** SSM name of the optional external AI setting under {@link DEPLOY_CONFIG_PATH}. */
+const AI_EXTERNAL_PROVIDERS_CONFIG = 'ai-external-providers'
+
+/**
+ * `AiExternalProviders` stack value for each accepted SSM value. SSM cannot store an empty string,
+ * so `disabled` stands for the empty stack value.
+ */
+const AI_EXTERNAL_PROVIDERS_VALUES: ReadonlyMap<string, string> = new Map([
+  ['disabled', ''],
+  ['anthropic', 'anthropic'],
+  ['openai', 'openai'],
+  ['anthropic,openai', 'anthropic,openai'],
+])
+
+/**
+ * Stack statuses that `cdk deploy` handles as a create. CDK deletes a stack whose creation rolled
+ * back and starts over without its previous parameter values, and a stack in `REVIEW_IN_PROGRESS`
+ * has never been created. A creation rollback or a deletion still in progress may finish before CDK
+ * looks the stack up again, which also ends in a create.
+ */
+const NOT_CREATED_STATUSES: ReadonlySet<string> = new Set([
+  'ROLLBACK_IN_PROGRESS',
+  'ROLLBACK_COMPLETE',
+  'ROLLBACK_FAILED',
+  'REVIEW_IN_PROGRESS',
+  'DELETE_IN_PROGRESS',
+])
 
 /**
  * One secret stack parameter and its SecureString parameter.
@@ -315,7 +350,7 @@ async function aws(dependencies: GitHubDeployDependencies, args: readonly string
  * @param dependencies - Command runner.
  * @param region - AWS Region.
  * @returns The configuration.
- * @throws GitHubDeployError when a required value is missing.
+ * @throws GitHubDeployError when a required value is missing or the external AI setting is unknown.
  */
 export async function readDeployConfiguration(
   dependencies: GitHubDeployDependencies,
@@ -339,12 +374,21 @@ export async function readDeployConfiguration(
     }
     return value
   }
+  const aiSetting = values.get(AI_EXTERNAL_PROVIDERS_CONFIG)?.trim()
+  const aiExternalProviders = aiSetting === undefined ? undefined : AI_EXTERNAL_PROVIDERS_VALUES.get(aiSetting)
+  if (aiSetting !== undefined && aiExternalProviders === undefined) {
+    throw new GitHubDeployError(
+      `${DEPLOY_CONFIG_PATH}/${AI_EXTERNAL_PROVIDERS_CONFIG} must be one of: ` +
+        `${[...AI_EXTERNAL_PROVIDERS_VALUES.keys()].join(' | ')}.`,
+    )
+  }
   return {
     initialOwnerEmail: required('initial-owner-email'),
     workspaceDirectoryId: required('workspace-directory-id'),
     alarmPrimaryTopicName: required('alarm-primary-topic-name'),
     alarmSecondaryTopicName: required('alarm-secondary-topic-name'),
     apiAllowedOrigins: values.get('api-allowed-origins')?.trim() ?? '',
+    aiExternalProviders,
   }
 }
 
@@ -450,16 +494,46 @@ export async function ensureDeploySecrets(
 }
 
 /**
+ * Decides the `AiExternalProviders` stack value for one deploy.
+ *
+ * The stack parameter defaults to `anthropic,openai`, and CloudFormation applies that default when a
+ * create leaves the parameter out. The GA scope (#625) excludes AI, so a create without an explicit
+ * setting turns external AI off. An update without one leaves the parameter out to keep its value.
+ * While a creation is still running, either could be wrong, so the deploy stops until it settles.
+ *
+ * @param configured - Explicit value from the deploy configuration, or `undefined`.
+ * @param stackStatus - `StackStatus` before the deploy, or `undefined` when the stack does not exist.
+ * @returns The value to pass, where empty means off; `undefined` to leave the parameter out.
+ * @throws GitHubDeployError when nothing is configured and the stack is still being created.
+ */
+export function resolveAiExternalProviders(
+  configured: string | undefined,
+  stackStatus: string | undefined,
+): string | undefined {
+  if (configured !== undefined) return configured
+  if (stackStatus === 'CREATE_IN_PROGRESS') {
+    throw new GitHubDeployError(
+      'The stack is still CREATE_IN_PROGRESS, so whether external AI must be turned off is not known yet. ' +
+        'Run deploy again after the creation finishes or rolls back.',
+    )
+  }
+  return stackStatus === undefined || NOT_CREATED_STATUSES.has(stackStatus) ? '' : undefined
+}
+
+/**
  * Builds the `--parameters` values for `cdk deploy`.
  *
  * Parameters left out keep their previous value on a stack update (CDK's default), so optional
- * settings such as AI or SSO that an operator set before stay as they are.
+ * settings such as Bedrock or SSO that an operator set before stay as they are. On a create they take
+ * the template default.
  *
  * @param configuration - Non-secret configuration.
  * @param secrets - Secret values by stack parameter name.
  * @param commitSha - Deployed commit.
  * @param revision - API runtime configuration revision.
  * @param apiAllowedOrigins - CORS origins, or empty to leave the parameter out.
+ * @param aiExternalProviders - `AiExternalProviders` value, where empty means off; `undefined` to leave
+ *   the parameter out.
  * @returns `Name=value` pairs.
  */
 export function buildStackParameters(
@@ -468,6 +542,7 @@ export function buildStackParameters(
   commitSha: string,
   revision: string,
   apiAllowedOrigins: string,
+  aiExternalProviders: string | undefined,
 ): string[] {
   const parameters: [string, string][] = [
     ['WorkspaceDirectoryId', configuration.workspaceDirectoryId],
@@ -480,6 +555,7 @@ export function buildStackParameters(
     ...secrets.entries(),
   ]
   if (apiAllowedOrigins) parameters.push(['ApiAllowedOrigins', apiAllowedOrigins])
+  if (aiExternalProviders !== undefined) parameters.push(['AiExternalProviders', aiExternalProviders])
   return parameters.map(([name, value]) => `${name}=${value}`)
 }
 
@@ -626,11 +702,24 @@ async function deploy(
   const previousCommit = await readRunningCommit(dependencies, before?.outputs.get('WebUrl'))
   const secrets = await ensureDeploySecrets(dependencies, context.region, before !== undefined)
   const apiAllowedOrigins = configuration.apiAllowedOrigins || (before?.outputs.get('WebUrl')?.replace(/\/+$/, '') ?? '')
-  const parameters = buildStackParameters(configuration, secrets, context.commitSha, revision, apiAllowedOrigins)
+  const aiExternalProviders = resolveAiExternalProviders(configuration.aiExternalProviders, before?.status)
+  const parameters = buildStackParameters(
+    configuration,
+    secrets,
+    context.commitSha,
+    revision,
+    apiAllowedOrigins,
+    aiExternalProviders,
+  )
+  const aiExternalProvidersAction = aiExternalProviders === undefined
+    ? 'not passed (keeps the current value)'
+    : aiExternalProviders || 'disabled (empty)'
   dependencies.log(
     `Deploying ${context.commitSha} to ${context.stackName} in ${context.region} ` +
       `(${before === undefined ? 'new stack' : before.status}, revision ${revision}).`,
   )
+  // Logged before cdk deploy: the summary is written only when every later step succeeds.
+  dependencies.log(`AiExternalProviders: ${aiExternalProvidersAction}.`)
 
   const outputsFile = join(dependencies.workDirectory, 'cdk-outputs.json')
   await runStreaming(dependencies, [
@@ -664,6 +753,7 @@ async function deploy(
     `| InitialOwnerEmail | \`${configuration.initialOwnerEmail}\` |`,
     `| Alarm topics | \`${configuration.alarmPrimaryTopicName}\`, \`${configuration.alarmSecondaryTopicName}\` |`,
     `| ApiAllowedOrigins | ${apiAllowedOrigins ? `\`${apiAllowedOrigins}\`` : 'stack default'} |`,
+    `| AiExternalProviders | ${aiExternalProvidersAction} |`,
     `| Web | ${webUrl} |`,
     '',
     before === undefined

@@ -26,6 +26,7 @@
 | `AiBedrockOutputPricePerMillionTokensUsd` | AI有効時 | deploy時にAWS公式料金表と照合した、選択modelのstandard output 100万token当たりUSD。 |
 | `AiBedrockModelArn` | AI有効時 | API Lambdaに `bedrock:InvokeModel` を許可するexact foundation-modelまたはinference-profile ARN。wildcardは使用できません。 |
 | `AiBedrockDestinationModelArns` | AI有効時のJP profileではyes | Cross-Region inference profileの全destination foundation-model ARNを空白なしcomma-separatedで指定します。Direct model invocationでは空にします。指定時だけprofile ARN一致condition付きIAM statementを作ります。 |
+| `AiExternalProviders` | no | Workspace 管理者が API キーを登録して使える外部 AI provider。`anthropic`、`openai`、`anthropic,openai`、空（無効）のどれか。stack の既定値は `anthropic,openai` です。[GitHub Actions からの deploy](#外部-ai-provider-の指定)では、指定がなければ初回だけ空を渡します。 |
 | `InitialOwnerEmail` | yes | lowercase の初期 owner email。Workspace/member/alias key に使います。 |
 | `InitialOwnerUsername` | yes | `AdminUpdateUserAttributes` に渡す Cognito username。email と異なる username も指定できます。 |
 | `ApiAllowedOrigins` | production では必須 | 空白なしの comma-separated CORS origin。既定値は local development 用です。 |
@@ -123,13 +124,13 @@ IAM grant も用途ごとの condition で絞っているため、key を分け�
 
 ### Optional SSO and AI
 
-SSO と AI は独立したオプションです。新規 stack では、SSO は関連 parameter をすべて省略すると無効になります。AI は `AiExternalProviders` が既定で有効なため、無効にするには Bedrock の parameter を省略したうえで `AiExternalProviders=` を空にします。一部だけの指定は CloudFormation rule が拒否します。SSOはruntimeでも不完全な設定を拒否し、password loginへ暗黙に切り替えません。
+SSO と AI は独立したオプションです。新規 stack では、SSO は関連 parameter をすべて省略すると無効になります。stack の `AiExternalProviders` は既定が `anthropic,openai` なので、手動の `cdk deploy` で AI を無効にするには Bedrock の parameter を省略したうえで `AiExternalProviders=` を空にします。GitHub Actions からの初回 deploy は、指定がなければ `AiExternalProviders=` を渡すので AI は無効です（[外部 AI provider の指定](#外部-ai-provider-の指定)）。一部だけの指定は CloudFormation rule が拒否します。SSOはruntimeでも不完全な設定を拒否し、password loginへ暗黙に切り替えません。
 
 - SSO: `CognitoSsoUserPoolClientId`、`CognitoHostedUiDomain`、`CognitoSsoRedirectUri`、`CognitoEnterpriseIdpName`、`EnterpriseSsoStateSecret` の5項目をまとめて設定します。未設定時はSSO discovery/redirectと保存済みdomainのSSO強制を使わず、通常のpassword/MFA loginを使います。
 - AI: `AiBedrockModelId`、`AiBedrockModelArn`、input/outputの両token単価をまとめて設定します。現在サポートするJP profileには `AiBedrockDestinationModelArns` も必要です。Bedrock が未設定で `AiExternalProviders` も空のときは保存済みWorkspace policyにかかわらずAI操作を拒否し、Bedrock呼び出しIAM policyを作らず、AI observabilityのstream mappingを無効にします。データ保持のため既存table、queue、log、worker定義は維持します。Webの別途opt-in buildは不要です。
-- 外部 AI provider: `AiExternalProviders`（既定 `anthropic,openai`）で、Workspace 管理者が API キーを登録して使える provider を決めます。空にすると Bedrock だけになります。Bedrock が未設定でもこの値が空でなければ AI は有効になり、AI observability の stream mapping も有効です。API キーは Secrets Manager ではなく既存の `DeveloperPlatformKey` で暗号化して Workspace Search table に保存するため、固定費は増えません（[ADR 0036](../docs/adr/0036-ai-external-provider-workspace-keys.md)）。
+- 外部 AI provider: `AiExternalProviders`（stack の既定 `anthropic,openai`）で、Workspace 管理者が API キーを登録して使える provider を決めます。空にすると Bedrock だけになります。Bedrock が未設定でもこの値が空でなければ AI は有効になり、AI observability の stream mapping も有効です。API キーは Secrets Manager ではなく既存の `DeveloperPlatformKey` で暗号化して Workspace Search table に保存するため、固定費は増えません（[ADR 0036](../docs/adr/0036-ai-external-provider-workspace-keys.md)）。
 
-既存stackの更新ではCloudFormationが前回のparameter値を保持するため、省略だけでは無効化されません。無効にするサービスの上記全parameterへ明示的に空文字を渡し、`ApiRuntimeConfigurationRevision` を更新してください。たとえばAIを止めるなら `--parameters AiBedrockModelId=` に加え、ARN、単価2項目、destination ARN、`AiExternalProviders=` も空にします。Bedrock だけを止めて外部 provider を残す場合は `AiExternalProviders` を空にしません。SSOなら5項目をすべて空にします。API version/aliasの切り替えで新しい設定が適用されます。既に開始した呼び出しの即時取り消しは行いません。
+既存stackの更新ではCloudFormationが前回のparameter値を保持するため、省略だけでは無効化されません。無効にするサービスの上記全parameterへ明示的に空文字を渡し、`ApiRuntimeConfigurationRevision` を更新してください。たとえばAIを止めるなら `--parameters AiBedrockModelId=` に加え、ARN、単価2項目、destination ARN、`AiExternalProviders=` も空にします。GitHub Actions から deploy する stack では、先に deploy access stack の `AiExternalProviders` を `disabled` にします。provider 名のままだと次の deploy で外部 AI が有効に戻ります（[外部 AI provider の指定](#外部-ai-provider-の指定)）。Bedrock だけを止めて外部 provider を残す場合は `AiExternalProviders` を空にしません。SSOなら5項目をすべて空にします。API version/aliasの切り替えで新しい設定が適用されます。既に開始した呼び出しの即時取り消しは行いません。
 
 Workspace、複数Project/Team、権限、監査、backup、export/closureは引き続き利用できます。商用plan、seat quota、月次課金集計はありません。
 
@@ -173,7 +174,7 @@ aws ce update-cost-allocation-tags-status \
 
 | 構成要素 | 数 | 月額の目安 | 備考 |
 | --- | --- | --- | --- |
-| CloudWatch metric alarm | 23 個（25 metric） | 約 $1.50 | $0.10 / alarm metric。アカウントの無料枠 10 metric を差し引いた額です。AI の alarm 10 個は AI を有効にしたときだけ作ります（下の増分の表）。`AiExternalProviders` は既定で有効なので、既定の deploy ではこの 10 個（約 $1）も加わります。Bedrock を設定せず `AiExternalProviders=` を空にすると作りません。 |
+| CloudWatch metric alarm | 23 個（25 metric） | 約 $1.50 | $0.10 / alarm metric。アカウントの無料枠 10 metric を差し引いた額です。AI の alarm 11 個は AI を有効にしたときだけ作ります（下の増分の表）。GitHub Actions からの初回 deploy は外部 AI を無効にするので作りません。手動の `cdk deploy` で `AiExternalProviders` を省略すると stack の既定で有効になり、この 11 個（約 $1.10）も加わります。 |
 | CloudWatch composite alarm | 1 個 | $0.50 | |
 | CloudWatch custom metric（EMF） | 約 15 系列 | 約 $1.50 | $0.30 / metric。アカウントの無料枠 10 metric を差し引いた額です。`Mukuroji/RuntimeControl` 5 個（毎分の heartbeat）、`Mukuroji/API` 6 個（API が呼ばれている時間だけ）、`Mukuroji/Notifications` 4 個（Slack と Email の channel ごと）。AI を設定すると `Mukuroji/AIAssistance` が増えます。metric は data が届いた時間単位で課金されるため、dimension を 1 つ足すと系列の数だけ固定費が増えます。 |
 | Secrets Manager secret | 4 個 | $1.60 | $0.40 / secret。inbound automation Webhook を 1 つ作るごとに secret が 1 つ増えます。 |
@@ -199,7 +200,7 @@ aws ce update-cost-allocation-tags-status \
 | `mukuroji:tenantLifecycle` | +$0〜2 / 月 | Lambda 6 個と queue 6 個。待機中の queue polling が SQS の無料枠を超えた分です。 |
 | `mukuroji:softwareFactory` | ほぼ $0 | 毎分の Agent Run triage job。opt-in した Team がなければ AgentRuns table の index を読むだけです。 |
 | `mukuroji:agentAnalytics` | 利用量に比例（50 人で月 $1 前後） | Firehose は受けた量 1 GB あたり約 $0.09（Direct PUT・Parquet 変換・dynamic partitioning）に加え、dynamic partitioning で S3 に届けた object 1,000 個あたり約 $0.005 と、JQ で partition key を読む処理時間 1 時間あたり約 $0.07 がかかります。Athena は scan 1 TB あたり $5。月 $1 前後は、50 人・1 日 8 時間の利用で月 9 GB 前後の JSON を受け、stream 3 本 × Workspace 数の partition に 15 分ごとに届ける（1 Workspace なら月 9,000 object 前後）前提です。Workspace が多いと object の数に比例して増えます。待機中は S3 の保存分だけです。 |
-| AI（Bedrock の parameter 設定、または `AiExternalProviders` が空でない。既定は有効） | +$1 / 月と利用量に比例 | AI の alarm 10 個（$1）。Bedrock と外部 provider で共有し、両方を使っても増えません。token 料金の上限は Workspace の AI 設定で決めます。 |
+| AI（Bedrock の parameter 設定、または `AiExternalProviders` が空でない。GitHub Actions からの初回 deploy の既定は無効） | +$1.10 / 月と利用量に比例 | AI の alarm 11 個（$1.10）。Bedrock と外部 provider で共有し、両方を使っても増えません。token 料金の上限は Workspace の AI 設定で決めます。 |
 | AI（Claude API・OpenAI のキー登録） | 利用量に比例 | token 料金は各提供元へ直接かかります。AWS 側はキー復号の KMS request（1万回あたり約 $0.03）だけです。 |
 | `LambdaTracingMode=Active`（X-Ray） | 利用量に比例 | 月 10 万 trace まで無料、超えた分は $5 / 100 万 trace。sampling は 1 秒あたり 1 request と残りの 5% で、毎分の job だけで月約 4.3 万 trace、50 人で月約 70 万 trace（約 $3）です。 |
 | `NotificationEmailSender`（SES） | 利用量に比例 | 1,000 通あたり約 $0.10。 |
@@ -212,7 +213,7 @@ aws ce update-cost-allocation-tags-status \
 | 構成要素 | 無効にして下がる固定費 | 任意化しない理由 |
 | --- | --- | --- |
 | SCIM group job と enterprise identity maintenance の worker | 約 $0.20 / 月（DLQ の alarm 2 個） | DynamoDB stream で起動する Lambda なので、待機中は stream の読み取りも含めて課金されません。event filter で SCIM の group job と identity maintenance の記録だけを受けるため、SCIM を使わない Workspace では起動しません。 |
-| AI assistance の observability worker | $0 | DynamoDB stream で起動し、alarm 5 個は AI を設定したときだけ作ります（上の増分の表の「AI」）。 |
+| AI assistance の observability worker | $0 | DynamoDB stream で起動し、alarm 6 個は AI を設定したときだけ作ります（上の増分の表の「AI」）。 |
 | X-Ray | $0 | 既定の `LambdaTracingMode=PassThrough` で記録しません。 |
 | GuardDuty Malware Protection for S3 | $0 | 料金は scan した容量と object 数だけです。無効にすると upload した file を scan できず、download を許す条件（scan 済みの tag）が成り立たないため、必須にしています。 |
 
@@ -251,7 +252,7 @@ Stack は API Lambda の `Errors`、`Throttles`、p95 `Duration`（12秒）、HT
 application EMF の `ServerErrorCount` を CloudWatch alarm として作成します。51 metric alarmと
 1 composite alarmのうち、notification無効のfast-burn component 2件を除く50件の
 `AlarmActions` は、必須parameterで指定した既存のprimary/secondary SNS topicへ接続します。
-AI の alarm 10件（`AiAssistance*`）は AI を設定した stack にだけ作ります。
+AI の alarm 11件（`AiAssistance*`）は AI を設定した stack にだけ作ります。
 Stackはtopic、subscription、Incident Manager escalation planを作成・変更しません。Topic ownerは
 同一account/regionのstandard topicを用意し、managed rosterへのsubscription、暗号化key policy、
 test notificationの受信をdeploy前に確認してください。CloudWatchはalarm遷移時に両topicへ同時に
@@ -834,8 +835,9 @@ bootstrap の CloudFormation execution role が行います。
 stack の secret parameter（`WorkspaceAuditPseudonymKey`、`EnterpriseIdentityTokenHashSecret`、`RequestTokenHashSecret`、
 `EdgeOriginSecret`）は SSM の SecureString（`/mukuroji/deploy/secrets/`）に置きます。stack がまだないときだけ script が
 32 byte の乱数で作り、上書きせずに保存します。stack ができた後に値がなければ、新しい値で audit ID や token hash が
-変わらないよう deploy を止めます。値を消したときは同じ値を戻してください。SSO・AI の parameter は
-script が渡さないので、CDK の既定どおり前回の値が残ります。有効にするときは script に足す PR を出します。
+変わらないよう deploy を止めます。値を消したときは同じ値を戻してください。SSO と Bedrock の parameter は
+script が渡さないので、初回は stack の既定（空で無効）になり、2 回目からは前回の値が残ります。有効にするときは
+script に足す PR を出します。外部 AI provider だけは[外部 AI provider の指定](#外部-ai-provider-の指定)に従います。
 
 [任意 module](#optional-modules) の CDK context も script は渡さないため、この経路で deploy する stack では
 `cdk/cdk.json` の `context` に書いた module だけが有効になります。現在はどれも書いていないので、本番の stack は
@@ -848,6 +850,28 @@ script が渡さないので、CDK の既定どおり前回の値が残ります
 origin にするときは deploy access stack の `ApiAllowedOrigins` を更新します。
 
 費用: public repository の GitHub Actions は無料です。SNS の email 通知と SSM の standard parameter も無料枠に収まります。
+
+#### 外部 AI provider の指定
+
+stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さずに stack を作ると外部 AI が有効になります。
+先行 GA（#625）は AI を対象外にしているため、script は次のように渡します（[ADR 0160](../docs/adr/0160-disable-external-ai-on-first-github-deploy.md)）。
+
+| deploy access stack の `AiExternalProviders` | 初回の deploy | 2 回目からの deploy |
+| --- | --- | --- |
+| 空（既定。指定なし） | `AiExternalProviders=`（無効） | 渡さない。stack の今の値が残る |
+| `disabled` | `AiExternalProviders=`（無効） | `AiExternalProviders=`（無効） |
+| `anthropic` / `openai` / `anthropic,openai` | その値（有効） | その値（有効） |
+
+- 「初回」は、stack がないときに加えて、作成に失敗したとき（`ROLLBACK_IN_PROGRESS`、`ROLLBACK_COMPLETE`、`ROLLBACK_FAILED`）、
+  作成前（`REVIEW_IN_PROGRESS`）、削除中（`DELETE_IN_PROGRESS`）も含みます。CDK が新しい stack として作り、
+  前回の値を引き継がないためです。
+- 作成中（`CREATE_IN_PROGRESS`）で指定がないときは、`cdk deploy` の前に止まります。作成が終わるか取り消されてから再実行します。
+- 指定は SSM の `/mukuroji/deploy/config/ai-external-providers` に入ります。SSM は空の値を保存できないので、無効は
+  `disabled` と書きます。上の表にない値なら、`cdk deploy` の前に止まります。
+- 変えるときは[最初に一度だけ行うこと](#最初に一度だけ行うこと)の手順 1 の `curl` と `aws cloudformation deploy` を、
+  `--parameter-overrides` に `AiExternalProviders=<値>` を足して実行し、その後に `deploy` を実行します。
+  一度指定した値を空に戻しても stack の値は変わりません。止めるときは `disabled` にします。
+- 渡した値は job の log（`cdk deploy` の前）と、成功したときの summary の `AiExternalProviders` の行に出ます。
 
 ### 最初に一度だけ行うこと
 
@@ -877,6 +901,7 @@ origin にするときは deploy access stack の `ApiAllowedOrigins` を更新�
 4. `deploy-access/deploy.workflow.yml` の内容を `.github/workflows/deploy.yml` として追加し、`main` に merge します。
    Claude の GitHub App は workflow file を push できないため、この 1 回は GitHub の画面から追加します。
 5. merge で動いた `Deploy` workflow の `Review deployments` で承認します。初回は 30〜40 分ほどかかります。
+   先行 GA の検証（#636）では、承認の前に[検証する commit SHA を固定](../docs/post-deploy-verification.md#検証する-commit-sha-を固定する)します。
 6. Actions → `Deploy` → `Run workflow` で `runtime-control-enable` を選んで実行し、承認します（約 30 分）。
    ここまで API は `/api/health` と `/api/ready` 以外（サインインの `/api/auth/*` を含む）に `503` を返すので、
    owner のサインインはこの後に行います。
@@ -1095,6 +1120,13 @@ export MUKUROJI_AI_BEDROCK_MODEL_ARN='arn:aws:bedrock:ap-northeast-1:<account-id
 export MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD='<reviewed-input-price>'
 export MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD='<reviewed-output-price>'
 export MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS='arn:aws:bedrock:ap-northeast-1::foundation-model/anthropic.claude-sonnet-4-6,arn:aws:bedrock:ap-northeast-3::foundation-model/anthropic.claude-sonnet-4-6'
+# 外部 AI provider。次のどちらかの行頭の # を外します。どちらも外さないと diff と deploy は止まります。
+# 初回: 空にして無効にします（使う場合は anthropic / openai / anthropic,openai のどれか）。
+# export MUKUROJI_AI_EXTERNAL_PROVIDERS=
+# 既存 stack の更新: 今の値を読んで、そのまま渡します。
+# CURRENT_AI="$(aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji \
+#   --query "Stacks[0].Parameters[?ParameterKey=='AiExternalProviders'].ParameterValue" --output text)" \
+#   && export MUKUROJI_AI_EXTERNAL_PROVIDERS="$CURRENT_AI" || unset MUKUROJI_AI_EXTERNAL_PROVIDERS
 export MUKUROJI_API_ALLOWED_ORIGINS=https://app.example.com
 
 bun --filter cdk cdk diff Mukuroji \
@@ -1121,6 +1153,7 @@ bun --filter cdk cdk diff Mukuroji \
   --parameters AiBedrockInputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockOutputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockDestinationModelArns="$MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS" \
+  --parameters AiExternalProviders="${MUKUROJI_AI_EXTERNAL_PROVIDERS?AiExternalProviders is not set}" \
   --parameters ApiAllowedOrigins="$MUKUROJI_API_ALLOWED_ORIGINS"
 
 bun --filter cdk cdk deploy Mukuroji \
@@ -1147,6 +1180,7 @@ bun --filter cdk cdk deploy Mukuroji \
   --parameters AiBedrockInputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockOutputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockDestinationModelArns="$MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS" \
+  --parameters AiExternalProviders="${MUKUROJI_AI_EXTERNAL_PROVIDERS?AiExternalProviders is not set}" \
   --parameters ApiAllowedOrigins="$MUKUROJI_API_ALLOWED_ORIGINS" \
   --outputs-file /tmp/mukuroji-cdk-outputs.json
 ```
