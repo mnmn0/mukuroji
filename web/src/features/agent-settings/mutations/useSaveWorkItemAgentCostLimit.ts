@@ -11,6 +11,12 @@ import {
   type AgentSettingsSaveFeedback,
 } from './useSaveTeamAgentSettings'
 
+/**
+ * Time the read that looks for an archive behind a refused save may take. The save stays in flight until
+ * that read ends, so a stalled one would block confirming and discarding a pending save.
+ */
+const archiveReadTimeoutMilliseconds = 5_000
+
 /** Outcome of the latest save of a Work Item's AI cost limit. */
 export type WorkItemAgentCostLimitSaveFeedback =
   | Exclude<AgentSettingsSaveFeedback, { kind: 'conflict' }>
@@ -136,22 +142,29 @@ export function readWorkItemAgentCostLimitSaveFailure(
  * made with the save's own access token instead of being taken from the query's state: the query moves to
  * another key when the token is refreshed, and may still hold the error of a read made long before.
  *
+ * The read is aborted after {@link archiveReadTimeoutMilliseconds}. Like any other read that failed
+ * without naming an archive, it then leaves the refusal as it was.
+ *
  * @param refusal - Feedback of the refused save.
- * @param readLimit - Reads the limit with the access token of the save.
+ * @param readLimit - Reads the limit with the access token of the save, until the signal aborts it.
  * @param refusedForArchive - Whether the save before this one was refused because the Team or Project is archived.
  * @returns `scope-archived` when the read confirmed the archive, otherwise the refusal as it was.
  */
 export async function classifyRefusedWorkItemAgentCostLimitSave(
   refusal: WorkItemAgentCostLimitSaveFeedback,
-  readLimit: () => Promise<unknown>,
+  readLimit: (signal: AbortSignal) => Promise<unknown>,
   refusedForArchive = false,
 ): Promise<WorkItemAgentCostLimitSaveFeedback> {
   if (refusal.kind !== 'conflict' && refusal.kind !== 'forbidden' && refusal.kind !== 'not-found') return refusal
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), archiveReadTimeoutMilliseconds)
   try {
-    await readLimit()
+    await readLimit(controller.signal)
     return refusal
   } catch (error) {
     return isArchivedScopeError(error, refusedForArchive) ? { kind: 'scope-archived' } : refusal
+  } finally {
+    clearTimeout(timeoutId)
   }
 }
 
@@ -216,7 +229,7 @@ function describesReloadedWorkItemAgentCostLimit(outcome: WorkItemAgentCostLimit
  * outcome, a new read of the limit on display is started before the outcome is reported. An outcome whose
  * message speaks of the reloaded limit (see {@link describesReloadedWorkItemAgentCostLimit}) is reported
  * once that read succeeded or failed, and never leaves the save pending. Any other outcome does not wait:
- * the read has no time limit, and a slow one would hold back the message and the actions on a pending
+ * the read of the display has no time limit, and a slow one would hold back the message and the actions on a pending
  * save (ADR 0149).
  *
  * A first send leaves the save pending when it failed in a way that may have reached the server. A
@@ -246,7 +259,7 @@ export async function sendWorkItemAgentCostLimitSave(
   } catch (error) {
     const feedback = await classifyRefusedWorkItemAgentCostLimitSave(
       readWorkItemAgentCostLimitSaveFailure(error, attempt.request, refusedForArchive),
-      () => getWorkItemAgentCostLimit(accessToken, teamId, workItemId),
+      (signal) => getWorkItemAgentCostLimit(accessToken, teamId, workItemId, signal),
       refusedForArchive,
     )
     // The status decides, not the feedback: a `409` that a read explains with an archive still settles the save.

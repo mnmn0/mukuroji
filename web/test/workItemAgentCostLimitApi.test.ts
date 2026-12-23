@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, jest, test } from 'bun:test'
 import { AgentSettingsApiError } from '../src/features/agent-settings/api/errors'
 import {
   getWorkItemAgentCostLimit,
@@ -26,6 +26,7 @@ const expectedWorkItemGeneration = { createdAt: '2026-12-01T00:00:00.000Z', key:
 const mutationContext = { correlationId: 'correlation-1', idempotencyKey: 'idempotency-1' }
 
 afterEach(() => {
+  jest.useRealTimers()
   globalThis.fetch = originalFetch
 })
 
@@ -385,6 +386,63 @@ describe('Work Item AI cost limit API', () => {
     expect(requests).toHaveLength(2)
     expect(requests[1]?.init.method).toBeUndefined()
     expect(new Headers(requests[1]?.init.headers).get('Authorization')).toBe('Bearer token-of-save')
+  })
+
+  test('reports a refusal as it was when the read that looks for an archive stalls', async () => {
+    const attempt = {
+      request: { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 },
+      context: mutationContext,
+    }
+    for (const { status, resent, expected } of [
+      { status: 403, resent: true, expected: { feedback: { kind: 'forbidden' }, pending: attempt } },
+      { status: 404, resent: true, expected: { feedback: { kind: 'not-found' }, pending: attempt } },
+      { status: 403, resent: false, expected: { feedback: { kind: 'forbidden' } } },
+      { status: 409, resent: true, expected: { feedback: { kind: 'conflict', setsLimit: true } } },
+    ]) {
+      jest.useFakeTimers()
+      const readStarted = Promise.withResolvers<void>()
+      /**
+       * Refuses the save, and never answers the read: only its signal ends it.
+       *
+       * @param _input - Requested URL or request.
+       * @param init - Request options.
+       * @returns The refusal of the save, or a promise that rejects once the read is aborted.
+       */
+      const fakeFetch: typeof fetch = (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'PUT') return Promise.resolve(Response.json({ message: 'Refused.' }, { status }))
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          readStarted.resolve()
+        })
+      }
+      globalThis.fetch = fakeFetch
+      let settled = false
+      const sent = sendWorkItemAgentCostLimitSave(attempt, {
+        accessToken: 'token',
+        /** Leaves the display as it is. */
+        refreshLimit: async () => undefined,
+        teamId: 'team-platform',
+        workItemId: 'work-item-42',
+      }, { refusedForArchive: false, resent }).finally(() => {
+        settled = true
+      })
+      await readStarted.promise
+      jest.advanceTimersByTime(4_999)
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve()
+      expect(settled).toBe(false)
+      jest.advanceTimersByTime(1)
+      expect(await sent).toEqual(expected)
+      expect(jest.getTimerCount()).toBe(0)
+      jest.useRealTimers()
+    }
+  })
+
+  test('leaves no timer behind when the read that looks for an archive ends in time', async () => {
+    jest.useFakeTimers()
+    for (const read of [async () => undefined, async () => Promise.reject(new TypeError('Failed to fetch'))]) {
+      expect(await classifyRefusedWorkItemAgentCostLimitSave({ kind: 'forbidden' }, read)).toEqual({ kind: 'forbidden' })
+      expect(jest.getTimerCount()).toBe(0)
+    }
   })
 
   test('maps refused saves to what the manager is told', async () => {

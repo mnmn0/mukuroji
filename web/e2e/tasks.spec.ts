@@ -12114,6 +12114,37 @@ test.describe('authenticated task page', () => {
     expect(mock.saves[2]).toEqual(mock.saves[0])
   })
 
+  test('Issue #935: 断られた理由を調べる読み取りが返らなくても、応答を失った保存を確かめ直すか捨てられる', async ({ page }) => {
+    const mock = await mockAgentCostLimit(page, { loseNextSave: 'after' })
+    let stallNextRead = false
+    let stalledReads = 0
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (route.request().method() === 'PUT') stallNextRead = mock.refusal !== undefined
+      else if (stallNextRead) {
+        // The first read after the refusal only looks for an archive. It never gets an answer.
+        stallNextRead = false
+        stalledReads += 1
+        return
+      }
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const unknown = costLimit.getByRole('alert').filter({ hasText: '保存の結果を受け取れませんでした。' })
+    await costLimit.getByLabel('この Work Item だけの上限(USD)').fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(unknown).toBeVisible()
+    mock.refusal = { status: 403, json: { code: 'WorkItemAgentCostLimitForbidden', message: 'Forbidden.' } }
+    await costLimit.getByRole('button', { name: '保存を確かめる' }).click()
+    await expect.poll(() => stalledReads).toBe(1)
+
+    await expect(unknown).toContainText('上限を変える権限がいまはないため、まだ確かめられません。', { timeout: 10_000 })
+    await expect(costLimit.getByRole('button', { name: '保存を確かめる' })).toBeEnabled()
+    await costLimit.getByRole('button', { name: '確かめずに編集し直す' }).click()
+    await expect(costLimit.getByLabel('この Work Item だけの上限(USD)')).toBeEditable()
+  })
+
   test('Issue #935: 応答を失った保存を確かめずに編集し直すと、表示中の状態から新しい保存を送る', async ({ page }) => {
     const mock = await mockAgentCostLimit(page, { loseNextSave: 'before' })
     await page.clock.install()

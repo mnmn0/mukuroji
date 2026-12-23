@@ -21,14 +21,16 @@ const apiBaseUrl = resolveApiBaseUrl()
  * @param accessToken - Session access token.
  * @param teamId - Team that owns the Work Item.
  * @param workItemId - Work Item ID.
+ * @param signal - Signal that aborts the request, response body included. Without one the read has no time limit.
  * @returns Validated state; amounts are present only for callers who may see the Work Item's cost.
  */
 export async function getWorkItemAgentCostLimit(
   accessToken: string,
   teamId: string,
   workItemId: string,
+  signal?: AbortSignal,
 ): Promise<WorkItemAgentCostLimitResponse> {
-  const data = await requestJson(createWorkItemAgentCostLimitPath(teamId, workItemId), accessToken)
+  const data = await requestJson(createWorkItemAgentCostLimitPath(teamId, workItemId), accessToken, { signal })
   return requireWorkItemAgentCostLimit(data, workItemId)
 }
 
