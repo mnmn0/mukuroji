@@ -189,12 +189,26 @@ describe('GitHub deploy access template', () => {
     });
   });
 
+  test('writes the external AI setting only when the operator chose one', () => {
+    expect(at('Parameters', 'AiExternalProviders', 'Default')).toBe('');
+    // scripts/github-deploy.ts maps these; SSM cannot store an empty value, so off is spelled out.
+    expect(at('Parameters', 'AiExternalProviders', 'AllowedValues')).toEqual([
+      '', 'disabled', 'anthropic', 'openai', 'anthropic,openai',
+    ]);
+    expect(at('Resources', 'AiExternalProvidersParameter', 'Condition')).toBe('HasAiExternalProviders');
+    expect(at('Resources', 'AiExternalProvidersParameter', 'Properties', 'Value')).toEqual({ Ref: 'AiExternalProviders' });
+    expect(at('Conditions', 'HasAiExternalProviders')).toEqual({
+      'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'AiExternalProviders' }, ''] }],
+    });
+  });
+
   test('writes the configuration names that scripts/github-deploy.ts reads', () => {
     const resources = at('Resources');
     const names = Object.keys(typeof resources === 'object' && resources !== null ? resources : {})
       .filter((logicalId) => at('Resources', logicalId, 'Type') === 'AWS::SSM::Parameter')
       .map((logicalId) => at('Resources', logicalId, 'Properties', 'Name'));
     expect(names.sort()).toEqual([
+      '/mukuroji/deploy/config/ai-external-providers',
       '/mukuroji/deploy/config/alarm-primary-topic-name',
       '/mukuroji/deploy/config/alarm-secondary-topic-name',
       '/mukuroji/deploy/config/api-allowed-origins',
