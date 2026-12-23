@@ -1,5 +1,5 @@
 import type { AgentRunFinishOutcome, WorkflowStatusCategory } from '@mukuroji/contracts'
-import { createAgentTasks, type AgentTaskScope, type AgentTaskUpdate, type AgentTransition } from './agent-tasks'
+import { createAgentTasks, type AgentTaskScope, type AgentTaskUpdate, type AgentTransition, type HandedTaskGeneration } from './agent-tasks'
 import {
   AgentTaskError,
   type AgentPage,
@@ -307,9 +307,15 @@ export function createMultiTeamAgentTasks(teams: readonly TeamWorkItemApi[], sco
       if (nextTeam) return { ...rest, hasMore: true, nextCursor: encodeCursor({ teamId: nextTeam.teamId }) }
       return { ...rest, hasMore: false }
     },
-    /** Reads a task from the Team that holds it. */
-    async get(id: string) {
-      return (await teamForTask(id)).tasks.get(id)
+    /**
+     * Reads a task from the Team that holds it.
+     *
+     * @param id - Task ID.
+     * @param handed - Creation time, key, and optionally Project of the task the agent was handed, when it was handed one.
+     * @returns The task and its details.
+     */
+    async get(id: string, handed?: HandedTaskGeneration) {
+      return (await teamForTask(id)).tasks.get(id, handed)
     },
     /**
      * Selects across Teams: an active run first, then resume, then new work. Within the same action
@@ -354,10 +360,13 @@ export function createMultiTeamAgentTasks(teams: readonly TeamWorkItemApi[], sco
         inProgress: statuses.flatMap(({ team, status }) => status.inProgress.map((task) => ({ ...task, teamId: team.teamId }))),
       }
     },
-    /** Moves a task in the workflow of the Team that holds it. */
-    async transition(id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string) {
+    /** Moves a task in the workflow of the Team that holds it, bound for a start to the task the agent was handed. */
+    async transition(
+      id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string,
+      handed?: HandedTaskGeneration,
+    ) {
       const team = await teamForTask(id)
-      const moved = await team.tasks.transition(id, expectedRevision, workflowStatusId, action, key)
+      const moved = await team.tasks.transition(id, expectedRevision, workflowStatusId, action, key, handed)
       if ('run' in moved && moved.run) teamOfRun.set(moved.run.runId, team)
       return moved
     },

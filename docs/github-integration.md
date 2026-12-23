@@ -31,6 +31,8 @@ deploy する人（Shinji）が1回だけ行います。
      承認するまで issue とコメントは取り込まれません（pull request・レビュー・CI・commit・文書は取り込まれます）。
    - すでに App を作ってあり、Work Item を GitHub Actions の agent に渡すなら、Contents を Read and write に変えて install 先で承認します。
      承認するまで、渡す操作は GitHub に拒まれて `502 AgentDispatchGitHubRejected` になります。
+     渡す先の repository には workflow の file と secret も要ります（[coding agent 利用者ガイド](guide/coding-agent.md#github-actions-の-agent-に渡す)、
+     例は [`docs/examples/github-agent-workflow.yml`](examples/github-agent-workflow.yml)）。
    - Where can this GitHub App be installed?：Only on this account
 3. **秘密鍵を作る**：App の画面の「Generate a private key」で PEM をダウンロードします（RSA 鍵）。
 4. **App を install する**：App の「Install App」から、使う repository を選んで install します。

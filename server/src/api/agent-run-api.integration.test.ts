@@ -301,6 +301,59 @@ describe('public Agent Run service', () => {
     expect(other instanceof Error ? other.message : '').toContain('Claude Code (claude-code)')
   })
 
+  test('starts only the Work Item created at the time the agent was handed (ADR 0147)', async () => {
+    const { store } = configureUnstartedAssignedWorkItem()
+    setTestAppDependencies({
+      transactions: {
+        /**
+         * Returns a receipt write for the transaction.
+         *
+         * @returns The receipt write.
+         */
+        async prepareIdempotencyCompletionTransactWrite() {
+          return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+        },
+      },
+    })
+    const { issue } = await runWithTestAppDependencies(() => getTestAppDependencies().workItems.teamIssues.getTeamIssueDetail(
+      workspaceId, 'core-team', 'task-1', { consistentIssueRead: true, includeEvents: false },
+    ))
+    const service = createCanonicalPublicAgentRunService()
+    const start = (expectedCreatedAt: string, expectedKey: string | null, key: string) => runWithTestAppDependencies(() => service.start(
+      credential, 'core-team', 'task-1',
+      readStartAgentRunRequest({
+        expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop-1',
+        expectedCreatedAt, expectedKey,
+      }),
+      { requestId: key, idempotencyKey: key },
+      { credentialId: 'agent-key', idempotencyKey: key, requestFingerprint: key, reservationId: key },
+    ))
+    const handedKey = issue.key ?? null
+    // Another Work Item created again under this ID since the hand-off is not started: one created at
+    // another time, and one created at the same time, told apart by its key, which is never reused.
+    for (const [createdAt, workItemKey] of [['2020-01-01T00:00:00.000Z', handedKey], [issue.createdAt, 'CORE-999']] as const) {
+      const other = await start(createdAt, workItemKey, `start-${createdAt}-${workItemKey}`).catch((error: unknown) => error)
+      expect(other).toMatchObject({ status: 409, code: 'WorkItemRevisionConflict' })
+      expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)).toBeUndefined()
+    }
+
+    const started = await start(issue.createdAt, handedKey, 'start-handed')
+    expect(started.run).toMatchObject({ workItemId: 'task-1', state: 'active' })
+  })
+
+  test('refuses a start body whose expected generation is malformed or given in half', () => {
+    const body = { expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop-1' }
+    for (const expectedCreatedAt of ['2026-12-21', '2026-12-21T00:00:00+09:00', 1, '']) {
+      expect(() => readStartAgentRunRequest({ ...body, expectedCreatedAt, expectedKey: null })).toThrow('expectedCreatedAt')
+    }
+    expect(() => readStartAgentRunRequest({ ...body, expectedCreatedAt: '2026-12-21T00:00:00.000Z', expectedKey: '' })).toThrow('expectedKey')
+    // A Work Item without a key is named by null, never by leaving the key out.
+    expect(() => readStartAgentRunRequest({ ...body, expectedCreatedAt: '2026-12-21T00:00:00.000Z' })).toThrow('together')
+    expect(() => readStartAgentRunRequest({ ...body, expectedKey: null })).toThrow('together')
+    expect(readStartAgentRunRequest({ ...body, expectedCreatedAt: '2026-12-21T00:00:00.000Z', expectedKey: null }))
+      .toMatchObject({ expectedCreatedAt: '2026-12-21T00:00:00.000Z', expectedKey: null })
+  })
+
   test('returns a start whose analytics write does not answer within the deadline', async () => {
     const { store } = configureUnstartedAssignedWorkItem()
     /** Analytics sink whose run writes never finish, like a Firehose endpoint that stops answering. */

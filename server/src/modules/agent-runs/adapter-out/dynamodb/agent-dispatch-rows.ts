@@ -83,6 +83,7 @@ export function createAgentDispatchItems(
           workItemId: dispatch.workItemId,
           ...(dispatch.workItemKey === undefined ? {} : { workItemKey: dispatch.workItemKey }),
           workItemCreatedAt: dispatch.workItemCreatedAt,
+          ...(dispatch.workItemProjectId === undefined ? {} : { workItemProjectId: dispatch.workItemProjectId }),
           memberId: dispatch.memberId,
           repositoryId: dispatch.repositoryId,
           installationId: dispatch.installationId,
@@ -343,6 +344,7 @@ export function parseAgentDispatch(
     item.dispatchId !== expected.dispatchId ||
     !isAgentDispatchState(item.state) ||
     (item.workItemKey !== undefined && (typeof item.workItemKey !== 'string' || item.workItemKey === '')) ||
+    (item.workItemProjectId !== undefined && (typeof item.workItemProjectId !== 'string' || item.workItemProjectId === '')) ||
     (item.state === 'exchanged') !== (item.exchangedAt !== undefined)
   ) {
     throw createAgentRunIntegrityError()
@@ -354,6 +356,7 @@ export function parseAgentDispatch(
     workItemId: storedString(item, 'workItemId'),
     ...(typeof item.workItemKey === 'string' ? { workItemKey: item.workItemKey } : {}),
     workItemCreatedAt: storedTimestamp(item, 'workItemCreatedAt'),
+    ...(typeof item.workItemProjectId === 'string' ? { workItemProjectId: item.workItemProjectId } : {}),
     memberId: storedString(item, 'memberId'),
     repositoryId: storedString(item, 'repositoryId'),
     installationId: storedString(item, 'installationId'),

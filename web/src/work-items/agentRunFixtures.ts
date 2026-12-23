@@ -1,4 +1,4 @@
-import type { AgentRunReport, AgentRunView } from '@mukuroji/contracts'
+import type { AgentRunDispatchRepository, AgentRunReport, AgentRunView } from '@mukuroji/contracts'
 
 /** Base fields shared by Agent Run fixtures. */
 const baseRun: AgentRunView = {
@@ -79,3 +79,9 @@ export const agentRunHandoffReportFixture: AgentRunReport = {
   verifications: [],
   artifacts: [],
 }
+
+/** Repositories a Work Item can be handed to: one linked to the Team, one to its Project. */
+export const agentRunDispatchRepositoryFixtures: AgentRunDispatchRepository[] = [
+  { repositoryId: '100200300', repository: 'acme/onboarding-web' },
+  { repositoryId: '100200301', repository: 'acme/onboarding-api' },
+]

@@ -168,6 +168,8 @@ export async function exchangeGitHubAgentToken(input: GitHubAgentTokenExchangeIn
     workItem: {
       id: dispatch.workItemId,
       ...(dispatch.workItemKey === undefined ? {} : { key: dispatch.workItemKey }),
+      createdAt: dispatch.workItemCreatedAt,
+      revision: issue.revision,
     },
   }
 }
@@ -230,10 +232,13 @@ async function requireDispatcherMayReceiveCredential(dispatch: StoredAgentDispat
   if (!membership) throw createAgentDispatchExchangeForbiddenError('member-inactive')
   const issue = await readWorkItem(dispatch)
   // A Work Item deleted and created again under the same ID is not the one the member handed off,
-  // even with the same assignee: the repository was chosen for the dispatched generation.
+  // even with the same assignee: the repository was chosen for the dispatched generation. Nor is
+  // one moved to another Project since: the repository was chosen among the first Project's
+  // candidates, and the agent's MCP is scoped to the Project read here.
   if (
     issue?.assigneeUserId !== dispatch.memberId ||
-    !isSameWorkItemGeneration(readWorkItemGeneration(issue), readDispatchedWorkItemGeneration(dispatch))
+    !isSameWorkItemGeneration(readWorkItemGeneration(issue), readDispatchedWorkItemGeneration(dispatch)) ||
+    issue.assignedProjectId !== dispatch.workItemProjectId
   ) {
     throw createAgentDispatchExchangeForbiddenError('not-assignee')
   }

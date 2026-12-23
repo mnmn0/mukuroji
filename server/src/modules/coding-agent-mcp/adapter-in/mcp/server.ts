@@ -6,7 +6,7 @@ import {
   AGENT_RUN_REPORT_MESSAGE_PATTERN,
   isAgentRunArtifactUrl,
 } from '@mukuroji/contracts'
-import { createAgentTasks, type AgentTaskScope } from '../../application/agent-tasks'
+import { createAgentTasks, type AgentTaskScope, type HandedTaskGeneration } from '../../application/agent-tasks'
 import { CODING_AGENT_MCP_VERSION, describeCodingAgentMcpBuild, type ServerCompatibility } from '../../application/compatibility'
 import { createMultiTeamAgentTasks, type TeamWorkItemApi } from '../../application/multi-team-agent-tasks'
 import { AgentTaskError, type AgentWorkItemApi } from '../../application/work-item-api'
@@ -18,6 +18,48 @@ const key = z.string().uuid().describe('Generate once per logical operation. Reu
 const revision = z.number().int().positive().describe('Revision read from the task. Never silently replace it after a conflict.')
 const pageFields = { cursor: z.string().min(1).max(16384).optional(), limit: z.number().int().min(1).max(100).default(20) }
 const selectionFields = { assignedProjectId: id.optional(), workItemTypeId: id.optional() }
+const expectedCreatedAt = z.string().max(32).optional()
+  .describe('createdAt of the task you were handed, when you were given one; pass expectedKey with it. The tool fails with conflict, without the task\'s content, if the task under this ID is another one created again since.')
+const expectedKey = z.string().max(128).nullable().optional()
+  .describe('Key of the task you were handed (null when it had none), together with expectedCreatedAt.')
+/** Optional fields that bind a read or a start to the task an agent was handed. */
+const handedFields = { expectedCreatedAt, expectedKey }
+const expectedProjectId = z.string().max(256).nullable().optional()
+  .describe('Project of the task you were handed (null when it had none), together with expectedCreatedAt and expectedKey. The tool fails with conflict, without the task\'s content, if the task is now in another Project.')
+
+/**
+ * Reads the generation a start is bound to from the tool input.
+ *
+ * @param createdAt - expectedCreatedAt as given.
+ * @param key - expectedKey as given.
+ * @returns The generation, or undefined when neither is given.
+ * @throws AgentTaskError when only one of them is given.
+ */
+function readHandedGeneration(createdAt: unknown, key: unknown): HandedTaskGeneration | undefined {
+  if (createdAt === undefined && key === undefined) return undefined
+  if (typeof createdAt !== 'string' || (key !== null && typeof key !== 'string')) {
+    throw new AgentTaskError('validation_failed', 'Pass expectedCreatedAt and expectedKey together.')
+  }
+  return { createdAt, key }
+}
+
+/**
+ * Reads the task a read is bound to: its generation and, when given, its Project at the hand-off.
+ *
+ * @param createdAt - expectedCreatedAt as given.
+ * @param key - expectedKey as given.
+ * @param projectId - expectedProjectId as given.
+ * @returns The handed task, or undefined when none of them is given.
+ * @throws AgentTaskError when expectedProjectId comes without the generation, or only part of the generation is given.
+ */
+function readHandedTask(createdAt: unknown, key: unknown, projectId: unknown): HandedTaskGeneration | undefined {
+  const generation = readHandedGeneration(createdAt, key)
+  if (projectId === undefined) return generation
+  if (generation === undefined || (projectId !== null && typeof projectId !== 'string')) {
+    throw new AgentTaskError('validation_failed', 'Pass expectedProjectId with expectedCreatedAt and expectedKey.')
+  }
+  return { ...generation, projectId }
+}
 const runId = z.string().regex(/^run_[0-9a-f-]{36}$/u).describe('Run ID returned by start_task, resume_task, or get_next_task ownRuns.')
 const effortMinutes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }
@@ -107,7 +149,7 @@ export function createCodingAgentMcpServer(
     description: 'List visible tasks with canonical statuses and revisions. Follow nextCursor even when items is empty. Use assigneeUserId to restrict ownership.',
     inputSchema: z.object({ ...selectionFields, ...pageFields, assigneeUserId: id.optional(), workflowStatusId: id.optional() }), annotations: readAnnotations,
   }, ({ cursor, limit, ...filters }) => result(() => tasks.list(filters, cursor, limit)))
-  server.registerTool('get_task', { description: 'Read a task with its acceptance criteria, effort, actual start and end dates, place in the Work Item tree (parent, children, WBS number), the first page of linked Documents you can view, your blocker and handoff questions with the answers people gave, and the attached files you can download, and the Team completion Gate conditions with whether the task meets them; count unfinished or inaccessible blockers, and show its active Agent Run and whether this instance holds it.', inputSchema: z.object({ taskId: id }), annotations: readAnnotations }, ({ taskId }) => result(() => tasks.get(taskId)))
+  server.registerTool('get_task', { description: 'Read a task with its acceptance criteria, effort, actual start and end dates, place in the Work Item tree (parent, children, WBS number), the first page of linked Documents you can view, your blocker and handoff questions with the answers people gave, and the attached files you can download, and the Team completion Gate conditions with whether the task meets them; count unfinished or inaccessible blockers, and show its active Agent Run and whether this instance holds it.', inputSchema: z.object({ taskId: id, ...handedFields, expectedProjectId }), annotations: readAnnotations }, ({ taskId, expectedCreatedAt, expectedKey, expectedProjectId: projectId }) => result(() => tasks.get(taskId, readHandedTask(expectedCreatedAt, expectedKey, projectId))))
   server.registerTool('get_next_task', { description: 'Find assigned work: report this instance\'s active runs first, then, when the Team chose resumable statuses, a started task in one of them whose newest run was paused or sent back for resume_task, otherwise select a ready backlog/todo task without an active run by priority, due date, and age. Lists other instances\' runs and skipped candidates. Does not claim work or authorize taking over existing work.', inputSchema: z.object(selectionFields), annotations: readAnnotations }, (input) => result(() => tasks.next(input)))
   server.registerTool('get_work_status', { description: 'Count assigned backlog, unstarted, started, completed, and canceled tasks; list work in progress. This reports task state, not agent process liveness.', inputSchema: z.object(selectionFields), annotations: readAnnotations }, (input) => result(() => tasks.status(input)))
   server.registerTool('list_task_documents', {
@@ -179,9 +221,16 @@ export function createCodingAgentMcpServer(
   ] satisfies [string, import('../../application/agent-tasks').AgentTransition, string][]) {
     server.registerTool(name, {
       description,
-      inputSchema: z.object({ taskId: id, expectedRevision: revision, workflowStatusId: id, idempotencyKey: key }),
+      inputSchema: z.object({
+        taskId: id, expectedRevision: revision, workflowStatusId: id, idempotencyKey: key,
+        // Only a start binds to the Work Item the agent was handed; other transitions refuse the field.
+        ...(action === 'start' ? { expectedCreatedAt, expectedKey } : {}),
+      }),
       annotations: { ...writeAnnotations, destructiveHint: action === 'cancel' || action === 'reopen' },
-    }, ({ taskId, expectedRevision, workflowStatusId, idempotencyKey }) => result(() => tasks.transition(taskId, expectedRevision, workflowStatusId, action, idempotencyKey)))
+    }, ({ taskId, expectedRevision, workflowStatusId, idempotencyKey, expectedCreatedAt: createdAt, expectedKey: handedKey }) =>
+      result(() => tasks.transition(
+        taskId, expectedRevision, workflowStatusId, action, idempotencyKey, readHandedGeneration(createdAt, handedKey),
+      )))
   }
   server.registerTool('report_progress', {
     description: 'Append a durable progress/blocker/verification/artifact/handoff report to the task discussion with the agent label. With your active run on the task, kind, verifications (commands you ran and their results), artifacts (https PR/branch/commit/URL links without credentials or query strings; never presigned URLs), and changedFileCount are saved as a structured report of the run and renew its lease; without a run, only a plain message is accepted. Pass runId while you hold the run so a retry reaches the same run. Does not change task status. A result with costLimitNotice means the task reached its AI cost limit: follow that notice.',
