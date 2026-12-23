@@ -12,6 +12,13 @@ import {
 } from './useSaveTeamAgentSettings'
 
 /**
+ * Time one send of a save may take, response body included. No other action on the limit is possible until
+ * the send ends, so one that never answers would block them all. It is longer than the 20 seconds after
+ * which the Web API itself gives up, so a slow answer still arrives.
+ */
+const saveTimeoutMilliseconds = 30_000
+
+/**
  * Time the read that looks for an archive behind a refused save may take. The save stays in flight until
  * that read ends, so a stalled one would block confirming and discarding a pending save.
  */
@@ -136,6 +143,23 @@ export function readWorkItemAgentCostLimitSaveFailure(
 }
 
 /**
+ * Runs a request that is aborted when it does not end in time.
+ *
+ * @param milliseconds - Time the request may take.
+ * @param run - Starts the request with the signal that aborts it.
+ * @returns What the request returns; it rejects with the abort once the time is up.
+ */
+async function runWithDeadline<Result>(milliseconds: number, run: (signal: AbortSignal) => Promise<Result>): Promise<Result> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), milliseconds)
+  try {
+    return await run(controller.signal)
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+/**
  * Tells whether an archive explains a refused save. An archive that commits while a save runs refuses it
  * as an ordinary conflict, so after a refusal that means the loaded state is stale (a conflict, a lost
  * grant, or a vanished Work Item) the limit is read once, and only the read's error is used. The read is
@@ -156,15 +180,11 @@ export async function classifyRefusedWorkItemAgentCostLimitSave(
   refusedForArchive = false,
 ): Promise<WorkItemAgentCostLimitSaveFeedback> {
   if (refusal.kind !== 'conflict' && refusal.kind !== 'forbidden' && refusal.kind !== 'not-found') return refusal
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), archiveReadTimeoutMilliseconds)
   try {
-    await readLimit(controller.signal)
+    await runWithDeadline(archiveReadTimeoutMilliseconds, readLimit)
     return refusal
   } catch (error) {
     return isArchivedScopeError(error, refusedForArchive) ? { kind: 'scope-archived' } : refusal
-  } finally {
-    clearTimeout(timeoutId)
   }
 }
 
@@ -232,7 +252,8 @@ function describesReloadedWorkItemAgentCostLimit(outcome: WorkItemAgentCostLimit
  * the read of the display has no time limit, and a slow one would hold back the message and the actions on a pending
  * save (ADR 0149).
  *
- * A first send leaves the save pending when it failed in a way that may have reached the server. A
+ * A first send leaves the save pending when it failed in a way that may have reached the server, which
+ * includes one that did not answer within {@link saveTimeoutMilliseconds}. A
  * resend settles it with a commit or with a refusal made after the server looked for the earlier commit
  * (see {@link settlesResentWorkItemAgentCostLimitSave}); after any other failure the save stays pending,
  * and the feedback tells why it could not be confirmed.
@@ -254,7 +275,10 @@ export async function sendWorkItemAgentCostLimitSave(
 ): Promise<WorkItemAgentCostLimitSaveResult> {
   let result: WorkItemAgentCostLimitSaveResult
   try {
-    const answer = await updateWorkItemAgentCostLimit(accessToken, teamId, workItemId, attempt.request, attempt.context)
+    const answer = await runWithDeadline(
+      saveTimeoutMilliseconds,
+      (signal) => updateWorkItemAgentCostLimit(accessToken, teamId, workItemId, attempt.request, attempt.context, signal),
+    )
     result = { feedback: readWorkItemAgentCostLimitSaved(attempt.request, answer) }
   } catch (error) {
     const feedback = await classifyRefusedWorkItemAgentCostLimitSave(

@@ -20,7 +20,10 @@ import {
   type WorkItemAgentCostLimitSaveFeedback,
   type WorkItemAgentCostLimitSaveResult,
 } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
-import { readWorkItemAgentCostLimitLoadFailure } from '../src/features/agent-settings/queries/useWorkItemAgentCostLimit'
+import {
+  createLatestWorkItemAgentCostLimitRefresh,
+  readWorkItemAgentCostLimitLoadFailure,
+} from '../src/features/agent-settings/queries/useWorkItemAgentCostLimit'
 import {
   WorkItemAgentCostLimitBlock,
   type WorkItemAgentCostLimitBlockProps,
@@ -184,6 +187,68 @@ describe('Work Item AI cost limit message after a save', () => {
       if (key === message) expect(html).toContain(text)
       else expect(html).not.toContain(text)
     }
+  })
+
+  for (const { title, answer, kind } of [
+    { title: 'a conflict', answer: conflict, kind: 'conflict' },
+    { title: 'a save that another one followed', answer: { body: changed, status: 200 }, kind: 'saved-then-changed' },
+    { title: 'a save of a Work Item deleted since', answer: replaced, kind: 'saved-to-replaced' },
+  ] as const) test(`reports ${title} only once the read that replaced its reload ended`, async () => {
+    /**
+     * Refuses or answers the save, and answers the read that looks for an archive.
+     *
+     * @param _input - Requested URL or request.
+     * @param init - Request options.
+     * @returns The answer to the request.
+     */
+    const fakeFetch: typeof fetch = async (_input: RequestInfo | URL, init?: RequestInit) => init?.method === 'PUT'
+      ? Response.json(answer.body, { status: answer.status })
+      : Response.json(before)
+    globalThis.fetch = fakeFetch
+    const reads: PromiseWithResolvers<void>[] = []
+    const started = Promise.withResolvers<void>()
+    const refresh = createLatestWorkItemAgentCostLimitRefresh(() => {
+      const read = Promise.withResolvers<void>()
+      reads.push(read)
+      started.resolve()
+      return read.promise
+    })
+    let result: WorkItemAgentCostLimitSaveResult | undefined
+    const sent = sendWorkItemAgentCostLimitSave({ request, context: { correlationId: 'correlation-1', idempotencyKey: 'idempotency-1' } }, {
+      accessToken: 'token', refreshLimit: refresh, teamId: 'team-platform', workItemId: before.workItemId,
+    }, { refusedForArchive: false, resent: false }).then((value) => {
+      result = value
+    })
+    await started.promise
+    // The manager retries twice; SWR ends a replaced read with the old state still on display.
+    const retried = [refresh(), refresh()]
+    for (const replacedRead of reads.slice(0, 2)) {
+      replacedRead.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(result).toBeUndefined()
+    }
+    reads[2]?.resolve()
+    await Promise.all([sent, ...retried])
+    expect(reads).toHaveLength(3)
+    expect(result?.feedback.kind).toBe(kind)
+  })
+
+  test('settles a replaced read as the latest one does, whatever its own outcome', async () => {
+    const reads: PromiseWithResolvers<string>[] = []
+    const refresh = createLatestWorkItemAgentCostLimitRefresh(() => {
+      const read = Promise.withResolvers<string>()
+      reads.push(read)
+      return read.promise
+    })
+    const first = refresh()
+    const second = refresh()
+    reads[0]?.reject(new Error('The replaced read failed.'))
+    reads[1]?.resolve('latest')
+    expect(await Promise.all([first, second])).toEqual(['latest', 'latest'])
+
+    const third = refresh()
+    reads[2]?.reject(new Error('The latest read failed.'))
+    await expect(third).rejects.toThrow('The latest read failed.')
   })
 })
 

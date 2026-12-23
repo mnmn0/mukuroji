@@ -55,7 +55,7 @@ export function WorkItemAgentCostLimitContainer({
 }: WorkItemAgentCostLimitContainerProps) {
   const [draftState, setDraftState] = useState<WorkItemAgentCostLimitDraftState>()
   const query = useWorkItemAgentCostLimit(accessToken, teamId, workItemId)
-  const saving = useSaveWorkItemAgentCostLimit({ accessToken, refreshLimit: () => query.mutate(), teamId, workItemId })
+  const saving = useSaveWorkItemAgentCostLimit({ accessToken, refreshLimit: query.refresh, teamId, workItemId })
   const state = query.data
   const display = state ? readWorkItemAgentCostLimitDisplay(state) : undefined
   const ownLimitMicroUsd = display && display.kind !== 'hidden' ? display.ownLimitMicroUsd : undefined
@@ -104,7 +104,7 @@ export function WorkItemAgentCostLimitContainer({
         if (base) finish(saving.save(createWorkItemAgentCostLimitChange(null, base)))
       }}
       onRetry={() => {
-        void query.mutate()
+        void query.refresh()
       }}
       onSave={() => {
         if (request) finish(saving.save(request))

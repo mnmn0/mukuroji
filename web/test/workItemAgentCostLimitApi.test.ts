@@ -437,6 +437,71 @@ describe('Work Item AI cost limit API', () => {
     }
   })
 
+  for (const { title, resent, answersHeaders } of [
+    { title: 'a first send that never answers', resent: false, answersHeaders: false },
+    { title: 'a first send whose response body never ends', resent: false, answersHeaders: true },
+    { title: 'a resend that never answers', resent: true, answersHeaders: false },
+    { title: 'a resend whose response body never ends', resent: true, answersHeaders: true },
+  ]) test(`ends ${title} after 30 seconds, and leaves the same save to confirm or discard`, async () => {
+    const attempt = {
+      request: { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 50_000_000 },
+      context: mutationContext,
+    }
+    const target = {
+      accessToken: 'token',
+      /** Leaves the display as it is. */
+      refreshLimit: async () => undefined,
+      teamId: 'team-platform',
+      workItemId: 'work-item-42',
+    }
+    jest.useFakeTimers()
+    /**
+     * Never answers the save, or never ends the body of its answer: only its signal ends it.
+     *
+     * @param _input - Requested URL or request.
+     * @param init - Request options.
+     * @returns A response whose body rejects once the save is aborted, or a promise that does.
+     */
+    const fakeFetch: typeof fetch = (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (answersHeaders) {
+        return Promise.resolve(new Response(new ReadableStream({
+          /**
+           * Leaves the body open until the save is aborted.
+           *
+           * @param controller - Controller of the body.
+           */
+          start(controller) {
+            init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason))
+          },
+        })))
+      }
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+      })
+    }
+    globalThis.fetch = fakeFetch
+    let settled = false
+    const sent = sendWorkItemAgentCostLimitSave(attempt, target, { refusedForArchive: false, resent }).finally(() => {
+      settled = true
+    })
+    jest.advanceTimersByTime(29_999)
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve()
+    expect(settled).toBe(false)
+    jest.advanceTimersByTime(1)
+    const result = await sent
+    expect(result).toEqual({ feedback: { kind: 'error' }, pending: attempt })
+    expect(jest.getTimerCount()).toBe(0)
+    jest.useRealTimers()
+
+    // Confirming it sends the same body with the same Idempotency-Key.
+    const requests = installAnswers([workItemAgentCostLimitOwnLimitFixture, 200])
+    if (!result.pending) throw new Error('The save is not pending.')
+    expect(await sendWorkItemAgentCostLimitSave(result.pending, target, { refusedForArchive: false, resent: true }))
+      .toEqual({ feedback: { kind: 'saved' } })
+    expect(JSON.parse(String(requests[0]?.init.body))).toEqual(attempt.request)
+    expect(new Headers(requests[0]?.init.headers).get('Idempotency-Key')).toBe(mutationContext.idempotencyKey)
+  })
+
   test('leaves no timer behind when the read that looks for an archive ends in time', async () => {
     jest.useFakeTimers()
     for (const read of [async () => undefined, async () => Promise.reject(new TypeError('Failed to fetch'))]) {

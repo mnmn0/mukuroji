@@ -11775,6 +11775,90 @@ test.describe('authenticated task page', () => {
     await expect(input).toHaveValue('30')
   })
 
+  test('Issue #935: 競合のあとの読み直し中に再読み込みを押しても、最後の読み直しが終わるまで結果を知らせない', async ({ page }) => {
+    const mock = await mockAgentCostLimit(page)
+    let failReads = false
+    let holdReads = false
+    const heldReads: (() => void)[] = []
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (route.request().method() !== 'PUT') {
+        if (failReads) {
+          await route.fulfill({ status: 503, json: { message: 'Unavailable.' } })
+          return
+        }
+        if (holdReads) await new Promise<void>((resolve) => { heldReads.push(resolve) })
+      }
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    const saving = costLimit.getByRole('button', { name: '保存しています…' })
+    const conflict = costLimit.getByText('読み込んだあとに上限・Work Item・権限のどれかが変わったため保存できませんでした。')
+    await input.fill('40')
+    // Someone else saves first, and the reload after the refusal fails, which leaves its retry on display.
+    mock.revision = 1
+    mock.ownLimitMicroUsd = 30_000_000
+    failReads = true
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(conflict).toBeVisible()
+    failReads = false
+    holdReads = true
+    await input.fill('50')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+
+    // The first read looks for an archive; the second one reloads the display.
+    await expect.poll(() => heldReads.length).toBe(1)
+    heldReads[0]?.()
+    await expect.poll(() => heldReads.length).toBe(2)
+    await costLimit.getByRole('button', { name: 'AI 費用の上限を再読み込み' }).click()
+    await expect.poll(() => heldReads.length).toBe(3)
+    const replacedRead = page.waitForResponse((response) => response.url().endsWith('/agent-cost-limit'))
+    heldReads[1]?.()
+    await (await replacedRead).finished()
+    await page.waitForTimeout(300)
+    await expect(saving).toBeVisible()
+    await expect(input).toHaveValue('50')
+    await expect(conflict).toHaveCount(0)
+
+    heldReads[2]?.()
+    await expect(costLimit).toContainText('最新の値を読み込んだので、確かめてからもう一度保存してください。')
+    await expect(input).toHaveValue('30')
+  })
+
+  test('Issue #935: 保存の応答が来なくても、期限のあとに同じ保存を確かめるか捨てられる', async ({ page }) => {
+    const mock = await mockAgentCostLimit(page)
+    const unanswered: { /** Body of the save. */ body: unknown; /** Its Idempotency-Key. */ key: string | undefined }[] = []
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (route.request().method() === 'PUT') {
+        unanswered.push({ body: route.request().postDataJSON(), key: route.request().headers()['idempotency-key'] })
+        return
+      }
+      await route.fallback()
+    })
+    await page.clock.install()
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const confirm = costLimit.getByRole('button', { name: '保存を確かめる' })
+    const discard = costLimit.getByRole('button', { name: '確かめずに編集し直す' })
+    await costLimit.getByLabel('この Work Item だけの上限(USD)').fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect.poll(() => unanswered.length).toBe(1)
+    await page.clock.runFor(30_000)
+    await expect(costLimit.getByRole('alert')).toContainText('保存の結果を受け取れませんでした。')
+    await confirm.click()
+    await expect.poll(() => unanswered.length).toBe(2)
+    await expect(discard).toBeDisabled()
+    await page.clock.runFor(30_000)
+    await expect(confirm).toBeEnabled()
+    expect(unanswered[1]).toEqual(unanswered[0])
+    expect(mock.saves).toEqual([])
+    await discard.click()
+    await expect(costLimit.getByLabel('この Work Item だけの上限(USD)')).toBeEditable()
+  })
+
   test('Issue #935: Run 欄を開いたままでも、AI 費用が上限に届いたことを読み直して示す', async ({ page }) => {
     let spentMicroUsd = 18_750_000
     await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {

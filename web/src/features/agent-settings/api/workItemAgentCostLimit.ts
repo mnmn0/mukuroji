@@ -45,6 +45,7 @@ export async function getWorkItemAgentCostLimit(
  * @param workItemId - Work Item ID.
  * @param input - Limit fenced by the revision and the Work Item creation it was read with, or `null` to follow the Team limit.
  * @param mutationContext - Idempotency and correlation identifiers shared by retries of this save.
+ * @param signal - Signal that aborts the request, response body included. Without one the save has no time limit.
  * @returns The Work Item's state after the save, or only what the save committed when its Work Item was
  * deleted since.
  */
@@ -54,6 +55,7 @@ export async function updateWorkItemAgentCostLimit(
   workItemId: string,
   input: UpdateWorkItemAgentCostLimitRequest,
   mutationContext: MutationRequestContext,
+  signal?: AbortSignal,
 ): Promise<UpdateWorkItemAgentCostLimitResponse> {
   const data = await requestJson(createWorkItemAgentCostLimitPath(teamId, workItemId), accessToken, {
     body: JSON.stringify(input),
@@ -62,6 +64,7 @@ export async function updateWorkItemAgentCostLimit(
       ...createMutationHeaders(mutationContext),
     },
     method: 'PUT',
+    signal,
   })
   // An answer that carries the field, in whatever shape, is never read as the Work Item's current state.
   if (!isRecord(data) || data.workItemReplaced === undefined) return requireWorkItemAgentCostLimit(data, workItemId)
