@@ -7,8 +7,12 @@ import {
   type WorkItemAgentCostLimitEditBase,
 } from '../model/workItemAgentCostLimit'
 import { formatWorkItemCostLimitInput } from '../model/workItemCostLimitInput'
-import { useSaveWorkItemAgentCostLimit } from '../mutations/useSaveWorkItemAgentCostLimit'
-import { readWorkItemAgentCostLimitLoadFailure, useWorkItemAgentCostLimit } from '../queries/useWorkItemAgentCostLimit'
+import { keepsWorkItemAgentCostLimitDraft, useSaveWorkItemAgentCostLimit } from '../mutations/useSaveWorkItemAgentCostLimit'
+import {
+  readWorkItemAgentCostLimitLoadFailure,
+  useReloadWorkItemAgentCostLimit,
+  useWorkItemAgentCostLimit,
+} from '../queries/useWorkItemAgentCostLimit'
 import { WorkItemAgentCostLimitBlock } from './WorkItemAgentCostLimitBlock'
 
 /** Inputs of the Work Item AI cost limit block connected to the Web API. */
@@ -48,7 +52,8 @@ export function WorkItemAgentCostLimitContainer({
 }: WorkItemAgentCostLimitContainerProps) {
   const [draftState, setDraftState] = useState<WorkItemAgentCostLimitDraftState>()
   const query = useWorkItemAgentCostLimit(accessToken, teamId, workItemId)
-  const saving = useSaveWorkItemAgentCostLimit({ accessToken, mutateLimit: query.mutate, teamId, workItemId })
+  const reloadLimit = useReloadWorkItemAgentCostLimit(accessToken, teamId, workItemId)
+  const saving = useSaveWorkItemAgentCostLimit({ accessToken, mutateLimit: query.mutate, reloadLimit, teamId, workItemId })
   const state = query.data
   const display = state ? readWorkItemAgentCostLimitDisplay(state) : undefined
   const ownLimitMicroUsd = display && display.kind !== 'hidden' ? display.ownLimitMicroUsd : undefined
@@ -66,11 +71,7 @@ export function WorkItemAgentCostLimitContainer({
   const save = (limitMicroUsd: number | null) => {
     if (!base) return
     void saving.save(createWorkItemAgentCostLimitChange(limitMicroUsd, base)).then((outcome) => {
-      // An archived Team or Project refuses the save against state a reload does not change, so the
-      // amount stays as typed and saves once that Team or Project is restored, like any other retry.
-      if (outcome && outcome.kind !== 'error' && outcome.kind !== 'invalid' && outcome.kind !== 'scope-archived') {
-        setDraftState(undefined)
-      }
+      if (outcome && !keepsWorkItemAgentCostLimitDraft(outcome)) setDraftState(undefined)
     })
   }
 

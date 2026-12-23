@@ -89,8 +89,8 @@ export function WorkItemAgentCostLimitBlock({
   // An archived Team or Project fails every read until it is restored. The editor saves again after the
   // restore without a read, so beside it a retry would only fail; without it, reading again is the way back.
   const waitsForRestore = loadFailure === 'scope-archived' && (showInput || showReset)
-  // A save the archive cancelled at commit answers like any other conflict, and the read that follows it
-  // finds the archive.
+  // A save the archive cancelled at commit answers like any other conflict. The reload that follows it
+  // usually names the archive, but when that reload fails otherwise, only a later read finds it.
   const refusedForArchive = feedback?.kind === 'scope-archived' || (feedback?.kind === 'conflict' && waitsForRestore)
   // The refusal of the save already tells the manager to wait for the restore.
   const loadError = loadFailure && !(waitsForRestore && refusedForArchive) ? (

@@ -12,7 +12,9 @@ import {
   workItemAgentCostLimitViewerLimitedFixture,
 } from '../src/features/agent-settings/fixtures'
 import {
+  keepsWorkItemAgentCostLimitDraft,
   readWorkItemAgentCostLimitSaveFailure,
+  reloadAfterRefusedWorkItemAgentCostLimitSave,
   sendWorkItemAgentCostLimitSave,
 } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
 import { createMutationRequestRunner } from '../src/shared/api/mutationHeaders'
@@ -211,5 +213,68 @@ describe('Work Item AI cost limit API', () => {
     // A manager who retries before the restore can no longer see the Work Item, for the same archive.
     expect(await refuse({ code: 'not_found', message: 'Work Item was not found.' }, true)).toEqual({ kind: 'scope-archived' })
     expect(await refuse({ message: 'Issue was not found.' })).toEqual({ kind: 'not-found' })
+  })
+
+  test('keeps the typed amount when the reload after a conflict finds the archive, and only then', async () => {
+    const request = { expectedRevision: 0, expectedWorkItemGeneration, limitMicroUsd: 1_000_000 }
+    const conflict = { kind: 'conflict', setsLimit: true } as const
+    const state = { ...workItemAgentCostLimitOwnLimitFixture, workItemId: 'work-item-42' }
+    /**
+     * Sends a save the server refuses with a `409`, then reloads the limit through the real API client.
+     *
+     * @param body - Response body of the reload.
+     * @param status - HTTP status of the reload.
+     * @param refusedForArchive - Whether the save before it was refused for the archive.
+     * @returns Feedback the save resolves with.
+     */
+    const refuseThenReload = async (body: unknown, status: number, refusedForArchive = false) => {
+      installFetch({ code: 'conflict', message: 'The Work Item changed during the save.' }, 409)
+      const error = await updateWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42', request, mutationContext)
+        .catch((caught: unknown) => caught)
+      const refusal = readWorkItemAgentCostLimitSaveFailure(error, request, refusedForArchive)
+      expect(refusal).toEqual(conflict)
+      installFetch(body, status)
+      return await reloadAfterRefusedWorkItemAgentCostLimitSave(
+        refusal,
+        () => getWorkItemAgentCostLimit('token', 'team-platform', 'work-item-42').then(() => undefined, (caught: unknown) => caught),
+        refusedForArchive,
+      )
+    }
+
+    // The archive committed between the save's validation and its commit.
+    for (const code of ['TeamNotFound', 'ProjectNotFound']) {
+      const outcome = await refuseThenReload({ code, message: 'Not found.' }, 404)
+      expect(outcome).toEqual({ kind: 'scope-archived' })
+      expect(keepsWorkItemAgentCostLimitDraft(outcome)).toBe(true)
+    }
+    // A changed revision or creation, or a reload that failed otherwise, still drops the amount.
+    for (const [body, status] of [
+      [state, 200],
+      [{ code: 'not_found', message: 'Work Item was not found.' }, 404],
+      [{ message: 'Unavailable.' }, 503],
+    ] as const) {
+      const outcome = await refuseThenReload(body, status)
+      expect(outcome).toEqual(conflict)
+      expect(keepsWorkItemAgentCostLimitDraft(outcome)).toBe(false)
+    }
+    // After a save the archive refused, a Work Item no longer visible is the same archive.
+    expect(await refuseThenReload({ code: 'not_found', message: 'Work Item was not found.' }, 404, true)).toEqual({ kind: 'scope-archived' })
+  })
+
+  test('reloads only after a refusal that means the loaded state is stale', async () => {
+    let reloads = 0
+    /** Counts a reload that succeeds. */
+    const reload = async (): Promise<undefined> => {
+      reloads += 1
+      return undefined
+    }
+    for (const kind of ['scope-archived', 'error'] as const) {
+      expect(await reloadAfterRefusedWorkItemAgentCostLimitSave({ kind }, reload)).toEqual({ kind })
+    }
+    expect(reloads).toBe(0)
+    for (const kind of ['forbidden', 'not-found'] as const) {
+      expect(await reloadAfterRefusedWorkItemAgentCostLimitSave({ kind }, reload)).toEqual({ kind })
+    }
+    expect(reloads).toBe(2)
   })
 })

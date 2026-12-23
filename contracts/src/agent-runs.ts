@@ -791,7 +791,8 @@ export type WorkItemAgentCostLimitAmounts = {
    * not cut at the limit. Each read goes on from where earlier reads and checks stopped, up to the usage
    * read budget of one request; past the 1,000 runs, or while that budget leaves usage unread, it is a
    * lower bound, which {@link spentIsLowerBound} reports. Read only while a limit applies, so absent when
-   * {@link effectiveLimitMicroUsd} is.
+   * {@link effectiveLimitMicroUsd} is. Also absent from the answer to a retried save whose Work Item was
+   * deleted and created again after the save committed.
    */
   spentMicroUsd?: number
   /**
@@ -845,7 +846,8 @@ export type UpdateWorkItemAgentCostLimitRequest = {
   expectedRevision: number
   /**
    * Creation of the Work Item the editor read. The save is refused with `409` when the Work Item was
-   * deleted and created again under the same ID since, so the limit never lands on its successor.
+   * deleted and created again under the same ID since, so the limit never lands on its successor. A retry
+   * of a save that had committed before that is answered with what it committed for this creation.
    */
   expectedWorkItemGeneration: WorkItemAgentCostLimitGeneration
   /**

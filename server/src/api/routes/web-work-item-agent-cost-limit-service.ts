@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { AgentSettings, WorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
+import type { AgentSettings, WorkItemAgentCostLimitAmounts, WorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
 import {
   createMutationAuditEventPut,
   getConfiguredAuditTableName,
@@ -7,12 +7,14 @@ import {
 } from '../../modules/audit/audit'
 import {
   AgentRunError,
+  isSameWorkItemCostLimitSave,
   isSameWorkItemGeneration,
   isWorkItemCostLimitReached,
   readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
   type AgentRunTransactItem,
   type WorkItemAgentCostLimit,
+  type WorkItemAgentCostLimitSave,
   type WorkItemGeneration,
 } from '../../modules/agent-runs'
 import { ProjectDataError } from '../../modules/directory'
@@ -111,6 +113,56 @@ function canWriteWorkItemAgentCostLimit(principal: WorkspacePrincipal, teamId: s
 }
 
 /**
+ * Builds the amounts of the limits that apply to one Work Item, without the cost it spent.
+ *
+ * @param settings - Team Agent settings.
+ * @param limit - The Work Item's own limit, if any.
+ * @param effectiveLimit - Limit that applies now, or undefined while the Team sets none.
+ * @returns The limit amounts, each absent when it is not set.
+ */
+function toLimitAmounts(
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  limit: Pick<WorkItemAgentCostLimit, 'limitMicroUsd'> | undefined,
+  effectiveLimit: number | undefined,
+): WorkItemAgentCostLimitAmounts {
+  return {
+    ...(settings.workItemCostLimitMicroUsd === undefined ? {} : { teamLimitMicroUsd: settings.workItemCostLimitMicroUsd }),
+    ...(limit?.limitMicroUsd === undefined ? {} : { workItemLimitMicroUsd: limit.limitMicroUsd }),
+    ...(effectiveLimit === undefined ? {} : { effectiveLimitMicroUsd: effectiveLimit }),
+  }
+}
+
+/**
+ * Builds the answer to a retried save whose Work Item was deleted and created again after the save
+ * committed (ADR 0149). It describes the deleted Work Item the save was made for: the revision and the
+ * limit are those the save committed, not the row's, which the Work Item now holding the ID uses, and
+ * the generation is the deleted one's, so an edit started from this answer is refused as `conflict`
+ * instead of reaching its successor. The spent cost is left out, because reading it saves how far it
+ * read in a row the two Work Items share.
+ *
+ * @param receipt - What the save committed.
+ * @param settings - Team Agent settings.
+ * @param row - The cost limit row of the Work Item ID, if any, read for the mark of the deleted Work Item.
+ * @returns The response body; the caller was authorized to see amounts and to change the limit.
+ */
+function toReplacedWorkItemSaveResponse(
+  receipt: WorkItemAgentCostLimitSave,
+  settings: Pick<AgentSettings, 'workItemCostLimitMicroUsd'>,
+  row: WorkItemAgentCostLimit | undefined,
+): WorkItemAgentCostLimitResponse {
+  const effectiveLimit = settings.workItemCostLimitMicroUsd === undefined ? undefined : resolveWorkItemCostLimit(settings, receipt)
+  return {
+    workItemId: receipt.workItemId,
+    workItemGeneration: receipt.workItemGeneration,
+    revision: receipt.revision,
+    limited: isWorkItemCostLimitReached(row, effectiveLimit, receipt.workItemGeneration),
+    hasLimit: effectiveLimit !== undefined,
+    canManage: true,
+    amounts: toLimitAmounts(settings, receipt, effectiveLimit),
+  }
+}
+
+/**
  * Builds the response for one Work Item's AI cost limit. Amounts are added only for a caller who may
  * see the Work Item's whole cost (ADR 0111); the others learn only whether a limit applies and
  * whether it was reached. A Work Item's own limit applies only while the Team sets a limit (ADR 0149).
@@ -165,9 +217,7 @@ async function toWorkItemAgentCostLimitResponse(
   return {
     ...response,
     amounts: {
-      ...(settings.workItemCostLimitMicroUsd === undefined ? {} : { teamLimitMicroUsd: settings.workItemCostLimitMicroUsd }),
-      ...(row?.limitMicroUsd === undefined ? {} : { workItemLimitMicroUsd: row.limitMicroUsd }),
-      ...(effectiveLimit === undefined ? {} : { effectiveLimitMicroUsd: effectiveLimit }),
+      ...toLimitAmounts(settings, row, effectiveLimit),
       ...(spent === undefined ? {} : { spentMicroUsd: spent.costMicroUsd, spentIsLowerBound: spent.unfinished || spent.runCapReached }),
     },
   }
@@ -286,7 +336,9 @@ function isTransientActiveScopeReadFailure(error: unknown): boolean {
  * effective limit rises above it. The body is validated only after the caller is authorized.
  *
  * A save made for an earlier creation of the Work Item under the same ID is refused as `conflict` before
- * anything is written, since the amount was meant for the Work Item that was deleted.
+ * anything is written, since the amount was meant for the Work Item that was deleted. A retry of a save
+ * that committed before the Work Item was created again is answered with what that save committed, also
+ * without writing, so the manager learns that it was saved.
  *
  * The save commits only while what authorized it still holds: the caller's membership and Enterprise
  * control, the Work Item's Team and, when it has one, its Project still being active, the Work Item's
@@ -299,7 +351,8 @@ function isTransientActiveScopeReadFailure(error: unknown): boolean {
  * @param workItemId - Work Item ID.
  * @param body - Untrusted request body.
  * @param auditContext - Audit context of the request.
- * @returns The Work Item's limit after the save, with amounts.
+ * @returns The Work Item's limit after the save, with amounts. For a retry whose Work Item was created
+ * again since, what the save committed for the deleted Work Item, without its spent cost.
  */
 export async function updateWebWorkItemAgentCostLimit(
   principal: WorkspacePrincipal,
@@ -318,18 +371,6 @@ export async function updateWebWorkItemAgentCostLimit(
   // Work Item the caller may not see.
   if (!costAccess.managesProject(projectId)) throw createWorkItemAgentCostLimitForbiddenError()
   const update = readUpdateWorkItemAgentCostLimitRequest(body)
-  // The Work Item read above authorized this save, but the manager typed the amount for the one they had
-  // open. A Work Item deleted and created again under the same ID in between keeps the limit's revision,
-  // so only its generation shows that it is another Work Item. Refusing here, before the receipt is read,
-  // also keeps a retry for the deleted Work Item from being answered with its successor's state. The
-  // condition check below holds the same generation until the save commits (ADR 0149).
-  if (!isSameWorkItemGeneration(update.expectedWorkItemGeneration, generation)) {
-    throw new AgentRunError(
-      'conflict',
-      'The Work Item was deleted and created again after its AI cost limit was read. Reload it before saving.',
-      { pointer: '/expectedWorkItemGeneration' },
-    )
-  }
   const store = workItemDependencies.agentRuns
   // A retry with the same Idempotency-Key replays the committed save instead of failing its revision check.
   const mutationKey = createHash('sha256')
@@ -340,6 +381,22 @@ export async function updateWebWorkItemAgentCostLimit(
     store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId),
     store.getWorkItemCostLimitReceipt(principal.directoryId, teamId, mutationKey),
   ])
+  // The Work Item read above authorized this save, but the manager typed the amount for the one they had
+  // open. A Work Item deleted and created again under the same ID in between keeps the limit's revision,
+  // so only its generation shows that it is another Work Item. Nothing past this point runs for it, so
+  // its successor is never written to; a save that committed before the Work Item was replaced is answered
+  // from its receipt, so a manager who lost the first answer can tell it was saved. The condition check
+  // below holds the same generation until the save commits (ADR 0149).
+  if (!isSameWorkItemGeneration(update.expectedWorkItemGeneration, generation)) {
+    if (receipt !== undefined && isSameWorkItemCostLimitSave(receipt, workItemId, update)) {
+      return toReplacedWorkItemSaveResponse(receipt, settings, before)
+    }
+    throw new AgentRunError(
+      'conflict',
+      'The Work Item was deleted and created again after its AI cost limit was read. Reload it before saving.',
+      { pointer: '/expectedWorkItemGeneration' },
+    )
+  }
   // A Work Item's own limit only adjusts the Team limit, so without one it would never apply. Only a save
   // that may still commit is refused for it: a key that already committed one can commit nothing, so a
   // retry sent after the Team limit was removed replays what its save wrote instead of being refused a

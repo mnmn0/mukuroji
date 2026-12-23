@@ -24,7 +24,8 @@ export type WorkItemAgentCostLimitSaveFeedback =
      * Whether the refused save set a limit. Only such a save is refused because the Team sets no limit,
      * or because the Team Agent settings it read that limit from changed; a removal conflicts only when
      * the limit revision it was read with changed, when the caller's access or the Work Item's Project
-     * or creation changed, or when the Work Item's Team or Project was archived while the save ran.
+     * or creation changed, or when the Work Item's Team or Project was archived while the save ran and
+     * the reload did not show it; an archive the reload confirms is reported as `scope-archived`.
      */
     setsLimit: boolean
   }
@@ -53,6 +54,8 @@ export type UseSaveWorkItemAgentCostLimitOptions = {
   workItemId: string
   /** Mutator of the Work Item's AI cost limit query, which receives the saved state. */
   mutateLimit: KeyedMutator<WorkItemAgentCostLimitResponse>
+  /** Reads the limit again and resolves with the read's error, or undefined when it succeeded. */
+  reloadLimit: () => Promise<unknown>
 }
 
 /** Save action and its state for one Work Item's AI cost limit. */
@@ -84,6 +87,42 @@ export function readWorkItemAgentCostLimitSaveFailure(
   if (error instanceof AgentSettingsApiError && error.status === 404) return { kind: 'not-found' }
   const failure = readAgentSettingsSaveFailure(error)
   return failure.kind === 'conflict' ? { kind: 'conflict', setsLimit: request.limitMicroUsd !== null } : failure
+}
+
+/**
+ * Reloads the limit after a refusal that means the loaded state is stale: a conflict, a lost grant, or a
+ * vanished Work Item. An archive that commits while a save runs refuses it as an ordinary conflict, so
+ * when the reload names an archived Team or Project, that is what refused the save.
+ *
+ * An archive the save already reported is not read again, because the read cannot help: after a Project
+ * archive it answers a system administrator with the same values and `canManage: true`, and after a Team
+ * archive it is refused with `TeamNotFound` for everyone.
+ *
+ * @param refusal - Feedback of the refused save.
+ * @param reloadLimit - Reads the limit again and resolves with the read's error, if any.
+ * @param refusedForArchive - Whether the save before this one was refused because the Team or Project is archived.
+ * @returns `scope-archived` when the reload confirmed the archive, otherwise the refusal as it was.
+ */
+export async function reloadAfterRefusedWorkItemAgentCostLimitSave(
+  refusal: WorkItemAgentCostLimitSaveFeedback,
+  reloadLimit: () => Promise<unknown>,
+  refusedForArchive = false,
+): Promise<WorkItemAgentCostLimitSaveFeedback> {
+  if (refusal.kind !== 'conflict' && refusal.kind !== 'forbidden' && refusal.kind !== 'not-found') return refusal
+  const reloadError = await reloadLimit()
+  return isArchivedScopeError(reloadError, refusedForArchive) ? { kind: 'scope-archived' } : refusal
+}
+
+/**
+ * Tells whether the typed amount stays after a save, so the manager can send it again as typed. An
+ * archived Team or Project refuses the save against state a reload does not change, so the amount saves
+ * once that Team or Project is restored; after any other refusal the edit starts from the reloaded state.
+ *
+ * @param outcome - Outcome of the save.
+ * @returns Whether the typed amount is kept.
+ */
+export function keepsWorkItemAgentCostLimitDraft(outcome: WorkItemAgentCostLimitSaveFeedback): boolean {
+  return outcome.kind === 'error' || outcome.kind === 'invalid' || outcome.kind === 'scope-archived'
 }
 
 /**
@@ -120,12 +159,13 @@ export async function sendWorkItemAgentCostLimitSave(
  * Idempotency-Key; retrying the identical body after a network failure reuses the previous one. A
  * refusal that depends on the server's state reloads it, so the block shows what changed.
  *
- * @param options - Authentication, Work Item, and the limit query's mutator.
+ * @param options - Authentication, Work Item, and the limit query's mutator and reload.
  * @returns Save action, pending state, and feedback.
  */
 export function useSaveWorkItemAgentCostLimit({
   accessToken,
   mutateLimit,
+  reloadLimit,
   teamId,
   workItemId,
 }: UseSaveWorkItemAgentCostLimitOptions): WorkItemAgentCostLimitSave {
@@ -152,21 +192,15 @@ export function useSaveWorkItemAgentCostLimit({
       setFeedback(outcome)
       return outcome
     } catch (error) {
-      const outcome = readWorkItemAgentCostLimitSaveFailure(error, request, refusedForArchive)
-      // A conflict, a lost grant, or a vanished Work Item means the loaded state is stale. An archived
-      // Team or Project is not read again, because the read cannot help: after a Project archive it answers
-      // a system administrator with the same values and `canManage: true`, and after a Team archive it is
-      // refused with `TeamNotFound` for everyone. Keeping the editor keeps the typed amount for a retry.
-      if (outcome.kind === 'conflict' || outcome.kind === 'forbidden' || outcome.kind === 'not-found') {
-        await mutateLimit().catch(() => undefined)
-      }
+      const refusal = readWorkItemAgentCostLimitSaveFailure(error, request, refusedForArchive)
+      const outcome = await reloadAfterRefusedWorkItemAgentCostLimitSave(refusal, reloadLimit, refusedForArchive)
       setFeedback(outcome)
       return outcome
     } finally {
       savingRef.current = false
       setIsSaving(false)
     }
-  }, [accessToken, mutateLimit, refusedForArchive, runner, teamId, workItemId])
+  }, [accessToken, mutateLimit, refusedForArchive, reloadLimit, runner, teamId, workItemId])
 
   return {
     clearFeedback: () => setFeedback(undefined),

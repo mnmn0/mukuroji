@@ -591,14 +591,17 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が
   あるときだけ効くので、Team に上限がないときは Work Item の上限の保存を `409`（pointer `/limitMicroUsd`）で断る
   （外す保存は受け付ける）。断るのはまだ commit しうる保存だけで、同じ `Idempotency-Key` ですでに commit した
-  保存の再送は、Team の上限が消えたあとに届いても断らずに受け付け、そのときの行の状態を返す。
+  保存の再送は、Team の上限が消えたあとに届いても断らずに受け付け、そのときの行の状態を返す（Work Item が
+  作り直されたあとの再送は、下のとおり保存の結果を返す）。
   保存できるのは Workspace 管理者、Team manager（Enterprise の `teams.manage` を含む）、
   Work Item の Project の manager で、判定は Run の費用の閲覧範囲（ADR 0111 の `readAgentRunCostAccess`）と同じ。
   Project のない Work Item は Project の manager では保存できない。
 - 保存は `PUT /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` の body
   `{ expectedRevision, expectedWorkItemGeneration, limitMicroUsd }`（`null` で外して Team の上限に戻す）で、行の
   `revision` の CAS で守る。`expectedWorkItemGeneration` は `GET` が返した `workItemGeneration`（Work Item の `createdAt` と
-  key）で、`PUT` が読んだ Work Item の世代と違えば、何も書かずに `409` で断る。上限の行は世代を持たず、同じ ID で
+  key）で、`PUT` が読んだ Work Item の世代と違えば、何も書かずに `409` で断る。ただし同じ `Idempotency-Key` で同じ変更
+  （世代を含む）をすでに commit していれば、前任への保存の再送なので、何も書かずにその保存の結果（前任の
+  `workItemGeneration` と、commit した `revision`・上限。費用 `spentMicroUsd` は省く）を返す。上限の行は世代を持たず、同じ ID で
   作り直しても `revision` が変わらないので、これがないと、削除された Work Item の画面で入れた額が後継に付く。
   印だけの行と行のない Work Item は revision 0。保存は manager の項目（`limitMicroUsd`・`revision`・`updatedAt`・
   `updatedBy`）だけを書き、印には触れない。`Idempotency-Key` 由来の receipt row
@@ -615,7 +618,7 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   読んだあとに Team の上限が消えた保存は効かない上限と receipt を残さずに断る。外す保存には付けない）、
   audit event `work-item-cost-limit.updated`（変更前後の
   `limitMicroUsd`）を同じ transaction で書く。receipt は世代も持ち、同じ key と同じ値（世代を含む）の再送は
-  今の行を返し、別の値での再利用は `409`。
+  今の行（Work Item が作り直されていれば、上のとおり保存の結果）を返し、別の値での再利用は `409`。
   ConditionCheck が落ちたときも `409` で、client は読み直してから保存し直す。
   transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
@@ -656,7 +659,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   保存に付ける。再送の `Idempotency-Key` は Team・Work Item・保存する内容だけで決め、access token の更新では変えない。
   読み直しがアーカイブを理由に断られたときは、入力を出している人には再読み込みのボタンを出さず、復元したあとに保存する
   よう案内する。入力のない人には、復元したあとに再読み込みするよう案内してボタンを残す。ほかの失敗ではボタンを出す。
-  保存の `409` のあとの読み直しがアーカイブを理由に断られたときも、保存を断られた理由としてアーカイブを出す。
+  保存の `409` のあとの読み直しがアーカイブ（`TeamNotFound` か `ProjectNotFound`）を理由に断られたときも、保存中に
+  アーカイブされたと分かるので、保存がアーカイブを理由に断られたときと同じ理由を出し、入力した額を残す。
+  ほかの `409` では入力を捨て、読み直した値から編集し直す。
 
 ### Definition of Ready
 

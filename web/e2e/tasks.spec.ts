@@ -11749,7 +11749,12 @@ test.describe('authenticated task page', () => {
     await expect(input).toHaveValue('')
   })
 
-  test('Issue #935: アーカイブで保存を断られたあと定期の読み直しも失敗しても、再読み込みを勧めず、復元後に同じ額を保存できる', async ({ page }) => {
+  // The save finds the archive itself, or the archive commits after the save was validated and refuses its
+  // commit as a conflict, which only the reload that follows explains.
+  for (const refusedSave of [
+    { title: '404', status: 404, json: { code: 'TeamNotFound', message: 'Team was not found.' } },
+    { title: '保存中のアーカイブによる 409', status: 409, json: { code: 'conflict', message: 'The Work Item changed during the save.' } },
+  ]) test(`Issue #935: アーカイブで保存を断られ（${refusedSave.title}）、読み直しも失敗しても、入力を残して再読み込みを勧めず、復元後に保存できる`, async ({ page }) => {
     const amounts = { teamLimitMicroUsd: 20_000_000, effectiveLimitMicroUsd: 20_000_000, spentMicroUsd: 18_750_000, spentIsLowerBound: false }
     let archived = false
     let failedReads = 0
@@ -11757,7 +11762,11 @@ test.describe('authenticated task page', () => {
       const [, workItemId = ''] = /\/work-items\/([^/]+)\/agent-cost-limit$/u.exec(new URL(route.request().url()).pathname) ?? []
       const saved = route.request().method() === 'PUT'
       if (archived) {
-        if (!saved) failedReads += 1
+        if (saved) {
+          await route.fulfill({ status: refusedSave.status, json: refusedSave.json })
+          return
+        }
+        failedReads += 1
         await route.fulfill({ status: 404, json: { code: 'TeamNotFound', message: 'Team was not found.' } })
         return
       }
@@ -11784,6 +11793,7 @@ test.describe('authenticated task page', () => {
     await costLimit.getByRole('button', { name: '上限を保存' }).click()
     const refusal = costLimit.getByRole('alert')
     await expect(refusal).toContainText('アーカイブされたため、上限を保存できません。')
+    await expect(input).toHaveValue('60')
 
     await page.clock.runFor(30_000)
     await expect.poll(() => failedReads).toBe(1)
