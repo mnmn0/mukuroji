@@ -1500,6 +1500,7 @@ function IssueDetailContent({
   const renderAgentRuns = (): ReactNode => accessToken && softwareFactoryEnabled ? (
     <WorkItemAgentRunsPanelContainer
       accessToken={accessToken}
+      displayedWorkItem={issue}
       key={issue.teamId + ':' + issue.id + ':agent-runs'}
       locale={locale}
       teamId={issue.teamId}

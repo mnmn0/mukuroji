@@ -8348,14 +8348,15 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
   }
 
   /**
-   * Saves the Work Item's own limit through the Web route.
+   * Saves the Work Item's own limit through the Web route, for the Work Item the fake Project clients
+   * return unless the body names another creation.
    *
    * @param body - Request body.
    * @param key - Idempotency key.
    * @returns The response.
    */
   function save(body: Record<string, unknown>, key: string) {
-    return app.request(url, { method: 'PUT', headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify(body) })
+    return app.request(url, { method: 'PUT', headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify({ expectedWorkItemGeneration: workItemGeneration, ...body }) })
   }
 
   /**
@@ -8378,12 +8379,12 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     const viewed = await app.request(url, { headers })
     expect(viewed.status).toBe(200)
     const viewerBody: unknown = await viewed.json()
-    expect(viewerBody).toEqual({ workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: false })
+    expect(viewerBody).toEqual({ workItemId: 'task-1', workItemGeneration, revision: 0, limited: true, hasLimit: true, canManage: false })
 
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
     const managed = await app.request(url, { headers })
     expect(await managed.json()).toEqual({
-      workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: true,
+      workItemId: 'task-1', workItemGeneration, revision: 0, limited: true, hasLimit: true, canManage: true,
       amounts: { teamLimitMicroUsd: 5_000_000, effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 5_000_000, spentIsLowerBound: false },
     })
 
@@ -8405,7 +8406,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect(runs.status).toBe(200)
     const viewed = await app.request(url, { headers })
     expect(viewed.status).toBe(200)
-    expect(await viewed.json()).toEqual({ workItemId: 'task-1', revision: 0, limited: true, hasLimit: true, canManage: false })
+    expect(await viewed.json()).toEqual({ workItemId: 'task-1', workItemGeneration, revision: 0, limited: true, hasLimit: true, canManage: false })
 
     const refused = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'guest')
     expect(refused.status).toBe(403)
@@ -8551,7 +8552,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
       const raised = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'raise')
       expect(raised.status).toBe(200)
       expect(await raised.json()).toEqual({
-        workItemId: 'task-1', revision: 1, limited: false, hasLimit: true, canManage: true,
+        workItemId: 'task-1', workItemGeneration, revision: 1, limited: false, hasLimit: true, canManage: true,
         amounts: {
           teamLimitMicroUsd: 5_000_000, workItemLimitMicroUsd: 6_000_000, effectiveLimitMicroUsd: 6_000_000, spentMicroUsd: 5_000_000, spentIsLowerBound: false,
         },
@@ -8595,7 +8596,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
       const removed = await save({ expectedRevision: 1, limitMicroUsd: null }, 'remove')
       expect(removed.status).toBe(200)
       expect(await removed.json()).toEqual({
-        workItemId: 'task-1', revision: 2, limited: true, hasLimit: true, canManage: true,
+        workItemId: 'task-1', workItemGeneration, revision: 2, limited: true, hasLimit: true, canManage: true,
         amounts: { teamLimitMicroUsd: 5_000_000, effectiveLimitMicroUsd: 5_000_000, spentMicroUsd: 5_000_000, spentIsLowerBound: false },
       })
       expect(await costLimitedWorkItemIds()).toEqual(['task-1'])
@@ -8608,7 +8609,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     // The caller manages Secret but only works in Refero, where the Work Item is.
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'member' }, { projectId: 'secret', role: 'manager' }]
     expect(await (await app.request(url, { headers })).json())
-      .toEqual({ workItemId: 'task-1', revision: 0, limited: false, hasLimit: true, canManage: false })
+      .toEqual({ workItemId: 'task-1', workItemGeneration, revision: 0, limited: false, hasLimit: true, canManage: false })
     const refused = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'other-project')
     expect(refused.status).toBe(403)
     expect(await refused.json()).toMatchObject({ code: 'WorkItemAgentCostLimitForbidden' })
@@ -8618,7 +8619,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }, { projectId: 'secret', role: 'manager' }]
     limitTeamCost(store, undefined)
     expect(await (await app.request(url, { headers })).json())
-      .toEqual({ workItemId: 'task-1', revision: 0, limited: false, hasLimit: false, canManage: true, amounts: {} })
+      .toEqual({ workItemId: 'task-1', workItemGeneration, revision: 0, limited: false, hasLimit: false, canManage: true, amounts: {} })
     const unlimited = await save({ expectedRevision: 0, limitMicroUsd: 6_000_000 }, 'no-team-limit')
     expect(unlimited.status).toBe(409)
     expect((await save({ expectedRevision: 0, limitMicroUsd: null }, 'clear')).status).toBe(200)
@@ -8739,6 +8740,9 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     }
     const archived = await save({ expectedRevision: 1, limitMicroUsd: 2_000_000 }, 'archived-project')
     expect(archived.status).toBe(404)
+    // The Web tells this refusal from a Work Item it may no longer see by the code, so it is answered
+    // with the archived reference's own code instead of the generic one the shared mapper gives a 404.
+    expect(await archived.json()).toMatchObject({ code: 'ProjectNotFound' })
     // The save was never sent this time, unlike the one the Project's check cancelled at commit.
     expect(saves).toHaveLength(2)
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ limitMicroUsd: 3_000_000 })
@@ -8852,7 +8856,7 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     limitTeamCost(store, undefined, { revision: 2 })
     const replayed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'retried')
     expect(replayed.status).toBe(200)
-    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', revision: 1, hasLimit: false, limited: false })
+    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', workItemGeneration, revision: 1, hasLimit: false, limited: false })
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
 
     // A save that has not committed is still refused while the Team sets no limit, and the same key with
@@ -8867,5 +8871,387 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
     expect(await reused.json()).toMatchObject({ code: 'conflict', message: expect.stringContaining('Idempotency-Key') })
     // Nothing was written: the row still carries what the first send committed, at the same revision.
     expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+  })
+
+  test('replays a save whose first send commits while the retry runs, just before the Team limit is removed', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const change = { expectedRevision: 0, limitMicroUsd: 3_000_000 }
+
+    // The retry reads the Team settings. By the time it does, the first send, still running when the retry
+    // arrived, has committed, and another manager has removed the Team limit since.
+    const getSettings = store.getSettings.bind(store)
+    let retryReads = 0
+    store.getSettings = async (...args: Parameters<typeof getSettings>) => {
+      retryReads += 1
+      if (retryReads === 1) {
+        // The first send reads the settings through the replaced method too, with the Team limit still set.
+        expect((await save(change, 'still-running')).status).toBe(200)
+        limitTeamCost(store, undefined, { revision: 2 })
+      }
+      return getSettings(...args)
+    }
+    const replayed = await save(change, 'still-running')
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', workItemGeneration, revision: 1, hasLimit: false })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+
+    // The same change under a key that committed nothing is still refused.
+    expect((await save(change, 'never-saved')).status).toBe(409)
+  })
+
+  test('refuses a limit typed for a Work Item that was deleted and created again under the same ID', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    let saves = 0
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      saves += 1
+      return saveLimit(...args)
+    }
+    expect(await (await app.request(url, { headers })).json()).toMatchObject({ workItemGeneration, revision: 0 })
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'before-recreate')).status).toBe(200)
+    expect(saves).toBe(1)
+
+    // The successor was created in the same millisecond, in the same Project, and the limit's revision
+    // stays, so only its key shows that the form was opened on another Work Item.
+    projectOptions.detailKeys = { 'task-1': 'CORE-2' }
+    const successor = { createdAt: workItemCreatedAt, key: 'CORE-2' }
+    const stale = await save({ expectedRevision: 1, limitMicroUsd: 4_000_000 }, 'after-recreate')
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toMatchObject({ code: 'conflict', message: expect.stringContaining('created again') })
+    // A removal is refused too, and so is the key of the committed save when it carries another change.
+    expect((await save({ expectedRevision: 1, limitMicroUsd: null }, 'remove-after-recreate')).status).toBe(409)
+    const changed = await save({ expectedRevision: 0, limitMicroUsd: 4_000_000 }, 'before-recreate')
+    expect(changed.status).toBe(409)
+    expect(await changed.json()).toMatchObject({ message: expect.stringContaining('created again') })
+    expect(saves).toBe(1)
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+
+    // After a reload the manager saves for the Work Item they now see. The key of the save made for its
+    // predecessor does not stand for the same change to it.
+    expect(await (await app.request(url, { headers })).json()).toMatchObject({ workItemGeneration: successor, revision: 1 })
+    const reused = await save({ expectedRevision: 0, expectedWorkItemGeneration: successor, limitMicroUsd: 3_000_000 }, 'before-recreate')
+    expect(reused.status).toBe(409)
+    expect(await reused.json()).toMatchObject({ message: expect.stringContaining('Idempotency-Key') })
+    const saved = await save({ expectedRevision: 1, expectedWorkItemGeneration: successor, limitMicroUsd: 4_000_000 }, 'reloaded')
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toMatchObject({ workItemGeneration: successor, revision: 2, amounts: { workItemLimitMicroUsd: 4_000_000 } })
+  })
+
+  test('answers a retry with what its save committed before the Work Item was created again, and writes nothing', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const change = { expectedRevision: 0, limitMicroUsd: 3_000_000 }
+    expect((await save(change, 'lost-answer')).status).toBe(200)
+
+    // The answer is lost, the Work Item is created again under the same ID, and its limit is changed there.
+    projectOptions.detailKeys = { 'task-1': 'CORE-2' }
+    const successor = { createdAt: workItemCreatedAt, key: 'CORE-2' }
+    expect((await save({ expectedRevision: 1, expectedWorkItemGeneration: successor, limitMicroUsd: 4_000_000 }, 'successor')).status).toBe(200)
+    await store.markWorkItemCostLimitReached(
+      workspaceId, 'core-team', 'task-1', successor, undefined, 'refero', 4_000_000, new Date(),
+    )
+    const row = await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')
+    const progress = await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')
+    const writes: string[] = []
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      writes.push('limit')
+      return saveLimit(...args)
+    }
+    const saveProgress = store.saveWorkItemCostReadProgress.bind(store)
+    store.saveWorkItemCostReadProgress = async (...args: Parameters<typeof saveProgress>) => {
+      writes.push('progress')
+      return saveProgress(...args)
+    }
+    const mark = store.markWorkItemCostLimitReached.bind(store)
+    store.markWorkItemCostLimitReached = async (...args: Parameters<typeof mark>) => {
+      writes.push('mark')
+      return mark(...args)
+    }
+
+    // The answer confirms the save alone: neither the successor's limit nor either Work Item's mark or cost.
+    const replayed = await save(change, 'lost-answer')
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toEqual({
+      workItemReplaced: true,
+      workItemId: 'task-1',
+      workItemGeneration,
+      revision: 1,
+      limitMicroUsd: 3_000_000,
+    })
+    // The same change under a key that committed nothing was never saved.
+    expect((await save(change, 'never-saved')).status).toBe(409)
+    expect(writes).toEqual([])
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toEqual(row)
+    expect(await store.getWorkItemCostReadProgress(workspaceId, 'core-team', 'task-1')).toEqual(progress)
+  })
+
+  test('answers a retry with its own save when the Work Item is created again and saved to while the retry runs', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')).status).toBe(200)
+    expect((await save({ expectedRevision: 1, limitMicroUsd: null }, 'lost-removal')).status).toBe(200)
+
+    // While the Work Item is still the one the save was made for, a replay shows the row as it is now.
+    const current = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')
+    expect(current.status).toBe(200)
+    const currentBody: unknown = await current.json()
+    expect(currentBody).toMatchObject({ workItemGeneration, revision: 2, amounts: { effectiveLimitMicroUsd: 5_000_000 } })
+    expect(currentBody).not.toHaveProperty('workItemReplaced')
+
+    // The retry has read the first Work Item when its successor takes the ID and saves its own limit.
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    const successor = { createdAt: workItemCreatedAt, key: 'CORE-2' }
+    let retries = 0
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      retries += 1
+      if (retries === 1) {
+        projectOptions.detailKeys = { 'task-1': 'CORE-2' }
+        await saveLimit(
+          workspaceId, 'core-team', 'task-1',
+          { expectedRevision: 2, expectedWorkItemGeneration: successor, limitMicroUsd: 4_000_000 },
+          'other@example.com', new Date(), 'successor-save', [],
+        )
+      }
+      return saveLimit(...args)
+    }
+    const replayed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')
+    expect(retries).toBe(1)
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 1, limitMicroUsd: 3_000_000,
+    })
+    // A removal is confirmed as one, not as a missing limit.
+    const removal = await save({ expectedRevision: 1, limitMicroUsd: null }, 'lost-removal')
+    expect(await removal.json()).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 2, limitMicroUsd: null,
+    })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: 3, limitMicroUsd: 4_000_000 })
+  })
+
+  test('answers a retry with its own save when the Work Item is deleted without a successor while the retry runs', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')).status).toBe(200)
+    expect((await save({ expectedRevision: 1, limitMicroUsd: 4_000_000 }, 'later-save')).status).toBe(200)
+
+    // The Work Item is deleted once the retry has reached its save, so the read after it fails.
+    let failure = new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
+    let saved = false
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      saved = true
+      return saveLimit(...args)
+    }
+    const base = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...base,
+        /**
+         * Reads the Work Item until the save, and fails after it.
+         *
+         * @param args - Work Item and read options.
+         * @returns The Work Item's detail.
+         */
+        async getTeamIssueDetail(...args) {
+          if (saved) throw failure
+          return base.getTeamIssueDetail(...args)
+        },
+      }),
+    })
+    const replayed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 1, limitMicroUsd: 3_000_000,
+    })
+
+    // Only the missing Work Item is read as deleted. A read that failed otherwise tells nothing about the
+    // save, which has committed, so no failure of it answers as a refusal.
+    for (const [status, code] of [[400, 'ProvisionedThroughputExceededException'], [502, 'DynamoDbUnavailable'], [404, 'TeamNotFound']] as const) {
+      saved = false
+      failure = new ProjectDataError(status, code, 'The read failed.')
+      const unconfirmed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')
+      expect(unconfirmed.status).toBe(503)
+      expect(await unconfirmed.json()).toMatchObject({ code: 'temporarily_unavailable' })
+    }
+  })
+
+  test('answers a committed save whose Work Item could not be read again as unavailable, and replays it for the same key', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    let throttled = false
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      const row = await saveLimit(...args)
+      throttled = true
+      return row
+    }
+    const base = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...base,
+        /**
+         * Reads the Work Item, and fails every read after a save the way a throttled DynamoDB read does.
+         *
+         * @param args - Work Item and read options.
+         * @returns The Work Item's detail.
+         */
+        async getTeamIssueDetail(...args) {
+          if (throttled) throw new ProjectDataError(400, 'ProvisionedThroughputExceededException', 'Rate exceeded.')
+          return base.getTeamIssueDetail(...args)
+        },
+      }),
+    })
+    const body = { expectedRevision: 0, limitMicroUsd: 3_000_000 }
+    const unconfirmed = await save(body, 'throttled')
+    expect(unconfirmed.status).toBe(503)
+    expect(await unconfirmed.json()).toMatchObject({ code: 'temporarily_unavailable' })
+    const committed = await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')
+    expect(committed).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+
+    throttled = false
+    store.saveWorkItemCostLimit = saveLimit
+    const replayed = await save(body, 'throttled')
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', revision: 1, amounts: { workItemLimitMicroUsd: 3_000_000 } })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toEqual(committed)
+  })
+
+  test('answers a save alone when its Work Item is deleted right after the commit, and without amounts when it moves away', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    let deleted = false
+    const base = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...base,
+        /**
+         * Reads the Work Item until it is deleted.
+         *
+         * @param args - Work Item and read options.
+         * @returns The Work Item's detail.
+         */
+        async getTeamIssueDetail(...args) {
+          if (deleted) throw new ProjectDataError(404, 'TeamIssueNotFound', 'Issue was not found.')
+          return base.getTeamIssueDetail(...args)
+        },
+      }),
+    })
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    /**
+     * Saves a limit of $3 for the first Work Item, in Refero, and changes the Work Item once it committed.
+     *
+     * @param expectedRevision - Revision of the limit before the save.
+     * @param change - Deletes, replaces, or moves the Work Item.
+     * @returns The body of the answer.
+     */
+    const saveBefore = async (expectedRevision: number, change: () => void): Promise<unknown> => {
+      deleted = false
+      projectOptions.detailKeys = {}
+      projectOptions.detailAssignedProjectIds = { 'task-1': 'refero' }
+      store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+        const row = await saveLimit(...args)
+        change()
+        return row
+      }
+      const response = await save({ expectedRevision, limitMicroUsd: 3_000_000 }, `save-${expectedRevision}`)
+      expect(response.status).toBe(200)
+      // Nobody saved to the row again, so its revision does not show the change.
+      expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toMatchObject({ revision: expectedRevision + 1 })
+      return await response.json()
+    }
+
+    expect(await saveBefore(0, () => { deleted = true })).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 1, limitMicroUsd: 3_000_000,
+    })
+    expect(await saveBefore(1, () => { projectOptions.detailKeys = { 'task-1': 'CORE-2' } })).toEqual({
+      workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 2, limitMicroUsd: 3_000_000,
+    })
+    // Still the same Work Item, so the save is confirmed, but its amounts are the other Project's by now.
+    expect(await saveBefore(2, () => { projectOptions.detailAssignedProjectIds = { 'task-1': 'secret' } })).toEqual({
+      workItemId: 'task-1', workItemGeneration, revision: 3, limited: false, hasLimit: true, canManage: false,
+    })
+    expect(await saveBefore(3, () => {})).toMatchObject({ revision: 4, canManage: true, amounts: { workItemLimitMicroUsd: 3_000_000 } })
+  })
+
+  test('returns no amount of a Work Item created again between the authorization and the read of the limit', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }]
+    const readLimit = store.getWorkItemCostLimit.bind(store)
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    await saveLimit(
+      workspaceId, 'core-team', 'task-1',
+      { expectedRevision: 0, expectedWorkItemGeneration: workItemGeneration, limitMicroUsd: 3_000_000 },
+      'other@example.com', new Date(), 'successor-save', [],
+    )
+    /** Replaces or moves the Work Item just before the row is read; does nothing until a read sets it. */
+    let change = () => {}
+    /**
+     * Applies the change, and then reads the row, as if the change committed after the authorization.
+     *
+     * @param args - Scope of the row.
+     * @returns The row.
+     */
+    store.getWorkItemCostLimit = async (...args: Parameters<typeof readLimit>) => {
+      change()
+      return await readLimit(...args)
+    }
+    /**
+     * Reads the limit while the Work Item changes from the first one, in Refero, to the given one.
+     *
+     * @param key - Key of the Work Item there is afterwards, or undefined when it is still the first one.
+     * @param projectId - Project it is in.
+     * @returns Status and body of the answer.
+     */
+    const readDuring = async (key: string | undefined, projectId: string) => {
+      projectOptions.detailKeys = {}
+      projectOptions.detailAssignedProjectIds = { 'task-1': 'refero' }
+      change = () => {
+        projectOptions.detailKeys = key === undefined ? {} : { 'task-1': key }
+        projectOptions.detailAssignedProjectIds = { 'task-1': projectId }
+      }
+      const response = await app.request(url, { headers })
+      return { status: response.status, body: await response.text() }
+    }
+
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    const unchanged = await readDuring(undefined, 'refero')
+    expect(unchanged.status).toBe(200)
+    expect(unchanged.body).toContain('"workItemLimitMicroUsd":3000000')
+
+    // The caller manages only the deleted Work Item's Project, and cannot see its successor.
+    const hidden = await readDuring('CORE-2', 'secret')
+    expect(hidden.status).toBe(404)
+    expect(hidden.body).not.toContain('3000000')
+
+    // They may see the successor without managing it, or manage it as well; or the Work Item only moved.
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }, { projectId: 'secret', role: 'viewer' }]
+    for (const [key, projectId] of [['CORE-2', 'secret'], ['CORE-2', 'refero'], [undefined, 'secret']] as const) {
+      const refused = await readDuring(key, projectId)
+      expect(refused.status).toBe(503)
+      expect(refused.body).toContain('temporarily_unavailable')
+      expect(refused.body).not.toContain('3000000')
+    }
+
+    // A viewer sees no amount, but the reached state would compare the deleted one's mark with the successor's limit.
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'viewer' }]
+    const viewed = await readDuring(undefined, 'refero')
+    expect(viewed.status).toBe(200)
+    for (const [key, projectId] of [['CORE-2', 'refero'], [undefined, 'secret']] as const) {
+      const refused = await readDuring(key, projectId)
+      expect(refused.status).toBe(projectId === 'secret' ? 404 : 503)
+      expect(refused.body).not.toContain('"limited"')
+    }
+  })
+
+  test('names an archived Team in the refusal of the read, so the Web does not offer a reload', async () => {
+    await configureLimitedWorkItem(1_000_000, 5_000_000, 'admin')
+    // An archived Team is left out of the active directory, like one that never existed.
+    const read = await app.request('http://localhost/api/teams/archived-team/work-items/task-1/agent-cost-limit', { headers })
+    expect(read.status).toBe(404)
+    expect(await read.json()).toMatchObject({ code: 'TeamNotFound' })
   })
 })

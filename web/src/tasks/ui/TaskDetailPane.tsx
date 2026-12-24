@@ -1882,6 +1882,7 @@ export function TaskDetailPane({
         {accessToken && issue && !isRetainedDetail && softwareFactoryEnabled ? (
           <WorkItemAgentRunsPanelContainer
             accessToken={accessToken}
+            displayedWorkItem={issue}
             key={`${issue.teamId}:${issue.id}:agent-runs`}
             locale={locale}
             teamId={issue.teamId}

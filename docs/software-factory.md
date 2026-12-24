@@ -591,12 +591,24 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   1 セント単位（10,000 の倍数、0.01〜1,000,000 USD）で、ほかの値は `400`（pointer `/limitMicroUsd`）。Team に上限が
   あるときだけ効くので、Team に上限がないときは Work Item の上限の保存を `409`（pointer `/limitMicroUsd`）で断る
   （外す保存は受け付ける）。断るのはまだ commit しうる保存だけで、同じ `Idempotency-Key` ですでに commit した
-  保存の再送は、Team の上限が消えたあとに届いても断らずに受け付け、そのときの行の状態を返す。
+  保存の再送は、Team の上限が消えたあとに届いても断らずに受け付け、そのときの行の状態を返す（Work Item が
+  作り直されたあとの再送は、下のとおり保存の結果を返す）。receipt は Work Item と Team の settings のあとに読むので、
+  再送の処理中に最初の送信が commit し、続けて Team の上限が消えても同じである。
   保存できるのは Workspace 管理者、Team manager（Enterprise の `teams.manage` を含む）、
   Work Item の Project の manager で、判定は Run の費用の閲覧範囲（ADR 0111 の `readAgentRunCostAccess`）と同じ。
   Project のない Work Item は Project の manager では保存できない。
 - 保存は `PUT /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` の body
-  `{ expectedRevision, limitMicroUsd }`（`null` で外して Team の上限に戻す）で、行の `revision` の CAS で守る。
+  `{ expectedRevision, expectedWorkItemGeneration, limitMicroUsd }`（`null` で外して Team の上限に戻す）で、行の
+  `revision` の CAS で守る。`expectedWorkItemGeneration` は `GET` が返した `workItemGeneration`（Work Item の `createdAt` と
+  key）で、`PUT` が読んだ Work Item の世代と違えば、何も書かずに `409` で断る。ただし同じ `Idempotency-Key` で同じ変更
+  （世代を含む）をすでに commit していれば、前任への保存の再送なので、何も書かずにその保存の結果だけを
+  返す（`{ workItemReplaced: true, workItemId, workItemGeneration, revision, limitMicroUsd }`。世代は前任のもので、外した保存の
+  `limitMicroUsd` は `null`。前任の印と費用は、見る権限を確かめていないので返さない）。`PUT` が Work Item を読んだあとに
+  削除されたり作り直されたりしたときも、保存のあとに行の `revision` に関わらず Work Item を強整合で読み直して世代を確かめ、
+  同じ形で返す（Work Item が後継なしで削除されて見つからないときも同じ）。この読み直しがほかの理由で失敗したときは、保存は
+  commit 済みなので、元の status に関わらず `503 temporarily_unavailable` にし、同じ key で再送できる。読み直した Work Item が呼び出した人の管理しない
+  Project へ移っていれば、保存の成功を `amounts` なし・`canManage: false` で返す。上限の行は世代を持たず、同じ ID で
+  作り直しても `revision` が変わらないので、これがないと、削除された Work Item の画面で入れた額が後継に付く。
   印だけの行と行のない Work Item は revision 0。保存は manager の項目（`limitMicroUsd`・`revision`・`updatedAt`・
   `updatedBy`）だけを書き、印には触れない。`Idempotency-Key` 由来の receipt row
   （`work-item-cost-limit-mutation#<key hash>`）、caller の membership と Enterprise 制御の ConditionCheck、Work Item が
@@ -604,14 +616,19 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   ではその Project 行がアーカイブされていないことの ConditionCheck（archive された Team・Project の Work Item には上限を
   保存できないが、Work Item 行も membership も archive を写さないため。行は強整合で読んでから条件にするので、
   この強整合の読み取りより前に確定したアーカイブは、結果整合の認可の読み取りが見落としたものも認可のあとのものも
-  `404` で断り、読み取りのあと commit までに確定したアーカイブは transaction を取り消して `409` になる。その読み取りが
-  throttling・timeout・service の内部エラーで失敗したときは再試行できる `503`（`temporarily_unavailable`）にする。Project のない Work Item は Team 行だけ）、上限を設定する保存では
+  `404` で断り、読み取りのあと commit までに確定したアーカイブは transaction を取り消して `409` になる。`404` の body には
+  `TeamNotFound` か `ProjectNotFound` の code を付け、見られなくなった Work Item の `404` と client が区別できるように
+  する。その読み取りが throttling・timeout・service の内部エラーで失敗したときは再試行できる `503`
+  （`temporarily_unavailable`）にする。Project のない Work Item は Team 行だけ）、上限を設定する保存では
   読んだ Team の Agent settings の revision の ConditionCheck（Work Item の上限は Team の上限があるときだけ効くので、
   読んだあとに Team の上限が消えた保存は効かない上限と receipt を残さずに断る。外す保存には付けない）、
   audit event `work-item-cost-limit.updated`（変更前後の
-  `limitMicroUsd`）を同じ transaction で書く。同じ key と同じ値の再送は今の行を返し、別の値での再利用は `409`。
+  `limitMicroUsd`）を同じ transaction で書く。receipt は世代も持ち、同じ key と同じ値（世代を含む）の再送は
+  今の行（Work Item が作り直されていれば、上のとおり保存の結果）を返し、別の値での再利用は `409`。
   ConditionCheck が落ちたときも `409` で、client は読み直してから保存し直す。
   transaction と receipt の読み取りが一時障害で失敗したときは `503 temporarily_unavailable` で、同じ key で再送できる。
+  ConditionCheck などが落ちても、上限の行か receipt が別の transaction と競合していれば、同じ保存の最初の送信が
+  commit している途中かもしれないので、`409` ではなくこの `503` にする。
   保存のあとは開始前と同じ判定をし、上限を費用以下に下げたときはその場で印を付ける（通知も同じく1回）。この判定に
   失敗しても保存は成功のままで、次の開始・再開・引き継ぎ・report で印を付ける。判定が数えている途中なら、report
   のあとと同じく位置を残すだけで印も通知もなく、保存は成功させて今の印のとおりに `limited` を返す。
@@ -619,8 +636,9 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   動かさずに置き換え、費用もこの Work Item 自身の Run と位置だけを数える。`limitMicroUsd` は世代を持たないので、
   Work Item を同じ ID で作り直しても残る（保存自体は世代の項目を書かない）。
 - `GET` は Work Item を見られる人（Run の一覧と同じく Workspace の guest を含む）に、上限が効いているか（`hasLimit`）、印が効いているか（`limited`）、保存できるか
-  （`canManage`）、保存に使う `revision` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
-  人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額（Team の上限、Work Item の上限、
+  （`canManage`）、保存に使う `revision` と `workItemGeneration` を返す。`canManage` は `PUT` の route と同じく、Enterprise の role が決める
+  人には Work Item の Project（Project のない Work Item では Team）での `work-items.write` も求める。見られない Work Item は `404`。金額を見られない人にも、上限の行を読んだあとで Work Item を強整合で
+  読み直し、世代か Project が認可したときと違えば、後継の上限（と前任の印を後継の上限と比べた到達状態）を前任のものとして返さないよう、再試行できる `503`（`temporarily_unavailable`）で答える（読み直しで見られなくなっていれば `404`）。金額（Team の上限、Work Item の上限、
   実効上限、費用）は `amounts` に入れ、保存できる範囲の人（`readAgentRunCostAccess` で Work Item の Project を
   管理する人）にだけ返す。費用は上限が効いているときだけ読む。表示する費用は上限で読み止めず、判定と同じく
   `work-item-cost-read` 行の位置から続きの page の予算まで読み、進めた位置を判定と同じ規則（15 分前までに終わった
@@ -630,6 +648,86 @@ Work Item 1 件に AI の費用がかかりすぎたら、その Work Item で�
   `true` にして費用が下限であることを返す。表示は印を付けず、通知もしない。`PUT` の応答の費用も同じ読み方で、
   保存のあとの判定が残した位置から読む。`limited` も費用も `GET`・`PUT` が読んだ Work Item の世代（`createdAt` と
   key）だけで決まるので、同じ ID で作り直した Work Item に前任の印も前任の Run の費用も出ない。
+- Web の Work Item ページは、Run 欄の **AI 費用の上限** にこの `GET` を表示する。印が効いていれば誰にでも止まっている
+  ことを示し、金額は `amounts` があるときだけ出す。`spentIsLowerBound` が `true` なら費用を「以上」と出す。
+  `canManage` の人には Work Item の上限の入力と「Team の上限に戻す」（`limitMicroUsd: null`）を出す。Team に上限が
+  ないときは入力を出さず、Team の Agent settings で設定するよう案内する。上限を設定する保存が `409` で断られ、
+  読み直すと Team に上限がなかったときだけ、Team の上限がないことを理由として出す。それ以外の `409`（外す保存を
+  含む）は、編集を始めたときに読んだ上限の revision か Work Item の作成世代、または保存中に呼び出した人の権限・Work Item の Project や
+  作成世代・Work Item の Team や Project のアーカイブ・（上限を設定する保存では）Team の Agent settings の revision の
+  どれかが変わったことを表すので、読み直してから、変わったことを出し確かめて保存し直すよう求める。
+  保存が `404` で断られたときは、code が `TeamNotFound` か `ProjectNotFound` なら Work Item の Team か Project が
+  アーカイブされたことを理由として出し、再読み込みを促さない。読み直しても保存できるようにはならないためで、Project の
+  アーカイブでは、Project を越えて Work Item を見られるシステム管理者には同じ値と `canManage: true` が返り、Team の
+  アーカイブでは、読み取りがシステム管理者を含む全員に `404`（`TeamNotFound`）で断られる。入力した額はそのまま残して、
+  アーカイブから復元されたあとに同じ額で保存し直せるようにする。ほかの `404` は Work Item を見られなくなったことと
+  して扱い、ページの再読み込みを促す。Workspace 管理者や Team・Project の manager の権限は active な Project に
+  限られるので、Project のアーカイブを読み取りが知ったあとの保存は `403` から `not_found` になり、こちらに入る。
+  ただし直前の保存がアーカイブを理由に断られていれば、続く保存と読み直しの `404` も同じアーカイブによるものとして扱う。
+  編集を始めたときの `revision` と `workItemGeneration` は、30 秒ごとの読み直しで値が変わっても入力と一緒に持ち続けて
+  保存に付ける。詳細を表示中の Work Item の `createdAt` と key が `workItemGeneration` と違うあいだは、入力・保存・
+  「Team の上限に戻す」を出さない。止まっていることも費用も上限も、`canManage` でない人を含めて誰にも出さず、代わりに
+  表示していないことを示してページの再読み込みを求める。詳細とこの `GET` は別々に読むので、前任の詳細で後継の状態を
+  前任のものと取り違えたり、後継の上限を編集したりできてしまうためである。下の結果が分からない保存の2つのボタンは出す。
+  保存中とその2つのボタンを出しているあいだは、再読み込みすると保存を確かめられなくなるので、再読み込みは求めない。
+  入力中に `workItemGeneration` が変わり、詳細も後継に替わったときは、入力した額を捨てて表示中の上限からの編集に戻し、
+  捨てたことを知らせる（Team の上限も外されて入力が出ないときも知らせる）。前任の世代を付けた保存は必ず `409` になるためである。
+  読み直しがアーカイブを理由に断られたときは、入力を出している人には再読み込みのボタンを出さず、復元したあとに保存する
+  よう案内する。入力のない人には、復元したあとに再読み込みするよう案内してボタンを残す。ほかの失敗ではボタンを出す。
+  ただし、保存中か結果が分からない保存があって入力を出していないときは、再読み込みすると保存を確かめられなくなるので、
+  再読み込みしないよう伝え、復元したあとに「保存を確かめる」を押すよう案内する（再読み込みのボタンは出さない）。
+  保存の `409` のあとの読み直しがアーカイブ（`TeamNotFound` か `ProjectNotFound`）を理由に断られたときも、保存中に
+  アーカイブされたと分かるので、保存がアーカイブを理由に断られたときと同じ理由を出し、入力した額を残す
+  （送り直しへの `409` のあとだけは、下のとおり別の文を出す）。この読み直しが通り、結果を伝える前の表示の読み直しで
+  初めてアーカイブが分かったときも同じに扱う。
+  ほかの `409` では入力を捨て、読み直した値から編集し直す。アーカイブかどうかは SWR の cache に残った error から推測せず、保存に
+  使った access token で直接呼んだ `GET`、または結果を伝える前に始めた表示の読み直しそのものの失敗の code だけで判定する（読めた値は使わない）。保存中に token が替わると、
+  前の key に古い error が残りうるためである。この `GET` は `403` と、アーカイブを示さない `404` のあとにも呼ぶ。
+  終わるまで保存中のままなので 5 秒で打ち切り、打ち切ったときは、ほかの理由で失敗したときと同じく断られた理由を
+  そのまま使う（結果が分からない保存は持ち続け、下の2つのボタンを押せる）。
+  `PUT` の応答も、この判定の `GET` の結果も、SWR の cache には書かない。遅れて届いた応答が、先に読み直した新しい値を
+  古い値に戻さないためである。どの結果でも、知らせる前に SWR に今の key の読み直しを始めさせる（data を渡さない
+  `mutate()`）。`mutate()` は呼んだ時点で、先に始まっていた読み取りの値を使わないようにする。
+  読み直した状態について述べる結果、つまりアーカイブ以外の `409`、保存のあとに上限が変更されたこと、削除される前の
+  Work Item に保存されたことは、読み直しが成功か失敗で終わってから知らせ、それまでは保存中のままにする。`409` の理由
+  （Team の上限がない・変わった・読み直せなかった）も、この読み直しの結果で選ぶ。ほかの結果（保存できた、アーカイブを
+  含むほかの拒否、下の結果が分からない保存）は、読み直しの終わりを待たずに知らせる。待つあいだに「再読み込み」で
+新しい読み直しが始まったときは、前の読み直しの終わりを待たずに、最後に始めた読み直しの終わりまで待つ。
+  表示用の `GET` は、30 秒ごとの読み直しも含めてどれも 30 秒で打ち切り、読み込みの失敗と同じに扱う。待っている保存は
+  このとき、読み直せなかった結果で終わる。あとに始めた `GET` があるときは、詳細を閉じる前に始めたものも含めて、前の
+  `GET` の失敗を出さずにあとの結果に従う。
+  30 秒は読み取り1回の期限で、保存の待ち全体の上限ではない。読み込みの失敗を示しているあいだは保存中も「再読み込み」を
+  押せるので、押すたびに待ちは最後に始めた読み直しから 30 秒以内へ延び、押し続けるあいだの待ちに上限はない。
+  保存の送信（送り直しを含む）は 30 秒で打ち切り、通信の失敗と同じに扱う。API の Lambda の期限（20 秒）より長いので、
+  遅いだけの応答は打ち切らない。
+  保存が通信の失敗か `5xx` で終わり、結果が分からないときは、request（`expectedRevision` と `expectedWorkItemGeneration` を
+  含む）と `Idempotency-Key` をそのまま持つ。そのあいだは、入力・「上限を保存」・「Team の上限に戻す」の代わりに、
+  保存しようとした内容と次の2つのボタンだけを出す。表示中の上限が変わっても、Team の上限が外されても同じである。
+  「保存を確かめる」は同じ request を同じ key で送る（access token は送るときのものを使う）。最初の送信が届いていなければ、
+  このときに保存される。「確かめずに編集し直す」は request・key・入力を捨て、表示中の状態からの編集に戻る。
+  送り直しに成功の応答か、`409` の拒否が返れば request を捨てる。送り直しへの `409` のあとでも、処理中だった最初の送信は
+  commit しうるので、上の `409` の文（Team の上限がないことを含む）の代わりに、送り直しが
+  断られたことと、最初の保存があとから適用されうることを示し、読み直した上限を確かめてから保存し直すよう求める。
+  そのあとの読み直し（アーカイブかどうかを調べる `GET` か、そのあとの表示用の `GET`）でアーカイブと分かったときは、
+  保存できないことだけを示す上の文の代わりに、送り直しが断られたこと、
+  アーカイブされていること、最初の保存がすでに適用されているか復元のあとに適用されうることを示し、復元したあとに最新の
+  上限を確かめてから保存し直すよう求める。このときは入力した額を残し、入力を出している人にも、上限を読み込めなかったことと
+  再読み込みのボタンを出す（アーカイブで失敗した読み取りは、復元しても自動では読み直さないため）。残した額は編集を始めた
+  ときの `revision` を持つので、最初の保存が適用されていれば、次の保存は一度 `409` で断られ、読み直した値から編集し直す。
+  `403`・`404`（アーカイブされた Team・Project と、
+  後継なしに削除された Work Item を含む）と `400` は server が receipt から答える前に返すので、通信の失敗・`5xx`・`401` と
+  同じく元の保存について何も分からない。`400` は、最初の送信のあとに API を切り戻し、古い版が body の項目を知らないときにも返る。
+  このときは request を持ち続け、結果がまだ分からないことに、確かめられなかった理由
+  （権限・見つからない・アーカイブ・無効な内容）を添えて示す。
+  request と key は開いている画面の Run 欄だけが持つので、画面を閉じるか再読み込みする、または詳細が読み取り専用の
+  表示に変わって Run 欄が消えると、この確認は続けられない。そのときは
+  表示された上限を見て、必要なら編集し直す。保存されたかは、監査ログの `work-item-cost-limit.updated` で確かめられる。
+  画面を開いたままでも、commit した保存が読み直しの一時的な失敗で `503` になり、送り直す前に Work Item が後継なしに
+  削除されるか、送った manager が管理しない Project へ移されると、次の `PUT` は receipt を読む前に Work Item の認可で断られるので、送り直しでは確かめられない。保存と監査ログは
+  残り、監査ログを見られる人だけが確かめられる（ADR 0149）。
+  成功の応答の `revision` が `expectedRevision + 1` でなければ、この保存（外す保存を含む）のあとに上限がまた保存されている。
+  再送の応答は現在の行の状態なので、このときは「保存しました」とせず、保存は済んだがそのあとに上限が変更されたことを示す。
+  `workItemReplaced` の応答では、削除される前の Work Item に保存されたことを示す。
 
 ### Definition of Ready
 
@@ -1018,7 +1116,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs?limit=` | Work Item 詳細に出す新しい順の Run（既定 20 件）と `hasMore`。table key を含む store cursor は返さない。各 Run に閲覧者が解放できるかどうか（`canRelease`）を付ける。 |
 | `POST /api/teams/{teamId}/agent-runs/{runId}/release` | `active` Run の解放。Run を開始した member、Work Item の現在の assignee、または Team manager に限る。解放済みへの再送は現在の Run を返す。 |
 | `GET /api/teams/{teamId}/agent-settings` / `PUT ...` | Agent settings の取得と、Team manager による `revision` CAS 付き更新。保存ごとに `Idempotency-Key` 由来の key の receipt row（`agent-settings-mutation#<key hash>`）を同じ transaction で書き、応答を失った同じ key と同じ値の再送は revision 不一致でも receipt の設定を返す。一度確定した key は、後で別の key の保存があっても、別の値や別の revision で再利用すると `409` にする。 |
-| `GET /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` / `PUT ...` | Work Item ごとの AI 費用上限の取得と、manager による `revision` CAS 付き更新（ADR 0149）。応答は `WorkItemAgentCostLimitResponse`（`workItemId`・`revision`・`limited`・`hasLimit`・`canManage`、費用を見られる人には `amounts`）。保存ごとに `Idempotency-Key` 由来の receipt row（`work-item-cost-limit-mutation#<key hash>`）を同じ transaction で書く。詳細は「Work Item ごとの AI 費用上限」。 |
+| `GET /api/teams/{teamId}/work-items/{workItemId}/agent-cost-limit` / `PUT ...` | Work Item ごとの AI 費用上限の取得と、manager による `revision` CAS 付き更新（ADR 0149）。応答は `WorkItemAgentCostLimitResponse`（`workItemId`・`workItemGeneration`・`revision`・`limited`・`hasLimit`・`canManage`、費用を見られる人には `amounts`）。保存ごとに `Idempotency-Key` 由来の receipt row（`work-item-cost-limit-mutation#<key hash>`）を同じ transaction で書く。詳細は「Work Item ごとの AI 費用上限」。 |
 | `GET /api/teams/{teamId}/projects/{projectId}/agent-policy` / `PUT ...` | Project ごとの agent runtime policy の取得と、Project manager による `revision` CAS 付き更新（ADR 0137）。応答には閲覧者が保存できるかどうか（`canEdit`）を付ける。保存ごとに `Idempotency-Key` 由来の receipt row（`project-agent-policy-mutation#<key hash>`）を同じ transaction で書き、同じ key と同じ値の再送は revision 不一致でも receipt の policy を返す。 |
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatch-options` | Work Item を GitHub Actions の agent に渡せるか（ADR 0147）。Work Item の viewer に `available`、渡せない最初の理由 `blockedReason`、候補の repository を返す。 |
 | `POST /api/teams/{teamId}/work-items/{workItemId}/agent-runs/dispatches` | Work Item の assignee が repository を選んで渡す。body は `repositoryId` と、画面が表示している Work Item の `expectedCreatedAt`・`expectedKey`（key がなければ `null`）、`Idempotency-Key` 必須。画面を開いた後に同じ ID で作り直された Work Item は `409 AgentDispatchWorkItemChanged` で断り、予約しない。応答は `201` の `dispatch` と `actionsUrl`。同じ key の再送は記録済みの dispatch を返し、GitHub に送り直さない。 |
