@@ -921,7 +921,7 @@ identity が残り、deploy 前に rule が止めます。[両方を空にする
 そのため、前の送信元を読んだ `Deploy` の run が手元の deploy の後に反映すると、前の送信元が stack に戻ります。前のアドレスそのものが SES で
 検証済みなら、identity を空にしてあっても、招待とパスワード再設定のメールは前の送信元から送られます。次の順で切り替えます。
 
-1. Actions の `Deploy` に実行中の run がないことを確かめ、承認待ちの run は `Reject` します。4 が終わるまで、`main` への merge と
+1. Actions の `Deploy` に実行中の run がないことを確かめ、承認待ちの run は `Reject` します。3 が終わるまで、`main` への merge と
    `Deploy` の承認と `Run workflow` を止めます。
 2. deploy access stack の `CognitoEmailSender` を新しい値（`disabled` か新しいアドレス）に更新し、
    [公開されない方法](#公開の-log-に出ない値を確かめる)の 1 つ目の出力で、SSM の値が変わったことを確かめます。
