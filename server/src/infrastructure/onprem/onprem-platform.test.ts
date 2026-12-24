@@ -32,7 +32,8 @@ test('refuses another platform, a missing database, and an unknown backend', () 
 })
 
 test.each(Object.keys(secrets))('refuses to start without a usable %s and does not print its value', (name) => {
-  for (const value of [undefined, '', 'too-short', ` ${'x'.repeat(64)}`]) {
+  // Eleven three-byte characters pass a count of bytes, but not the readers that count characters.
+  for (const value of [undefined, '', 'too-short', ` ${'x'.repeat(64)}`, 'あ'.repeat(11)]) {
     const start = () => prepareOnpremPlatform({ ...base, [name]: value })
     expect(start).toThrow(name)
     if (value) expect(start).not.toThrow(value)

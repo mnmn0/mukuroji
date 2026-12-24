@@ -60,10 +60,21 @@ describe('worker schema', () => {
     await assertWorkerSchema(database)
 
     const breaking = { version: 3, compatibleFrom: 3, statements: ['alter table mukuroji_worker_leases drop column note'] }
-    await migrateWorkerSchema(database, [...workerSchemaMigrations, additive, breaking])
+    await migrateWorkerSchema(database, [...workerSchemaMigrations, additive, breaking], true)
     await expect(migrateWorkerSchema(database)).rejects.toThrow(WorkerSchemaError)
     await expect(assertWorkerSchemaCompatible(database)).rejects.toThrow(WorkerSchemaError)
     await expect(assertWorkerSchema(database)).rejects.toThrow('restore the database backup')
+  })
+
+  test('ends support for an older release only when the operator allows it', async () => {
+    const breaking = { version: 2, compatibleFrom: 2, statements: ['alter table mukuroji_worker_leases add column note text'] }
+    const migrations = [...workerSchemaMigrations, breaking]
+    await expect(migrateWorkerSchema(database, migrations)).rejects.toThrow('initialization.allowIncompatibleSchema=true')
+    expect(await assertWorkerSchemaCompatible(database)).toEqual({ version: 1, compatibleFrom: 1 })
+    expect(await migrateWorkerSchema(database, migrations, true)).toEqual([2])
+    // A new installation has no older release to cut off.
+    await database.query('drop table mukuroji_worker_schema, mukuroji_worker_leases, mukuroji_worker_schedule_runs, mukuroji_worker_stream_checkpoints, mukuroji_worker_dead_letters', [])
+    expect(await migrateWorkerSchema(database, migrations)).toEqual([1, 2])
   })
 
   test('a failed migration leaves the earlier version in place', async () => {
@@ -233,10 +244,25 @@ describe('schedule runner', () => {
     const [row] = await database.query('select error from mukuroji_worker_schedule_runs', [])
     expect(String(row?.error)).toStartWith('WorkerTimeoutError')
   })
+
+  test('stops the process after a job that ran too long, even when its result cannot be stored', async () => {
+    const timeouts: string[] = []
+    const process = runner('a', [{
+      name: 'x', everyMinutes: 10_080, timeoutMilliseconds: 200,
+      run: async () => {
+        await database.query('drop table mukuroji_worker_schedule_runs', [])
+        await new Promise(() => undefined)
+      },
+    }], timeouts)
+    await process.tick()
+    await process.drain()
+    expect(timeouts).toEqual(['x'])
+  })
 })
 
 /** In-memory stream whose shards can be closed. */
 class MemoryStream implements StreamSource {
+  /** ARN the checkpoints are stored under. */
   readonly arn = 'arn:stream'
   /** Shards in listing order. */
   readonly shards: (StreamShard & { records: DynamoStreamRecord[], closed: boolean })[] = []
@@ -249,10 +275,23 @@ class MemoryStream implements StreamSource {
     })
   }
 
+  /**
+   * Lists the shards added so far.
+   *
+   * @returns Shards in the order they were added.
+   */
   async listShards() {
     return this.shards
   }
 
+  /**
+   * Reads the records of a shard after a position.
+   *
+   * @param shardId - Shard to read.
+   * @param after - Sequence number of the last record already read, if any.
+   * @param limit - Most records to return.
+   * @returns The next records and whether a closed shard ends with them.
+   */
   async read(shardId: string, after: string | undefined, limit: number): Promise<StreamPage> {
     const shard = this.shards.find((candidate) => candidate.id === shardId)
     if (!shard) throw new Error('unknown shard')
@@ -402,6 +441,20 @@ describe('stream consumer', () => {
       },
     }, async () => (await storedPosition('shard'))?.sequence_number === '1', 'a', stops)
     expect(stops).toEqual(['timeout projection'])
+  })
+
+  test('stops the process after a batch that ran too long, even when the failed try cannot be stored', async () => {
+    const source = new MemoryStream()
+    source.add('shard', ['1'])
+    const stops: string[] = []
+    await consume(source, {
+      timeoutMilliseconds: 200,
+      handle: async () => {
+        await database.query('drop table mukuroji_worker_stream_checkpoints', [])
+        return await new Promise(() => undefined)
+      },
+    }, () => stops.length > 0, 'a', stops)
+    expect(stops[0]).toBe('timeout projection')
   })
 
   test('stops the process when the stream was removed', async () => {

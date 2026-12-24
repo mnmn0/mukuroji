@@ -34,6 +34,11 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   失敗すれば Deployment は変わらず、動いている pod はそのまま残る。
 - worker の schema は前にだけ進める。migration ごとに「そのまま動かせる最も古い版」（`compatible_from`）を記録し、
   それより古い image への rollback は初期化 Job が断る。戻すには backup から PostgreSQL を復元する。
+- `compatible_from` を上げる migration は、`initialization.allowIncompatibleSchema` を付けた更新でだけ適用する。
+  初期化 Job は pod を入れ替える前に schema を確定するので、その間も動いている古い pod と、新しい pod が起動できなかったときの戻し先を失う。
+  Job は Kubernetes API を呼ばず、どの版の pod が動いているかを知らないので、古い pod を止めたかどうかは運用者が確かめ、その1回だけ許可する。
+- 初期化 Job には、API・worker と同じ環境変数と Secret を渡す。Job は必須の秘密の形を pod の入れ替えより前に確かめ、
+  table を作るために application を組み立てるので、どちらにも同じ値が要る。
 - 検証用の依存（Floci と PostgreSQL）は chart に含めず、`helm/verify/` に分ける。起動 script は kind と k3d の context だけを受け付ける。
 
 ## 検討した選択肢
@@ -46,6 +51,9 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
 - **values に秘密の値を書けるようにする**: 手順は短くなるが、release の履歴と利用者の Git に秘密が残る。
 - **migration を pod の起動時に動かす**: hook は要らないが、更新中に新旧の pod が動く順番と rollback の可否を、pod を替える前に確かめられない。
 - **下りの migration を用意する**: rollback のたびにデータを捨てる処理を保つことになり、試されないまま残りやすい。
+- **初期化 Job に渡す秘密を、PostgreSQL と storage の読み取りだけに絞る**: Job が漏らせる範囲は狭まるが、秘密の形の誤りを pod の入れ替えの後でしか見つけられず、
+  table を作る処理も Job から外すことになる。Job は API と同じ image を同じ namespace で動かし、ServiceAccount の token も持たないので、
+  API の pod と信頼の範囲は変わらない。storage の認証情報を役割ごとに分けるかは、Floci を置き換える #948 で決める。
 - **#946〜#948 が終わるまで chart を出さない**: chart・image・worker の lock は置き換え先に関係なく決められ、先に検証できる。
 
 ## 結果

@@ -71,6 +71,20 @@ test('creates tables and then migrates the schema once every check passed', asyn
   expect(calls).toEqual(['tables', 'schema'])
 })
 
+test('ends support for older releases only when the operator set the permission to true', async () => {
+  const permissions: boolean[] = []
+  const recording = steps({
+    migrateSchema: async (allowIncompatible) => {
+      permissions.push(allowIncompatible)
+      return []
+    },
+  })
+  for (const value of [undefined, 'false', '1', ' true ']) {
+    await initializeOnprem({ ...environment, MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA: value }, recording)
+  }
+  expect(permissions).toEqual([false, false, false, true])
+})
+
 test.each([
   ['files', '', 'not set'],
   ['imports', '', 'not set'],

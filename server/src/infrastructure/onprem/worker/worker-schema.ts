@@ -88,14 +88,21 @@ export interface StoredSchemaState {
  * a failed migration leaves nothing behind. A database that a newer release already migrated is left
  * as it is when it still supports this release.
  *
+ * A migration that ends support for an older release is applied only when the operator allows it.
+ * Pods of the release being replaced keep running while it commits, and nothing here can tell
+ * which release they are, so the operator has to stop them first if they are too old.
+ *
  * @param database - PostgreSQL database.
  * @param migrations - Migrations to apply, overridden by tests.
+ * @param allowIncompatible - Whether the operator allowed migrations that end support for older releases.
  * @returns The versions applied by this call.
- * @throws WorkerSchemaError when a newer release made the database unusable for this one.
+ * @throws WorkerSchemaError when a newer release made the database unusable for this one, or a
+ *   migration would end support for an older release without the operator's permission.
  */
 export async function migrateWorkerSchema(
   database: PostgresDatabase,
   migrations: readonly WorkerSchemaMigration[] = workerSchemaMigrations,
+  allowIncompatible = false,
 ): Promise<readonly number[]> {
   return await database.transaction(async (transaction) => {
     await transaction.query(`select pg_advisory_xact_lock(hashtextextended('${SCHEMA_TABLE}', 0))`, [])
@@ -107,6 +114,17 @@ export async function migrateWorkerSchema(
     const stored = await readSchemaState(transaction)
     requireCompatible(stored, latestVersion(migrations))
     const pending = migrations.filter((migration) => migration.version > stored.version)
+    // On an empty database no older release exists.
+    const cutOff = stored.version === 0
+      ? undefined
+      : pending.find((migration) => migration.compatibleFrom > stored.compatibleFrom)
+    if (cutOff && !allowIncompatible) {
+      throw new WorkerSchemaError(
+        `Worker schema migration ${cutOff.version} ends support for releases older than schema version ${cutOff.compatibleFrom}, ` +
+          'and a rollback past it needs the database backup. Stop the API and the worker if such a release still runs, ' +
+          'then upgrade once with initialization.allowIncompatibleSchema=true.',
+      )
+    }
     for (const migration of pending) {
       for (const statement of migration.statements) await transaction.query(statement, [])
       await transaction.query(

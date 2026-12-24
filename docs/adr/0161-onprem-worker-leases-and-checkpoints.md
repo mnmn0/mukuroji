@@ -18,6 +18,7 @@ onprem の worker は複数の pod で動かすので（ADR 0155）、位置を�
 - 取得のたびに lease の番号（token）を上げる。定期処理の記録と stream の checkpoint は、token が自分のもので期限内であることを
   行 lock で確かめた transaction の中だけで書く。遅れて動き出した古い process は、新しい process の位置を上書きできない。
 - lease を失った、または処理が制限時間を超えたら、process を終了する。動いている handler は途中で取り消せないためで、再起動は Kubernetes に任せる。
+  制限時間を超えた結果の保存は 5 秒で打ち切り、保存できなくても終了する。保存できなかった処理は、次の process がもう一度実行する。
 - 定期処理は、実行した時間枠を処理の後に記録する。途中で止まれば次の process が同じ枠を実行する。
   worker が止まっていた間の枠は1つずつ取り戻さず、今の枠を1回だけ実行する。
 - stream は shard の親から順に 10 件ずつ渡し、handler が成功してから checkpoint を進める。
@@ -25,6 +26,7 @@ onprem の worker は複数の pod で動かすので（ADR 0155）、位置を�
 - stream の配送は「少なくとも1回」とする。handler の成功から checkpoint の保存までに止まると同じ record をもう一度渡すので、
   handler は Lambda のときと同じく、同じ event を2回受けても結果が変わらないことを前提にする。
 - SQS の queue は全 pod が読む。同じ message が同時に2つの pod へ渡らないことは、SQS の visibility timeout が受け持つ。
+  runtime control が worker を止めている間は受信しない。受信のたびに受信回数が増え、上限を超えた message は dead letter queue へ移るためである。
 - Bun 1.3 の `SQL` は、1つの client に複数の接続を持たせて同時に使うと、別の query の結果を返す、書き込みが消える、応答が返らない、のいずれかが起きる。
   検証中に lock の取り違えとして見つかり、1.3.10 と 1.3.13 で再現した（1.4.0 では再現しなかった）。
   そのため `createBunPostgresDatabase` は接続1本の client を最大 10 個持ち、1つの client を同時に1つの query または transaction だけに貸す。

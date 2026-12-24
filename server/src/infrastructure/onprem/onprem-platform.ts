@@ -69,8 +69,11 @@ export interface OnpremConfiguration {
   readonly dynamoDbBackend: OnpremDynamoDbBackend
 }
 
-/** Shortest accepted secret in UTF-8 bytes, the strictest limit among the code that reads them. */
-const MINIMUM_SECRET_BYTES = 32
+/**
+ * Shortest accepted secret, in the characters `String.length` counts. The code that reads the
+ * secrets asks for 32 characters or for 32 UTF-8 bytes, and 32 characters are never fewer bytes.
+ */
+const MINIMUM_SECRET_LENGTH = 32
 
 /** What a required secret has to look like. */
 interface RequiredSecret {
@@ -83,7 +86,7 @@ interface RequiredSecret {
 }
 
 /**
- * Describes a secret that may be any text of enough bytes.
+ * Describes a secret that may be any text that is long enough.
  *
  * @param name - Environment variable.
  * @returns The requirement.
@@ -91,8 +94,8 @@ interface RequiredSecret {
 function textSecret(name: string): RequiredSecret {
   return {
     name,
-    form: `at least ${MINIMUM_SECRET_BYTES} bytes without surrounding spaces`,
-    accepts: (value) => value === value.trim() && Buffer.byteLength(value, 'utf8') >= MINIMUM_SECRET_BYTES,
+    form: `at least ${MINIMUM_SECRET_LENGTH} characters without surrounding spaces`,
+    accepts: (value) => value === value.trim() && value.length >= MINIMUM_SECRET_LENGTH,
   }
 }
 

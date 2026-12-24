@@ -24,8 +24,12 @@ export interface OnpremInitializationSteps {
   readonly readTableStream: (tableName: string) => Promise<string | undefined>
   /** Creates the tables that are missing. */
   readonly ensureTables: (input: FlociTablesInput) => Promise<void>
-  /** Brings the worker schema up to date; returns the versions it applied. */
-  readonly migrateSchema: () => Promise<readonly number[]>
+  /**
+   * Brings the worker schema up to date; returns the versions it applied.
+   *
+   * @param allowIncompatible - Whether the operator allowed migrations that end support for older releases.
+   */
+  readonly migrateSchema: (allowIncompatible: boolean) => Promise<readonly number[]>
 }
 
 /**
@@ -94,7 +98,7 @@ export async function initializeOnprem(
     })
   }
 
-  const applied = await steps.migrateSchema()
+  const applied = await steps.migrateSchema(environment.MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA?.trim() === 'true')
   console.info(applied.length > 0 ? `worker schema: applied ${applied.join(', ')}` : 'worker schema: up to date')
 }
 
@@ -157,7 +161,7 @@ export async function runOnpremInitialization(environment: Record<string, string
       const { ensureFlociTables } = await import('./floci-tables')
       await ensureFlociTables(input)
     },
-    migrateSchema: () => migrateWorkerSchema(database),
+    migrateSchema: (allowIncompatible) => migrateWorkerSchema(database, undefined, allowIncompatible),
   })
   await database.close()
   console.info('onprem initialization finished')

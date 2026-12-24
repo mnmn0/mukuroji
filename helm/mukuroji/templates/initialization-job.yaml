@@ -27,6 +27,10 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [/app/onprem-init.js]
           {{- include "mukuroji.serverEnv" . | nindent 10 }}
+          {{- if .Values.initialization.allowIncompatibleSchema }}
+            - name: MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA
+              value: "true"
+          {{- end }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
           securityContext:

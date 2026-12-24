@@ -90,8 +90,12 @@ web:
 initialization:
   activeDeadlineSeconds: 600
   backoffLimit: 3
+  # Lets one upgrade apply a schema change that ends support for older releases. Set it on the command
+  # line of that upgrade only, after stopping the API and the worker if such a release still runs.
+  allowIncompatibleSchema: false
 
-# Additional non-secret environment of the API, the worker, and the initialization Job.
+# Additional non-secret environment of the API, the worker, and the initialization Job. PORT and the
+# names the chart sets from a Secret or fixes for onprem are refused.
 extraEnv: {}
 
 nodeSelector: {}

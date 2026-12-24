@@ -1,8 +1,12 @@
+{{/*
+Base of every resource name. 48 characters leave room for the longest suffix, "-initialization":
+the Job's name is also the value of its pods' job-name label, which holds 63 characters.
+*/}}
 {{- define "mukuroji.fullname" -}}
 {{- if contains .Chart.Name .Release.Name -}}
-{{- .Release.Name | trunc 50 | trimSuffix "-" -}}
+{{- .Release.Name | trunc 48 | trimSuffix "-" -}}
 {{- else -}}
-{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 50 | trimSuffix "-" -}}
+{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 48 | trimSuffix "-" -}}
 {{- end -}}
 {{- end -}}
 
@@ -68,8 +72,22 @@ capabilities:
 Environment of the server image. It is written into each pod instead of a ConfigMap, because the
 initialization hook runs before the chart's own ConfigMaps exist and because a changed value then
 restarts the pods. NODE_ENV is not set to production: production mode refuses the Floci endpoints.
+extraEnv may replace the settings in the dict below, but not PORT, which the probes and the
+Services assume, nor a name the chart sets from a Secret or fixes for onprem.
 */}}
 {{- define "mukuroji.serverEnv" -}}
+{{- $reserved := list
+  "PORT" "MUKUROJI_PLATFORM" "MUKUROJI_ONPREM_DYNAMODB" "MUKUROJI_LOCAL_AWS_RUNTIME" "MUKUROJI_POSTGRES_URL"
+  "MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY" "ENTERPRISE_IDENTITY_TOKEN_HASH_SECRET" "PUBLIC_API_CURSOR_SECRET"
+  "REQUEST_TOKEN_HASH_SECRET" "DEVELOPER_PLATFORM_SECRET_PROTECTOR_KEY" "DOCUMENT_PUBLIC_SHARE_TOKEN_SECRET"
+  "CONNECTOR_SYNC_CURSOR_SIGNING_SECRET" "AI_ASSISTANCE_PROVIDER_CREDENTIAL_LOCAL_KEY"
+  "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY"
+-}}
+{{- range $name := keys .Values.extraEnv | sortAlpha -}}
+{{- if has $name $reserved -}}
+{{- fail (printf "extraEnv must not set %s: the chart sets it itself." $name) -}}
+{{- end -}}
+{{- end -}}
 envFrom:
   - configMapRef:
       name: {{ .Values.floci.existingConfigMap }}

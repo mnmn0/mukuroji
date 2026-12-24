@@ -4,7 +4,7 @@ import type { PostgresDatabase, PostgresQueryable } from '../dynamodb-compat/pos
 import { StreamRemovedError, type StreamSource } from './dynamodb-stream-source'
 import type { HeldWorkerLease, WorkerLeases } from './worker-lease'
 import { describeWorkerError, type WorkerLog } from './worker-log'
-import { WorkerTimeoutError, withWorkTimeout } from './work-timeout'
+import { storeHandlerOutcome, withWorkTimeout } from './work-timeout'
 
 /** Most records one handler call gets, as in the AWS event source mappings. */
 const BATCH_SIZE = 10
@@ -191,8 +191,11 @@ export class StreamConsumer {
       }
       return 'progressed'
     }
-    await this.recordFailure(lease, shardId, checkpoint, page.records, failed, outcome.error)
-    if (outcome.error instanceof WorkerTimeoutError) onTimeout(consumer.name)
+    await storeHandlerOutcome(
+      outcome.error,
+      () => this.recordFailure(lease, shardId, checkpoint, page.records, failed, outcome.error),
+      () => onTimeout(consumer.name),
+    )
     return 'failed'
   }
 

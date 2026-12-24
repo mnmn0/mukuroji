@@ -1,27 +1,50 @@
 import { expect, test } from 'bun:test'
 import { describeAssetCheckFailure, listPageAssets, loadPage, watchPage, type PageLoad } from './check-web-release-assets'
 
+/**
+ * Builds the HTML of one build of the Web app.
+ *
+ * @param build - Build name, part of every versioned file name.
+ * @returns The HTML.
+ */
 const html = (build: string) => `<!doctype html><link rel="icon" href="/favicon.svg">
   <script src="/theme.js"></script><script type="module" crossorigin src="/assets/index-${build}.js"></script>
   <link rel="modulepreload" href="/assets/vendor-${build}.js"><link rel="stylesheet" href="/assets/index-${build}.css">`
 
-/** Answers like the Web app, which sends its security headers with every status. */
+/**
+ * Answers like the Web app, which sends its security headers with every status.
+ *
+ * @param body - Response body.
+ * @param contentType - Media type of the body.
+ * @param status - HTTP status.
+ * @returns The response.
+ */
 function answer(body: string, contentType: string, status = 200) {
   return new Response(body, { status, headers: { 'content-type': contentType, 'content-security-policy': "default-src 'self'" } })
 }
 
-/** Serves one build's HTML with the files of another. */
-function serve(htmlBuild: string, assetBuild: string) {
+/**
+ * Serves one build's HTML with the files of another.
+ *
+ * @param htmlBuild - Build of the HTML.
+ * @param assetBuild - Build whose files exist.
+ * @param mediaTypes - Media type to send for stylesheets and for scripts.
+ * @returns Function that answers one URL.
+ */
+function serve(htmlBuild: string, assetBuild: string, mediaTypes = { css: 'text/css; charset=utf-8', js: 'application/javascript' }) {
   return async (url: string) => {
     const { pathname } = new URL(url)
-    if (pathname === '/') return answer(html(htmlBuild), 'text/html')
+    if (pathname === '/') return answer(html(htmlBuild), 'text/html; charset=utf-8')
     if (pathname !== '/theme.js' && !pathname.includes(`-${assetBuild}.`)) return answer('', 'text/html', 404)
-    return answer('', pathname.endsWith('.css') ? 'text/css' : 'application/javascript')
+    return answer('', pathname.endsWith('.css') ? mediaTypes.css : mediaTypes.js)
   }
 }
 
-test('lists scripts, stylesheets, and preloaded modules only', () => {
-  expect(listPageAssets(html('a'))).toEqual(['/theme.js', '/assets/index-a.js', '/assets/vendor-a.js', '/assets/index-a.css'])
+test('lists scripts, stylesheets, and preloaded modules only, with what each is loaded as', () => {
+  expect(listPageAssets(html('a'))).toEqual([
+    { url: '/theme.js', kind: 'script' }, { url: '/assets/index-a.js', kind: 'script' },
+    { url: '/assets/vendor-a.js', kind: 'script' }, { url: '/assets/index-a.css', kind: 'stylesheet' },
+  ])
 })
 
 test('accepts a page whose files all arrive and reports one whose files belong to another build', async () => {
@@ -36,24 +59,63 @@ test('reports HTML served in place of a file, and a page without files', async (
   expect(await loadPage('http://web', empty)).toMatchObject({ state: 'broken' })
 })
 
-test('tells an outage from a broken page', async () => {
+test('reports a script served as a stylesheet and a stylesheet served as a script', async () => {
+  const scriptAsCss = serve('a', 'a', { css: 'text/css', js: 'text/css' })
+  expect(await loadPage('http://web', scriptAsCss)).toEqual({ state: 'broken', reason: '/theme.js: content type text/css' })
+  const cssAsScript = serve('a', 'a', { css: 'application/javascript', js: 'application/javascript' })
+  expect(await loadPage('http://web', cssAsScript))
+    .toEqual({ state: 'broken', reason: '/assets/index-a.css: content type application/javascript' })
+})
+
+test('tells an outage from a broken page, and from HTML whose files did not arrive', async () => {
   expect(await loadPage('http://web', async () => new Response('', { status: 503 }))).toEqual({ state: 'outage', reason: '/: 503' })
   const ingress = async (url: string) => new URL(url).pathname === '/' ? answer(html('a'), 'text/html') : new Response('404 page not found', { status: 404 })
-  expect(await loadPage('http://web', ingress)).toEqual({ state: 'outage', reason: '/theme.js: 404' })
+  expect(await loadPage('http://web', ingress)).toEqual({ state: 'interrupted', reason: '/theme.js: 404' })
   expect(await loadPage('http://web', () => Promise.reject(new TypeError('refused')))).toEqual({ state: 'outage', reason: '/: TypeError' })
 })
 
-test('summarizes a release change and fails when it was broken or not covered', async () => {
-  const run = async (loads: PageLoad[]) => {
-    const next = loads.values()
-    let left = loads.length
-    return await watchPage(async () => {
-      left -= 1
-      const { value } = next.next()
-      if (!value) throw new Error('No load left.')
-      return value
-    }, () => left === 0)
+/**
+ * Watches a fixed sequence of page loads.
+ *
+ * @param loads - Results to return, in order.
+ * @returns What the watch saw.
+ */
+async function run(loads: PageLoad[]) {
+  const next = loads.values()
+  let left = loads.length
+  return await watchPage(async () => {
+    left -= 1
+    const { value } = next.next()
+    if (!value) throw new Error('No load left.')
+    return value
+  }, () => left === 0)
+}
+
+test('counts files that did not arrive as downtime only when the Web app stopped or changed its build', async () => {
+  const a: PageLoad = { state: 'complete', build: 'a' }
+  const b: PageLoad = { state: 'complete', build: 'b' }
+  const interrupted: PageLoad = { state: 'interrupted', reason: '/assets/index-a.js: 503' }
+  const outage: PageLoad = { state: 'outage', reason: '/: 503' }
+  const changed = await run([a, interrupted, outage, b])
+  expect(changed).toMatchObject({ complete: 2, outages: 1, interrupted: 1, broken: [] })
+  expect(changed.longestOutageMilliseconds).toBeGreaterThan(0)
+  expect((await run([a, interrupted, b])).broken).toEqual([])
+  expect((await run([a, interrupted, outage, a])).broken).toEqual([])
+  expect((await run([interrupted, a])).broken).toEqual([])
+  const served = await run([a, interrupted, a, b])
+  expect(served.broken).toEqual(['/assets/index-a.js: 503, while the Web app kept serving the same build'])
+  expect(describeAssetCheckFailure(served, 2)).toContain('did not serve')
+})
+
+test('refuses a duration that is not a positive number', () => {
+  for (const seconds of ['180s', '0', '-5', 'Infinity']) {
+    const result = Bun.spawnSync([process.execPath, `${import.meta.dir}/check-web-release-assets.ts`, 'http://127.0.0.1:9', '2', seconds])
+    expect(result.exitCode).toBe(2)
+    expect(result.stderr.toString()).toContain('Usage:')
   }
+})
+
+test('summarizes a release change and fails when it was broken or not covered', async () => {
   const changed = await run([
     { state: 'complete', build: 'a' }, { state: 'outage', reason: '/: 503' }, { state: 'complete', build: 'b' },
   ])

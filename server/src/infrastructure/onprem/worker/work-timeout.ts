@@ -31,3 +31,36 @@ export async function withWorkTimeout<T>(milliseconds: number, work: () => Promi
     clearTimeout(timer)
   }
 }
+
+/** Longest wait for storing the outcome of a handler that ran too long, before the process stops anyway. */
+const TIMEOUT_OUTCOME_STORE_MILLISECONDS = 5_000
+
+/**
+ * Stores the outcome of a handler and, after a handler that ran too long, stops the process whether
+ * or not the outcome was stored.
+ *
+ * A handler that ran too long is still running, so stopping it must not depend on the database:
+ * the store gets a limit of its own, and its failure does not skip the stop.
+ *
+ * @param failure - What the handler threw, or `undefined` after success.
+ * @param store - Stores the outcome.
+ * @param stop - Stops the process.
+ * @param storeMilliseconds - Longest wait for the store after a handler that ran too long.
+ * @throws What the store threw, or WorkerTimeoutError when it exceeded its limit and `stop` returned.
+ */
+export async function storeHandlerOutcome(
+  failure: unknown,
+  store: () => Promise<void>,
+  stop: () => void,
+  storeMilliseconds = TIMEOUT_OUTCOME_STORE_MILLISECONDS,
+): Promise<void> {
+  if (!(failure instanceof WorkerTimeoutError)) {
+    await store()
+    return
+  }
+  try {
+    await withWorkTimeout(storeMilliseconds, store)
+  } finally {
+    stop()
+  }
+}

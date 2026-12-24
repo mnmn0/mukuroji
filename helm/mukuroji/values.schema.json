@@ -108,7 +108,8 @@
       "additionalProperties": false,
       "properties": {
         "activeDeadlineSeconds": { "type": "integer", "minimum": 1 },
-        "backoffLimit": { "type": "integer", "minimum": 0 }
+        "backoffLimit": { "type": "integer", "minimum": 0 },
+        "allowIncompatibleSchema": { "type": "boolean" }
       }
     },
     "extraEnv": { "type": "object", "additionalProperties": { "type": "string" } },

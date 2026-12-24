@@ -7,14 +7,52 @@ const ROUND_PAUSE_MILLISECONDS = 100
 /** Fetches one URL. */
 type Send = (url: string) => Promise<Response>
 
+/** Kind of file a page loads, which decides the media type it has to arrive with. */
+type PageAssetKind = 'script' | 'stylesheet'
+
+/** Media type each kind of file has to arrive with. */
+const ASSET_MEDIA_TYPES: Readonly<Record<PageAssetKind, RegExp>> = {
+  script: /^(?:application|text)\/javascript\s*(?:;|$)/u,
+  stylesheet: /^text\/css\s*(?:;|$)/u,
+}
+
+/** One file an HTML page loads. */
+export interface PageAsset {
+  /** Path or URL as the HTML names it. */
+  readonly url: string
+  /** What the browser loads it as. */
+  readonly kind: PageAssetKind
+}
+
 /** Result of loading the page and everything its HTML names. */
 export type PageLoad =
-  /** Every file arrived. `build` identifies the HTML by the files it names. */
-  | { readonly state: 'complete', readonly build: string }
-  /** The Web app did not answer; the Ingress may have answered in its place. */
-  | { readonly state: 'outage', readonly reason: string }
-  /** The Web app answered, but without a file that its own HTML names: two builds are mixed. */
-  | { readonly state: 'broken', readonly reason: string }
+  | {
+      /** Every file arrived. */
+      readonly state: 'complete'
+      /** Identifies the HTML by the files it names. */
+      readonly build: string
+    }
+  | {
+      /** The Web app did not answer; the Ingress may have answered in its place. */
+      readonly state: 'outage'
+      /** Path and status, or error name, of the answer that was missing. */
+      readonly reason: string
+    }
+  | {
+      /** The Web app sent the HTML and then stopped answering before all its files arrived. */
+      readonly state: 'interrupted'
+      /** Path and status, or error name, of the first file that did not arrive. */
+      readonly reason: string
+    }
+  | {
+      /** The Web app answered, but without a file that its own HTML names: two builds are mixed. */
+      readonly state: 'broken'
+      /** Path and what was wrong with its answer. */
+      readonly reason: string
+    }
+
+/** A page load that failed while one file was read. */
+type FailedRead = Extract<PageLoad, { state: 'outage' | 'broken' }>
 
 /** What a run of page loads saw. */
 export interface AssetCheckSummary {
@@ -22,6 +60,8 @@ export interface AssetCheckSummary {
   readonly complete: number
   /** Page loads without an answer. */
   readonly outages: number
+  /** Page loads whose HTML arrived but whose files did not, because the Web app stopped answering. */
+  readonly interrupted: number
   /** Longest time from the first failed page load to the next complete one, in milliseconds. */
   readonly longestOutageMilliseconds: number
   /** Different builds seen. */
@@ -34,18 +74,17 @@ export interface AssetCheckSummary {
  * Lists the scripts, stylesheets, and preloaded modules that an HTML page loads.
  *
  * @param html - HTML of the page.
- * @returns URLs in document order.
+ * @returns Files in document order.
  */
-export function listPageAssets(html: string): string[] {
-  const assets: string[] = []
+export function listPageAssets(html: string): PageAsset[] {
+  const assets: PageAsset[] = []
   new HTMLRewriter()
-    .on('script[src]', { element: (element) => { assets.push(element.getAttribute('src') ?? '') } })
+    .on('script[src]', { element: (element) => { assets.push({ url: element.getAttribute('src') ?? '', kind: 'script' }) } })
     .on('link[href]', {
       element: (element) => {
         const relations = (element.getAttribute('rel') ?? '').toLowerCase().split(/\s+/u)
-        if (relations.includes('stylesheet') || relations.includes('modulepreload')) {
-          assets.push(element.getAttribute('href') ?? '')
-        }
+        const kind = relations.includes('stylesheet') ? 'stylesheet' : relations.includes('modulepreload') ? 'script' : undefined
+        if (kind) assets.push({ url: element.getAttribute('href') ?? '', kind })
       },
     })
     .transform(html)
@@ -67,7 +106,7 @@ export async function loadPage(origin: string, send: Send): Promise<PageLoad> {
    * @param type - Expected media type.
    * @returns The body, or the failed state.
    */
-  async function read(path: string, type: RegExp): Promise<string | Exclude<PageLoad, { state: 'complete' }>> {
+  async function read(path: string, type: RegExp): Promise<string | FailedRead> {
     try {
       const response = await send(new URL(path, origin).href)
       const body = await response.text()
@@ -84,19 +123,25 @@ export async function loadPage(origin: string, send: Send): Promise<PageLoad> {
     }
   }
 
-  const html = await read('/', /^text\/html/u)
+  const html = await read('/', /^text\/html\s*(?:;|$)/u)
   if (typeof html !== 'string') return html
   const assets = listPageAssets(html)
   if (assets.length === 0) return { state: 'broken', reason: '/: the HTML names no script or stylesheet' }
-  const results = await Promise.all(assets.map((path) => read(path, /^(?:application|text)\/javascript|^text\/css/u)))
+  const results = await Promise.all(assets.map(({ url, kind }) => read(url, ASSET_MEDIA_TYPES[kind])))
   const failures = results.filter((result) => typeof result !== 'string')
-  return failures.find((failure) => failure.state === 'broken')
-    ?? failures[0]
-    ?? { state: 'complete', build: assets.join('\n') }
+  const broken = failures.find((failure) => failure.state === 'broken')
+  if (broken) return broken
+  const [unanswered] = failures
+  if (unanswered) return { state: 'interrupted', reason: unanswered.reason }
+  return { state: 'complete', build: assets.map(({ url }) => url).join('\n') }
 }
 
 /**
  * Loads the page repeatedly.
+ *
+ * An interrupted load is part of the allowed downtime when the Web app then stopped answering or came
+ * back as another build. Between two complete loads of one build, with the HTML always served, it
+ * means that a page could not be opened while the Web app was up, so it is reported as broken.
  *
  * @param load - Loads the page once.
  * @param isDone - Returns whether to stop after the current load.
@@ -107,27 +152,42 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
   const broken = new Set<string>()
   let complete = 0
   let outages = 0
+  let interrupted = 0
   let outageStart: number | undefined
   let longestOutageMilliseconds = 0
+  let lastBuild: string | undefined
+  let interruption: string | undefined
+  let stoppedAnswering = false
   do {
     const startedAt = performance.now()
     const result = await load()
     if (result.state === 'outage') {
       outages += 1
-      outageStart ??= startedAt
+      stoppedAnswering = true
     }
+    if (result.state === 'interrupted') {
+      interrupted += 1
+      interruption ??= result.reason
+    }
+    if (result.state === 'outage' || result.state === 'interrupted') outageStart ??= startedAt
     if (outageStart !== undefined) {
       longestOutageMilliseconds = Math.max(longestOutageMilliseconds, Math.round(performance.now() - outageStart))
     }
     if (result.state === 'broken') broken.add(result.reason)
     if (result.state === 'complete') {
+      if (interruption !== undefined && !stoppedAnswering && result.build === lastBuild) {
+        broken.add(`${interruption}, while the Web app kept serving the same build`)
+      }
       complete += 1
       builds.add(result.build)
+      lastBuild = result.build
+      interruption = undefined
+      stoppedAnswering = false
       outageStart = undefined
     }
     if (!isDone()) await Bun.sleep(ROUND_PAUSE_MILLISECONDS)
   } while (!isDone())
-  return { complete, outages, longestOutageMilliseconds, builds: builds.size, broken: [...broken] }
+  return { complete, outages, interrupted, longestOutageMilliseconds, builds: builds.size, broken: [...broken] }
 }
 
 /**
@@ -151,13 +211,17 @@ if (import.meta.main) {
   // Without a duration it stops on SIGTERM or SIGINT.
   const [origin, expected, seconds] = Bun.argv.slice(2)
   const expectedBuilds = Number(expected)
-  if (!origin || !URL.canParse(origin) || !Number.isInteger(expectedBuilds) || expectedBuilds < 1) {
+  const watchSeconds = seconds === undefined ? undefined : Number(seconds)
+  if (
+    !origin || !URL.canParse(origin) || !Number.isInteger(expectedBuilds) || expectedBuilds < 1 ||
+    (watchSeconds !== undefined && !(Number.isFinite(watchSeconds) && watchSeconds > 0))
+  ) {
     console.error('Usage: bun scripts/check-web-release-assets.ts <origin> <expected builds> [seconds]')
     process.exit(2)
   }
   let stopped = false
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { stopped = true })
-  const end = seconds === undefined ? Number.POSITIVE_INFINITY : performance.now() + Number(seconds) * 1_000
+  const end = watchSeconds === undefined ? Number.POSITIVE_INFINITY : performance.now() + watchSeconds * 1_000
   const summary = await watchPage(
     () => loadPage(origin, (url) => fetch(url, {
       cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MILLISECONDS),

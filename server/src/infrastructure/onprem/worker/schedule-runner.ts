@@ -1,7 +1,7 @@
 import type { PostgresDatabase, PostgresQueryable } from '../dynamodb-compat/postgres-store'
 import { describeWorkerError, type WorkerLog } from './worker-log'
 import type { WorkerLeases } from './worker-lease'
-import { WorkerTimeoutError, withWorkTimeout } from './work-timeout'
+import { storeHandlerOutcome, withWorkTimeout } from './work-timeout'
 
 /** One periodic job of the onprem worker. */
 export interface WorkerSchedule {
@@ -116,14 +116,15 @@ export class ScheduleRunner {
         failure = error
       }
       const error = failure === undefined ? null : describeWorkerError(failure)
-      await lease.fenced((transaction) => recordRun(transaction, schedule.name, slot, error))
-      log(error === null ? 'info' : 'error', 'worker.schedule.finished', {
-        job: schedule.name,
-        slot: new Date(slot * 60_000).toISOString(),
-        durationMilliseconds: Math.round(performance.now() - startedAt),
-        ...(error === null ? {} : { error }),
-      })
-      if (failure instanceof WorkerTimeoutError) onTimeout(schedule.name)
+      await storeHandlerOutcome(failure, async () => {
+        await lease.fenced((transaction) => recordRun(transaction, schedule.name, slot, error))
+        log(error === null ? 'info' : 'error', 'worker.schedule.finished', {
+          job: schedule.name,
+          slot: new Date(slot * 60_000).toISOString(),
+          durationMilliseconds: Math.round(performance.now() - startedAt),
+          ...(error === null ? {} : { error }),
+        })
+      }, () => onTimeout(schedule.name))
     })
   }
 }

@@ -32,12 +32,16 @@ chart に含まれず、先に用意するもの:
 image はまだ公開していません。リポジトリの root で作り、クラスタから取得できる registry に置きます。
 
 ```sh
-docker build -f helm/images/server.Dockerfile --build-arg MUKUROJI_APPLICATION_COMMIT_SHA="$(git rev-parse HEAD)" -t registry.example.com/mukuroji/server:<tag> .
-docker build -f helm/images/web.Dockerfile --build-arg MUKUROJI_APPLICATION_COMMIT_SHA="$(git rev-parse HEAD)" -t registry.example.com/mukuroji/web:<tag> .
+[ -z "$(git status --porcelain)" ] &&
+  docker build -f helm/images/server.Dockerfile --build-arg MUKUROJI_APPLICATION_COMMIT_SHA="$(git rev-parse HEAD)" -t registry.example.com/mukuroji/server:<tag> . &&
+  docker build -f helm/images/web.Dockerfile --build-arg MUKUROJI_APPLICATION_COMMIT_SHA="$(git rev-parse HEAD)" -t registry.example.com/mukuroji/web:<tag> .
 ```
 
 `MUKUROJI_APPLICATION_COMMIT_SHA` は必須で、40 桁の commit SHA でないと build が失敗します。Web と `/api/health` がこの値を持ち、
 版が違うときに画面へ通知が出ます。server と web は同じ commit から作ってください。
+
+image には作業ツリーのファイルが入るので、commit していない変更や追跡していないファイルがあると、SHA と中身が合いません。
+最初の行はそれを確かめ、`git status --porcelain` が何か出す間は何も build しません。2つの build の間も作業ツリーを変えないでください。
 
 base image は digest で固定しています。Docker Hub の取得制限に当たる場合は、`BUILD_IMAGE` と `RUNTIME_IMAGE` の build 引数に、
 別の registry にある同じ digest の image を渡せます。
@@ -76,7 +80,39 @@ chart は秘密の値を受け取りません。導入先の namespace に Secre
 暗号化した値を読み直せるように、この Secret も PostgreSQL の backup と一緒に、別の安全な場所へ控えてください。
 中身を変えたときは、API と worker を同時に起動し直します。新旧の値の pod が混ざると、照合に失敗することがあります。
 
-### 3. values を書いて導入する
+### 3. Floci と、その接続先の ConfigMap を用意する
+
+今の段階の API・worker・初期化 Job は、Floci が起動時に作る user pool・queue・table の名前を環境変数で受け取ります。
+chart はこれを `floci.existingConfigMap` に指定した ConfigMap から読むので、導入の前に作ります。
+無いと初期化 Job の pod が起動せず、`kubectl describe pod` に `configmap "mukuroji-floci" not found` と出ます。
+
+kind か k3d のクラスタでは、`helm/verify/up.sh` が Floci・検証用の PostgreSQL・Secret・この ConfigMap をまとめて作ります
+（[使い捨てクラスタで確かめる](#使い捨てクラスタで確かめる)）。ほかのクラスタでは、リポジトリの root で次を実行します。
+Floci は `mukuroji-application` の `audit-pseudonym-key` を読むので、手順 2 の Secret が先に要ります。
+
+```sh
+NS=mukuroji
+kubectl --namespace "$NS" create configmap floci-ready-hooks --from-file=floci/init/ready.d
+kubectl --namespace "$NS" create configmap floci-tables --from-file=floci/init/dynamodb
+kubectl --namespace "$NS" apply --filename helm/verify/dependencies.yaml
+kubectl --namespace "$NS" rollout status deployment/floci --timeout 300s
+kubectl --namespace "$NS" exec deployment/floci -- cat /app/generated/cognito.env /app/generated/services.env > floci-generated.env &&
+  sed -E "s/^([A-Z0-9_]+)='(.*)'\$/\1=\2/" floci-generated.env > mukuroji-floci.env &&
+  cat helm/verify/server-tables.env >> mukuroji-floci.env &&
+  kubectl --namespace "$NS" create configmap mukuroji-floci --from-env-file=mukuroji-floci.env
+```
+
+- `helm/verify/dependencies.yaml` は、Service 名 `floci` の Floci と、検証用の PostgreSQL を起動します。どちらもデータを保存せず、
+  PostgreSQL の password は公開されています。自分の PostgreSQL を使うときは、このファイルから `postgres` の Deployment と Service を除いて適用します。
+- ConfigMap の中身は2種類です。`cognito.env` と `services.env` は Floci の準備が終わると書き出され、user pool と client の ID
+  （`COGNITO_USER_POOL_ID`、`COGNITO_CLIENT_ID`）、Workspace の ID（`MUKUROJI_WORKSPACE_DIRECTORY_ID`）、3つの queue の URL（`*_QUEUE_URL`）、
+  Floci が作る table の名前を持ちます。`helm/verify/server-tables.env` は、初期化 Job が作る table の名前です。
+- `kubectl exec` が失敗したときは、ConfigMap を作らずに止まります。Floci の pod が Ready になってからやり直してください。
+- Floci の pod が入れ替わると user pool と queue が作り直されるので、ConfigMap も作り直します。`kubectl create configmap` の代わりに
+  `kubectl create configmap ... --dry-run=client --output yaml | kubectl apply --filename -` で上書きし、
+  [使い捨てクラスタで確かめる](#使い捨てクラスタで確かめる)と同じ順に `helm upgrade` と API・worker の再起動を行います。
+
+### 4. values を書いて導入する
 
 ```yaml
 image:
@@ -105,7 +141,8 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
   storage 側の CORS で `publicOrigin` を許可してください。
 - storage へは常に path-style の URL で接続します。bucket 名を host に置く形（virtual-hosted-style）だけの storage は使えません。
 - 大きな request を通す場合は、Ingress controller の本文の上限を `ingress.annotations` で上げます。
-- 秘密でない環境変数は `extraEnv` で足せます。
+- 秘密でない環境変数は `extraEnv` で足せます。`PORT` と、chart が Secret から渡す名前や onprem 用に固定する名前（`MUKUROJI_POSTGRES_URL` など）は
+  指定できず、指定すると `extraEnv must not set <名前>` で導入の前に失敗します。
 
 ## 更新
 
@@ -125,6 +162,20 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 
 確認で失敗した場合、schema は変わりません。Job が失敗すれば pod は入れ替わらず、動いている pod はそのまま残ります。
 理由は `kubectl --namespace mukuroji logs job/mukuroji-initialization` で読めます。
+
+古い版との互換を切る schema の変更は、指定がなければ適用しません。Job は schema を、API と worker の pod を入れ替える前に確定します。
+その間も古い pod は動いていて、新しい pod が起動に失敗しても、古い版はその schema では動けず、rollback も断られるためです。
+Job が `ends support for releases older than schema version N` で止まったら、次のどちらかを確かめてから、その1回だけ許可を付けて更新します。
+
+- 動いている版の schema の版が N 以上である。pod は止めなくてよい。一度も rollback していなければ、
+  `select max(version) from mukuroji_worker_schema` の値が動いている版の schema の版です。
+- N より古い版が動いている。先に API と worker を止める（[rollback](#rollback) の手順 1 と同じ command）。
+
+```sh
+helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --set initialization.allowIncompatibleSchema=true --wait --timeout 10m
+```
+
+`values.yaml` には書かないでください。書くと、次の更新でも確かめずに適用します。今の schema は1版だけなので、この確認が働く更新はまだありません。
 Job は、S3 への書き込み権限、storage の CORS、利用者の browser から storage に届くかは確かめません。
 object storage の認証情報には、bucket の versioning の設定を読む権限（AWS の `s3:GetBucketVersioning` に当たるもの）も要ります。
 
@@ -148,6 +199,8 @@ object storage の認証情報には、bucket の versioning の設定を読む�
 
 更新や rollback の間、HTML とその中の全ての script・stylesheet が同じ版でそろうことは、次の script で確かめられます。
 引数の `2` は、版が異なる2つの build を見るまで合格にしないという意味です。止まっていた時間も表示します。
+HTML は届いたのにその中のファイルが届かなかった読み込みは `interrupted` に数えます。その後に Web が止まるか、別の版に替わっていれば、
+更新中の停止として扱います。Web が同じ版の HTML を返し続けているのにファイルが届かなかった場合は、不合格にします。
 
 ```sh
 bun scripts/check-web-release-assets.ts https://mukuroji.example.com 2 180
@@ -204,6 +257,8 @@ Helm の `--timeout` が Job の失敗より先に来ると、release は `pendi
   途中で止まった Automation は、5〜6 分ほど後に続きから実行されます。終わった action は繰り返しません。
 - lock を失う、処理が制限時間を超える、または stream が作り直されると、process は自分で終了し Kubernetes が起動し直します。
 - worker が全て止まっていた間の定期処理は、再開後に1回だけ実行します。
+- 実行を止める設定（`extraEnv` の `MUKUROJI_LOCAL_RUNTIME_CONTROL_MODE` が `disabled` か `read-only`）の間、worker は queue から受信しません。
+  message は queue に残り、設定を戻すと処理されます。受信だけを繰り返して dead letter queue へ移ることはありません。
 
 ### 状態を調べる
 
@@ -239,6 +294,7 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 - tenant の停止・削除などの lifecycle 操作は無効です。
 - Google Calendar と Outlook の接続は、認証情報を暗号化する KMS の鍵が無いので使えません（#948）。
 - Webhook・Connector・外部 AI の認証情報は、KMS ではなく Secret の鍵で暗号化します。鍵の交換に合わせて保存済みの値を暗号化し直す機能はありません（#948）。
+- 初期化 Job は、API と同じ Secret と object storage の認証情報を受け取ります。Job 専用に権限を絞った認証情報は指定できません（理由は ADR 0162）。
 
 まだ確かめていないこと:
 

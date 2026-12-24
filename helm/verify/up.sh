@@ -46,26 +46,12 @@ kube rollout status deployment/postgres --timeout=180s
 kube rollout status deployment/floci --timeout=300s
 
 # Floci's setup writes the user pool, queue URLs, and most table names. The rest are the names the
-# server uses for the tables it creates itself.
+# server uses for the tables it creates itself. A failed read stops here, before the ConfigMap changes.
+generated="$(mktemp)"
 environment="$(mktemp)"
-trap 'rm -f "$environment"' 0
-kube exec deployment/floci -- cat /app/generated/cognito.env /app/generated/services.env |
-  sed -E "s/^([A-Z0-9_]+)='(.*)'\$/\\1=\\2/" >"$environment"
-cat >>"$environment" <<'TABLES'
-AGENT_RUNS_TABLE_NAME=mukuroji-agent-runs-local
-AUTOMATION_TABLE_NAME=mukuroji-automation-local
-CAPACITY_PLANNING_TABLE_NAME=mukuroji-capacity-planning-local
-CUSTOMERS_TABLE_NAME=mukuroji-customers-local
-DOCUMENTS_TABLE_NAME=mukuroji-documents-local
-FILE_PROOFING_TABLE_NAME=mukuroji-file-proofing
-FOCUS_TABLE_NAME=mukuroji-focus-local
-PLANNING_TABLE_NAME=mukuroji-planning-local
-PLANNING_UPDATE_SCHEDULE_INDEX_NAME=UpdateScheduleDueIndex
-PROCESSED_AUDIT_EVENTS_TABLE_NAME=mukuroji-processed-audit-events-local
-PUSH_SUBSCRIPTIONS_TABLE_NAME=mukuroji-push-subscriptions-local
-REQUEST_INTAKE_TABLE_NAME=mukuroji-request-intake-local
-WORK_ITEM_CONFIGURATION_TABLE_NAME=mukuroji-work-item-configuration-local
-INBOX_DIGEST_WORKER_ENABLED=true
-TABLES
+trap 'rm -f "$generated" "$environment"' 0
+kube exec deployment/floci -- cat /app/generated/cognito.env /app/generated/services.env >"$generated"
+sed -E "s/^([A-Z0-9_]+)='(.*)'\$/\\1=\\2/" "$generated" >"$environment"
+cat "$root/helm/verify/server-tables.env" >>"$environment"
 put configmap mukuroji-floci --from-env-file="$environment"
 echo "Verification dependencies are ready in $context/$namespace."

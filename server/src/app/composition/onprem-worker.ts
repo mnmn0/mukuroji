@@ -8,13 +8,15 @@ import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { isSoftwareFactoryDeployed } from '../../infrastructure/config/software-factory'
 import { prepareOnpremPlatform, requireChangeStream } from '../../infrastructure/onprem/onprem-platform'
 import { DynamoDbStreamSource } from '../../infrastructure/onprem/worker/dynamodb-stream-source'
-import { pollQueue, type QueueEvent } from '../../infrastructure/onprem/worker/queue-consumer'
+import { consumeQueue, type QueueEvent } from '../../infrastructure/onprem/worker/queue-consumer'
 import { ScheduleRunner, type WorkerSchedule } from '../../infrastructure/onprem/worker/schedule-runner'
 import { pause, StreamConsumer, type StreamConsumerDefinition } from '../../infrastructure/onprem/worker/stream-consumer'
 import { WorkerLeases } from '../../infrastructure/onprem/worker/worker-lease'
 import { createWorkerLog, describeWorkerError } from '../../infrastructure/onprem/worker/worker-log'
 import { assertWorkerSchema } from '../../infrastructure/onprem/worker/worker-schema'
-import { withWorkTimeout, WorkerTimeoutError } from '../../infrastructure/onprem/worker/work-timeout'
+import { runtimeControlAllowsExecution, type RuntimeControlWorkerSurface } from '../../infrastructure/runtime/runtime-control'
+import { createProductionRuntimeControlProvider } from './runtime-control'
+import { getSafeRuntimeControlSnapshot } from './runtime-control-safety'
 import { createScheduledJobsDispatcher, type ScheduledJob } from './scheduled-jobs'
 
 /** Lifetime of a lease without a renewal, so also the longest wait after a worker is killed. */
@@ -26,19 +28,13 @@ const SCHEDULE_TIMEOUT_MILLISECONDS = 15 * 60_000
 /** Pause between two checks for due periodic jobs. */
 const SCHEDULE_CHECK_MILLISECONDS = 5_000
 
-/** Pause after a queue could not be polled or a message failed. */
-const QUEUE_RETRY_MILLISECONDS = 5_000
-
-/** How long one receive waits for a message. */
-const QUEUE_WAIT_SECONDS = 10
-
 /** Audit entity type of runtime-control switch events, which AWS filters out of the same consumers. */
 const RUNTIME_CONTROL_AUDIT_ENTITY_TYPE = 'runtime-control'
 
 /** One SQS queue the worker consumes. */
 interface WorkerQueue {
-  /** Name used in logs. */
-  readonly name: string
+  /** Name used in logs, which is also the runtime-control surface of the handler. */
+  readonly name: Extract<RuntimeControlWorkerSurface, 'work-item-import' | 'webhook-delivery' | 'connector-sync'>
   /** Environment variable that holds the queue URL. */
   readonly urlVariable: string
   /** Longest time one message may take, the timeout of the AWS Lambda. */
@@ -163,22 +159,19 @@ export async function runOnpremWorker(
    *
    * @param queue - Queue to consume.
    */
-  async function consumeQueue(queue: WorkerQueue): Promise<void> {
-    const url = requireEnvironment(queue.urlVariable)
-    while (!stopping.signal.aborted) {
-      try {
-        await pollQueue(
-          sqs,
-          url,
-          (event) => withWorkTimeout(queue.timeoutMilliseconds, () => queue.handle(event)),
-          QUEUE_WAIT_SECONDS,
-        )
-      } catch (error) {
-        log('error', 'worker.queue.failed', { queue: queue.name, error: describeWorkerError(error) })
-        if (error instanceof WorkerTimeoutError) stopNow('worker.queue.timeout', queue.name)
-        await pause(QUEUE_RETRY_MILLISECONDS, stopping.signal)
-      }
-    }
+  async function consume(queue: WorkerQueue): Promise<void> {
+    const runtimeControl = createProductionRuntimeControlProvider(queue.name)
+    await consumeQueue({
+      client: sqs,
+      name: queue.name,
+      queueUrl: requireEnvironment(queue.urlVariable),
+      timeoutMilliseconds: queue.timeoutMilliseconds,
+      handle: queue.handle,
+      isAllowed: async () => runtimeControlAllowsExecution(await getSafeRuntimeControlSnapshot(runtimeControl)),
+      log,
+      signal: stopping.signal,
+      onTimeout: (name) => stopNow('worker.queue.timeout', name),
+    })
   }
 
   /** Starts due periodic jobs until the worker stops, then waits for the ones in progress. */
@@ -219,7 +212,7 @@ export async function runOnpremWorker(
   log('info', 'worker.started', { schedules: schedules.length, queues: queues.length, streams: streamConsumers.length })
   await Promise.all([
     runSchedules(),
-    ...queues.map(consumeQueue),
+    ...queues.map(consume),
     ...streamConsumers.map((consumer) => new StreamConsumer({
       database, leases, consumer, log,
       source: new DynamoDbStreamSource(streams, auditStreamArn),
