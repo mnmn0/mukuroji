@@ -146,17 +146,24 @@ function toReplacedWorkItemSaveResponse(
  * itself names no creation for the manager's limit (ADR 0149). The caller was already authorized for the
  * save, and nothing of the Work Item read here is returned.
  *
+ * Any failure other than a missing Work Item answers the retryable `503`, whatever its own status: the save
+ * has committed, and a `4xx` would tell the manager that it was refused. The retry replays it from its
+ * receipt. The failure itself is logged, since the error answered no longer names it.
+ *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param generation - Creation the save was made for.
+ * @param correlationId - Correlation ID of the request, logged with a failed read.
  * @returns The Project the Work Item is in now, or undefined when another Work Item holds the ID, or none does.
+ * @throws AgentRunError `temporarily_unavailable` when the Work Item could not be read.
  */
 async function readSavedWorkItemPlacement(
   directoryId: string,
   teamId: string,
   workItemId: string,
   generation: WorkItemGeneration,
+  correlationId: string | undefined,
 ): Promise<{
   /** Project the Work Item is in now, or undefined when it has none. */
   projectId: string | undefined
@@ -171,7 +178,11 @@ async function readSavedWorkItemPlacement(
   } catch (error) {
     // The save has committed, so a Work Item deleted without a successor must not turn it into a 404.
     if (isTeamIssueNotFoundError(error)) return undefined
-    throw error
+    console.error('The Work Item could not be read again after its AI cost limit was saved.', { correlationId, error })
+    throw new AgentRunError(
+      'temporarily_unavailable',
+      'The result of the save cannot be confirmed right now. Retry the request with the same Idempotency-Key.',
+    )
   }
 }
 
@@ -531,7 +542,9 @@ export async function updateWebWorkItemAgentCostLimit(
   // any time for a replay, which commits none of the condition checks. The row's revision does not tell,
   // because a deletion leaves the row as it is and a successor's save only raises the revision. The save is
   // then answered alone, like a retry that arrives later, so the manager learns where it went (ADR 0149).
-  const placement = await readSavedWorkItemPlacement(principal.directoryId, teamId, workItemId, generation)
+  const placement = await readSavedWorkItemPlacement(
+    principal.directoryId, teamId, workItemId, generation, auditContext.correlationId,
+  )
   if (placement === undefined) return toReplacedWorkItemSaveResponse(workItemId, update)
   const managesProject = costAccess.managesProject(placement.projectId)
   return await toWorkItemAgentCostLimitResponse(

@@ -61,6 +61,12 @@ export type WorkItemAgentCostLimitSaveFeedback =
      * Item already has keeps applying; only changing it is refused, until that Team or Project is restored.
      */
     kind: 'scope-archived'
+    /**
+     * Set when the server refused, for its current state, a pending save that was sent again. As with
+     * `resend-conflict`, the first send may have committed since, or may commit once the Team or Project is
+     * restored, so this never means that nothing was saved (ADR 0149).
+     */
+    afterResendConflict?: true
   }
   | {
     /**
@@ -251,7 +257,8 @@ function describesReloadedWorkItemAgentCostLimit(outcome: WorkItemAgentCostLimit
  * resend settles it with a commit or with a refusal made after the server looked for the earlier commit
  * (see {@link settlesResentWorkItemAgentCostLimitSave}); after any other failure the save stays pending,
  * and the feedback tells why it could not be confirmed. A refusal that settles a resend is reported as
- * `resend-conflict`, since the first send may still commit, unless the read after it finds an archive.
+ * `resend-conflict`, or as `scope-archived` with `afterResendConflict` when the read after it finds an
+ * archive, since the first send may still commit in both cases.
  *
  * @param attempt - The save, with the Idempotency-Key its resends share.
  * @param target - Access token, Work Item, and how to read the limit on display again.
@@ -281,10 +288,15 @@ export async function sendWorkItemAgentCostLimitSave(
       (signal) => getWorkItemAgentCostLimit(accessToken, teamId, workItemId, signal),
       refusedForArchive,
     )
-    const feedback: WorkItemAgentCostLimitSaveFeedback = resent && refusal.kind === 'conflict' ? { kind: 'resend-conflict' } : refusal
     // The status decides, not the feedback: a `409` that a read explains with an archive still settles the save.
-    const unsettled = resent ? !settlesResentWorkItemAgentCostLimitSave(error) : shouldRetainAgentSettingsSaveContext(error)
-    result = unsettled ? { feedback, pending: attempt } : { feedback }
+    if (resent && settlesResentWorkItemAgentCostLimitSave(error)) {
+      result = {
+        feedback: refusal.kind === 'scope-archived' ? { ...refusal, afterResendConflict: true } : { kind: 'resend-conflict' },
+      }
+    } else {
+      const unsettled = resent || shouldRetainAgentSettingsSaveContext(error)
+      result = unsettled ? { feedback: refusal, pending: attempt } : { feedback: refusal }
+    }
   }
   // Starting the read already discards any older one still in flight. The query shows a failure of its own.
   const reread = refreshLimit().catch(() => undefined)

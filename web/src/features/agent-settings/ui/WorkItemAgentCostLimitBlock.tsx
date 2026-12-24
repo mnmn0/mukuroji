@@ -12,7 +12,8 @@ export type WorkItemAgentCostLimitBlockProps = {
   /**
    * Why the latest read failed, if it did; shown over values read earlier too. A retry action is offered
    * except when the Team or Project is archived, which no retry can read, and the editor or an unsettled
-   * save is the way on after the restore.
+   * save is the way on after the restore. After a refused resend it is offered then too, since the limit
+   * must be checked before saving again.
    */
   loadFailure?: WorkItemAgentCostLimitLoadFailure
   /** Display locale. */
@@ -134,9 +135,13 @@ export function WorkItemAgentCostLimitBlock({
   const showReset = canReset && !withholdsEditing
   // The typed amount is gone whether or not the Team still sets a limit, without which there is no input.
   const showDraftDiscarded = draftDiscarded && !withholdsEditing && (canInput || (!pending && display?.kind === 'no-team-limit'))
+  // The first send of a refused resend may be applied by now, or after the restore, so the limit has to be
+  // read again before another save. The reload may name an archive that the read before it did not.
+  const resendRefusedWhileArchived = (feedback?.kind === 'scope-archived' && feedback.afterResendConflict === true)
+    || (feedback?.kind === 'resend-conflict' && loadFailure === 'scope-archived' && !workItemReplaced)
   // An archived Team or Project fails every read until it is restored. The editor saves again after the
   // restore without a read, so beside it a retry would only fail; without it, reading again is the way back.
-  const waitsForRestore = loadFailure === 'scope-archived' && (showInput || showReset)
+  const waitsForRestore = loadFailure === 'scope-archived' && (showInput || showReset) && !resendRefusedWhileArchived
   // A save the archive cancelled at commit answers like any other conflict. The reload that follows it
   // usually names the archive, but when that reload fails otherwise, only a later read finds it.
   const refusedForArchive = feedback?.kind === 'scope-archived' || (feedback?.kind === 'conflict' && waitsForRestore)
@@ -177,8 +182,8 @@ export function WorkItemAgentCostLimitBlock({
   ].join(' ')
   const feedbackMessage = !feedback
     ? undefined
-    : pendingMessage ?? (refusedForArchive
-      ? t(feedbackMessageKeys['scope-archived'])
+    : pendingMessage ?? (resendRefusedWhileArchived || refusedForArchive
+      ? t(resendRefusedWhileArchived ? 'agentSettings.workItemCostLimit.resendScopeArchived' : feedbackMessageKeys['scope-archived'])
       : feedback.kind === 'conflict'
         // Once the ID belongs to another Work Item, there is nothing to check and save again here.
         // Until a read after the refusal succeeds, the values shown may predate it.

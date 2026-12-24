@@ -58,6 +58,7 @@ export const agentSettingsMessages = {
   'agentSettings.workItemCostLimit.resendConflict': '読み込んだあとに上限・Work Item・権限などが変わったため、送り直した保存は断られました。ただし、最初に送った保存がこのあと適用されることがあります。最新の値を読み込みました。このあとも 30 秒ごとに読み直すので、少し待って表示中の上限を確かめてから、必要なら保存し直してください。',
   'agentSettings.workItemCostLimit.resendConflictNotReloaded': '読み込んだあとに上限・Work Item・権限などが変わったため、送り直した保存は断られました。ただし、最初に送った保存がこのあと適用されることがあります。最新の値をまだ読み込めていないので、読み込めたら表示中の上限を確かめてから、必要なら保存し直してください。',
   'agentSettings.workItemCostLimit.resendConflictReplaced': '読み込んだあとに Work Item が削除されて作り直されたため、送り直した保存は断られました。',
+  'agentSettings.workItemCostLimit.resendScopeArchived': '送り直した保存は断られました。この Work Item の Project または Team はアーカイブされています。ただし、最初に送った保存がすでに適用されているか、復元したあとに適用されることがあります。アーカイブから復元したあとに最新の上限を確かめてから、必要なら保存し直してください。',
   'agentSettings.workItemCostLimit.teamLimitMissing': 'Team が Work Item ごとの上限を設定していないため、この Work Item だけの上限は保存できません。先に Team のエージェント設定で上限を設定してください。',
   'agentSettings.workItemCostLimit.forbidden': 'この Work Item の AI 費用の上限を変えられるのは、Workspace 管理者、Team の管理者、Work Item の Project の管理者だけです。',
   'agentSettings.workItemCostLimit.notFound': 'この Work Item を読み込めなくなりました。ページを再読み込みしてください。',

@@ -9067,12 +9067,56 @@ describe('Work Item AI cost limit routes (ADR 0149)', () => {
       workItemReplaced: true, workItemId: 'task-1', workItemGeneration, revision: 1, limitMicroUsd: 3_000_000,
     })
 
-    // Only the missing Work Item is read as deleted; a read that failed otherwise tells nothing.
-    for (const [status, code] of [[502, 'DynamoDbUnavailable'], [404, 'TeamNotFound']] as const) {
+    // Only the missing Work Item is read as deleted. A read that failed otherwise tells nothing about the
+    // save, which has committed, so no failure of it answers as a refusal.
+    for (const [status, code] of [[400, 'ProvisionedThroughputExceededException'], [502, 'DynamoDbUnavailable'], [404, 'TeamNotFound']] as const) {
       saved = false
       failure = new ProjectDataError(status, code, 'The read failed.')
-      expect((await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')).status).toBe(status)
+      const unconfirmed = await save({ expectedRevision: 0, limitMicroUsd: 3_000_000 }, 'lost-answer')
+      expect(unconfirmed.status).toBe(503)
+      expect(await unconfirmed.json()).toMatchObject({ code: 'temporarily_unavailable' })
     }
+  })
+
+  test('answers a committed save whose Work Item could not be read again as unavailable, and replays it for the same key', async () => {
+    const { store, projectOptions } = await configureLimitedWorkItem(1_000_000, 5_000_000)
+    projectOptions.projectAccesses = [{ projectId: 'refero', role: 'manager' }]
+    let throttled = false
+    const saveLimit = store.saveWorkItemCostLimit.bind(store)
+    store.saveWorkItemCostLimit = async (...args: Parameters<typeof saveLimit>) => {
+      const row = await saveLimit(...args)
+      throttled = true
+      return row
+    }
+    const base = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...base,
+        /**
+         * Reads the Work Item, and fails every read after a save the way a throttled DynamoDB read does.
+         *
+         * @param args - Work Item and read options.
+         * @returns The Work Item's detail.
+         */
+        async getTeamIssueDetail(...args) {
+          if (throttled) throw new ProjectDataError(400, 'ProvisionedThroughputExceededException', 'Rate exceeded.')
+          return base.getTeamIssueDetail(...args)
+        },
+      }),
+    })
+    const body = { expectedRevision: 0, limitMicroUsd: 3_000_000 }
+    const unconfirmed = await save(body, 'throttled')
+    expect(unconfirmed.status).toBe(503)
+    expect(await unconfirmed.json()).toMatchObject({ code: 'temporarily_unavailable' })
+    const committed = await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')
+    expect(committed).toMatchObject({ revision: 1, limitMicroUsd: 3_000_000 })
+
+    throttled = false
+    store.saveWorkItemCostLimit = saveLimit
+    const replayed = await save(body, 'throttled')
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toMatchObject({ workItemId: 'task-1', revision: 1, amounts: { workItemLimitMicroUsd: 3_000_000 } })
+    expect(await store.getWorkItemCostLimit(workspaceId, 'core-team', 'task-1')).toEqual(committed)
   })
 
   test('answers a save alone when its Work Item is deleted right after the commit, and without amounts when it moves away', async () => {

@@ -363,8 +363,11 @@ describe('Work Item AI cost limit API', () => {
     // A conflict is answered after the receipt was read, so the first send had saved nothing by then.
     installAnswers(conflict, shown)
     expect(await send(true)).toEqual({ feedback: { kind: 'resend-conflict' } })
+    // That stays so when the read finds an archive, which a first send reports as nothing saved.
     installAnswers(conflict, archived)
-    expect(await send(true)).toEqual({ feedback: { kind: 'scope-archived' } })
+    expect(await send(true)).toEqual({ feedback: { kind: 'scope-archived', afterResendConflict: true } })
+    installAnswers(conflict, archived)
+    expect(await send(false)).toEqual({ feedback: { kind: 'scope-archived' } })
   })
 
   test('finds the archive behind a refusal with the token of the save, whatever the display shows', async () => {

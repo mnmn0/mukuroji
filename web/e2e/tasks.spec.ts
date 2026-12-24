@@ -12320,6 +12320,37 @@ test.describe('authenticated task page', () => {
     await expect(input).toHaveValue('60')
   })
 
+  test('Issue #935: 応答を失った保存の送り直しが断られ、アーカイブも分かったら、最初の保存が適用されうることを知らせ、復元後に読み直して示す', async ({ page }) => {
+    const mock = await mockAgentCostLimit(page, { revision: 1, ownLimitMicroUsd: 50_000_000, loseNextSave: 'before' })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await input.fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(costLimit.getByRole('alert')).toContainText('保存の結果を受け取れませんでした。')
+    let archived = true
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (!archived) await route.fallback()
+      else if (route.request().method() === 'PUT') await route.fulfill({ status: 409, json: { code: 'conflict', message: 'The Work Item changed during the save.' } })
+      else await route.fulfill({ status: 404, json: { code: 'TeamNotFound', message: 'Team was not found.' } })
+    })
+    await costLimit.getByRole('button', { name: '保存を確かめる' }).click()
+
+    await expect(costLimit.getByRole('alert').filter({ hasText: '最初に送った保存がすでに適用されているか、復元したあとに適用されることがあります。' })).toBeVisible()
+    await expect(costLimit).not.toContainText('上限を保存できません')
+    await expect(costLimit.getByRole('button', { name: '保存を確かめる' })).toHaveCount(0)
+    await expect(input).toHaveValue('60')
+
+    // The first send commits after the restore, and reading again shows it instead of saving over it.
+    archived = false
+    mock.revision = 2
+    mock.ownLimitMicroUsd = 60_000_000
+    await costLimit.getByRole('button', { name: 'AI 費用の上限を再読み込み' }).click()
+    await expect(costLimit).toContainText('上限 $60.00')
+    await expect(costLimit.getByRole('button', { name: '上限を保存' })).toBeDisabled()
+  })
+
   test('Issue #935: 応答を失った保存は、Team の上限が外されたあとも確かめられる', async ({ page }) => {
     const mock = await mockAgentCostLimit(page, { loseNextSave: 'after' })
     await page.clock.install()

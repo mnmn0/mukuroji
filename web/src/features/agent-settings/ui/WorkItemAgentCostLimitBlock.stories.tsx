@@ -390,6 +390,27 @@ export const ResendConflict: Story = {
   },
 }
 
+/**
+ * A pending save was sent again and refused, and its Team or Project is archived. The limit has to be read
+ * again after the restore, so a retry is offered beside the editor.
+ */
+export const ResendConflictWhileArchived: Story = {
+  args: {
+    canSave: true,
+    display: readWorkItemAgentCostLimitDisplay(workItemAgentCostLimitOwnLimitFixture),
+    draft: '60',
+    feedback: { kind: 'scope-archived', afterResendConflict: true },
+    loadFailure: 'scope-archived',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/The first one may already be applied/)).toBeVisible()
+    await expect(canvas.queryByText(/its limit cannot be saved/)).toBeNull()
+    await expect(canvas.getByRole('button', { name: 'Load the AI cost limit again' })).toBeEnabled()
+    await expect(canvas.getByRole('textbox', { name: 'Limit for this Work Item only (USD)' })).toHaveValue('60')
+  },
+}
+
 /** A save is pending, so the typed amount is held until it completes. */
 export const Saving: Story = {
   args: {

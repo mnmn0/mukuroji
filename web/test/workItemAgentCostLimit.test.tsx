@@ -725,6 +725,27 @@ describe('Work Item AI cost limit block', () => {
     }
   })
 
+  test('says that the first send may be applied when a refused resend finds the archive, and offers to read the limit again', () => {
+    for (const locale of ['ja', 'en'] as const) {
+      const translate = createTranslator(locale)
+      // The read made to explain the refusal finds the archive, or only the reload after it does.
+      for (const feedback of [{ kind: 'scope-archived', afterResendConflict: true }, { kind: 'resend-conflict' }] as const) {
+        const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', feedback, locale, { canSave: true, loadFailure: 'scope-archived' })
+        expect(html).toContain(translate('agentSettings.workItemCostLimit.resendScopeArchived'))
+        expect(html).toContain(translate('agentSettings.workItemCostLimit.loadScopeArchived'))
+        expect(html).toContain(translate('agentSettings.workItemCostLimit.retry'))
+        for (const key of ['scopeArchived', 'loadScopeArchivedEditor', 'resendConflictNotReloaded'] as const) {
+          expect(html).not.toContain(translate(`agentSettings.workItemCostLimit.${key}`))
+        }
+        expect(html).toContain('value="60"')
+      }
+      // Someone who still reads the limit of an archived Project, or reads it after the restore, keeps the warning.
+      const readable = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', { kind: 'scope-archived', afterResendConflict: true }, locale)
+      expect(readable).toContain(translate('agentSettings.workItemCostLimit.resendScopeArchived'))
+      expect(readable).not.toContain(translate('agentSettings.workItemCostLimit.retry'))
+    }
+  })
+
   test('does not ask for a reload, which loses the save, when the archive fails a read before the save is settled', () => {
     const pending = createWorkItemAgentCostLimitChange(60_000_000, { revision: 1, workItemGeneration })
     for (const locale of ['ja', 'en'] as const) {
