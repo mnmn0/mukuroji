@@ -95,7 +95,7 @@ initialization:
   allowIncompatibleSchema: false
 
 # Additional non-secret environment of the API, the worker, and the initialization Job. PORT and the
-# names the chart sets from a Secret or fixes for onprem are refused.
+# names the chart sets itself (from a Secret, fixed for onprem, or from initialization above) are refused.
 extraEnv: {}
 
 nodeSelector: {}

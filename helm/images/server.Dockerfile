@@ -32,7 +32,7 @@ ENV MUKUROJI_APPLICATION_COMMIT_SHA=${MUKUROJI_APPLICATION_COMMIT_SHA}
 WORKDIR /app
 COPY --from=build --chown=0:0 /out/app ./
 COPY --chown=0:0 LICENSE NOTICE server/THIRD_PARTY_NOTICES.md ./licenses/
-# NODE_ENV stays unset: the chart sets it, because production mode refuses the Floci emulator.
+# NODE_ENV stays unset, here and in the chart: production mode refuses the Floci emulator.
 USER 1000:1000
 EXPOSE 3000
 # A dependency looks for an optional package at start; without --no-install, Bun would download it.

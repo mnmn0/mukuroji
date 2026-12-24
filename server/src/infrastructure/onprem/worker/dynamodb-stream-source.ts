@@ -179,6 +179,12 @@ export class DynamoDbStreamSource implements StreamSource {
 function orderParentsFirst(shards: readonly StreamShard[]): readonly StreamShard[] {
   const byId = new Map(shards.map((shard) => [shard.id, shard]))
   const ordered = new Map<string, StreamShard>()
+  /**
+   * Adds a shard after its listed ancestors.
+   *
+   * @param shard - Shard to add.
+   * @param seen - Shards on the way down to this one, which ends a parent cycle.
+   */
   const visit = (shard: StreamShard, seen: ReadonlySet<string>) => {
     if (ordered.has(shard.id) || seen.has(shard.id)) return
     const parent = shard.parentId === undefined ? undefined : byId.get(shard.parentId)

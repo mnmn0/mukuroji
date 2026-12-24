@@ -73,7 +73,8 @@ Environment of the server image. It is written into each pod instead of a Config
 initialization hook runs before the chart's own ConfigMaps exist and because a changed value then
 restarts the pods. NODE_ENV is not set to production: production mode refuses the Floci endpoints.
 extraEnv may replace the settings in the dict below, but not PORT, which the probes and the
-Services assume, nor a name the chart sets from a Secret or fixes for onprem.
+Services assume, nor a name the chart sets from a Secret, fixes for onprem, or sets for one upgrade
+from initialization.allowIncompatibleSchema.
 */}}
 {{- define "mukuroji.serverEnv" -}}
 {{- $reserved := list
@@ -81,7 +82,7 @@ Services assume, nor a name the chart sets from a Secret or fixes for onprem.
   "MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY" "ENTERPRISE_IDENTITY_TOKEN_HASH_SECRET" "PUBLIC_API_CURSOR_SECRET"
   "REQUEST_TOKEN_HASH_SECRET" "DEVELOPER_PLATFORM_SECRET_PROTECTOR_KEY" "DOCUMENT_PUBLIC_SHARE_TOKEN_SECRET"
   "CONNECTOR_SYNC_CURSOR_SIGNING_SECRET" "AI_ASSISTANCE_PROVIDER_CREDENTIAL_LOCAL_KEY"
-  "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY"
+  "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA"
 -}}
 {{- range $name := keys .Values.extraEnv | sortAlpha -}}
 {{- if has $name $reserved -}}

@@ -175,7 +175,7 @@ Job が `ends support for releases older than schema version N` で止まった�
 helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --set initialization.allowIncompatibleSchema=true --wait --timeout 10m
 ```
 
-`values.yaml` には書かないでください。書くと、次の更新でも確かめずに適用します。今の schema は1版だけなので、この確認が働く更新はまだありません。
+`values.yaml` には書かないでください。書くと、次の更新でも確かめずに適用します。同じ理由で、`extraEnv` に `MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA` を書くこともできません。今の schema は1版だけなので、この確認が働く更新はまだありません。
 Job は、S3 への書き込み権限、storage の CORS、利用者の browser から storage に届くかは確かめません。
 object storage の認証情報には、bucket の versioning の設定を読む権限（AWS の `s3:GetBucketVersioning` に当たるもの）も要ります。
 

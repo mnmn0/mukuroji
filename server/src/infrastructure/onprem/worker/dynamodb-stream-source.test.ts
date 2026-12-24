@@ -13,7 +13,12 @@ function sourceAnswering(replies: Reply[]) {
     credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
     requestHandler: {
       /** Answers with the next reply without opening a socket. */
-      async handle(request: { headers: Record<string, string>, body: string }) {
+      async handle(request: {
+        /** AWS JSON protocol headers. */
+        headers: Record<string, string>
+        /** JSON request body. */
+        body: string
+      }) {
         requests.push({ operation: request.headers['x-amz-target']?.split('.').at(-1) ?? '', body: JSON.parse(request.body) })
         const reply = replies.shift()
         if (reply === undefined) throw new Error('unexpected request')
