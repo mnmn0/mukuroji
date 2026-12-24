@@ -304,7 +304,10 @@ aws cloudwatch describe-alarms --region "$AWS_REGION" --alarm-name-prefix Mukuro
   1. 決めた予算の額を change record に控える。額は job の log に出ないので、[公開されない方法](../cdk/README.md#公開の-log-に出ない値を確かめる)で確かめる。
   2. deploy access stack の `MonthlyCostBudgetUsd` を、今月の実績が 80〜100% の間に入る額（実績 ÷ 0.9 が目安。下限は `1`）にして
      `deploy` を実行する。実績が $0.80 以下なら、超えるまで待つ。
-  3. alert メールを受け取る。Budgets の評価は最大 1 日ほど遅れる。2 日待っても届かなければ `未完` と記録し、待つのをやめて 4 へ進む。
+  3. **実績の 80%** の alert メールを受け取る。同じ宛先には予測の 100% の alert も届き得るので、届いたメールの本文で、
+     通知の種類が実績（`ACTUAL`。予測は `FORECASTED`）であることと、閾値が下げた予算の 80% の額であることを確かめる。
+     予測の alert だけなら受信に数えない。照合した種類と閾値は、メールと一緒に change record に残す。
+     Budgets の評価は最大 1 日ほど遅れる。2 日待っても実績の alert が届かなければ `未完` と記録し、待つのをやめて 4 へ進む。
   4. **メールが届いても届かなくても、途中の deploy が失敗しても**、`MonthlyCostBudgetUsd` を控えた額に戻して `deploy` を実行し、`MonthlyCostBudget` の額が戻ったことを確かめる。
      空に戻すと下げた額が残るので、必ず金額を指定する。
      予算の更新が失敗したときは、[調べ方](../cdk/README.md#予算の作成や更新が失敗したとき)に従う。理由は公開の log に出ない。
@@ -335,7 +338,7 @@ aws cloudwatch describe-alarms --region "$AWS_REGION" --alarm-name-prefix Mukuro
 | G-16 | 期限通知の index `WorkItemNotificationDueIndex` と `WorkItemCustomerCompletionPreparationIndex` がある | [#437・#373・#371](https://github.com/mnmn0/mukuroji/issues/636#issuecomment-7082841791) |
 | G-17 | 期限当日・超過の Work Item の通知が 1 時間以内に Inbox に届き、schedule worker の log に page 上限の error がない | [#437・#373・#371](https://github.com/mnmn0/mukuroji/issues/636#issuecomment-7082841791) |
 | G-18 | alarm の SNS 通知メールを、primary と secondary の両方の宛先で実際に受け取る | 本文、決定（2026-12-23） |
-| G-19 | `MonthlyCostBudgetUsd` で指定した額の `MonthlyCostBudget` があり、AWS Budgets の alert メールを実際に受け取る | 本文、[#436](https://github.com/mnmn0/mukuroji/issues/636#issuecomment-7082780666)、決定（2026-12-23） |
+| G-19 | `MonthlyCostBudgetUsd` で指定した額の `MonthlyCostBudget` があり、AWS Budgets の実績の alert メールを実際に受け取る（予測の alert は数えない） | 本文、[#436](https://github.com/mnmn0/mukuroji/issues/636#issuecomment-7082780666)、決定（2026-12-23） |
 | G-20 | DynamoDB の PITR が有効 | 本文 |
 | G-21 | `Retain` の table すべてで `DeletionProtectionEnabled` が `true` | [#437・#373・#371](https://github.com/mnmn0/mukuroji/issues/636#issuecomment-7082841791) |
 | G-22 | stack の Lambda の log group すべてに `retentionInDays`（既定 90）が付いている | 本文、[#437・#373・#371](https://github.com/mnmn0/mukuroji/issues/636#issuecomment-7082841791) |

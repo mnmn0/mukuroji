@@ -910,12 +910,25 @@ aws cloudformation deploy --region "$AWS_REGION" --stack-name MukurojiGitHubDepl
 一度指定した値を空に戻しても、stack の値は変わりません。送信元をなくすときは `disabled`、予算を変えるときは新しい金額を指定します。
 
 手元からの deploy などで stack に `CognitoEmailSesIdentity` を指定してある場合、`CognitoEmailSender` を `disabled` にするだけでは
-identity が残り、deploy 前に rule が止めます。先に[両方を空にする手順](#招待と再設定のメールを-ses-から送る)で戻してください。
+identity が残り、deploy 前に rule が止めます。[両方を空にする手順](#招待と再設定のメールを-ses-から送る)で戻す必要があります。
 
 同じ stack で `CognitoEmailSender` を別のアドレスに変えるときも、前の identity が残り、新しいアドレス自体より優先されます。その identity が
-新しいアドレスを認可しないと、アドレスを検証してあっても deploy が失敗することがあります。先に手元の deploy で、新しい `CognitoEmailSender` と一緒に
+新しいアドレスを認可しないと、アドレスを検証してあっても deploy が失敗することがあります。手元の deploy で、新しい `CognitoEmailSender` と一緒に
 `CognitoEmailSesIdentity` を空にするか（新しいアドレスそのものを検証した場合）、新しいアドレスを認可する identity に変えてください。
 今の identity が新しいアドレスも認可するなら（同じドメインの identity など）、そのままで構いません。`CognitoEmailSesIdentity` を指定したことがない stack には当てはまりません。
+
+上の 2 つは、手元の deploy と deploy access stack の更新の両方が要ります。`deploy` は実行時に SSM の値を読み、読んだ後の変更は反映しません。
+そのため、前の送信元を読んだ `Deploy` の run が手元の deploy の後に反映すると、前の送信元が stack に戻ります。前のアドレスそのものが SES で
+検証済みなら、identity を空にしてあっても、招待とパスワード再設定のメールは前の送信元から送られます。次の順で切り替えます。
+
+1. Actions の `Deploy` に実行中の run がないことを確かめ、承認待ちの run は `Reject` します。4 が終わるまで、`main` への merge と
+   `Deploy` の承認と `Run workflow` を止めます。
+2. deploy access stack の `CognitoEmailSender` を新しい値（`disabled` か新しいアドレス）に更新し、
+   [公開されない方法](#公開の-log-に出ない値を確かめる)の 1 つ目の出力で、SSM の値が変わったことを確かめます。
+3. 手元の deploy で、stack の `CognitoEmailSender` と `CognitoEmailSesIdentity` を上のとおりに変えます。
+4. 2 つ目の出力で stack の 2 つの値を確かめてから `deploy` を実行し、終わった後も同じ値であることを確かめます。
+
+2 を 3 より先にするのは、途中で run が動いても前の送信元を読ませないためです。
 
 #### 公開の log に出ない値を確かめる
 
@@ -928,7 +941,7 @@ aws ssm get-parameters-by-path --region "$AWS_REGION" --path /mukuroji/deploy/co
   --query 'Parameters[].[Name,Value]' --output table
 # stack の今の値
 aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji --output table \
-  --query "Stacks[0].Parameters[?contains(['InitialOwnerEmail','NotificationEmailSender','CognitoEmailSender','MonthlyCostBudgetUsd'], ParameterKey)].[ParameterKey,ParameterValue]"
+  --query "Stacks[0].Parameters[?contains(['InitialOwnerEmail','NotificationEmailSender','CognitoEmailSender','CognitoEmailSesIdentity','MonthlyCostBudgetUsd'], ParameterKey)].[ParameterKey,ParameterValue]"
 ```
 
 予算は、1 つ目の出力に `/mukuroji/deploy/config/monthly-cost-budget-usd` の行があれば指定済み、なければ未指定です。
@@ -1240,6 +1253,8 @@ Cognito の既定の送信機能に戻すときは、`CognitoEmailSender` と `C
 rule が deploy 前に止めます。文面はどちらでも同じです。
 `CognitoEmailSesIdentity` を指定した stack で送信元を別のアドレスに変えるときは、identity も
 [一緒に見直します](#メールの送信元と月額予算の指定)。
+GitHub Actions から deploy する stack では、戻すときも変えるときも、[同じ節の切り替えの順](#メールの送信元と月額予算の指定)に従います。
+手元の deploy だけでは、次の `Deploy` が deploy access stack に残っている送信元を渡し、元に戻ります。
 既存の user pool を渡す場合、stack は user pool のメール設定を変えないため、`CognitoEmailSender` を指定すると
 deploy 前に rule が止めます。既存の user pool では Cognito console の「メッセージング」で SES を設定してください。
 
