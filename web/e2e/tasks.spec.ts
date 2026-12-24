@@ -12346,9 +12346,55 @@ test.describe('authenticated task page', () => {
     archived = false
     mock.revision = 2
     mock.ownLimitMicroUsd = 60_000_000
+    const savesBeforeReload = mock.saves.length
     await costLimit.getByRole('button', { name: 'AI 費用の上限を再読み込み' }).click()
     await expect(costLimit).toContainText('上限 $60.00')
     await expect(costLimit.getByRole('button', { name: '上限を保存' })).toBeDisabled()
+    expect(mock.saves).toHaveLength(savesBeforeReload)
+
+    // The kept amount still belongs to the edit begun at revision 1, so its save cannot overwrite the first
+    // send; the edit after that refusal starts from the limit read again.
+    for (const { expectedRevision, role, message, value } of [
+      { expectedRevision: 1, role: 'alert', message: '最新の値を読み込んだので、確かめてからもう一度保存してください。', value: '60' },
+      { expectedRevision: 2, role: 'status', message: 'AI 費用の上限を保存しました。', value: '70' },
+    ] as const) {
+      await input.fill('70')
+      await costLimit.getByRole('button', { name: '上限を保存' }).click()
+      await expect(costLimit.getByRole(role)).toContainText(message)
+      await expect(input).toHaveValue(value)
+      expect(mock.saves.at(-1)?.body).toEqual({
+        expectedRevision, expectedWorkItemGeneration: agentCostLimitGeneration, limitMicroUsd: 70_000_000,
+      })
+    }
+    expect(mock.saves).toHaveLength(savesBeforeReload + 2)
+  })
+
+  test('Issue #935: 応答を失った保存の送り直しが断られ、表示の読み直しだけでアーカイブと分かっても、入力した額を残す', async ({ page }) => {
+    await mockAgentCostLimit(page, { revision: 1, ownLimitMicroUsd: 50_000_000, loseNextSave: 'before' })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const costLimit = page.getByTestId('work-item-agent-cost-limit')
+    const input = costLimit.getByLabel('この Work Item だけの上限(USD)')
+    await input.fill('60')
+    await costLimit.getByRole('button', { name: '上限を保存' }).click()
+    await expect(costLimit.getByRole('alert')).toContainText('保存の結果を受け取れませんでした。')
+    // The archive commits after the read that looks for it, so only the reload of the display finds it.
+    let reads = 0
+    await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
+      if (route.request().method() === 'PUT') {
+        await route.fulfill({ status: 409, json: { code: 'conflict', message: 'The Work Item changed during the save.' } })
+        return
+      }
+      reads += 1
+      if (reads === 1) await route.fallback()
+      else await route.fulfill({ status: 404, json: { code: 'TeamNotFound', message: 'Team was not found.' } })
+    })
+    await costLimit.getByRole('button', { name: '保存を確かめる' }).click()
+
+    await expect(costLimit.getByRole('alert').filter({ hasText: '最初に送った保存がすでに適用されているか、復元したあとに適用されることがあります。' })).toBeVisible()
+    expect(reads).toBe(2)
+    await expect(costLimit.getByRole('button', { name: '保存を確かめる' })).toHaveCount(0)
+    await expect(input).toHaveValue('60')
   })
 
   test('Issue #935: 応答を失った保存は、Team の上限が外されたあとも確かめられる', async ({ page }) => {

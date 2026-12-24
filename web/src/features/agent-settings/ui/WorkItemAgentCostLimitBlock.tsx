@@ -136,7 +136,7 @@ export function WorkItemAgentCostLimitBlock({
   // The typed amount is gone whether or not the Team still sets a limit, without which there is no input.
   const showDraftDiscarded = draftDiscarded && !withholdsEditing && (canInput || (!pending && display?.kind === 'no-team-limit'))
   // The first send of a refused resend may be applied by now, or after the restore, so the limit has to be
-  // read again before another save. The reload may name an archive that the read before it did not.
+  // read again before another save. A later read may name an archive that those made by the save did not.
   const resendRefusedWhileArchived = (feedback?.kind === 'scope-archived' && feedback.afterResendConflict === true)
     || (feedback?.kind === 'resend-conflict' && loadFailure === 'scope-archived' && !workItemReplaced)
   // An archived Team or Project fails every read until it is restored. The editor saves again after the

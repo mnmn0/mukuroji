@@ -102,7 +102,8 @@ export function WorkItemAgentCostLimitContainer({
         finish(saving.save(createWorkItemAgentCostLimitChange(null, base)))
       }}
       onRetry={() => {
-        void query.refresh()
+        // The query shows a failure of its own.
+        query.refresh().catch(() => undefined)
       }}
       onSave={() => {
         if (!request) return

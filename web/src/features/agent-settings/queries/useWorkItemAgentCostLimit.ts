@@ -51,12 +51,12 @@ export function readWorkItemAgentCostLimitLoadFailure(
 }
 
 /**
- * Reads the limit on display again and resolves once the result, or its failure, is shown. The call itself
- * starts the read and makes the query ignore the limit any older read still in flight returns, so a caller
+ * Reads the limit on display again. It resolves once the result is shown, and rejects once a failure is.
+ * The call itself starts the read and makes the query ignore the limit any older read still in flight returns, so a caller
  * waits for it only to speak of what it found: SWR's `mutate()` without data drops the marker of the older read and sets the new
  * one before it returns. A failure of the older read does not show either
- * (see {@link readLatestWorkItemAgentCostLimit}). When a later call replaces the read, such as the retry offered beside that failure, this one resolves with the
- * latest read instead of its own. A save never passes a state here: only the query knows which of its
+ * (see {@link readLatestWorkItemAgentCostLimit}). When a later call replaces the read, such as the retry offered beside that failure, this one settles as the
+ * latest read does instead of as its own. A save never passes a state here: only the query knows which of its
  * reads is the latest, so an answer that arrives late could otherwise replace a newer one.
  */
 export type RefreshWorkItemAgentCostLimit = () => Promise<unknown>
@@ -157,6 +157,55 @@ export function readLatestWorkItemAgentCostLimit(
   return settled
 }
 
+/** The fetcher of one query, and the start of a refresh that settles as the read it made does. */
+type WorkItemAgentCostLimitDisplayReads = {
+  /** Reads the limit for the query, as {@link readLatestWorkItemAgentCostLimit} does. */
+  read: typeof readLatestWorkItemAgentCostLimit
+  /**
+   * Starts a read through the query. It ends once the result is on display, and rejects when the read failed.
+   *
+   * @param revalidate - Makes the query call `read` before it returns, and resolves once the result is shown.
+   */
+  start: (revalidate: () => Promise<unknown>) => Promise<unknown>
+}
+
+/**
+ * Lets a refresh tell why its read failed. SWR's `mutate()` resolves with the older state when the read
+ * fails, so the failure is taken from the read itself, which SWR starts before `mutate()` returns.
+ *
+ * @returns The fetcher and the start of a refresh, which belong to the same query.
+ */
+export function createWorkItemAgentCostLimitDisplayReads(): WorkItemAgentCostLimitDisplayReads {
+  let started: Promise<WorkItemAgentCostLimitResponse> | undefined
+  return {
+    /**
+     * Reads the limit and keeps the read for the refresh that caused it.
+     *
+     * @param accessToken - Session access token.
+     * @param teamId - Team that owns the Work Item.
+     * @param workItemId - Work Item ID.
+     * @returns The limit as this read, or the later one that replaced it, found it.
+     */
+    read: (accessToken, teamId, workItemId) => {
+      started = readLatestWorkItemAgentCostLimit(accessToken, teamId, workItemId)
+      return started
+    },
+    /**
+     * Starts a read through the query and settles as that read does, once the result is on display.
+     *
+     * @param revalidate - Makes the query read again.
+     * @returns The limit read, or undefined when the query started no read.
+     */
+    start: async (revalidate) => {
+      started = undefined
+      const shown = revalidate()
+      const read = started
+      await shown
+      return read
+    },
+  }
+}
+
 /** The Work Item's AI cost limit as last read, and how to read it again. */
 export type WorkItemAgentCostLimitQuery = {
   /** State of the latest successful read, or undefined before one. */
@@ -181,12 +230,13 @@ export function useWorkItemAgentCostLimit(
   teamId: string,
   workItemId: string,
 ): WorkItemAgentCostLimitQuery {
+  const [reads] = useState(createWorkItemAgentCostLimitDisplayReads)
   const { data, error, mutate } = useSWR(
     accessToken ? (['work-item-agent-cost-limit', accessToken, teamId, workItemId] as const) : null,
-    ([, token, currentTeamId, currentWorkItemId]) => readLatestWorkItemAgentCostLimit(token, currentTeamId, currentWorkItemId),
+    ([, token, currentTeamId, currentWorkItemId]) => reads.read(token, currentTeamId, currentWorkItemId),
     workItemAgentCostLimitQueryConfig,
   )
   // SWR keeps one `mutate` for the life of the component and points it at the current key.
-  const [refresh] = useState(() => createLatestWorkItemAgentCostLimitRefresh(() => mutate()))
+  const [refresh] = useState(() => createLatestWorkItemAgentCostLimitRefresh(() => reads.start(() => mutate())))
   return { data, error, refresh }
 }

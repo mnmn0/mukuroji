@@ -728,7 +728,7 @@ describe('Work Item AI cost limit block', () => {
   test('says that the first send may be applied when a refused resend finds the archive, and offers to read the limit again', () => {
     for (const locale of ['ja', 'en'] as const) {
       const translate = createTranslator(locale)
-      // The read made to explain the refusal finds the archive, or only the reload after it does.
+      // A read made by the save finds the archive, or only a later one does.
       for (const feedback of [{ kind: 'scope-archived', afterResendConflict: true }, { kind: 'resend-conflict' }] as const) {
         const html = renderBlock(workItemAgentCostLimitOwnLimitFixture, '60', feedback, locale, { canSave: true, loadFailure: 'scope-archived' })
         expect(html).toContain(translate('agentSettings.workItemCostLimit.resendScopeArchived'))

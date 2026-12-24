@@ -19,6 +19,7 @@ import {
   readWorkItemAgentCostLimitSaveFailure,
   sendWorkItemAgentCostLimitSave,
 } from '../src/features/agent-settings/mutations/useSaveWorkItemAgentCostLimit'
+import { createWorkItemAgentCostLimitDisplayReads } from '../src/features/agent-settings/queries/useWorkItemAgentCostLimit'
 
 const originalFetch = globalThis.fetch
 /** Creation of the Work Item the saves below were started from. */
@@ -368,6 +369,40 @@ describe('Work Item AI cost limit API', () => {
     expect(await send(true)).toEqual({ feedback: { kind: 'scope-archived', afterResendConflict: true } })
     installAnswers(conflict, archived)
     expect(await send(false)).toEqual({ feedback: { kind: 'scope-archived' } })
+  })
+
+  test('keeps the typed amount when only the reload of the display finds the archive behind a refusal', async () => {
+    const attempt = {
+      request: { expectedRevision: 1, expectedWorkItemGeneration, limitMicroUsd: 60_000_000 },
+      context: mutationContext,
+    }
+    for (const { code, status, resent, expected, kept } of [
+      { code: 'TeamNotFound', status: 404, resent: true, expected: { kind: 'scope-archived', afterResendConflict: true }, kept: true },
+      { code: 'ProjectNotFound', status: 404, resent: true, expected: { kind: 'scope-archived', afterResendConflict: true }, kept: true },
+      { code: 'not_found', status: 404, resent: true, expected: { kind: 'resend-conflict' }, kept: false },
+      { code: 'temporarily_unavailable', status: 503, resent: true, expected: { kind: 'resend-conflict' }, kept: false },
+      { code: 'TeamNotFound', status: 404, resent: false, expected: { kind: 'scope-archived' }, kept: true },
+      { code: 'ProjectNotFound', status: 404, resent: false, expected: { kind: 'scope-archived' }, kept: true },
+      { code: 'temporarily_unavailable', status: 503, resent: false, expected: { kind: 'conflict', setsLimit: true }, kept: false },
+    ] as const) {
+      // The read that looks for an archive still succeeds; the archive commits before the reload.
+      const requests = installAnswers(
+        [{ code: 'conflict', message: 'The Work Item changed during the save.' }, 409],
+        [workItemAgentCostLimitOwnLimitFixture, 200],
+        [{ code, message: 'The read failed.' }, status],
+      )
+      const reads = createWorkItemAgentCostLimitDisplayReads()
+      const result = await sendWorkItemAgentCostLimitSave(attempt, {
+        accessToken: 'token',
+        /** Reads the display again; like SWR, the query itself resolves although its read failed. */
+        refreshLimit: () => reads.start(() => reads.read('token', 'team-platform', 'work-item-42').catch(() => undefined)),
+        teamId: 'team-platform',
+        workItemId: 'work-item-42',
+      }, { refusedForArchive: false, resent })
+      expect(result).toEqual({ feedback: expected })
+      expect(keepsWorkItemAgentCostLimitDraft(result.feedback)).toBe(kept)
+      expect(requests).toHaveLength(3)
+    }
   })
 
   test('finds the archive behind a refusal with the token of the save, whatever the display shows', async () => {

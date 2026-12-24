@@ -257,8 +257,10 @@ function describesReloadedWorkItemAgentCostLimit(outcome: WorkItemAgentCostLimit
  * resend settles it with a commit or with a refusal made after the server looked for the earlier commit
  * (see {@link settlesResentWorkItemAgentCostLimitSave}); after any other failure the save stays pending,
  * and the feedback tells why it could not be confirmed. A refusal that settles a resend is reported as
- * `resend-conflict`, or as `scope-archived` with `afterResendConflict` when the read after it finds an
- * archive, since the first send may still commit in both cases.
+ * `resend-conflict`, or as `scope-archived` with `afterResendConflict` when a read after it finds an
+ * archive, since the first send may still commit in both cases. A `409` to a first send is reported as
+ * `scope-archived` when a read after it finds an archive. The archive may commit only after the read that
+ * looks for it, so the new read of the limit on display, which these outcomes wait for, counts too.
  *
  * @param attempt - The save, with the Idempotency-Key its resends share.
  * @param target - Access token, Work Item, and how to read the limit on display again.
@@ -299,8 +301,13 @@ export async function sendWorkItemAgentCostLimitSave(
     }
   }
   // Starting the read already discards any older one still in flight. The query shows a failure of its own.
-  const reread = refreshLimit().catch(() => undefined)
-  if (describesReloadedWorkItemAgentCostLimit(result.feedback)) await reread
+  const rereadFindsArchive = refreshLimit().then(() => false, (error: unknown) => isArchivedScopeError(error, refusedForArchive))
+  if (!describesReloadedWorkItemAgentCostLimit(result.feedback)) return result
+  const archived = await rereadFindsArchive
+  if (!archived) return result
+  // A refusal is explained by the archive the reread found, like one the read after the refusal found.
+  if (result.feedback.kind === 'resend-conflict') return { feedback: { kind: 'scope-archived', afterResendConflict: true } }
+  if (result.feedback.kind === 'conflict') return { feedback: { kind: 'scope-archived' } }
   return result
 }
 
