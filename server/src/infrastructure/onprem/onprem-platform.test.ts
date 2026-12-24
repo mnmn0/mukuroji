@@ -13,13 +13,15 @@ const secrets = {
   PUBLIC_API_CURSOR_SECRET: 'p'.repeat(32),
   REQUEST_TOKEN_HASH_SECRET: 'r'.repeat(32),
 }
-const base = { MUKUROJI_PLATFORM: 'onprem', MUKUROJI_POSTGRES_URL: 'postgres://db/mukuroji', ...secrets }
+const storage = { AWS_ACCESS_KEY_ID: 'storage-key', AWS_SECRET_ACCESS_KEY: 'storage-secret' }
+const base = { MUKUROJI_PLATFORM: 'onprem', MUKUROJI_POSTGRES_URL: 'postgres://db/mukuroji', ...secrets, ...storage }
 
 afterEach(() => registerOnpremAwsSdkClientSettings(S3Client, {}))
 
 test('uses the compatibility layer unless configured otherwise', () => {
   expect(readOnpremConfiguration(base)).toEqual({
     databaseUrl: 'postgres://db/mukuroji', dynamoDbBackend: 'postgres',
+    objectStorageCredentials: { accessKeyId: 'storage-key', secretAccessKey: 'storage-secret' },
   })
   expect(readOnpremConfiguration({ ...base, MUKUROJI_ONPREM_DYNAMODB: 'floci' }))
     .toMatchObject({ dynamoDbBackend: 'floci' })
@@ -40,17 +42,28 @@ test.each(Object.keys(secrets))('refuses to start without a usable %s and does n
   }
 })
 
-test('makes every S3 client of a prepared process use path-style URLs', () => {
-  // A process can be prepared only once, so this runs in its own.
+test.each(Object.keys(storage))('refuses to start without the object storage credential %s', (name) => {
+  for (const value of [undefined, '', ' ']) {
+    expect(() => prepareOnpremPlatform({ ...base, [name]: value })).toThrow('AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY')
+  }
+})
+
+test('makes every S3 client of a prepared process use path-style URLs and the object storage credentials', () => {
+  // A process can be prepared only once, so this runs in its own. The client is built the way
+  // Request Intake builds its own, with development credentials for a custom endpoint.
   const script = `
     const { S3Client } = await import('@aws-sdk/client-s3')
     const { prepareOnpremPlatform } = await import('./onprem-platform')
     const { createAwsSdkClient } = await import('../aws/aws-sdk-client')
     prepareOnpremPlatform(process.env)
-    console.log(createAwsSdkClient(S3Client, { region: 'us-east-1' }).config.forcePathStyle)
+    const client = createAwsSdkClient(S3Client, {
+      region: 'us-east-1', endpoint: 'http://storage:9000', credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
+    })
+    const { accessKeyId, secretAccessKey } = await client.config.credentials()
+    console.log([client.config.forcePathStyle, accessKeyId, secretAccessKey].join(' '))
     process.exit(0)`
   const result = Bun.spawnSync([process.execPath, '-e', script], { cwd: import.meta.dir, env: { ...process.env, ...base } })
-  expect(result.stdout.toString().trim()).toBe('true')
+  expect(result.stdout.toString().trim()).toBe('true storage-key storage-secret')
 })
 
 test('adds registered settings to the clients of that class only after registration', () => {

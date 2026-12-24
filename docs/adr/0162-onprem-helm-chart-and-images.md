@@ -26,6 +26,8 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   aws とローカル開発の動きは変えない。KMS の鍵しか受け付けない Google Calendar の接続は、onprem では使えないままにする。
 - S3 は path-style だけに対応する。browser に渡す署名付き URL は接続先を指定すると常に path-style になり、
   Web の CSP も接続先の host だけを許すためである。
+- object storage の認証情報は必須にし、onprem の入口が全ての S3 client に渡す。依頼フォームの添付の client は、
+  接続先を指定すると開発用の固定の認証情報を使うので、そのままでは認証のある storage に断られるためである。
 - `/api` は API へ、それ以外は Web へ、同じ host の Ingress で振り分ける。Web の応答 header は CloudFront と同じ内容を nginx が付ける。
   API の応答 header は、aws では CloudFront が付けるので、onprem の入口だけが付ける。
 - `MUKUROJI_ONPREM_DYNAMODB` で DynamoDB の接続先を `postgres`（互換層）と `floci` から選ぶ。worker の lock と checkpoint は常に PostgreSQL に置く。

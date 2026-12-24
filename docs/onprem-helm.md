@@ -60,7 +60,7 @@ chart は秘密の値を受け取りません。導入先の namespace に Secre
 
 - Secret に key が無いと、Kubernetes が pod を起動せず、`kubectl describe pod` に足りない key の名前が出ます。
 - 値が短い、または形が違うと、初期化 Job・API・worker は `Required onprem secrets are missing or malformed` と
-  環境変数の名前を出して止まります。
+  環境変数の名前を出して止まります。object storage の認証情報が空のときも、同じように名前を出して止まります。
 
 どちらも初期化 Job で先に見つかるので、更新では動いている pod はそのまま残ります。
 
