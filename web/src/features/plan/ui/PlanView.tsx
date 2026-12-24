@@ -225,8 +225,9 @@ export function PlanView({
   }
 
   // A change under review on a line that a reload made read-only cannot be saved any more, so the
-  // review says why instead of offering to confirm it.
-  if (pending && pending.status !== 'forbidden' && pending.status !== 'saving' && plan.rows.some((row) =>
+  // review says why instead of offering to confirm it. A change already sent is left alone: it may
+  // have been saved, and sending it again is how its result is read once the viewer may again.
+  if (pending && !isSentScheduleChange(pending.status) && pending.status !== 'forbidden' && plan.rows.some((row) =>
     row.workItem.teamId === pending.row.workItem.teamId && row.workItem.id === pending.row.workItem.id && !isPlanRowEditable(row))) {
     setPending({ ...pending, status: 'forbidden' })
   }
@@ -319,7 +320,7 @@ export function PlanView({
 
   /** Applies the previewed change. */
   const confirmPending = () => {
-    if (!scheduleChange || pending?.status !== 'ready' && pending?.status !== 'save-error') return
+    if (!scheduleChange || pending?.status !== 'ready' && pending?.status !== 'save-error' && pending?.status !== 'save-forbidden') return
     const { preview } = pending
     if (!preview) return
     const change: PendingScheduleChange = { ...pending, status: 'saving' }
@@ -337,7 +338,7 @@ export function PlanView({
             ...change,
             status: error instanceof PlanSchedulePreviewStaleError
               ? 'stale'
-              : error instanceof TeamIssuesApiError && error.status === 403 ? 'forbidden' : 'save-error',
+              : error instanceof TeamIssuesApiError && error.status === 403 ? 'save-forbidden' : 'save-error',
           }
         : current),
     )
@@ -660,6 +661,19 @@ type PlanBarEdit = {
   onCommit: (draft: PlanBarDraft) => void
 }
 
+/** Where a reviewed schedule change is; see {@link PendingScheduleChange.status}. */
+type PendingScheduleChangeStatus = 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'save-forbidden' | 'stale'
+
+/**
+ * Tells whether a reviewed change has been sent to be saved, so the server may already hold it.
+ *
+ * @param status - Where the change is.
+ * @returns Whether the change was sent.
+ */
+function isSentScheduleChange(status: PendingScheduleChangeStatus): boolean {
+  return status === 'saving' || status === 'save-error' || status === 'save-forbidden'
+}
+
 /** A finished bar change while it is previewed, confirmed, or failed. */
 type PendingScheduleChange = {
   /** Line whose bar was changed. */
@@ -667,11 +681,12 @@ type PendingScheduleChange = {
   /** Schedule operation sent to the server. */
   operation: WorkItemScheduleOperation
   /**
-   * Where the change is: being previewed, ready to confirm, being saved, failed, refused because
-   * the viewer may not change this Work Item, or refused because the Work Items changed after the
-   * preview, which only starting over can fix.
+   * Where the change is: being previewed, ready to confirm, being saved, failed, refused before it
+   * was sent because the viewer may not change this Work Item, refused when it was sent (it may
+   * still have been saved earlier, so it can be sent again), or refused because the Work Items
+   * changed after the preview, which only starting over can fix.
    */
-  status: 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'stale'
+  status: PendingScheduleChangeStatus
   /** What the server says the change does, once previewed. */
   preview?: WorkItemScheduleChangePreview
   /** Month the calendar showed when the change began, shown again if it is cancelled. */
@@ -725,7 +740,8 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, 
       <div aria-live="polite" role="status">
         {status === 'loading' ? <p>{t('plan.edit.previewLoading')}</p> : null}
         {status === 'preview-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.previewError')}</p> : null}
-        {status === 'forbidden' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-forbidden">{t('plan.edit.forbidden')}</p> : null}
+        {status === 'forbidden' || status === 'save-forbidden' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-forbidden">{t('plan.edit.forbidden')}</p> : null}
+        {status === 'save-forbidden' ? <p data-testid="plan-schedule-preview-retry">{t('plan.edit.forbiddenRetry')}</p> : null}
         {status === 'saving' ? <p>{t('plan.edit.saving')}</p> : null}
         {status === 'save-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.saveError')}</p> : null}
         {status === 'stale' ? (

@@ -1535,17 +1535,23 @@ test('Issue #866: stops a drag when a reload makes the line read-only, even afte
   await expect(build.getByTestId('plan-row-open')).toContainText('12/7–12/18')
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
   expect(changes.previews).toHaveLength(0)
+  // The Esc listener of the dropped drag is gone too, so Esc keeps its default action.
+  const escapePrevented = await page.evaluate(() => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  })
+  expect(escapePrevented).toBe(false)
 })
 
-test('Issue #866: says a reviewed change cannot be saved once the line turns read-only or the save is refused', async ({ page }) => {
+test('Issue #866: says a reviewed change cannot be saved once the line turns read-only, and lets a refused save be sent again', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
   const changes = await mockScheduleChanges(page)
-  let reads = 0
+  // Whether reads now say the viewer may not change the build.
+  let readOnly = false
   await page.route((url) => url.pathname === '/api/work-items', (route) => {
-    reads += 1
-    // On the second read the viewer may no longer change the build; from the third read on they may again.
-    const served = reads !== 2
+    const served = !readOnly
       ? workItems
       : workItems.map((workItem) => workItem.id === 'build' ? Object.assign({}, workItem, { viewerCanEdit: false }) : workItem)
     return route.fulfill({ json: { workItems: served } })
@@ -1560,6 +1566,7 @@ test('Issue #866: says a reviewed change cannot be saved once the line turns rea
   const confirm = page.getByTestId('plan-schedule-confirm')
   await expect(confirm).toBeEnabled()
 
+  readOnly = true
   await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
   await expect(build.getByTestId('plan-row-read-only')).toBeVisible()
   await expect(page.getByTestId('plan-schedule-preview-forbidden')).toBeVisible()
@@ -1568,10 +1575,14 @@ test('Issue #866: says a reviewed change cannot be saved once the line turns rea
   await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
 
   // The server still refuses the save on a line the list shows as editable.
+  readOnly = false
   await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
   await expect(build.getByTestId('plan-row-read-only')).toHaveCount(0)
   const refused: unknown[] = []
+  // Whether the server refuses a save; once it takes them, saves reach the usual mock.
+  let refuse = true
   await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/confirm$/, (route) => {
+    if (!refuse) return route.fallback()
     refused.push(route.request().postDataJSON())
     return route.fulfill({ status: 403, json: { code: 'ProjectAccessDenied', message: 'Denied.' } })
   })
@@ -1580,12 +1591,22 @@ test('Issue #866: says a reviewed change cannot be saved once the line turns rea
   await page.keyboard.press('Enter')
   await confirm.click()
   await expect(page.getByTestId('plan-schedule-preview-forbidden')).toBeVisible()
-  await expect(confirm).toBeDisabled()
-  // The save was sent once and refused; the disabled button sends nothing more.
-  expect(refused).toHaveLength(1)
-  await confirm.click({ force: true })
+  await expect(page.getByTestId('plan-schedule-preview-retry')).toBeVisible()
   expect(refused).toHaveLength(1)
   expect(changes.confirms).toHaveLength(0)
+
+  // The sent change may already be saved, so a reload that makes the line read-only still lets it
+  // be sent again, and once the server takes it the review closes with its result.
+  readOnly = true
+  await page.getByTestId('plan-project-records-unavailable').getByRole('button').click()
+  await expect(build.getByTestId('plan-row-read-only')).toBeVisible()
+  await expect(page.getByTestId('plan-schedule-preview-retry')).toBeVisible()
+  await expect(confirm).toBeEnabled()
+  refuse = false
+  await confirm.click()
+  await expect(page.getByTestId('plan-schedule-preview')).toHaveCount(0)
+  expect(refused).toHaveLength(1)
+  expect(changes.confirms).toHaveLength(1)
 })
 
 test('Issue #866: keeps the filters waiting until the saved view in the link is read', async ({ page }) => {

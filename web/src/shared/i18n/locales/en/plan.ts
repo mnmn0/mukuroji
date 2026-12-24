@@ -72,6 +72,7 @@ export const planMessages = {
   'plan.edit.previewLoading': 'Checking what the change affects…',
   'plan.edit.previewError': 'The dates could not be changed. Check that the task was not updated, then try again.',
   'plan.edit.forbidden': 'You cannot change the dates of this task. Only members of its Team and Project can.',
+  'plan.edit.forbiddenRetry': 'It may have been saved already. Confirm again once you may change it to send the same change and see its result.',
   'plan.edit.direct': '{title}: {before} → {after}',
   'plan.edit.dependents': 'The dates of {count} following tasks move too.',
   'plan.edit.conflicts': 'Dependencies keep this change from being applied automatically. Edit it in the list.',
