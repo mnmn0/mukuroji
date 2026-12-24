@@ -514,6 +514,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     this.state.workItemCostLimits.set(rowKey, saved)
     this.#workItemCostLimitReceipts.set(receiptKey, {
       workItemId,
+      workItemGeneration: structuredClone(update.expectedWorkItemGeneration),
       revision: saved.revision,
       ...(saved.limitMicroUsd === undefined ? {} : { limitMicroUsd: saved.limitMicroUsd }),
     })

@@ -1,5 +1,6 @@
-import type { AgentRunActivity, AgentRunUsage, AgentRunView } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
+import type { AgentRunActivity, AgentRunUsage, AgentRunView, WorkItemAgentCostLimitGeneration } from '@mukuroji/contracts'
+import { useMemo, useState, type ReactNode } from 'react'
+import { WorkItemAgentCostLimitContainer } from '../../features/agent-settings/ui/WorkItemAgentCostLimitContainer'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import type { Locale } from '../../shared/i18n/i18n'
 import { releaseAgentRun } from '../api/agentRuns'
@@ -23,6 +24,8 @@ export type WorkItemAgentRunsPanelProps = {
   usageTotal?: AgentRunUsage
   /** Tool time and waits of the listed runs added together. */
   activityTotal?: AgentRunActivity
+  /** The Work Item's AI cost limit, shown beside the cost of its runs. */
+  costLimit?: ReactNode
   /** Locale-aware text. */
   labels: WorkItemAgentRunsLabels
   /** Whether the first page is loading. */
@@ -45,6 +48,8 @@ export type WorkItemAgentRunsPanelContainerProps = {
   teamId: string
   /** Work Item ID. */
   workItemId: string
+  /** Creation time and key of the Work Item whose detail is on display. */
+  displayedWorkItem: WorkItemAgentCostLimitGeneration
   /** Display locale. */
   locale: Locale
 }
@@ -68,6 +73,7 @@ const stateBadgeClasses: Record<AgentRunDisplayState, string> = {
  */
 export function WorkItemAgentRunsPanelContainer({
   accessToken,
+  displayedWorkItem,
   locale,
   teamId,
   workItemId,
@@ -104,6 +110,15 @@ export function WorkItemAgentRunsPanelContainer({
       runs={data?.items ?? []}
       usageTotal={data?.usageTotal}
       activityTotal={data?.activityTotal}
+      costLimit={(
+        <WorkItemAgentCostLimitContainer
+          accessToken={accessToken}
+          displayedWorkItem={displayedWorkItem}
+          locale={locale}
+          teamId={teamId}
+          workItemId={workItemId}
+        />
+      )}
     />
   )
 }
@@ -125,6 +140,7 @@ export function WorkItemAgentRunsPanel({
   runs,
   usageTotal,
   activityTotal,
+  costLimit,
 }: WorkItemAgentRunsPanelProps) {
   const [releasingRunId, setReleasingRunId] = useState<string>()
   const [releaseFailed, setReleaseFailed] = useState(false)
@@ -171,6 +187,7 @@ export function WorkItemAgentRunsPanel({
       ) : null}
 
       {usageTotal ? <AgentRunUsageSummary labels={labels} usage={usageTotal} /> : null}
+      {costLimit}
       {activityTotal || (usageTotal && usageTotal.aiDurationMs > 0)
         ? <AgentRunActivitySummary activity={activityTotal} labels={labels} usage={usageTotal} />
         : null}
