@@ -289,7 +289,7 @@ function createAgentSettingsPath(teamId: string): string {
  * @param init - Request options.
  * @returns Parsed JSON body.
  */
-async function requestJson(path: string, accessToken: string, init: RequestInit = {}): Promise<unknown> {
+export async function requestJson(path: string, accessToken: string, init: RequestInit = {}): Promise<unknown> {
   const response = await fetch(path, {
     ...init,
     headers: { Authorization: `Bearer ${accessToken}`, ...init.headers },

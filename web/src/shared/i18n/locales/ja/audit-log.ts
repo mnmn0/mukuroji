@@ -119,6 +119,7 @@ export const auditLogMessages = {
   'auditLog.resource.member': 'メンバー',
   'auditLog.resource.org-structure': '部門',
   'auditLog.resource.work-item-key-prefix': 'Work Item key の prefix',
+  'auditLog.resource.work-item-cost-limit': 'Work Item の AI 費用の上限',
   'auditLog.resource.notification-reminders': '通知リマインダー',
   'auditLog.resource.auth': 'サインイン',
   'auditLog.resource.collection': 'コレクション',
