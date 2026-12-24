@@ -52,6 +52,7 @@ export {
 export {
   coversWorkItemAgentCostRunRange,
   fitsWorkItemAgentCostCheckpointRecordKey,
+  isSameWorkItemCostLimitSave,
   isWorkItemCostLimitReached,
   readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,

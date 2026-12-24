@@ -8,7 +8,6 @@ import {
   AGENT_SETTINGS_MAX_READY_STATUSES,
   AGENT_SETTINGS_MAX_RESUMABLE_STATUSES,
   isArtifactRepositoryPath,
-  isWorkItemCostLimitMicroUsd,
   type AgentSettings,
   type CustomFieldType,
   type UpdateAgentSettingsRequest,
@@ -18,6 +17,7 @@ import {
   type WorkflowStatusCategory,
   type WorkItemConfiguration,
 } from '@mukuroji/contracts'
+import { formatWorkItemCostLimitInput, readWorkItemCostLimitInput } from './workItemCostLimitInput'
 
 /** Custom field types whose values are strings or string lists, which can hold acceptance criteria. */
 const acceptanceCriteriaFieldTypes: ReadonlySet<CustomFieldType> = new Set<CustomFieldType>([
@@ -154,38 +154,8 @@ export function createAgentSettingsDraft(settings: AgentSettings): AgentSettings
     artifactRepositories: settings.artifactRepositories.join('\n'),
     workItemCostLimitUsd: settings.workItemCostLimitMicroUsd === undefined
       ? ''
-      : String(settings.workItemCostLimitMicroUsd / MICRO_USD_PER_USD),
+      : formatWorkItemCostLimitInput(settings.workItemCostLimitMicroUsd),
   }
-}
-
-/** Micro USD in one US dollar. */
-const MICRO_USD_PER_USD = 1_000_000
-
-/** Result of reading the typed AI cost limit. */
-type WorkItemCostLimitInput =
-  | {
-      /** The value is blank or a valid amount. */
-      valid: true
-      /** Limit in micro USD; absent when the value is blank. */
-      microUsd?: number
-    }
-  | {
-      /** The value cannot be saved. */
-      valid: false
-    }
-
-/**
- * Reads the typed AI cost limit per Work Item: a positive USD amount with at most two decimals.
- *
- * @param text - Form value.
- * @returns The limit in micro USD, no limit for a blank value, or invalid.
- */
-function readWorkItemCostLimitInput(text: string): WorkItemCostLimitInput {
-  const trimmed = text.trim()
-  if (trimmed === '') return { valid: true }
-  if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) return { valid: false }
-  const microUsd = Math.round(Number(trimmed) * MICRO_USD_PER_USD)
-  return isWorkItemCostLimitMicroUsd(microUsd) ? { valid: true, microUsd } : { valid: false }
 }
 
 /**

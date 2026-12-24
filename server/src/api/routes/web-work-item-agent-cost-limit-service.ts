@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto'
-import type { AgentSettings, WorkItemAgentCostLimitResponse } from '@mukuroji/contracts'
+import type {
+  AgentSettings,
+  UpdateWorkItemAgentCostLimitRequest,
+  UpdateWorkItemAgentCostLimitResponse,
+  WorkItemAgentCostLimitReplacedSaveResponse,
+  WorkItemAgentCostLimitResponse,
+} from '@mukuroji/contracts'
 import {
   createMutationAuditEventPut,
   getConfiguredAuditTableName,
@@ -7,6 +13,8 @@ import {
 } from '../../modules/audit/audit'
 import {
   AgentRunError,
+  isSameWorkItemCostLimitSave,
+  isSameWorkItemGeneration,
   isWorkItemCostLimitReached,
   readUpdateWorkItemAgentCostLimitRequest,
   resolveWorkItemCostLimit,
@@ -15,7 +23,7 @@ import {
   type WorkItemGeneration,
 } from '../../modules/agent-runs'
 import { ProjectDataError } from '../../modules/directory'
-import { createWorkItemProjectConditionCheck } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
+import { createWorkItemProjectConditionCheck, isTeamIssueNotFoundError } from '../../modules/work-items/adapter-out/dynamodb/work-item-client'
 import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
 import {
   markWorkItemAgentCostLimitWhenReached,
@@ -110,6 +118,75 @@ function canWriteWorkItemAgentCostLimit(principal: WorkspacePrincipal, teamId: s
 }
 
 /**
+ * Builds the answer to a save whose Work Item was deleted after the save committed, whether or not
+ * another Work Item holds the ID now (ADR 0149). It carries only what the save committed for the deleted
+ * Work Item: the row belongs to whichever Work Item holds the ID, and nobody can read the deleted one any
+ * more, so neither the row nor the deleted Work Item's mark is reported.
+ *
+ * @param workItemId - Work Item ID the save named.
+ * @param update - The committed change.
+ * @returns The response body.
+ */
+function toReplacedWorkItemSaveResponse(
+  workItemId: string,
+  update: UpdateWorkItemAgentCostLimitRequest,
+): WorkItemAgentCostLimitReplacedSaveResponse {
+  return {
+    workItemReplaced: true,
+    workItemId,
+    workItemGeneration: update.expectedWorkItemGeneration,
+    revision: update.expectedRevision + 1,
+    limitMicroUsd: update.limitMicroUsd,
+  }
+}
+
+/**
+ * Reads where the Work Item a committed save was made for is now, from a strongly consistent read. Read
+ * after the cost limit row, a matching creation shows that the row was not yet a successor's: the row
+ * itself names no creation for the manager's limit (ADR 0149). The caller was already authorized for the
+ * save, and nothing of the Work Item read here is returned.
+ *
+ * Any failure other than a missing Work Item answers the retryable `503`, whatever its own status: the save
+ * has committed, and a `4xx` would tell the manager that it was refused. The retry replays it from its
+ * receipt. The failure itself is logged, since the error answered no longer names it.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param generation - Creation the save was made for.
+ * @param correlationId - Correlation ID of the request, logged with a failed read.
+ * @returns The Project the Work Item is in now, or undefined when another Work Item holds the ID, or none does.
+ * @throws AgentRunError `temporarily_unavailable` when the Work Item could not be read.
+ */
+async function readSavedWorkItemPlacement(
+  directoryId: string,
+  teamId: string,
+  workItemId: string,
+  generation: WorkItemGeneration,
+  correlationId: string | undefined,
+): Promise<{
+  /** Project the Work Item is in now, or undefined when it has none. */
+  projectId: string | undefined
+} | undefined> {
+  try {
+    const { issue } = await workItemDependencies.teamIssues.getTeamIssueDetail(
+      directoryId, teamId, workItemId, { consistentIssueRead: true, includeEvents: false },
+    )
+    return isSameWorkItemGeneration(readWorkItemGeneration(issue), generation)
+      ? { projectId: issue.assignedProjectId }
+      : undefined
+  } catch (error) {
+    // The save has committed, so a Work Item deleted without a successor must not turn it into a 404.
+    if (isTeamIssueNotFoundError(error)) return undefined
+    console.error('The Work Item could not be read again after its AI cost limit was saved.', { correlationId, error })
+    throw new AgentRunError(
+      'temporarily_unavailable',
+      'The result of the save cannot be confirmed right now. Retry the request with the same Idempotency-Key.',
+    )
+  }
+}
+
+/**
  * Builds the response for one Work Item's AI cost limit. Amounts are added only for a caller who may
  * see the Work Item's whole cost (ADR 0111); the others learn only whether a limit applies and
  * whether it was reached. A Work Item's own limit applies only while the Team sets a limit (ADR 0149).
@@ -145,6 +222,7 @@ async function toWorkItemAgentCostLimitResponse(
   const effectiveLimit = settings.workItemCostLimitMicroUsd === undefined ? undefined : resolveWorkItemCostLimit(settings, row)
   const response: WorkItemAgentCostLimitResponse = {
     workItemId,
+    workItemGeneration: generation,
     revision: row?.revision ?? 0,
     limited: isWorkItemCostLimitReached(row, effectiveLimit, generation),
     hasLimit: effectiveLimit !== undefined,
@@ -176,12 +254,22 @@ async function toWorkItemAgentCostLimitResponse(
  * guest included, like the Work Item's Run history. Only Work Item access authorizes it, so a guest
  * learns whether a limit applies and was reached, and never may change it.
  *
+ * The answer is given only when the Work Item is still the creation, and still in the Project, that
+ * the caller was authorized for once the row was read. The row's limit names no creation, so a Work Item
+ * created again under the same ID could otherwise show its limit to a manager of the deleted one's
+ * Project, and to anyone who sees it compare the deleted one's mark with the successor's limit, both
+ * labeled with the deleted one's generation. A change answers the retryable error
+ * instead of reading again here: such a change rarely falls inside one request, and the retry authorizes
+ * the caller against the Work Item there is now, like any other read.
+ *
  * @param principal - Viewer.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param correlationId - Correlation ID of the request, logged with every warning of the cost read.
  * @returns Whether a limit applies and was reached, the revision to save against, and the amounts
  * for a caller who may see the Work Item's cost.
+ * @throws AgentRunError `not_found` when the caller may not see the Work Item, and
+ * `temporarily_unavailable` when it was created again or moved to another Project during the read.
  */
 export async function getWebWorkItemAgentCostLimit(
   principal: WorkspacePrincipal,
@@ -196,6 +284,14 @@ export async function getWebWorkItemAgentCostLimit(
     store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId),
     readAgentRunCostAccess(principal, teamId),
   ])
+  // Strongly consistent and after the row, so an unchanged Work Item shows the row was not yet a successor's.
+  const current = await loadViewableWorkItemProject(principal, teamId, workItemId)
+  if (current.projectId !== projectId || !isSameWorkItemGeneration(current.generation, generation)) {
+    throw new AgentRunError(
+      'temporarily_unavailable',
+      'The Work Item changed while its AI cost limit was read. Retry the request.',
+    )
+  }
   const managesProject = costAccess.managesProject(projectId)
   // Resolved the way a save resolves it, the route's `work-items.write` grant included, so the panel
   // offers the change exactly when a save would pass.
@@ -283,18 +379,29 @@ function isTransientActiveScopeReadFailure(error: unknown): boolean {
  * (ADR 0149). Only the limit changes: the reached mark stays and stops applying by itself once the
  * effective limit rises above it. The body is validated only after the caller is authorized.
  *
+ * A save made for an earlier creation of the Work Item under the same ID is refused as `conflict` before
+ * anything is written, since the amount was meant for the Work Item that was deleted. A retry of a save
+ * that committed before the Work Item was created again is answered with what that save committed, also
+ * without writing, so the manager learns that it was saved.
+ *
  * The save commits only while what authorized it still holds: the caller's membership and Enterprise
  * control, the Work Item's Team and, when it has one, its Project still being active, the Work Item's
  * Project and creation generation, and, for a save that sets a limit, the Team Agent settings the Team
  * limit was read from. Any of them changed meanwhile answers `conflict`, which asks the caller to reload
  * the limit and try again.
  *
+ * Once the limit row was read after the save, the Work Item is read again, like in the read above. One
+ * deleted since is reported as such. One moved to a Project the caller does not manage is answered without
+ * amounts, which may already be those of that Project's managers. The read answers the retryable error for a
+ * move instead; here that would report a committed save as failed, and a retry might no longer be allowed.
+ *
  * @param principal - Manager.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
  * @param body - Untrusted request body.
  * @param auditContext - Audit context of the request.
- * @returns The Work Item's limit after the save, with amounts.
+ * @returns The Work Item's limit after the save, with amounts while the caller manages the Project it is in,
+ * or only what the save committed when its Work Item was deleted since.
  */
 export async function updateWebWorkItemAgentCostLimit(
   principal: WorkspacePrincipal,
@@ -302,7 +409,7 @@ export async function updateWebWorkItemAgentCostLimit(
   workItemId: string,
   body: unknown,
   auditContext: MutationAuditContext,
-): Promise<WorkItemAgentCostLimitResponse> {
+): Promise<UpdateWorkItemAgentCostLimitResponse> {
   requireWorkspaceBusinessWrite(principal)
   const { projectId, assigneeUserId, generation } = await loadViewableWorkItemProject(principal, teamId, workItemId)
   const costAccess = await readAgentRunCostAccess(principal, teamId)
@@ -318,11 +425,32 @@ export async function updateWebWorkItemAgentCostLimit(
   const mutationKey = createHash('sha256')
     .update(`work-item-cost-limit\0${workItemId}\0${principal.userKey}\0${auditContext.idempotencyKeyHash}`)
     .digest('hex')
-  const [settings, before, receipt] = await Promise.all([
+  const [settings, before] = await Promise.all([
     store.getSettings(principal.directoryId, teamId),
     store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId),
-    store.getWorkItemCostLimitReceipt(principal.directoryId, teamId, mutationKey),
   ])
+  // Read after the Work Item and the Team settings, never beside them. The first send of this save may
+  // still be running, and commit just before the change that would refuse this retry: a receipt read
+  // earlier would miss that commit, and the refusal would tell the manager that nothing was saved. All of
+  // these reads are strongly consistent, so a refusal below that found no receipt was not preceded by a
+  // commit of this key (ADR 0149).
+  const receipt = await store.getWorkItemCostLimitReceipt(principal.directoryId, teamId, mutationKey)
+  // The Work Item read above authorized this save, but the manager typed the amount for the one they had
+  // open. A Work Item deleted and created again under the same ID in between keeps the limit's revision,
+  // so only its generation shows that it is another Work Item. Nothing past this point runs for it, so
+  // its successor is never written to; a save that committed before the Work Item was replaced is answered
+  // from its receipt, so a manager who lost the first answer can tell it was saved. The condition check
+  // below holds the same generation until the save commits (ADR 0149).
+  if (!isSameWorkItemGeneration(update.expectedWorkItemGeneration, generation)) {
+    if (receipt !== undefined && isSameWorkItemCostLimitSave(receipt, workItemId, update)) {
+      return toReplacedWorkItemSaveResponse(workItemId, update)
+    }
+    throw new AgentRunError(
+      'conflict',
+      'The Work Item was deleted and created again after its AI cost limit was read. Reload it before saving.',
+      { pointer: '/expectedWorkItemGeneration' },
+    )
+  }
   // A Work Item's own limit only adjusts the Team limit, so without one it would never apply. Only a save
   // that may still commit is refused for it: a key that already committed one can commit nothing, so a
   // retry sent after the Team limit was removed replays what its save wrote instead of being refused a
@@ -410,7 +538,17 @@ export async function updateWebWorkItemAgentCostLimit(
   // A mark placed now, or by a concurrent check, is not in the saved row, so the row is read again.
   const marked = check === 'newly-reached' || check === 'reached'
   const row = marked ? await store.getWorkItemCostLimit(principal.directoryId, teamId, workItemId) ?? saved : saved
+  // The Work Item may have been deleted, and created again, since it was read above: after the commit, or at
+  // any time for a replay, which commits none of the condition checks. The row's revision does not tell,
+  // because a deletion leaves the row as it is and a successor's save only raises the revision. The save is
+  // then answered alone, like a retry that arrives later, so the manager learns where it went (ADR 0149).
+  const placement = await readSavedWorkItemPlacement(
+    principal.directoryId, teamId, workItemId, generation, auditContext.correlationId,
+  )
+  if (placement === undefined) return toReplacedWorkItemSaveResponse(workItemId, update)
+  const managesProject = costAccess.managesProject(placement.projectId)
   return await toWorkItemAgentCostLimitResponse(
-    principal.directoryId, teamId, workItemId, generation, settings, row, true, true, now, auditContext.correlationId,
+    principal.directoryId, teamId, workItemId, generation, settings, row, managesProject,
+    managesProject && canWriteWorkItemAgentCostLimit(principal, teamId, placement.projectId), now, auditContext.correlationId,
   )
 }

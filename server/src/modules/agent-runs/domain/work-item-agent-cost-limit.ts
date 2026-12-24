@@ -110,7 +110,10 @@ export type WorkItemAgentCostLimit = {
 }
 
 /** What one manager's save of a Work Item's own limit committed, kept to replay a retried save. */
-export type WorkItemAgentCostLimitSave = Pick<WorkItemAgentCostLimit, 'workItemId' | 'revision' | 'limitMicroUsd'>
+export type WorkItemAgentCostLimitSave = Pick<WorkItemAgentCostLimit, 'workItemId' | 'revision' | 'limitMicroUsd'> & {
+  /** Creation generation of the Work Item the manager saved the limit for. */
+  workItemGeneration: WorkItemGeneration
+}
 
 /**
  * Checks that a value is a record, so a request body can be read without assertions.
@@ -123,6 +126,35 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Validates the creation of the Work Item a manager read before changing its limit. Both halves are
+ * only compared with the Work Item as it is now, so any other text simply names no creation.
+ *
+ * @param value - Untrusted `expectedWorkItemGeneration`.
+ * @returns The generation.
+ * @throws AgentRunError `validation_failed` when the value is not a generation.
+ */
+function readExpectedWorkItemGeneration(value: unknown): WorkItemGeneration {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some((field) => field !== 'createdAt' && field !== 'key') ||
+    typeof value.createdAt !== 'string' || value.createdAt === '' ||
+    (value.key !== undefined && (typeof value.key !== 'string' || value.key === ''))
+  ) {
+    throw new AgentRunError(
+      'validation_failed',
+      'expectedWorkItemGeneration must be the workItemGeneration that was read with the limit.',
+      { pointer: '/expectedWorkItemGeneration' },
+    )
+  }
+  return { createdAt: value.createdAt, ...(value.key === undefined ? {} : { key: value.key }) }
+}
+
+/** Fields the save body accepts. */
+const updateWorkItemAgentCostLimitFields: ReadonlySet<string> = new Set([
+  'expectedRevision', 'expectedWorkItemGeneration', 'limitMicroUsd',
+])
+
+/**
  * Validates a manager's change of a Work Item's own AI cost limit.
  *
  * @param value - Untrusted JSON body.
@@ -131,7 +163,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function readUpdateWorkItemAgentCostLimitRequest(value: unknown): UpdateWorkItemAgentCostLimitRequest {
   if (!isRecord(value)) throw new AgentRunError('validation_failed', 'The Work Item AI cost limit body is required.')
-  const unknownField = Object.keys(value).find((field) => field !== 'expectedRevision' && field !== 'limitMicroUsd')
+  const unknownField = Object.keys(value).find((field) => !updateWorkItemAgentCostLimitFields.has(field))
   if (unknownField !== undefined) {
     throw new AgentRunError('validation_failed', `The Work Item AI cost limit does not accept field "${unknownField}".`, {
       pointer: `/${unknownField}`,
@@ -141,6 +173,7 @@ export function readUpdateWorkItemAgentCostLimitRequest(value: unknown): UpdateW
   if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
     throw new AgentRunError('validation_failed', 'expectedRevision must be a non-negative integer.', { pointer: '/expectedRevision' })
   }
+  const expectedWorkItemGeneration = readExpectedWorkItemGeneration(value.expectedWorkItemGeneration)
   if (limitMicroUsd !== null && !isWorkItemCostLimitMicroUsd(limitMicroUsd)) {
     throw new AgentRunError(
       'validation_failed',
@@ -148,7 +181,7 @@ export function readUpdateWorkItemAgentCostLimitRequest(value: unknown): UpdateW
       { pointer: '/limitMicroUsd' },
     )
   }
-  return { expectedRevision, limitMicroUsd }
+  return { expectedRevision, expectedWorkItemGeneration, limitMicroUsd }
 }
 
 /**
@@ -166,6 +199,7 @@ export function isSameWorkItemCostLimitSave(
   update: UpdateWorkItemAgentCostLimitRequest,
 ): boolean {
   return saved.workItemId === workItemId &&
+    isSameWorkItemGeneration(saved.workItemGeneration, update.expectedWorkItemGeneration) &&
     saved.revision === update.expectedRevision + 1 &&
     saved.limitMicroUsd === (update.limitMicroUsd ?? undefined)
 }
