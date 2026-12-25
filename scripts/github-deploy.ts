@@ -15,9 +15,16 @@
  * exists a missing secret stops the deploy, because a new value would change audit IDs and token
  * hashes. A first deploy also turns external AI providers off unless
  * `/mukuroji/deploy/config/ai-external-providers` names some; later deploys keep the stack's value
- * unless that parameter exists. It then runs `cdk deploy`, publishes the Web app with `scripts/deploy-web.sh`, and checks
- * that `/api/health` reports the deployed commit. The workflow only calls this script, so later
- * changes to the deploy steps go through a normal pull request.
+ * unless that parameter exists. The email senders and the monthly budget are passed only when
+ * `/mukuroji/deploy/config/` sets them, and each deploy reports the senders that are not set. It then
+ * runs `cdk deploy`, publishes the Web app with `scripts/deploy-web.sh`, and checks that `/api/health`
+ * reports the deployed commit. The workflow only calls this script, so later changes to the deploy
+ * steps go through a normal pull request.
+ *
+ * The job log is public, so `deploy` runs CDK twice. Before it reads any configuration it synthesizes
+ * the stack and publishes the assets; that output cannot contain a configured value and is shown as it
+ * is. `cdk deploy` then gets the values for the prepared assembly, and only the parts of its output that
+ * are known to be safe are shown.
  */
 
 import { randomBytes } from 'node:crypto'
@@ -59,13 +66,47 @@ export interface CommandResult {
 }
 
 /**
+ * Rewrites one output line, without its line break, before it is printed.
+ *
+ * @param line - Output line.
+ * @returns The line to print, or `undefined` to leave it out.
+ */
+export type LineFilter = (line: string) => string | undefined
+
+/**
+ * Filters for the output of one command. The two streams can be read in any order, so neither filter
+ * depends on what the other one has seen.
+ */
+export interface OutputFilters {
+  /** Filter of standard output. */
+  readonly output: LineFilter
+  /** Filter of standard error. */
+  readonly error: LineFilter
+}
+
+/**
+ * Filters for the output of `cdk deploy`, and what they learned about a failure.
+ */
+export interface DeployOutput extends OutputFilters {
+  /**
+   * Describes in fixed words how far `cdk deploy` came, for a failure.
+   *
+   * @returns Sentences that contain no part of the output.
+   */
+  readonly describeFailure: () => string
+}
+
+/**
  * Options for one external command.
  */
 export interface CommandOptions {
   /** Working directory relative to the repository root. */
   readonly cwd?: string
-  /** Whether to stream output to the job log instead of capturing it. */
-  readonly stream?: boolean
+  /**
+   * Streams output to the job log, which is public, instead of capturing it: through these filters, or
+   * `unfiltered` for a command that knows no value to hide.
+   */
+  readonly filters?: OutputFilters | 'unfiltered'
 }
 
 /**
@@ -177,7 +218,317 @@ export interface DeployConfiguration {
    * the operator set nothing.
    */
   readonly aiExternalProviders: string | undefined
+  /** Explicit values of the {@link OPERATOR_SETTINGS} by stack parameter name; unset ones are absent. */
+  readonly operatorSettings: ReadonlyMap<string, string>
 }
+
+/**
+ * One optional stack parameter whose value only the operator can decide.
+ */
+interface OperatorSetting {
+  /** CloudFormation parameter name of the Mukuroji stack. */
+  readonly stackParameter: string
+  /** Name under {@link DEPLOY_CONFIG_PATH}. */
+  readonly ssmName: string
+  /** Format that the stack parameter accepts. */
+  readonly pattern: RegExp
+  /** Accepted format, for the error message. */
+  readonly expected: string
+  /** Whether the value is an email address, which `disabled` clears. No value is shown in the job log. */
+  readonly email: boolean
+}
+
+/**
+ * Builds the GitHub Actions command that hides a value in the rest of the job log.
+ *
+ * The runner decodes `%25`, `%0D` and `%0A` in the command, so an unescaped `%` would mask another value.
+ *
+ * @param value - Value to hide.
+ * @returns The workflow command line to print.
+ */
+export function buildMaskCommand(value: string): string {
+  return `::add-mask::${value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}`
+}
+
+/** Email address format of the stack's sender parameters. */
+const EMAIL_PATTERN = /^(?=.{1,254}$)[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/
+
+/** Text shown instead of an email address in the public job log and summary. */
+const HIDDEN_ADDRESS = '[address hidden]'
+
+/** Stack parameters that hold an email address. */
+const ADDRESS_PARAMETERS = [
+  'InitialOwnerEmail',
+  'InitialOwnerUsername',
+  'CostBudgetAlertEmail',
+  'NotificationEmailSender',
+  'CognitoEmailSender',
+] as const
+
+/** ANSI escape sequences, which could otherwise split a value. */
+// eslint-disable-next-line no-control-regex
+const ANSI_PATTERN = /\u001b\[[0-9;?]*[A-Za-z]/g
+
+/** Any email address; the local part is bounded so a long line cannot make matching slow. */
+const ANY_ADDRESS_PATTERN = /[^\s@,;<>"'`()[\]{}|=:/\\]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})*\.[a-z]{2,63}/gi
+
+/** Logical ID of the stack's AWS Budgets resource. */
+const BUDGET_RESOURCE = 'MonthlyCostBudget'
+
+/** Type of {@link BUDGET_RESOURCE}. */
+const BUDGET_TYPE = 'AWS::Budgets::Budget'
+
+/** Mentions of the budget resource or its parameter, by the names only they have. */
+const BUDGET_NAME_PATTERN = /MonthlyCostBudget|AWS::Budgets/
+
+/** Where an authorized person finds what the public log leaves out. */
+const BUDGET_GUIDE = 'Details are not shown here. An authorized person can read them in the CloudFormation console (see cdk/README.md).'
+
+/** Printed instead of text about anything else that names the budget. */
+const BUDGET_LINE_LEFT_OUT = `[output about the monthly budget left out] ${BUDGET_GUIDE}`
+
+/** Longest output line that is printed; a longer one is left out as a whole. */
+const MAX_LINE_LENGTH = 16_384
+
+/** Printed instead of a line that is too long; a cut line could end inside an address. */
+const LONG_LINE_LEFT_OUT = '[long line left out]'
+
+/**
+ * Causes that may be printed for a failed budget, by the error code that CloudFormation reports.
+ *
+ * Only codes whose public definition alone gives the cause are listed, and only codes that the same
+ * page calls retriable suggest another run. Every other code gets the guide without a cause. Source:
+ * https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract-errors.html
+ */
+export const BUDGET_FAILURE_CAUSES: ReadonlyMap<string, string> = new Map([
+  // "The customer has insufficient permissions to perform this request." Terminal.
+  ['AccessDenied', 'insufficient permissions for the request'],
+  // "The specified resource already existed before the execution of this handler." Create only. Terminal.
+  ['AlreadyExists', 'the budget already existed before CloudFormation tried to create it'],
+  // "Invalid input from the user has generated a generic exception." Terminal.
+  ['InvalidRequest', 'the request had invalid input'],
+  // "A non-transient resource limit was reached on the service side." Terminal.
+  ['ServiceLimitExceeded', 'a non-transient resource limit was reached in AWS'],
+  // "The downstream service returned an internal error, typically with a 5XX HTTP Status code." Retriable.
+  ['ServiceInternalError', 'the AWS service returned an internal error; run the deploy again later'],
+  // "The request was throttled by a downstream service." Retriable.
+  ['Throttling', 'AWS throttled the request; run the deploy again later'],
+])
+
+/** A `--progress events` line of `cdk deploy`: stack, progress, time, status, type, and the rest. */
+const CDK_EVENT_PATTERN = /^([\w-]+ \| )(?:\s*\d+(?:\/\s*\d+)? \| )?(\d[^|]{0,20}\| )([A-Z_]+)([^|]{0,40}\| )(\w+(?:::[\w@-]+)+)(\s*\| )(.*)$/
+
+/** Resource heading of the failure report of `cdk deploy`: `Stack/Id  (AWS::Type LogicalId)`. */
+const CDK_RESOURCE_HEADING_PATTERN = /^\S.*  \((\w+(?:::[\w@-]+)+) (\w+)\)$/
+
+/** Line of the failure report that belongs to the heading before it. */
+const CDK_RESOURCE_DETAIL_PATTERN = /^(?: {2}\s*\S|Source Location: )/
+
+/** Type of a stack, whose reasons can repeat those of any resource and of the parameters. */
+const STACK_TYPE = 'AWS::CloudFormation::Stack'
+
+/** Message of AWS for expired credentials. */
+const EXPIRED_TOKEN_MESSAGE = 'The security token included in the request is expired'
+
+/** How far `cdk deploy` came, in fixed words, and where the cause of a failure can be found. */
+const DEPLOY_PROGRESS = {
+  before: 'It ended before it asked CloudFormation for a change set, so the CloudFormation console does not show the cause. ' +
+    'An authorized person can look for a denied request in CloudTrail (see cdk/README.md).',
+  changeSet: 'It ended while CloudFormation prepared the change set. An authorized person can read the cause in the change sets of ' +
+    'the stack, or in the CreateChangeSet event in CloudTrail (see cdk/README.md).',
+  resources: 'CloudFormation had started to change resources. An authorized person can read every reason in the CloudFormation ' +
+    'console (see cdk/README.md).',
+} as const
+
+/** Reason of a resource that CloudFormation stopped because another one failed. */
+const CANCELLED_PATTERN = /Resource \w+ cancell?ed\s*$/i
+
+/**
+ * Hides values that must not reach the public job log and summary.
+ */
+export interface OutputRedactor {
+  /**
+   * Hides an address that {@link redactAddresses} could not recognize by its form.
+   *
+   * @param address - Address to hide; empty is ignored.
+   */
+  readonly addAddress: (address: string) => void
+  /**
+   * Hides email addresses.
+   *
+   * @param text - Text to print.
+   * @returns The text without addresses.
+   */
+  readonly redactAddresses: (text: string) => string
+  /** Filters for a command that does not get the budget amount. */
+  readonly filters: OutputFilters
+}
+
+/**
+ * Describes why the budget failed without repeating any part of the reason AWS gave.
+ *
+ * @param reason - Reason of the failed event; it can contain the amount, addresses, or defaults.
+ * @returns One of our own sentences, with the error code only when it is a known one.
+ */
+function summarizeBudgetFailure(reason: string): string {
+  // CloudFormation adds the code after the message, so a code inside the message does not count.
+  const code = /HandlerErrorCode: (\w+)\)\s*$/.exec(reason)?.[1] ?? ''
+  const cause = BUDGET_FAILURE_CAUSES.get(code)
+  return cause === undefined ? `The cause is not a known one. ${BUDGET_GUIDE}` : `Cause: ${cause} (${code}). ${BUDGET_GUIDE}`
+}
+
+/**
+ * Prepares one output line for matching and printing.
+ *
+ * @param line - Output line; a long one is cut, so matching stays fast.
+ * @param redactAddresses - Hides email addresses.
+ * @returns The line without escape sequences and addresses.
+ */
+function cleanLine(line: string, redactAddresses: (text: string) => string): string {
+  return redactAddresses(line.slice(0, MAX_LINE_LENGTH).replace(ANSI_PATTERN, ''))
+}
+
+/**
+ * Creates the filters for one `cdk deploy`, which gets the budget amount and the addresses.
+ *
+ * Only lines that are known to be safe are printed: events and failure reports of resources other than
+ * the budget, whose template does not refer to the amount, and fixed sentences. Every other line is
+ * dropped at once, whatever it says, so an unknown kind of failure cannot reveal the amount.
+ *
+ * Whether the operator set the amount is hidden too, because the stack default is public. On an update,
+ * CloudFormation reports the budget only when it changes, so its events and the number of changed
+ * resources are left out. That a budget really failed is still reported.
+ *
+ * @param stackName - Application stack name.
+ * @param redactAddresses - Hides email addresses; the reasons of other resources can contain them.
+ * @returns The filters and the description of a failure.
+ */
+export function createDeployOutput(stackName: string, redactAddresses: (text: string) => string): DeployOutput {
+  const changeSetLine = `${stackName}: creating CloudFormation changeset...`
+  // Whole lines: while a role is assumed or the change set is created, and after that.
+  const expiredCredentialsLines = new Set([
+    'Assuming role failed: ExpiredToken',
+    EXPIRED_TOKEN_MESSAGE,
+    `❌  ${stackName} failed: ExpiredToken: ${EXPIRED_TOKEN_MESSAGE}`,
+  ])
+  let progress: keyof typeof DEPLOY_PROGRESS = 'before'
+  let credentialsExpired = false
+  // Whether the last lines of standard error are the report of a resource that may be shown.
+  let inReport = false
+  return {
+    output: (line) => {
+      if (line.length > MAX_LINE_LENGTH) return undefined
+      const text = cleanLine(line, redactAddresses)
+      if (text === changeSetLine) {
+        progress = 'changeSet'
+        return text
+      }
+      const event = CDK_EVENT_PATTERN.exec(text)
+      if (!event) return undefined
+      progress = 'resources'
+      const [, stack = '', time = '', status = '', padding = '', type = '', separator = '', rest = ''] = event
+      const prefix = stack + time + status + padding + type + separator
+      if (type === STACK_TYPE) return `${prefix}${stackName}`
+      if (type !== BUDGET_TYPE) return prefix + (BUDGET_NAME_PATTERN.test(rest) ? BUDGET_LINE_LEFT_OUT : rest)
+      const failed = status.endsWith('FAILED') && !CANCELLED_PATTERN.test(rest)
+      return failed ? `${prefix}${BUDGET_RESOURCE} ${summarizeBudgetFailure(rest)}` : undefined
+    },
+    error: (line) => {
+      if (line.length > MAX_LINE_LENGTH) {
+        inReport = false
+        return undefined
+      }
+      const text = cleanLine(line, redactAddresses)
+      if (expiredCredentialsLines.has(text.trim())) credentialsExpired = true
+      const heading = CDK_RESOURCE_HEADING_PATTERN.exec(text)
+      if (heading) {
+        const budget = BUDGET_NAME_PATTERN.test(text)
+        inReport = !budget && heading[1] !== STACK_TYPE
+        if (budget) return `${BUDGET_RESOURCE}: ${BUDGET_GUIDE}`
+        return inReport ? text : undefined
+      }
+      inReport &&= CDK_RESOURCE_DETAIL_PATTERN.test(text) && !BUDGET_NAME_PATTERN.test(text)
+      return inReport ? text : undefined
+    },
+    describeFailure: () =>
+      `${credentialsExpired ? 'The AWS credentials of the job had expired. ' : ''}${DEPLOY_PROGRESS[progress]}`,
+  }
+}
+
+/**
+ * Creates the redactor of one operation.
+ *
+ * The budget amount is never compared with the output: a short amount such as `50` also occurs in
+ * unrelated numbers, and hiding exactly those would reveal it. Only `cdk deploy` gets the amount, and
+ * {@link createDeployOutput} decides what of its output is printed.
+ *
+ * @returns The redactor.
+ */
+export function createOutputRedactor(): OutputRedactor {
+  const addresses = new Set<string>()
+  /**
+   * Replaces every known address, and anything shaped like an address, with {@link HIDDEN_ADDRESS}.
+   *
+   * @param text - Text to print.
+   * @returns The text without addresses.
+   */
+  const redactAddresses = (text: string): string => {
+    let redacted = text
+    // Longest first, so an address that contains another one is hidden as a whole.
+    for (const address of [...addresses].sort((left, right) => right.length - left.length)) {
+      redacted = redacted.replace(new RegExp(address.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&'), 'gi'), HIDDEN_ADDRESS)
+    }
+    return redacted.replace(ANY_ADDRESS_PATTERN, HIDDEN_ADDRESS)
+  }
+  /**
+   * Filters one output line of a command that does not get the budget amount.
+   *
+   * @param line - Output line.
+   * @returns The line without addresses, or a fixed text when it is too long or names the budget.
+   */
+  const filterLine: LineFilter = (line) => {
+    if (line.length > MAX_LINE_LENGTH) return LONG_LINE_LEFT_OUT
+    const text = cleanLine(line, redactAddresses)
+    return BUDGET_NAME_PATTERN.test(text) ? BUDGET_LINE_LEFT_OUT : text
+  }
+  return {
+    addAddress: (address) => {
+      if (!address) return
+      addresses.add(address)
+      addresses.add(encodeURIComponent(address))
+    },
+    redactAddresses,
+    filters: { output: filterLine, error: filterLine },
+  }
+}
+
+/** Email address format of the stack's `InitialOwnerEmail`. */
+const OWNER_EMAIL_PATTERN = /^[^A-Z\s@]+@[^A-Z\s@]+$/
+
+/** Settings passed to the stack only when the operator set them; none has a default here. */
+const OPERATOR_SETTINGS: readonly OperatorSetting[] = [
+  {
+    stackParameter: 'NotificationEmailSender',
+    ssmName: 'notification-email-sender',
+    pattern: EMAIL_PATTERN,
+    expected: 'one email address or disabled',
+    email: true,
+  },
+  {
+    stackParameter: 'CognitoEmailSender',
+    ssmName: 'cognito-email-sender',
+    pattern: EMAIL_PATTERN,
+    expected: 'one email address or disabled',
+    email: true,
+  },
+  {
+    stackParameter: 'MonthlyCostBudgetUsd',
+    ssmName: 'monthly-cost-budget-usd',
+    pattern: /^(?:[1-9][0-9]{0,4}(?:\.[0-9]{1,2})?|100000(?:\.0{1,2})?)$/,
+    expected: 'a USD amount from 1 to 100000',
+    email: false,
+  },
+]
 
 /** SSM name of the optional external AI setting under {@link DEPLOY_CONFIG_PATH}. */
 const AI_EXTERNAL_PROVIDERS_CONFIG = 'ai-external-providers'
@@ -235,6 +586,8 @@ export interface StackState {
   readonly status: string
   /** Outputs by key. */
   readonly outputs: ReadonlyMap<string, string>
+  /** Current parameter values by name; `NoEcho` ones are masked by CloudFormation. */
+  readonly parameters: ReadonlyMap<string, string>
 }
 
 /**
@@ -329,17 +682,28 @@ function parseJson(output: string, command: string): unknown {
 }
 
 /**
+ * Describes a failed `aws` command without its error output, which is not known in advance.
+ *
+ * @param result - Result of the command.
+ * @returns The error code and operation that AWS reported, or the exit code of the CLI.
+ */
+function describeAwsFailure(result: CommandResult): string {
+  const [, code, operation] = /An error occurred \((\w{1,64})\) when calling the (\w{1,64}) operation/.exec(result.stderr) ?? []
+  return code === undefined || operation === undefined ? `exit code ${result.exitCode}` : `${code} (${operation})`
+}
+
+/**
  * Runs an `aws` command and fails on a non-zero exit code.
  *
  * @param dependencies - Command runner.
  * @param args - Arguments after `aws`.
  * @returns Standard output.
- * @throws GitHubDeployError with the CLI's error output when the command fails.
+ * @throws GitHubDeployError with the error code when the command fails.
  */
 async function aws(dependencies: GitHubDeployDependencies, args: readonly string[]): Promise<string> {
   const result = await dependencies.run(['aws', ...args])
   if (result.exitCode !== 0) {
-    throw new GitHubDeployError(`aws ${args.slice(0, 2).join(' ')} failed: ${result.stderr.trim()}`)
+    throw new GitHubDeployError(`aws ${args.slice(0, 2).join(' ')} failed: ${describeAwsFailure(result)}.`)
   }
   return result.stdout
 }
@@ -350,7 +714,7 @@ async function aws(dependencies: GitHubDeployDependencies, args: readonly string
  * @param dependencies - Command runner.
  * @param region - AWS Region.
  * @returns The configuration.
- * @throws GitHubDeployError when a required value is missing or the external AI setting is unknown.
+ * @throws GitHubDeployError when a required value is missing or a value is not accepted.
  */
 export async function readDeployConfiguration(
   dependencies: GitHubDeployDependencies,
@@ -382,13 +746,31 @@ export async function readDeployConfiguration(
         `${[...AI_EXTERNAL_PROVIDERS_VALUES.keys()].join(' | ')}.`,
     )
   }
+  const operatorSettings = new Map<string, string>()
+  for (const setting of OPERATOR_SETTINGS) {
+    const value = values.get(setting.ssmName)?.trim()
+    if (value === undefined) continue
+    if (setting.email && value === 'disabled') {
+      operatorSettings.set(setting.stackParameter, '')
+    } else if (setting.pattern.test(value)) {
+      operatorSettings.set(setting.stackParameter, value)
+    } else {
+      // The value is left out, because the job log is public.
+      throw new GitHubDeployError(`${DEPLOY_CONFIG_PATH}/${setting.ssmName} must be ${setting.expected}.`)
+    }
+  }
+  const initialOwnerEmail = required('initial-owner-email')
+  if (!OWNER_EMAIL_PATTERN.test(initialOwnerEmail)) {
+    throw new GitHubDeployError(`${DEPLOY_CONFIG_PATH}/initial-owner-email must be a lowercase email address.`)
+  }
   return {
-    initialOwnerEmail: required('initial-owner-email'),
+    initialOwnerEmail,
     workspaceDirectoryId: required('workspace-directory-id'),
     alarmPrimaryTopicName: required('alarm-primary-topic-name'),
     alarmSecondaryTopicName: required('alarm-secondary-topic-name'),
     apiAllowedOrigins: values.get('api-allowed-origins')?.trim() ?? '',
     aiExternalProviders,
+    operatorSettings,
   }
 }
 
@@ -411,7 +793,7 @@ export async function readStack(
   ])
   if (result.exitCode !== 0) {
     if (result.stderr.includes('does not exist')) return undefined
-    throw new GitHubDeployError(`aws cloudformation describe-stacks failed: ${result.stderr.trim()}`)
+    throw new GitHubDeployError(`aws cloudformation describe-stacks failed: ${describeAwsFailure(result)}.`)
   }
   const stack = arrayProperty(parseJson(result.stdout, 'cloudformation describe-stacks'), 'Stacks')[0]
   const status = stringProperty(stack, 'StackStatus')
@@ -422,7 +804,13 @@ export async function readStack(
     const value = stringProperty(output, 'OutputValue')
     if (key !== undefined && value !== undefined) outputs.set(key, value)
   }
-  return { status, outputs }
+  const parameters = new Map<string, string>()
+  for (const parameter of arrayProperty(stack, 'Parameters')) {
+    const key = stringProperty(parameter, 'ParameterKey')
+    const value = stringProperty(parameter, 'ParameterValue')
+    if (key !== undefined && value !== undefined) parameters.set(key, value)
+  }
+  return { status, outputs, parameters }
 }
 
 /**
@@ -472,7 +860,7 @@ export async function ensureDeploySecrets(
       ])
       // Another run may have created it first; the value read back below wins.
       if (result.exitCode !== 0 && !result.stderr.includes('ParameterAlreadyExists')) {
-        throw new GitHubDeployError(`aws ssm put-parameter failed for ${name}: ${result.stderr.trim()}`)
+        throw new GitHubDeployError(`aws ssm put-parameter failed for ${name}: ${describeAwsFailure(result)}.`)
       }
       dependencies.log(`Created ${name}.`)
     }
@@ -521,6 +909,56 @@ export function resolveAiExternalProviders(
 }
 
 /**
+ * What one deploy does with the {@link OPERATOR_SETTINGS}.
+ */
+export interface OperatorSettingsReport {
+  /** Action by stack parameter name, without values. */
+  readonly actions: ReadonlyMap<string, string>
+  /** Senders without an operator's value after this deploy; never the budget. */
+  readonly unset: readonly string[]
+}
+
+/**
+ * Describes the operator's settings for the job log and summary, which are public: only whether each
+ * sender is set, never a value.
+ *
+ * A setting that is not passed keeps the stack's value on an update and takes the stack's default on
+ * a create. A sender counts as unset when the stack ends up without one. The budget always has the
+ * same text: the stack default is public, so showing that nothing is set would reveal the amount.
+ *
+ * @param settings - Explicit values by stack parameter name.
+ * @param before - Stack before the deploy, or `undefined` when it does not exist.
+ * @returns The action per setting and the unset ones.
+ */
+export function describeOperatorSettings(
+  settings: ReadonlyMap<string, string>,
+  before: StackState | undefined,
+): OperatorSettingsReport {
+  const current = before === undefined || NOT_CREATED_STATUSES.has(before.status) ? undefined : before.parameters
+  const actions = new Map<string, string>()
+  const unset: string[] = []
+  for (const { stackParameter, email } of OPERATOR_SETTINGS) {
+    if (!email) {
+      actions.set(stackParameter, 'hidden (check it in AWS, see cdk/README.md)')
+      continue
+    }
+    const configured = settings.get(stackParameter)
+    const kept = current?.get(stackParameter)
+    if (configured !== undefined) {
+      actions.set(stackParameter, configured ? 'set (value hidden)' : 'disabled (empty)')
+    } else if (current === undefined) {
+      actions.set(stackParameter, 'NOT SET (stack default)')
+    } else if (kept) {
+      actions.set(stackParameter, 'not passed (keeps the current value)')
+    } else {
+      actions.set(stackParameter, 'NOT SET (keeps the current value)')
+    }
+    if (!(configured ?? kept)) unset.push(stackParameter)
+  }
+  return { actions, unset }
+}
+
+/**
  * Builds the `--parameters` values for `cdk deploy`.
  *
  * Parameters left out keep their previous value on a stack update (CDK's default), so optional
@@ -556,6 +994,7 @@ export function buildStackParameters(
   ]
   if (apiAllowedOrigins) parameters.push(['ApiAllowedOrigins', apiAllowedOrigins])
   if (aiExternalProviders !== undefined) parameters.push(['AiExternalProviders', aiExternalProviders])
+  parameters.push(...configuration.operatorSettings.entries())
   return parameters.map(([name, value]) => `${name}=${value}`)
 }
 
@@ -563,6 +1002,7 @@ export function buildStackParameters(
  * Runs a command whose output goes to the job log and fails on a non-zero exit code.
  *
  * @param dependencies - Command runner.
+ * @param filters - Filters of its output, or `unfiltered`.
  * @param command - Program and arguments.
  * @param description - What the command does, for the error message.
  * @param cwd - Working directory relative to the repository root.
@@ -570,11 +1010,15 @@ export function buildStackParameters(
  */
 async function runStreaming(
   dependencies: GitHubDeployDependencies,
+  filters: OutputFilters | 'unfiltered',
   command: readonly string[],
   description: string,
   cwd?: string,
 ): Promise<void> {
-  const result = await dependencies.run(command, { stream: true, ...(cwd === undefined ? {} : { cwd }) })
+  const result = await dependencies.run(command, {
+    filters,
+    ...(cwd === undefined ? {} : { cwd }),
+  })
   if (result.exitCode !== 0) throw new GitHubDeployError(`${description} failed with exit code ${result.exitCode}.`)
 }
 
@@ -665,6 +1109,7 @@ export function describeDeployedChanges(
  *
  * @param context - Workflow run values.
  * @param dependencies - Side effects.
+ * @param redactor - Hides values in command output.
  * @param timing - Health check timing.
  * @returns The canonical Web URL.
  * @throws GitHubDeployError when a step fails.
@@ -672,6 +1117,7 @@ export function describeDeployedChanges(
 async function deploy(
   context: GitHubDeployContext,
   dependencies: GitHubDeployDependencies,
+  redactor: OutputRedactor,
   timing: GitHubDeployTiming,
 ): Promise<string> {
   const head = await dependencies.run(['git', 'rev-parse', 'HEAD'])
@@ -691,8 +1137,34 @@ async function deploy(
     )
   }
   const revision = buildRuntimeConfigurationRevision(context.runId, context.runAttempt)
+  // Synthesis, bundling, and uploads fail outside CloudFormation, where only this log shows the cause.
+  // They run before any value is read, so their output is printed as it is. --no-lookups keeps the
+  // synthesis from reading the account. publish-assets is an opt-in ("unstable") command of the CLI.
+  const assembly = join(dependencies.workDirectory, 'assembly')
+  await runStreaming(dependencies, 'unfiltered', [
+    'bun', 'run', '--silent', 'cdk', 'publish-assets', context.stackName,
+    '--unstable', 'publish-assets', '--ci', '--no-lookups', '--output', assembly,
+  ], 'cdk publish-assets', 'cdk')
+  /**
+   * Hides one address in this script's output and in the rest of the job log, from the moment it is read.
+   *
+   * The budget is not masked: hiding a number as short as `50` everywhere would reveal it, so nothing
+   * prints it instead.
+   *
+   * @param address - Address to hide; an empty or missing one is ignored.
+   */
+  const hideAddress = (address: string | undefined): void => {
+    if (!address) return
+    redactor.addAddress(address)
+    dependencies.mask(address)
+  }
   const configuration = await readDeployConfiguration(dependencies, context.region)
+  hideAddress(configuration.initialOwnerEmail)
+  for (const { stackParameter, email } of OPERATOR_SETTINGS) {
+    if (email) hideAddress(configuration.operatorSettings.get(stackParameter))
+  }
   const before = await readStack(dependencies, context.region, context.stackName)
+  for (const name of ADDRESS_PARAMETERS) hideAddress(before?.parameters.get(name))
   if (before?.status === 'ROLLBACK_COMPLETE') {
     dependencies.log(
       `${context.stackName} is ROLLBACK_COMPLETE after a failed first create. cdk deploy deletes it and creates it again; ` +
@@ -720,19 +1192,31 @@ async function deploy(
   )
   // Logged before cdk deploy: the summary is written only when every later step succeeds.
   dependencies.log(`AiExternalProviders: ${aiExternalProvidersAction}.`)
-
+  const operatorSettings = describeOperatorSettings(configuration.operatorSettings, before)
+  for (const [name, action] of operatorSettings.actions) dependencies.log(`${name}: ${action}.`)
+  const unsetNotice = operatorSettings.unset.length === 0
+    ? ''
+    : `Not set by the operator: ${operatorSettings.unset.join(', ')}. The GA verification (#636) stays incomplete until they are set.`
+  if (unsetNotice) dependencies.log(unsetNotice)
   const outputsFile = join(dependencies.workDirectory, 'cdk-outputs.json')
-  await runStreaming(dependencies, [
-    'bun', 'run', 'cdk', 'deploy', context.stackName,
+  // The assembly was built from this checkout above, and its assets are already published.
+  // Without --silent, bun prints the command line with every parameter value.
+  dependencies.log('cdk deploy: only resource events and failure reports are shown, because this log is public (see cdk/README.md).')
+  const deployOutput = createDeployOutput(context.stackName, redactor.redactAddresses)
+  const deployed = await dependencies.run([
+    'bun', 'run', '--silent', 'cdk', 'deploy', context.stackName, '--app', assembly,
     '--ci', '--require-approval', 'never', '--progress', 'events',
     '--outputs-file', outputsFile,
     ...parameters.flatMap((parameter) => ['--parameters', parameter]),
-  ], 'cdk deploy', 'cdk')
+  ], { filters: deployOutput, cwd: 'cdk' })
+  if (deployed.exitCode !== 0) {
+    throw new GitHubDeployError(`cdk deploy failed with exit code ${deployed.exitCode}. ${deployOutput.describeFailure()}`)
+  }
   // Only the size and digest are logged: the outputs name resources but stay in the runner.
   const outputs = await dependencies.readText(outputsFile)
   const digest = new Bun.CryptoHasher('sha256').update(outputs).digest('hex')
 
-  await runStreaming(dependencies, ['bash', 'scripts/deploy-web.sh'], 'scripts/deploy-web.sh')
+  await runStreaming(dependencies, redactor.filters, ['bash', 'scripts/deploy-web.sh'], 'scripts/deploy-web.sh')
 
   const after = await readStack(dependencies, context.region, context.stackName)
   const webUrl = after?.outputs.get('WebUrl')
@@ -750,12 +1234,14 @@ async function deploy(
     `| ApiRuntimeConfigurationRevision | \`${revision}\` |`,
     `| CDK outputs SHA-256 | \`${digest}\` |`,
     `| WorkspaceDirectoryId | \`${configuration.workspaceDirectoryId}\` |`,
-    `| InitialOwnerEmail | \`${configuration.initialOwnerEmail}\` |`,
+    '| InitialOwnerEmail | set (value hidden) |',
     `| Alarm topics | \`${configuration.alarmPrimaryTopicName}\`, \`${configuration.alarmSecondaryTopicName}\` |`,
     `| ApiAllowedOrigins | ${apiAllowedOrigins ? `\`${apiAllowedOrigins}\`` : 'stack default'} |`,
     `| AiExternalProviders | ${aiExternalProvidersAction} |`,
+    ...[...operatorSettings.actions].map(([name, action]) => `| ${name} | ${action} |`),
     `| Web | ${webUrl} |`,
     '',
+    ...(unsetNotice ? [unsetNotice, ''] : []),
     before === undefined
       ? 'First deploy: runtime control is `disabled`, so sign-in also returns 503. Run the workflow with `runtime-control-enable` before the owner signs in.'
       : '',
@@ -780,21 +1266,64 @@ export async function runGitHubDeploy(
   dependencies: GitHubDeployDependencies,
   timing: GitHubDeployTiming = { healthPollMilliseconds: 10_000, healthAttempts: 30 },
 ): Promise<string | undefined> {
+  const redactor = createOutputRedactor()
+  try {
+    return await runOperation(operation, context, {
+      ...dependencies,
+      run: async (command, options) => {
+        try {
+          return await dependencies.run(command, options)
+        } catch (error) {
+          // The error can repeat the arguments, so only its code is kept.
+          const code = /^[A-Z][A-Z0-9_]{1,31}$/.exec(stringProperty(error, 'code') ?? '')?.[0] ?? 'unknown error'
+          throw new GitHubDeployError(`${command[0]} could not run: ${code}.`)
+        }
+      },
+      log: (line) => dependencies.log(redactor.redactAddresses(line)),
+      summary: (markdown) => dependencies.summary(redactor.redactAddresses(markdown)),
+    }, redactor, timing)
+  } catch (error) {
+    if (error instanceof GitHubDeployError) throw new GitHubDeployError(redactor.redactAddresses(error.message))
+    // The message can repeat a value, so only the kind of the error and its place in the code are kept.
+    const frames = error instanceof Error ? (error.stack ?? '').split('\n').filter((line) => /^\s+at .*:\d+:\d+\)?$/.test(line)) : []
+    throw new GitHubDeployError([`Unexpected error: ${error instanceof Error ? error.constructor.name : typeof error}`, ...frames].join('\n'))
+  }
+}
+
+/**
+ * Runs the selected operation with side effects that already hide values.
+ *
+ * @param operation - Operation to run.
+ * @param context - Workflow run values.
+ * @param dependencies - Side effects.
+ * @param redactor - Hides values in command output.
+ * @param timing - Health check timing.
+ * @returns The canonical Web URL after `deploy`, otherwise `undefined`.
+ * @throws GitHubDeployError when the operation fails.
+ */
+async function runOperation(
+  operation: GitHubDeployOperation,
+  context: GitHubDeployContext,
+  dependencies: GitHubDeployDependencies,
+  redactor: OutputRedactor,
+  timing: GitHubDeployTiming,
+): Promise<string | undefined> {
   if (!context.region) throw new GitHubDeployError('AWS_REGION is required.')
   if (!/^[0-9a-f]{40}$/.test(context.commitSha)) throw new GitHubDeployError('GITHUB_SHA must be a full commit SHA.')
   switch (operation) {
     case 'deploy':
-      return deploy(context, dependencies, timing)
+      return deploy(context, dependencies, redactor, timing)
     case 'runtime-control-enable':
-      await runStreaming(dependencies, ['bun', 'scripts/runtime-control.ts', 'enable'], 'scripts/runtime-control.ts')
+      await runStreaming(dependencies, redactor.filters, ['bun', 'scripts/runtime-control.ts', 'enable'], 'scripts/runtime-control.ts')
       return undefined
     case 'runtime-control-disable':
-      await runStreaming(dependencies, ['bun', 'scripts/runtime-control.ts', 'disable'], 'scripts/runtime-control.ts')
+      await runStreaming(dependencies, redactor.filters, ['bun', 'scripts/runtime-control.ts', 'disable'], 'scripts/runtime-control.ts')
       return undefined
     case 'runtime-control-disable-all-at-once':
       // Emergency stop decided by the incident commander: AppConfig.AllAtOnce instead of the canary.
       await runStreaming(
         dependencies,
+        redactor.filters,
         ['bun', 'scripts/runtime-control.ts', 'disable', '--all-at-once'],
         'scripts/runtime-control.ts',
       )
@@ -803,7 +1332,7 @@ export async function runGitHubDeploy(
       if (!/^[0-9a-f]{40}$/.test(context.webReleaseCommit)) {
         throw new GitHubDeployError('web-rollback needs web_release_commit, a full 40-character commit SHA.')
       }
-      await runStreaming(dependencies, ['bash', 'scripts/rollback-web.sh', context.webReleaseCommit], 'scripts/rollback-web.sh')
+      await runStreaming(dependencies, redactor.filters, ['bash', 'scripts/rollback-web.sh', context.webReleaseCommit], 'scripts/rollback-web.sh')
       return undefined
   }
 }
@@ -817,17 +1346,78 @@ export async function runGitHubDeploy(
  */
 async function runCommand(command: readonly string[], options: CommandOptions = {}): Promise<CommandResult> {
   const repositoryRoot = join(import.meta.dir, '..')
+  const cwd = options.cwd === undefined ? repositoryRoot : join(repositoryRoot, options.cwd)
+  const { filters } = options
+  if (filters === 'unfiltered') {
+    // The command writes to the log itself, so nothing is lost when this process is stopped.
+    const child = Bun.spawn([...command], { cwd, stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' })
+    return { exitCode: await child.exited, stdout: '', stderr: '' }
+  }
   const child = Bun.spawn([...command], {
-    cwd: options.cwd === undefined ? repositoryRoot : join(repositoryRoot, options.cwd),
-    stdout: options.stream ? 'inherit' : 'pipe',
-    stderr: options.stream ? 'inherit' : 'pipe',
+    cwd,
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
   })
+  if (filters) {
+    const [exitCode] = await Promise.all([
+      child.exited,
+      streamLines(child.stdout, process.stdout, filters.output),
+      streamLines(child.stderr, process.stderr, filters.error),
+    ])
+    return { exitCode, stdout: '', stderr: '' }
+  }
   const [stdout, stderr, exitCode] = await Promise.all([
-    options.stream ? '' : new Response(child.stdout).text(),
-    options.stream ? '' : new Response(child.stderr).text(),
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
     child.exited,
   ])
   return { exitCode, stdout, stderr }
+}
+
+/**
+ * Prints lines and waits for the write, because `process.exit` drops output that is still queued.
+ *
+ * @param target - Stream of this process.
+ * @param lines - Lines without their line breaks.
+ */
+async function printLines(target: NodeJS.WriteStream, lines: readonly string[]): Promise<void> {
+  if (lines.length === 0) return
+  await new Promise<void>((resolve, reject) => {
+    target.write(`${lines.join('\n')}\n`, (error) => (error ? reject(error) : resolve()))
+  })
+}
+
+/**
+ * Copies output line by line as it arrives, so a value split over two chunks is still recognized.
+ *
+ * @param source - Output of a command.
+ * @param target - Stream of this process.
+ * @param filter - Rewrites or leaves out each line before it is printed.
+ */
+async function streamLines(
+  source: ReadableStream<Uint8Array>,
+  target: NodeJS.WriteStream,
+  filter: LineFilter,
+): Promise<void> {
+  /**
+   * Filters complete lines and prints what is left of them.
+   *
+   * @param lines - Lines without their line breaks.
+   * @returns A promise that resolves when the lines are written.
+   */
+  const print = (lines: readonly string[]): Promise<void> =>
+    printLines(target, lines.map((line) => filter(line)).filter((line) => line !== undefined))
+  const decoder = new TextDecoder()
+  let pending = ''
+  for await (const chunk of source) {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split('\n')
+    // One character more than the limit is enough to know that the line is too long.
+    pending = (lines.pop() ?? '').slice(0, MAX_LINE_LENGTH + 1)
+    await print(lines)
+  }
+  pending += decoder.decode()
+  if (pending) await print([pending])
 }
 
 /**
@@ -873,7 +1463,7 @@ async function main(): Promise<number> {
       run: runCommand,
       generateSecret: () => randomBytes(32).toString('hex'),
       mask: (value) => {
-        if (inActions) console.log(`::add-mask::${value}`)
+        if (inActions) console.log(buildMaskCommand(value))
       },
       fetchJson: requestJson,
       readText: (path) => readFile(path, 'utf8'),
