@@ -466,6 +466,12 @@ export function createDeployOutput(stackName: string, redactAddresses: (text: st
  */
 export function createOutputRedactor(): OutputRedactor {
   const addresses = new Set<string>()
+  /**
+   * Replaces every known address, and anything shaped like an address, with {@link HIDDEN_ADDRESS}.
+   *
+   * @param text - Text to print.
+   * @returns The text without addresses.
+   */
   const redactAddresses = (text: string): string => {
     let redacted = text
     // Longest first, so an address that contains another one is hidden as a whole.
@@ -474,6 +480,12 @@ export function createOutputRedactor(): OutputRedactor {
     }
     return redacted.replace(ANY_ADDRESS_PATTERN, HIDDEN_ADDRESS)
   }
+  /**
+   * Filters one output line of a command that does not get the budget amount.
+   *
+   * @param line - Output line.
+   * @returns The line without addresses, or a fixed text when it is too long or names the budget.
+   */
   const filterLine: LineFilter = (line) => {
     if (line.length > MAX_LINE_LENGTH) return LONG_LINE_LEFT_OUT
     const text = cleanLine(line, redactAddresses)
@@ -1133,8 +1145,14 @@ async function deploy(
     'bun', 'run', '--silent', 'cdk', 'publish-assets', context.stackName,
     '--unstable', 'publish-assets', '--ci', '--no-lookups', '--output', assembly,
   ], 'cdk publish-assets', 'cdk')
-  // Addresses are hidden from the moment they are read. The budget is not masked: hiding a number as
-  // short as `50` everywhere would reveal it, so nothing prints it instead.
+  /**
+   * Hides one address in this script's output and in the rest of the job log, from the moment it is read.
+   *
+   * The budget is not masked: hiding a number as short as `50` everywhere would reveal it, so nothing
+   * prints it instead.
+   *
+   * @param address - Address to hide; an empty or missing one is ignored.
+   */
   const hideAddress = (address: string | undefined): void => {
     if (!address) return
     redactor.addAddress(address)
@@ -1382,6 +1400,12 @@ async function streamLines(
   target: NodeJS.WriteStream,
   filter: LineFilter,
 ): Promise<void> {
+  /**
+   * Filters complete lines and prints what is left of them.
+   *
+   * @param lines - Lines without their line breaks.
+   * @returns A promise that resolves when the lines are written.
+   */
   const print = (lines: readonly string[]): Promise<void> =>
     printLines(target, lines.map((line) => filter(line)).filter((line) => line !== undefined))
   const decoder = new TextDecoder()

@@ -1166,6 +1166,7 @@ async function runScriptNow(options: ScriptRunOptions): Promise<ScriptRun> {
     let stderr = ''
     const { stop } = options
     let stopped = false
+    /** Sends the stop signal once, as soon as the output read so far contains the text to wait for. */
     const stopWhenPublished = (): void => {
       if (stop === undefined || stopped || !`${stdout}\n${stderr}`.includes(stop.after)) return
       stopped = true
@@ -1189,7 +1190,19 @@ async function runScriptNow(options: ScriptRunOptions): Promise<ScriptRun> {
       })(),
     ])
     const lines = `--- stdout\n${stdout}\n--- stderr\n${stderr}\n--- summary\n${await readFile(summaryPath, 'utf8')}`.split('\n')
+    /**
+     * Tells whether a line is a mask command, which the runner does not show.
+     *
+     * @param line - Output line.
+     * @returns Whether the line starts with `::add-mask::`.
+     */
     const isMask = (line: string): boolean => line.startsWith('::add-mask::')
+    /**
+     * Reads what a fake program recorded.
+     *
+     * @param name - File name under the test directory.
+     * @returns The file content, or an empty string when the program did not run.
+     */
     const readRecord = (name: string): Promise<string> => readFile(join(root, name), 'utf8').catch(() => '')
     const cdkArguments: unknown = JSON.parse(await readFile(join(root, 'cdk.json'), 'utf8').catch(() => '[]'))
     return {
@@ -1437,6 +1450,12 @@ describe('public job log and summary', () => {
     const root = await mkdtemp(join(tmpdir(), 'mukuroji-bun-silent-'))
     try {
       await writeFile(join(root, 'package.json'), JSON.stringify({ scripts: { cdk: 'exit 3;' } }))
+      /**
+       * Runs the failing `cdk` script through the real bun.
+       *
+       * @param args - Options of `bun run` before the script name.
+       * @returns Everything bun and the script printed.
+       */
       const output = async (args: readonly string[]): Promise<string> => {
         const child = Bun.spawn([process.execPath, 'run', ...args, 'cdk', 'deploy', 'MonthlyCostBudgetUsd=50'], {
           cwd: root, stdout: 'pipe', stderr: 'pipe',
