@@ -1792,7 +1792,7 @@ test('Issue #866: changes dates on the Project plan tab for the Work Item and Te
   await page.keyboard.press('Enter')
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
   await page.getByTestId('plan-schedule-confirm').click()
-  await expect.poll(() => changes.confirms.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
+  await expect.poll(() => changes.confirms.at(-1)).toMatchObject({ operation: { type: 'resize', endDate: '2026-12-20' } })
   // Both requests name the line's own Team and Work Item.
   expect(scheduleRequests).toEqual([
     '/api/teams/core-team/issues/build/schedule/preview',

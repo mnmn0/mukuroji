@@ -16128,6 +16128,18 @@ test.describe('authenticated task page', () => {
     })
   }
 
+  test('Issue #866: Team を指定せずに複数 Team が持つ計画タブを開くと URL に一覧を書き、コピーしたリンクも一覧を開く', async ({
+    page,
+  }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+
+    await page.goto('/projects/shared-launch/plan')
+
+    await expect(page).toHaveURL('/projects/shared-launch/plan?mode=list')
+    await expect(page.getByTestId('task-detail-pane')).toBeVisible()
+    await expect(page.getByTestId('plan-include-completed')).toHaveCount(0)
+  })
+
   test('teamId のない曖昧な issueId deep-link は Team Issue 詳細 API を呼ばず aggregate URL へ戻す', async ({
     page,
   }) => {
