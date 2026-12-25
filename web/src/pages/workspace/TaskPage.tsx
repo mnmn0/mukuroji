@@ -273,8 +273,14 @@ export function TaskPage() {
   const refreshArchivedWorkItems = useArchivedWorkItemsRefresh()
   const [searchParams, setRouteSearchParams] = useSearchParams()
   const listPathname = location.pathname
-  // On a Project's plan tab every query this list writes names the list, so dropping a parameter
-  // that opened it, such as `create`, keeps the list in the URL without remounting it.
+  /**
+   * Writes the list's query. On a Project's plan tab every query this list writes names the list
+   * with `mode=list`, so dropping a parameter that opened it, such as `create`, keeps the list in
+   * the URL without remounting it.
+   *
+   * @param nextSearchParams - Query the list writes.
+   * @param options - Navigation options, such as `replace`.
+   */
   const setSearchParams = useCallback((nextSearchParams: URLSearchParams, options?: NavigateOptions) => {
     setRouteSearchParams(keepProjectPlanListView(listPathname, nextSearchParams), options)
   }, [listPathname, setRouteSearchParams])
