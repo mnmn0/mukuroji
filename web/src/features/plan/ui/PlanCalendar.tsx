@@ -12,7 +12,7 @@ import {
   shiftPlanMonth,
   type PlanCalendarDraft,
 } from '../model/planCalendar'
-import { addDays, type PlanRow } from '../model/planRows'
+import { addDays, isPlanRowEditable, type PlanRow } from '../model/planRows'
 
 /** Translation function used by the calendar. */
 type PlanCalendarTranslator = (key: MessageKey) => string
@@ -65,11 +65,24 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   // Month shown when the current keyboard move began, shown again when the move is dropped.
   const startMonth = useRef(month)
   // A move is made against the dates the card had when it began: if a reload brings another
-  // version of the Work Item, the move is dropped rather than carried onto the new dates.
-  const draft = storedDraft && rows.some((row) => createPlanRowKey(row) === storedDraft.rowKey && row.workItem.revision === storedDraft.revision)
+  // version of the Work Item, the move is dropped rather than carried onto the new dates. It is
+  // dropped the same way when a reload makes the card read-only for the viewer.
+  const draft = storedDraft && rows.some((row) => createPlanRowKey(row) === storedDraft.rowKey && row.workItem.revision === storedDraft.revision && isPlanRowEditable(row))
     ? storedDraft
     : undefined
-  const droppedRowKey = storedDraft && !draft ? storedDraft.rowKey : undefined
+  // A dropped move is cleared for good, so it cannot come back if a later reload makes the card
+  // editable again with the same revision. Only what is needed to give back its month and focus is kept.
+  const [droppedMove, setDroppedMove] = useState<PlanCalendarMove>()
+  if (storedDraft && !draft) {
+    setDraft(undefined)
+    setDroppedMove(storedDraft)
+  }
+  // A drag in progress is dropped for good the same way, so a drop after the card is editable
+  // again does not bring it back.
+  if (dragged && !rows.some((row) => createPlanRowKey(row) === createPlanRowKey(dragged) && row.workItem.revision === dragged.workItem.revision && isPlanRowEditable(row))) {
+    setDragged(undefined)
+  }
+  const droppedRowKey = droppedMove?.rowKey
   const layout = createPlanCalendarMonth(rows, month, weekStartDay, draft)
   const editable = onScheduleChange !== undefined
   const weekdays = Array.from({ length: 7 }, (_, index) => planWeekdayKeys[(weekStartDay + index) % 7] ?? 'plan.calendar.day.sun')
@@ -78,14 +91,14 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   // that month is drawn. It is handled once: later month changes are the viewer's own.
   const handledDrop = useRef<PlanCalendarMove | undefined>(undefined)
   useEffect(() => {
-    if (!droppedRowKey || handledDrop.current === storedDraft) return
+    if (!droppedRowKey || handledDrop.current === droppedMove) return
     if (startMonth.current !== month) {
       onMonthChange(startMonth.current)
       return
     }
-    handledDrop.current = storedDraft
+    handledDrop.current = droppedMove
     sectionRef.current?.querySelector<HTMLElement>(`[data-plan-calendar-row="${CSS.escape(droppedRowKey)}"]`)?.focus()
-  }, [droppedRowKey, storedDraft, month, onMonthChange])
+  }, [droppedRowKey, droppedMove, month, onMonthChange])
 
   // The card being moved is drawn in another cell, so focus follows it to its new button, and
   // back to its own day when the move is dropped.
@@ -99,9 +112,10 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
 
   /**
    * Gives the card being dragged as it is now, or nothing when a reload brought another version of
-   * its Work Item, so a drag made against old dates is dropped before it is reviewed.
+   * its Work Item or made the card read-only, so a drag made against old dates or rights is
+   * dropped before it is reviewed.
    */
-  const currentDragged = () => dragged && rows.find((row) => createPlanRowKey(row) === createPlanRowKey(dragged) && row.workItem.revision === dragged.workItem.revision)
+  const currentDragged = () => dragged && rows.find((row) => createPlanRowKey(row) === createPlanRowKey(dragged) && row.workItem.revision === dragged.workItem.revision && isPlanRowEditable(row))
 
   /** Hands a finished change over for review. */
   const review = (row: PlanRow, operation: WorkItemScheduleOperation | undefined) => {
@@ -116,7 +130,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
    * card with dates loses them with Delete.
    */
   const handleCardKey = (row: PlanRow, event: KeyboardEvent<HTMLButtonElement>) => {
-    if (!editable) return
+    if (!editable || !isPlanRowEditable(row)) return
     const rowKey = createPlanRowKey(row)
     const current = draft?.rowKey === rowKey ? draft : undefined
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key]
@@ -170,10 +184,11 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   const renderCard = (row: PlanRow) => {
     const rowKey = createPlanRowKey(row)
     const moving = draft?.rowKey === rowKey
+    const cardEditable = editable && isPlanRowEditable(row)
     return (
       <li key={rowKey}>
         <button
-          aria-label={editable
+          aria-label={cardEditable
             ? t(row.planned ? 'plan.calendar.cardLabel' : 'plan.calendar.unscheduledCardLabel').replace('{title}', row.workItem.title)
             : undefined}
           className={`w-full truncate rounded-[5px] border px-2 py-1 text-left text-xs font-semibold max-[980px]:min-h-[44px] max-[980px]:text-sm ${
@@ -184,7 +199,7 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
           data-plan-calendar-row={rowKey}
           data-plan-edit-target={rowKey}
           data-testid="plan-calendar-card"
-          draggable={editable}
+          draggable={cardEditable}
           onBlur={(event) => {
             if (moving && !event.currentTarget.contains(event.relatedTarget)) setDraft(undefined)
           }}
