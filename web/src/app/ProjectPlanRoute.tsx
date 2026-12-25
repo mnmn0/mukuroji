@@ -1,46 +1,34 @@
-import { useState } from 'react'
-import { useLocation, useNavigationType, useParams, useSearchParams } from 'react-router'
+import { Navigate, useLocation, useParams, useSearchParams } from 'react-router'
 import { PlanScreen } from '../pages/workspace/TeamTasksPage'
 import { TaskPage } from '../pages/workspace/TaskPage'
-import { opensProjectPlanList } from '../projects/model/projectPlanMode'
+import { namesProjectPlanList, opensProjectPlanList, withProjectPlanListView } from '../projects/model/projectPlanMode'
 import { resolveProjectTabsTarget } from '../projects/model/projectTabs'
 import { useWorkspaceRouteContext } from '../workspace/ui/WorkspaceRouteProvider'
 
-/** The view the plan tab showed for one path, kept to decide what a replaced URL shows. */
-type ShownPlanView = {
-  /** Path the view was shown for. */
-  pathname: string
-  /** Whether that view was the Work Item list. */
-  list: boolean
-}
-
 /**
  * Renders a Project's plan tab: the same plan as a Team's Tasks, fixed to this Project, or the
- * Work Item list for a link that opens one Work Item or the create form.
+ * Work Item list for a URL with `mode=list`.
  *
- * The list rewrites its own URL in place as it consumes those parameters, so a replaced URL on
- * the same path keeps the list open; a new history entry without them, such as the plan tab link
- * or closing the Work Item, shows the plan. A Project that more than one Team owns, reached
- * without `teamId`, opens the list, which shows every owner's Work Items.
+ * A link that opens one Work Item or the create form without `mode=list` is first rewritten in
+ * place to carry it, so the URL alone says which view is shown: the list can then consume those
+ * parameters and a reload, history entry, or Project switch still shows the list. A Project that
+ * more than one Team owns, reached without `teamId`, opens the list, which shows every owner's
+ * Work Items.
  *
- * @returns The Project plan or the Work Item list.
+ * @returns The Project plan, the Work Item list, or the redirect that adds `mode=list`.
  */
 export function ProjectPlanRoute() {
   const workspace = useWorkspaceRouteContext()
   const { projectId = '' } = useParams()
   const [searchParams] = useSearchParams()
   const location = useLocation()
-  const navigationType = useNavigationType()
-  const [shown, setShown] = useState<ShownPlanView>()
+  if (opensProjectPlanList(location.search) && !namesProjectPlanList(location.search)) {
+    return <Navigate replace to={{ pathname: location.pathname, search: withProjectPlanListView(location.search), hash: location.hash }} />
+  }
   const queryTeamId = searchParams.get('teamId') || undefined
   const owners = workspace.teams.filter((team) =>
     (!queryTeamId || team.id === queryTeamId) && team.projects.some((project) => project.id === projectId))
-  const keepsList = navigationType === 'REPLACE' && shown?.pathname === location.pathname && shown.list
-  const list = opensProjectPlanList(location.search) || keepsList || owners.length > 1
-  if (shown?.pathname !== location.pathname || shown.list !== list) {
-    setShown({ pathname: location.pathname, list })
-  }
-  if (list) return <TaskPage />
+  if (namesProjectPlanList(location.search) || owners.length > 1) return <TaskPage />
   const target = resolveProjectTabsTarget(workspace.teams, projectId, queryTeamId)
   return <PlanScreen projectId={projectId} teamId={target?.team.id ?? queryTeamId ?? ''} />
 }

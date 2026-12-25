@@ -18,8 +18,29 @@ const projectPlanPathPattern = /^\/projects\/[^/]+\/plan\/?$/u
  */
 export function opensProjectPlanList(search: string): boolean {
   const searchParams = new URLSearchParams(search)
-  return searchParams.get(projectPlanViewParameter) === projectPlanListView
-    || projectPlanListParameters.some((name) => searchParams.has(name))
+  return namesProjectPlanList(search) || projectPlanListParameters.some((name) => searchParams.has(name))
+}
+
+/**
+ * Tells whether a Project plan tab URL names list mode itself with `mode=list`.
+ *
+ * @param search - Query string of the plan tab URL, with or without the leading `?`.
+ * @returns Whether the URL carries `mode=list`.
+ */
+export function namesProjectPlanList(search: string): boolean {
+  return new URLSearchParams(search).get(projectPlanViewParameter) === projectPlanListView
+}
+
+/**
+ * Adds `mode=list` to a Project plan tab query string, keeping its other parameters.
+ *
+ * @param search - Query string of the plan tab URL, with or without the leading `?`.
+ * @returns The query string, with its leading `?`, that names list mode.
+ */
+export function withProjectPlanListView(search: string): string {
+  const searchParams = new URLSearchParams(search)
+  searchParams.set(projectPlanViewParameter, projectPlanListView)
+  return `?${searchParams.toString()}`
 }
 
 /**
