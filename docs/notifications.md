@@ -285,7 +285,7 @@ hourly / daily の頻度でまとめる投稿、Microsoft Teams の Webhook、Ag
 
 運用者は有効にする前に次を行います。
 
-- SES でこのアドレスか、そのドメインを verified identity にする。本番では sandbox を解除する。
+- SES でこのアドレスそのものを verified identity にする。通知は configuration set を指定して送り、AWS の文書は configuration set を使う送信にアドレスそのものの検証を求めている。ドメインだけの検証で送れるかは、実 AWS では確かめていない。本番では sandbox を解除する。
 - 送信元ドメインの SPF・DKIM（Easy DKIM）・DMARC を DNS に設定する。
 - bounce と complaint はアプリが受け取って宛先を止めます（下の [bounce と complaint](#bounce-と-complaint)）。stack の configuration set でも SES の suppression list を有効にしています。
 

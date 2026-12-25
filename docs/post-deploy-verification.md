@@ -216,8 +216,9 @@ PR #671（Focus を担当者索引から読む）を含む commit を deploy し
    - stack と同じ region の SES で、Cognito のメールの送信元アドレスそのものを検証する。ドメインだけの検証では使えない
      （[手順](../cdk/README.md#招待と再設定のメールを-ses-から送る)）。検証していないと deploy が失敗することがある。
      stack に `CognitoEmailSesIdentity` を指定してある場合だけ、送信元を変えるときに[切り替えの順](../cdk/README.md#メールの送信元と月額予算の指定)に従い、その identity も見直す。
-     通知メールの送信元も、アドレスかそのドメインを検証する（[条件](notifications.md#email-配信)）。検証していなくても
-     deploy は成功し、通知が届かないだけなので、先に確かめておく。
+     通知メールの送信元も、アドレスそのものを検証する（[条件](notifications.md#email-配信)）。通知は SES の configuration set を指定して送り、
+     AWS の文書は configuration set を使う送信にアドレスそのものの検証を求めている。ドメインだけの検証で送れるかは、実 AWS では確かめていない。
+     検証していなくても deploy は成功し、通知が届かないだけなので、先に確かめておく。
    - SES が sandbox の間は、宛先も検証済みでないと届かない。初回の deploy から送信元を指定するなら、先に sandbox を
      解除するか、初期 owner のアドレスも検証する。
    - 通知メールの送信元、Cognito のメールの送信元、月額予算を deploy access stack に指定する。
@@ -295,7 +296,7 @@ aws cloudwatch describe-alarms --region "$AWS_REGION" --alarm-name-prefix Mukuro
 
 - **メール（G-06、G-14）**: 先に、`CognitoEmailSender` に指定したアドレスそのものが SES で検証済みであることを確かめる。
   ドメインだけの検証では使えない（[手順](../cdk/README.md#招待と再設定のメールを-ses-から送る)）。
-  `NotificationEmailSender` は、アドレスかそのドメインが検証済みであることを確かめる。次に、自分宛てに member を招待し、パスワード再設定の確認コードと、通知（即時と digest）も受け取る。
+  `NotificationEmailSender` も、アドレスそのものが検証済みであることを確かめる（[理由](#検証する-commit-sha-を固定する)）。次に、自分宛てに member を招待し、パスワード再設定の確認コードと、通知（即時と digest）も受け取る。
   どのメールも、送信元が指定したアドレスであることを確かめる。
 - **alarm（G-18）**: primary と secondary の両方の宛先で、同じ alarm のメールを受け取る。実際に発報した alarm がなければ、
   `aws cloudwatch set-alarm-state` で 1 つの alarm を一時的に `ALARM` にする。次の評価で元の状態に戻ったことも確かめる。
