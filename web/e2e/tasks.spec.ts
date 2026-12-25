@@ -13648,6 +13648,16 @@ test.describe('authenticated task page', () => {
         await purpose.fill('保存中に続けた編集')
         await showProject('/projects/shared-launch/overview?teamId=core-team')
         await expect(purpose).toHaveValue('')
+        // Reads the save refreshes afterwards, such as the Project directory, answer slowly, the
+        // way a busy runner does, so the Project is shown again before they finish.
+        await page.route(/\/api\//u, async (route) => {
+          if (route.request().method() === 'GET' && !route.request().url().includes('/charter')) {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 1_500)
+            })
+          }
+          await route.fallback()
+        })
         releaseSave()
         await savedResponse
         await showProject('/projects/refero/overview?teamId=core-team')
