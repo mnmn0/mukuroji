@@ -6,6 +6,14 @@ import { opensProjectPlanList, showsProjectPlanList } from '../projects/model/pr
 import { resolveProjectTabsTarget } from '../projects/model/projectTabs'
 import { useWorkspaceRouteContext } from '../workspace/ui/WorkspaceRouteProvider'
 
+/** The Team a Project plan tab's plan was opened for, and the URL it was opened at. */
+type ShownPlan = {
+  /** Path and `teamId` of the URL the plan was opened at. */
+  urlKey: string
+  /** Team whose plan is shown. */
+  teamId: string
+}
+
 /**
  * Renders a Project's plan tab: the same plan as a Team's Tasks, fixed to this Project, or the
  * Work Item list when the URL asks for it (`mode=list`, a Work Item, or the create form). A
@@ -13,9 +21,9 @@ import { useWorkspaceRouteContext } from '../workspace/ui/WorkspaceRouteProvider
  * shows every owner's Work Items. The list writes `mode=list` into every query it sets here, so
  * the URL keeps naming the list after it drops a parameter that opened it.
  *
- * While the plan holds a bulk apply whose answer never arrived, only a URL change, which the
- * plan asks about first, replaces it: a Project directory reload that adds a second owner keeps
- * the plan until the apply is settled.
+ * Once the plan is open for one Team, only a URL change replaces it: a Project directory reload
+ * that adds a second owner keeps the plan, and any bulk apply it holds, on that Team. A URL
+ * change goes through the plan's leave prompt first.
  *
  * @returns The Project plan or the Work Item list.
  */
@@ -24,20 +32,20 @@ export function ProjectPlanRoute() {
   const { projectId = '' } = useParams()
   const [searchParams] = useSearchParams()
   const location = useLocation()
-  const [planHoldsUnconfirmedApply, setPlanHoldsUnconfirmedApply] = useState(false)
-  const showsList = showsProjectPlanList(location, workspace.teams)
-  if (showsList && (opensProjectPlanList(location.search) || !planHoldsUnconfirmedApply)) {
-    // The plan is gone once the list shows, so nothing it held keeps the plan any longer.
-    if (planHoldsUnconfirmedApply) setPlanHoldsUnconfirmedApply(false)
+  const [shownPlan, setShownPlan] = useState<ShownPlan>()
+  const queryTeamId = searchParams.get('teamId') || undefined
+  const urlKey = JSON.stringify([location.pathname, queryTeamId ?? null])
+  const keepsShownPlan = shownPlan?.urlKey === urlKey && !opensProjectPlanList(location.search)
+  if (!keepsShownPlan && showsProjectPlanList(location, workspace.teams)) {
+    if (shownPlan !== undefined) setShownPlan(undefined)
     return <TaskPage />
   }
-  const queryTeamId = searchParams.get('teamId') || undefined
   const target = resolveProjectTabsTarget(workspace.teams, projectId, queryTeamId)
-  return (
-    <PlanScreen
-      projectId={projectId}
-      teamId={target?.team.id ?? queryTeamId ?? ''}
-      onBulkApplyUnconfirmedChange={setPlanHoldsUnconfirmedApply}
-    />
-  )
+  const teamId = keepsShownPlan ? shownPlan.teamId : target?.team.id ?? queryTeamId ?? ''
+  // Only a plan opened for a known Team is kept, so a URL read before the directory loads still
+  // opens the list once the directory shows several owners.
+  if (!keepsShownPlan && teamId !== '' && (shownPlan?.urlKey !== urlKey || shownPlan.teamId !== teamId)) {
+    setShownPlan({ urlKey, teamId })
+  }
+  return <PlanScreen projectId={projectId} teamId={teamId} />
 }

@@ -948,7 +948,7 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   expect(applies[1]).toEqual(applies[0])
 })
 
-test('Issue #866: keeps the plan tab while an unconfirmed bulk apply is held and a second Team starts owning the Project', async ({ page }) => {
+test('Issue #866: keeps the plan tab and its unconfirmed bulk apply when a second Team starts owning the Project', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
   const served = structuredClone(workItems)
   await mockWorkspace(page, served)
@@ -960,8 +960,26 @@ test('Issue #866: keeps the plan tab while an unconfirmed bulk apply is held and
       operationToken: 'preview-1',
     },
   }))
-  // The server may have saved the move, but its answer never reaches the browser.
-  await page.route(/\/api\/bulk-operations$/u, (route) => route.abort('connectionreset'))
+  const applies: unknown[] = []
+  await page.route(/\/api\/bulk-operations$/u, (route) => {
+    applies.push(route.request().postDataJSON())
+    // The server may have saved the move, but the first answer never reaches the browser.
+    if (applies.length === 1) return route.abort('connectionreset')
+    return route.fulfill({
+      json: {
+        action: { type: 'move', targetProjectId: 'refero' },
+        actorMemberKey: 'demo@example.com',
+        createdAt: '2026-12-03T01:00:00.000Z',
+        id: 'bulk-operation-1',
+        items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', resultingRevision: 2, retryable: false, status: 'succeeded', undoable: true }],
+        revision: 1,
+        schemaVersion: AUTOMATION_SCHEMA_VERSION,
+        status: 'succeeded',
+        updatedAt: '2026-12-03T01:00:01.000Z',
+        workspaceId: 'workspace-demo',
+      },
+    })
+  })
   await page.goto('/projects/product-roadmap/plan')
   await expect(page.getByTestId('plan')).toBeVisible()
 
@@ -991,6 +1009,12 @@ test('Issue #866: keeps the plan tab while an unconfirmed bulk apply is held and
   await expect(page.getByTestId('plan')).toBeVisible()
   await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
   await expect(page.getByTestId('tasks-heading')).toHaveCount(0)
+  // The plan stays on the Team the apply was sent from, so the same request can still be sent,
+  // and its result stays once it is known.
+  await preview.getByRole('button', { name: '適用', exact: true }).click()
+  await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
+  expect(applies).toHaveLength(2)
+  expect(applies[1]).toEqual(applies[0])
 })
 
 test('Issue #866: keeps the bulk result and its undo when the change empties the plan or the scope changes', async ({ page }) => {
