@@ -21,7 +21,9 @@ Kubernetes に mukuroji を導入・更新・rollback する手順と、今の�
 chart に含まれず、先に用意するもの:
 
 - Kubernetes（kind の 1.36 で確認）、Helm 3（3.19 で確認）、Ingress controller（Traefik 3.6 で確認）
-- PostgreSQL（17 で確認）。worker の lock、読み取り位置、dead letter を保存する
+- PostgreSQL（17 で確認）。worker の lock、読み取り位置、dead letter を保存する。**database は release ごとに分けてください。**
+  worker の table は処理の名前だけで行を分け、release を区別しません。2つの release が同じ database を使うと、
+  一方が実行した定期処理をもう一方は実行済みとみなして飛ばします。
 - path-style の URL（`https://host/bucket/key`）を受け付ける S3 互換の storage と、versioning を有効にした bucket 2つ（添付ファイル用、取り込み用）
 - 今の段階では Floci
 
@@ -217,8 +219,9 @@ object storage の認証情報には、bucket の versioning の設定を読む�
 
 更新や rollback の間、HTML とその中の全ての script・stylesheet が同じ版でそろうことは、次の script で確かめられます。
 引数の `2` は、版が異なる2つの build を見るまで合格にしないという意味です。止まっていた時間も表示します。
-HTML は届いたのにその中のファイルが届かなかった読み込みは `interrupted` に数えます。その後に Web が止まるか、別の版に替わっていれば、
-更新中の停止として扱います。Web が同じ版の HTML を返し続けているのにファイルが届かなかった場合は、不合格にします。
+HTML は届いたのにその中のファイルが届かなかった読み込みは `interrupted` に数え、届いた HTML の版を覚えます。その後に Web が止まるか、
+次に全てのファイルが届いた読み込みが別の版なら、更新中の停止として扱います。Web が止まらないまま、次に全てのファイルが届いた読み込みが
+同じ版だった場合は、その版の画面を開けない時間があったことになるので、不合格にします。更新前の版でも、更新後の版でも同じです。
 止まったまま、またはファイルが届かないまま監視が終わった場合も、不合格にします（結果の `unrecovered` に最初の失敗が出ます）。
 全てのファイルが届く読み込みに戻るまで見届けられるよう、秒数は更新にかかる時間より長くしてください。
 
@@ -279,6 +282,22 @@ Helm の `--timeout` が Job の失敗より先に来ると、release は `pendi
 次の `helm upgrade` が `another operation is in progress` で断られます。動いている revision を指定して
 `helm rollback mukuroji <動いている revision>` を実行すると解消します。
 
+互換を切る schema の変更を許可した更新が、Job の確定の後に pending のまま残った場合は、この rollback も断られます。
+動いている revision が今の schema で動けず、その image の初期化 Job が失敗するためです。次のどちらかで進めます。
+
+- schema の版が足りる版で先へ進む: 初期化 Job を動かさずに pending だけを解き、すぐに更新します。
+
+  ```sh
+  helm rollback mukuroji <動いている revision> --namespace mukuroji --no-hooks
+  helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --wait --timeout 10m
+  ```
+
+  1行目は `--wait` を付けません。Deployment が古い image に戻り、その worker は `needs a release with schema version N or later` で起動に失敗し続けます。
+  schema の版を読んだ時点で止まり、lock・読み取り位置・dead letter には触れないので、データは壊れません。API は worker の table を使わないので、古い版のまま動きます。
+  2行目の `values.yaml` には、schema の版が N 以上の image を指定します。
+  `--no-hooks` は確認を飛ばすので、この場合のほかには使わないでください。
+- backup へ戻す: 上の「動けない版へ戻す手順」を行います。PostgreSQL を復元した後は、手順 3 の rollback が通り、pending も解けます。
+
 ## 運用
 
 ### 複数の worker pod
@@ -332,7 +351,8 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 まだ確かめていないこと:
 
 - SQS の実際の message の処理と、Slack・メール・Webhook など外部への送信
-- worker の schema が変わる版の間での更新（今の schema は1版だけなので、版の番号を手で進めて rollback の拒否を確かめた）
+- worker の schema が変わる版の間での更新（今の schema は1版だけなので、版の番号を手で進めて rollback の拒否を確かめた）。
+  互換を切る変更の後に pending のまま残った release を `--no-hooks` で解く手順も、実際には試していない
 - Floci 以外の S3 互換 storage、TLS で接続する PostgreSQL、Traefik 以外の Ingress controller
 
 ### worker が動かす処理
@@ -365,8 +385,16 @@ helm install mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --n
 `my-values.yaml` には `image`、`publicOrigin`、`ingress.className` を書きます。`up.sh` は kind と k3d 以外の context を拒否します。
 この例では、ファイルの添付と取得は browser から試せません。`helm/verify/values.yaml` の `objectStorage.endpoint` は `http://floci:4566` で、
 クラスタの中でしか解決できない名前だからです。browser は署名付き URL でこの host へ直接つなごうとして失敗します。
-試す場合は、`my-values.yaml` の `objectStorage.endpoint` を、pod と browser の両方から届く URL の storage に替えてください
-（条件は[values を書いて導入する](#4-values-を書いて導入する)と同じで、storage 側の CORS も要ります）。Floci をその storage として browser に公開する構成は確かめていません。
+試す場合は、pod と browser の両方から届く URL の storage を用意し、`my-values.yaml` の `objectStorage` で次の全てを替えてください。
+`endpoint` だけを替えると、検証用の bucket 名と認証情報が残ります。
+
+- `endpoint` と `region`: その storage のもの
+- `fileBucket` と `workItemImportBucket`: その storage に作った、versioning が有効な2つの bucket
+- `existingSecret`: その storage の認証情報を入れた Secret（[Secret を作る](#2-secret-を作る)の `objectStorage.existingSecret`）
+
+storage 側の CORS で `publicOrigin` を許可することも要ります（[values を書いて導入する](#4-values-を書いて導入する)と同じ条件）。
+Floci をその storage として browser に公開する構成は確かめていません。
+
 開くには、Ingress controller を入れるか、`ingress.enabled: false` にして自分で振り分けます。
 `demo@example.com` / `Password123!` でサインインできます。
 

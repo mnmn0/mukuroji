@@ -68,7 +68,10 @@ test.each([
     const { accessKeyId, secretAccessKey } = await client.config.credentials()
     console.log([client.config.forcePathStyle, accessKeyId, secretAccessKey, await client.config.region()].join(' '))
     process.exit(0)`
-  const result = Bun.spawnSync([process.execPath, '-e', script], { cwd: import.meta.dir, env: { ...process.env, ...base, ...region } })
+  // The region is cleared first, so one set in the environment of the test run does not reach the case without it.
+  const result = Bun.spawnSync([process.execPath, '-e', script], {
+    cwd: import.meta.dir, env: { ...process.env, ...base, MUKUROJI_OBJECT_STORAGE_REGION: '', ...region },
+  })
   expect(result.stdout.toString().trim()).toBe(`true storage-key storage-secret ${expected}`)
 })
 

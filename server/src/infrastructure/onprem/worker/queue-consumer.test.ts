@@ -27,10 +27,11 @@ function queueClient(operations: string[], neverAnswers?: string, unansweredRequ
         if (neverAnswers && operation.endsWith(neverAnswers) && unanswered < unansweredRequests) {
           unanswered += 1
           // Like the SDK's HTTP handler, which rejects an aborted request with an AbortError.
+          // A signal that aborted before the request got here raises no further event.
           await new Promise((_resolve, reject) => {
-            options?.abortSignal?.addEventListener('abort', () => {
-              reject(Object.assign(new Error('Request aborted'), { name: 'AbortError' }))
-            })
+            const abort = () => reject(Object.assign(new Error('Request aborted'), { name: 'AbortError' }))
+            if (options?.abortSignal?.aborted) abort()
+            else options?.abortSignal?.addEventListener('abort', abort, { once: true })
           })
         }
         return { response: {

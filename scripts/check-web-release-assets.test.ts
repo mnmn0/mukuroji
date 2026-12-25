@@ -70,7 +70,10 @@ test('reports a script served as a stylesheet and a stylesheet served as a scrip
 test('tells an outage from a broken page, and from HTML whose files did not arrive', async () => {
   expect(await loadPage('http://web', async () => new Response('', { status: 503 }))).toEqual({ state: 'outage', reason: '/: 503' })
   const ingress = async (url: string) => new URL(url).pathname === '/' ? answer(html('a'), 'text/html') : new Response('404 page not found', { status: 404 })
-  expect(await loadPage('http://web', ingress)).toEqual({ state: 'interrupted', reason: '/theme.js: 404' })
+  // The HTML that arrived is identified the same way as in a complete load of that build.
+  const complete = await loadPage('http://web', serve('a', 'a'))
+  if (complete.state !== 'complete') throw new Error('The page did not load.')
+  expect(await loadPage('http://web', ingress)).toEqual({ state: 'interrupted', reason: '/theme.js: 404', build: complete.build })
   expect(await loadPage('http://web', () => Promise.reject(new TypeError('refused')))).toEqual({ state: 'outage', reason: '/: TypeError' })
 })
 
@@ -94,23 +97,38 @@ async function run(loads: PageLoad[]) {
 test('counts files that did not arrive as downtime only when the Web app stopped or changed its build', async () => {
   const a: PageLoad = { state: 'complete', build: 'a' }
   const b: PageLoad = { state: 'complete', build: 'b' }
-  const interrupted: PageLoad = { state: 'interrupted', reason: '/assets/index-a.js: 503' }
+  const interrupted: PageLoad = { state: 'interrupted', reason: '/assets/index-a.js: 503', build: 'a' }
+  const interruptedNew: PageLoad = { state: 'interrupted', reason: '/assets/index-b.js: 503', build: 'b' }
   const outage: PageLoad = { state: 'outage', reason: '/: 503' }
   const changed = await run([a, interrupted, outage, b])
   expect(changed).toMatchObject({ complete: 2, outages: 1, interrupted: 1, broken: [] })
   expect(changed.longestOutageMilliseconds).toBeGreaterThan(0)
   expect((await run([a, interrupted, b])).broken).toEqual([])
   expect((await run([a, interrupted, outage, a])).broken).toEqual([])
-  expect((await run([interrupted, a])).broken).toEqual([])
+  expect((await run([a, outage, interruptedNew, b])).broken).toEqual([])
   const served = await run([a, interrupted, a, b])
   expect(served.broken).toEqual(['/assets/index-a.js: 503, while the Web app kept serving the same build'])
   expect(describeAssetCheckFailure(served, 2)).toContain('did not serve')
+  expect((await run([interrupted, a])).broken).toEqual(served.broken)
+})
+
+test('reports the HTML of the new build served without its files while the Web app never stopped', async () => {
+  const a: PageLoad = { state: 'complete', build: 'a' }
+  const b: PageLoad = { state: 'complete', build: 'b' }
+  const interruptedOld: PageLoad = { state: 'interrupted', reason: '/assets/index-a.js: 503', build: 'a' }
+  const interruptedNew: PageLoad = { state: 'interrupted', reason: '/assets/index-b.js: 503', build: 'b' }
+  const served = await run([a, interruptedNew, b])
+  expect(served).toMatchObject({ complete: 2, builds: 2, interrupted: 1 })
+  expect(served.broken).toEqual(['/assets/index-b.js: 503, while the Web app kept serving the same build'])
+  expect(describeAssetCheckFailure(served, 2)).toContain('did not serve')
+  expect((await run([a, interruptedOld, interruptedNew, b])).broken).toEqual(served.broken)
+  expect((await run([a, interruptedNew, b, interruptedOld, b])).broken).toEqual(served.broken)
 })
 
 test('fails a run that ends before a page load completes again', async () => {
   const a: PageLoad = { state: 'complete', build: 'a' }
   const b: PageLoad = { state: 'complete', build: 'b' }
-  const interrupted: PageLoad = { state: 'interrupted', reason: '/assets/index-b.js: 503' }
+  const interrupted: PageLoad = { state: 'interrupted', reason: '/assets/index-b.js: 503', build: 'b' }
   const outage: PageLoad = { state: 'outage', reason: '/: 503' }
   // Both builds were seen complete, then the new build's HTML kept arriving without its files.
   const stuck = await run([a, b, interrupted, interrupted])

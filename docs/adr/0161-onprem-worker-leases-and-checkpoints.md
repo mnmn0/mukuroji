@@ -30,6 +30,10 @@ onprem の worker は複数の pod で動かすので（ADR 0155）、位置を�
   同じ message を2回受けても結果が変わらないことを前提にする。
   SQS への受信・削除・timeout の延長は、応答が 10 秒（受信は待ち時間に加えて 10 秒）返らなければ打ち切り、次の受信からやり直す。
   runtime control が worker を止めている間は受信しない。受信のたびに受信回数が増え、上限を超えた message は dead letter queue へ移るためである。
+- worker の table の key に、release や環境を区別する値は入れない。PostgreSQL の database 1つを導入1つの単位とし、
+  複数の release で共有しないことを導入の条件にする。database を共有すると、一方の release が実行した定期処理をもう一方が実行済みとみなす。
+  DynamoDB を互換層（ADR 0156）に替えると（#947）、application のデータも同じ database に release を区別しない table 名で入る。
+  worker の key だけに識別子を足しても、database を共有できるようにはならない。
 - Bun 1.3 の `SQL` は、1つの client に複数の接続を持たせて同時に使うと、別の query の結果を返す、書き込みが消える、応答が返らない、のいずれかが起きる。
   検証中に lock の取り違えとして見つかり、1.3.10 と 1.3.13 で再現した（1.4.0 では再現しなかった）。
   そのため `createBunPostgresDatabase` は接続1本の client を最大 10 個持ち、1つの client を同時に1つの query または transaction だけに貸す。

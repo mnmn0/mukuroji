@@ -43,6 +43,8 @@ export type PageLoad =
       readonly state: 'interrupted'
       /** Path and status, or error name, of the first file that did not arrive. */
       readonly reason: string
+      /** Identifies the HTML that arrived by the files it names. */
+      readonly build: string
     }
   | {
       /** The Web app answered, but without a file that its own HTML names: two builds are mixed. */
@@ -136,17 +138,20 @@ export async function loadPage(origin: string, send: Send): Promise<PageLoad> {
   const failures = results.filter((result) => typeof result !== 'string')
   const broken = failures.find((failure) => failure.state === 'broken')
   if (broken) return broken
+  const build = assets.map(({ url }) => url).join('\n')
   const [unanswered] = failures
-  if (unanswered) return { state: 'interrupted', reason: unanswered.reason }
-  return { state: 'complete', build: assets.map(({ url }) => url).join('\n') }
+  if (unanswered) return { state: 'interrupted', reason: unanswered.reason, build }
+  return { state: 'complete', build }
 }
 
 /**
  * Loads the page repeatedly.
  *
- * An interrupted load is part of the allowed downtime when the Web app then stopped answering or came
- * back as another build. Between two complete loads of one build, with the HTML always served, it
- * means that a page could not be opened while the Web app was up, so it is reported as broken.
+ * An interrupted load is part of the allowed downtime when the Web app stopped answering, or when the
+ * next complete load is of another build than the HTML that arrived. When that load is of the same
+ * build, with the HTML always served, a page of that build could not be opened while the Web app was
+ * up, so it is reported as broken. That holds for the build before a release change and for the one
+ * after it.
  * Failed loads that no complete load follows before the run ends are reported as unrecovered:
  * nothing shows that they were downtime of a release change.
  *
@@ -163,8 +168,8 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
   let outageStart: number | undefined
   let unrecovered: string | undefined
   let longestOutageMilliseconds = 0
-  let lastBuild: string | undefined
-  let interruption: string | undefined
+  /** Reason of the first interrupted load of each build since the last complete load. */
+  const interruptions = new Map<string, string>()
   let stoppedAnswering = false
   do {
     const startedAt = performance.now()
@@ -175,7 +180,7 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
     }
     if (result.state === 'interrupted') {
       interrupted += 1
-      interruption ??= result.reason
+      if (!interruptions.has(result.build)) interruptions.set(result.build, result.reason)
     }
     if (result.state === 'outage' || result.state === 'interrupted') {
       outageStart ??= startedAt
@@ -186,13 +191,13 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
     }
     if (result.state === 'broken') broken.add(result.reason)
     if (result.state === 'complete') {
-      if (interruption !== undefined && !stoppedAnswering && result.build === lastBuild) {
+      const interruption = interruptions.get(result.build)
+      if (interruption !== undefined && !stoppedAnswering) {
         broken.add(`${interruption}, while the Web app kept serving the same build`)
       }
       complete += 1
       builds.add(result.build)
-      lastBuild = result.build
-      interruption = undefined
+      interruptions.clear()
       stoppedAnswering = false
       outageStart = undefined
       unrecovered = undefined
