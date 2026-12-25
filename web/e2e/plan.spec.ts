@@ -1017,6 +1017,24 @@ test('Issue #866: keeps the plan tab and its unconfirmed bulk apply when a secon
   await expect(page.getByTestId('plan')).toBeVisible()
   await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
   await expect(page.getByTestId('tasks-heading')).toHaveCount(0)
+  // Opening the other owner's plan of this Project asks first, and staying keeps this plan.
+  const leaving = page.waitForEvent('dialog').then(async (dialog) => {
+    const message = dialog.message()
+    await dialog.dismiss()
+    return message
+  })
+  await page.evaluate(() => {
+    const currentState = window.history.state as { idx?: number } | null
+    window.history.pushState({
+      ...currentState,
+      idx: (typeof currentState?.idx === 'number' ? currentState.idx : 0) + 1,
+      key: 'other-owner-plan',
+    }, '', '/projects/product-roadmap/plan?teamId=design-team')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  expect(await leaving).toContain('適用結果をまだ確かめていません')
+  await expect(page).toHaveURL('/projects/product-roadmap/plan?teamId=core-team')
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
   // The plan stays on the Team the apply was sent from, so the same request can still be sent,
   // and its result stays once it is known.
   await preview.getByRole('button', { name: '適用', exact: true }).click()
