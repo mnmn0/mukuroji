@@ -1017,24 +1017,31 @@ test('Issue #866: keeps the plan tab and its unconfirmed bulk apply when a secon
   await expect(page.getByTestId('plan')).toBeVisible()
   await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
   await expect(page.getByTestId('tasks-heading')).toHaveCount(0)
-  // Opening the other owner's plan of this Project asks first, and staying keeps this plan.
-  const leaving = page.waitForEvent('dialog').then(async (dialog) => {
-    const message = dialog.message()
-    await dialog.dismiss()
-    return message
-  })
-  await page.evaluate(() => {
-    const currentState = window.history.state as { idx?: number } | null
-    window.history.pushState({
-      ...currentState,
-      idx: (typeof currentState?.idx === 'number' ? currentState.idx : 0) + 1,
-      key: 'other-owner-plan',
-    }, '', '/projects/product-roadmap/plan?teamId=design-team')
-    window.dispatchEvent(new PopStateEvent('popstate'))
-  })
-  expect(await leaving).toContain('適用結果をまだ確かめていません')
-  await expect(page).toHaveURL('/projects/product-roadmap/plan?teamId=core-team')
-  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+  // Opening the other owner's plan of this Project, or a URL that names no Team and so picks the
+  // owner again, asks first, and staying keeps this plan.
+  for (const [key, path] of [
+    ['other-owner-plan', '/projects/product-roadmap/plan?teamId=design-team'],
+    ['unnamed-owner-plan', '/projects/product-roadmap/plan'],
+  ]) {
+    const leaving = page.waitForEvent('dialog').then(async (dialog) => {
+      const message = dialog.message()
+      await dialog.dismiss()
+      return message
+    })
+    await page.evaluate(({ entryKey, entryPath }) => {
+      const currentState: unknown = window.history.state
+      window.history.pushState({
+        ...(typeof currentState === 'object' ? currentState : null),
+        idx: (typeof currentState === 'object' && currentState !== null && 'idx' in currentState &&
+          typeof currentState.idx === 'number' ? currentState.idx : 0) + 1,
+        key: entryKey,
+      }, '', entryPath)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    }, { entryKey: key, entryPath: path })
+    expect(await leaving).toContain('適用結果をまだ確かめていません')
+    await expect(page).toHaveURL('/projects/product-roadmap/plan?teamId=core-team')
+    await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+  }
   // The plan stays on the Team the apply was sent from, so the same request can still be sent,
   // and its result stays once it is known.
   await preview.getByRole('button', { name: '適用', exact: true }).click()

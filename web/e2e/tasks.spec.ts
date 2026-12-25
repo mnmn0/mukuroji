@@ -8295,10 +8295,11 @@ test.describe('authenticated task page', () => {
 
     // A search result links the Work Item without mode=list; the list stays mounted for it.
     await page.evaluate(() => {
-      const currentState = window.history.state as { idx?: number } | null
+      const currentState: unknown = window.history.state
       window.history.pushState({
-        ...currentState,
-        idx: (typeof currentState?.idx === 'number' ? currentState.idx : 0) + 1,
+        ...(typeof currentState === 'object' ? currentState : null),
+        idx: (typeof currentState === 'object' && currentState !== null && 'idx' in currentState &&
+          typeof currentState.idx === 'number' ? currentState.idx : 0) + 1,
         key: 'search-result-link',
       }, '', '/projects/refero/plan?teamId=core-team&issueId=wireframe')
       window.dispatchEvent(new PopStateEvent('popstate'))

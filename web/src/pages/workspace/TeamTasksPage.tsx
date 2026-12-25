@@ -36,15 +36,16 @@ export function TeamTasksPage() {
 }
 
 /**
- * Tells whether a Project plan tab URL names a Team other than the one whose plan is shown.
+ * Tells whether a Project plan tab URL may open a plan other than the shown Team's: it names
+ * another Team, or names none, so the route picks the owner again from the Project directory,
+ * which may since have changed.
  *
  * @param search - Query string of the next URL.
  * @param teamId - Team whose plan is shown.
- * @returns Whether the URL opens another Team's plan of the Project.
+ * @returns Whether the URL does not name the shown Team.
  */
-function namesOtherPlanTeam(search: string, teamId: string): boolean {
-  const nextTeamId = new URLSearchParams(search).get('teamId') || undefined
-  return nextTeamId !== undefined && nextTeamId !== teamId
+function leavesPlanTeam(search: string, teamId: string): boolean {
+  return new URLSearchParams(search).get('teamId') !== teamId
 }
 
 /** Props of {@link PlanScreen}. */
@@ -70,13 +71,13 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
   // asks first; switching the scope or layout keeps the page and its toolbar. On a Project's plan
-  // tab, opening a Work Item, the create form, another owning Team's plan, or a Project with
-  // several owning Teams without naming one leaves this plan on the same path.
+  // tab, opening a Work Item, the create form, another owning Team's plan, or a URL that names no
+  // Team (the owner it resolves to may have changed) leaves this plan on the same path.
   const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
   const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
     bulkApplyUnconfirmed && (currentLocation.pathname !== nextLocation.pathname ||
       projectId !== undefined && (showsProjectPlanList(nextLocation, workspace.teams) ||
-        namesOtherPlanTeam(nextLocation.search, teamId))))
+        leavesPlanTeam(nextLocation.search, teamId))))
   useEffect(() => {
     if (leaveBlocker.state !== 'blocked') return
     if (globalThis.window.confirm(t('plan.bulk.leaveUnconfirmed'))) leaveBlocker.proceed()
