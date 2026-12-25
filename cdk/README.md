@@ -908,6 +908,8 @@ aws cloudformation deploy --region "$AWS_REGION" --stack-name MukurojiGitHubDepl
 ```
 
 一度指定した値を空に戻しても、stack の値は変わりません。送信元をなくすときは `disabled`、予算を変えるときは新しい金額を指定します。
+指定した値は `deploy` のたびに stack へ渡すので、手元の deploy で stack の値だけを変えても、次の `deploy` で deploy access stack の値に戻ります。
+値を変えるときは deploy access stack を更新します。
 
 手元からの deploy などで stack に `CognitoEmailSesIdentity` を指定してある場合、`CognitoEmailSender` を `disabled` にするだけでは
 identity が残り、deploy 前に rule が止めます。[両方を空にする手順](#招待と再設定のメールを-ses-から送る)で戻す必要があります。

@@ -309,7 +309,10 @@ aws cloudwatch describe-alarms --region "$AWS_REGION" --alarm-name-prefix Mukuro
      通知の種類が実績（`ACTUAL`。予測は `FORECASTED`）であることと、閾値が下げた予算の 80% の額であることを確かめる。
      予測の alert だけなら受信に数えない。照合した種類と閾値は、メールと一緒に change record に残す。
      Budgets の評価は最大 1 日ほど遅れる。2 日待っても実績の alert が届かなければ `未完` と記録し、待つのをやめて 4 へ進む。
-  4. **メールが届いても届かなくても、途中の deploy が失敗しても**、`MonthlyCostBudgetUsd` を控えた額に戻して `deploy` を実行し、`MonthlyCostBudget` の額が戻ったことを確かめる。
+  4. **メールが届いても届かなくても、途中の deploy が失敗しても**、deploy access stack の `MonthlyCostBudgetUsd` を控えた額に戻し、
+     1 と同じ方法の 1 つ目の出力で、SSM の値が控えた額に戻ったことを確かめる。その後に `deploy` を実行し、2 つ目の出力の
+     `MonthlyCostBudgetUsd` と `MonthlyCostBudget` の額が控えた額に戻ったことを確かめる。
+     手元の deploy で stack の額だけを戻すと、次の `Deploy` が SSM に残った下げた額をまた渡す。
      空に戻すと下げた額が残るので、必ず金額を指定する。
      予算の更新が失敗したときは、[調べ方](../cdk/README.md#予算の作成や更新が失敗したとき)に従う。理由は公開の log に出ない。
   5. 実績の alert は[予算の期間ごとに 1 回だけ](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-best-practices.html)なので、
