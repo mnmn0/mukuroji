@@ -35,6 +35,18 @@ export function TeamTasksPage() {
   return <PlanScreen teamId={teamId} />
 }
 
+/**
+ * Tells whether a Project plan tab URL names a Team other than the one whose plan is shown.
+ *
+ * @param search - Query string of the next URL.
+ * @param teamId - Team whose plan is shown.
+ * @returns Whether the URL opens another Team's plan of the Project.
+ */
+function namesOtherPlanTeam(search: string, teamId: string): boolean {
+  const nextTeamId = new URLSearchParams(search).get('teamId') || undefined
+  return nextTeamId !== undefined && nextTeamId !== teamId
+}
+
 /** Props of {@link PlanScreen}. */
 export type PlanScreenProps = {
   /** Team whose plan is shown, and whose Projects the scope can pick. */
@@ -58,12 +70,13 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
   // asks first; switching the scope or layout keeps the page and its toolbar. On a Project's plan
-  // tab, opening a Work Item, the create form, or a Project with several owning Teams without
-  // naming one leaves the plan on the same path.
+  // tab, opening a Work Item, the create form, another owning Team's plan, or a Project with
+  // several owning Teams without naming one leaves this plan on the same path.
   const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
   const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
     bulkApplyUnconfirmed && (currentLocation.pathname !== nextLocation.pathname ||
-      projectId !== undefined && showsProjectPlanList(nextLocation, workspace.teams)))
+      projectId !== undefined && (showsProjectPlanList(nextLocation, workspace.teams) ||
+        namesOtherPlanTeam(nextLocation.search, teamId))))
   useEffect(() => {
     if (leaveBlocker.state !== 'blocked') return
     if (globalThis.window.confirm(t('plan.bulk.leaveUnconfirmed'))) leaveBlocker.proceed()

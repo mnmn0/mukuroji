@@ -105,3 +105,16 @@ export function keepProjectPlanListView(pathname: string, searchParams: URLSearc
   next.set(projectPlanViewParameter, projectPlanListView)
   return next
 }
+
+/**
+ * Names the Team whose plan a Project plan tab shows, keeping the query's other parameters.
+ *
+ * @param search - Query string of the plan tab URL, with or without the leading `?`.
+ * @param teamId - Team whose plan is shown.
+ * @returns The query string, with its leading `?`, that carries `teamId`.
+ */
+export function withProjectPlanTeam(search: string, teamId: string): string {
+  const searchParams = new URLSearchParams(search)
+  searchParams.set('teamId', teamId)
+  return `?${searchParams.toString()}`
+}

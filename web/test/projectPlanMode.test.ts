@@ -4,6 +4,7 @@ import {
   namesProjectPlanList,
   opensProjectPlanList,
   showsProjectPlanList,
+  withProjectPlanTeam,
 } from '../src/projects/model/projectPlanMode'
 
 /** Two Teams that both own `shared-launch`, and one that alone owns `refero`. */
@@ -34,5 +35,11 @@ describe('Project plan tab view in the URL', () => {
     expect(next.get('teamId')).toBe('core-team')
     expect(next.get('issueId')).toBe('build')
     expect(keepProjectPlanListView('/teams/core-team/issues', new URLSearchParams('issueId=build')).has('mode')).toBe(false)
+  })
+
+  test('names the shown Team and keeps the other parameters', () => {
+    const params = new URLSearchParams(withProjectPlanTeam('?layout=calendar', 'core-team'))
+    expect(params.get('teamId')).toBe('core-team')
+    expect(params.get('layout')).toBe('calendar')
   })
 })
