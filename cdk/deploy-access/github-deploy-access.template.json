@@ -38,6 +38,26 @@
       "AllowedValues": ["", "disabled", "anthropic", "openai", "anthropic,openai"],
       "Description": "External AI providers that deploys pass to the Mukuroji stack. 'disabled' turns them off. Empty turns them off on the first deploy and keeps the stack's current value on later deploys."
     },
+    "NotificationEmailSender": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 254,
+      "AllowedPattern": "^$|^disabled$|^[^\\s@,;<>\"]+@[^\\s@,;<>\"]+\\.[^\\s@,;<>\"]+$",
+      "Description": "SES-verified sender of notification email that deploys pass to the Mukuroji stack. 'disabled' turns notification email off. Empty passes nothing, so the stack keeps its current value."
+    },
+    "CognitoEmailSender": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 254,
+      "AllowedPattern": "^$|^disabled$|^[^\\s@,;<>\"]+@[^\\s@,;<>\"]+\\.[^\\s@,;<>\"]+$",
+      "Description": "SES-verified address that sends Cognito invitations and password resets. 'disabled' returns to Cognito's own sending. Empty passes nothing, so the stack keeps its current value."
+    },
+    "MonthlyCostBudgetUsd": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^[1-9][0-9]{0,4}(\\.[0-9]{1,2})?$|^100000(\\.0{1,2})?$",
+      "Description": "Monthly AWS budget in USD, 1 to 100000, that deploys pass to the Mukuroji stack. Empty passes nothing, so the stack keeps its current value."
+    },
     "GitHubRepository": {
       "Type": "String",
       "Default": "mnmn0/mukuroji",
@@ -87,6 +107,15 @@
     },
     "HasAiExternalProviders": {
       "Fn::Not": [{ "Fn::Equals": [{ "Ref": "AiExternalProviders" }, ""] }]
+    },
+    "HasNotificationEmailSender": {
+      "Fn::Not": [{ "Fn::Equals": [{ "Ref": "NotificationEmailSender" }, ""] }]
+    },
+    "HasCognitoEmailSender": {
+      "Fn::Not": [{ "Fn::Equals": [{ "Ref": "CognitoEmailSender" }, ""] }]
+    },
+    "HasMonthlyCostBudgetUsd": {
+      "Fn::Not": [{ "Fn::Equals": [{ "Ref": "MonthlyCostBudgetUsd" }, ""] }]
     },
     "HasApiAllowedOrigins": {
       "Fn::Not": [{ "Fn::Equals": [{ "Ref": "ApiAllowedOrigins" }, ""] }]
@@ -366,6 +395,33 @@
         "Name": "/mukuroji/deploy/config/ai-external-providers",
         "Type": "String",
         "Value": { "Ref": "AiExternalProviders" }
+      }
+    },
+    "NotificationEmailSenderParameter": {
+      "Type": "AWS::SSM::Parameter",
+      "Condition": "HasNotificationEmailSender",
+      "Properties": {
+        "Name": "/mukuroji/deploy/config/notification-email-sender",
+        "Type": "String",
+        "Value": { "Ref": "NotificationEmailSender" }
+      }
+    },
+    "CognitoEmailSenderParameter": {
+      "Type": "AWS::SSM::Parameter",
+      "Condition": "HasCognitoEmailSender",
+      "Properties": {
+        "Name": "/mukuroji/deploy/config/cognito-email-sender",
+        "Type": "String",
+        "Value": { "Ref": "CognitoEmailSender" }
+      }
+    },
+    "MonthlyCostBudgetUsdParameter": {
+      "Type": "AWS::SSM::Parameter",
+      "Condition": "HasMonthlyCostBudgetUsd",
+      "Properties": {
+        "Name": "/mukuroji/deploy/config/monthly-cost-budget-usd",
+        "Type": "String",
+        "Value": { "Ref": "MonthlyCostBudgetUsd" }
       }
     }
   },

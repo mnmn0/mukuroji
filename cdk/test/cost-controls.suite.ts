@@ -64,6 +64,13 @@ function hasCostAllocationTag(resource: TemplateResource): boolean {
 
 test('creates one monthly account cost budget from the budget parameter', () => {
   synthesizedTemplate.resourceCountIs('AWS::Budgets::Budget', 1);
+  // scripts/github-deploy.ts keeps this logical ID out of the public deploy log by its exact name.
+  expect(Object.keys(synthesizedTemplate.findResources('AWS::Budgets::Budget'))).toEqual(['MonthlyCostBudget']);
+  // It also prints the failure reasons of every other resource, so none of them may use the amount.
+  const { Resources, ...rest } = synthesizedTemplate.toJSON();
+  const others = Object.entries(Resources).filter(([logicalId]) => logicalId !== 'MonthlyCostBudget');
+  expect(JSON.stringify(others)).not.toContain('MonthlyCostBudget');
+  expect(JSON.stringify([rest.Rules, rest.Conditions, rest.Outputs])).not.toContain('MonthlyCostBudget');
   synthesizedTemplate.hasParameter('MonthlyCostBudgetUsd', {
     Type: 'Number',
     Default: 20,
