@@ -28,6 +28,9 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   Web の CSP も接続先の host だけを許すためである。
 - object storage の認証情報は必須にし、onprem の入口が全ての S3 client に渡す。依頼フォームの添付の client は、
   接続先を指定すると開発用の固定の認証情報を使うので、そのままでは認証のある storage に断られるためである。
+- region は2つに分ける。`AWS_REGION` は Floci の region（`floci.region`）で、DynamoDB・Cognito・SQS の client が使う。
+  object storage の region（`objectStorage.region`）は `MUKUROJI_OBJECT_STORAGE_REGION` で渡し、onprem の入口が S3 の client にだけ設定する。
+  1つにすると、storage の region を変えたときに、Floci が別の region に作った table・user pool・queue を見失うおそれがある。
 - `/api` は API へ、それ以外は Web へ、同じ host の Ingress で振り分ける。Web の応答 header は CloudFront と同じ内容を nginx が付ける。
   API の応答 header は、aws では CloudFront が付けるので、onprem の入口だけが付ける。
 - `MUKUROJI_ONPREM_DYNAMODB` で DynamoDB の接続先を `postgres`（互換層）と `floci` から選ぶ。worker の lock と checkpoint は常に PostgreSQL に置く。
@@ -39,6 +42,8 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
 - `compatible_from` を上げる migration は、`initialization.allowIncompatibleSchema` を付けた更新でだけ適用する。
   初期化 Job は pod を入れ替える前に schema を確定するので、その間も動いている古い pod と、新しい pod が起動できなかったときの戻し先を失う。
   Job は Kubernetes API を呼ばず、どの版の pod が動いているかを知らないので、古い pod を止めたかどうかは運用者が確かめ、その1回だけ許可する。
+  確かめられるように、worker は起動時の log に自分の schema の版を出し、Job は断るときに、未適用の migration を全て適用した後の下限を示す。
+  許可は Helm の値だけから渡す。Job には `false` のときも環境変数を明示し、Floci の ConfigMap や `extraEnv` の同じ名前が効かないようにする。
 - 初期化 Job には、API・worker と同じ環境変数と Secret を渡す。Job は必須の秘密の形を pod の入れ替えより前に確かめ、
   table を作るために application を組み立てるので、どちらにも同じ値が要る。
 - 検証用の依存（Floci と PostgreSQL）は chart に含めず、`helm/verify/` に分ける。起動 script は kind と k3d の context だけを受け付ける。

@@ -97,6 +97,7 @@
       "additionalProperties": false,
       "properties": {
         "endpoint": { "type": "string", "pattern": "^http://floci(:[0-9]+)?$" },
+        "region": { "$ref": "#/definitions/name" },
         "existingConfigMap": { "$ref": "#/definitions/name" }
       }
     },

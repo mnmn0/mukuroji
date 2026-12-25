@@ -32,7 +32,7 @@ export interface OnpremPlatform {
  * @throws Error when the platform, the database URL, the backend, or a required secret is not configured correctly.
  */
 export function prepareOnpremPlatform(environment: Record<string, string | undefined>): OnpremPlatform {
-  const { databaseUrl, dynamoDbBackend, objectStorageCredentials } = readOnpremConfiguration(environment)
+  const { databaseUrl, dynamoDbBackend, objectStorageCredentials, objectStorageRegion } = readOnpremConfiguration(environment)
   const database = createBunPostgresDatabase(databaseUrl)
   registerOnpremDynamoDbRequestHandler(
     dynamoDbBackend === 'postgres' ? new PostgresDynamoDbRequestHandler(database) : new NodeHttpHandler(),
@@ -41,7 +41,13 @@ export function prepareOnpremPlatform(environment: Record<string, string | undef
   // image's CSP allows only that endpoint's host. Every other S3 client follows them.
   // The credentials are set here too, because Request Intake builds its client with fixed
   // development credentials whenever an endpoint is configured, and authenticated storage refuses those.
-  registerOnpremAwsSdkClientSettings(S3Client, { forcePathStyle: true, credentials: objectStorageCredentials })
+  // The region is the storage's own: AWS_REGION stays the region of DynamoDB, Cognito, and SQS,
+  // whose resources an emulator may keep apart by region.
+  registerOnpremAwsSdkClientSettings(S3Client, {
+    forcePathStyle: true,
+    credentials: objectStorageCredentials,
+    ...(objectStorageRegion === undefined ? {} : { region: objectStorageRegion }),
+  })
   // No onprem worker runs an accepted tenant closure or export, and a closure would leave the
   // Workspace blocked. The routes stay closed until #947 adds the outbox that runs them.
   environment.TENANT_LIFECYCLE_OPERATIONS = 'disabled'
@@ -79,6 +85,11 @@ export interface OnpremConfiguration {
   readonly dynamoDbBackend: OnpremDynamoDbBackend
   /** Credentials every S3 client of the process uses. */
   readonly objectStorageCredentials: ObjectStorageCredentials
+  /**
+   * Region every S3 client of the process signs with, from `MUKUROJI_OBJECT_STORAGE_REGION`.
+   * Without it the clients keep the region their callers pass, which is `AWS_REGION`.
+   */
+  readonly objectStorageRegion?: string
 }
 
 /**
@@ -171,5 +182,11 @@ export function readOnpremConfiguration(environment: ServerEnvironment): OnpremC
   if (!accessKeyId?.trim() || !secretAccessKey?.trim()) {
     throw new Error('AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of the object storage are required on onprem.')
   }
-  return { databaseUrl, dynamoDbBackend, objectStorageCredentials: { accessKeyId, secretAccessKey } }
+  const objectStorageRegion = environment.MUKUROJI_OBJECT_STORAGE_REGION?.trim()
+  return {
+    databaseUrl,
+    dynamoDbBackend,
+    objectStorageCredentials: { accessKeyId, secretAccessKey },
+    ...(objectStorageRegion ? { objectStorageRegion } : {}),
+  }
 }

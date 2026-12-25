@@ -68,6 +68,11 @@ export interface AssetCheckSummary {
   readonly builds: number
   /** Why page loads were broken, without repeats. */
   readonly broken: readonly string[]
+  /**
+   * Reason of the first failed page load after the last complete one, when the run ended before a
+   * page load completed again; `undefined` when the last outage or interruption was followed by one.
+   */
+  readonly unrecovered?: string
 }
 
 /**
@@ -142,6 +147,8 @@ export async function loadPage(origin: string, send: Send): Promise<PageLoad> {
  * An interrupted load is part of the allowed downtime when the Web app then stopped answering or came
  * back as another build. Between two complete loads of one build, with the HTML always served, it
  * means that a page could not be opened while the Web app was up, so it is reported as broken.
+ * Failed loads that no complete load follows before the run ends are reported as unrecovered:
+ * nothing shows that they were downtime of a release change.
  *
  * @param load - Loads the page once.
  * @param isDone - Returns whether to stop after the current load.
@@ -154,6 +161,7 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
   let outages = 0
   let interrupted = 0
   let outageStart: number | undefined
+  let unrecovered: string | undefined
   let longestOutageMilliseconds = 0
   let lastBuild: string | undefined
   let interruption: string | undefined
@@ -169,7 +177,10 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
       interrupted += 1
       interruption ??= result.reason
     }
-    if (result.state === 'outage' || result.state === 'interrupted') outageStart ??= startedAt
+    if (result.state === 'outage' || result.state === 'interrupted') {
+      outageStart ??= startedAt
+      unrecovered ??= result.reason
+    }
     if (outageStart !== undefined) {
       longestOutageMilliseconds = Math.max(longestOutageMilliseconds, Math.round(performance.now() - outageStart))
     }
@@ -184,10 +195,14 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
       interruption = undefined
       stoppedAnswering = false
       outageStart = undefined
+      unrecovered = undefined
     }
     if (!isDone()) await Bun.sleep(ROUND_PAUSE_MILLISECONDS)
   } while (!isDone())
-  return { complete, outages, interrupted, longestOutageMilliseconds, builds: builds.size, broken: [...broken] }
+  return {
+    complete, outages, interrupted, longestOutageMilliseconds, builds: builds.size, broken: [...broken],
+    ...(unrecovered === undefined ? {} : { unrecovered }),
+  }
 }
 
 /**
@@ -199,6 +214,9 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
  */
 export function describeAssetCheckFailure(summary: AssetCheckSummary, expectedBuilds: number): string | undefined {
   if (summary.broken.length > 0) return 'A page named files that the Web app did not serve.'
+  if (summary.unrecovered !== undefined) {
+    return `The run ended before a page load completed again (${summary.unrecovered}), so the Web app was not seen to recover.`
+  }
   if (summary.builds < expectedBuilds) {
     return `Saw ${summary.builds} different build(s) but expected ${expectedBuilds}, so the release change was not covered.`
   }

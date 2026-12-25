@@ -107,6 +107,22 @@ test('counts files that did not arrive as downtime only when the Web app stopped
   expect(describeAssetCheckFailure(served, 2)).toContain('did not serve')
 })
 
+test('fails a run that ends before a page load completes again', async () => {
+  const a: PageLoad = { state: 'complete', build: 'a' }
+  const b: PageLoad = { state: 'complete', build: 'b' }
+  const interrupted: PageLoad = { state: 'interrupted', reason: '/assets/index-b.js: 503' }
+  const outage: PageLoad = { state: 'outage', reason: '/: 503' }
+  // Both builds were seen complete, then the new build's HTML kept arriving without its files.
+  const stuck = await run([a, b, interrupted, interrupted])
+  expect(stuck).toMatchObject({ complete: 2, builds: 2, broken: [], unrecovered: '/assets/index-b.js: 503' })
+  expect(describeAssetCheckFailure(stuck, 2)).toContain('not seen to recover')
+  expect(describeAssetCheckFailure(await run([a, b, outage]), 2)).toContain('/: 503')
+  expect(describeAssetCheckFailure(await run([a, interrupted, outage]), 1)).toContain('/assets/index-b.js: 503')
+  const recovered = await run([a, interrupted, outage, b])
+  expect(recovered.unrecovered).toBeUndefined()
+  expect(describeAssetCheckFailure(recovered, 2)).toBeUndefined()
+})
+
 test('refuses a duration that is not a positive number', () => {
   for (const seconds of ['180s', '0', '-5', 'Infinity']) {
     const result = Bun.spawnSync([process.execPath, `${import.meta.dir}/check-web-release-assets.ts`, 'http://127.0.0.1:9', '2', seconds])

@@ -25,7 +25,10 @@ onprem の worker は複数の pod で動かすので（ADR 0155）、位置を�
   失敗した record は、そのひとつだけを間隔を空けて再試行し、4回失敗したら `mukuroji_worker_dead_letters` に key と error を残して先へ進む。
 - stream の配送は「少なくとも1回」とする。handler の成功から checkpoint の保存までに止まると同じ record をもう一度渡すので、
   handler は Lambda のときと同じく、同じ event を2回受けても結果が変わらないことを前提にする。
-- SQS の queue は全 pod が読む。同じ message が同時に2つの pod へ渡らないことは、SQS の visibility timeout が受け持つ。
+- SQS の queue は全 pod が読む。受信した message は visibility timeout の間ほかの pod から隠れるが、これは重複を減らす仕組みで、
+  同じ message が2つの pod へ渡らないことまでは保証しない（標準 queue の配送は「少なくとも1回」）。handler は stream と同じく、
+  同じ message を2回受けても結果が変わらないことを前提にする。
+  SQS への受信・削除・timeout の延長は、応答が 10 秒（受信は待ち時間に加えて 10 秒）返らなければ打ち切り、次の受信からやり直す。
   runtime control が worker を止めている間は受信しない。受信のたびに受信回数が増え、上限を超えた message は dead letter queue へ移るためである。
 - Bun 1.3 の `SQL` は、1つの client に複数の接続を持たせて同時に使うと、別の query の結果を返す、書き込みが消える、応答が返らない、のいずれかが起きる。
   検証中に lock の取り違えとして見つかり、1.3.10 と 1.3.13 で再現した（1.4.0 では再現しなかった）。

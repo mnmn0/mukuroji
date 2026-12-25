@@ -13,7 +13,7 @@ import { ScheduleRunner, type WorkerSchedule } from '../../infrastructure/onprem
 import { pause, StreamConsumer, type StreamConsumerDefinition } from '../../infrastructure/onprem/worker/stream-consumer'
 import { WorkerLeases } from '../../infrastructure/onprem/worker/worker-lease'
 import { createWorkerLog, describeWorkerError } from '../../infrastructure/onprem/worker/worker-log'
-import { assertWorkerSchema } from '../../infrastructure/onprem/worker/worker-schema'
+import { assertWorkerSchema, workerSchemaVersion } from '../../infrastructure/onprem/worker/worker-schema'
 import { runtimeControlAllowsExecution, type RuntimeControlWorkerSurface } from '../../infrastructure/runtime/runtime-control'
 import { createProductionRuntimeControlProvider } from './runtime-control'
 import { getSafeRuntimeControlSnapshot } from './runtime-control-safety'
@@ -209,7 +209,10 @@ export async function runOnpremWorker(
   }
 
   const health = Bun.serve({ port: config.port, fetch: () => new Response('ok\n') })
-  log('info', 'worker.started', { schedules: schedules.length, queues: queues.length, streams: streamConsumers.length })
+  // The schema version tells an operator whether this release survives a migration that ends support for older ones.
+  log('info', 'worker.started', {
+    schedules: schedules.length, queues: queues.length, streams: streamConsumers.length, schemaVersion: workerSchemaVersion,
+  })
   await Promise.all([
     runSchedules(),
     ...queues.map(consume),

@@ -48,6 +48,7 @@ application:
 objectStorage:
   # Endpoint that pods and browsers both reach: browsers use presigned URLs on the same host.
   endpoint: ""
+  # Region the storage expects in request signatures. Only the S3 clients use it.
   region: us-east-1
   fileBucket: ""
   workItemImportBucket: ""
@@ -60,6 +61,8 @@ objectStorage:
 floci:
   # The Service must be named floci in the release namespace: the server accepts no other host name.
   endpoint: http://floci:4566
+  # Region in which Floci's setup created the tables, the user pool, and the queues.
+  region: us-east-1
   # Existing ConfigMap with the environment Floci's setup produced (user pool, queues, table names).
   existingConfigMap: ""
 

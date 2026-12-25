@@ -78,7 +78,8 @@ chart は秘密の値を受け取りません。導入先の namespace に Secre
 | `ai-provider-credential-key` | `AI_ASSISTANCE_PROVIDER_CREDENTIAL_LOCAL_KEY` | 画面で登録した外部 AI の API key の暗号化 | 保存済みの API key を復号できない。登録し直す |
 
 暗号化した値を読み直せるように、この Secret も PostgreSQL の backup と一緒に、別の安全な場所へ控えてください。
-中身を変えたときは、API と worker を同時に起動し直します。新旧の値の pod が混ざると、照合に失敗することがあります。
+中身を変えるときは、API と worker を先に全て止めてから起動し直します（[Secret の値を変える](#secret-の値を変える)）。
+新旧の値の pod が並ぶと、照合に失敗するほか、古い pod が暗号化して保存した値を新しい pod が復号できません。
 
 ### 3. Floci と、その接続先の ConfigMap を用意する
 
@@ -140,6 +141,8 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 - `objectStorage.endpoint` は pod と利用者の browser の両方から届く URL にします。browser は署名付き URL で直接読み書きします。
   storage 側の CORS で `publicOrigin` を許可してください。
 - storage へは常に path-style の URL で接続します。bucket 名を host に置く形（virtual-hosted-style）だけの storage は使えません。
+- `objectStorage.region` は storage が署名に求める region で、S3 の client だけが使います。Floci の DynamoDB・Cognito・SQS へは
+  `floci.region`（既定の `us-east-1`。Floci の準備が table・user pool・queue を作る region）で接続するので、storage の region を変えても影響しません。
 - 大きな request を通す場合は、Ingress controller の本文の上限を `ingress.annotations` で上げます。
 - 秘密でない環境変数は `extraEnv` で足せます。`PORT` と、chart が Secret から渡す名前や onprem 用に固定する名前（`MUKUROJI_POSTGRES_URL` など）は
   指定できず、指定すると `extraEnv must not set <名前>` で導入の前に失敗します。
@@ -165,17 +168,32 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 
 古い版との互換を切る schema の変更は、指定がなければ適用しません。Job は schema を、API と worker の pod を入れ替える前に確定します。
 その間も古い pod は動いていて、新しい pod が起動に失敗しても、古い版はその schema では動けず、rollback も断られるためです。
-Job が `ends support for releases older than schema version N` で止まったら、次のどちらかを確かめてから、その1回だけ許可を付けて更新します。
+Job が `ends support for releases older than schema version N` で止まったら、次の順に確かめてから、その1回だけ許可を付けて更新します。
+N は、まだ適用していない変更を全て適用した後の値です。変更が複数あっても、Job はまとめて確定します。
 
-- 動いている版の schema の版が N 以上である。pod は止めなくてよい。一度も rollback していなければ、
-  `select max(version) from mukuroji_worker_schema` の値が動いている版の schema の版です。
-- N より古い版が動いている。先に API と worker を止める（[rollback](#rollback) の手順 1 と同じ command）。
+1. 動いている worker の pod それぞれについて、その版の schema の版を確かめる。worker は起動時の log `worker.started` に `schemaVersion` を出します。
+   `mukuroji_worker_schema` の `max(version)` は使えません。前の更新が Job の確定の後、pod の入れ替えの前に失敗していると、
+   table の版だけが進み、古い版の pod が動いたままになるためです。
+
+   ```sh
+   kubectl --namespace mukuroji get pods --selector app.kubernetes.io/component=worker \
+     --output custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image
+   kubectl --namespace mukuroji logs <pod> | grep '"worker.started"'
+   ```
+
+2. `schemaVersion` が N 以上の pod だけなら、止めなくてよい。N より小さい pod がある、または log が残っておらず確かめられないなら、
+   先に API と worker を止める（[rollback](#rollback) の手順 1 と同じ command）。
+3. 確定した後に新しい pod が起動しなかった場合の戻し方を決めておく。schema は戻らないので、`helm rollback` で古い版へは戻せません。
+   戻し方は、schema の版が N 以上の版で直して更新するか、更新前の backup から復元して戻す（[rollback](#rollback) の「動けない版へ戻す手順」。
+   backup 以降の書き込みは失われます）かのどちらかです。
 
 ```sh
 helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --set initialization.allowIncompatibleSchema=true --wait --timeout 10m
 ```
 
-`values.yaml` には書かないでください。書くと、次の更新でも確かめずに適用します。同じ理由で、`extraEnv` に `MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA` を書くこともできません。今の schema は1版だけなので、この確認が働く更新はまだありません。
+`values.yaml` には書かないでください。書くと、次の更新でも確かめずに適用します。同じ理由で、`extraEnv` に `MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA` を書くこともできません。
+Floci の ConfigMap に同じ名前を書いても効きません。Job にはこの値を、許可しないときも `false` として必ず渡します。
+今の schema は1版だけなので、この確認が働く更新はまだありません。
 Job は、S3 への書き込み権限、storage の CORS、利用者の browser から storage に届くかは確かめません。
 object storage の認証情報には、bucket の versioning の設定を読む権限（AWS の `s3:GetBucketVersioning` に当たるもの）も要ります。
 
@@ -201,16 +219,31 @@ object storage の認証情報には、bucket の versioning の設定を読む�
 引数の `2` は、版が異なる2つの build を見るまで合格にしないという意味です。止まっていた時間も表示します。
 HTML は届いたのにその中のファイルが届かなかった読み込みは `interrupted` に数えます。その後に Web が止まるか、別の版に替わっていれば、
 更新中の停止として扱います。Web が同じ版の HTML を返し続けているのにファイルが届かなかった場合は、不合格にします。
+止まったまま、またはファイルが届かないまま監視が終わった場合も、不合格にします（結果の `unrecovered` に最初の失敗が出ます）。
+全てのファイルが届く読み込みに戻るまで見届けられるよう、秒数は更新にかかる時間より長くしてください。
 
 ```sh
 bun scripts/check-web-release-assets.ts https://mukuroji.example.com 2 180
 ```
 
-Secret や Floci の ConfigMap の中身だけを変えたときは pod が自動では入れ替わりません。API と worker を再起動します（Web はどちらも使いません）。
+Floci の ConfigMap の中身だけを変えたときは pod が自動では入れ替わりません。API と worker を再起動します（Web は使いません）。
 
 ```sh
 kubectl --namespace mukuroji rollout restart deployment/mukuroji-api deployment/mukuroji-worker
 ```
+
+### Secret の値を変える
+
+Secret の中身だけを変えたときも pod は自動では入れ替わりません。ただし `rollout restart` は使わないでください。API は1つずつ入れ替わるので、
+新旧の値の pod がしばらく並びます。その間に古い pod で登録した Webhook・Connector・外部 AI の認証情報は、登録に成功しても新しい pod では復号できません。
+照合や署名に使う値でも、pod によって結果が変わります。次の順に行います。
+
+1. API と worker を全て止める（[rollback](#rollback) の手順 1 と同じ command）。Web は Secret を使わないので動かしたままでよい。
+   止まっている間、画面は API のエラーを表示します。
+2. Secret を変える。
+3. `helm upgrade`（[更新](#更新)の手順 3 と同じ command）を実行する。初期化 Job が新しい値の形を確かめ、止めた API と worker の数も values の値に戻ります。
+
+変える前に保存された値がどうなるかは、[Secret を作る](#2-secret-を作る)の表の「後から変えると」のとおりです。
 
 ## rollback
 
@@ -330,6 +363,10 @@ helm install mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --n
 ```
 
 `my-values.yaml` には `image`、`publicOrigin`、`ingress.className` を書きます。`up.sh` は kind と k3d 以外の context を拒否します。
+この例では、ファイルの添付と取得は browser から試せません。`helm/verify/values.yaml` の `objectStorage.endpoint` は `http://floci:4566` で、
+クラスタの中でしか解決できない名前だからです。browser は署名付き URL でこの host へ直接つなごうとして失敗します。
+試す場合は、`my-values.yaml` の `objectStorage.endpoint` を、pod と browser の両方から届く URL の storage に替えてください
+（条件は[values を書いて導入する](#4-values-を書いて導入する)と同じで、storage 側の CORS も要ります）。Floci をその storage として browser に公開する構成は確かめていません。
 開くには、Ingress controller を入れるか、`ingress.enabled: false` にして自分で振り分けます。
 `demo@example.com` / `Password123!` でサインインできます。
 

@@ -62,6 +62,9 @@ export const workerSchemaMigrations: readonly WorkerSchemaMigration[] = [
   },
 ]
 
+/** Worker schema version of this release, which the worker logs when it starts. */
+export const workerSchemaVersion = latestVersion(workerSchemaMigrations)
+
 /** Error raised when the database and this release's worker schema cannot work together. */
 export class WorkerSchemaError extends Error {
   /**
@@ -90,7 +93,8 @@ export interface StoredSchemaState {
  *
  * A migration that ends support for an older release is applied only when the operator allows it.
  * Pods of the release being replaced keep running while it commits, and nothing here can tell
- * which release they are, so the operator has to stop them first if they are too old.
+ * which release they are, so the operator has to stop them first if they are too old. The refusal
+ * names the bound the database has after all pending migrations, not only after the first of them.
  *
  * @param database - PostgreSQL database.
  * @param migrations - Migrations to apply, overridden by tests.
@@ -114,13 +118,13 @@ export async function migrateWorkerSchema(
     const stored = await readSchemaState(transaction)
     requireCompatible(stored, latestVersion(migrations))
     const pending = migrations.filter((migration) => migration.version > stored.version)
+    // Every pending migration commits together, so the bound that counts is the strictest of them.
+    const compatibleFrom = Math.max(stored.compatibleFrom, ...pending.map((migration) => migration.compatibleFrom))
     // On an empty database no older release exists.
-    const cutOff = stored.version === 0
-      ? undefined
-      : pending.find((migration) => migration.compatibleFrom > stored.compatibleFrom)
-    if (cutOff && !allowIncompatible) {
+    if (stored.version !== 0 && compatibleFrom > stored.compatibleFrom && !allowIncompatible) {
       throw new WorkerSchemaError(
-        `Worker schema migration ${cutOff.version} ends support for releases older than schema version ${cutOff.compatibleFrom}, ` +
+        `Upgrading the worker schema from version ${stored.version} to ${latestVersion(pending)} ` +
+          `ends support for releases older than schema version ${compatibleFrom}, ` +
           'and a rollback past it needs the database backup. Stop the API and the worker if such a release still runs, ' +
           'then upgrade once with initialization.allowIncompatibleSchema=true.',
       )

@@ -27,10 +27,10 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [/app/onprem-init.js]
           {{- include "mukuroji.serverEnv" . | nindent 10 }}
-          {{- if .Values.initialization.allowIncompatibleSchema }}
+            # Always set, also to false: an entry here wins over the same name in the Floci ConfigMap,
+            # so only the Helm value of this upgrade can give the permission.
             - name: MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA
-              value: "true"
-          {{- end }}
+              value: {{ .Values.initialization.allowIncompatibleSchema | quote }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
           securityContext:

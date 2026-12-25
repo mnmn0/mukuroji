@@ -71,6 +71,13 @@ describe('worker schema', () => {
     const migrations = [...workerSchemaMigrations, breaking]
     await expect(migrateWorkerSchema(database, migrations)).rejects.toThrow('initialization.allowIncompatibleSchema=true')
     expect(await assertWorkerSchemaCompatible(database)).toEqual({ version: 1, compatibleFrom: 1 })
+    // The refusal names the bound after every pending migration: they all commit together.
+    const later = { version: 4, compatibleFrom: 3, statements: ['alter table mukuroji_worker_leases add column later text'] }
+    const additive = { version: 3, compatibleFrom: 2, statements: ['alter table mukuroji_worker_leases add column extra text'] }
+    await expect(migrateWorkerSchema(database, [...migrations, additive, later])).rejects.toThrow(
+      'from version 1 to 4 ends support for releases older than schema version 3,',
+    )
+    expect(await assertWorkerSchemaCompatible(database)).toEqual({ version: 1, compatibleFrom: 1 })
     expect(await migrateWorkerSchema(database, migrations, true)).toEqual([2])
     // A new installation has no older release to cut off.
     await database.query('drop table mukuroji_worker_schema, mukuroji_worker_leases, mukuroji_worker_schedule_runs, mukuroji_worker_stream_checkpoints, mukuroji_worker_dead_letters', [])
@@ -312,7 +319,7 @@ function sequencesOf(event: DynamoStreamEvent): string[] {
 }
 
 describe('stream consumer', () => {
-  /** Runs a consumer until `done` holds, then stops it. */
+  /** Runs a consumer until `done` holds, then stops it, also when `done` throws or never holds. */
   async function consume(
     source: StreamSource,
     definition: Partial<StreamConsumerDefinition> & Pick<StreamConsumerDefinition, 'handle'>,
@@ -330,12 +337,16 @@ describe('stream consumer', () => {
     })
     const running = consumer.run()
     const deadline = Date.now() + 5_000
-    while (!await done()) {
-      if (Date.now() > deadline) throw new Error('The consumer did not finish in time.')
-      await Bun.sleep(2)
+    try {
+      while (!await done()) {
+        if (Date.now() > deadline) throw new Error('The consumer did not finish in time.')
+        await Bun.sleep(2)
+      }
+    } finally {
+      // A consumer left running would keep using the tables that the next test recreates.
+      controller.abort()
+      await running
     }
-    controller.abort()
-    await running
   }
 
   /** Reads the stored position of a shard. */

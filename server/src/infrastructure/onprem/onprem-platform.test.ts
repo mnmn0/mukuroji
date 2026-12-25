@@ -25,6 +25,9 @@ test('uses the compatibility layer unless configured otherwise', () => {
   })
   expect(readOnpremConfiguration({ ...base, MUKUROJI_ONPREM_DYNAMODB: 'floci' }))
     .toMatchObject({ dynamoDbBackend: 'floci' })
+  expect(readOnpremConfiguration({ ...base, MUKUROJI_OBJECT_STORAGE_REGION: ' eu-central-1 ' }))
+    .toMatchObject({ objectStorageRegion: 'eu-central-1' })
+  expect(readOnpremConfiguration({ ...base, MUKUROJI_OBJECT_STORAGE_REGION: ' ' })).not.toHaveProperty('objectStorageRegion')
 })
 
 test('refuses another platform, a missing database, and an unknown backend', () => {
@@ -48,7 +51,10 @@ test.each(Object.keys(storage))('refuses to start without the object storage cre
   }
 })
 
-test('makes every S3 client of a prepared process use path-style URLs and the object storage credentials', () => {
+test.each([
+  ['the region of the object storage when one is set', { MUKUROJI_OBJECT_STORAGE_REGION: 'eu-central-1' }, 'eu-central-1'],
+  ['the region of the caller otherwise', {}, 'us-east-1'],
+])('makes every S3 client of a prepared process use path-style URLs, the object storage credentials, and %s', (_name, region, expected) => {
   // A process can be prepared only once, so this runs in its own. The client is built the way
   // Request Intake builds its own, with development credentials for a custom endpoint.
   const script = `
@@ -60,10 +66,10 @@ test('makes every S3 client of a prepared process use path-style URLs and the ob
       region: 'us-east-1', endpoint: 'http://storage:9000', credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
     })
     const { accessKeyId, secretAccessKey } = await client.config.credentials()
-    console.log([client.config.forcePathStyle, accessKeyId, secretAccessKey].join(' '))
+    console.log([client.config.forcePathStyle, accessKeyId, secretAccessKey, await client.config.region()].join(' '))
     process.exit(0)`
-  const result = Bun.spawnSync([process.execPath, '-e', script], { cwd: import.meta.dir, env: { ...process.env, ...base } })
-  expect(result.stdout.toString().trim()).toBe('true storage-key storage-secret')
+  const result = Bun.spawnSync([process.execPath, '-e', script], { cwd: import.meta.dir, env: { ...process.env, ...base, ...region } })
+  expect(result.stdout.toString().trim()).toBe(`true storage-key storage-secret ${expected}`)
 })
 
 test('adds registered settings to the clients of that class only after registration', () => {

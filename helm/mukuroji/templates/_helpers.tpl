@@ -72,6 +72,8 @@ capabilities:
 Environment of the server image. It is written into each pod instead of a ConfigMap, because the
 initialization hook runs before the chart's own ConfigMaps exist and because a changed value then
 restarts the pods. NODE_ENV is not set to production: production mode refuses the Floci endpoints.
+AWS_REGION is Floci's region, which every client but S3 uses; the S3 clients take the region of
+the object storage from MUKUROJI_OBJECT_STORAGE_REGION.
 extraEnv may replace the settings in the dict below, but not PORT, which the probes and the
 Services assume, nor a name the chart sets from a Secret, fixes for onprem, or sets for one upgrade
 from initialization.allowIncompatibleSchema.
@@ -156,7 +158,8 @@ env:
         key: {{ .Values.objectStorage.secretAccessKeyKey }}
   {{- $endpoint := .Values.floci.endpoint }}
   {{- $settings := dict
-    "AWS_REGION" .Values.objectStorage.region
+    "AWS_REGION" .Values.floci.region
+    "MUKUROJI_OBJECT_STORAGE_REGION" .Values.objectStorage.region
     "AWS_ENDPOINT_URL" $endpoint
     "AWS_ENDPOINT_URL_S3" .Values.objectStorage.endpoint
     "AWS_ENDPOINT_URL_SQS" $endpoint

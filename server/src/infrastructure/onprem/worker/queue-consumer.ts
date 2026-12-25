@@ -7,6 +7,9 @@ import { WorkerTimeoutError, withWorkTimeout } from './work-timeout'
 /** Longest wait for a visibility renewal that is still in flight after the handler returned. */
 const RENEWAL_WAIT_MILLISECONDS = 5_000
 
+/** Longest wait for an answer from SQS, on top of the long poll of a receive. */
+const REQUEST_TIMEOUT_MILLISECONDS = 10_000
+
 /** One SQS message in the shape Lambda handlers receive. */
 export interface QueueRecord {
   /** SQS message ID. */
@@ -26,15 +29,23 @@ export interface QueueEvent {
 /**
  * Delivers one message to a Lambda batch handler, retaining a failed message for SQS redrive.
  *
- * Several processes may poll the same queue: SQS hides a received message from the others, and the
- * visibility timeout is extended while the handler runs.
+ * Several processes may poll the same queue. SQS hides a received message from the others while its
+ * visibility timeout runs, which is extended while the handler runs, but a standard queue may still
+ * deliver a message more than once, so the handler has to give the same result when it does.
+ *
+ * Every request to SQS is aborted when no answer arrives in time: the SDK's HTTP handler has no
+ * response deadline of its own, and an endpoint that keeps the connection open without answering
+ * would otherwise stop the caller's loop for good.
  *
  * @param client - SQS client.
  * @param queueUrl - Queue URL.
  * @param handle - Existing application batch handler.
  * @param waitTimeSeconds - How long one receive waits for a message.
  * @param renewalMilliseconds - Pause between two extensions of the visibility timeout.
+ * @param requestTimeoutMilliseconds - Longest wait for an answer from SQS, on top of the long poll of a receive.
  * @returns Number of messages received.
+ * @throws Error when SQS does not answer in time, the handler fails or reports a failed message, or
+ *   the visibility timeout could not be extended.
  */
 export async function pollQueue(
   client: SQSClient,
@@ -42,13 +53,14 @@ export async function pollQueue(
   handle: (event: QueueEvent) => Promise<BatchResponse>,
   waitTimeSeconds = 1,
   renewalMilliseconds = 60_000,
+  requestTimeoutMilliseconds = REQUEST_TIMEOUT_MILLISECONDS,
 ): Promise<number> {
   const batch = await client.send(new ReceiveMessageCommand({
     QueueUrl: queueUrl,
     MaxNumberOfMessages: 1,
     WaitTimeSeconds: waitTimeSeconds,
     MessageSystemAttributeNames: ['ApproximateReceiveCount'],
-  }))
+  }), { abortSignal: AbortSignal.timeout(waitTimeSeconds * 1_000 + requestTimeoutMilliseconds) })
   for (const message of batch.Messages ?? []) {
     if (!message.MessageId || !message.ReceiptHandle) throw new Error('Invalid SQS envelope.')
     let renewal = Promise.resolve()
@@ -58,7 +70,7 @@ export async function pollQueue(
         try {
           await client.send(new ChangeMessageVisibilityCommand({
             QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle, VisibilityTimeout: 900,
-          }))
+          }), { abortSignal: AbortSignal.timeout(requestTimeoutMilliseconds) })
         } catch {
           renewalFailed = true
         }
@@ -83,7 +95,7 @@ export async function pollQueue(
       await client.send(new DeleteMessageCommand({
         QueueUrl: queueUrl,
         ReceiptHandle: message.ReceiptHandle,
-      }))
+      }), { abortSignal: AbortSignal.timeout(requestTimeoutMilliseconds) })
     } else {
       throw new Error('SQS handler reported a failed message; retained for retry.')
     }
@@ -115,6 +127,8 @@ export interface QueueConsumerOptions {
   readonly waitTimeSeconds?: number
   /** Pause after a failed message or poll, and between two checks while runtime control blocks workers. */
   readonly retryMilliseconds?: number
+  /** Longest wait for an answer from SQS, on top of the long poll of a receive. */
+  readonly requestTimeoutMilliseconds?: number
 }
 
 /**
@@ -123,6 +137,7 @@ export interface QueueConsumerOptions {
  * Nothing is received while runtime control blocks workers: the handler would refuse the message,
  * and every receive counts toward the limit after which SQS moves a message to the dead letter
  * queue. The messages wait in the queue and are processed once workers are allowed again.
+ * A receive or a delete that SQS does not answer in time is logged and retried like any failed poll.
  *
  * @param options - Queue, handler, and collaborators.
  * @returns Resolves after the current message once the signal aborts.
@@ -130,12 +145,15 @@ export interface QueueConsumerOptions {
 export async function consumeQueue(options: QueueConsumerOptions): Promise<void> {
   const {
     client, name, queueUrl, timeoutMilliseconds, handle, isAllowed, log, signal, onTimeout,
-    waitTimeSeconds = 10, retryMilliseconds = 5_000,
+    waitTimeSeconds = 10, retryMilliseconds = 5_000, requestTimeoutMilliseconds,
   } = options
   while (!signal.aborted) {
     try {
       if (await isAllowed()) {
-        await pollQueue(client, queueUrl, (event) => withWorkTimeout(timeoutMilliseconds, () => handle(event)), waitTimeSeconds)
+        await pollQueue(
+          client, queueUrl, (event) => withWorkTimeout(timeoutMilliseconds, () => handle(event)),
+          waitTimeSeconds, undefined, requestTimeoutMilliseconds,
+        )
         continue
       }
     } catch (error) {
