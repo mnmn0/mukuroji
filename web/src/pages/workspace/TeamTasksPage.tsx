@@ -13,7 +13,7 @@ import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanSche
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
 import { PlanTaskViewControls } from '../../features/plan/ui/PlanTaskViewControls'
 import { PlanView } from '../../features/plan/ui/PlanView'
-import { opensProjectPlanList } from '../../projects/model/projectPlanMode'
+import { showsProjectPlanList } from '../../projects/model/projectPlanMode'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { filterTaskViewAudienceTeams } from '../../task-views/model/taskViewSurfaceState'
 import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
@@ -58,11 +58,12 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
   // asks first; switching the scope or layout keeps the page and its toolbar. On a Project's plan
-  // tab, opening a Work Item or the create form leaves the plan on the same path.
+  // tab, opening a Work Item, the create form, or a Project with several owning Teams without
+  // naming one leaves the plan on the same path.
   const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
   const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
     bulkApplyUnconfirmed && (currentLocation.pathname !== nextLocation.pathname ||
-      projectId !== undefined && opensProjectPlanList(nextLocation.search)))
+      projectId !== undefined && showsProjectPlanList(nextLocation, workspace.teams)))
   useEffect(() => {
     if (leaveBlocker.state !== 'blocked') return
     if (globalThis.window.confirm(t('plan.bulk.leaveUnconfirmed'))) leaveBlocker.proceed()

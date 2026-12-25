@@ -11,9 +11,9 @@ import type {
   WorkItemRelation,
 } from '@mukuroji/contracts'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { BlockerFunction } from 'react-router'
+import type { BlockerFunction, NavigateOptions } from 'react-router'
 import { NavigationType, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
-import { isProjectPlanPath, opensProjectPlanList } from '../../projects/model/projectPlanMode'
+import { isProjectPlanPath, keepProjectPlanListView, showsProjectPlanList } from '../../projects/model/projectPlanMode'
 import { canManageWorkspaceStructure, canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { resolveEnterpriseSessionErrorsAction } from '../../auth/enterpriseSessionErrors'
@@ -267,10 +267,17 @@ export function TaskPage() {
     isQuickAccessSaving,
     onToggleProjectQuickAccess,
     softwareFactoryEnabled,
+    teams: workspaceTeams,
   } = useWorkspaceRouteContext()
   const [mutationRequestRunner] = useState(() => createMutationRequestRunner())
   const refreshArchivedWorkItems = useArchivedWorkItemsRefresh()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams, setRouteSearchParams] = useSearchParams()
+  const listPathname = location.pathname
+  // On a Project's plan tab every query this list writes names the list, so dropping a parameter
+  // that opened it, such as `create`, keeps the list in the URL without remounting it.
+  const setSearchParams = useCallback((nextSearchParams: URLSearchParams, options?: NavigateOptions) => {
+    setRouteSearchParams(keepProjectPlanListView(listPathname, nextSearchParams), options)
+  }, [listPathname, setRouteSearchParams])
   const projectId = params.projectId ?? 'refero'
   const selectedTeamId = searchParams.get('teamId') ?? undefined
   const selectedIssueId = searchParams.get('issueId') ?? undefined
@@ -1092,11 +1099,10 @@ export function TaskPage() {
       : nextRouteContext.resolvedSelectedIssue?.teamId ??
         nextRouteContext.interactionTeamId ?? ''
     const nextOwnerKey = JSON.stringify([nextTeamId, nextIssueId])
-    // Opening a Project's plan tab without a Work Item or the create form, such as from the tab
-    // link, replaces this list with the plan on the same path, so it leaves the drafts like a path
-    // change does.
+    // Opening a Project's plan tab that shows the plan, such as from the tab link, replaces this
+    // list on the same path, so it leaves the drafts like a path change does.
     const leavesProjectPlanList = isProjectPlanPath(nextLocation.pathname) &&
-      historyAction !== NavigationType.Replace && !opensProjectPlanList(nextLocation.search)
+      historyAction !== NavigationType.Replace && !showsProjectPlanList(nextLocation, workspaceTeams)
     const pathChanged = currentLocation.pathname !== nextLocation.pathname || leavesProjectPlanList
     const changesCreateScope = pathChanged ||
       nextRouteContext.creationTeam?.id !== creationTeam?.id
@@ -1118,7 +1124,7 @@ export function TaskPage() {
       createTaskScopeGenerationRef.current += 1
     }
     return Boolean(getAuthSession()) && (shouldBlockCreate || shouldBlockComment)
-  }, [creationTeam?.id, projectId, projectIssues, taskScopeKey, teams])
+  }, [creationTeam?.id, projectId, projectIssues, taskScopeKey, teams, workspaceTeams])
   const navigationBlocker = useBlocker(shouldBlockDraftNavigation)
   /** Reports create-form dirtiness to the route-owned navigation guard. */
   const reportCreateTaskDirty = useCallback((isDirty: boolean, discardHandler?: () => void) => {

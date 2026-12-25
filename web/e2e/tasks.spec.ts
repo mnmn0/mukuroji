@@ -4350,7 +4350,7 @@ test.describe('authenticated task page', () => {
     await expect(attention.getByTestId('home-item-core-team-WI-194')).toBeVisible()
 
     await mentionItem.getByRole('button', { name: '返信する', exact: true }).click()
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=WI-202&mode=list')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=WI-202')
   })
 
   test('ホームは自分のタスクで動いているエージェントを判断待ちから並べ、押すとタスクを開く', async ({ page }) => {
@@ -8287,6 +8287,27 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('plan')).toHaveCount(0)
   })
 
+  test('Issue #866: 作成中に mode=list のない Work Item のリンクで同じ計画タブを開いても下書きを残す', async ({ page }) => {
+    await page.goto('/projects/refero/plan?teamId=core-team&create=1')
+    const createTaskForm = page.getByTestId('create-task-form')
+    const title = createTaskForm.locator('input[name="title"]')
+    await title.fill('リンクをまたぐ下書き')
+
+    // A search result links the Work Item without mode=list; the list stays mounted for it.
+    await page.evaluate(() => {
+      const currentState = window.history.state as { idx?: number } | null
+      window.history.pushState({
+        ...currentState,
+        idx: (typeof currentState?.idx === 'number' ? currentState.idx : 0) + 1,
+        key: 'search-result-link',
+      }, '', '/projects/refero/plan?teamId=core-team&issueId=wireframe')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/issueId=wireframe/)
+    await expect(title).toHaveValue('リンクをまたぐ下書き')
+    await expect(page.getByTestId('plan')).toHaveCount(0)
+  })
+
   test('command menuから現状を調べると、入れた語で根拠を探した画面が開く', async ({ page }) => {
     const askedQuestions: string[] = []
     let failLookups = false
@@ -9481,7 +9502,7 @@ test.describe('authenticated task page', () => {
     await page.getByLabel('パスワード', { exact: true }).fill('MemberA123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe&mode=list')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(commentBody).toHaveValue('session 切れでも残すコメント')
     await expect(page.getByText('セッションが切れる前に書いていたコメントを戻しました。')).toBeVisible()
 
@@ -9502,7 +9523,7 @@ test.describe('authenticated task page', () => {
     await page.getByLabel('パスワード', { exact: true }).fill('MemberB123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe&mode=list')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(commentBody).toBeVisible()
     await expect(commentBody).toHaveValue('')
     await expect.poll(() => page.evaluate(() => window.sessionStorage.getItem('mukuroji.auth.sessionDrafts'))).toBeNull()
@@ -9553,7 +9574,7 @@ test.describe('authenticated task page', () => {
     await page.getByLabel('パスワード', { exact: true }).fill('MemberA123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe&mode=list')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(commentBody).toHaveValue('裏の再検証で切れても残すコメント')
   })
 
@@ -16065,7 +16086,7 @@ test.describe('authenticated task page', () => {
         }, '', path)
         window.dispatchEvent(new PopStateEvent('popstate'))
       }, {
-        path: '/projects/shared-launch/plan?issueId=duplicate-issue&teamId=design-team&mode=list',
+        path: '/projects/shared-launch/plan?issueId=duplicate-issue&teamId=design-team',
         state: currentHistoryState,
       })
       await expect(page).toHaveURL(/(?=.*teamId=design-team)(?=.*issueId=duplicate-issue)/u)
@@ -19377,7 +19398,7 @@ test.describe('authenticated task page', () => {
         exact: true,
       }).click(),
     ])
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe&mode=list')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(commentBody).toHaveValue('作成保存中も保持するコメント下書き')
 
     const createdDetailDialog = page.waitForEvent('dialog').then(async (dialog) => {
@@ -19759,7 +19780,7 @@ test.describe('authenticated task page', () => {
     await expect(taskDetailPane.getByRole('heading', { name: detailOnlyIssue.title })).toBeVisible()
     await expect(issueInput).toHaveValue('未保存の Issue 入力')
     await expect(page).toHaveURL(
-      `/projects/refero/plan?issueId=${detailOnlyIssue.id}&teamId=core-team&mode=list`,
+      `/projects/refero/plan?issueId=${detailOnlyIssue.id}&teamId=core-team`,
     )
     expect(getMockRequestCounts(page).issueCreates).toBe(0)
 
@@ -20565,7 +20586,7 @@ test.describe('authenticated task page with an account-identifying session', () 
     await page.getByLabel('パスワード', { exact: true }).fill('MemberA123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe&mode=list')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(replyBody).toHaveValue('session 切れでも残す返信')
     // Once the comment it answers has loaded, the reply opens under it, ready to send again.
     await expect(replyBody).toBeEditable()

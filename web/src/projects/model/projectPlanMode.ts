@@ -7,7 +7,7 @@ import { projectPlanListView, projectPlanViewParameter } from '../../shared/rout
 const projectPlanListParameters = ['issueId', 'create', 'commentId', 'rootCommentId']
 
 /** Matches the path of a Project's plan tab, with or without a trailing slash. */
-const projectPlanPathPattern = /^\/projects\/[^/]+\/plan\/?$/u
+const projectPlanPathPattern = /^\/projects\/([^/]+)\/plan\/?$/u
 
 /**
  * Tells whether a Project plan tab URL asks for the Work Item list instead of the plan: `mode=list`,
@@ -32,15 +32,17 @@ export function namesProjectPlanList(search: string): boolean {
 }
 
 /**
- * Adds `mode=list` to a Project plan tab query string, keeping its other parameters.
+ * Decodes the Project ID segment of a plan tab path, keeping a malformed escape as written.
  *
- * @param search - Query string of the plan tab URL, with or without the leading `?`.
- * @returns The query string, with its leading `?`, that names list mode.
+ * @param segment - Path segment as it appears in the URL.
+ * @returns The Project ID.
  */
-export function withProjectPlanListView(search: string): string {
-  const searchParams = new URLSearchParams(search)
-  searchParams.set(projectPlanViewParameter, projectPlanListView)
-  return `?${searchParams.toString()}`
+function decodeProjectId(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
 }
 
 /**
@@ -51,4 +53,55 @@ export function withProjectPlanListView(search: string): string {
  */
 export function isProjectPlanPath(pathname: string): boolean {
   return projectPlanPathPattern.test(pathname)
+}
+
+/** A Team and the Projects it owns, as far as the plan tab needs them to tell owners apart. */
+export interface ProjectPlanOwnerTeam {
+  /** Team ID. */
+  id: string
+  /** Projects the Team owns. */
+  projects: readonly {
+    /** Project ID. */
+    id: string
+  }[]
+}
+
+/**
+ * Tells whether a location shows a Project plan tab's Work Item list: the URL asks for it, or
+ * the Project has more than one owning Team and the URL names none of them, so only the list,
+ * which shows every owner's Work Items, can open it.
+ *
+ * @param location - Path and query string of the location.
+ * @param teams - Teams of the Workspace with the Projects they own.
+ * @returns Whether the location is a Project plan tab that shows the Work Item list.
+ */
+export function showsProjectPlanList(
+  location: { pathname: string, search: string },
+  teams: readonly ProjectPlanOwnerTeam[],
+): boolean {
+  const match = projectPlanPathPattern.exec(location.pathname)
+  const encodedProjectId = match?.[1]
+  if (encodedProjectId === undefined) return false
+  if (opensProjectPlanList(location.search)) return true
+  const projectId = decodeProjectId(encodedProjectId)
+  const teamId = new URLSearchParams(location.search).get('teamId') || undefined
+  const owners = teams.filter((team) =>
+    (!teamId || team.id === teamId) && team.projects.some((project) => project.id === projectId))
+  return owners.length > 1
+}
+
+/**
+ * Adds `mode=list` to the query the Work Item list writes while it is shown on a Project's plan
+ * tab, so the URL keeps naming the list after the list drops a parameter that opened it, such as
+ * `create`. Other paths keep the query as it is.
+ *
+ * @param pathname - Path the list is shown on.
+ * @param searchParams - Query the list is about to write.
+ * @returns The query to write.
+ */
+export function keepProjectPlanListView(pathname: string, searchParams: URLSearchParams): URLSearchParams {
+  if (!isProjectPlanPath(pathname)) return searchParams
+  const next = new URLSearchParams(searchParams)
+  next.set(projectPlanViewParameter, projectPlanListView)
+  return next
 }
