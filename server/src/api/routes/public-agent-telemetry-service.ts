@@ -8,6 +8,7 @@ import {
   deriveAgentActivityBatchId,
   deriveAgentAnalyticsBatchId,
   deriveAgentTelemetryBatchId,
+  describeAgentTelemetryWarning,
   layoutAgentActivityRows,
   layoutAgentUsageBuckets,
   parseAgentTelemetryLogs,
@@ -72,7 +73,8 @@ export function createCanonicalPublicAgentTelemetryService(now: () => Date = () 
       // ignore values such as a request's duration, so two different exports can look like a retry
       // there. A real retry gets the same event IDs, and Athena drops its copies.
       await writeAnalyticsEvents(principal.directoryId, principal.userKey, parsed, receivedAt, context)
-      return { rejectedRecords: parsed.rejectedRecords, duplicate }
+      const warning = describeAgentTelemetryWarning(parsed)
+      return { rejectedRecords: parsed.rejectedRecords, duplicate, ...(warning === undefined ? {} : { warning }) }
     },
   }
 }

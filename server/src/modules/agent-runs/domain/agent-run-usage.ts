@@ -100,6 +100,13 @@ export type ParsedAgentTelemetry = {
   wellFormedEvents: AgentUsageEvent[]
   /** Usage records that were malformed or outside the accepted time window. */
   rejectedRecords: number
+  /** Log records the export carried, recognized or not. */
+  recordCount: number
+  /**
+   * Log records skipped because their event name is not one the receiver reads, such as events of
+   * another runtime or of another telemetry format. They are not rejected, so exporters do not retry them.
+   */
+  unrecognizedRecords: number
   /** Accepted activity events, including the model requests as timeline points (ADR 0117). */
   activityEvents: AgentActivityEvent[]
   /** Well-formed activity events, inside the time window or not. */
@@ -354,6 +361,7 @@ export function parseAgentTelemetryLogs(body: unknown, now: Date): ParsedAgentTe
   const wellFormedAnalyticsEvents: AgentAnalyticsEvent[] = []
   let rejectedRecords = 0
   let recordCount = 0
+  let unrecognizedRecords = 0
   const oldest = now.getTime() - AGENT_TELEMETRY_MAX_EVENT_AGE_DAYS * 86_400_000
   const newest = now.getTime() + maximumFutureSkewMs
   for (const resourceLogs of readArray(body, 'resourceLogs')) {
@@ -383,7 +391,10 @@ export function parseAgentTelemetryLogs(body: unknown, now: Date): ParsedAgentTe
         if (!isUsage) {
           const kind = (typeof eventName === 'string' ? activityEventKinds.get(eventName) : undefined) ??
             (typeof body === 'string' ? activityEventKinds.get(body) : undefined)
-          if (kind === undefined) continue
+          if (kind === undefined) {
+            unrecognizedRecords += 1
+            continue
+          }
           const activity = readActivityEvent(kind, record, attributes, malformedAttributes, resourceAttributes, instanceIdHash)
           if (activity === undefined) {
             rejectedRecords += 1
@@ -459,11 +470,37 @@ export function parseAgentTelemetryLogs(body: unknown, now: Date): ParsedAgentTe
     events,
     wellFormedEvents,
     rejectedRecords,
+    recordCount,
+    unrecognizedRecords,
     activityEvents,
     wellFormedActivityEvents,
     analyticsEvents,
     wellFormedAnalyticsEvents,
   }
+}
+
+/**
+ * Explains why an accepted export will not show on any Agent Run, so a sender can fix its setup.
+ * The receiver accepts such exports without rejecting records, which otherwise looks like success:
+ * every record had an event name it does not read (another runtime or telemetry format), or the
+ * accepted events named no `mukuroji.agent_instance` and so can never match a run.
+ *
+ * @param parsed - Parsed export.
+ * @returns A warning for the OTLP partial success message, or undefined when there is none.
+ */
+export function describeAgentTelemetryWarning(
+  parsed: Pick<ParsedAgentTelemetry, 'recordCount' | 'unrecognizedRecords' | 'activityEvents'>,
+): string | undefined {
+  if (parsed.recordCount > 0 && parsed.unrecognizedRecords === parsed.recordCount) {
+    return `None of the ${parsed.recordCount} log records is a Claude Code event this receiver reads ` +
+      '(api_request, api_error, tool_result, tool_decision, user_prompt); nothing was recorded.'
+  }
+  const withoutInstance = parsed.activityEvents.filter((event) => event.instanceIdHash === UNKNOWN_AGENT_INSTANCE_HASH).length
+  if (withoutInstance > 0) {
+    return `${withoutInstance} accepted events named no ${AGENT_TELEMETRY_INSTANCE_ATTRIBUTE} and cannot be matched to an Agent Run; ` +
+      `set OTEL_RESOURCE_ATTRIBUTES=${AGENT_TELEMETRY_INSTANCE_ATTRIBUTE}=<the MCP MUKUROJI_MCP_INSTANCE_ID>.`
+  }
+  return undefined
 }
 
 /** Longest runtime session ID the receiver hashes; longer IDs are treated as absent. */

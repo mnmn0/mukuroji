@@ -12553,7 +12553,7 @@
                 }
               }
             },
-            "description": "Usage added. `partialSuccess` counts usage records the receiver refused; a retried export adds nothing.",
+            "description": "Usage added. `partialSuccess` counts usage records the receiver refused; a retried export adds nothing. With `rejectedLogRecords` `0`, `errorMessage` is only a warning that the export will not show on any Agent Run: no record was an event the receiver reads, or the accepted events named no `mukuroji.agent_instance`.",
             "headers": {
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimitLimit"

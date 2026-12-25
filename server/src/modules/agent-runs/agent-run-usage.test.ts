@@ -5,6 +5,7 @@ import {
   agentUsageRunBucketRange,
   combineAgentRunUsage,
   deriveAgentTelemetryBatchId,
+  describeAgentTelemetryWarning,
   formatUsageBucketStart,
   groupAgentUsageBuckets,
   isAgentUsageBucketInRun,
@@ -145,6 +146,35 @@ describe('agent telemetry parsing', () => {
   test('marks usage without an instance as unknown', () => {
     const [event] = parseAgentTelemetryLogs(exportOf([apiRequest('2026-11-22T17:05:12Z')], null), now).events
     expect(event?.instanceIdHash).toBe(UNKNOWN_AGENT_INSTANCE_HASH)
+  })
+
+  test('warns when no record is an event the receiver reads, without rejecting them', () => {
+    // Spans converted to logs in another convention, such as OpenInference or OTel GenAI, carry other names.
+    const foreign = [
+      { timeUnixNano: nanos('2026-11-22T17:05:12Z'), body: { stringValue: 'gen_ai.client.inference.operation.details' }, attributes: [] },
+      { timeUnixNano: nanos('2026-11-22T17:05:13Z'), attributes: [{ key: 'event.name', value: { stringValue: 'codex.sse_event' } }] },
+    ]
+    const parsed = parseAgentTelemetryLogs(exportOf(foreign), now)
+    expect(parsed).toMatchObject({ recordCount: 2, unrecognizedRecords: 2, rejectedRecords: 0, events: [], activityEvents: [] })
+    expect(describeAgentTelemetryWarning(parsed)).toContain('None of the 2 log records')
+    // One recognized record is enough to drop the warning; other Claude Code events are skipped quietly.
+    const mixed = parseAgentTelemetryLogs(exportOf([...foreign, apiRequest('2026-11-22T17:05:14Z')]), now)
+    expect(mixed).toMatchObject({ recordCount: 3, unrecognizedRecords: 2 })
+    expect(describeAgentTelemetryWarning(mixed)).toBeUndefined()
+    // An empty export is not a mistake.
+    expect(describeAgentTelemetryWarning(parseAgentTelemetryLogs(exportOf([]), now))).toBeUndefined()
+  })
+
+  test('warns when accepted events name no agent instance', () => {
+    const parsed = parseAgentTelemetryLogs(exportOf([
+      apiRequest('2026-11-22T17:05:12Z'),
+      { timeUnixNano: nanos('2026-11-22T17:05:13Z'), body: { stringValue: 'claude_code.user_prompt' }, attributes: [] },
+    ], null), now)
+    expect(describeAgentTelemetryWarning(parsed)).toBe(
+      '2 accepted events named no mukuroji.agent_instance and cannot be matched to an Agent Run; ' +
+        'set OTEL_RESOURCE_ATTRIBUTES=mukuroji.agent_instance=<the MCP MUKUROJI_MCP_INSTANCE_ID>.',
+    )
+    expect(describeAgentTelemetryWarning(parseAgentTelemetryLogs(exportOf([apiRequest('2026-11-22T17:05:12Z')]), now))).toBeUndefined()
   })
 
   test('rejects malformed usage and records outside the time window', () => {

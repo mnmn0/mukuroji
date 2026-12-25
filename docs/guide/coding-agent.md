@@ -235,6 +235,8 @@ Claude Code の OpenTelemetry を Mukuroji に送るよう設定すると、タ�
   ください。
 - **agent を接続** で Claude Code を選び、「トークン使用量を送る instance ID」を入力すると、MCP の登録コマンドと
   `~/.claude/settings.json` に足す設定が作られます。
+- 送った値がどの Run にも出ないとき、Mukuroji は受け取りを断らずに応答へ理由を書きます。Mukuroji が読む形式の
+  event が 1 件もなかった（Claude Code 以外や別の形式の telemetry）か、instance ID が付いていなかったかのどちらかです。
 - エージェント画面の期間サマリーにも、期間内に終わった Run のトークンの合計、Project 別の合計、トークンの多い
   タスクが表示されます。
 - **レポート** の指標「エージェントのトークン」「エージェントの推定費用」でも、チームやプロジェクトごと、

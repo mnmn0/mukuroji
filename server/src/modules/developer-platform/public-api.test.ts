@@ -4711,6 +4711,8 @@ describe('public Agent Run routes', () => {
       async ingestLogs(_credential, body) {
         received.push(body)
         if (received.length === 3) throw new AgentRunError('temporarily_unavailable', 'Throttled.')
+        if (received.length === 4) return { rejectedRecords: 0, duplicate: false, warning: 'Nothing was recorded.' }
+        if (received.length === 5) return { rejectedRecords: 1, duplicate: false, warning: 'Nothing was recorded.' }
         return { rejectedRecords: received.length === 1 ? 0 : 2, duplicate: false }
       },
     } })
@@ -4725,6 +4727,14 @@ describe('public Agent Run routes', () => {
     // OTLP exporters retry only 429, 502, 503, and 504, so a transient storage failure is a 503.
     const throttled = await router.request('/v1/agent-telemetry/v1/logs', { method: 'POST', headers, body })
     expect(throttled.status).toBe(503)
+    // A warning alone is a partial success with no refused record, so the exporter does not retry.
+    const warned = await router.request('/v1/agent-telemetry/v1/logs', { method: 'POST', headers, body })
+    expect(await warned.json()).toEqual({ partialSuccess: { rejectedLogRecords: '0', errorMessage: 'Nothing was recorded.' } })
+    const both = await router.request('/v1/agent-telemetry/v1/logs', { method: 'POST', headers, body })
+    expect(await both.json()).toEqual({ partialSuccess: {
+      rejectedLogRecords: '1',
+      errorMessage: 'Some usage records were malformed or outside the accepted time window. Nothing was recorded.',
+    } })
     const protobuf = await router.request('/v1/agent-telemetry/v1/logs', {
       method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-protobuf' }, body: 'binary',
     })
@@ -4734,7 +4744,7 @@ describe('public Agent Run routes', () => {
       method: 'POST', headers: { ...headers, Authorization: `Bearer ${readOnlyKey.secret}` }, body,
     })
     expect(unscoped.status).toBe(403)
-    expect(received).toHaveLength(3)
+    expect(received).toHaveLength(5)
     const unconfigured = createTestRouter({ platform })
     expect((await unconfigured.router.request('/v1/agent-telemetry/v1/logs', { method: 'POST', headers, body })).status).toBe(503)
   })

@@ -1104,6 +1104,11 @@ export type PublicAgentTelemetryIngestResult = {
   rejectedRecords: number
   /** Whether the same export had already been added, as after an exporter retry. */
   duplicate: boolean
+  /**
+   * Why the accepted export will not show on any Agent Run, such as records of an unread format or
+   * events without an agent instance. Sent as an OTLP partial success warning; omitted when none.
+   */
+  warning?: string
 }
 
 /** IDs that tie a telemetry export's logs to its request. */
@@ -2485,13 +2490,18 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
       requestId: c.get('requestId'),
       ...(correlationId ? { correlationId } : {}),
     })
-    // OTLP partial success: the exporter must not retry refused records.
-    return c.json(result.rejectedRecords === 0
+    // OTLP partial success: the exporter must not retry refused records. With no refused record it
+    // carries only a warning, which the OTLP spec allows with rejectedLogRecords 0.
+    const messages = [
+      ...(result.rejectedRecords === 0 ? [] : ['Some usage records were malformed or outside the accepted time window.']),
+      ...(result.warning === undefined ? [] : [result.warning]),
+    ]
+    return c.json(messages.length === 0
       ? {}
       : {
           partialSuccess: {
             rejectedLogRecords: String(result.rejectedRecords),
-            errorMessage: 'Some usage records were malformed or outside the accepted time window.',
+            errorMessage: messages.join(' '),
           },
         })
   })
