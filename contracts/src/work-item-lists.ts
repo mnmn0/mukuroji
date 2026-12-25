@@ -34,6 +34,26 @@ export type WorkspaceWorkItemListFilter = {
   openOnly?: boolean
 }
 
+/** Work Item of a paged `GET /api/work-items` response, with whether the caller may change it. */
+export type WorkspaceWorkItemListItem = CanonicalWorkItem & {
+  /**
+   * True when the caller may change the Work Item: a non-guest who can write and holds the member
+   * role on its Team and Project. Lists show the other Work Items read-only; each change is still
+   * authorized by its own endpoint.
+   */
+  viewerCanEdit: boolean
+}
+
+/**
+ * Reads whether the caller may change a Work Item that a paged Workspace list returned.
+ *
+ * @param workItem - Work Item from a Workspace list.
+ * @returns The listed edit right, or `undefined` when the Work Item came from a read without it.
+ */
+export function readWorkspaceWorkItemViewerCanEdit(workItem: CanonicalWorkItem): boolean | undefined {
+  return 'viewerCanEdit' in workItem && typeof workItem.viewerCanEdit === 'boolean' ? workItem.viewerCanEdit : undefined
+}
+
 /** One page of `GET /api/work-items` when the request carries `limit` or `cursor`. */
 export type WorkspaceWorkItemPage<TWorkItem extends CanonicalWorkItem = CanonicalWorkItem> = {
   /**

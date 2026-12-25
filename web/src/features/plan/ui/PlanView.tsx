@@ -19,6 +19,7 @@ import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDispl
 import {
   countDaysBetween,
   createPlanScopeKey,
+  isPlanRowEditable,
   placePlanBar,
   planScopeKinds,
   resolvePlanWindow,
@@ -217,15 +218,25 @@ export function PlanView({
   }
 
   // A change is made against the dates the bar had when it began: if a reload brings another
-  // version of the Work Item, the change is dropped rather than moved onto the new dates.
-  if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision)) {
+  // version of the Work Item, the change is dropped rather than moved onto the new dates. It is
+  // dropped the same way when a reload makes the line read-only for the viewer.
+  if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision && isPlanRowEditable(row))) {
     setDraft(undefined)
+  }
+
+  // A change under review on a line that a reload made read-only cannot be saved any more, so the
+  // review says why instead of offering to confirm it. A change already sent is left alone: it may
+  // have been saved, and sending it again is how its result is read once the viewer may again.
+  if (pending && !isSentScheduleChange(pending.status) && pending.status !== 'forbidden' && plan.rows.some((row) =>
+    row.workItem.teamId === pending.row.workItem.teamId && row.workItem.id === pending.row.workItem.id && !isPlanRowEditable(row))) {
+    setPending({ ...pending, status: 'forbidden' })
   }
 
   // A selected line keeps the revision it had when it was selected, so a change someone else made
   // since then is reported as a conflict instead of being overwritten. Lines that left the plan are
   // not sent.
-  const visibleBulkItems = useMemo(() => plan.rows.map(createPlanBulkSelection), [plan.rows])
+  // Read-only lines cannot be selected, so selecting every shown line leaves them out.
+  const visibleBulkItems = useMemo(() => plan.rows.filter(isPlanRowEditable).map(createPlanBulkSelection), [plan.rows])
   const selectedBulkItems = useMemo(() => {
     const shown = new Set(visibleBulkItems.map((item) => item.selectionKey))
     return selectedItems.filter((item) => shown.has(item.selectionKey))
@@ -309,7 +320,7 @@ export function PlanView({
 
   /** Applies the previewed change. */
   const confirmPending = () => {
-    if (!scheduleChange || pending?.status !== 'ready' && pending?.status !== 'save-error') return
+    if (!scheduleChange || pending?.status !== 'ready' && pending?.status !== 'save-error' && pending?.status !== 'save-forbidden') return
     const { preview } = pending
     if (!preview) return
     const change: PendingScheduleChange = { ...pending, status: 'saving' }
@@ -323,7 +334,12 @@ export function PlanView({
         setPending((current) => current === change ? undefined : current)
       },
       (error: unknown) => setPending((current) => current === change
-        ? { ...change, status: error instanceof PlanSchedulePreviewStaleError ? 'stale' : 'save-error' }
+        ? {
+            ...change,
+            status: error instanceof PlanSchedulePreviewStaleError
+              ? 'stale'
+              : error instanceof TeamIssuesApiError && error.status === 403 ? 'save-forbidden' : 'save-error',
+          }
         : current),
     )
   }
@@ -572,11 +588,13 @@ export function PlanView({
           <ul className="min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows">
             {plan.rows.map((row) => {
               const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
-              const editable = Boolean(scheduleChange && row.planned && !pending)
+              const writable = isPlanRowEditable(row)
+              const editable = Boolean(scheduleChange && row.planned && !pending && writable)
               return (
                 // The scope is part of the key, so a drag begun in another scope never carries over.
                 <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
-                  {bulkSelectable ? (
+                  {bulkSelectable && !writable ? <span className="w-11 shrink-0" data-print-hidden="" /> : null}
+                  {bulkSelectable && writable ? (
                     <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center" data-print-hidden="">
                       <input
                         aria-label={`${t('bulk.selectItem')}: ${row.workItem.title}`}
@@ -593,6 +611,7 @@ export function PlanView({
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
+                    readOnly={!writable}
                     row={row}
                     t={t}
                     today={today}
@@ -642,6 +661,19 @@ type PlanBarEdit = {
   onCommit: (draft: PlanBarDraft) => void
 }
 
+/** Where a reviewed schedule change is; see {@link PendingScheduleChange.status}. */
+type PendingScheduleChangeStatus = 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'save-forbidden' | 'stale'
+
+/**
+ * Tells whether a reviewed change has been sent to be saved, so the server may already hold it.
+ *
+ * @param status - Where the change is.
+ * @returns Whether the change was sent.
+ */
+function isSentScheduleChange(status: PendingScheduleChangeStatus): boolean {
+  return status === 'saving' || status === 'save-error' || status === 'save-forbidden'
+}
+
 /** A finished bar change while it is previewed, confirmed, or failed. */
 type PendingScheduleChange = {
   /** Line whose bar was changed. */
@@ -649,11 +681,12 @@ type PendingScheduleChange = {
   /** Schedule operation sent to the server. */
   operation: WorkItemScheduleOperation
   /**
-   * Where the change is: being previewed, ready to confirm, being saved, failed, refused because
-   * the viewer may not change this Work Item, or refused because the Work Items changed after the
-   * preview, which only starting over can fix.
+   * Where the change is: being previewed, ready to confirm, being saved, failed, refused before it
+   * was sent because the viewer may not change this Work Item, refused when it was sent (it may
+   * still have been saved earlier, so it can be sent again), or refused because the Work Items
+   * changed after the preview, which only starting over can fix.
    */
-  status: 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'stale'
+  status: PendingScheduleChangeStatus
   /** What the server says the change does, once previewed. */
   preview?: WorkItemScheduleChangePreview
   /** Month the calendar showed when the change began, shown again if it is cancelled. */
@@ -707,7 +740,8 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, 
       <div aria-live="polite" role="status">
         {status === 'loading' ? <p>{t('plan.edit.previewLoading')}</p> : null}
         {status === 'preview-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.previewError')}</p> : null}
-        {status === 'forbidden' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-forbidden">{t('plan.edit.forbidden')}</p> : null}
+        {status === 'forbidden' || status === 'save-forbidden' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-forbidden">{t('plan.edit.forbidden')}</p> : null}
+        {status === 'save-forbidden' ? <p data-testid="plan-schedule-preview-retry">{t('plan.edit.forbiddenRetry')}</p> : null}
         {status === 'saving' ? <p>{t('plan.edit.saving')}</p> : null}
         {status === 'save-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.saveError')}</p> : null}
         {status === 'stale' ? (
@@ -747,7 +781,7 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, 
         <button
           className="workbench-button-primary min-h-[44px] px-4 font-semibold"
           data-testid="plan-schedule-confirm"
-          disabled={blocked || !preview || status === 'saving' || status === 'loading' || status === 'stale'}
+          disabled={blocked || !preview || status === 'saving' || status === 'loading' || status === 'stale' || status === 'forbidden'}
           onClick={onConfirm}
           type="button"
         >
@@ -794,6 +828,8 @@ type PlanLineProps = {
   onOpen: () => void
   /** Bar editing of the line, when its schedule can be changed. */
   edit?: PlanBarEdit
+  /** Marks a line the viewer may only read, as the list reported it. */
+  readOnly?: boolean
   /** Translation function. */
   t: PlanTranslator
 }
@@ -804,7 +840,7 @@ type PlanLineProps = {
  * @param props - Line, timeline range, and callbacks.
  * @returns The WBS number, title, assignee, dates, and the timeline bars.
  */
-function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLineProps) {
+function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
   // While a bar is being changed, the dates follow it, even past the edge of the timeline.
@@ -835,6 +871,9 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLinePr
           </span>
         </span>
         {context ? <span className="block truncate text-xs text-[var(--workbench-muted)]">{context}</span> : null}
+        {readOnly ? (
+          <span className="block text-xs text-[var(--workbench-muted)]" data-print-hidden="" data-testid="plan-row-read-only">{t('plan.readOnly')}</span>
+        ) : null}
         {row.pendingChanges.length > 0 ? (
           <span className="mt-1 flex flex-wrap gap-1">
             {row.pendingChanges.map((change) => (
@@ -859,7 +898,10 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLinePr
         {[assignee, dates, delay?.text].filter(Boolean).join(' · ')}
       </span>
     </button>
-      {timeline ? <PlanTrack {...(edit ? { edit } : {})} onOpen={onOpen} row={row} t={t} today={today} timeline={timeline} /> : <span />}
+      {timeline ? (
+        // A line that turns read-only draws its bars afresh, so a drag begun before stops with it.
+        <PlanTrack {...(edit ? { edit } : {})} key={readOnly ? 'read-only' : 'editable'} onOpen={onOpen} row={row} t={t} today={today} timeline={timeline} />
+      ) : <span />}
     </div>
   )
 }

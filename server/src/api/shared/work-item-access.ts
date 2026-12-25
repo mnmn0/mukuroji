@@ -21,6 +21,8 @@ import {
 } from './app-dependencies'
 import {
   canAccessAssignedProject,
+  canWorkspaceBusinessWrite,
+  hasEnterprisePermissionAtResource,
   type ProjectPrincipal,
   requireAssignedProjectPermission,
   requireTeamPermission,
@@ -342,5 +344,63 @@ export function createWorkItemIdempotencyTransaction(
         response,
       })
     },
+  }
+}
+
+/** Answers whether the caller may change a listed Work Item of a Team context and Project. */
+export type ListedWorkItemEditCheck = (context: TeamPermissionContext, assignedProjectId: string | undefined) => boolean
+
+/**
+ * Builds the check that tells whether the caller may change a Work Item that a Workspace list
+ * returned, with the rules its update, schedule, and bulk endpoints apply: a non-guest who can
+ * write, holding the member role on the Work Item's Project, or on the Team when it has none.
+ * The list shows the other lines read-only; every change is still authorized by its endpoint.
+ *
+ * An Enterprise principal's list context carries the roles of the read grant, viewer even for a
+ * Project writer, so its right comes from `work-items.write`, the permission those endpoints
+ * need, evaluated at the Project. A Work Item without one needs both `teams.write` and
+ * `work-items.write` at the Team, or `work-items.write` at one of its Projects, as the Team member
+ * role check and the route permission of the endpoints do.
+ * Answers are kept per Team and Project, as a page repeats them.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @returns The check for the Work Items of one list response.
+ */
+export function createListedWorkItemEditCheck(principal: WorkspacePrincipal): ListedWorkItemEditCheck {
+  // A read route's Enterprise permissions hold only the read grant, so an Enterprise principal is
+  // gated on the guest role alone and its write grants are evaluated below.
+  const canWrite = principal.enterpriseAuthorizationEvaluation === undefined
+    ? canWorkspaceBusinessWrite(principal)
+    : principal.workspaceRole !== 'guest'
+  const answers = new Map<string, boolean>()
+  /** Evaluates `work-items.write` at one Project of a Team. */
+  const enterpriseWrites = (teamId: string, projectId: string) =>
+    hasEnterprisePermissionAtResource(principal, 'work-items.write',
+      { workspaceId: principal.directoryId, kind: 'project', targetId: projectId, parentTeamId: teamId })
+  /** Evaluates `work-items.write` granted at the Team itself, as the Team's Work Item routes require. */
+  const enterpriseTeamWorkItemWrites = (teamId: string) =>
+    hasEnterprisePermissionAtResource(principal, 'work-items.write',
+      { workspaceId: principal.directoryId, kind: 'team', targetId: teamId })
+  /** Evaluates `teams.write` granted at the Team itself, as the Team member role check of the endpoints does. */
+  const enterpriseTeamWrites = (teamId: string) =>
+    hasEnterprisePermissionAtResource(principal, 'teams.write',
+      { workspaceId: principal.directoryId, kind: 'team', targetId: teamId })
+  return (context, assignedProjectId) => {
+    if (!canWrite) return false
+    if (principal.isSystemAdmin) return true
+    const key = JSON.stringify([context.team.id, assignedProjectId ?? null])
+    const known = answers.get(key)
+    if (known !== undefined) return known
+    const answer = principal.enterpriseAuthorizationEvaluation === undefined
+      ? canWriteTeamIssue(principal, context, assignedProjectId)
+      : assignedProjectId
+        ? enterpriseWrites(context.team.id, assignedProjectId)
+        // A Work Item without a Project needs the Team member role, `teams.write` at the Team or a
+        // writer of any of its Projects, and the `work-items.write` that the Team's Work Item
+        // routes require. Neither Team grant is enough alone.
+        : enterpriseTeamWrites(context.team.id) && enterpriseTeamWorkItemWrites(context.team.id) ||
+          context.team.projects.some((project) => enterpriseWrites(context.team.id, project.id))
+    answers.set(key, answer)
+    return answer
   }
 }
