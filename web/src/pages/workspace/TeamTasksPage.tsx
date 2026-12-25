@@ -1,5 +1,5 @@
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-router'
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
@@ -41,16 +41,21 @@ export type PlanScreenProps = {
   teamId: string
   /** Project the plan is fixed to, as a Project's plan tab shows it; without it the scope can be switched. */
   projectId?: string
+  /**
+   * Hears whether a bulk apply whose answer never arrived is held, so a Project's plan tab can
+   * keep the plan mounted while it is.
+   */
+  onBulkApplyUnconfirmedChange?: (unconfirmed: boolean) => void
 }
 
 /**
  * Renders the plan of a Team with its editing, saved views, and output. A Team's Tasks let the
  * viewer switch the scope; a Project's plan tab fixes it to that Project.
  *
- * @param props - Team, and the Project the plan is fixed to.
+ * @param props - Team, the Project the plan is fixed to, and who hears about a held bulk apply.
  * @returns The plan inside the shared Workspace shell.
  */
-export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
+export function PlanScreen({ teamId, projectId, onBulkApplyUnconfirmedChange }: PlanScreenProps) {
   const workspace = useWorkspaceRouteContext()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
@@ -61,6 +66,10 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   // tab, opening a Work Item, the create form, or a Project with several owning Teams without
   // naming one leaves the plan on the same path.
   const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
+  const handleBulkApplyUnconfirmedChange = useCallback((unconfirmed: boolean) => {
+    setBulkApplyUnconfirmed(unconfirmed)
+    onBulkApplyUnconfirmedChange?.(unconfirmed)
+  }, [onBulkApplyUnconfirmedChange])
   const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
     bulkApplyUnconfirmed && (currentLocation.pathname !== nextLocation.pathname ||
       projectId !== undefined && showsProjectPlanList(nextLocation, workspace.teams)))
@@ -234,7 +243,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
           // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
           // viewer loses the right to edit, so it can be sent again once the right comes back.
           {...((canEdit || bulkApplyUnconfirmed || bulkOffered) && workspace.workspaceId
-            ? { bulkEdit: { handlers: bulkHandlers, onUnconfirmedApplyChange: setBulkApplyUnconfirmed, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId, writable: canEdit } }
+            ? { bulkEdit: { handlers: bulkHandlers, onUnconfirmedApplyChange: handleBulkApplyUnconfirmedChange, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId, writable: canEdit } }
             : {})}
           layout={layout}
           onLayoutChange={changeLayout}

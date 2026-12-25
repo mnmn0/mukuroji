@@ -948,6 +948,51 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   expect(applies[1]).toEqual(applies[0])
 })
 
+test('Issue #866: keeps the plan tab while an unconfirmed bulk apply is held and a second Team starts owning the Project', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  const served = structuredClone(workItems)
+  await mockWorkspace(page, served)
+  await page.route(/\/api\/bulk-operations\/preview$/u, (route) => route.fulfill({
+    json: {
+      action: { type: 'move', targetProjectId: 'refero' },
+      canApply: true,
+      items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', retryable: false, status: 'ready', undoable: false }],
+      operationToken: 'preview-1',
+    },
+  }))
+  // The server may have saved the move, but its answer never reaches the browser.
+  await page.route(/\/api\/bulk-operations$/u, (route) => route.abort('connectionreset'))
+  await page.goto('/projects/product-roadmap/plan')
+  await expect(page.getByTestId('plan')).toBeVisible()
+
+  await page.getByTestId('plan-row-select').check()
+  const toolbar = page.getByTestId('bulk-operation-toolbar')
+  await toolbar.getByRole('button', { name: '一括移動', exact: true }).click()
+  await toolbar.getByRole('combobox', { name: '移動先プロジェクト' }).selectOption('refero')
+  await toolbar.getByRole('button', { name: '変更内容を確認', exact: true }).click()
+  const preview = page.getByRole('region', { name: '一括操作の事前確認' })
+  await preview.getByRole('button', { name: '適用', exact: true }).click()
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+
+  // A directory reload now finds a second owner, which alone would open the list for this URL.
+  const sharedDirectory = projectDirectoryFixtures.map((team) => team.id === 'design-team'
+    ? { ...team, projects: [...team.projects, { id: 'product-roadmap', name: 'プロダクトロードマップ', tone: 'green' }] }
+    : team)
+  let directoryReloads = 0
+  await page.route('**/api/teams/projects**', (route) => {
+    directoryReloads += 1
+    return route.fulfill({ json: { teams: sharedDirectory } })
+  })
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(() => directoryReloads).toBeGreaterThan(0)
+
+  await expect(page).toHaveURL('/projects/product-roadmap/plan')
+  await expect(page.getByTestId('plan')).toBeVisible()
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+  await expect(page.getByTestId('tasks-heading')).toHaveCount(0)
+})
+
 test('Issue #866: keeps the bulk result and its undo when the change empties the plan or the scope changes', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   const served = structuredClone(workItems)

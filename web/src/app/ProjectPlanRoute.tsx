@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import { useLocation, useParams, useSearchParams } from 'react-router'
 import { PlanScreen } from '../pages/workspace/TeamTasksPage'
 import { TaskPage } from '../pages/workspace/TaskPage'
-import { showsProjectPlanList } from '../projects/model/projectPlanMode'
+import { opensProjectPlanList, showsProjectPlanList } from '../projects/model/projectPlanMode'
 import { resolveProjectTabsTarget } from '../projects/model/projectTabs'
 import { useWorkspaceRouteContext } from '../workspace/ui/WorkspaceRouteProvider'
 
@@ -12,6 +13,10 @@ import { useWorkspaceRouteContext } from '../workspace/ui/WorkspaceRouteProvider
  * shows every owner's Work Items. The list writes `mode=list` into every query it sets here, so
  * the URL keeps naming the list after it drops a parameter that opened it.
  *
+ * While the plan holds a bulk apply whose answer never arrived, only a URL change, which the
+ * plan asks about first, replaces it: a Project directory reload that adds a second owner keeps
+ * the plan until the apply is settled.
+ *
  * @returns The Project plan or the Work Item list.
  */
 export function ProjectPlanRoute() {
@@ -19,8 +24,20 @@ export function ProjectPlanRoute() {
   const { projectId = '' } = useParams()
   const [searchParams] = useSearchParams()
   const location = useLocation()
-  if (showsProjectPlanList(location, workspace.teams)) return <TaskPage />
+  const [planHoldsUnconfirmedApply, setPlanHoldsUnconfirmedApply] = useState(false)
+  const showsList = showsProjectPlanList(location, workspace.teams)
+  if (showsList && (opensProjectPlanList(location.search) || !planHoldsUnconfirmedApply)) {
+    // The plan is gone once the list shows, so nothing it held keeps the plan any longer.
+    if (planHoldsUnconfirmedApply) setPlanHoldsUnconfirmedApply(false)
+    return <TaskPage />
+  }
   const queryTeamId = searchParams.get('teamId') || undefined
   const target = resolveProjectTabsTarget(workspace.teams, projectId, queryTeamId)
-  return <PlanScreen projectId={projectId} teamId={target?.team.id ?? queryTeamId ?? ''} />
+  return (
+    <PlanScreen
+      projectId={projectId}
+      teamId={target?.team.id ?? queryTeamId ?? ''}
+      onBulkApplyUnconfirmedChange={setPlanHoldsUnconfirmedApply}
+    />
+  )
 }
