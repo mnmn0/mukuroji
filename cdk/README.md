@@ -1224,6 +1224,13 @@ stack が作る user pool は、招待メール（仮パスワード）と確認
    ドメインの場合は Easy DKIM の CNAME を DNS に追加し、SPF / DMARC も設定します。user pool は stack と同じ region の identity だけを使います。
 
    ```sh
+   # 送信元アドレスそのものを検証する（GitHub Actions から deploy する stack はこちら）。
+   # SES からそのアドレスに届く確認メールの link を開くと、2 つ目の command が true を返す
+   aws sesv2 create-email-identity --region "$AWS_REGION" --email-identity no-reply@example.com
+   aws sesv2 get-email-identity --region "$AWS_REGION" --email-identity no-reply@example.com \
+     --query VerifiedForSendingStatus
+
+   # ドメインを検証する（手元から deploy し、CognitoEmailSesIdentity にドメインを指定する stack）
    aws sesv2 create-email-identity --region "$AWS_REGION" --email-identity example.com
    aws sesv2 get-email-identity --region "$AWS_REGION" --email-identity example.com \
      --query '{verified: VerifiedForSendingStatus, dkim: DkimAttributes.Status}'
