@@ -32,7 +32,7 @@
 | `ApiAllowedOrigins` | production では必須 | 空白なしの comma-separated CORS origin。既定値は local development 用です。 |
 | `SystemAdminGroups` | no | system-admin とみなす comma-separated Cognito group。既定値は `mukuroji-system-admins`。 |
 | `ConnectorRuntimeConfiguration` | no（`mukuroji:connectors` 有効時だけ存在） | connector 用 Secrets Manager secret の初期 JSON。`NoEcho`、既定値 `{}`。本番 credential は parameter で渡さず、deploy 後に secret value を更新します。 |
-| `NotificationEmailSender` | no | 通知を Email で送るときの SES 送信元アドレス。既定値は空で、空のあいだは Email 配信を行いません（通知設定の Email は保存だけされます）。設定前に SES でこのアドレスかドメインを検証し、sandbox を解除してください。送信元ドメインの SPF / DKIM / DMARC は運用者が DNS に設定します。stack は SES configuration set を作り、bounce と complaint を EventBridge と SQS で受けて宛先を止めます。詳しくは [`docs/notifications.md`](../docs/notifications.md#email-配信) を参照してください。 |
+| `NotificationEmailSender` | no | 通知を Email で送るときの SES 送信元アドレス。既定値は空で、空のあいだは Email 配信を行いません（通知設定の Email は保存だけされます）。設定前に SES でこのアドレスそのものを検証し（[理由](../docs/notifications.md#email-配信)）、sandbox を解除してください。送信元ドメインの SPF / DKIM / DMARC は運用者が DNS に設定します。stack は SES configuration set を作り、bounce と complaint を EventBridge と SQS で受けて宛先を止めます。詳しくは [`docs/notifications.md`](../docs/notifications.md#email-配信) を参照してください。 |
 | `WebPushVapidPublicKey` | no | 通知の Web Push に使う VAPID 公開鍵（padding なし base64url の非圧縮 P-256）。既定値は空で、空のあいだは push の購読登録も配信も行いません（通知設定のプッシュは保存だけされます）。`bun run web-push:vapid-keys` で鍵の組を作り、秘密鍵を Secrets Manager の secret `mukuroji/web-push/vapid-private-key` に保存してから設定してください。詳しくは [`docs/notifications.md`](../docs/notifications.md#web-push-配信) を参照してください。 |
 | `InboxDigestDeliveryEnabled` | no | `true`（既定）なら、メンバーが「受信トレイのダイジェスト設定」で同意した Update の日次・週次ダイジェストを scheduled-jobs Lambda が15分おきに受信トレイへ配ります。`false` にすると同意は保存されたまま何も配りません。[ADR 0066](../docs/adr/0066-inbox-digest-scheduled-job.md) を参照してください。 |
 | `CognitoEmailSender` | no | stack が作る user pool の招待・パスワード再設定メールを SES から送るときの送信元アドレス。既定値は空で、空のあいだは Cognito の既定の送信機能（1日 50 通まで）を使います。既存の user pool を使う場合は指定できません。[招待と再設定のメールを SES から送る](#招待と再設定のメールを-ses-から送る) を参照してください。 |
@@ -821,7 +821,7 @@ role を引き受けられるのは `mnmn0/mukuroji` の `production` Environmen
 | --- | --- |
 | [`deploy-access/github-deploy-access.template.json`](deploy-access/github-deploy-access.template.json) | 一度だけ作る CloudFormation stack。GitHub の OIDC provider、deploy role、alarm 用 SNS topic 2 つ、deploy の非 secret 値（SSM `/mukuroji/deploy/config/`）。 |
 | [`deploy-access/deploy.workflow.yml`](deploy-access/deploy.workflow.yml) | `.github/workflows/deploy.yml` に置く workflow。`scripts/github-deploy.ts` を呼ぶだけです。 |
-| [`../scripts/github-deploy.ts`](../scripts/github-deploy.ts) | deploy の手順。SSM から値を読み、`cdk deploy`、`scripts/deploy-web.sh`、`/api/health` の commit 確認を行います。 |
+| [`../scripts/github-deploy.ts`](../scripts/github-deploy.ts) | deploy の手順。asset を準備し、SSM から値を読み、`cdk deploy`、`scripts/deploy-web.sh`、`/api/health` の commit 確認を行います。 |
 
 deploy role 自身が持つ権限は、CDK bootstrap の deploy / file-publishing / lookup role を引き受けること、
 `Mukuroji` stack の参照、Web bucket への upload と CloudFront の invalidation、runtime control の AppConfig 操作、
@@ -837,7 +837,8 @@ stack の secret parameter（`WorkspaceAuditPseudonymKey`、`EnterpriseIdentityT
 32 byte の乱数で作り、上書きせずに保存します。stack ができた後に値がなければ、新しい値で audit ID や token hash が
 変わらないよう deploy を止めます。値を消したときは同じ値を戻してください。SSO と Bedrock の parameter は
 script が渡さないので、初回は stack の既定（空で無効）になり、2 回目からは前回の値が残ります。有効にするときは
-script に足す PR を出します。外部 AI provider だけは[外部 AI provider の指定](#外部-ai-provider-の指定)に従います。
+script に足す PR を出します。外部 AI provider は[外部 AI provider の指定](#外部-ai-provider-の指定)、メールの送信元と月額予算は
+[メールの送信元と月額予算の指定](#メールの送信元と月額予算の指定)に従います。
 
 [任意 module](#optional-modules) の CDK context も script は渡さないため、この経路で deploy する stack では
 `cdk/cdk.json` の `context` に書いた module だけが有効になります。現在はどれも書いていないので、本番の stack は
@@ -873,6 +874,154 @@ stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さず�
   一度指定した値を空に戻しても stack の値は変わりません。止めるときは `disabled` にします。
 - 渡した値は job の log（`cdk deploy` の前）と、成功したときの summary の `AiExternalProviders` の行に出ます。
 
+#### メールの送信元と月額予算の指定
+
+次の 3 つは運用者が決めて、deploy access stack に指定します。script も template も、仮の値を入れません。
+
+| deploy access stack の parameter | 値 | SSM（`/mukuroji/deploy/config/`） |
+| --- | --- | --- |
+| `NotificationEmailSender` | 通知メールの送信元アドレス。やめるときは `disabled` | `notification-email-sender` |
+| `CognitoEmailSender` | 招待とパスワード再設定メールの送信元アドレス。Cognito の送信に戻すときは `disabled` | `cognito-email-sender` |
+| `MonthlyCostBudgetUsd` | 月の予算（USD、1〜100000。小数は 2 桁まで） | `monthly-cost-budget-usd` |
+
+- 指定した値は、初回でも更新でもそのまま stack に渡します。
+- 指定がなければ何も渡しません。初回は stack の既定（送信元は空、予算は 20）になり、更新では今の値が残ります。
+- 送信元が未設定なら、job の log と summary に `NOT SET` と名前が出ます。`Not set by the operator:` の行が出ているあいだ、
+  [先行 GA の検証](../docs/post-deploy-verification.md#先行-ga-の実-aws-検証636)は未完です。この行が出なくても、予算が未設定のことはあります。
+- 形式が正しくない値なら、`cdk deploy` の前に止まります（[準備](#deploy-の-log-に出るもの)の後です）。
+- job の log と summary は公開なので、送信元、月額予算、初期 owner の email の値は出しません。
+  - 送信元と初期 owner の email は、設定の状態（`set (value hidden)`、`not passed (keeps the current value)`、`NOT SET` など）だけが出ます。
+  - 月額予算は、指定したかどうかも出しません。未指定だと分かると、公開されている既定額から金額が分かるためです。
+    いつも `hidden (check it in AWS, see cdk/README.md)` と出ます。
+  - 値と予算の指定の有無は[公開されない方法](#公開の-log-に出ない値を確かめる)で確かめます。
+- 送信元は、先に SES で**アドレスそのもの**を検証しておきます（[手順](#招待と再設定のメールを-ses-から送る)）。`CognitoEmailSender` は、
+  ドメインだけの検証では使えません。この経路は `CognitoEmailSesIdentity` を渡さず、stack がアドレス自体を identity として使うためです。
+
+指定するときは、[手順 1](#最初に一度だけ行うこと) の `curl` で新しい template を取り、`--parameter-overrides` に値を足して実行します。
+その後に `deploy` を実行すると stack に反映されます。
+
+```sh
+aws cloudformation deploy --region "$AWS_REGION" --stack-name MukurojiGitHubDeployAccess \
+  --template-file github-deploy-access.json --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides InitialOwnerEmail="$OWNER_EMAIL" \
+    NotificationEmailSender='<通知の送信元>' CognitoEmailSender='<招待の送信元>' MonthlyCostBudgetUsd='<月の予算>'
+```
+
+一度指定した値を空に戻しても、stack の値は変わりません。送信元をなくすときは `disabled`、予算を変えるときは新しい金額を指定します。
+指定した値は `deploy` のたびに stack へ渡すので、手元の deploy で stack の値だけを変えても、次の `deploy` で deploy access stack の値に戻ります。
+値を変えるときは deploy access stack を更新します。
+
+手元からの deploy などで stack に `CognitoEmailSesIdentity` を指定してある場合、`CognitoEmailSender` を `disabled` にするだけでは
+identity が残り、deploy 前に rule が止めます。[両方を空にする手順](#招待と再設定のメールを-ses-から送る)で戻す必要があります。
+
+同じ stack で `CognitoEmailSender` を別のアドレスに変えるときも、前の identity が残り、新しいアドレス自体より優先されます。その identity が
+新しいアドレスを認可しないと、アドレスを検証してあっても deploy が失敗することがあります。手元の deploy で、新しい `CognitoEmailSender` と一緒に
+`CognitoEmailSesIdentity` を空にするか（新しいアドレスそのものを検証した場合）、新しいアドレスを認可する identity に変えてください。
+今の identity が新しいアドレスも認可するなら（同じドメインの identity など）、そのままで構いません。`CognitoEmailSesIdentity` を指定したことがない stack には当てはまりません。
+
+上の 2 つは、手元の deploy と deploy access stack の更新の両方が要ります。`deploy` は実行時に SSM の値を読み、読んだ後の変更は反映しません。
+そのため、前の送信元を読んだ `Deploy` の run が手元の deploy の後に反映すると、前の送信元が stack に戻ります。前のアドレスそのものが SES で
+検証済みなら、identity を空にしてあっても、招待とパスワード再設定のメールは前の送信元から送られます。次の順で切り替えます。
+
+1. Actions の `Deploy` に実行中の run がないことを確かめ、承認待ちの run は `Reject` します。3 が終わるまで、`main` への merge と
+   `Deploy` の承認と `Run workflow` を止めます。
+2. deploy access stack の `CognitoEmailSender` を新しい値（`disabled` か新しいアドレス）に更新し、
+   [公開されない方法](#公開の-log-に出ない値を確かめる)の 1 つ目の出力で、SSM の値が変わったことを確かめます。
+3. 手元の deploy で、stack の `CognitoEmailSender` と `CognitoEmailSesIdentity` を上のとおりに変えます。
+4. 2 つ目の出力で stack の 2 つの値を確かめてから `deploy` を実行し、終わった後も同じ値であることを確かめます。
+
+2 を 3 より先にするのは、途中で run が動いても前の送信元を読ませないためです。
+
+#### 公開の log に出ない値を確かめる
+
+AWS の権限を持つ人が、CloudShell か手元の端末で次を実行します。GitHub Actions では実行しません（log が公開されるため）。
+出力を公開の Issue や PR にも貼りません。
+
+```sh
+# 次の deploy で渡す値（deploy access stack で指定した値）
+aws ssm get-parameters-by-path --region "$AWS_REGION" --path /mukuroji/deploy/config \
+  --query 'Parameters[].[Name,Value]' --output table
+# stack の今の値
+aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji --output table \
+  --query "Stacks[0].Parameters[?contains(['InitialOwnerEmail','NotificationEmailSender','CognitoEmailSender','CognitoEmailSesIdentity','MonthlyCostBudgetUsd'], ParameterKey)].[ParameterKey,ParameterValue]"
+```
+
+予算は、1 つ目の出力に `/mukuroji/deploy/config/monthly-cost-budget-usd` の行があれば指定済み、なければ未指定です。
+2 つ目の出力の `MonthlyCostBudgetUsd` が、stack に反映された額です。未指定でも stack の既定か前回の値が出るので、
+指定の有無は 1 つ目の出力で判断します。
+
+出していない event と理由は、CloudFormation console の `Mukuroji` stack の「イベント」で確かめます。
+
+#### deploy の log に出るもの
+
+`deploy` は CDK を 2 回に分けて動かします。
+
+1. **準備**（`cdk publish-assets`）: stack の合成、Lambda の bundle、asset の upload を行います。SSM の設定を読む前に動かすので、
+   予算額も email アドレスも渡りません。出力は全部そのまま log に出ます。job が取り消されても、それまでの出力は残ります。
+   この command は `Mukuroji` stack を読みません。合成のときに AWS の今の値を調べることも `--no-lookups` で止めています。
+   `cdk publish-assets` は、固定している CDK CLI では `--unstable` で有効にする機能です。CLI の版を上げるときは、この command と
+   option が変わっていないか、`cdk deploy --app` が asset をもう一度 upload しないかを確かめます。
+2. **反映**（`cdk deploy`）: 準備で作った assembly に値を渡して deploy します。asset はもう一度 build も upload もしません。
+
+準備が先なので、SSM の設定の間違いは準備の後に分かります。`cdk deploy` の前に止まることは変わりません。
+
+反映の log には、次の安全だと分かっているものだけを、届いた順に出します。ほかの行は、内容によらず出しません。
+
+- 予算と stack 以外の resource の event と、失敗の報告（理由と error code を含む）。email アドレスは `[address hidden]` に置き換えます。
+- stack 自体の event は状態だけです。理由は、予算の失敗や parameter の値を繰り返すことがあるので出しません。
+- 予算の resource（`MonthlyCostBudget`）の event と進捗の件数は出しません。更新では、額が変わったときだけ予算の event が出て、
+  件数も増えるためです。ほかの resource の失敗で予算の作成や更新が取り消されたときも出しません。
+- 予算の resource 自体が失敗したときは、失敗したことと、決まった文の要約だけを出します（[調べ方](#予算の作成や更新が失敗したとき)）。
+  AWS が返した理由は、金額、アドレス、既定値を含み得るので出しません。更新でこの失敗が出たときは、予算を変えようとしたことが log から分かります。
+- 反映が失敗したときは、終了コードと、どこまで進んだかを示す決まった文を出します（[調べ方](#反映が失敗したとき)）。
+
+`aws` CLI が失敗したときは、AWS の error code と操作の名前だけを出します。code がなければ CLI の
+[終了コード](https://docs.aws.amazon.com/cli/latest/userguide/cli-usage-returncodes.html)を出します（253 は設定か認証情報の問題です）。
+
+#### 反映が失敗したとき
+
+log の最後の行から、調べる場所が分かります。どれも AWS の権限を持つ人が確かめ、理由を公開の Issue や PR に貼りません。
+
+| log の文 | 進んだところ | 理由を読む場所 |
+| --- | --- | --- |
+| `CloudFormation had started to change resources.` | resource の変更中 | CloudFormation console の stack の「イベント」 |
+| `It ended while CloudFormation prepared the change set.` | change set の作成中 | console の stack の「変更セット」にある失敗した change set の「ステータスの理由」。change set がなければ、CloudTrail の `CreateChangeSet` の error |
+| `It ended before it asked CloudFormation for a change set.` | change set を頼む前 | CloudTrail の `AssumeRole` など、拒否された request の error |
+
+- 先頭に `The AWS credentials of the job had expired.` と付いたときは、認証の期限切れです。CloudFormation が変更を始めていたら、
+  stack の更新が終わるのを待ってから `deploy` を実行し直します。
+- `bun could not run: <code>.` は、program を起動できなかったことを示します（`ENOENT` は program がない）。
+- change set を頼む前の network の失敗、CDK CLI 自体の異常終了、runner の強制終了は、console にも CloudTrail にも残りません。
+  log に出るのは上の文と終了コード（signal で止まったときは 128 + signal の番号）だけです。`deploy` を実行し直し、
+  続くときは手元の CDK CLI で `cdk deploy` を動かして出力を読みます。
+
+#### 予算の作成や更新が失敗したとき
+
+log の `MonthlyCostBudget` の行に、失敗したことが出ます。CloudFormation の error code が次のどれかなら、原因の要約も出ます。
+[AWS の定義](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract-errors.html)だけで原因が決まる code に限っています。
+
+| error code | 原因 | 次にすること |
+| --- | --- | --- |
+| `AccessDenied` | 権限が足りない | CDK bootstrap の CloudFormation 実行 role と、組織の SCP が AWS Budgets の操作を許しているか確かめる |
+| `AlreadyExists` | 作成の前から同じ予算がある | Budgets console で確かめる |
+| `InvalidRequest` | 入力が正しくない | 下の手順で理由を読む |
+| `ServiceLimitExceeded` | 上限に達した（待っても解消しない） | 下の手順で、どの上限かを読む |
+| `ServiceInternalError` | AWS の内部 error | 時間を置いて `deploy` をやり直す |
+| `Throttling` | request が多すぎて制限された | 時間を置いて `deploy` をやり直す |
+
+ほかの code や、code がない場合は `The cause is not a known one` とだけ出ます。下の手順で理由を読みます。
+
+AWS が返した理由は、権限を持つ人が CloudFormation console の `Mukuroji` stack の「イベント」で `MonthlyCostBudget` の行を見るか、
+CloudShell か手元の端末で次を実行して読みます。GitHub Actions では実行せず、出力は公開の Issue や PR に貼らずに change record に置きます。
+
+```sh
+aws cloudformation describe-stack-events --region "$AWS_REGION" --stack-name Mukuroji --output table \
+  --query "StackEvents[?LogicalResourceId=='MonthlyCostBudget'].[Timestamp,ResourceStatus,ResourceStatusReason]"
+```
+
+初回の deploy が失敗して stack が作り直された後は、stack 名では前の event を読めません。console の stack の一覧で
+「削除済み」を選んで開きます。
+
 ### 最初に一度だけ行うこと
 
 1. AWS console で region を東京（ap-northeast-1）にして CloudShell を開き、次を実行します。`OWNER_EMAIL` は
@@ -902,6 +1051,7 @@ stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さず�
    Claude の GitHub App は workflow file を push できないため、この 1 回は GitHub の画面から追加します。
 5. merge で動いた `Deploy` workflow の `Review deployments` で承認します。初回は 30〜40 分ほどかかります。
    先行 GA の検証（#636）では、承認の前に[検証する commit SHA を固定](../docs/post-deploy-verification.md#検証する-commit-sha-を固定する)します。
+   検証では前の版を先に deploy するので、手順 6 と 7 は候補版を deploy した後に行います。
 6. Actions → `Deploy` → `Run workflow` で `runtime-control-enable` を選んで実行し、承認します（約 30 分）。
    ここまで API は `/api/health` と `/api/ready` 以外（サインインの `/api/auth/*` を含む）に `503` を返すので、
    owner のサインインはこの後に行います。
@@ -1071,10 +1221,18 @@ stack が作る user pool は、招待メール（仮パスワード）と確認
 送信元も `no-reply@verificationemail.com` になります。全社のメンバーを招待する前に、次の手順で SES から送るように
 切り替えます。通知 Email（`NotificationEmailSender`）と同じアドレスと identity を使えます。
 
-1. stack と同じ region の SES で、送信元アドレスかそのドメインを検証します。ドメインの場合は Easy DKIM の
-   CNAME を DNS に追加し、SPF / DMARC も設定します。user pool は stack と同じ region の identity だけを使います。
+1. stack と同じ region の SES で、送信元アドレスかそのドメインを検証します。GitHub Actions から deploy する stack では
+   ドメインだけの検証は使えないので、送信元アドレスそのものを検証します（[理由](#メールの送信元と月額予算の指定)）。
+   ドメインの場合は Easy DKIM の CNAME を DNS に追加し、SPF / DMARC も設定します。user pool は stack と同じ region の identity だけを使います。
 
    ```sh
+   # 送信元アドレスそのものを検証する（GitHub Actions から deploy する stack はこちら）。
+   # SES からそのアドレスに届く確認メールの link を開くと、2 つ目の command が true を返す
+   aws sesv2 create-email-identity --region "$AWS_REGION" --email-identity no-reply@example.com
+   aws sesv2 get-email-identity --region "$AWS_REGION" --email-identity no-reply@example.com \
+     --query VerifiedForSendingStatus
+
+   # ドメインを検証する（手元から deploy し、CognitoEmailSesIdentity にドメインを指定する stack）
    aws sesv2 create-email-identity --region "$AWS_REGION" --email-identity example.com
    aws sesv2 get-email-identity --region "$AWS_REGION" --email-identity example.com \
      --query '{verified: VerifiedForSendingStatus, dkim: DkimAttributes.Status}'
@@ -1094,13 +1252,18 @@ stack が作る user pool は、招待メール（仮パスワード）と確認
 3. `CognitoEmailSender` に送信元アドレスを指定して deploy します。ドメインを検証した場合は
    `CognitoEmailSesIdentity` にそのドメインを指定します。Cognito は初回に service-linked role
    `AWSServiceRoleForAmazonCognitoIdpEmailService` を作り、それで SES を呼びます。deploy する role に
-   `iam:CreateServiceLinkedRole` が要ります。
+   `iam:CreateServiceLinkedRole` が要ります。GitHub Actions から deploy する stack では
+   [メールの送信元と月額予算の指定](#メールの送信元と月額予算の指定)で指定します。
 4. 自分宛てに member を招待して招待メールが指定の送信元から届くこと、login 画面の「パスワードを忘れた場合」で
    確認コードが届くことを確かめます。届かない場合は SES の送信統計と suppression list を確認します。
 
 Cognito の既定の送信機能に戻すときは、`CognitoEmailSender` と `CognitoEmailSesIdentity` の両方を空にして deploy します
 （例: `--parameters CognitoEmailSender= --parameters CognitoEmailSesIdentity=`）。`CognitoEmailSesIdentity` だけが残っていると
 rule が deploy 前に止めます。文面はどちらでも同じです。
+`CognitoEmailSesIdentity` を指定した stack で送信元を別のアドレスに変えるときは、identity も
+[一緒に見直します](#メールの送信元と月額予算の指定)。
+GitHub Actions から deploy する stack では、戻すときも変えるときも、[同じ節の切り替えの順](#メールの送信元と月額予算の指定)に従います。
+手元の deploy だけでは、次の `Deploy` が deploy access stack に残っている送信元を渡し、元に戻ります。
 既存の user pool を渡す場合、stack は user pool のメール設定を変えないため、`CognitoEmailSender` を指定すると
 deploy 前に rule が止めます。既存の user pool では Cognito console の「メッセージング」で SES を設定してください。
 
