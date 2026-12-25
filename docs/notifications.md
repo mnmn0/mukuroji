@@ -281,11 +281,11 @@ hourly / daily の頻度でまとめる投稿、Microsoft Teams の Webhook、Ag
 
 ### 有効にする
 
-送信は deploy 時の opt-in です。CloudFormation parameter `NotificationEmailSender`（既定は空）に SES で検証した送信元アドレスを 1 つ指定すると有効になります。空のあいだは projection が Email の配信予定を書かず、scheduled job も queue を読まないため、後から有効にしても過去の通知はまとめて送られません。メンバーが Email を選んでも設定が保存されるだけで、設定画面には「無効」と表示します。
+送信は deploy 時の opt-in です。CloudFormation parameter `NotificationEmailSender`（既定は空）に SES で検証した送信元アドレスを 1 つ指定すると有効になります。GitHub Actions から deploy する stack では [deploy access stack で指定](../cdk/README.md#メールの送信元と月額予算の指定)します。空のあいだは projection が Email の配信予定を書かず、scheduled job も queue を読まないため、後から有効にしても過去の通知はまとめて送られません。メンバーが Email を選んでも設定が保存されるだけで、設定画面には「無効」と表示します。
 
 運用者は有効にする前に次を行います。
 
-- SES でこのアドレスか、そのドメインを verified identity にする。本番では sandbox を解除する。
+- SES でこのアドレスそのものを verified identity にする。通知は configuration set を指定して送り、AWS の文書は configuration set を使う送信にアドレスそのものの検証を求めている。ドメインだけの検証で送れるかは、実 AWS では確かめていない。本番では sandbox を解除する。
 - 送信元ドメインの SPF・DKIM（Easy DKIM）・DMARC を DNS に設定する。
 - bounce と complaint はアプリが受け取って宛先を止めます（下の [bounce と complaint](#bounce-と-complaint)）。stack の configuration set でも SES の suppression list を有効にしています。
 

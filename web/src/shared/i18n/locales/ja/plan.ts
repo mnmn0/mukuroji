@@ -70,6 +70,7 @@ export const planMessages = {
   'plan.edit.previewLoading': '変更の影響を確認しています…',
   'plan.edit.previewError': '日程を変えられませんでした。タスクが更新されていないか確かめて、もう一度お試しください。',
   'plan.edit.forbidden': 'このタスクの日程を変える権限がありません。Team とプロジェクトのメンバー以上だけが変えられます。',
+  'plan.edit.forbiddenRetry': 'すでに保存されている場合があります。変えられるようになってからもう一度「変更する」を押すと、同じ変更を送り直して結果が出ます。',
   'plan.edit.direct': '{title}: {before} → {after}',
   'plan.edit.dependents': '後続のタスク {count} 件の日程も動きます。',
   'plan.edit.conflicts': '依存関係の都合で、この変更は自動では反映できません。一覧で編集してください。',

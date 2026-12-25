@@ -512,6 +512,13 @@ export MUKUROJI_AI_BEDROCK_MODEL_ARN='arn:aws:bedrock:ap-northeast-1:<account-id
 export MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD='<reviewed-input-price>'
 export MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD='<reviewed-output-price>'
 export MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS='arn:aws:bedrock:ap-northeast-1::foundation-model/anthropic.claude-sonnet-4-6,arn:aws:bedrock:ap-northeast-3::foundation-model/anthropic.claude-sonnet-4-6'
+# 外部 AI provider。次のどちらかの行頭の # を外します。どちらも外さないと diff と deploy は止まります。
+# 初回: 空にして無効にします（使う場合は anthropic / openai / anthropic,openai のどれか）。
+# export MUKUROJI_AI_EXTERNAL_PROVIDERS=
+# 既存 stack の更新: 今の値を読んで、そのまま渡します。
+# CURRENT_AI="$(aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji \
+#   --query "Stacks[0].Parameters[?ParameterKey=='AiExternalProviders'].ParameterValue" --output text)" \
+#   && export MUKUROJI_AI_EXTERNAL_PROVIDERS="$CURRENT_AI" || unset MUKUROJI_AI_EXTERNAL_PROVIDERS
 export MUKUROJI_API_ALLOWED_ORIGINS=https://app.example.com
 
 bash scripts/prepare-workspace-cognito.sh
@@ -542,6 +549,7 @@ bun --filter cdk cdk diff Mukuroji \
   --parameters AiBedrockInputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockOutputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockDestinationModelArns="$MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS" \
+  --parameters AiExternalProviders="${MUKUROJI_AI_EXTERNAL_PROVIDERS?AiExternalProviders is not set}" \
   --parameters ApiAllowedOrigins="$MUKUROJI_API_ALLOWED_ORIGINS"
 
 bun --filter cdk cdk deploy Mukuroji \
@@ -568,6 +576,7 @@ bun --filter cdk cdk deploy Mukuroji \
   --parameters AiBedrockInputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockOutputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockDestinationModelArns="$MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS" \
+  --parameters AiExternalProviders="${MUKUROJI_AI_EXTERNAL_PROVIDERS?AiExternalProviders is not set}" \
   --parameters ApiAllowedOrigins="$MUKUROJI_API_ALLOWED_ORIGINS"
 ```
 

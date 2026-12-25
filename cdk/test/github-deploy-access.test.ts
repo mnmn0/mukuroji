@@ -189,16 +189,50 @@ describe('GitHub deploy access template', () => {
     });
   });
 
+  test('writes the external AI setting only when the operator chose one', () => {
+    expect(at('Parameters', 'AiExternalProviders', 'Default')).toBe('');
+    // scripts/github-deploy.ts maps these; SSM cannot store an empty value, so off is spelled out.
+    expect(at('Parameters', 'AiExternalProviders', 'AllowedValues')).toEqual([
+      '', 'disabled', 'anthropic', 'openai', 'anthropic,openai',
+    ]);
+    expect(at('Resources', 'AiExternalProvidersParameter', 'Condition')).toBe('HasAiExternalProviders');
+    expect(at('Resources', 'AiExternalProvidersParameter', 'Properties', 'Value')).toEqual({ Ref: 'AiExternalProviders' });
+    expect(at('Conditions', 'HasAiExternalProviders')).toEqual({
+      'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'AiExternalProviders' }, ''] }],
+    });
+  });
+
+  test.each([
+    ['NotificationEmailSender', '/mukuroji/deploy/config/notification-email-sender', ['disabled', 'no-reply@example.com'], ['a', 'a@b', 'a b@example.com', 'a@example.com,b@example.com']],
+    ['CognitoEmailSender', '/mukuroji/deploy/config/cognito-email-sender', ['disabled', 'no-reply@example.com'], ['a', 'a@b', 'a b@example.com', 'a@example.com,b@example.com']],
+    ['MonthlyCostBudgetUsd', '/mukuroji/deploy/config/monthly-cost-budget-usd', ['1', '99999.99', '100000', '100000.0', '100000.00'], ['0', '0.5', '-1', '100001', '100000.01', '100000.000', '20USD', 'disabled']],
+  ])('writes %s only when the operator set it, with no default value', (name, ssmName, accepted, rejected) => {
+    expect(at('Parameters', name, 'Default')).toBe('');
+    expect(at('Conditions', `Has${name}`)).toEqual({ 'Fn::Not': [{ 'Fn::Equals': [{ Ref: name }, ''] }] });
+    expect(at('Resources', `${name}Parameter`)).toEqual({
+      Type: 'AWS::SSM::Parameter',
+      Condition: `Has${name}`,
+      Properties: { Name: ssmName, Type: 'String', Value: { Ref: name } },
+    });
+    const pattern = new RegExp(String(at('Parameters', name, 'AllowedPattern')));
+    for (const value of ['', ...accepted]) expect(value).toMatch(pattern);
+    for (const value of rejected) expect(value).not.toMatch(pattern);
+  });
+
   test('writes the configuration names that scripts/github-deploy.ts reads', () => {
     const resources = at('Resources');
     const names = Object.keys(typeof resources === 'object' && resources !== null ? resources : {})
       .filter((logicalId) => at('Resources', logicalId, 'Type') === 'AWS::SSM::Parameter')
       .map((logicalId) => at('Resources', logicalId, 'Properties', 'Name'));
     expect(names.sort()).toEqual([
+      '/mukuroji/deploy/config/ai-external-providers',
       '/mukuroji/deploy/config/alarm-primary-topic-name',
       '/mukuroji/deploy/config/alarm-secondary-topic-name',
       '/mukuroji/deploy/config/api-allowed-origins',
+      '/mukuroji/deploy/config/cognito-email-sender',
       '/mukuroji/deploy/config/initial-owner-email',
+      '/mukuroji/deploy/config/monthly-cost-budget-usd',
+      '/mukuroji/deploy/config/notification-email-sender',
       '/mukuroji/deploy/config/workspace-directory-id',
     ]);
   });
