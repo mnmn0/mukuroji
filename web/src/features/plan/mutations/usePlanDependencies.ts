@@ -1,10 +1,11 @@
 import type {
   PlanningSnapshot,
+  PlanningWorkItemSummary,
   WorkItemDependencyEndpoint,
   WorkItemScheduleDependency,
   WorkItemScheduleDependencyPatch,
 } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { CurrentUser } from '../../../auth/api'
 import {
   canManagePlanningWorkItemDependencyEndpoint,
@@ -13,6 +14,7 @@ import {
 import { createWorkItemDependencyMutationController } from '../../../planning/mutations/createWorkItemDependencyMutationController'
 import { usePlanningSnapshot } from '../../../planning/queries/usePlanningSnapshot'
 import type { ProjectDirectoryTeam, ProjectMemberRole } from '../../../projects/api'
+import { ProjectDirectoryApiError } from '../../../projects/api/errors'
 import { usePlanningProjectRoles } from '../../../projects/queries/useProjectMembers'
 import { createMutationRequestRunner } from '../../../shared/api/mutationHeaders'
 import type { MessageKey } from '../../../shared/i18n/i18n'
@@ -50,8 +52,17 @@ export type PlanDependencies = {
    * handling. Without the roles the dependencies stay readable, and only changing them is held.
    */
   sessionErrors: unknown[]
+  /**
+   * Whether the viewer's role in some Project could not be read for a reason other than being
+   * refused, so changes there are held until the roles are read again.
+   */
+  rolesUnavailable: boolean
   /** Reads the snapshot and the roles again. */
   retry: () => void
+  /** Reads the snapshot again after the plan changed, and settles once it is read. */
+  refresh: () => Promise<void>
+  /** Opens a Work Item the dependency list names, also one that is not a line of the plan. */
+  onOpenEndpoint?: (workItem: PlanningWorkItemSummary) => void
   /** Tells whether the viewer may change dependencies that touch an endpoint. */
   canManageEndpoint: (endpoint: WorkItemDependencyEndpoint) => boolean
   /** Creates a dependency, when the viewer may change the plan. */
@@ -111,16 +122,23 @@ export function usePlanDependencies({
     user,
   })
   const canChange = editable && Boolean(snapshot) && Boolean(accessToken)
+  const { mutate: mutatePlanning } = planning
+  // Stable, so the plan's change hooks that take it keep their callbacks between renders.
+  const refresh = useCallback(async () => {
+    await mutatePlanning()
+  }, [mutatePlanning])
 
   return {
     ...(snapshot ? { snapshot } : {}),
     isLoading: planning.isLoading,
     error: planning.error,
     sessionErrors: [planning.error, roles.error, ...(roles.data?.errors ?? [])],
+    rolesUnavailable: [roles.error, ...(roles.data?.errors ?? [])].some(isUnavailableRoleRead),
     retry: () => {
       void planning.mutate()
       void roles.mutate()
     },
+    refresh,
     canManageEndpoint: (endpoint) => editable && canManagePlanningWorkItemDependencyEndpoint(
       user,
       endpoint,
@@ -131,4 +149,16 @@ export function usePlanDependencies({
       ? { onCreate: controller.create, onDelete: controller.delete, onUpdate: controller.update }
       : {}),
   }
+}
+
+/**
+ * Tells whether a failed read of Project roles is a failure to retry, not a refusal. A refused
+ * read means the viewer is not a member there, so the dependencies stay read-only as they should.
+ *
+ * @param error - Error of the read, if any.
+ * @returns Whether the read failed for another reason.
+ */
+function isUnavailableRoleRead(error: unknown): boolean {
+  if (error === undefined || error === null) return false
+  return !(error instanceof ProjectDirectoryApiError && (error.status === 403 || error.status === 404))
 }

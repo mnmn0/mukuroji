@@ -661,6 +661,14 @@ export function PlanView({
       )}
       {dependencies && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
         <section aria-label={t('workItems.dependencies.title')} className="workbench-panel grid gap-2 px-4 py-3" data-print-hidden="" data-testid="plan-dependencies">
+          {dependencies.rolesUnavailable && !dependencies.error ? (
+            <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-danger)]" data-testid="plan-dependencies-roles-error" role="alert">
+              <span>{t('plan.dependencies.rolesError')}</span>
+              <button className="min-h-[44px] px-3 font-semibold" onClick={dependencies.retry} type="button">
+                {t('plan.retry')}
+              </button>
+            </div>
+          ) : null}
           {dependencies.error ? (
             <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-danger)]" data-testid="plan-dependencies-error" role="alert">
               <span>{t('plan.dependencies.loadError')}</span>
@@ -676,8 +684,11 @@ export function PlanView({
               {...(dependencies.onDelete ? { onDelete: dependencies.onDelete } : {})}
               {...(dependencies.onUpdate ? { onUpdate: dependencies.onUpdate } : {})}
               onOpenWorkItem={(workItem) => {
+                // A Work Item outside the plan, of another Project or hidden by the filters, still
+                // opens from the list by its Team and ID.
                 const row = plan.rows.find((candidate) => candidate.workItem.teamId === workItem.teamId && candidate.workItem.id === workItem.id)
                 if (row) onOpenWorkItem(row.workItem)
+                else dependencies.onOpenEndpoint?.(workItem)
               }}
               scopeEndpoints={dependencyEndpoints}
               snapshot={dependencies.snapshot}

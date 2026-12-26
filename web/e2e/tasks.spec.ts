@@ -7235,6 +7235,60 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toBeVisible()
   })
 
+  test('Issue #866: 計画画面の依存の一覧から計画にない Work Item も開け、役割を読めないときは再読み込みを出す', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    const externalIssue = createStoredTeamIssue({
+      assignedProjectId: 'product-roadmap',
+      dueDate: '2026-06-08',
+      id: 'external-launch',
+      schedule: {
+        calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+        dueDate: '2026-06-08',
+        mode: 'due-date',
+      },
+      title: '外部ローンチ準備',
+    })
+    const dependency = {
+      id: 'dependency-plan-external',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: externalIssue.id },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamIssuesByTeam: { 'core-team': [externalIssue] },
+      workItemScheduleDependencies: [dependency],
+    })
+    let failMembers = true
+    await page.route(/.*\/api\/projects\/[^/]+\/members(?:\?.*)?$/u, async (route) => {
+      if (!failMembers) {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 500, json: { message: 'Project members are unavailable.' } })
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const rolesError = list.getByTestId('plan-dependencies-roles-error')
+    await expect(rolesError).toBeVisible()
+    failMembers = false
+    await rolesError.getByRole('button', { name: '再読み込み' }).click()
+    await expect(rolesError).toHaveCount(0)
+
+    // The filter leaves only one end of the dependency in the plan, so it has no arrow, yet the list
+    // still opens the other end.
+    await page.getByTestId('plan-filter-keyword').fill('ワイヤーフレーム')
+    await expect(page.getByTestId('plan-row').filter({ hasText: externalIssue.title })).toHaveCount(0)
+    await expect(page.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toHaveCount(0)
+    await list.getByTestId(`work-item-dependency-${dependency.id}`)
+      .getByRole('button', { name: /^後続 Work Item: 外部ローンチ準備/u })
+      .click()
+    await expect(page).toHaveURL(/\/projects\/product-roadmap\/plan\?.*issueId=external-launch/u)
+  })
+
   test('Issue #190: Team Issue の Table・Board・詳細で同じ依存関係を示す', async ({ page }) => {
     const dependency = {
       id: 'dependency-team-surface',

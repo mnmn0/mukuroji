@@ -22,6 +22,7 @@ export const planMessages = {
   'plan.loadError': 'タスクを読み込めませんでした。',
   'plan.dependencies.arrows': 'Work Item の依存関係の矢印',
   'plan.dependencies.loadError': '依存関係を読み込めませんでした。矢印と一覧は前に読めた内容か、出していません。',
+  'plan.dependencies.rolesError': '一部のプロジェクトで自分の役割を読み込めなかったため、そこの依存関係はまだ変えられません。',
   'plan.dependencies.loading': '依存関係を読み込み中',
   'plan.retry': '再読み込み',
   'plan.empty': 'この範囲のタスクはありません。',
