@@ -20,6 +20,8 @@ export const issuesMessages = {
   'issues.create.startDate': '開始日（任意）',
   'issues.create.startAfterDue': '開始日は期限と同じ日か、それより前にしてください。',
   'issues.create.noWorkingDay': '開始日から期限までに稼働日がありません。',
+  'issues.create.calendarUnavailable': '稼働日カレンダーを読み込めないため、期間を数えられません。時間をおいてもう一度試してください。',
+  'issues.create.calendarLoading': '稼働日カレンダーを読み込んでいます。少し待ってからもう一度押してください。',
   'issues.create.title': 'Issue 名',
   'issues.create.titlePlaceholder': '例: オンボーディング体験の改善',
   'issues.create.project': '割り当て先',

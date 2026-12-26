@@ -1931,3 +1931,15 @@ test('Issue #866: draws a timeline from today when no line has dates yet, so the
   await expect(research.getByTestId('plan-track')).toBeVisible()
   await expect(research.getByLabel('Research the rivals の日付を置く')).toBeVisible()
 })
+
+test('Issue #866: keeps the calendar of an empty plan, so its first Work Item can be made over two days', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page, [])
+  await page.goto('/teams/core-team/tasks?layout=calendar')
+
+  await expect(page.getByTestId('plan-empty')).toBeVisible()
+  await page.getByTestId('plan-calendar-range-create').click()
+  await page.getByRole('button', { name: '12/8（火）から始める', exact: true }).click()
+  await page.getByRole('button', { name: '12/9（水）で終える', exact: true }).click()
+  await expect(page).toHaveURL('/teams/core-team/issues')
+})

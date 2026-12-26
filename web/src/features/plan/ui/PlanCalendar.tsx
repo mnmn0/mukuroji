@@ -329,6 +329,9 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
                 </span>
                 {onCreateRange && rangePick.kind !== 'off' ? (
                   <button
+                    aria-label={t(rangePick.kind === 'start' ? 'plan.calendar.rangeFromLabel' : 'plan.calendar.rangeToLabel')
+                      .replace('{date}', `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`)
+                      .replace('{weekday}', t(weekday))}
                     aria-pressed={rangePick.kind === 'end' && rangePick.startDate === date}
                     className="workbench-button-secondary min-h-[44px] px-2 text-xs font-semibold"
                     data-testid="plan-calendar-range-day"

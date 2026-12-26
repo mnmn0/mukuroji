@@ -3,6 +3,7 @@ import { useId, useState } from 'react'
 import { type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { type CreateTeamIssueInput } from '../api'
 import { type ProjectDirectoryTeam, type ProjectMember } from '../../projects/api'
+import { useWorkCalendar } from '../../workspace/queries/useWorkCalendar'
 import {
   countTaskSchedulePolicyWorkingDays,
   createDefaultDueDateTaskSchedule,
@@ -69,6 +70,7 @@ export function CreateIssuePanel({
   initialDueDate,
   initialProjectId,
   initialStartDate,
+  rangeCalendar,
   locale,
   onApplyTemplate,
   onCancel,
@@ -98,13 +100,23 @@ export function CreateIssuePanel({
   initialProjectId?: string
   /** Start date the form starts with, making the new Work Item a date range up to its due date. */
   initialStartDate?: string
+  /**
+   * Reads the working calendar of the Team, or of the chosen Project, to count the days of a date
+   * range; without it the range is counted with `calendarPolicy`.
+   */
+  rangeCalendar?: {
+    /** Session access token. */
+    accessToken: string
+    /** Team the Work Item is created in. */
+    teamId: string
+  }
   locale: Locale
   /**
    * Restarts the panel from a Work Item template, or from an empty form when undefined. The due
    * date entered so far is passed along so the restarted form keeps it. Without the callback, the
    * template picker is hidden.
    */
-  onApplyTemplate?: (template: WorkItemTemplate | undefined, dueDate: string) => void
+  onApplyTemplate?: (template: WorkItemTemplate | undefined, dueDate: string, startDate: string) => void
   onCancel: () => void
   onSubmit: (input: CreateTeamIssueInput) => Promise<void>
   projects: ProjectDirectoryTeam['projects']
@@ -148,6 +160,8 @@ export function CreateIssuePanel({
   const selectedProjectId = pickedProjectId ??
     resolveInitialProjectId(projects, canCreateUnassignedIssue, duplicateDraft?.assignedProjectId ?? initialProjectId)
   const [scheduleError, setScheduleError] = useState<MessageKey>()
+  // A range is counted in the working days of where the Work Item goes: the chosen Project, or the Team.
+  const destinationCalendar = useWorkCalendar(rangeCalendar?.accessToken, rangeCalendar?.teamId, selectedProjectId || undefined, rangeCalendar !== undefined)
   const [carriesContributors, setCarriesContributors] = useState(true)
   const duplicatedContributors = duplicateDraft?.contributorAssignments ?? []
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string | undefined>>>({})
@@ -229,7 +243,10 @@ export function CreateIssuePanel({
           const assigneeUserId = String(formData.get('assigneeUserId') ?? '').trim()
           const dueDate = String(formData.get('dueDate') ?? '').trim()
           const startDate = String(formData.get('startDate') ?? '').trim()
-          const rangeSchedule = readCreateRangeSchedule(startDate, dueDate, calendarPolicy)
+          const calendarMissing: MessageKey = destinationCalendar.error ? 'issues.create.calendarUnavailable' : 'issues.create.calendarLoading'
+          const rangeSchedule: CreateRangeSchedule = rangeCalendar && startDate && !destinationCalendar.data
+            ? { kind: 'error', message: calendarMissing }
+            : readCreateRangeSchedule(startDate, dueDate, destinationCalendar.data?.resolvedPolicy ?? calendarPolicy)
           if (rangeSchedule.kind === 'error') {
             setScheduleError(rangeSchedule.message)
             return
@@ -303,8 +320,10 @@ export function CreateIssuePanel({
             onRetry={onRetryTemplates}
             onSelect={(template) => {
               const form = globalThis.document.getElementById(formId)
-              const dueDate = form instanceof HTMLFormElement ? new FormData(form).get('dueDate') : null
-              onApplyTemplate(template, typeof dueDate === 'string' ? dueDate : today)
+              const formData = form instanceof HTMLFormElement ? new FormData(form) : undefined
+              const dueDate = formData?.get('dueDate')
+              const startDate = formData?.get('startDate')
+              onApplyTemplate(template, typeof dueDate === 'string' ? dueDate : today, typeof startDate === 'string' ? startDate : '')
             }}
             selectedTemplateId={duplicateDraft?.sourceTemplate?.id}
             t={t}
