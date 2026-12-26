@@ -11,6 +11,8 @@ import { assertWorkerSchema, assertWorkerSchemaCompatible, migrateWorkerSchema, 
 
 // Uses PGlite, or a disposable server named by MUKUROJI_TEST_POSTGRES_URL.
 const database = openTestPostgresDatabase()
+
+/** Discards every log entry. */
 const silent: WorkerLog = () => undefined
 
 /** Removes the worker tables and creates them again. */

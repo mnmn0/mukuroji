@@ -148,6 +148,8 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 - `objectStorage.region` は storage が署名に求める region で、S3 の client だけが使います。Floci の DynamoDB・Cognito・SQS へは
   `floci.region`（既定の `us-east-1`。Floci の準備が table・user pool・queue を作る region）で接続するので、storage の region を変えても影響しません。
 - 大きな request を通す場合は、Ingress controller の本文の上限を `ingress.annotations` で上げます。
+- 秘密でない環境変数は `extraEnv` で足せます。`PORT` と、chart が Secret から渡す名前や onprem 用に固定する名前（`MUKUROJI_POSTGRES_URL` など）は
+  指定できず、指定すると `extraEnv must not set <名前>` で導入の前に失敗します。
 
 #### 削除した添付を読めなくする
 
@@ -198,11 +200,99 @@ object storage の認証情報には、添付の版の tag を読み書きする
 権限が無いと、削除の記録は残るのに版に tag が付かず、policy を設定していても読めるままになります。このとき API の削除は error を返します。
 監査 stream を読む worker も同じ tag 付けを試みますが、4回失敗すると dead letter に入り、pod を再起動しても再実行されません（[状態を調べる](#状態を調べる)）。
 権限を直した後、その添付の削除を API でもう一度実行してください。削除済みの添付への削除は、tag 付けをやり直します。
+削除済みの添付は一覧に出ないので、画面からはやり直せません。対象は、worker の dead letter から次の順に調べます。
+
+1. tag 付けに失敗した監査 event の key を出す。
+
+   ```sql
+   select item_keys, error from mukuroji_worker_dead_letters where consumer = 'audit-projection' order by failed_at;
+   ```
+
+2. その key で監査 event を読む。table の名前は、ConfigMap `mukuroji-floci` の `AUDIT_EVENTS_TABLE_NAME` です。
+   `eventType` が `file.deleted` のものが対象で、`issueId` があれば Work Item の添付、無ければ Project の添付です。
+
+   ```sh
+   kubectl --namespace mukuroji exec deployment/floci -- aws dynamodb get-item --consistent-read \
+     --table-name '<AUDIT_EVENTS_TABLE_NAME の値>' --key '<item_keys の値>' --output json \
+     --query 'Item.{eventType:eventType.S,teamId:metadata.M.teamId.S,issueId:metadata.M.issueId.S,projectId:metadata.M.projectId.S,fileId:metadata.M.fileId.S}'
+   ```
+
+3. その添付を削除できる member（添付した本人か、添付を管理できる member）の access token で、削除をもう一度呼ぶ。
+   token は、その member がサインインした browser の開発者ツールで、`/api/` への request の `Authorization` header から写せます。
+   成功すると `204` を返します。
+
+   ```sh
+   # Work Item の添付
+   curl --request DELETE --header 'Authorization: Bearer <access token>' \
+     'https://mukuroji.example.com/api/teams/<teamId>/issues/<issueId>/files/<fileId>'
+   # Project の添付
+   curl --request DELETE --header 'Authorization: Bearer <access token>' \
+     'https://mukuroji.example.com/api/teams/<teamId>/projects/<projectId>/files/<fileId>'
+   ```
 
 object の tag を条件にした拒否に対応しない storage では、この policy を設定できません。その場合、削除した添付は、
 削除の前に出した URL の期限が切れるまで読めます。この policy が S3 互換の storage で効くことは、まだ確かめていません。
-- 秘密でない環境変数は `extraEnv` で足せます。`PORT` と、chart が Secret から渡す名前や onprem 用に固定する名前（`MUKUROJI_POSTGRES_URL` など）は
-  指定できず、指定すると `extraEnv must not set <名前>` で導入の前に失敗します。
+
+#### 添付の取得と malware 検査の判定
+
+onprem では malware 検査が動かないので、添付した版には検査の判定の tag（`GuardDutyMalwareScanStatus`）が付きません。
+API は、この tag が `NO_THREATS_FOUND` の版にだけ取得用の URL を出します。tag の無い版は検査中のままで、取得は `423`（`FileScanPending`）になります。
+chart は判定の tag を付ける仕組みを持ちません。
+
+自分で検査する仕組みを置いて判定の tag を付ける場合は、判定を付ける主体の認証情報を、mukuroji に渡す object storage の認証情報と分けてください。
+mukuroji の認証情報は、削除のために版の tag を書けます。storage がそれを判定の tag について断らないと、その認証情報を持つ主体は、
+検査していない版を取得できる状態にできます。API は判定の tag を読みますが、誰が付けたかは確かめません。
+AWS への deploy では CDK が bucket policy で断ります。onprem では、上の policy に、次と同じ意味の statement を足してください。
+1つ目は判定の tag を付けた upload を、2つ目は判定の無い版に判定を付けることを、3つ目は付いた判定を変えることを、検査する主体以外に断ります。
+mukuroji が削除や upload の完了で tag を書くときは、付いている判定をそのまま残すので、この statement に断られません。
+
+```json
+[
+  {
+    "Sid": "OnlyScannerCanUploadScanStatus",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": "s3:PutObject",
+    "Resource": "arn:aws:s3:::<fileBucket>/workspaces/*",
+    "Condition": {
+      "ArnNotEquals": { "aws:PrincipalArn": "<検査する主体の ARN>" },
+      "ForAnyValue:StringEquals": { "s3:RequestObjectTagKeys": "GuardDutyMalwareScanStatus" }
+    }
+  },
+  {
+    "Sid": "OnlyScannerCanSetScanStatus",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": ["s3:PutObjectTagging", "s3:PutObjectVersionTagging"],
+    "Resource": "arn:aws:s3:::<fileBucket>/workspaces/*",
+    "Condition": {
+      "ArnNotEquals": { "aws:PrincipalArn": "<検査する主体の ARN>" },
+      "Null": {
+        "s3:ExistingObjectTag/GuardDutyMalwareScanStatus": "true",
+        "s3:RequestObjectTag/GuardDutyMalwareScanStatus": "false"
+      }
+    }
+  },
+  {
+    "Sid": "ScanStatusCannotBeChanged",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": ["s3:PutObjectTagging", "s3:PutObjectVersionTagging"],
+    "Resource": "arn:aws:s3:::<fileBucket>/workspaces/*",
+    "Condition": {
+      "ArnNotEquals": { "aws:PrincipalArn": "<検査する主体の ARN>" },
+      "Null": { "s3:ExistingObjectTag/GuardDutyMalwareScanStatus": "false" },
+      "StringNotEquals": {
+        "s3:RequestObjectTag/GuardDutyMalwareScanStatus": "${s3:ExistingObjectTag/GuardDutyMalwareScanStatus}"
+      }
+    }
+  }
+]
+```
+
+この3つは CDK が作る `OnlyGuardDutyCanUploadScanStatus`・`OnlyGuardDutyCanSetScanStatus`・`GuardDutyScanStatusCannotBeChanged` と同じ条件で、
+検査する主体だけを置き換えています。主体の書き方（`aws:PrincipalArn`）は storage によって違います。
+判定の tag を自分で付けて取得できることと、この statement が S3 互換の storage で効くことは、この構成ではまだ確かめていません。
 
 ## 更新
 
@@ -277,8 +367,10 @@ object storage の認証情報には、bucket の versioning の設定を読む�
 
 更新や rollback の間、HTML とその中の全ての script・stylesheet が同じ版でそろうことは、次の script で確かめられます。
 引数の `2` は、版が異なる2つの build を見るまで合格にしないという意味です。止まっていた時間も表示します。
-HTML は届いたのにその中のファイルが届かなかった読み込みは `interrupted` に数え、届いた HTML の版を覚えます。更新中の停止として扱うのは、
-次の2つだけです。
+HTML は届いたのに、その中のファイルに Web が答えなかった読み込みは `interrupted` に数え、届いた HTML の版を覚えます。
+Web が答えなかったとは、接続できない、`5xx` が返る、または Web の pod が無く Ingress だけが答えた（応答に `Content-Security-Policy` header が無い）場合です。
+Web が `404` など `200` 以外で答えた場合と、種類の違う内容を返した場合は `interrupted` ではありません。どの版のファイルでも、
+下の条件に関係なく不合格にします（結果の `broken` に出ます）。`interrupted` のうち、更新中の停止として扱うのは次の2つだけです。
 
 - 次に全てのファイルが届いた読み込みが、別の版だった。
 - 届いた HTML が、直前まで全てのファイルが届いていた版のもので、その後に Web が止まった（その版が止まっていく途中）。
@@ -397,6 +489,7 @@ select consumer, sequence_number, event_id, item_keys, error, failed_at from muk
 ```
 
 dead letter は自動では再実行しません。`error` の原因を直し、`item_keys` の監査 event をもとに結果を確かめてください。
+`item_keys` から監査 event を読む方法と、添付の削除をやり直す手順は[削除した添付を読めなくする](#削除した添付を読めなくする)にあります。
 `worker.stream.gap` の log は、worker が 24 時間以上止まり、stream から消えた record があることを示します。
 
 ## 今の制約
@@ -419,6 +512,13 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 - Webhook・Connector・外部 AI の認証情報は、KMS ではなく Secret の鍵で暗号化します。鍵の交換に合わせて保存済みの値を暗号化し直す機能はありません（#948）。
 - 検証用の構成（`helm/verify`）は、削除した添付を読めなくする bucket policy を設定しません。削除した添付は、削除の前に出した URL の期限
   （既定で 5 分）まで読めます。自分の storage を使うときの設定は[削除した添付を読めなくする](#削除した添付を読めなくする)にあります。
+- ファイルの malware 検査は動きません。添付した版は検査中のままで、取得は `423`（`FileScanPending`）になります。自分で判定の tag を付ける場合に
+  storage へ設定することは[添付の取得と malware 検査の判定](#添付の取得と-malware-検査の判定)にあります。
+- Floci は request を認証しません。Floci の Service に届く主体は、全ての table と queue を読み書きでき、API と worker はその内容を正しいものとして扱います。
+  たとえば添付の行を削除済みに書き換えて監査 event を足すと、worker は object storage の認証情報で、その版に `mukuroji-deleted=true` を付けます。
+  tag を外せなくする policy を設定した storage では、storage の管理者が policy を一度外して tag を消すまで、その版は読めません。
+  chart と `helm/verify` は NetworkPolicy を作りません。Floci へは、この release の API・worker・初期化 Job だけが届くようにし、
+  残したい data を持つ bucket をこの構成につながないでください。
 - 初期化 Job は、API と同じ Secret と object storage の認証情報を受け取ります。Job 専用に権限を絞った認証情報は指定できません（理由は ADR 0162）。
 
 まだ確かめていないこと:
@@ -426,7 +526,7 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 - SQS の実際の message の処理と、Slack・メール・Webhook など外部への送信
 - worker の schema が変わる版の間での更新（今の schema は1版だけなので、版の番号を手で進めて rollback の拒否を確かめた）。
   互換を切る変更の後に pending のまま残った release を `--no-hooks` で解く手順も、実際には試していない
-- Floci 以外の S3 互換 storage（削除した添付を読めなくする bucket policy を含む）、TLS で接続する PostgreSQL、Traefik 以外の Ingress controller
+- Floci 以外の S3 互換 storage（削除した添付を読めなくする bucket policy と、検査の判定の tag を守る statement を含む）、TLS で接続する PostgreSQL、Traefik 以外の Ingress controller
 
 ### worker が動かす処理
 
@@ -467,6 +567,8 @@ helm install mukuroji helm/mukuroji --kubeconfig "$KC" --kube-context "$CTX" --n
 
 storage 側の CORS で `publicOrigin` を許可することも要ります（[values を書いて導入する](#4-values-を書いて導入する)と同じ条件）。
 Floci をその storage として browser に公開する構成は確かめていません。
+storage を替えても、試せるのは添付までです。malware 検査が動かないので、取得は `423`（`FileScanPending`）になります
+（[添付の取得と malware 検査の判定](#添付の取得と-malware-検査の判定)）。
 
 開くには、Ingress controller を入れるか、`ingress.enabled: false` にして自分で振り分けます。
 `demo@example.com` / `Password123!` でサインインできます。

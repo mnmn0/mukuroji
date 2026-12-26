@@ -32,6 +32,13 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   chart は storage の設定を持たず、初期化 Job も bucket policy を読まない。S3 互換の storage が object の tag を条件にした拒否に
   対応するとは限らず、Job が policy を必須にすると、対応しない storage では導入できなくなるためである。設定する policy と、
   設定できない場合に削除した添付が URL の期限（既定で 5 分）まで読めることは、導入の手順に書く。
+- malware 検査は onprem では動かさず、検査の判定の tag を付ける仕組みも chart に含めない。API は aws と同じく、判定が
+  `NO_THREATS_FOUND` の版にだけ取得用の URL を出すので、判定の無い版は取得できない。導入する人が自分で判定を付ける場合に、
+  mukuroji の認証情報が判定の tag を書けないよう断る policy（aws では CDK が作る）も、導入する人が storage に設定する。
+  理由は削除の policy と同じで、設定する statement は導入の手順に書く。
+- Floci に届く主体は、認証なしで全ての table と queue を書ける。worker はその内容をもとに object storage の tag も書くので、
+  Floci を使う間は、Floci へ届く範囲を release の pod に限ることと、残したい data の bucket をつながないことを導入の条件にする。
+  chart は NetworkPolicy を作らない。この条件は、Floci を置き換える #947・#948 で見直す。
 - region は2つに分ける。`AWS_REGION` は Floci の region（`floci.region`）で、DynamoDB・Cognito・SQS の client が使う。
   object storage の region（`objectStorage.region`）は `MUKUROJI_OBJECT_STORAGE_REGION` で渡し、onprem の入口が S3 の client にだけ設定する。
   1つにすると、storage の region を変えたときに、Floci が別の region に作った table・user pool・queue を見失うおそれがある。
