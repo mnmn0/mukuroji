@@ -123,7 +123,12 @@ export function usePlanDependencies({
   })
   const canChange = editable && Boolean(snapshot) && Boolean(accessToken)
   const { mutate: mutatePlanning } = planning
-  // Stable, so the plan's change hooks that take it keep their callbacks between renders.
+  /**
+   * Reads the dependency graph again after the plan changed. It stays the same function between
+   * renders, so the plan's change hooks that take it keep their callbacks.
+   *
+   * @returns A promise that settles once the graph is read.
+   */
   const refresh = useCallback(async () => {
     await mutatePlanning()
   }, [mutatePlanning])
