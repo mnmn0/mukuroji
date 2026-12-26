@@ -15,7 +15,6 @@ export type ProjectTabSlug =
 export type WorkspacePageId =
   | 'home'
   | 'updates'
-  | 'work-items'
   | 'ask'
   | 'request-forms'
   | 'customers'
@@ -33,7 +32,6 @@ export type WorkspacePageId =
 export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   home: '/home',
   updates: '/updates',
-  'work-items': '/work-items',
   ask: '/ask',
   'request-forms': '/request-forms',
   customers: '/customers',
