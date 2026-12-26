@@ -74,6 +74,7 @@ import {
   type ProjectQuickAccessFeedback,
   type ResolvedProjectQuickAccessItem,
 } from '../../projects/model/projectQuickAccess'
+import { showsProjectPlanList } from '../../projects/model/projectPlanMode'
 import { findProjectTab } from '../../projects/model/projectTabs'
 import { isDirectoryAdministrationKey } from '../../projects/queries/useDirectoryAdministration'
 import { isPortfolioDashboardKey } from '../../features/portfolio-dashboard/queries/usePortfolioDashboard'
@@ -876,15 +877,19 @@ export function WorkspaceRouteProvider() {
   }, [navigate])
 
   const currentProjectTab = findProjectTab(useMatch('/projects/:projectId/:tab')?.params.tab)?.slug
+  const showsPlanList = currentProjectTab === 'plan' && showsProjectPlanList(location, teams)
 
   /**
    * Navigates to the selected project. Switching Projects from one of a Project's tabs opens the
    * same tab of the other Project, so moving between Projects keeps the view the person is
-   * working in; from anywhere else it opens the overview, the default tab.
+   * working in, including the Work Item list of the plan tab; from anywhere else it opens the
+   * overview, the default tab.
    */
   const handleSelectProject = useCallback((projectId: string, teamId: string) => {
-    navigate(createProjectTabPath(projectId, teamId, currentProjectTab ?? 'overview'))
-  }, [currentProjectTab, navigate])
+    navigate(showsPlanList
+      ? createProjectIssuesPath(projectId, teamId)
+      : createProjectTabPath(projectId, teamId, currentProjectTab ?? 'overview'))
+  }, [currentProjectTab, navigate, showsPlanList])
 
   /** Navigates to the assigned project or owning team route represented by a task. */
   const handleOpenTask = useCallback((task: CanonicalWorkItem) => {

@@ -37,9 +37,11 @@ function isPlanningSnapshotKey(key: unknown): boolean {
 /**
  * Loads one Project's charter and exposes its save and lifecycle actions.
  *
- * Every committed change replaces the cached charter with the server's state and revalidates the
- * Project directory in every locale, so the sidebar, the directory, and Work Item creation see
- * the new lifecycle state.
+ * Every committed change replaces the cached charter with the server's state and starts
+ * revalidating the Project directory in every locale, so the sidebar, the directory, and Work
+ * Item creation see the new lifecycle state. The action resolves once the charter is cached,
+ * without waiting for the directory, and after the Planning snapshot when the save moved the
+ * Project's update owner.
  *
  * @param options - Session and Project identity.
  * @returns The charter state with reload, save, and transition actions.
@@ -67,8 +69,13 @@ export function useProjectCharterActions({
       (current: ProjectCharterState | undefined) => newerProjectCharterState(current, next),
       { revalidate: false },
     )
-    await mutateGlobal(isProjectDirectoryKey)
-    // A charter owner change can also move the Project's health update owner (ADR 0084).
+    // The directory refreshes in the background, so the caller gets the committed state without
+    // waiting for it, and a draft typed during the save moves to the new revision before the
+    // viewer can show the Project again, however slow that read is.
+    void mutateGlobal(isProjectDirectoryKey)
+    // A charter owner change can also move the Project's health update owner, which advances the
+    // Planning revision (ADR 0084). That read is awaited, so an update published from the
+    // overview right after the save sends the new revision instead of failing with a conflict.
     if (next.updateOwnerSync === 'synced') await mutateGlobal(isPlanningSnapshotKey)
     return next
   }, [mutateGlobal])

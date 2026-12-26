@@ -948,6 +948,110 @@ test('Issue #866: sends a bulk apply again when its answer was lost, whatever is
   expect(applies[1]).toEqual(applies[0])
 })
 
+test('Issue #866: keeps the plan tab and its unconfirmed bulk apply when a second Team starts owning the Project', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  const served = structuredClone(workItems)
+  await mockWorkspace(page, served)
+  await page.route(/\/api\/bulk-operations\/preview$/u, (route) => route.fulfill({
+    json: {
+      action: { type: 'move', targetProjectId: 'refero' },
+      canApply: true,
+      items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', retryable: false, status: 'ready', undoable: false }],
+      operationToken: 'preview-1',
+    },
+  }))
+  const applies: unknown[] = []
+  const idempotencyKeys: (string | undefined)[] = []
+  await page.route(/\/api\/bulk-operations$/u, (route) => {
+    applies.push(route.request().postDataJSON())
+    idempotencyKeys.push(route.request().headers()['idempotency-key'])
+    // The server may have saved the move, but the first answer never reaches the browser.
+    if (applies.length === 1) return route.abort('connectionreset')
+    return route.fulfill({
+      json: {
+        action: { type: 'move', targetProjectId: 'refero' },
+        actorMemberKey: 'demo@example.com',
+        createdAt: '2026-12-03T01:00:00.000Z',
+        id: 'bulk-operation-1',
+        items: [{ expectedRevision: 1, teamId: 'core-team', workItemId: 'roadmap', resultingRevision: 2, retryable: false, status: 'succeeded', undoable: true }],
+        revision: 1,
+        schemaVersion: AUTOMATION_SCHEMA_VERSION,
+        status: 'succeeded',
+        updatedAt: '2026-12-03T01:00:01.000Z',
+        workspaceId: 'workspace-demo',
+      },
+    })
+  })
+  await page.goto('/projects/product-roadmap/plan')
+  await expect(page.getByTestId('plan')).toBeVisible()
+  // The plan names the Team it shows, so the URL alone keeps opening this plan.
+  await expect(page).toHaveURL('/projects/product-roadmap/plan?teamId=core-team')
+
+  await page.getByTestId('plan-row-select').check()
+  const toolbar = page.getByTestId('bulk-operation-toolbar')
+  await toolbar.getByRole('button', { name: '一括移動', exact: true }).click()
+  await toolbar.getByRole('combobox', { name: '移動先プロジェクト' }).selectOption('refero')
+  await toolbar.getByRole('button', { name: '変更内容を確認', exact: true }).click()
+  const preview = page.getByRole('region', { name: '一括操作の事前確認' })
+  await preview.getByRole('button', { name: '適用', exact: true }).click()
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+
+  // A directory reload now finds a second owner, which alone would open the list for this URL.
+  // It also lists a new core-team Project, which shows up as a move target once the reload is in use.
+  const sharedDirectory = projectDirectoryFixtures.map((team) => {
+    if (team.id === 'design-team') return { ...team, projects: [...team.projects, { id: 'product-roadmap', name: 'プロダクトロードマップ', tone: 'green' }] }
+    if (team.id === 'core-team') return { ...team, projects: [...team.projects, { id: 'directory-marker', name: '再読み込み後のプロジェクト', tone: 'blue' }] }
+    return team
+  })
+  let directoryReloads = 0
+  await page.route('**/api/teams/projects**', (route) => {
+    directoryReloads += 1
+    return route.fulfill({ json: { teams: sharedDirectory } })
+  })
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(() => directoryReloads).toBeGreaterThan(0)
+  await expect(toolbar.getByRole('combobox', { name: '移動先プロジェクト' }).getByRole('option', { name: '再読み込み後のプロジェクト' })).toHaveCount(1)
+
+  await expect(page).toHaveURL('/projects/product-roadmap/plan?teamId=core-team')
+  await expect(page.getByTestId('plan')).toBeVisible()
+  await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+  await expect(page.getByTestId('tasks-heading')).toHaveCount(0)
+  // Opening the other owner's plan of this Project, or a URL that names no Team and so picks the
+  // owner again, asks first, and staying keeps this plan.
+  for (const [key, path] of [
+    ['other-owner-plan', '/projects/product-roadmap/plan?teamId=design-team'],
+    ['unnamed-owner-plan', '/projects/product-roadmap/plan'],
+  ]) {
+    const leaving = page.waitForEvent('dialog').then(async (dialog) => {
+      const message = dialog.message()
+      await dialog.dismiss()
+      return message
+    })
+    await page.evaluate(({ entryKey, entryPath }) => {
+      const currentState: unknown = window.history.state
+      window.history.pushState({
+        ...(typeof currentState === 'object' ? currentState : null),
+        idx: (typeof currentState === 'object' && currentState !== null && 'idx' in currentState &&
+          typeof currentState.idx === 'number' ? currentState.idx : 0) + 1,
+        key: entryKey,
+      }, '', entryPath)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    }, { entryKey: key, entryPath: path })
+    expect(await leaving).toContain('適用結果をまだ確かめていません')
+    await expect(page).toHaveURL('/projects/product-roadmap/plan?teamId=core-team')
+    await expect(page.getByTestId('bulk-unconfirmed-apply')).toBeVisible()
+  }
+  // The plan stays on the Team the apply was sent from, so the same request can still be sent,
+  // and its result stays once it is known.
+  await preview.getByRole('button', { name: '適用', exact: true }).click()
+  await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
+  expect(applies).toHaveLength(2)
+  expect(applies[1]).toEqual(applies[0])
+  expect(idempotencyKeys[0]).toBeTruthy()
+  expect(idempotencyKeys[1]).toBe(idempotencyKeys[0])
+})
+
 test('Issue #866: keeps the bulk result and its undo when the change empties the plan or the scope changes', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   const served = structuredClone(workItems)
@@ -1675,4 +1779,59 @@ test('Issue #866: holds files and printing while the view in the link cannot be 
   await expect(page.getByTestId('plan-export-view-unsettled')).toHaveCount(0)
   await expect(page.getByTestId('plan-export-table-csv')).toBeVisible()
   await expect(page.getByTestId('plan-print-a4')).toBeEnabled()
+})
+
+test('Issue #866: changes dates on the Project plan tab for the Work Item and Team of the line', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  const scheduleRequests: string[] = []
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url())
+    if (/\/schedule\/(?:preview|confirm)$/u.test(pathname)) scheduleRequests.push(pathname)
+  })
+  await page.goto('/projects/refero/plan?teamId=core-team')
+
+  const bar = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-bar-planned')
+  await bar.focus()
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'resize', endDate: '2026-12-20' })
+  await page.getByTestId('plan-schedule-confirm').click()
+  await expect.poll(() => changes.confirms.at(-1)).toMatchObject({ operation: { type: 'resize', endDate: '2026-12-20' } })
+  // Both requests name the line's own Team and Work Item.
+  expect(scheduleRequests).toEqual([
+    '/api/teams/core-team/issues/build/schedule/preview',
+    '/api/teams/core-team/issues/build/schedule/confirm',
+  ])
+})
+
+test('Issue #866: shows the plan with its editing in the Project plan tab, fixed to the Project', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  await page.goto('/projects/refero/plan?teamId=core-team')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(rows).toHaveCount(2)
+  expect(listQueries.at(-1)?.get('projectId')).toBe('refero')
+  await expect(page.getByTestId('plan-scope-team')).toHaveCount(0)
+  const build = rows.filter({ hasText: 'Build the plan screen' })
+  await expect(build).toContainText('承認待ち: 12/10 に移動')
+  // The same editing as a Team's Tasks: bars move and lines can be selected together.
+  await expect(build.getByRole('button', { name: /Build the plan screen の日程/u })).toBeVisible()
+  await expect(page.getByTestId('plan-row-select')).toHaveCount(2)
+  await expect(page.getByTestId('plan-layout-calendar')).toBeVisible()
+
+  // Opening a Work Item shows it from the Work Item list, and going back shows the plan again.
+  await build.getByTestId('plan-row-open').click()
+  await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=build&mode=list')
+  await expect(page.getByTestId('plan')).toHaveCount(0)
+  await page.goBack()
+  await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+  await expect(rows).toHaveCount(2)
+
+  // The list's own links carry mode=list, so it stays open for them.
+  await page.goto('/projects/refero/plan?teamId=core-team&mode=list')
+  await expect(page.getByTestId('plan')).toHaveCount(0)
 })
