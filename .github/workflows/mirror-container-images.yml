@@ -1,0 +1,65 @@
+# Docker Hub の image を digest を保ったまま ghcr.io に写す（docs/adr/0157-mirror-container-images-to-ghcr.md）。
+name: Mirror container images
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'Docker Hub image: <owner>/<repository>:<tag>@sha256:<digest>'
+        required: true
+        type: string
+      name:
+        description: 'Name under ghcr.io/mnmn0/mukuroji/ (for example floci)'
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: mirror-container-images-${{ inputs.name }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: mirror-container-image
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Push the copied image to this repository's packages.
+      packages: write
+    steps:
+      - name: Copy the image and verify its digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ inputs.name }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          set -euo pipefail
+
+          source_pattern='^([a-z0-9]+([._-]+[a-z0-9]+)*/[a-z0-9]+([._-]+[a-z0-9]+)*):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})@(sha256:[0-9a-f]{64})$'
+          if [[ ! "$SOURCE" =~ $source_pattern ]]; then
+            echo '::error::source must be <owner>/<repository>:<tag>@sha256:<digest>.'
+            exit 1
+          fi
+          repository="${BASH_REMATCH[1]}"
+          tag="${BASH_REMATCH[4]}"
+          digest="${BASH_REMATCH[5]}"
+          if [[ ! "$NAME" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo '::error::name must be a single lowercase path component.'
+            exit 1
+          fi
+          target="ghcr.io/${GITHUB_REPOSITORY,,}/${NAME}:${tag}"
+
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          # skopeo does not accept a reference with both a tag and a digest, so the digest selects the source.
+          skopeo copy --all --preserve-digests --retry-times 3 \
+            "docker://docker.io/${repository}@${digest}" "docker://${target}"
+
+          skopeo inspect --raw "docker://${target}" > "$RUNNER_TEMP/manifest.json"
+          copied_digest="$(skopeo manifest-digest "$RUNNER_TEMP/manifest.json")"
+          if [ "$copied_digest" != "$digest" ]; then
+            echo "::error::${target} has digest ${copied_digest}, expected ${digest}."
+            exit 1
+          fi
+          echo "Mirrored \`${target}@${digest}\`" >> "$GITHUB_STEP_SUMMARY"

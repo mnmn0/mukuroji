@@ -13,6 +13,7 @@ import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanSche
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
 import { PlanTaskViewControls } from '../../features/plan/ui/PlanTaskViewControls'
 import { PlanView } from '../../features/plan/ui/PlanView'
+import { showsProjectPlanList } from '../../projects/model/projectPlanMode'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { filterTaskViewAudienceTeams } from '../../task-views/model/taskViewSurfaceState'
 import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
@@ -30,17 +31,53 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
  * @returns The plan inside the shared Workspace shell.
  */
 export function TeamTasksPage() {
-  const workspace = useWorkspaceRouteContext()
   const { teamId = '' } = useParams()
+  return <PlanScreen teamId={teamId} />
+}
+
+/**
+ * Tells whether a Project plan tab URL may open a plan other than the shown Team's: it names
+ * another Team, or names none, so the route picks the owner again from the Project directory,
+ * which may since have changed.
+ *
+ * @param search - Query string of the next URL.
+ * @param teamId - Team whose plan is shown.
+ * @returns Whether the URL does not name the shown Team.
+ */
+function leavesPlanTeam(search: string, teamId: string): boolean {
+  return new URLSearchParams(search).get('teamId') !== teamId
+}
+
+/** Props of {@link PlanScreen}. */
+export type PlanScreenProps = {
+  /** Team whose plan is shown, and whose Projects the scope can pick. */
+  teamId: string
+  /** Project the plan is fixed to, as a Project's plan tab shows it; without it the scope can be switched. */
+  projectId?: string
+}
+
+/**
+ * Renders the plan of a Team with its editing, saved views, and output. A Team's Tasks let the
+ * viewer switch the scope; a Project's plan tab fixes it to that Project.
+ *
+ * @param props - Team, and the Project the plan is fixed to.
+ * @returns The plan inside the shared Workspace shell.
+ */
+export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
+  const workspace = useWorkspaceRouteContext()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
   const { data: currentUser } = useCurrentUser(workspace.accessToken)
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
-  // asks first; switching the scope or layout keeps the page and its toolbar.
+  // asks first; switching the scope or layout keeps the page and its toolbar. On a Project's plan
+  // tab, opening a Work Item, the create form, another owning Team's plan, or a URL that names no
+  // Team (the owner it resolves to may have changed) leaves this plan on the same path.
   const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
   const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
-    bulkApplyUnconfirmed && currentLocation.pathname !== nextLocation.pathname)
+    bulkApplyUnconfirmed && (currentLocation.pathname !== nextLocation.pathname ||
+      projectId !== undefined && (showsProjectPlanList(nextLocation, workspace.teams) ||
+        leavesPlanTeam(nextLocation.search, teamId))))
   useEffect(() => {
     if (leaveBlocker.state !== 'blocked') return
     if (globalThis.window.confirm(t('plan.bulk.leaveUnconfirmed'))) leaveBlocker.proceed()
@@ -51,9 +88,11 @@ export function TeamTasksPage() {
     () => (team?.projects ?? []).map((project) => ({ id: project.id, name: project.name })),
     [team],
   )
-  const scope = useMemo(
-    () => readPlanScope(searchParams, teamId, projects.map((project) => project.id)),
-    [projects, searchParams, teamId],
+  const scope = useMemo<PlanScope>(
+    () => projectId === undefined
+      ? readPlanScope(searchParams, teamId, projects.map((project) => project.id))
+      : { kind: 'project', teamId, projectId },
+    [projectId, projects, searchParams, teamId],
   )
   const canLoad = workspace.canLoadWorkspaceData && Boolean(team)
   const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canLoad)
@@ -213,7 +252,7 @@ export function TeamTasksPage() {
             : {})}
           layout={layout}
           onLayoutChange={changeLayout}
-          onScopeChange={changeScope}
+          {...(projectId === undefined ? { onScopeChange: changeScope } : {})}
           {...(calendarSettings.settings ? { weekStartDay: calendarSettings.settings.weekStartDay } : {})}
           plan={plan}
           projects={projects}

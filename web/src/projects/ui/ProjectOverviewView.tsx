@@ -20,6 +20,7 @@ import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import {
   createPlanningPath,
   createPlanningProjectUpdatePath,
+  createProjectIssuesPath,
   createProjectTabPath,
   createTeamViewPath,
 } from '../../shared/routing/paths'
@@ -1036,7 +1037,7 @@ function ActivityContent({ activity, error, isLoading, locale, onRetry, projectI
             <Link
               className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--workbench-surface-muted)]"
               data-testid={`project-overview-activity-${item.id}`}
-              to={`${createProjectTabPath(projectId, teamId, 'plan')}&issueId=${encodeURIComponent(item.id)}`}
+              to={createProjectIssuesPath(projectId, teamId, item.id)}
             >
               {item.key ? <span className="text-xs font-semibold text-[var(--workbench-muted)]">{item.key}</span> : null}
               <span className="min-w-0 flex-1 break-words font-semibold text-[var(--workbench-text)]">{item.title}</span>

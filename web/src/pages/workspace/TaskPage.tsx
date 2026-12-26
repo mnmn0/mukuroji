@@ -11,8 +11,9 @@ import type {
   WorkItemRelation,
 } from '@mukuroji/contracts'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { BlockerFunction } from 'react-router'
-import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import type { BlockerFunction, NavigateOptions } from 'react-router'
+import { NavigationType, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { isProjectPlanPath, keepProjectPlanListView, showsProjectPlanList } from '../../projects/model/projectPlanMode'
 import { canManageWorkspaceStructure, canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { resolveEnterpriseSessionErrorsAction } from '../../auth/enterpriseSessionErrors'
@@ -266,10 +267,23 @@ export function TaskPage() {
     isQuickAccessSaving,
     onToggleProjectQuickAccess,
     softwareFactoryEnabled,
+    teams: workspaceTeams,
   } = useWorkspaceRouteContext()
   const [mutationRequestRunner] = useState(() => createMutationRequestRunner())
   const refreshArchivedWorkItems = useArchivedWorkItemsRefresh()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams, setRouteSearchParams] = useSearchParams()
+  const listPathname = location.pathname
+  /**
+   * Writes the list's query. On a Project's plan tab every query this list writes names the list
+   * with `mode=list`, so dropping a parameter that opened it, such as `create`, keeps the list in
+   * the URL without remounting it.
+   *
+   * @param nextSearchParams - Query the list writes.
+   * @param options - Navigation options, such as `replace`.
+   */
+  const setSearchParams = useCallback((nextSearchParams: URLSearchParams, options?: NavigateOptions) => {
+    setRouteSearchParams(keepProjectPlanListView(listPathname, nextSearchParams), options)
+  }, [listPathname, setRouteSearchParams])
   const projectId = params.projectId ?? 'refero'
   const selectedTeamId = searchParams.get('teamId') ?? undefined
   const selectedIssueId = searchParams.get('issueId') ?? undefined
@@ -1070,7 +1084,7 @@ export function TaskPage() {
    * @param nextLocation - The location requested by the navigation.
    * @returns Whether the navigation must be blocked for discard confirmation.
    */
-  const shouldBlockDraftNavigation = useCallback<BlockerFunction>(({ currentLocation, nextLocation }) => {
+  const shouldBlockDraftNavigation = useCallback<BlockerFunction>(({ currentLocation, historyAction, nextLocation }) => {
     const nextSearchParams = new URLSearchParams(nextLocation.search)
     const nextRouteContext = resolveProjectTaskRouteContext({
       projectId,
@@ -1091,7 +1105,11 @@ export function TaskPage() {
       : nextRouteContext.resolvedSelectedIssue?.teamId ??
         nextRouteContext.interactionTeamId ?? ''
     const nextOwnerKey = JSON.stringify([nextTeamId, nextIssueId])
-    const pathChanged = currentLocation.pathname !== nextLocation.pathname
+    // Opening a Project's plan tab that shows the plan, such as from the tab link, replaces this
+    // list on the same path, so it leaves the drafts like a path change does.
+    const leavesProjectPlanList = isProjectPlanPath(nextLocation.pathname) &&
+      historyAction !== NavigationType.Replace && !showsProjectPlanList(nextLocation, workspaceTeams)
+    const pathChanged = currentLocation.pathname !== nextLocation.pathname || leavesProjectPlanList
     const changesCreateScope = pathChanged ||
       nextRouteContext.creationTeam?.id !== creationTeam?.id
     const shouldBlockCreate = createTaskDirtyRef.current &&
@@ -1112,7 +1130,7 @@ export function TaskPage() {
       createTaskScopeGenerationRef.current += 1
     }
     return Boolean(getAuthSession()) && (shouldBlockCreate || shouldBlockComment)
-  }, [creationTeam?.id, projectId, projectIssues, taskScopeKey, teams])
+  }, [creationTeam?.id, projectId, projectIssues, taskScopeKey, teams, workspaceTeams])
   const navigationBlocker = useBlocker(shouldBlockDraftNavigation)
   /** Reports create-form dirtiness to the route-owned navigation guard. */
   const reportCreateTaskDirty = useCallback((isDirty: boolean, discardHandler?: () => void) => {
