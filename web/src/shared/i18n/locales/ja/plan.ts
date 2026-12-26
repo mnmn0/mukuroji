@@ -47,6 +47,7 @@ export const planMessages = {
   'plan.export.completionDelay': '完了遅れ（日）',
   'plan.actual.range': '実績 {range}',
   'plan.actual.inProgress': '実績 {date}〜 進行中',
+  'plan.actual.startedOnly': '実績 {date} に着手（終了日なし）',
   'plan.actual.completionDelay': '完了: {delay}',
   'plan.export.title': '計画（{view}・{date} 時点）',
   'plan.export.imageTitle': '計画（{view}） {start}〜{end}（{date} 時点）',

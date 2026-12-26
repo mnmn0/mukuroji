@@ -83,8 +83,10 @@ type PlanProjectRef = {
 export type PlanActualRange = {
   /** Day the work started, as `YYYY-MM-DD`. */
   startDate: string
-  /** Day the work ended, as `YYYY-MM-DD`; absent while it is still in progress. */
+  /** Day the work ended, as `YYYY-MM-DD`; absent while it is still in progress or after it was canceled. */
   endDate?: string
+  /** Whether the work is still going on: it started, has no end, and was neither completed nor canceled. */
+  ongoing: boolean
 }
 
 /** Schedule change of an open change request that is still waiting for a decision. */
@@ -226,16 +228,19 @@ export function createPlanRows(sources: PlanRowSources): PlanRow[] {
 }
 
 /**
- * Finds the dates the plan's timeline must cover, with every bar of every line inside it.
+ * Finds the dates the plan's timeline must cover, with every bar of every line inside it. Work still
+ * going on runs to today, so today is covered too while any line has it.
  *
  * @param rows - Plan lines.
+ * @param today - Today as `YYYY-MM-DD`, the end of the actual bar of work still going on.
  * @returns The covered range, or undefined when no line has a date.
  */
-export function resolvePlanWindow(rows: readonly PlanRow[]): PlanDateRange | undefined {
+export function resolvePlanWindow(rows: readonly PlanRow[], today?: string): PlanDateRange | undefined {
   const dates = rows.flatMap((row) => [
     ...(row.planned ? [row.planned.startDate, row.planned.endDate] : []),
     ...(row.baseline ? [row.baseline.startDate, row.baseline.endDate] : []),
     ...(row.actual ? [row.actual.startDate, ...(row.actual.endDate ? [row.actual.endDate] : [])] : []),
+    ...(row.actual?.ongoing && today && today > row.actual.startDate ? [today] : []),
     ...row.pendingChanges.flatMap((change) => change.proposed
       ? [change.proposed.startDate, change.proposed.endDate]
       : [change.date]),
@@ -257,9 +262,10 @@ export function resolvePlanWindow(rows: readonly PlanRow[]): PlanDateRange | und
 function resolveActualRange(workItem: CanonicalWorkItem): PlanActualRange | undefined {
   const { actualStartDate, actualEndDate } = workItem
   if (!actualStartDate) return undefined
-  return actualEndDate && actualEndDate >= actualStartDate
-    ? { startDate: actualStartDate, endDate: actualEndDate }
-    : { startDate: actualStartDate }
+  if (actualEndDate && actualEndDate >= actualStartDate) return { startDate: actualStartDate, endDate: actualEndDate, ongoing: false }
+  // A canceled Work Item keeps its start but loses its end, so only open work runs on to today.
+  const ongoing = workItem.statusCategory !== 'completed' && workItem.statusCategory !== 'canceled'
+  return { startDate: actualStartDate, ongoing }
 }
 
 /**

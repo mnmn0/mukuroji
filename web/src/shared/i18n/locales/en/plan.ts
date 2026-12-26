@@ -49,6 +49,7 @@ export const planMessages = {
   'plan.export.completionDelay': 'Days late at completion',
   'plan.actual.range': 'Actual {range}',
   'plan.actual.inProgress': 'Actual from {date}, in progress',
+  'plan.actual.startedOnly': 'Actual start {date}, no end',
   'plan.actual.completionDelay': 'Finished: {delay}',
   'plan.export.title': 'Plan: {view} (as of {date})',
   'plan.export.imageTitle': 'Plan: {view}, {start} to {end} (as of {date})',
