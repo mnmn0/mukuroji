@@ -394,3 +394,34 @@ describe('Work Item template draft', () => {
       .toContain('テンプレートを読み込めませんでした')
   })
 })
+
+describe('create panel opened from a plan', () => {
+  test('starts in the plan Project with the picked days, and ignores a Project it cannot offer', () => {
+    /**
+     * Renders the panel with the given starting values.
+     *
+     * @param initialProjectId - Project the plan asks for.
+     * @returns The panel markup.
+     */
+    const render = (initialProjectId: string) => renderToStaticMarkup(
+      <CreateIssuePanel
+        assigneeOptions={assigneeOptions}
+        canCreateUnassignedIssue
+        initialDueDate="2026-06-12"
+        initialProjectId={initialProjectId}
+        initialStartDate="2026-06-08"
+        locale="ja"
+        onCancel={() => undefined}
+        onSubmit={async () => undefined}
+        projects={projectDirectoryFixtures[0]?.projects ?? []}
+        t={createTranslator('ja')}
+        workspaceMembers={[]}
+      />,
+    )
+    const markup = render('product-roadmap')
+    expect(markup).toContain('<option value="product-roadmap" selected="">')
+    expect(markup).toContain('type="date" name="startDate" value="2026-06-08"')
+    expect(markup).toContain('type="date" name="dueDate" value="2026-06-12"')
+    expect(render('unknown-project')).toContain('<option value="" selected="">')
+  })
+})

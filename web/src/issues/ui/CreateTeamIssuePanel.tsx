@@ -4,7 +4,9 @@ import { type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { type CreateTeamIssueInput } from '../api'
 import { type ProjectDirectoryTeam, type ProjectMember } from '../../projects/api'
 import {
+  countTaskSchedulePolicyWorkingDays,
   createDefaultDueDateTaskSchedule,
+  createDefaultTaskScheduleCalendarPolicy,
   createDefaultUnscheduledTaskSchedule,
 } from '../../tasks/model/taskSchedule'
 import type { WorkspaceMember } from '../../workspace/api'
@@ -65,6 +67,8 @@ export function CreateIssuePanel({
   duplicateDraft,
   errorMessage,
   initialDueDate,
+  initialProjectId,
+  initialStartDate,
   locale,
   onApplyTemplate,
   onCancel,
@@ -90,6 +94,10 @@ export function CreateIssuePanel({
   errorMessage?: string
   /** Due date the form starts with, such as one kept across a template change; today when absent. */
   initialDueDate?: string
+  /** Project the form starts in, such as the Project whose plan opened it; ignored when it cannot be chosen. */
+  initialProjectId?: string
+  /** Start date the form starts with, making the new Work Item a date range up to its due date. */
+  initialStartDate?: string
   locale: Locale
   /**
    * Restarts the panel from a Work Item template, or from an empty form when undefined. The due
@@ -135,9 +143,11 @@ export function CreateIssuePanel({
   const draftCriteria = duplicateDraft?.acceptanceCriteria ?? []
   const [acceptanceCriteriaDraft, setAcceptanceCriteriaDraft] = useState<AcceptanceCriteriaDraft>(() =>
     createNewWorkItemAcceptanceCriteriaDraft(draftCriteria))
-  const [selectedProjectId, setSelectedProjectId] = useState(
-    resolveInitialProjectId(projects, canCreateUnassignedIssue, duplicateDraft?.assignedProjectId),
-  )
+  // Until a Project is picked, the starting Project follows the directory, which can arrive after the panel opens.
+  const [pickedProjectId, setSelectedProjectId] = useState<string>()
+  const selectedProjectId = pickedProjectId ??
+    resolveInitialProjectId(projects, canCreateUnassignedIssue, duplicateDraft?.assignedProjectId ?? initialProjectId)
+  const [scheduleError, setScheduleError] = useState<MessageKey>()
   const [carriesContributors, setCarriesContributors] = useState(true)
   const duplicatedContributors = duplicateDraft?.contributorAssignments ?? []
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string | undefined>>>({})
@@ -218,12 +228,21 @@ export function CreateIssuePanel({
           const assignedProjectId = String(formData.get('assignedProjectId') ?? '').trim()
           const assigneeUserId = String(formData.get('assigneeUserId') ?? '').trim()
           const dueDate = String(formData.get('dueDate') ?? '').trim()
+          const startDate = String(formData.get('startDate') ?? '').trim()
+          const rangeSchedule = readCreateRangeSchedule(startDate, dueDate, calendarPolicy)
+          if (rangeSchedule.kind === 'error') {
+            setScheduleError(rangeSchedule.message)
+            return
+          }
+          setScheduleError(undefined)
           const defaultSchedule = dueDate
             ? createDefaultDueDateTaskSchedule(dueDate)
             : createDefaultUnscheduledTaskSchedule()
-          const schedule = calendarPolicy
-            ? { ...defaultSchedule, calendarPolicy: structuredClone(calendarPolicy) }
-            : defaultSchedule
+          const schedule = rangeSchedule.kind === 'range'
+            ? rangeSchedule.schedule
+            : calendarPolicy
+              ? { ...defaultSchedule, calendarPolicy: structuredClone(calendarPolicy) }
+              : defaultSchedule
           const workflowStatusId = String(
             formData.get('workflowStatusId') ?? initialWorkflowStatusId,
           ).trim()
@@ -382,9 +401,16 @@ export function CreateIssuePanel({
             </select>
           </label>
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
+            {t('issues.create.startDate')}
+            <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialStartDate ?? ''} name="startDate" type="date" />
+          </label>
+          <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('tasks.column.dueDate')}
             <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialDueDate ?? duplicateDraft?.dueDate ?? today} name="dueDate" type="date" />
           </label>
+          {scheduleError ? (
+            <p className="text-sm font-bold text-fg-red-600 min-[1180px]:col-span-2" data-testid="create-issue-schedule-error" role="alert">{t(scheduleError)}</p>
+          ) : null}
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('tasks.column.status')}
             <select
@@ -469,6 +495,37 @@ export function CreateIssuePanel({
       </form>
     </section>
   )
+}
+
+/** Schedule the start and due dates of the form ask for: a date range, none, or a reason to fix them. */
+type CreateRangeSchedule =
+  | { kind: 'range'; schedule: DateRangeSchedule }
+  | { kind: 'none' }
+  | { kind: 'error'; message: MessageKey }
+
+/** Date-range schedule the form sends when a start date is given. */
+type DateRangeSchedule = Extract<CreateTeamIssueInput['schedule'], { mode: 'date-range' }>
+
+/**
+ * Reads the start date of the form. With one, the new Work Item covers the start through the due
+ * date, counted in working days of the calendar it keeps; without one it keeps a deadline.
+ *
+ * @param startDate - Start date entered, or an empty string.
+ * @param dueDate - Due date entered, or an empty string.
+ * @param calendarPolicy - Working calendar the new Work Item keeps, when known.
+ * @returns The date range, nothing to change, or why the dates cannot be used.
+ */
+function readCreateRangeSchedule(
+  startDate: string,
+  dueDate: string,
+  calendarPolicy: WorkItemScheduleCalendarPolicy | undefined,
+): CreateRangeSchedule {
+  if (!startDate) return { kind: 'none' }
+  if (!dueDate || dueDate < startDate) return { kind: 'error', message: 'issues.create.startAfterDue' }
+  const policy = calendarPolicy ? structuredClone(calendarPolicy) : createDefaultTaskScheduleCalendarPolicy()
+  const durationDays = countTaskSchedulePolicyWorkingDays(startDate, dueDate, policy)
+  if (durationDays === 0) return { kind: 'error', message: 'issues.create.noWorkingDay' }
+  return { kind: 'range', schedule: { calendarPolicy: policy, durationDays, endDate: dueDate, mode: 'date-range', startDate } }
 }
 
 /**

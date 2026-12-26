@@ -110,6 +110,7 @@ import {
   type IssueViewMode,
   issueViewPanelId,
   type TeamIssueActionMenuOpenHandler,
+  type TeamIssueCreateValues,
   type TeamIssueScreenProps,
 } from './teamIssueScreenShared'
 import { IssueTable } from './TeamIssueTable'
@@ -206,6 +207,7 @@ export function TeamIssueScreen({
   configurationErrorMessage,
   currentWorkspaceMemberKey,
   defaultCreateIssueOpen = false,
+  defaultCreateValues,
   detailErrorMessage,
   externalLinksAccessToken,
   focusedCommentId,
@@ -277,6 +279,9 @@ export function TeamIssueScreen({
   const [createDuplicateDraft, setCreateDuplicateDraft] = useState<WorkItemDuplicateDraft>()
   // Due date entered before a template was picked or cleared, so the restarted form keeps it.
   const [createKeptDueDate, setCreateKeptDueDate] = useState<string>()
+  // Values another screen opened the form with; they apply to that opening only.
+  const [createOpenedValues, setCreateOpenedValues] = useState<TeamIssueCreateValues | undefined>(() =>
+    defaultCreateIssueOpen ? defaultCreateValues : undefined)
   const [createErrorMessage, setCreateErrorMessage] = useState<string | undefined>()
   const createTemplates = useWorkItemCreateTemplates(accessToken, isCreateOpen && Boolean(onCreateIssue))
   const teamCreateTemplates = useMemo(
@@ -405,9 +410,12 @@ export function TeamIssueScreen({
 
   useEffect(() => {
     if (defaultCreateIssueOpen) {
-      queueMicrotask(() => setIsCreateOpen(true))
+      queueMicrotask(() => {
+        setCreateOpenedValues(defaultCreateValues)
+        setIsCreateOpen(true)
+      })
     }
-  }, [defaultCreateIssueOpen])
+  }, [defaultCreateIssueOpen, defaultCreateValues])
 
   const configuration = resolvedConfiguration?.configuration
   const workflowStatusFilterOptions = useMemo(
@@ -453,6 +461,7 @@ export function TeamIssueScreen({
     setCreateWorkItemTypeId(undefined)
     setCreateDuplicateDraft(undefined)
     setCreateKeptDueDate(undefined)
+    setCreateOpenedValues(undefined)
     setIsCreateOpen(false)
   }, [])
 
@@ -463,6 +472,7 @@ export function TeamIssueScreen({
     setCreateWorkItemTypeId(context?.workItemTypeId)
     setCreateDuplicateDraft(context?.duplicateDraft)
     setCreateKeptDueDate(undefined)
+    setCreateOpenedValues(undefined)
     setIsCreateOpen(true)
   }, [])
 
@@ -1664,13 +1674,15 @@ export function TeamIssueScreen({
   const renderCreatePanel = (): ReactNode => isCreateOpen && onCreateIssue ? (
     <CreateIssuePanel
       // A Team switch starts a new form, so text typed for one Team is never kept for another.
-      key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}`}
+      key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}-${JSON.stringify(createOpenedValues ?? {})}`}
       assigneeOptions={assigneeOptions}
       calendarPolicy={workingCalendar}
       canCreateUnassignedIssue={canCreateUnassignedIssue}
       configuration={configuration}
       duplicateDraft={createDuplicateDraft}
-      initialDueDate={createKeptDueDate}
+      initialDueDate={createKeptDueDate ?? createOpenedValues?.dueDate}
+      initialProjectId={createOpenedValues?.projectId}
+      initialStartDate={createOpenedValues?.startDate}
       errorMessage={createErrorMessage}
       onApplyTemplate={(template, dueDate) => {
         setCreateErrorMessage(undefined)

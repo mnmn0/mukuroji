@@ -244,14 +244,20 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     setSearchParams(writePlanLayout(searchParams, next))
   }
 
-  /** Opens the create form of the Project in scope, or of the Team. */
-  const startCreate = () => {
-    const path = scope.kind === 'project'
-      ? createProjectIssuesPath(scope.projectId, teamId)
-      : createTeamIssuesPath(teamId)
-    const url = new URL(path, 'http://localhost')
-    url.searchParams.set('create', '1')
-    navigate(`${url.pathname}?${url.searchParams.toString()}`)
+  /**
+   * Opens the Team's create form, starting in the Project in scope and, when days were picked on
+   * the calendar, running from the first to the last.
+   *
+   * @param range - Days picked, in order.
+   */
+  const startCreate = (range?: { startDate: string; endDate: string }) => {
+    const query = new URLSearchParams({ create: '1' })
+    if (scope.kind === 'project') query.set('projectId', scope.projectId)
+    if (range) {
+      query.set('startDate', range.startDate)
+      query.set('dueDate', range.endDate)
+    }
+    navigate(`${createTeamIssuesPath(teamId)}?${query.toString()}`)
   }
 
   return (
@@ -333,7 +339,9 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
               ? createProjectIssuesPath(workItem.projectId, workItem.teamId, workItem.id)
               : createTeamIssuesPath(workItem.teamId, workItem.id)),
           }}
-          {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
+          {...(canEdit
+            ? { onCreate: () => startCreate(), onCreateRange: (startDate: string, endDate: string) => startCreate({ endDate, startDate }), scheduleChange }
+            : {})}
           // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
           // viewer loses the right to edit, so it can be sent again once the right comes back.
           {...((canEdit || bulkApplyUnconfirmed || bulkOffered) && workspace.workspaceId

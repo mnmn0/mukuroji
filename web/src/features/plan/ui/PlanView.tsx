@@ -127,6 +127,8 @@ export type PlanViewProps = {
   onOpenWorkItem: (workItem: CanonicalWorkItem) => void
   /** Starts a new Work Item in the scope; without it the create button is hidden. */
   onCreate?: () => void
+  /** Opens the create form for a Work Item over two days picked on the calendar. */
+  onCreateRange?: (startDate: string, endDate: string) => void
   /** Short "Team · Project" text of a Work Item, shown when the scope spans Projects. */
   describeWorkItem?: (workItem: CanonicalWorkItem) => string | undefined
   /**
@@ -215,6 +217,7 @@ export function PlanView({
   includeCompletedDisabled = false,
   onOpenWorkItem,
   onCreate,
+  onCreateRange,
   describeWorkItem,
   scheduleChange,
   bulkEdit,
@@ -652,6 +655,7 @@ export function PlanView({
           onMonthChange={setCalendarMonth}
           onOpen={(row) => onOpenWorkItem(row.workItem)}
           {...(scheduleChange && !pending ? { onScheduleChange: reviewOperation } : {})}
+          {...(onCreateRange ? { onCreateRange } : {})}
           rows={plan.rows}
           t={t}
           today={today}

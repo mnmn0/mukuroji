@@ -7769,6 +7769,57 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('plan-non-working-day').first()).toBeAttached()
   })
 
+  test('Issue #866: 計画画面の作成は Project を初期値にした Team の作成フォームを開き、カレンダーで選んだ 2 日を期間にする', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: 1, workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], holidays: [] } })
+    })
+    await page.route((url) => url.pathname.endsWith('/work-calendar'), fulfillWeekdayWorkCalendar)
+    const createdSchedules: unknown[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        const body: unknown = route.request().postDataJSON()
+        createdSchedules.push(typeof body === 'object' && body !== null && 'schedule' in body ? body.schedule : undefined)
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    // The plan opens the Team's create form, starting in the Project the plan shows.
+    await page.getByTestId('plan-create').click()
+    await expect(page).toHaveURL('/teams/core-team/issues')
+    const form = page.getByTestId('create-issue-form')
+    await expect(form.locator('select[name="assignedProjectId"]')).toHaveValue('refero')
+    await expect(form.locator('input[name="startDate"]')).toHaveValue('')
+
+    // On the calendar, two days picked in either order open the form over them.
+    await page.goto('/projects/refero/plan?teamId=core-team&layout=calendar')
+    await page.getByTestId('plan-calendar-range-create').click()
+    const status = page.getByTestId('plan-calendar-range-status')
+    await expect(status).toHaveText('始まる日を選んでください。')
+    await page.locator('[data-testid="plan-calendar-day"][data-date="2026-06-12"]').getByTestId('plan-calendar-range-day').click()
+    await expect(status).toHaveText('6/12 から始めます。終わる日を選んでください。')
+    await page.locator('[data-testid="plan-calendar-day"][data-date="2026-06-08"]').getByTestId('plan-calendar-range-day').click()
+    await expect(page).toHaveURL('/teams/core-team/issues')
+    const rangeForm = page.getByTestId('create-issue-form')
+    await expect(rangeForm.locator('select[name="assignedProjectId"]')).toHaveValue('refero')
+    await expect(rangeForm.locator('input[name="startDate"]')).toHaveValue('2026-06-08')
+    await expect(rangeForm.locator('input[name="dueDate"]')).toHaveValue('2026-06-12')
+
+    // A start after the due date is named instead of being sent.
+    await rangeForm.locator('input[name="title"]').fill('期間で作る Work Item')
+    await rangeForm.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await rangeForm.locator('input[name="startDate"]').fill('2026-06-15')
+    await rangeForm.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect(rangeForm.getByTestId('create-issue-schedule-error')).toHaveText('開始日は期限と同じ日か、それより前にしてください。')
+    expect(createdSchedules).toHaveLength(0)
+
+    await rangeForm.locator('input[name="startDate"]').fill('2026-06-08')
+    await rangeForm.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createdSchedules.at(-1)).toMatchObject({ mode: 'date-range', startDate: '2026-06-08', endDate: '2026-06-12', durationDays: 5 })
+  })
+
   test('Issue #379: Gantt の倍率・今日線・1 行表示・進捗線を切り替え、チャートだけを横向きで印刷する', async ({ page }) => {
     await setScheduleFixtureClock(page)
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
@@ -18945,10 +18996,12 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-tab-plan').click()
     await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await page.getByTestId('plan-create').click()
-    const nextUserCreateForm = page.getByTestId('create-task-form')
+    // The plan opens the Team's create form, starting in the Project.
+    await expect(page).toHaveURL('/teams/core-team/issues')
+    const nextUserCreateForm = page.getByTestId('create-issue-form')
     await expect(nextUserCreateForm.locator('input[name="title"]')).toHaveValue('')
     await expect(nextUserCreateForm).not.toContainText('logout-draft')
-    await expect(page.locator('textarea[name="body"]')).toHaveValue('')
+    await expect(nextUserCreateForm.locator('textarea[name="description"]')).toHaveValue('')
     await expect.poll(() => page.evaluate(() => {
       const event = new Event('beforeunload', { cancelable: true })
       window.dispatchEvent(event)
@@ -19054,7 +19107,9 @@ test.describe('authenticated task page', () => {
       await page.getByTestId('project-tab-plan').click()
       await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
       await page.getByTestId('plan-create').click()
-      const newForm = page.getByTestId('create-task-form')
+      // The plan opens the Team's create form, starting in the Project.
+      await expect(page).toHaveURL('/teams/core-team/issues')
+      const newForm = page.getByTestId('create-issue-form')
       const newTitle = newForm.locator('input[name="title"]')
       await expect(newTitle).toHaveValue('')
       await newTitle.fill(`new-auth-${oldPostStatus}`)
@@ -19066,7 +19121,7 @@ test.describe('authenticated task page', () => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       }))
 
-      await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&mode=list')
+      await expect(page).toHaveURL('/teams/core-team/issues')
       await expect(newTitle).toHaveValue(`new-auth-${oldPostStatus}`)
       await expect.poll(() => page.evaluate(() => Boolean(localStorage.getItem('mukuroji.auth')))).toBe(true)
       expect(oldCreateRequestCount).toBe(1)

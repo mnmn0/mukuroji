@@ -17,6 +17,16 @@ import { addDays, isPlanRowEditable, type PlanRow } from '../model/planRows'
 /** Translation function used by the calendar. */
 type PlanCalendarTranslator = (key: MessageKey) => string
 
+/** Days picked so far for a new Work Item made from the calendar. */
+type PlanCalendarRangePick =
+  | { kind: 'off' }
+  | { kind: 'start' }
+  | {
+      kind: 'end'
+      /** First day picked, as `YYYY-MM-DD`. */
+      startDate: string
+    }
+
 /** A keyboard move in progress, tied to the version of the Work Item it began on. */
 type PlanCalendarMove = PlanCalendarDraft & {
   /** Revision of the Work Item when the move began; a reload with another one drops the move. */
@@ -40,6 +50,11 @@ export type PlanCalendarProps = {
    * who cannot edit or while another change is being reviewed.
    */
   onScheduleChange?: (row: PlanRow, operation: WorkItemScheduleOperation, startMonth: string) => void
+  /**
+   * Opens the create form for a Work Item running over two picked days, given in order; without it
+   * days cannot be picked, as for a viewer who cannot create.
+   */
+  onCreateRange?: (startDate: string, endDate: string) => void
   /** Today as `YYYY-MM-DD`, marked on the calendar. */
   today: string
   /** Translation function. */
@@ -57,8 +72,10 @@ export type PlanCalendarProps = {
  * @param props - Lines, month, and callbacks.
  * @returns The month navigation, the calendar, and the list of Work Items with no dates.
  */
-export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen, onScheduleChange, today, t }: PlanCalendarProps) {
+export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen, onScheduleChange, onCreateRange, today, t }: PlanCalendarProps) {
   const [storedDraft, setDraft] = useState<PlanCalendarMove>()
+  // Picking days for a new Work Item: off, waiting for the first day, or holding the first day.
+  const [rangePick, setRangePick] = useState<PlanCalendarRangePick>({ kind: 'off' })
   const [dragged, setDragged] = useState<PlanRow>()
   const sectionRef = useRef<HTMLElement>(null)
   const cancelledRowKey = useRef<string | undefined>(undefined)
@@ -251,7 +268,25 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
         >
           {t('plan.calendar.thisMonth')}
         </button>
-        {editable ? <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-calendar-hint">{t('plan.calendar.hint')}</p> : null}
+        {onCreateRange ? (
+          <button
+            aria-pressed={rangePick.kind !== 'off'}
+            className="workbench-button-secondary min-h-[44px] px-3 text-sm font-semibold"
+            data-testid="plan-calendar-range-create"
+            onClick={() => setRangePick(rangePick.kind === 'off' ? { kind: 'start' } : { kind: 'off' })}
+            type="button"
+          >
+            {rangePick.kind === 'off' ? t('plan.calendar.rangeCreate') : t('plan.calendar.rangeCancel')}
+          </button>
+        ) : null}
+        {editable && rangePick.kind === 'off' ? <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-calendar-hint">{t('plan.calendar.hint')}</p> : null}
+        {rangePick.kind !== 'off' ? (
+          <p className="text-app-meta font-semibold text-[var(--workbench-text)]" data-testid="plan-calendar-range-status" role="status">
+            {rangePick.kind === 'start'
+              ? t('plan.calendar.rangePickStart')
+              : t('plan.calendar.rangePickEnd').replace('{date}', `${Number(rangePick.startDate.slice(5, 7))}/${Number(rangePick.startDate.slice(8, 10))}`)}
+          </p>
+        ) : null}
       </div>
       <div className="workbench-panel overflow-hidden">
         <div aria-hidden="true" className="grid grid-cols-7 border-b border-[var(--workbench-border)] text-center text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden">
@@ -266,8 +301,10 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
               <li
                 aria-label={t('plan.calendar.dayLabel').replace('{date}', `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`).replace('{weekday}', t(weekday))}
                 className={`grid min-h-[6rem] content-start gap-1 border-b border-r border-[var(--workbench-border)] p-1 max-[980px]:min-h-0 max-[980px]:border-r-0 max-[980px]:px-3 max-[980px]:py-2 ${
-                  lines.length === 0 ? 'max-[980px]:hidden' : ''
-                } ${dragged ? 'hover:bg-[var(--workbench-primary-surface)]' : ''}`}
+                  lines.length === 0 && rangePick.kind === 'off' ? 'max-[980px]:hidden' : ''
+                } ${dragged ? 'hover:bg-[var(--workbench-primary-surface)]' : ''} ${
+                  rangePick.kind === 'end' && rangePick.startDate === date ? 'bg-[var(--workbench-primary-surface)]' : ''
+                }`}
                 data-date={date}
                 data-testid="plan-calendar-day"
                 key={date}
@@ -290,6 +327,26 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
                   <span className="max-[980px]:hidden">{Number(date.slice(8, 10))}</span>
                   <span className="hidden max-[980px]:inline">{`${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} ${t(weekday)}`}</span>
                 </span>
+                {onCreateRange && rangePick.kind !== 'off' ? (
+                  <button
+                    aria-pressed={rangePick.kind === 'end' && rangePick.startDate === date}
+                    className="workbench-button-secondary min-h-[44px] px-2 text-xs font-semibold"
+                    data-testid="plan-calendar-range-day"
+                    onClick={() => {
+                      if (rangePick.kind === 'start') {
+                        setRangePick({ kind: 'end', startDate: date })
+                        return
+                      }
+                      if (rangePick.kind !== 'end') return
+                      const [startDate, endDate] = rangePick.startDate <= date ? [rangePick.startDate, date] : [date, rangePick.startDate]
+                      setRangePick({ kind: 'off' })
+                      onCreateRange(startDate, endDate)
+                    }}
+                    type="button"
+                  >
+                    {rangePick.kind === 'start' ? t('plan.calendar.rangeFrom') : t('plan.calendar.rangeTo')}
+                  </button>
+                ) : null}
                 {lines.length > 0 ? <ul className="grid gap-1">{lines.map(renderCard)}</ul> : null}
               </li>
             )
