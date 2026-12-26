@@ -1,6 +1,7 @@
 import type {
   BulkOperation,
   CanonicalWorkItem,
+  WorkItemConfiguration,
   WorkItemScheduleChangePreview,
   WorkItemScheduleOperation,
   WorkspaceWeekStartDay,
@@ -46,6 +47,16 @@ import { planLayouts, type PlanLayout } from '../model/planCalendar'
 import { fillPlanText } from '../model/planExport'
 import { PlanCalendar } from './PlanCalendar'
 import { PlanDependencyArrows } from './PlanDependencyArrows'
+import { PlanDisplayControls, PlanProgressLine, PlanProgressSummary, PlanTimelineColumns } from './PlanTimelineDisplay'
+import {
+  createPlanTimelineScale,
+  defaultPlanDisplay,
+  describePlanProgressStanding,
+  listPlanNonWorkingDates,
+  placePlanProgressPoint,
+  resolvePlanRowProgress,
+  type PlanDisplay,
+} from '../model/planDisplay'
 import {
   createPlanRowDependencyKey,
   listPlanDependencyArrows,
@@ -153,6 +164,19 @@ export type PlanViewProps = {
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
   today: string
   /**
+   * How the timeline is drawn: its scale, one-line lines, and the progress line; fitted to the
+   * width with none of them when omitted.
+   */
+  display?: PlanDisplay
+  /** Keeps a changed display in the view; without it the display controls are disabled. */
+  onDisplayChange?: (display: PlanDisplay) => void
+  /** First month of the Workspace fiscal year, where quarter columns start; January when omitted. */
+  fiscalYearStartMonth?: number
+  /** Tells whether a day is a working day, so the day scale shades the others; none shaded when omitted. */
+  isWorkingDate?: (date: string) => boolean
+  /** Settings that say how a Work Item's progress is counted, for the progress line. */
+  progressConfigurationFor?: (workItem: CanonicalWorkItem) => Pick<WorkItemConfiguration, 'progressMode'> | undefined
+  /**
    * Dependencies between Work Items: arrows between the bars, chips on the lines, and the list
    * where they are added, changed, and removed.
    */
@@ -194,6 +218,11 @@ export function PlanView({
   viewChanged = false,
   onClearFilters,
   today,
+  display = defaultPlanDisplay,
+  onDisplayChange,
+  fiscalYearStartMonth = 1,
+  isWorkingDate,
+  progressConfigurationFor,
   dependencies,
   t,
 }: PlanViewProps) {
@@ -215,7 +244,24 @@ export function PlanView({
   // began, so annotations that arrive meanwhile do not move the bars away from the pointer.
   if (changing && !frozenTimeline && liveTimeline) setFrozenTimeline(liveTimeline)
   if (!changing && frozenTimeline) setFrozenTimeline(undefined)
-  const timeline = changing ? frozenTimeline ?? liveTimeline : liveTimeline
+  const fittedTimeline = changing ? frozenTimeline ?? liveTimeline : liveTimeline
+  // On a calendar scale the timeline widens to whole columns of a fixed width and scrolls sideways;
+  // the bars are still placed by day, so they line up with the columns.
+  const scaledTimeline = fittedTimeline && layout === 'timeline'
+    ? createPlanTimelineScale(fittedTimeline, display.scale, { weekStartDay, fiscalYearStartMonth })
+    : undefined
+  const timeline = scaledTimeline?.range ?? fittedTimeline
+  const nonWorkingDates = useMemo(
+    () => scaledTimeline && isWorkingDate ? listPlanNonWorkingDates(scaledTimeline, isWorkingDate) : [],
+    [isWorkingDate, scaledTimeline],
+  )
+  const progressPoints = useMemo(() => {
+    if (!display.showsProgressLine) return undefined
+    return new Map(plan.rows.map((row) => [
+      createPlanRowDependencyKey(row),
+      resolvePlanRowProgress(row.workItem, progressConfigurationFor?.(row.workItem)),
+    ]))
+  }, [display.showsProgressLine, plan.rows, progressConfigurationFor])
   const sectionRef = useRef<HTMLElement>(null)
   const previewRef = useRef<HTMLElement>(null)
   /**
@@ -466,6 +512,9 @@ export function PlanView({
           {t('plan.includeCompleted')}
         </label>
         {layout === 'timeline' ? <PlanLegend t={t} /> : <span className="ml-auto" />}
+        {layout === 'timeline' ? (
+          <PlanDisplayControls display={display} {...(onDisplayChange ? { onChange: onDisplayChange } : {})} t={t} />
+        ) : null}
         {onCreate ? (
           <button
             className="workbench-button-primary min-h-[44px] px-4 text-sm font-semibold"
@@ -597,17 +646,25 @@ export function PlanView({
           weekStartDay={weekStartDay}
         />
       ) : (
-        <div className="workbench-panel overflow-x-auto" data-print-overflow="">
+        <div
+          className="workbench-panel overflow-x-auto"
+          data-print-overflow=""
+          data-testid="plan-timeline"
+          // A calendar scale gives the timeline column a fixed width; the phone layout keeps its own.
+          style={scaledTimeline ? createPlanTrackStyle(scaledTimeline.width) : undefined}
+        >
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
             aria-hidden="true"
-            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14 print:ps-3' : 'ps-3'}`}
+            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_var(--plan-track,minmax(14rem,3fr))] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14 print:ps-3' : 'ps-3'}`}
           >
             <span>{t('plan.column.wbs')}</span>
             <span>{t('plan.column.title')}</span>
             <span>{t('plan.column.assignee')}</span>
             <span>{t('plan.column.dates')}</span>
-            {timeline ? <PlanTimelineHeader timeline={timeline} today={today} /> : <span>{t('plan.column.timeline')}</span>}
+            {scaledTimeline ? (
+              <PlanTimelineColumns scaled={scaledTimeline} today={today} />
+            ) : timeline ? <PlanTimelineHeader timeline={timeline} today={today} /> : <span>{t('plan.column.timeline')}</span>}
           </div>
           <ul className="relative min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows" ref={rowsRef}>
             {plan.rows.map((row) => {
@@ -634,7 +691,10 @@ export function PlanView({
                   <div className="min-w-0 flex-1">
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
+                    compact={display.isCompact}
                     dependencySummary={dependencySummaries[createPlanRowDependencyKey(row)]}
+                    nonWorkingDates={nonWorkingDates}
+                    {...(progressPoints && timeline ? { progressPoint: placePlanProgressPoint(progressPoints.get(createPlanRowDependencyKey(row)) ?? {}, today, timeline) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
                     readOnly={!writable}
                     row={row}
@@ -656,7 +716,16 @@ export function PlanView({
             {timeline ? (
               <PlanDependencyArrows arrows={dependencyArrows} containerRef={rowsRef} label={t('plan.dependencies.arrows')} />
             ) : null}
+            {timeline && progressPoints ? (
+              <PlanProgressLine containerRef={rowsRef} todayPercent={placePlanProgressPoint({}, today, timeline)} />
+            ) : null}
           </ul>
+          {progressPoints ? (
+            <PlanProgressSummary
+              standings={plan.rows.map((row) => describePlanProgressStanding(row.workItem.title, progressPoints.get(createPlanRowDependencyKey(row)) ?? {}, today))}
+              t={t}
+            />
+          ) : null}
         </div>
       )}
       {dependencies && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
@@ -900,6 +969,12 @@ type PlanLineProps = {
   readOnly?: boolean
   /** Dependency signals of the Work Item, when the dependency graph is read. */
   dependencySummary?: WorkItemDependencySummary | undefined
+  /** Whether the line keeps to one line, leaving out the dependency chips and the notes under the title. */
+  compact?: boolean
+  /** Non-working days to shade on the timeline. */
+  nonWorkingDates?: readonly string[]
+  /** Where the line's point of the progress line sits, in percent of the timeline, when it is drawn. */
+  progressPoint?: number
   /** Translation function. */
   t: PlanTranslator
 }
@@ -910,7 +985,7 @@ type PlanLineProps = {
  * @param props - Line, timeline range, and callbacks.
  * @returns The WBS number, title, assignee, dates, and the timeline bars.
  */
-function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, dependencySummary, t }: PlanLineProps) {
+function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, dependencySummary, compact = false, nonWorkingDates = [], progressPoint, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
   // While a bar is being changed, the dates follow it, even past the edge of the timeline.
@@ -920,7 +995,8 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
 
   return (
     <div
-      className="grid min-h-[44px] w-full grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-center gap-x-3 px-3 py-2 text-sm text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1"
+      className={`grid min-h-[44px] w-full ${compact ? 'py-1' : 'py-2'} grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_var(--plan-track,minmax(14rem,3fr))] items-center gap-x-3 px-3 text-sm text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1`}
+      data-compact={compact ? 'true' : undefined}
       data-plan-dependency-key={createPlanRowDependencyKey(row)}
       data-testid="plan-row"
     >
@@ -941,12 +1017,12 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
             {workItem.title}
           </span>
         </span>
-        {context ? <span className="block truncate text-xs text-[var(--workbench-muted)]">{context}</span> : null}
-        <WorkItemDependencyChips className="mt-1" summary={dependencySummary} t={t} />
-        {readOnly ? (
+        {context && !compact ? <span className="block truncate text-xs text-[var(--workbench-muted)]">{context}</span> : null}
+        {compact ? null : <WorkItemDependencyChips className="mt-1" summary={dependencySummary} t={t} />}
+        {readOnly && !compact ? (
           <span className="block text-xs text-[var(--workbench-muted)]" data-print-hidden="" data-testid="plan-row-read-only">{t('plan.readOnly')}</span>
         ) : null}
-        {row.pendingChanges.length > 0 ? (
+        {row.pendingChanges.length > 0 && !compact ? (
           <span className="mt-1 flex flex-wrap gap-1">
             {row.pendingChanges.map((change) => (
               <span
@@ -972,7 +1048,17 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
     </button>
       {timeline ? (
         // A line that turns read-only draws its bars afresh, so a drag begun before stops with it.
-        <PlanTrack {...(edit ? { edit } : {})} key={readOnly ? 'read-only' : 'editable'} onOpen={onOpen} row={row} t={t} today={today} timeline={timeline} />
+        <PlanTrack
+          {...(edit ? { edit } : {})}
+          key={readOnly ? 'read-only' : 'editable'}
+          nonWorkingDates={nonWorkingDates}
+          onOpen={onOpen}
+          {...(progressPoint === undefined ? {} : { progressPoint })}
+          row={row}
+          t={t}
+          today={today}
+          timeline={timeline}
+        />
       ) : <span />}
     </div>
   )
@@ -1006,6 +1092,10 @@ type PlanTrackProps = {
   onOpen: () => void
   /** Bar editing, when the schedule can be changed. */
   edit?: PlanBarEdit
+  /** Non-working days to shade. */
+  nonWorkingDates: readonly string[]
+  /** Where the line's point of the progress line sits, in percent of the timeline, when it is drawn. */
+  progressPoint?: number
   /** Translation function. */
   t: PlanTranslator
 }
@@ -1021,7 +1111,7 @@ type PlanTrackProps = {
  * @param props - Line, timeline range, and editing callbacks.
  * @returns The timeline cell of the line.
  */
-function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
+function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progressPoint, t }: PlanTrackProps) {
   const todayInWindow = today >= timeline.startDate && today <= timeline.endDate
   const trackRef = useRef<HTMLSpanElement>(null)
   const gesture = useRef<PlanBarGesture>(undefined)
@@ -1112,7 +1202,21 @@ function PlanTrack({ row, timeline, today, onOpen, edit, t }: PlanTrackProps) {
       {row.baseline ? (
         <span className="sr-only">{t('plan.baselineRange').replace('{range}', formatRange(row.baseline, today))}</span>
       ) : null}
-      <span className="relative block h-7 max-[980px]:h-4" data-testid="plan-track" ref={trackRef}>
+      <span
+        className="relative block h-7 max-[980px]:h-4"
+        data-plan-progress={progressPoint === undefined ? undefined : String(progressPoint)}
+        data-testid="plan-track"
+        ref={trackRef}
+      >
+        {nonWorkingDates.map((date) => (
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-0 bg-[var(--workbench-surface-muted)] max-[980px]:hidden"
+            data-testid="plan-non-working-day"
+            key={date}
+            style={barStyle({ startDate: date, endDate: date }, timeline)}
+          />
+        ))}
         {todayInWindow ? (
           <span
             aria-hidden="true"
@@ -1236,6 +1340,16 @@ function listMonthStarts(timeline: PlanDateRange): string[] {
   }
   const step = Math.ceil(months.length / 12)
   return months.filter((_, index) => index % step === 0)
+}
+
+/**
+ * Gives the timeline column a fixed width, through the variable the grid of the plan lines reads.
+ *
+ * @param width - Width of the timeline in pixels.
+ * @returns The style of the plan lines' panel.
+ */
+function createPlanTrackStyle(width: number): Record<string, string> {
+  return { '--plan-track': `${width}px` }
 }
 
 /**

@@ -4,6 +4,7 @@ import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-route
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
+import { readPlanDisplay, writePlanDisplay, type PlanDisplay } from '../../features/plan/model/planDisplay'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { createPlanAssigneeOptions, createPlanTaskViewRowsKey, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
@@ -22,6 +23,8 @@ import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDis
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import { WorkspaceAccessApiError } from '../../workspace/api/errors'
 import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
+import { useWorkCalendar } from '../../workspace/queries/useWorkCalendar'
+import { countTaskSchedulePolicyWorkingDays, createWorkspaceTaskScheduleCalendarPolicy } from '../../tasks/model/taskSchedule'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
@@ -182,7 +185,22 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   const [bulkOffered, setBulkOffered] = useState(canEdit)
   if (canEdit && !bulkOffered) setBulkOffered(true)
   const layout = readPlanLayout(searchParams)
-  const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData && layout === 'calendar')
+  // The timeline reads the calendar too: its weeks and quarters start where the Workspace's do, and
+  // the day scale shades the days off.
+  const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData)
+  // A Project or Team calendar replaces the Workspace one (ADR 0058); across Teams only the
+  // Workspace one applies.
+  const workCalendar = useWorkCalendar(workspace.accessToken, scope.kind === 'mine' ? undefined : scope.teamId, scope.kind === 'project' ? scope.projectId : undefined, canLoad)
+  const workingPolicy = useMemo(
+    () => workCalendar.data?.resolvedPolicy ?? createWorkspaceTaskScheduleCalendarPolicy(calendarSettings.settings),
+    [calendarSettings.settings, workCalendar.data?.resolvedPolicy],
+  )
+  const isWorkingDate = useCallback(
+    (date: string) => countTaskSchedulePolicyWorkingDays(date, date, workingPolicy) > 0,
+    [workingPolicy],
+  )
+  const { configuration: viewConfiguration } = taskView
+  const progressConfigurationFor = useCallback(() => viewConfiguration, [viewConfiguration])
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
 
   /** Describes where a Work Item belongs, as "Team · Project". */
@@ -215,7 +233,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   }
 
   return (
-    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workspaceAccess.error, ...dependencies.sessionErrors, ...taskView.sessionErrors]}>
+    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workCalendar.error, workspaceAccess.error, ...dependencies.sessionErrors, ...taskView.sessionErrors]}>
       <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
         {layout === 'calendar' && calendarSettings.error ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">
@@ -279,7 +297,12 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
           layout={layout}
           onLayoutChange={changeLayout}
           {...(projectId === undefined ? { onScopeChange: changeScope } : {})}
-          {...(calendarSettings.settings ? { weekStartDay: calendarSettings.settings.weekStartDay } : {})}
+          {...(calendarSettings.settings ? { weekStartDay: calendarSettings.settings.weekStartDay, fiscalYearStartMonth: calendarSettings.settings.fiscalYearStartMonth } : {})}
+          display={readPlanDisplay(taskView.definition)}
+          // Like the filters, the display waits for the saved views, so a change adds to the view.
+          {...(taskView.editable ? { onDisplayChange: (next: PlanDisplay) => taskView.changeDefinition(writePlanDisplay(taskView.definition, next)) } : {})}
+          isWorkingDate={isWorkingDate}
+          progressConfigurationFor={progressConfigurationFor}
           plan={plan}
           projects={projects}
           scope={scope}

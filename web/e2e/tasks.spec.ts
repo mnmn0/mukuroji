@@ -7674,6 +7674,54 @@ test.describe('authenticated task page', () => {
     ).toBeVisible()
   })
 
+  test('Issue #866: 計画画面の倍率・今日の列・1 行表示・進捗線・休日の網掛けを切り替え、再読み込み後も残る', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const display = page.getByTestId('plan-display')
+    const timeline = page.getByTestId('plan-timeline')
+    await expect(page.getByTestId('plan-row').first()).toBeVisible()
+    const fittedWidth = await timeline.evaluate((element) => element.scrollWidth)
+
+    // The day scale widens the timeline past the panel and shades the days off.
+    const scale = display.getByLabel('表示倍率')
+    await scale.selectOption('day')
+    await expect(scale).toHaveValue('day')
+    await expect(page.getByTestId('plan-today-column')).toHaveAttribute('title', '2026-06-05')
+    await expect.poll(() => timeline.evaluate((element) => element.scrollWidth)).toBeGreaterThan(fittedWidth)
+    await expect(page.getByTestId('plan-non-working-day').first()).toBeAttached()
+
+    await scale.selectOption('week')
+    await expect(scale).toHaveValue('week')
+    await expect(page.getByTestId('plan-today-column')).toHaveAttribute('title', /^2026-06-0\d – 2026-06-\d\d$/u)
+    await expect(page.getByTestId('plan-non-working-day')).toHaveCount(0)
+
+    const firstRow = page.getByTestId('plan-row').first()
+    const standardHeight = (await firstRow.boundingBox())?.height ?? 0
+    const compact = display.getByRole('button', { name: '1 行表示', exact: true })
+    await compact.click()
+    await expect(compact).toHaveAttribute('aria-pressed', 'true')
+    await expect(firstRow).toHaveAttribute('data-compact', 'true')
+    await expect.poll(async () => (await firstRow.boundingBox())?.height ?? 0).toBeLessThanOrEqual(standardHeight)
+
+    const progressLine = display.getByRole('button', { name: '進捗線', exact: true })
+    await progressLine.click()
+    await expect(progressLine).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('plan-progress-line')).toBeVisible()
+    // The drawn line is hidden from screen readers, so its standing is also told in words.
+    const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
+    await expect(summary).toContainText(/今日時点で遅れ \d+ 件、先行 \d+ 件、予定どおり \d+ 件/u)
+    await expect(summary.getByRole('listitem').first()).toContainText(': ')
+
+    await page.reload()
+    const reloaded = page.getByTestId('plan-display')
+    await expect(reloaded.getByLabel('表示倍率')).toHaveValue('week')
+    await expect(reloaded.getByRole('button', { name: '1 行表示', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(reloaded.getByRole('button', { name: '進捗線', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('plan-progress-line')).toBeVisible()
+  })
+
   test('Issue #379: Gantt の倍率・今日線・1 行表示・進捗線を切り替え、チャートだけを横向きで印刷する', async ({ page }) => {
     await setScheduleFixtureClock(page)
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
