@@ -77,6 +77,7 @@ export const planMessages = {
   'plan.baselineRange': 'ベースライン: {range}',
   'plan.hierarchyUnavailable': 'WBS を読めなかったチームがあります。そのタスクは日付順に並べています。',
   'plan.edit.placeLabel': '日付を置く',
+  'plan.edit.placeNonWorking': '休日です。稼働日を選んでください',
   'plan.edit.placeDate': '{title} の日付を置く',
   'plan.edit.barLabel': '{title} の日程。左右キーで移動、Shift+左右キーで終了日、Enter で確認',
   'plan.edit.barLabelMoveOnly': '{title} の日程。左右キーで移動、Enter で確認',

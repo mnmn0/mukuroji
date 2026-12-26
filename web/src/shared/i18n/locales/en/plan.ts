@@ -79,6 +79,7 @@ export const planMessages = {
   'plan.baselineRange': 'Baseline: {range}',
   'plan.hierarchyUnavailable': 'The WBS of some Teams could not be read. Their tasks are sorted by date.',
   'plan.edit.placeLabel': 'Set a date',
+  'plan.edit.placeNonWorking': 'That is a day off. Choose a working day.',
   'plan.edit.placeDate': 'Set a date for {title}',
   'plan.edit.barLabel': 'Schedule of {title}. Left and right arrows move it, Shift with arrows changes the end, Enter reviews the change',
   'plan.edit.barLabelMoveOnly': 'Schedule of {title}. Left and right arrows move it, Enter reviews the change',

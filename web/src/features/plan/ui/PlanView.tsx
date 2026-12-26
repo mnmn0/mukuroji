@@ -18,6 +18,7 @@ import { BulkOperationToolbar, type BulkOperationProjectOption } from '../../../
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import {
+  addDays,
   countDaysBetween,
   createPlanScopeKey,
   isPlanRowEditable,
@@ -36,6 +37,7 @@ import { releaseFinishedPlanBulkSelection, type PlanBulkSelection } from '../mod
 import {
   applyPlanBarDraft,
   canResizePlanBar,
+  checkPlanPlaceDate,
   createPlanPlaceBarOperation,
   createPlanScheduleOperation,
   pixelsToPlanDays,
@@ -240,7 +242,10 @@ export function PlanView({
   const dependencyArrows = useMemo(() => listPlanDependencyArrows(dependencySnapshot, plan.rows), [dependencySnapshot, plan.rows])
   const dependencyEndpoints = useMemo(() => listPlanDependencyEndpoints(plan.rows), [plan.rows])
   const planWindow = resolvePlanWindow(plan.rows, today)
-  const liveTimeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
+  // A plan of lines with no dates still gets a timeline from today while it can be edited, so each
+  // line can be given its first bar.
+  const editableWindow = planWindow ?? (scheduleChange && plan.rows.length > 0 ? { startDate: today, endDate: addDays(today, 27) } : undefined)
+  const liveTimeline = editableWindow && scheduleChange ? widenPlanWindowForEditing(editableWindow) : planWindow
   const [draft, setDraft] = useState<{ rowKey: string; revision: number; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
@@ -1289,21 +1294,7 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
           </button>
         ) : !shown && edit && row.workItem.schedule.mode === 'unscheduled' ? (
           // A line with no dates gets its first bar from a date, then it moves like any other.
-          <label className="absolute inset-y-0 left-0 flex items-center gap-1 text-xs text-[var(--workbench-muted)] max-[980px]:static" onClick={(event) => event.stopPropagation()}>
-            <span>{t('plan.edit.placeLabel')}</span>
-            <input
-              aria-label={t('plan.edit.placeDate').replace('{title}', row.workItem.title)}
-              className="min-h-[32px] rounded border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-1 text-xs text-[var(--workbench-text)]"
-              data-plan-edit-target={`${row.workItem.teamId}:${row.workItem.id}`}
-              data-testid="plan-bar-place"
-              onChange={(event) => {
-                const date = event.currentTarget.value
-                if (/^\d{4}-\d{2}-\d{2}$/u.test(date)) edit.onPlace(date)
-              }}
-              type="date"
-              value=""
-            />
-          </label>
+          <PlanPlaceBar onPlace={edit.onPlace} t={t} workItem={row.workItem} />
         ) : shown ? (
           <span
             aria-hidden="true"
@@ -1330,6 +1321,66 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
           />
         ) : null}
       </span>
+    </span>
+  )
+}
+
+/** Props of {@link PlanPlaceBar}. */
+type PlanPlaceBarProps = {
+  /** Work Item with no dates. */
+  workItem: CanonicalWorkItem
+  /** Asks to review a one-day bar on a date. */
+  onPlace: (date: string) => void
+  /** Translation function. */
+  t: PlanTranslator
+}
+
+/**
+ * Lets a line with no dates get its first bar. The date is kept while it is typed and reviewed only
+ * when the viewer asks, so typing a year digit by digit never sends a date in year 2; a day off is
+ * named instead of being sent.
+ *
+ * @param props - Work Item and the callback that reviews the bar.
+ * @returns The date field and its button.
+ */
+function PlanPlaceBar({ workItem, onPlace, t }: PlanPlaceBarProps) {
+  const [value, setValue] = useState('')
+  const check = checkPlanPlaceDate(workItem, value)
+  /** Reviews the bar when the typed date can carry it. */
+  const place = () => {
+    if (check.kind === 'ready') onPlace(check.date)
+  }
+  return (
+    <span
+      className="absolute inset-y-0 left-0 flex items-center gap-1 whitespace-nowrap text-xs text-[var(--workbench-muted)] max-[980px]:static"
+      onClick={(event) => event.stopPropagation()}
+    >
+      <input
+        aria-label={t('plan.edit.placeDate').replace('{title}', workItem.title)}
+        className="min-h-[32px] rounded border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-1 text-xs text-[var(--workbench-text)]"
+        data-plan-edit-target={`${workItem.teamId}:${workItem.id}`}
+        data-testid="plan-bar-place"
+        onChange={(event) => setValue(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          place()
+        }}
+        type="date"
+        value={value}
+      />
+      <button
+        className="min-h-[32px] rounded px-2 font-semibold text-[var(--workbench-text)] disabled:opacity-50"
+        data-testid="plan-bar-place-submit"
+        disabled={check.kind !== 'ready'}
+        onClick={place}
+        type="button"
+      >
+        {t('plan.edit.placeLabel')}
+      </button>
+      {check.kind === 'non-working' ? (
+        <span className="text-[var(--workbench-danger)]" data-testid="plan-bar-place-non-working" role="status">{t('plan.edit.placeNonWorking')}</span>
+      ) : null}
     </span>
   )
 }

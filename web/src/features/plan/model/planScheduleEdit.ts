@@ -145,6 +145,28 @@ export function createPlanScheduleOperation(
   return { type: 'resize', endDate: next.endDate }
 }
 
+/** What a date typed for a line's first bar allows: a bar on it, or why not. */
+export type PlanPlaceDateCheck =
+  | { kind: 'ready'; date: string }
+  | { kind: 'incomplete' }
+  | { kind: 'non-working' }
+
+/**
+ * Checks a date typed for a line's first bar. A date still being typed, or one the server does not
+ * accept, is incomplete; a day off under the Work Item's calendar would leave a range with no
+ * working day, which the server refuses.
+ *
+ * @param workItem - Work Item with no dates.
+ * @param value - Value of the date field.
+ * @returns Whether the date can carry the bar.
+ */
+export function checkPlanPlaceDate(workItem: CanonicalWorkItem, value: string): PlanPlaceDateCheck {
+  if (!isPlanDateInRange(value)) return { kind: 'incomplete' }
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return { kind: 'incomplete' }
+  return findWorkingDayEnd(value, 1, workItem.schedule.calendarPolicy) === value ? { kind: 'ready', date: value } : { kind: 'non-working' }
+}
+
 /**
  * Builds the schedule change that gives a line with no dates a one-day bar on a chosen date. The
  * calendar and effort stay; the server works out the duration again when it previews the change.

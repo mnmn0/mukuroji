@@ -1897,7 +1897,14 @@ test('Issue #866: gives a line with no dates its first bar from a date on the ti
 
   const research = page.getByTestId('plan-row').filter({ hasText: 'Research the rivals' })
   await expect(research.getByTestId('plan-bar-planned')).toHaveCount(0)
-  await research.getByLabel('Research the rivals の日付を置く').fill('2026-12-08')
+  const field = research.getByLabel('Research the rivals の日付を置く')
+  // A day off has no working day for the bar, so it is named instead of being sent.
+  await field.fill('2026-12-05')
+  await expect(research.getByTestId('plan-bar-place-non-working')).toBeVisible()
+  await expect(research.getByTestId('plan-bar-place-submit')).toBeDisabled()
+  await field.fill('2026-12-08')
+  expect(changes.previews).toHaveLength(0)
+  await research.getByTestId('plan-bar-place-submit').click()
 
   await expect.poll(() => changes.previews.at(-1)?.operation).toMatchObject({
     type: 'replace',
@@ -1909,4 +1916,18 @@ test('Issue #866: gives a line with no dates its first bar from a date on the ti
   expect(changes.confirms).toHaveLength(1)
   await expect(research.getByTestId('plan-bar-planned')).toHaveCount(1)
   await expect(research.getByTestId('plan-bar-place')).toHaveCount(0)
+})
+
+test('Issue #866: draws a timeline from today when no line has dates yet, so the first bar can be placed', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = [
+    createWorkItem({ id: 'research', key: 'CORE-4', teamId: 'core-team', assignedProjectId: 'refero', title: 'Research the rivals', schedule: createDefaultUnscheduledWorkItemSchedule() }),
+  ]
+  await mockWorkspace(page, served)
+  await mockScheduleChanges(page, served)
+  await page.goto('/teams/core-team/tasks')
+
+  const research = page.getByTestId('plan-row').filter({ hasText: 'Research the rivals' })
+  await expect(research.getByTestId('plan-track')).toBeVisible()
+  await expect(research.getByLabel('Research the rivals の日付を置く')).toBeVisible()
 })

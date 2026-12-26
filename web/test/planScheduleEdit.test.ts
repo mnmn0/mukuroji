@@ -3,6 +3,7 @@ import type { CanonicalWorkItem } from '@mukuroji/contracts'
 import {
   applyPlanBarDraft,
   canResizePlanBar,
+  checkPlanPlaceDate,
   createPlanPlaceBarOperation,
   createPlanScheduleOperation,
   pixelsToPlanDays,
@@ -37,6 +38,16 @@ describe('plan bar editing', () => {
       },
     })
     expect(createPlanPlaceBarOperation(dueItem, '2026-12-08')).toBeUndefined()
+  })
+
+  test('waits for a whole date and names a day off before a first bar is placed', () => {
+    const unscheduled: CanonicalWorkItem = { ...baseWorkItem, schedule: createDefaultUnscheduledTaskSchedule() }
+    // Typing the year digit by digit passes through dates the server does not accept.
+    expect(checkPlanPlaceDate(unscheduled, '0002-12-08')).toEqual({ kind: 'incomplete' })
+    expect(checkPlanPlaceDate(unscheduled, '2026-02-30')).toEqual({ kind: 'incomplete' })
+    expect(checkPlanPlaceDate(unscheduled, '')).toEqual({ kind: 'incomplete' })
+    expect(checkPlanPlaceDate(unscheduled, '2026-12-05')).toEqual({ kind: 'non-working' })
+    expect(checkPlanPlaceDate(unscheduled, '2026-12-08')).toEqual({ kind: 'ready', date: '2026-12-08' })
   })
 
   test('moves a date range by its start and a deadline by its date', () => {
