@@ -428,7 +428,23 @@ export function CreateIssuePanel({
             <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialDueDate ?? duplicateDraft?.dueDate ?? today} name="dueDate" type="date" />
           </label>
           {scheduleError ? (
-            <p className="text-sm font-bold text-fg-red-600 min-[1180px]:col-span-2" data-testid="create-issue-schedule-error" role="alert">{t(scheduleError)}</p>
+            <div className="flex flex-wrap items-center gap-2 min-[1180px]:col-span-2">
+              <p className="text-sm font-bold text-fg-red-600" data-testid="create-issue-schedule-error" role="alert">{t(scheduleError)}</p>
+              {scheduleError === 'issues.create.calendarUnavailable' ? (
+                // The calendar is read again in place, so the values typed into the form stay.
+                <button
+                  className="workbench-button-secondary h-8 px-3 text-sm"
+                  data-testid="create-issue-calendar-retry"
+                  onClick={() => {
+                    setScheduleError(undefined)
+                    void destinationCalendar.mutate()
+                  }}
+                  type="button"
+                >
+                  {t('issues.create.calendarRetry')}
+                </button>
+              ) : null}
+            </div>
           ) : null}
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('tasks.column.status')}
