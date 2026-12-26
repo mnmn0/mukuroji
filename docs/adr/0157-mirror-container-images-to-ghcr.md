@@ -29,6 +29,8 @@ CI の workflow は Floci の image を tag だけで上書きしており、dig
 
 ## 結果
 
-- CI とローカルの起動が Docker Hub の制限に左右されなくなり、Floci の image も digest で固定される。
+- CI の Floci の image も、compose の指定どおり digest で固定される。
+- 写しを作って公開し、PR #965 で compose の取得先を切り替えた時点から、CI とローカルの起動が Docker Hub の制限に
+  左右されなくなる。それまでは引き続き Docker Hub から取るため、429 が起こり得る。
 - image を更新するときは、workflow を実行してから compose の digest を変える2段階になる。
 - 写した package の visibility を public にする操作は、package を初めて作ったときに owner が手で行う。
