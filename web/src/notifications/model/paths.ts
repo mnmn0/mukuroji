@@ -1,6 +1,5 @@
 import {
   createMyTimePath,
-  createProjectIssuesPath,
   createTeamIssuesPath,
   createTeamTriagePath,
 } from '../../shared/routing/paths'
@@ -19,20 +18,12 @@ export function resolveNotificationPath(notification: InboxNotification) {
   }
 
   if (notification.teamId && notification.issueId) {
-    return notification.projectId
-      ? createProjectIssuesPath(
-          notification.projectId,
-          notification.teamId,
-          notification.issueId,
-          notification.commentId,
-          notification.rootCommentId,
-        )
-      : createTeamIssuesPath(
-          notification.teamId,
-          notification.issueId,
-          notification.commentId,
-          notification.rootCommentId,
-        )
+    return createTeamIssuesPath(
+      notification.teamId,
+      notification.issueId,
+      notification.commentId,
+      notification.rootCommentId,
+    )
   }
 
   const deepLink = notification.deepLink?.trim()

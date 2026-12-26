@@ -308,12 +308,12 @@ describe('ProjectOverviewView', () => {
     expect(html).not.toContain('data-testid="project-overview-documents"')
   })
 
-  test('opens an in-progress Work Item on the plan tab', () => {
+  test('opens an in-progress Work Item on its own page', () => {
     const activity = selectProjectOverviewActivity(referoTaskFixtures, 'core-team')
     const html = renderOverview({ activity })
 
     expect(activity.items.length).toBeGreaterThan(0)
-    expect(html).toContain(`href="/projects/refero/plan?teamId=core-team&amp;issueId=${encodeURIComponent(activity.items[0]?.id ?? '')}&amp;mode=list"`)
+    expect(html).toContain(`href="/teams/core-team/issues?issueId=${encodeURIComponent(activity.items[0]?.id ?? '')}"`)
   })
 
   test('shows the budget only when the reader may see it', () => {

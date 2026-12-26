@@ -1,55 +1,48 @@
+import { useMemo } from 'react'
 import { Navigate, useLocation, useParams, useSearchParams } from 'react-router'
 import { PlanScreen } from '../pages/workspace/TeamTasksPage'
-import { TaskPage } from '../pages/workspace/TaskPage'
 import {
-  keepProjectPlanListView,
-  opensProjectPlanList,
-  showsProjectPlanList,
+  createProjectPlanWorkItemTarget,
+  opensProjectPlanWorkItem,
   withProjectPlanTeam,
 } from '../projects/model/projectPlanMode'
-import { resolveProjectTabsTarget } from '../projects/model/projectTabs'
+import { listProjectTeams, resolveProjectTabsTarget } from '../projects/model/projectTabs'
+import { ProjectTeamChoice } from '../projects/ui/ProjectTeamChoice'
+import { createTranslator } from '../shared/i18n/i18n'
 import { useWorkspaceRouteContext } from '../workspace/ui/WorkspaceRouteProvider'
 
 /**
- * Renders a Project's plan tab: the same plan as a Team's Tasks, fixed to this Project, or the
- * Work Item list when the URL asks for it (`mode=list`, a Work Item, or the create form). A
- * Project that more than one Team owns, reached without `teamId`, also opens the list, which
- * shows every owner's Work Items. The list writes `mode=list` into every query it sets here, so
- * the URL keeps naming the list after it drops a parameter that opened it. A URL that opens the
- * list only because several Teams own the Project gets `mode=list` in place, beside the mounted
- * list, so a link copied straight away opens the list for anyone, whichever owners they see.
+ * Renders a Project's plan tab: the same plan as a Team's Tasks, fixed to this Project. A URL
+ * that opens a Work Item or the create form goes on to the owning Team's page, where the Work
+ * Item opens on its own page and the create form starts in this Project. When several Teams own
+ * the Project and the URL names none, the Teams are offered to choose from.
  *
  * The plan writes the Team it shows into the URL as `teamId`, in place and beside the mounted
  * plan, so the URL alone says which Team's plan is open: a Project directory reload that adds a
- * second owner cannot turn it into the list, and a copied link opens the same plan.
+ * second owner cannot change it, and a copied link opens the same plan.
  *
- * @returns The Project plan or the Work Item list.
+ * @returns The Project plan, the Teams to choose from, or the move to the Team's page.
  */
 export function ProjectPlanRoute() {
   const workspace = useWorkspaceRouteContext()
   const { projectId = '' } = useParams()
   const [searchParams] = useSearchParams()
   const location = useLocation()
-  if (showsProjectPlanList(location, workspace.teams)) {
-    return (
-      <>
-        {opensProjectPlanList(location.search) ? null : (
-          <Navigate
-            replace
-            to={{
-              pathname: location.pathname,
-              search: `?${keepProjectPlanListView(location.pathname, searchParams).toString()}`,
-              hash: location.hash,
-            }}
-          />
-        )}
-        <TaskPage />
-      </>
-    )
-  }
+  const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const queryTeamId = searchParams.get('teamId') || undefined
   const target = resolveProjectTabsTarget(workspace.teams, projectId, queryTeamId)
   const teamId = target?.team.id ?? queryTeamId ?? ''
+  if (teamId && opensProjectPlanWorkItem(location.search)) {
+    return <Navigate replace to={createProjectPlanWorkItemTarget(location.search, projectId, teamId)} />
+  }
+  const owners = listProjectTeams(workspace.teams, projectId)
+  if (!teamId && owners.length > 1) {
+    return (
+      <div className="px-[clamp(16px,3vw,32px)] py-4">
+        <ProjectTeamChoice options={owners} projectId={projectId} t={t} tab="plan" />
+      </div>
+    )
+  }
   const namesTeam = queryTeamId !== undefined || teamId === ''
   return (
     <>

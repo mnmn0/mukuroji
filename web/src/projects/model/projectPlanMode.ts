@@ -1,109 +1,46 @@
-import { projectPlanListView, projectPlanViewParameter } from '../../shared/routing/paths'
+import { createTeamIssuesPath } from '../../shared/routing/paths'
 
 /**
- * Query parameters that open one Work Item or the create form on a Project's plan tab. The tab
- * shows the Work Item list's detail and create form for them, and the plan otherwise.
+ * Query parameters that open one Work Item or the create form. A Project's plan tab has no Work
+ * Item list of its own, so it sends them on to the owning Team's page.
  */
-const projectPlanListParameters = ['issueId', 'create', 'commentId', 'rootCommentId']
-
-/** Matches the path of a Project's plan tab, with or without a trailing slash. */
-const projectPlanPathPattern = /^\/projects\/([^/]+)\/plan\/?$/u
+const projectPlanWorkItemParameters = ['issueId', 'create']
 
 /**
- * Tells whether a Project plan tab URL asks for the Work Item list instead of the plan: `mode=list`,
- * which the list's own links carry, or a Work Item or the create form.
+ * Tells whether a Project plan tab URL asks for a Work Item or the create form, which the tab
+ * sends on to the owning Team's page.
  *
  * @param search - Query string of the plan tab URL, with or without the leading `?`.
- * @returns Whether the URL names list mode or opens something only the Work Item list shows.
+ * @returns Whether the URL opens a Work Item or the create form.
  */
-export function opensProjectPlanList(search: string): boolean {
+export function opensProjectPlanWorkItem(search: string): boolean {
   const searchParams = new URLSearchParams(search)
-  return namesProjectPlanList(search) || projectPlanListParameters.some((name) => searchParams.has(name))
+  return projectPlanWorkItemParameters.some((name) => searchParams.has(name))
 }
 
 /**
- * Tells whether a Project plan tab URL names list mode itself with `mode=list`.
+ * Finds where a Project plan tab URL that opens a Work Item or the create form goes: the Work
+ * Item's page, or the create form starting in the Project, on the owning Team's page.
  *
  * @param search - Query string of the plan tab URL, with or without the leading `?`.
- * @returns Whether the URL carries `mode=list`.
+ * @param projectId - Project of the plan tab.
+ * @param teamId - Team that owns the Project.
+ * @returns The Team page path with its query.
  */
-export function namesProjectPlanList(search: string): boolean {
-  return new URLSearchParams(search).get(projectPlanViewParameter) === projectPlanListView
-}
-
-/**
- * Decodes the Project ID segment of a plan tab path, keeping a malformed escape as written.
- *
- * @param segment - Path segment as it appears in the URL.
- * @returns The Project ID.
- */
-function decodeProjectId(segment: string): string {
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return segment
+export function createProjectPlanWorkItemTarget(search: string, projectId: string, teamId: string): string {
+  const searchParams = new URLSearchParams(search)
+  const issueId = searchParams.get('issueId')
+  if (issueId) {
+    return createTeamIssuesPath(
+      teamId,
+      issueId,
+      searchParams.get('commentId') ?? undefined,
+      searchParams.get('rootCommentId') ?? undefined,
+    )
   }
-}
-
-/**
- * Tells whether a path is a Project's plan tab.
- *
- * @param pathname - Location path.
- * @returns Whether the path opens a Project's plan tab.
- */
-export function isProjectPlanPath(pathname: string): boolean {
-  return projectPlanPathPattern.test(pathname)
-}
-
-/** A Team and the Projects it owns, as far as the plan tab needs them to tell owners apart. */
-export interface ProjectPlanOwnerTeam {
-  /** Team ID. */
-  id: string
-  /** Projects the Team owns. */
-  projects: readonly {
-    /** Project ID. */
-    id: string
-  }[]
-}
-
-/**
- * Tells whether a location shows a Project plan tab's Work Item list: the URL asks for it, or
- * the Project has more than one owning Team and the URL names none of them, so only the list,
- * which shows every owner's Work Items, can open it.
- *
- * @param location - Path and query string of the location.
- * @param teams - Teams of the Workspace with the Projects they own.
- * @returns Whether the location is a Project plan tab that shows the Work Item list.
- */
-export function showsProjectPlanList(
-  location: { pathname: string, search: string },
-  teams: readonly ProjectPlanOwnerTeam[],
-): boolean {
-  const match = projectPlanPathPattern.exec(location.pathname)
-  const encodedProjectId = match?.[1]
-  if (encodedProjectId === undefined) return false
-  if (opensProjectPlanList(location.search)) return true
-  const projectId = decodeProjectId(encodedProjectId)
-  const teamId = new URLSearchParams(location.search).get('teamId') || undefined
-  const owners = teams.filter((team) =>
-    (!teamId || team.id === teamId) && team.projects.some((project) => project.id === projectId))
-  return owners.length > 1
-}
-
-/**
- * Adds `mode=list` to the query the Work Item list writes while it is shown on a Project's plan
- * tab, so the URL keeps naming the list after the list drops a parameter that opened it, such as
- * `create`. Other paths keep the query as it is.
- *
- * @param pathname - Path the list is shown on.
- * @param searchParams - Query the list is about to write.
- * @returns The query to write.
- */
-export function keepProjectPlanListView(pathname: string, searchParams: URLSearchParams): URLSearchParams {
-  if (!isProjectPlanPath(pathname)) return searchParams
-  const next = new URLSearchParams(searchParams)
-  next.set(projectPlanViewParameter, projectPlanListView)
-  return next
+  // Only `create` is left: the create form, starting in the Project.
+  const query = new URLSearchParams({ create: '1', projectId })
+  return `${createTeamIssuesPath(teamId)}?${query.toString()}`
 }
 
 /**

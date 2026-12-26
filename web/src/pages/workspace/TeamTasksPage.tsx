@@ -15,10 +15,10 @@ import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanSche
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
 import { PlanTaskViewControls } from '../../features/plan/ui/PlanTaskViewControls'
 import { PlanView } from '../../features/plan/ui/PlanView'
-import { showsProjectPlanList } from '../../projects/model/projectPlanMode'
+import { opensProjectPlanWorkItem } from '../../projects/model/projectPlanMode'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { filterTaskViewAudienceTeams } from '../../task-views/model/taskViewSurfaceState'
-import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
+import { createTeamIssuesPath } from '../../shared/routing/paths'
 import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import { WorkspaceAccessApiError } from '../../workspace/api/errors'
@@ -76,12 +76,13 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
   // asks first; switching the scope or layout keeps the page and its toolbar. On a Project's plan
-  // tab, opening a Work Item, the create form, another owning Team's plan, or a URL that names no
-  // Team (the owner it resolves to may have changed) leaves this plan on the same path.
+  // tab, another owning Team's plan, or a URL that names no Team (the owner it resolves to may
+  // have changed), leaves this plan on the same path, and so does a Work Item or the create form,
+  // which the tab sends on to the Team's page.
   const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
   const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
     bulkApplyUnconfirmed && (currentLocation.pathname !== nextLocation.pathname ||
-      projectId !== undefined && (showsProjectPlanList(nextLocation, workspace.teams) ||
+      projectId !== undefined && (opensProjectPlanWorkItem(nextLocation.search) ||
         leavesPlanTeam(nextLocation.search, teamId))))
   useEffect(() => {
     if (leaveBlocker.state !== 'blocked') return
@@ -335,9 +336,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
           onOpenWorkItem={workspace.onOpenTask}
           dependencies={{
             ...dependencies,
-            onOpenEndpoint: (workItem) => navigate(workItem.projectId
-              ? createProjectIssuesPath(workItem.projectId, workItem.teamId, workItem.id)
-              : createTeamIssuesPath(workItem.teamId, workItem.id)),
+            onOpenEndpoint: (workItem) => navigate(createTeamIssuesPath(workItem.teamId, workItem.id)),
           }}
           {...(canEdit
             ? { onCreate: () => startCreate(), onCreateRange: (startDate: string, endDate: string) => startCreate({ endDate, startDate }), scheduleChange }

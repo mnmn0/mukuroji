@@ -203,7 +203,7 @@ test('Issue #866: shows the WBS, baseline, and changes awaiting approval on one 
   await expect(rows).toHaveCount(2)
 
   await rows.first().click()
-  await expect(page).toHaveURL(/\/projects\/refero\/plan\?teamId=core-team&issueId=design/)
+  await expect(page).toHaveURL('/teams/core-team/issues?issueId=design')
 })
 
 test('Issue #866: folds each line into a list with a small bar at phone width', async ({ page }) => {
@@ -1823,17 +1823,17 @@ test('Issue #866: shows the plan with its editing in the Project plan tab, fixed
   await expect(page.getByTestId('plan-row-select')).toHaveCount(2)
   await expect(page.getByTestId('plan-layout-calendar')).toBeVisible()
 
-  // Opening a Work Item shows it from the Work Item list, and going back shows the plan again.
+  // Opening a Work Item shows it on its own page in the Team, and going back shows the plan again.
   await build.getByTestId('plan-row-open').click()
-  await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=build&mode=list')
+  await expect(page).toHaveURL('/teams/core-team/issues?issueId=build')
   await expect(page.getByTestId('plan')).toHaveCount(0)
   await page.goBack()
   await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
   await expect(rows).toHaveCount(2)
 
-  // The list's own links carry mode=list, so it stays open for them.
-  await page.goto('/projects/refero/plan?teamId=core-team&mode=list')
-  await expect(page.getByTestId('plan')).toHaveCount(0)
+  // A plan tab link to a Work Item goes on to the Team's page.
+  await page.goto('/projects/refero/plan?teamId=core-team&issueId=build')
+  await expect(page).toHaveURL('/teams/core-team/issues?issueId=build')
 })
 
 test('Issue #866: draws the progress line across Teams with each Team settings, and says when they cannot be read', async ({ page }) => {
