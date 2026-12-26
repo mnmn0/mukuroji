@@ -366,6 +366,21 @@ mukuroji は添付の版ごとに object の key と版の ID（VersionId）を�
 同じ storage の URL だけが変わる場合（`objectStorage.endpoint` の変更）は、key と版の ID が変わらないので当てはまりません。
 版の ID を保ったまま複製した先（S3 の replication など）へ替えることは、確かめていません。
 
+### 取り込み用の bucket を替える前に
+
+Work Item の取り込みは、受け付けた入力を `objectStorage.workItemImportBucket` に置き、その bucket の名前と版の ID を取り込みごとに保存します。
+worker は、保存した bucket の名前が今の設定と違う入力を読みません。終わっていない取り込み（状態が `queued`・`validating`・`running`）を残したまま
+この値を替えると、その取り込みは失敗（`failed`）になり、前の bucket に残った入力は mukuroji から削除できません。
+初期化 Job は新しい bucket があることと versioning だけを確かめるので、この更新を止めません。添付の bucket を替えなくても起きます。
+
+替えるときは、次の順にします。
+
+1. 利用者に、新しい取り込みを始めないよう知らせる。
+2. 始めた取り込みが全て終わる（`completed`・`failed`・`cancelled`）のを待つ。全ての Workspace の取り込みをまとめて調べる command はありません。
+   取り込みを始めた人が、**設定** → **Workspace 管理** → **API と外部連携** の **Import / Export** で終わったことを確かめます。
+3. `objectStorage.workItemImportBucket` を替えて更新する。
+4. 前の bucket に入力が残っていれば、前の bucket の側で削除する。失敗した取り込みは、新しい bucket でやり直してもらう。
+
 ### 更新中の画面
 
 **更新と rollback のたびに、Web が短い間止まります。** Web の image には自分の版のファイルだけが入っているので、
@@ -545,6 +560,8 @@ dead letter は自動では再実行しません。`error` の原因を直し、
   残したい data を持つ bucket をこの構成につながないでください。
 - 添付を別の bucket や storage へ移す機能はありません。添付がある release では替えないでください
   （[添付の bucket と storage は替えない](#添付の-bucket-と-storage-は替えない)）。
+- 取り込み用の bucket は、終わっていない取り込みを残したまま替えると、その取り込みが失敗します
+  （[取り込み用の bucket を替える前に](#取り込み用の-bucket-を替える前に)）。
 - 初期化 Job は、API と同じ Secret と object storage の認証情報を受け取ります。Job 専用に権限を絞った認証情報は指定できません（理由は ADR 0162）。
 
 まだ確かめていないこと:
