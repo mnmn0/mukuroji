@@ -6,6 +6,7 @@ import {
 } from '../../enterprise-identity'
 import { InMemoryPlanningClient } from '../../../planning/planning'
 import {
+  GitHubActionsOidcTokenVerifier,
   GitHubAppHttpGateway,
   InMemoryGitHubActivityStore,
   InMemoryGitHubIntegrationStore,
@@ -333,6 +334,8 @@ test('lists the review inbox of a Team the member reads through a Team-scoped gr
         store,
         credentials: { async read() { return { appId: '1', privateKey: 'unused', webhookSecrets: ['webhook-secret-of-at-least-20-characters'] } } },
         gateway,
+        dispatcher: new GitHubAppHttpGateway({ async read() { return null } }),
+        actionsTokens: new GitHubActionsOidcTokenVerifier(async () => ({ keys: [] })),
         queue: new InMemoryGitHubSyncQueue(),
         activity: { store: InMemoryGitHubActivityStore.forLinks(store), gateway: new GitHubAppHttpGateway({ async read() { return null } }) },
       },
@@ -714,7 +717,7 @@ test('offers Agent settings changes to a Team teams.manage grant that reads thro
     const save = await app.request('/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { Authorization: manager, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(save.status).toBe(200)
 
@@ -739,7 +742,7 @@ test('offers Agent settings changes to a Project-scoped teams.manage grant, like
     const save = await app.request('/api/teams/core-team/agent-settings', {
       method: 'PUT',
       headers: { Authorization: manager, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, requireOriginReview: false }),
     })
     expect(save.status).toBe(200)
   })

@@ -18,6 +18,7 @@ import {
   WORK_ITEM_HIERARCHY_MAX_ITEMS,
   createDefaultDueDateWorkItemSchedule,
   type TeamWorkItemHierarchyResponse,
+  type WorkItemConfiguration,
   type WorkItemParentCompletionPolicy,
 } from '@mukuroji/contracts'
 import {
@@ -324,6 +325,7 @@ function configureParentWithOpenChild(
   policy: WorkItemParentCompletionPolicy,
   teamIssues?: ReturnType<typeof createTeamIssuesFake>,
   childIds: string[] = ['open-child'],
+  completionGate?: WorkItemConfiguration['completionGate'],
 ) {
   const childReads: string[] = []
   setTestAppDependencies({
@@ -334,6 +336,7 @@ function configureParentWithOpenChild(
           configuration: {
             ...createTestWorkItemConfiguration('team', teamId),
             parentCompletionPolicy: policy,
+            ...(completionGate ? { completionGate } : {}),
           },
         }
       },
@@ -423,9 +426,10 @@ test('fences the relation graph and the closed children into completing a parent
  * Completes a guarded parent whose children are all closed and records the update's checks.
  *
  * @param childCount - Closed children listed under the parent.
+ * @param completionGate - Team completion Gate, if any.
  * @returns The response status and the configuration condition checks sent with the update.
  */
-async function completeParentWithClosedChildren(childCount: number) {
+async function completeParentWithClosedChildren(childCount: number, completionGate?: WorkItemConfiguration['completionGate']) {
   const teamIssues = getTestAppDependencies().workItems.teamIssues
   const fenceChecks: unknown[] = []
   const childIds = Array.from({ length: childCount }, (_, index) => `closed-child-${index}`)
@@ -441,7 +445,7 @@ async function completeParentWithClosedChildren(childCount: number) {
       fenceChecks.push(...(input.configurationConditionChecks ?? []))
       return teamIssues.updateTeamIssue(directoryId, teamId, issueId, input, ...rest)
     },
-  }), childIds)
+  }), childIds, completionGate)
   const response = await request('/api/teams/core-team/issues/onboarding-friction', {
     method: 'PATCH',
     body: { workflowStatusId: 'done', expectedRevision: 1 },
@@ -462,6 +466,19 @@ test('fences closed children only while their checks fit the update transaction'
   expect(crowded).toMatchObject({ status: 200, childFenceCount: 0 })
   expect(crowded.checkCount).toBeGreaterThan(0)
   expect(crowded.checkCount).toBeLessThanOrEqual(70)
+})
+
+test('keeps the children fenced when a pull request condition adds its report fence', async () => {
+  configureFakeProjectClients(true)
+  // The most children whose fences still fit without a pull request condition.
+  let fitting = 60
+  while ((await completeParentWithClosedChildren(fitting + 1)).childFenceCount === fitting + 1) fitting += 1
+
+  const ungated = await completeParentWithClosedChildren(fitting)
+  const gated = await completeParentWithClosedChildren(fitting, { pullRequestsMerged: 'required' })
+  expect(gated).toMatchObject({ status: 200, childFenceCount: fitting })
+  // The report fence comes on top of the children's fences instead of taking their place.
+  expect(gated.checkCount).toBe(ungated.checkCount + 1)
 })
 
 test('completes a parent whose only child was deleted but left its relation behind', async () => {

@@ -1,4 +1,5 @@
 import {
+  isFinalAgentRunArtifactStatus,
   WORK_ITEM_ARTIFACT_STATUS_MAX_ITEMS,
   type AgentRunArtifactProvider,
   type AgentRunArtifactStatus,
@@ -100,6 +101,25 @@ export function collectPullRequestArtifacts(
 }
 
 /**
+ * Counts the distinct reported `pull-request` artifact URLs that name no pull request Mukuroji can
+ * read, such as a pull request on another host. {@link collectPullRequestArtifacts} leaves them out.
+ *
+ * @param reports - Reports of one Work Item.
+ * @returns The count of such URLs.
+ */
+export function countUnrecognizedPullRequestArtifacts(reports: readonly StoredAgentRunReport[]): number {
+  const unrecognized = new Set<string>()
+  for (const report of reports) {
+    for (const artifact of report.artifacts) {
+      if (artifact.type === 'pull-request' && readPullRequestArtifactReference(artifact.url) === undefined) {
+        unrecognized.add(artifact.url)
+      }
+    }
+  }
+  return unrecognized.size
+}
+
+/**
  * Checks whether the Team's allowlist admits a repository. An empty allowlist admits any
  * repository the connector can read.
  *
@@ -139,10 +159,12 @@ export function createUnverifiedArtifactStatus(
  * Checks whether a stored status no longer changes, so a refresh need not read it again.
  *
  * @param status - Stored status.
- * @returns True for a merged pull request; a closed one may still be reopened.
+ * @returns True for a merged pull request whose checks succeeded. A closed one may still be
+ * reopened, and checks that were pending, failed, or not yet reported at the merge may still pass
+ * after a rerun, which a completion Gate must see (ADR 0146).
  */
 export function isFinalArtifactStatus(status: AgentRunArtifactStatus): boolean {
-  return status.pullRequest?.state === 'merged'
+  return isFinalAgentRunArtifactStatus(status)
 }
 
 /** Result of reading one pull request through the Workspace's connector. */

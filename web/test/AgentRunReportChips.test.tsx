@@ -92,6 +92,12 @@ describe('Reported pull request statuses', () => {
       .toEqual({ teamId: 'core', workItemId: 'task-1', items: [verified], incomplete: true })
     answerWith({ teamId: 'core', workItemId: 'task-1', items: [verified], incomplete: false })
     await expect(listWorkItemArtifactStatuses('token', 'core', 'task-1')).rejects.toMatchObject({ status: 502 })
+    // Pull request links Mukuroji cannot read are counted, as a positive whole number only.
+    answerWith({ teamId: 'core', workItemId: 'task-1', items: [verified], unrecognizedCount: 2 })
+    expect(await listWorkItemArtifactStatuses('token', 'core', 'task-1'))
+      .toEqual({ teamId: 'core', workItemId: 'task-1', items: [verified], unrecognizedCount: 2 })
+    answerWith({ teamId: 'core', workItemId: 'task-1', items: [verified], unrecognizedCount: 0 })
+    await expect(listWorkItemArtifactStatuses('token', 'core', 'task-1')).rejects.toMatchObject({ status: 502 })
   })
 
   test('shows the provider state next to the pull request link, and marks one that was not checked', () => {

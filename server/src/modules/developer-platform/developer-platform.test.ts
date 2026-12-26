@@ -4870,6 +4870,8 @@ describe('API key audit', () => {
       createdByUserId: 'member-1',
       input: { name: 'Agent', scopes: ['work-items:read', 'work-items:write'], expiresAt },
       issuance: 'personal',
+      // The issuing request's own correlation ID, as a GitHub Actions agent exchange passes it.
+      correlationId: 'exchange-correlation-1',
     })
     const rotatedExpiry = new Date(START.getTime() + 60 * 24 * 60 * 60 * 1_000).toISOString()
     const rotated = await client.rotateApiKey({
@@ -4910,7 +4912,11 @@ describe('API key audit', () => {
       entityType: 'api-key',
       entityId: created.apiKey.id,
       metadata: expect.objectContaining({ ownerUserId: 'member-1', issuance: 'personal' }),
+      correlationId: 'exchange-correlation-1',
     })
+    // Transitions without a caller's correlation ID get their own.
+    expect(audits[1]?.correlationId).toEqual(expect.any(String))
+    expect(audits[1]?.correlationId).not.toBe('exchange-correlation-1')
     const serialized = JSON.stringify(audits)
     expect(serialized).not.toContain(created.secret)
     expect(serialized).not.toContain(rotated.secret)
@@ -5110,5 +5116,115 @@ describe('personal credential policy guard', () => {
       code: 'DeveloperPlatformConcurrentMutation',
     })
     await expect(client.listApiKeys('workspace-race')).resolves.toEqual([])
+  })
+
+  test('writes a key only in the transaction that checks the other modules\' rows the caller fenced it on', async () => {
+    const memory = createMemoryDocumentClient()
+    const workItemCheck = {
+      tableName: 'WorkItemsTable',
+      key: { directoryTeamId: 'workspace-fence#team-1', issueId: 'task-1' },
+      conditionExpression: 'revision = :expectedRevision',
+      expressionAttributeValues: { ':expectedRevision': 2 },
+    }
+    const memberCheck = {
+      tableName: 'WorkspaceAccessTable',
+      key: { workspaceId: 'workspace-fence', recordKey: 'MEMBER#member-1' },
+      conditionExpression: '#status = :active AND #version = :version',
+      expressionAttributeNames: { '#status': 'status', '#version': 'version' },
+      expressionAttributeValues: { ':active': 'active', ':version': 4 },
+    }
+    let workItemChanged = false
+    let memberChanged = false
+    const sent: unknown[][] = []
+    const documentClient = {
+      /** Records each transaction and cancels the one carrying the Work Item check once the Work Item changed. */
+      async send(command: Parameters<DynamoDBDocumentClient['send']>[0]) {
+        if (command instanceof TransactWriteCommand) {
+          const items = command.input.TransactItems ?? []
+          sent.push(items)
+          /**
+           * Reports whether a condition on another module's row fails now.
+           *
+           * @param table - Table of the condition.
+           * @returns Whether it fails.
+           */
+          const fails = (table: string | undefined) =>
+            table === 'WorkItemsTable' ? workItemChanged : table === 'WorkspaceAccessTable' ? memberChanged : false
+          if (items.some((item) => fails(item.ConditionCheck?.TableName))) {
+            const error = Object.assign(new Error('Transaction cancelled'), {
+              CancellationReasons: items.map((item) => ({
+                Code: fails(item.ConditionCheck?.TableName) ? 'ConditionalCheckFailed' : 'None',
+              })),
+            })
+            error.name = 'TransactionCanceledException'
+            throw error
+          }
+          // The memory client keeps one table, so it is given only the Developer Platform rows.
+          return memory.documentClient.send(new TransactWriteCommand({
+            ...command.input,
+            TransactItems: items.filter((item) =>
+              item.ConditionCheck?.TableName !== 'WorkItemsTable' && item.ConditionCheck?.TableName !== 'WorkspaceAccessTable'),
+          }))
+        }
+        return memory.documentClient.send(command)
+      },
+    } as unknown as DynamoDBDocumentClient
+    const client = new DynamoDbDeveloperPlatformStorage(
+      'DeveloperPlatformTable',
+      documentClient,
+      new LocalAesGcmSecretProtector(new Uint8Array(32).fill(31)),
+      () => START,
+      'LookupKeyIndex',
+    )
+    await client.updatePersonalCredentialPolicy({
+      workspaceId: 'workspace-fence',
+      updatedByUserId: 'admin-1',
+      input: { selfIssuanceEnabled: true },
+    })
+    /**
+     * Issues a personal key fenced on the Work Item row.
+     *
+     * @param name - Key name.
+     * @returns The issued key.
+     */
+    const issue = (name: string) => client.createApiKey({
+      workspaceId: 'workspace-fence',
+      createdByUserId: 'member-1',
+      input: { name, scopes: ['work-items:read'], expiresAt },
+      issuance: 'personal',
+      externalConditionChecks: [workItemCheck, memberCheck],
+    })
+
+    const issued = await issue('Work Item unchanged')
+    expect(sent.at(-1)).toContainEqual({
+      ConditionCheck: {
+        TableName: 'WorkItemsTable',
+        Key: { directoryTeamId: 'workspace-fence#team-1', issueId: 'task-1' },
+        ConditionExpression: 'revision = :expectedRevision',
+        ExpressionAttributeValues: { ':expectedRevision': 2 },
+      },
+    })
+    expect(sent.at(-1)).toContainEqual({
+      ConditionCheck: {
+        TableName: 'WorkspaceAccessTable',
+        Key: { workspaceId: 'workspace-fence', recordKey: 'MEMBER#member-1' },
+        ConditionExpression: '#status = :active AND #version = :version',
+        ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+        ExpressionAttributeValues: { ':active': 'active', ':version': 4 },
+      },
+    })
+    memberChanged = true
+    await expect(issue('Member changed')).rejects.toMatchObject({
+      status: 409,
+      code: 'DeveloperPlatformConcurrentMutation',
+    })
+    memberChanged = false
+    workItemChanged = true
+    await expect(issue('Work Item changed')).rejects.toMatchObject({
+      status: 409,
+      code: 'DeveloperPlatformConcurrentMutation',
+    })
+    await expect(client.listApiKeys('workspace-fence'))
+      .resolves.toEqual([expect.objectContaining({ id: issued.apiKey.id })])
   })
 })

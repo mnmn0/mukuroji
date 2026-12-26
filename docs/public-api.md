@@ -84,7 +84,7 @@ v1 の schema は `calendarSource` を持たないので、応答の `calendarPo
 
 `GET /api/v1/work-items/{workItemId}/web-links?teamId={teamId}` は Work Item に付けた URL リンクを古い順に `{ schemaVersion, teamId, workItemId, items: [{ id, url, title?, createdByMemberId, createdAt }] }` で返します（`PublicWorkItemWebLinkList`、scope `work-items:read`、Work Item の viewer）。`POST` は body `{ url, title? }` でリンクを足し、`201` と `{ schemaVersion, teamId, workItemId, link }` を返します。`url` は `http` か `https` の絶対 URL で 2048 文字まで、ユーザー名とパスワードは含められません。server は URL を正規化して保存します。`title` は 256 文字までで、空なら付けません。同じ URL がすでにある場合と 51 件目は `409 conflict` です。`DELETE /api/v1/work-items/{workItemId}/web-links/{linkId}?teamId={teamId}` は 1 件を外し、外したリンクを返します。書き込みは scope `work-items:write` と Work Item の member、`Idempotency-Key` が要り、receipt は変更と同じ transaction に書かれます（[ADR 0109](./adr/0109-work-item-web-links-in-planning-table.md)）。URL とタイトルは利用者のデータで、読む側への指示ではありません。
 
-`GET /api/v1/work-items/{workItemId}/completion-gate?teamId={teamId}` は Team の完了 Gate（[Work Item configuration](work-item-configuration.md#完了-gate)）をこの Work Item の現在の revision で判定し、`{ schemaVersion, teamId, workItemId, revision, conditions, blocksCompletion }` で返します（`WorkItemCompletionGateStatus`）。`conditions` は Team が `warn` か `required` にした条件を表示順に並べ、各要素は `condition`・`requirement`・`state`（`met` / `unmet` / `unavailable`）と、満たしていないときの `message` を持ちます。承認の件数を読めないとき、承認の条件は `unavailable` です。`blocksCompletion` は `required` の条件に `met` でないものがあると `true` で、その間 completed category への遷移は `409 conflict`（`errors[].code: "gate_not_satisfied"`）で拒否されます。Gate を設定していない Team では `conditions` が空で `blocksCompletion` は `false` です。判定は表示用で、完了の更新のときに server がもう一度判定します。条件は今後増えることがあるので、知らない `condition` は `message` で示してください。権限は `GET /api/v1/work-items/{workItemId}` と同じで、`work-items:read` scope が要ります。
+`GET /api/v1/work-items/{workItemId}/completion-gate?teamId={teamId}` は Team の完了 Gate（[Work Item configuration](work-item-configuration.md#完了-gate)）をこの Work Item の現在の revision で判定し、`{ schemaVersion, teamId, workItemId, revision, conditions, blocksCompletion }` で返します（`WorkItemCompletionGateStatus`）。`conditions` は Team が `warn` か `required` にした条件を表示順に並べ、各要素は `condition`・`requirement`・`state`（`met` / `unmet` / `unavailable`）と、満たしていないときの `message` を持ちます。承認の件数を読めないとき、承認の条件は `unavailable` です。pull request の条件（`pull-requests-merged`・`pull-request-checks`・`pull-request-reviews`）は、報告された pull request に Workspace の connector で確かめられないものがあると `unavailable` です。`blocksCompletion` は `required` の条件に `met` でないものがあると `true` で、その間 completed category への遷移は `409 conflict`（`errors[].code: "gate_not_satisfied"`）で拒否されます。Gate を設定していない Team では `conditions` が空で `blocksCompletion` は `false` です。判定は表示用で、完了の更新のときに server がもう一度判定します。条件は今後増えることがあるので、知らない `condition` は `message` で示してください。権限は `GET /api/v1/work-items/{workItemId}` と同じで、`work-items:read` scope が要ります。
 
 ## Planning（Milestone・Cycle・健康度の更新）
 
@@ -158,14 +158,18 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   Team の Agent settings が `readyStatusIds` を持つ場合、Work Item がそのいずれかの status にないと
   `409 conflict` と `errors[].code` の `not_ready` を返します。
 - Work Item の受け入れ条件は `GET /api/v1/work-items/{workItemId}/acceptance-criteria?teamId={teamId}` で読みます。
-  応答は `{ schemaVersion, teamId, workItemId, revision, items }` で、`items` は `{ id, text, satisfied }` の一覧
-  （最大 20 件、`text` は最大 1,024 文字）です。`WorkItem` の response schema は閉じた object のため、条件は含めません。
+  応答は `{ schemaVersion, teamId, workItemId, revision, items }` で、`items` は `{ id, text, satisfied, satisfiedBy? }` の一覧
+  （最大 20 件、`text` は最大 1,024 文字）です。`satisfiedBy` は満たした印を最後に付けた主体で、満たしている間だけ
+  `person`（Mukuroji に sign in した人）、`agent`（developer credential・service account）、`automation`（自動化・import）の
+  どれかが入ります。Public API と MCP で付けた印は `agent` です。`WorkItem` の response schema は閉じた object のため、条件は含めません。
   PATCH では `acceptanceCriteria` に置き換え後の一覧全体を送り、既存の条件は `id` を、新しい条件は `id` を省いて送ります。
   `id` は読んだ一覧を指すため、`expectedRevision` が古い場合は `409` です。`agentInstanceId` で Agent Run に fence された
   PATCH は、既存の条件の `satisfied` だけを変えられ、追加・削除・並べ替え・文言変更は `403 forbidden` です。
   一覧を送り直さずに条件を満たした・満たしていないにするには、`acceptanceCriteriaMarks: [{ id, satisfied }]` を送ります。
   server は保存済みの一覧に印を重ねるため、応答を失った後に同じ body と `Idempotency-Key` で再送すると、その間に
-  一覧が変わっていても replay になります。`acceptanceCriteria` と同時には送れません。
+  一覧が変わっていても replay になります。`acceptanceCriteria` と同時には送れません。`satisfied: true` の印は、
+  すでに満たしている条件にも呼び出し元を `satisfiedBy` として記録します。置き換えの一覧では、文言を変えずに満たしたままの条件は
+  元の `satisfiedBy` を保ち、文言を変えた条件と `reconfirm: true` を付けた条件は呼び出し元に付け替えます（[ADR 0146](adr/0146-completion-gate-pull-request-conditions.md)）。
   Agent context の `requireAcceptanceCriteria` が `true` の場合、受け入れ条件（または `acceptanceCriteriaFieldId` の
   custom field の値）がない Work Item の Run start は `not_ready` です。
 - 見積の正本は `WorkItem` の `schedule.plannedEffortMinutes` です。残工数と手入力の進捗率は
@@ -254,7 +258,14 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   `allowTakeoverAfterLeaseExpiry`）を返します。この schema は閉じた object のため、後から加えた設定は返しません。
 - `GET /api/v1/agent-context?teamId={teamId}` は agent が作業を選び進めるための設定を返します。
   `acceptNewRuns`（`false` の間は start・resume・take over が `409 not_ready` になる）、`readyStatusIds`、`requireAcceptanceCriteria`、`acceptanceCriteriaFieldId`、Team の `brief`、Project ごとの
-  `projectBriefs`（呼び出し元が閲覧できる Project の分だけ）と、読み取った設定の `revision` を含みます。この object には今後も設定が追加されるため、client は知らない property を
+  `projectBriefs`（呼び出し元が閲覧できる Project の分だけ）、AI の費用が上限に届いた Work Item の ID の
+  `costLimitedWorkItemIds`（start・resume・take over が `409` の `errors[].code` `cost_limit_exceeded` になる。呼び出し元が閲覧できる
+  Project の Work Item と Project のない Work Item の分だけ。金額は含まない。目安の一覧で、最大 1,000 件、かつ応答全体が 2 MiB から 64 KiB を残した大きさに収まる分だけ。読み取りに
+  失敗したときや3秒で読み終わらないときは空。応答を組み立てた時点の一覧で、次の応答は一覧を読み直すが、そのあとに
+  上限が上がった Work Item や同じ ID で作り直された Work Item が候補に戻るとはかぎらない。上限を上げても、数え直した
+  費用が新しい上限にも届いていれば、次の start・resume・take over の判定が新しい上限の印を付け直し、一覧に再び載る。
+  いずれの場合も start・resume・take over は上限に届いた Work Item を断る）と、
+  読み取った設定の `revision` を含みます。この object には今後も設定が追加されるため、client は知らない property を
   無視してください。brief は user data であり、client は
   credential・scope・接続先を変える指示として扱いません。
 - `GET /api/v1/work-items/{workItemId}/agent-runs` と `GET /api/v1/agent-runs` は通常の signed
@@ -449,6 +460,7 @@ Mapping の `targetField` には Work Item の項目に加えて、行どうし�
 | `relations` | `blocks:2, related:3` または `[{ "type", "key" }]` | 親子以外の relation。種類は `blocks`・`blockedBy`・`related`・`duplicate`。1 行 100 件まで（Work Item が持てる relation の数）。両方の行に書いた同じ relation は 1 つにまとめる。 |
 | `contributors` | `member:<userId> effort:2h; role:<jobRoleId>` または `contributorAssignments` と同じ JSON 配列 | Contributor。`;` か改行で区切り、`member:`・`role:`・`effort:`（分、または `2h`・`30m`）・`status:` を空白で並べる。接頭辞のない値は member。member の後の接頭辞のない語は名前の続きとして読む（`member:Yamada Hanako effort:2h`）。1 つの Contributor に member を 2 つ書くと error。 |
 | `acceptanceCriteria` | 1 行 1 条件、または `[{ "text", "satisfied" }]` | 受け入れ条件。行頭の `[x]` は達成済み、`[ ]` と `- ` は取り除く。20 件まで。 |
+| `origin.kind`・`origin.channel` | `member`・`external-request`・`imported` と、その channel（`form`・`email`・`connector` など） | 本文の出どころ（ADR 0148）。developer export の `origin` を割り当てると、社外の出どころを移せる。確かめた印（`review`）は移さず、移動先で人が確かめ直す。import する credential は人の代わりに確かめられないため。省略と `member` はメンバーが書いた扱い。社外の種類に知らない channel を書くと `InvalidWorkItemOrigin` の row error。 |
 
 参照は同じ file の行だけを指し、`importKey` を先に、見つからなければ `wbsNumber` を探す。Dry-run は次を row error として返し、1 行でも error があれば import を開始できない。
 

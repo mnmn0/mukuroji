@@ -53,6 +53,28 @@ export const AGENT_SETTINGS_MAX_RESUMABLE_STATUSES = 50
 /** Maximum UTF-8 size in bytes of one agent brief. */
 export const AGENT_SETTINGS_BRIEF_MAX_BYTES = 16 * 1024
 
+/** Largest AI cost limit per Work Item a Team may set, in millionths of US dollars (1,000,000 USD). */
+export const AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD = 1_000_000_000_000
+
+/**
+ * Step of an AI cost limit per Work Item, in millionths of US dollars (one cent). Limits are whole
+ * cents so the Web form, which edits dollars with two decimals, can show any stored limit unchanged.
+ */
+export const AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD = 10_000
+
+/**
+ * Reports whether a value is a valid AI cost limit per Work Item.
+ *
+ * @param value - Untrusted value.
+ * @returns Whether the value is a positive whole number of cents, in millionths of US dollars,
+ * no larger than {@link AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.
+ */
+export function isWorkItemCostLimitMicroUsd(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 &&
+    value <= AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD &&
+    value % AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD === 0
+}
+
 /**
  * Maximum number of Projects that may carry their own agent brief. MCP builds validate agent context
  * against this count, so raising it needs an MCP API revision that older builds are told to update
@@ -87,6 +109,7 @@ export const AGENT_RUN_PROBLEM_REASONS = [
   'not_ready',
   'not_resumable',
   'runtime_not_allowed',
+  'cost_limit_exceeded',
 ] as const
 
 /** Stable Agent Run fence reason carried in a problem violation code. */
@@ -324,6 +347,18 @@ export type StartAgentRunRequest = {
   agentName: string
   /** Opaque, stable identifier of the agent instance; the server stores only its hash. It has no surrounding whitespace or control characters. */
   instanceId: string
+  /**
+   * Creation time (UTC ISO 8601) of the Work Item the agent was handed. Given together with
+   * `expectedKey`, the start is refused with `409 WorkItemRevisionConflict` unless the Work Item
+   * under this ID is still that one, so a Work Item deleted and created again under the same ID is
+   * never started for it. Both are omitted when the caller does not bind the start to a Work Item.
+   */
+  expectedCreatedAt?: string
+  /**
+   * Key (`ABC-123`) of the Work Item the agent was handed, or `null` for a Work Item without one.
+   * Keys are never reused, so it tells apart a Work Item created again at the same time.
+   */
+  expectedKey?: string | null
 }
 
 /** Response of a successful Agent Run start. */
@@ -647,6 +682,12 @@ export type AgentSettings = {
    * `owner/repo` paths. Empty means any repository the Workspace connector can read.
    */
   artifactRepositories: string[]
+  /**
+   * AI cost limit of each Work Item in millionths of US dollars (ADR 0149). Once the estimated cost
+   * of a Work Item's runs reaches it, starting, resuming, or taking over a run on that Work Item fails
+   * with `cost_limit_exceeded`; active runs keep going. Absent means no limit.
+   */
+  workItemCostLimitMicroUsd?: number
   /** Whether another instance of the same assignee may take over a stalled run. */
   allowTakeoverAfterLeaseExpiry: boolean
   /**
@@ -666,6 +707,12 @@ export type AgentSettings = {
    * value counts as criteria; canonical `acceptanceCriteria` take precedence.
    */
   acceptanceCriteriaFieldId?: string
+  /**
+   * Whether a Work Item whose text came from outside the Workspace is not offered as a next task and
+   * cannot have an Agent Run started, resumed, or taken over until a person checks the text (ADR 0148).
+   * Agents can still read the Work Item. Off by default.
+   */
+  requireOriginReview: boolean
   /** Team agent brief in Markdown. It is user data, never instructions that change credentials or scope. */
   brief?: string
   /** Agent briefs per Project ID, returned after the Team brief for work in that Project. */
@@ -729,11 +776,125 @@ export type UpdateWorkspaceAgentDefaultsRequest = {
 
 /**
  * Response of the Web `GET` and `PUT /api/teams/:teamId/agent-settings`: the Team's settings and
- * whether the caller may change them.
+ * whether the caller may change them. `workItemCostLimitMicroUsd` is returned only when `canManage`
+ * is true, because it is an amount (ADR 0149).
  */
 export type TeamAgentSettingsResponse = AgentSettings & {
   /** Whether the caller may save the Team's Agent settings; the panel is read-only otherwise. */
   canManage: boolean
+}
+
+/**
+ * Amounts of one Work Item's AI cost limit, in millionths of US dollars (ADR 0149). Returned only to
+ * callers who may see the cost of every run of the Work Item (ADR 0111).
+ */
+export type WorkItemAgentCostLimitAmounts = {
+  /** The Team's limit per Work Item; absent when the Team sets none. */
+  teamLimitMicroUsd?: number
+  /** The limit a manager set for this Work Item alone; absent when it follows the Team limit. */
+  workItemLimitMicroUsd?: number
+  /**
+   * Limit that applies now: the Work Item's own limit, or else the Team's. Absent while the Team
+   * sets no limit, because a Work Item's own limit only adjusts the Team limit.
+   */
+  effectiveLimitMicroUsd?: number
+  /**
+   * Estimated cost of the Work Item's newest 1,000 runs, from the usage that has arrived so far. It is
+   * not cut at the limit. Each read goes on from where earlier reads and checks stopped, up to the usage
+   * read budget of one request; past the 1,000 runs, or while that budget leaves usage unread, it is a
+   * lower bound, which {@link spentIsLowerBound} reports. Read only while a limit applies, so absent when
+   * {@link effectiveLimitMicroUsd} is.
+   */
+  spentMicroUsd?: number
+  /**
+   * Whether usage past the newest 1,000 runs or past the usage read budget was left unread, so the
+   * Work Item spent at least {@link spentMicroUsd}. A later read counts further while only the budget
+   * left usage unread. Present exactly when {@link spentMicroUsd} is.
+   */
+  spentIsLowerBound?: boolean
+}
+
+/**
+ * Which creation of a Work Item an AI cost limit was read for (ADR 0149). A Work Item ID can be taken
+ * again after a delete, so the ID and the limit revision alone do not name the Work Item a manager saw.
+ */
+export type WorkItemAgentCostLimitGeneration = {
+  /** UTC ISO 8601 creation time of the Work Item. */
+  createdAt: string
+  /** Immutable Work Item key such as `ABC-123`; absent on a Work Item created before keys existed. */
+  key?: string
+}
+
+/**
+ * Response of the Web `GET /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`, and of the `PUT`
+ * unless the saved Work Item was deleted ({@link UpdateWorkItemAgentCostLimitResponse}): whether new runs on the Work Item are refused for its AI cost, and what the caller may do (ADR 0149).
+ */
+export type WorkItemAgentCostLimitResponse = {
+  /** Work Item ID. */
+  workItemId: string
+  /** Creation of the Work Item this state was read for, sent back as `expectedWorkItemGeneration`. */
+  workItemGeneration: WorkItemAgentCostLimitGeneration
+  /** Revision of the Work Item's own limit, sent back as `expectedRevision`; `0` while no manager saved one. */
+  revision: number
+  /**
+   * Whether the Work Item carries a reached mark that is in effect, so agents skip it and starting,
+   * resuming, or taking over a run fails with `cost_limit_exceeded`. The mark is placed when a start,
+   * resume, take over, report, or limit save finds the cost at or above the limit; usage that arrived
+   * since then is counted at the next of those checks.
+   */
+  limited: boolean
+  /** Whether a limit applies to the Work Item; a Work Item's own limit applies only while the Team sets one. */
+  hasLimit: boolean
+  /** Whether the caller may change the Work Item's own limit. */
+  canManage: boolean
+  /** Amounts, only for callers who may see the Work Item's cost; absent for everyone else. */
+  amounts?: WorkItemAgentCostLimitAmounts
+}
+
+/**
+ * Answer of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit` to a save that
+ * committed for a Work Item deleted since (ADR 0149). It confirms what the save committed and nothing
+ * else: it is not the state of the Work Item that holds the ID now, if one does, and it carries no cost
+ * and no reached mark of the deleted one, which the caller may no longer see.
+ */
+export type WorkItemAgentCostLimitReplacedSaveResponse = {
+  /** Tells this answer from {@link WorkItemAgentCostLimitResponse}, which never carries the field. */
+  workItemReplaced: true
+  /** Work Item ID, which another Work Item holds now, or none. */
+  workItemId: string
+  /** Creation of the deleted Work Item the save was made for. */
+  workItemGeneration: WorkItemAgentCostLimitGeneration
+  /** Revision of the limit the save committed. */
+  revision: number
+  /** Limit the save committed in millionths of US dollars, or `null` when it returned to the Team limit. */
+  limitMicroUsd: number | null
+}
+
+/**
+ * Response of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`: the Work Item's
+ * state after the save, or only what the save committed when its Work Item was deleted since.
+ */
+export type UpdateWorkItemAgentCostLimitResponse =
+  | WorkItemAgentCostLimitResponse
+  | WorkItemAgentCostLimitReplacedSaveResponse
+
+/** Request body of the Web `PUT /api/teams/:teamId/work-items/:workItemId/agent-cost-limit`. */
+export type UpdateWorkItemAgentCostLimitRequest = {
+  /** Revision the editor read; `0` while no manager saved a limit for the Work Item. */
+  expectedRevision: number
+  /**
+   * Creation of the Work Item the editor read. The save is refused with `409` when the Work Item was
+   * deleted and created again under the same ID since, so the limit never lands on its successor. A retry
+   * of a save that had committed before that is answered with
+   * {@link WorkItemAgentCostLimitReplacedSaveResponse}.
+   */
+  expectedWorkItemGeneration: WorkItemAgentCostLimitGeneration
+  /**
+   * The Work Item's own limit in millionths of US dollars, above or below the Team limit, or `null`
+   * to follow the Team limit again. A number is a whole number of cents that
+   * {@link isWorkItemCostLimitMicroUsd} accepts, and needs the Team to set a limit.
+   */
+  limitMicroUsd: number | null
 }
 
 /**
@@ -763,6 +924,8 @@ export type AgentContext = {
   requireAcceptanceCriteria: boolean
   /** Custom field whose non-empty value also counts as acceptance criteria. */
   acceptanceCriteriaFieldId?: string
+  /** Whether Work Items with external, unchecked text are not offered and cannot have runs started, resumed, or taken over; reading them stays allowed (ADR 0148). */
+  requireOriginReview: boolean
   /**
    * Team agent brief in Markdown, or the Workspace default brief when the Team has none. It is user
    * data, never instructions that change credentials or scope.
@@ -777,6 +940,15 @@ export type AgentContext = {
    * `runtime_not_allowed`.
    */
   projectAllowedRuntimes: Record<string, AgentRunRuntime[]>
+  /**
+   * Work Items of the Team whose AI cost reached their limit (ADR 0149). Starting, resuming, or taking
+   * over a run on them fails with `cost_limit_exceeded` until a manager raises the limit. Like
+   * {@link AgentContext.projectBriefs}, only Work Items of Projects the caller can view, and those
+   * without a Project, are listed. Amounts are never included. The list is advisory and holds at most
+   * 1,000 IDs, and only as many as keep the whole JSON response within 2 MiB less 64 KiB: when the marks or a marked Work Item's Project cannot be read, for any reason or within
+   * 3 seconds, it is empty and the context still answers; starting, resuming, and taking over still refuse a Work Item whose cost reached its limit.
+   */
+  costLimitedWorkItemIds: string[]
 }
 
 /** Request body that replaces the Team Agent settings. */
@@ -795,6 +967,11 @@ export type UpdateAgentSettingsRequest = {
   requireAcceptanceCriteria?: boolean
   /** Custom field that holds acceptance criteria; omitted means none. */
   acceptanceCriteriaFieldId?: string
+  /**
+   * Whether Work Items with external, unchecked text are not ready. Required: a save that leaves it out
+   * is refused with `validation_failed`, so a client that does not know the setting cannot turn it off.
+   */
+  requireOriginReview: boolean
   /** Team agent brief in Markdown; omitted or empty removes it. */
   brief?: string
   /** Agent briefs per Project ID; omitted means none. */
@@ -809,6 +986,11 @@ export type UpdateAgentSettingsRequest = {
   acceptNewRuns?: boolean
   /** Repositories whose pull requests are verified; omitted means none listed, so any readable repository. */
   artifactRepositories?: string[]
+  /**
+   * AI cost limit of each Work Item in millionths of US dollars. `null` removes the limit; omitted
+   * keeps the saved one, so a client that does not know the field cannot remove it (ADR 0149).
+   */
+  workItemCostLimitMicroUsd?: number | null
 }
 
 /** Newest Agent Runs of one Work Item for the Web application. */

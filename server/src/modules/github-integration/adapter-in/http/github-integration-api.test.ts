@@ -4,6 +4,7 @@ import { createApiTestHarness } from '../../../../api/test-support/api-test-harn
 import type { GitHubAppCredentialSource, GitHubAppGateway } from '../../application/ports'
 import { InMemoryGitHubActivityStore } from '../../adapter-out/dynamodb/github-activity-store'
 import { InMemoryGitHubIntegrationStore } from '../../adapter-out/dynamodb/github-integration-store'
+import { GitHubActionsOidcTokenVerifier } from '../../adapter-out/github/github-actions-token-verifier'
 import { GitHubAppHttpGateway } from '../../adapter-out/github/github-app-gateway'
 import { InMemoryGitHubSyncQueue } from '../../adapter-out/sqs/github-sync-queue'
 import { toGitHubActivityRecord } from '../../domain/activity'
@@ -64,6 +65,8 @@ function installGitHub(configured: boolean): {
       store,
       credentials,
       gateway,
+      dispatcher: new GitHubAppHttpGateway(credentials),
+      actionsTokens: new GitHubActionsOidcTokenVerifier(async () => ({ keys: [] })),
       queue,
       activity: { store: activity, gateway: new GitHubAppHttpGateway(credentials) },
     },

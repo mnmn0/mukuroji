@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   isCanonicalWorkItemKey,
   type PublicProjectCharter,
+  type WorkItemOrigin,
   AGENT_RUN_RUNTIMES,
   AGENT_SETTINGS_BRIEF_MAX_BYTES, AGENT_SETTINGS_MAX_PROJECT_BRIEFS, AGENT_SETTINGS_MAX_READY_STATUSES,
   AGENT_SETTINGS_MAX_RESUMABLE_STATUSES, AGENT_RUN_QUESTIONS_MAX_ITEMS, AGENT_RUN_REPORT_ANSWER_READ_MAX_LENGTH,
@@ -49,6 +50,15 @@ export const projectCharterSchema: z.ZodType<PublicProjectCharter> = z.object({
   plannedStartDate: z.iso.date().optional(), plannedEndDate: z.iso.date().optional(),
   tags: z.array(z.string()), repositoryUrls: z.array(z.string()),
 })
+/** Where a task's text came from (ADR 0148); a person's `review` is present once they checked external text. */
+const originSchema: z.ZodType<WorkItemOrigin> = z.union([
+  z.object({ kind: z.literal('member') }),
+  z.object({
+    kind: z.enum(['external-request', 'imported']),
+    channel: z.enum(['form', 'chat', 'email', 'webhook', 'manual-handoff', 'agent-run', 'connector']),
+    review: z.object({ reviewedBy: z.string().min(1), reviewedAt: z.iso.datetime() }).optional(),
+  }),
+])
 /** Validates a Work Item as the Public API returns it. */
 export const taskSchema: z.ZodType<AgentTask> = z.object({
   id: identifier, teamId: identifier, revision: z.number().int().positive(),
@@ -60,6 +70,7 @@ export const taskSchema: z.ZodType<AgentTask> = z.object({
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
   relationIds: z.array(z.string().regex(/^(parent|child|blocks|blockedBy|related|duplicate):.+$/)).max(100),
   customFieldValues: z.record(z.string(), customValue),
+  origin: originSchema.optional(),
 })
 const effortSchema = z.object({
   schemaVersion: z.literal(1), teamId: identifier, workItemId: identifier, revision: z.number().int().positive(),
@@ -76,6 +87,8 @@ const acceptanceCriteriaSchema = z.object({
     id: z.string().regex(/^[0-9a-f]{32}$/u),
     text: z.string().min(1).max(WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH),
     satisfied: z.boolean(),
+    // Who marked a met criterion (ADR 0146); servers older than the marker omit it.
+    satisfiedBy: z.enum(['person', 'agent', 'automation']).optional(),
   })).max(WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT),
 })
 const hierarchySchema = z.object({
@@ -183,11 +196,15 @@ const contextSchema = z.object({
   // Servers older than acceptance criteria omit these.
   requireAcceptanceCriteria: z.boolean().default(false),
   acceptanceCriteriaFieldId: identifier.optional(),
+  requireOriginReview: z.boolean().default(false),
   brief: briefText.optional(),
   projectBriefs: z.record(identifier, briefText).refine((briefs) => Object.keys(briefs).length <= AGENT_SETTINGS_MAX_PROJECT_BRIEFS),
   // Servers older than the Project agent policy omit it, and then every Project allows every runtime.
   // Every Project of the Team may narrow its runtimes, so only the response size bounds the map.
   projectAllowedRuntimes: z.record(identifier, z.array(z.enum(AGENT_RUN_RUNTIMES)).min(1).max(AGENT_RUN_RUNTIMES.length)).default({}),
+  // Servers older than the AI cost limit omit it, and then no task is limited. Like the map above,
+  // only the response size bounds the list.
+  costLimitedWorkItemIds: z.array(identifier).default([]),
 })
 /** Linked Document entry of `GET work-items/{id}/documents`. */
 export const linkedDocumentSchema: z.ZodType<AgentTaskDocument> = z.object({ id: identifier, title: z.string() })
@@ -349,8 +366,10 @@ export function createAgentWorkItemApi(
       }
       return { ...saved, run: scopedRun(saved.run, runId) }
     },
-    /** Reads one run. */
-    async getRun(runId) { return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}`, runSchema), runId) },
+    /** Reads one run, giving the request up once the caller's own bound aborts. */
+    async getRun(runId, signal) {
+      return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}`, runSchema, 'GET', undefined, undefined, undefined, undefined, signal), runId)
+    },
     /** Extends a run lease; heartbeats need no idempotency key. */
     async heartbeat(runId, instanceId) {
       return scopedRun(await request(`agent-runs/${encodeURIComponent(runId)}/heartbeat`, runSchema, 'POST', { instanceId }), runId)
@@ -373,10 +392,20 @@ export function createAgentWorkItemApi(
         resumableStatusIds: context?.resumableStatusIds ?? [],
         requireAcceptanceCriteria: context?.requireAcceptanceCriteria ?? false,
         ...(context?.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: context.acceptanceCriteriaFieldId }),
+        requireOriginReview: context?.requireOriginReview ?? false,
         ...(context?.brief === undefined ? {} : { brief: context.brief }),
         projectBriefs: context?.projectBriefs ?? {},
         projectAllowedRuntimes: context?.projectAllowedRuntimes ?? {},
+        costLimitedWorkItemIds: context?.costLimitedWorkItemIds ?? [],
       }
+    },
+    /** Reads the cost-limited tasks from the agent context alone, within the caller's own bound. */
+    async costLimitedWorkItemIds(signal) {
+      const context = await readAgentContext(signal)
+      if (context !== undefined && context.teamId !== config.teamId) {
+        throw new AgentTaskError('invalid_response', 'The API returned mismatched Agent settings.')
+      }
+      return context?.costLimitedWorkItemIds ?? []
     },
     /** Reads a task's acceptance criteria; a server older than the endpoint has none. */
     async acceptanceCriteria(id) {
@@ -548,11 +577,12 @@ export function createAgentWorkItemApi(
   /**
    * Reads the Ready statuses and briefs.
    *
+   * @param signal - Gives the request up once aborted, for a caller that bounds its own wait for it.
    * @returns The context, or undefined from a server older than the endpoint, which has neither.
    */
-  async function readAgentContext() {
+  async function readAgentContext(signal?: AbortSignal) {
     try {
-      return await request('agent-context', contextSchema)
+      return await request('agent-context', contextSchema, 'GET', undefined, undefined, undefined, undefined, signal)
     } catch (error) {
       if (error instanceof AgentTaskError && error.code === 'not_found') return undefined
       throw error

@@ -34,9 +34,10 @@ import type {
   GitHubOpenPullRequestReadResult,
   GitHubPullRequestActivityRead,
   GitHubPullRequestReadResult,
+  GitHubRepositoryDispatcher,
   GitHubRepositoryReference,
 } from '../../application/ports'
-import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX } from '../../application/ports'
+import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX, type GitHubRepositoryDispatchOptions } from '../../application/ports'
 
 /** One level of a Git tree, keyed by entry name. */
 type TreeLevel = {
@@ -52,6 +53,17 @@ type TreeLevel = {
  * blobs took.
  */
 const GITHUB_TREE_LEVEL_READS_MAX = 5
+
+/**
+ * Creates the error for a dispatch that ran out of time before its POST and sent nothing.
+ *
+ * @returns The retryable error.
+ */
+function createDispatchNotSentError(): GitHubIntegrationError {
+  return new GitHubIntegrationError('unavailable', 'GitHubDispatchNotSent', 'There was no time left to send the repository dispatch.', {
+    retryable: true,
+  })
+}
 
 /** The only host the gateway calls. */
 const GITHUB_API_ORIGIN = 'https://api.github.com'
@@ -114,6 +126,18 @@ const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 /** Pull requests whose branches one GraphQL request reads. */
 const BRANCH_READ_BATCH = 100
 
+/** Most top-level properties GitHub accepts in a `repository_dispatch` client payload. */
+const DISPATCH_PAYLOAD_PROPERTIES_MAX = 10
+
+/**
+ * Statuses with which GitHub refuses a `repository_dispatch`: the App lacks the Contents write
+ * permission (403), the installation no longer reads the repository (404), or the event is invalid (422).
+ */
+const DISPATCH_REJECTED_STATUSES: readonly number[] = [403, 404, 422]
+
+/** How long the read-only permissions learned for an installation are used before learning them again. */
+const READ_PERMISSIONS_RELEARN_MILLISECONDS = 6 * 60 * 60_000
+
 /** Repository ID: a positive decimal integer. */
 const NUMERIC_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
 
@@ -156,9 +180,11 @@ type GitHubResponse = {
  *
  * Requests go only to `https://api.github.com`, refuse redirects, time out after 10 seconds, and
  * read at most 4 MiB. Tokens stay in memory for their lifetime minus five minutes and are never
- * logged.
+ * logged. Read tokens carry every permission of the installation lowered to `read`, so the
+ * Contents write that `repository_dispatch` needs is never in a cached token; each dispatch mints
+ * its own token for that one repository and revokes it after use.
  */
-export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGateway {
+export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGateway, GitHubRepositoryDispatcher {
   /** App credentials. */
   private readonly credentials: GitHubAppCredentialSource
 
@@ -170,6 +196,16 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
 
   /** Installation tokens by installation ID. */
   private readonly tokens = new Map<string, { token: string, expiresAt: number }>()
+  /**
+   * Read-only permissions of installations that can write, learned from an earlier mint, so a
+   * later read token is minted with them directly instead of minting a token that can write first.
+   */
+  private readonly readPermissions = new Map<string, {
+    /** Every permission of the installation, lowered to `read`. */
+    permissions: Record<string, string>
+    /** When they were learned, in epoch milliseconds. */
+    learnedAt: number
+  }>()
 
   /**
    * Creates the gateway.
@@ -413,6 +449,105 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (pull.status !== 200) return null
     requireSameRepository(pull.body, reference)
     return parseGitHubPullRequest(pull.body, reference, syncedAt)
+  }
+
+  /**
+   * Sends one `repository_dispatch` event with the repository's installation token (ADR 0147). The
+   * event goes to the name read for the repository ID just before: after a rename, the stored name
+   * can belong to another repository. A rename between that read and the POST can make the POST
+   * fail, which the caller records as a failed dispatch.
+   *
+   * @param reference - Repository ID and installation; the stored name is not used.
+   * @param eventType - `event_type` the workflow filters on.
+   * @param clientPayload - At most 10 string properties, none of them secret.
+   * @param options - Latest time the POST may start.
+   * @returns `owner/repo` the event went to.
+   */
+  async dispatchRepositoryEvent(
+    reference: GitHubRepositoryReference,
+    eventType: string,
+    clientPayload: Readonly<Record<string, string>>,
+    options: GitHubRepositoryDispatchOptions = {},
+  ): Promise<string> {
+    if (Object.keys(clientPayload).length > DISPATCH_PAYLOAD_PROPERTIES_MAX) {
+      throw new GitHubIntegrationError('invalid-input', 'GitHubDispatchPayloadInvalid', 'The dispatch payload has too many properties.')
+    }
+    // Each step before the POST stops waiting at the deadline, so a slow read cannot use up the
+    // time the caller keeps to record the outcome.
+    const repository = await this.beforeSendDeadline(() => this.readRepositoryName(reference), options.sendBefore)
+    if (repository === null) {
+      throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', 'The installation cannot read the repository to dispatch to.', {
+        retryable: false,
+      })
+    }
+    // The only token that can write: this repository, Contents write, and nothing else.
+    const token = await this.beforeSendDeadline(
+      () => this.mintInstallationToken(reference.installationId, {
+        repository_ids: [Number(reference.repositoryId)],
+        permissions: { contents: 'write', metadata: 'read' },
+      }),
+      options.sendBefore,
+      // A token minted after the deadline is revoked without being used.
+      (late) => { void this.revokeInstallationToken(late.token) },
+    )
+    let response: GitHubResponse
+    try {
+      // Starting the POST later could leave the caller no time to record whether GitHub took it.
+      if (options.sendBefore !== undefined && this.now() > options.sendBefore.getTime()) throw createDispatchNotSentError()
+      response = await this.request(
+        'POST',
+        `${repositoryPath({ ...reference, repository })}/dispatches`,
+        { kind: 'token', token: token.token },
+        DISPATCH_REJECTED_STATUSES,
+        { event_type: eventType, client_payload: clientPayload },
+      )
+    } finally {
+      // Not awaited, so a slow revocation cannot keep the caller from confirming an event GitHub
+      // took. Revoking never throws, and a token left unrevoked expires within the hour.
+      void this.revokeInstallationToken(token.token)
+    }
+    if (DISPATCH_REJECTED_STATUSES.includes(response.status)) {
+      throw new GitHubIntegrationError('unavailable', 'GitHubDispatchRejected', `GitHub refused the repository dispatch (${response.status}).`, {
+        retryable: false,
+      })
+    }
+    if (response.status !== 204) throw unexpected('repository dispatch response')
+    return repository
+  }
+
+  /**
+   * Runs one step before a dispatch's POST, but does not start it once the time the POST may
+   * start has passed, and stops waiting for it at that time.
+   *
+   * @param start - Starts the step.
+   * @param sendBefore - Latest time the POST may start, if any.
+   * @param discard - Releases what the step yields when it finishes after the deadline.
+   * @returns What the step yields.
+   * @throws GitHubIntegrationError `GitHubDispatchNotSent` once the deadline passes first.
+   */
+  private async beforeSendDeadline<T>(
+    start: () => Promise<T>,
+    sendBefore: Date | undefined,
+    discard?: (late: T) => void,
+  ): Promise<T> {
+    if (sendBefore === undefined) return await start()
+    // A step started after the deadline could only mint a token that is never used.
+    if (this.now() > sendBefore.getTime()) throw createDispatchNotSentError()
+    const step = start()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(createDispatchNotSentError()), Math.max(0, sendBefore.getTime() - this.now()))
+    })
+    try {
+      return await Promise.race([step, deadline])
+    } catch (error) {
+      if (error instanceof GitHubIntegrationError && error.code === 'GitHubDispatchNotSent') {
+        void step.then((late) => discard?.(late), () => undefined)
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /**
@@ -927,16 +1062,19 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @returns Status and parsed body.
    */
   private async request(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
-    auth: { kind: 'app', credentials: GitHubAppCredentials } | { kind: 'installation', installationId: string },
+    auth:
+      | { kind: 'app', credentials: GitHubAppCredentials }
+      | { kind: 'installation', installationId: string }
+      | { kind: 'token', token: string },
     allowedStatuses: readonly number[] = [],
     body?: unknown,
     redirect: 'error' | 'manual' = 'error',
   ): Promise<GitHubResponse> {
     const authorization = auth.kind === 'app'
       ? `Bearer ${createGitHubAppJwt(auth.credentials, this.now())}`
-      : `token ${await this.installationToken(auth.installationId)}`
+      : `token ${auth.kind === 'token' ? auth.token : await this.installationToken(auth.installationId)}`
     let response: Response
     try {
       response = await this.fetch(`${GITHUB_API_ORIGIN}${path}`, {
@@ -983,11 +1121,62 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @returns The token.
    */
   private async installationToken(installationId: string): Promise<string> {
-    if (!NUMERIC_ID_PATTERN.test(installationId)) throw unexpected('installation ID')
     const cached = this.tokens.get(installationId)
     if (cached && cached.expiresAt - TOKEN_REFRESH_MARGIN_SECONDS * 1000 > this.now()) return cached.token
+    const minted = await this.mintReadToken(installationId)
+    this.tokens.set(installationId, { token: minted.token, expiresAt: minted.expiresAt })
+    return minted.token
+  }
+
+  /**
+   * Mints a token that can only read. An installation that can write (Contents, for
+   * repository_dispatch) gets a token with every permission lowered to `read`: directly once its
+   * permissions are known, or else after one mint that reveals them, whose token is then revoked.
+   *
+   * @param installationId - Installation.
+   * @returns The read token.
+   */
+  private async mintReadToken(installationId: string): Promise<MintedInstallationToken> {
+    const known = this.readPermissions.get(installationId)
+    // Learned again now and then, so a permission the installation gained is read too.
+    if (known !== undefined && this.now() - known.learnedAt < READ_PERMISSIONS_RELEARN_MILLISECONDS) {
+      try {
+        return await this.mintInstallationToken(installationId, { permissions: known.permissions })
+      } catch (error) {
+        // The installation's permissions may have changed; learn them again from a full mint.
+        if (!(error instanceof GitHubIntegrationError) || error.retryable) throw error
+        this.readPermissions.delete(installationId)
+      }
+    }
+    const granted = await this.mintInstallationToken(installationId, undefined)
+    const readPermissions = toReadOnlyPermissions(granted.permissions)
+    if (readPermissions === undefined) return granted
+    this.readPermissions.set(installationId, { permissions: readPermissions, learnedAt: this.now() })
+    try {
+      return await this.mintInstallationToken(installationId, { permissions: readPermissions })
+    } finally {
+      // Revoked even when the read token could not be minted, and not awaited, so reads do not wait
+      // on it; revoking never throws, and a token left unrevoked expires within the hour.
+      void this.revokeInstallationToken(granted.token)
+    }
+  }
+
+  /**
+   * Mints an installation token, narrowed to some repositories and permissions when asked.
+   *
+   * @param installationId - Installation.
+   * @param scope - `repository_ids` and `permissions` of the token; undefined for the installation's own.
+   * @returns The token, when it expires, and the permissions GitHub granted it.
+   */
+  private async mintInstallationToken(
+    installationId: string,
+    scope: Readonly<Record<string, unknown>> | undefined,
+  ): Promise<MintedInstallationToken> {
+    if (!NUMERIC_ID_PATTERN.test(installationId)) throw unexpected('installation ID')
     const credentials = await this.requireCredentials()
-    const response = await this.request('POST', `/app/installations/${installationId}/access_tokens`, { kind: 'app', credentials })
+    const response = await this.request(
+      'POST', `/app/installations/${installationId}/access_tokens`, { kind: 'app', credentials }, [], scope,
+    )
     const token = isRecord(response.body) ? response.body.token : undefined
     const expiresAt = isRecord(response.body) && typeof response.body.expires_at === 'string'
       ? Date.parse(response.body.expires_at)
@@ -995,8 +1184,24 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (response.status !== 201 || typeof token !== 'string' || token.length === 0 || !Number.isFinite(expiresAt)) {
       throw unexpected('installation token')
     }
-    this.tokens.set(installationId, { token, expiresAt })
-    return token
+    const permissions = isRecord(response.body) && isRecord(response.body.permissions) ? response.body.permissions : {}
+    return { token, expiresAt, permissions }
+  }
+
+  /**
+   * Revokes an installation token that is no longer used. A failure is logged and left to the
+   * token's one-hour expiry.
+   *
+   * @param token - Token to revoke.
+   */
+  private async revokeInstallationToken(token: string): Promise<void> {
+    try {
+      await this.request('DELETE', '/installation/token', { kind: 'token', token }, [401])
+    } catch (error) {
+      console.warn('Revoking a GitHub installation token failed.', {
+        error: error instanceof GitHubIntegrationError ? error.code : 'unknown',
+      })
+    }
   }
 
   /**
@@ -1011,6 +1216,32 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     }
     return credentials
   }
+}
+
+/** An installation token as GitHub minted it. */
+type MintedInstallationToken = {
+  /** The token. */
+  token: string
+  /** Expiry in epoch milliseconds. */
+  expiresAt: number
+  /** Permissions GitHub granted the token, by name. */
+  permissions: Readonly<Record<string, unknown>>
+}
+
+/** Permissions a token can only hold at `write`, which the installation-token API refuses to mint at `read`. */
+const WRITE_ONLY_APP_PERMISSIONS: ReadonlySet<string> = new Set(['workflows', 'profile'])
+
+/**
+ * Lowers every permission an installation token was granted to `read`, leaving out those that
+ * have no read level, so a read token holds none of them.
+ *
+ * @param permissions - Permissions of the token, as GitHub answered them.
+ * @returns The read-only permissions, or undefined when none of them can write.
+ */
+function toReadOnlyPermissions(permissions: Readonly<Record<string, unknown>>): Record<string, string> | undefined {
+  const entries = Object.entries(permissions)
+  if (!entries.some(([, level]) => level === 'write' || level === 'admin')) return undefined
+  return Object.fromEntries(entries.flatMap(([name]) => WRITE_ONLY_APP_PERMISSIONS.has(name) ? [] : [[name, 'read']]))
 }
 
 /**
@@ -1055,12 +1286,13 @@ function isRateLimited(response: Response): boolean {
 }
 
 /**
- * Reads a response body up to {@link RESPONSE_MAX_BYTES}.
+ * Reads a response body up to a byte limit, cancelling the read once it is exceeded.
  *
  * @param response - Response.
+ * @param maxBytes - Largest body accepted; {@link RESPONSE_MAX_BYTES} by default.
  * @returns The text.
  */
-async function readBoundedText(response: Response): Promise<string> {
+export async function readBoundedText(response: Response, maxBytes: number = RESPONSE_MAX_BYTES): Promise<string> {
   if (!response.body) return ''
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -1075,7 +1307,7 @@ async function readBoundedText(response: Response): Promise<string> {
     const { done, value } = chunk
     if (done) break
     size += value.byteLength
-    if (size > RESPONSE_MAX_BYTES) {
+    if (size > maxBytes) {
       await reader.cancel()
       throw new GitHubIntegrationError('unavailable', 'GitHubResponseTooLarge', 'The GitHub response is too large.', { retryable: false })
     }

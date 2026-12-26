@@ -268,6 +268,7 @@ export function CreateIssuePanel({
             schedule,
             workItemTypeId: effectiveWorkItemTypeId,
             workflowStatusId,
+            ...(duplicateDraft?.duplicateOf ? { duplicateOf: duplicateDraft.duplicateOf } : {}),
             ...(carriesContributors && duplicatedContributors.length > 0
               ? { contributorAssignments: duplicatedContributors }
               : {}),

@@ -1,11 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { PUBLIC_API_OPENAPI_DOCUMENT } from '@mukuroji/contracts'
-import {
-  GetCommand,
-  QueryCommand,
-  TransactWriteCommand,
-  UpdateCommand,
-} from '@aws-sdk/lib-dynamodb'
+import { BatchGetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import {
   DynamoDbAgentRunStore,
   type AgentRunDocumentClient,
@@ -49,6 +44,7 @@ function createRun(overrides: Partial<StoredAgentRun> = {}): StoredAgentRun {
       directoryId: 'workspace-1',
       teamId: 'core',
       workItemId: 'task-1',
+      workItemGeneration: { createdAt: '2026-06-08T00:00:00.000Z' },
       assigneeUserId: 'member-1',
       start: readStartAgentRunRequest(startInput),
       credentialId: 'key-1',
@@ -64,11 +60,17 @@ function createRun(overrides: Partial<StoredAgentRun> = {}): StoredAgentRun {
 /**
  * Captures commands and returns queued responses.
  *
- * @param responses - Responses returned in order; a function may throw.
+ * @param responses - Responses returned in order; a function builds its response when the command is
+ * sent, or throws.
  * @returns Fake client and the captured commands.
  */
-function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient['send']>> | (() => never)> = []) {
-  const commands: Array<GetCommand | QueryCommand | UpdateCommand | TransactWriteCommand> = []
+function createClient(
+  responses: Array<
+    | Awaited<ReturnType<AgentRunDocumentClient['send']>>
+    | (() => Awaited<ReturnType<AgentRunDocumentClient['send']>>)
+  > = [],
+) {
+  const commands: Parameters<AgentRunDocumentClient['send']>[0][] = []
   const client: AgentRunDocumentClient = {
     async send(command) {
       commands.push(command)
@@ -78,6 +80,16 @@ function createClient(responses: Array<Awaited<ReturnType<AgentRunDocumentClient
     },
   }
   return { client, commands }
+}
+
+/**
+ * Builds the response of the batch read that re-reads a history page's runs from the base table.
+ *
+ * @param items - Run items the table holds for the keys of the page.
+ * @returns The batch response of the Agent Runs table.
+ */
+function rereadResponse(items: Record<string, unknown>[]) {
+  return { Responses: { AgentRuns: items } }
 }
 
 describe('Agent Run domain', () => {
@@ -171,20 +183,34 @@ describe('Agent Run domain', () => {
     expect(() => readHeartbeatAgentRunRequest({})).toThrow(AgentRunError)
     expect(() => readHeartbeatAgentRunRequest(undefined)).toThrow(AgentRunError)
     expect(readUpdateAgentSettingsRequest({ expectedRevision: 0, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false }))
-      .toEqual({ expectedRevision: 0, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [] })
+      .toEqual({ expectedRevision: 0, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [], keptWorkItemCostLimit: true })
     // The switch is on unless a save turns it off; anything but a boolean is refused.
     expect(readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: false }))
       .toMatchObject({ acceptNewRuns: false })
     expect(() => readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: 'no' }))
       .toThrow(AgentRunError)
+    // The AI cost limit per Work Item is optional; when sent, it is a whole number of cents in micro USD, from 0.01 to 1,000,000 USD.
+    expect(readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd: 5_000_000 }))
+      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+    // An omitted limit keeps the saved one; null removes it.
+    const unlimited = { expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false }
+    expect(readUpdateAgentSettingsRequest(unlimited, 5_000_000)).toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+    expect(readUpdateAgentSettingsRequest({ ...unlimited, workItemCostLimitMicroUsd: null }, 5_000_000))
+      .not.toHaveProperty('workItemCostLimitMicroUsd')
+    expect(readUpdateAgentSettingsRequest({ ...unlimited, workItemCostLimitMicroUsd: 7_000_000 }, 5_000_000))
+      .toMatchObject({ workItemCostLimitMicroUsd: 7_000_000 })
+    for (const workItemCostLimitMicroUsd of [0, -1, 1.5, 5_000_001, '5000000', false, 1_000_000_000_001]) {
+      expect(() => readUpdateAgentSettingsRequest({ expectedRevision: 1, leaseMinutes: 5, allowTakeoverAfterLeaseExpiry: false, workItemCostLimitMicroUsd }))
+        .toThrow(expect.objectContaining({ pointer: '/workItemCostLimitMicroUsd' }))
+    }
     // Ready statuses and briefs are optional; empty briefs are dropped.
     expect(readUpdateAgentSettingsRequest({
       expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
       readyStatusIds: ['ready'], brief: 'Run bun test.', projectBriefs: { web: 'Use Storybook.', cdk: '  ' },
     })).toEqual({
       expectedRevision: 2, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
-      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, brief: 'Run bun test.', projectBriefs: { web: 'Use Storybook.' },
-      fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [],
+      readyStatusIds: ['ready'], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, brief: 'Run bun test.', projectBriefs: { web: 'Use Storybook.' },
+      fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [], keptWorkItemCostLimit: true,
     })
     const base = { expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }
     // A `__proto__` key stays an own entry instead of replacing the prototype.
@@ -464,6 +490,42 @@ describe('DynamoDB Agent Run store', () => {
     await expect(reader.getLatestRunId('workspace-1', 'core', run.workItemId)).rejects.toMatchObject({ category: 'temporarily_unavailable' })
   })
 
+  test('reports a transient failure of a run or newest-run read as retryable, and keeps a stopped read apart', async () => {
+    const run = createRun()
+    /**
+     * Fails like throttled storage.
+     *
+     * @returns Never; always throws.
+     */
+    const throttled = (): never => {
+      throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })
+    }
+    /**
+     * Fails like a request DynamoDB refuses, which no retry can pass.
+     *
+     * @returns Never; always throws.
+     */
+    const refused = (): never => {
+      throw Object.assign(new Error('key is malformed'), { name: 'ValidationException' })
+    }
+    const reader = new DynamoDbAgentRunStore(createClient([throttled, throttled, refused]).client, 'AgentRuns')
+    // A raw SDK failure of these reads reached a caller such as the Work Item AI cost check as a 500;
+    // they now report the retryable failure the table's other reads report (ADR 0149).
+    await expect(reader.getLatestRunId('workspace-1', 'core', run.workItemId)).rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    await expect(reader.getRun('workspace-1', 'core', run.runId)).rejects.toMatchObject({ category: 'temporarily_unavailable' })
+    await expect(reader.getRun('workspace-1', 'core', run.runId)).rejects.toMatchObject({ name: 'ValidationException' })
+
+    // A read the caller's deadline stopped keeps reporting the signal's own reason, before the transient
+    // mapping, so a deadline is never mistaken for retryable storage trouble.
+    const controller = new AbortController()
+    const givenUp = new Error('the check gave the read up')
+    const stopped = new DynamoDbAgentRunStore(createClient([(): never => {
+      controller.abort(givenUp)
+      throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+    }]).client, 'AgentRuns')
+    await expect(stopped.getRun('workspace-1', 'core', run.runId, controller.signal)).rejects.toBe(givenUp)
+  })
+
   test('keeps the run a resume links to and fails closed on a malformed link', async () => {
     const resumed = { ...createRun(), resumedFromRunId: 'run_00000000-0000-4000-8000-0000000000aa' }
     const item = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns').createStartItems(resumed)[0]?.Put?.Item
@@ -518,15 +580,150 @@ describe('DynamoDB Agent Run store', () => {
     await expect(store.listWorkItemRuns('workspace-1', 'core', 'task-2', page.nextCursor, 20)).rejects.toBeInstanceOf(AgentRunError)
   })
 
+  test('reports a Work Item history read that may pass on retry as retryable, and passes other failures on', async () => {
+    /**
+     * Lists the Work Item's runs from a store whose first request fails with the given failure.
+     *
+     * @param failure - Thrown value of the request.
+     * @returns The listing.
+     */
+    const list = (failure: unknown) => new DynamoDbAgentRunStore(createClient([() => { throw failure }]).client, 'AgentRuns')
+      .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
+    await expect(list(Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' })))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    await expect(list(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    const invalid = Object.assign(new Error('bad request'), { name: 'ValidationException' })
+    await expect(list(invalid)).rejects.toBe(invalid)
+    // A run of another Work Item in the index still fails the integrity check, not the storage one.
+    const item = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns').createStartItems(createRun({ workItemId: 'task-2' }))[0]?.Put?.Item
+    if (!item) throw new Error('The start items need a run put.')
+    await expect(new DynamoDbAgentRunStore(createClient([{ Items: [item] }]).client, 'AgentRuns')
+      .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)).rejects.toThrow('Agent Run records are inconsistent.')
+  })
+
   test('re-reads Work Item history from the base table so a just-closed run is not shown as active', async () => {
     const run = createRun()
     const item = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns').createStartItems(run)[0]?.Put?.Item
     if (!item) throw new Error('The start items need a run put.')
     const closed = { ...item, state: 'finished', outcome: 'released', finishedAt: now.toISOString(), finishedBy: 'sato@example.com' }
-    const { client, commands } = createClient([{ Items: [item] }, { Item: closed }])
+    const { client, commands } = createClient([{ Items: [item] }, rereadResponse([closed])])
     const page = await new DynamoDbAgentRunStore(client, 'AgentRuns').listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
     expect(page.runs).toMatchObject([{ runId: run.runId, state: 'finished', outcome: 'released' }])
-    expect(commands[1]?.input).toMatchObject({ ConsistentRead: true, Key: { recordKey: `agent-run#${run.runId}` } })
+    // One batch read covers the whole page, strongly and by key.
+    expect(commands[1]?.input).toMatchObject({
+      RequestItems: { AgentRuns: { ConsistentRead: true, Keys: [{ directoryTeamId: 'workspace-1#team#core', recordKey: `agent-run#${run.runId}` }] } },
+    })
+  })
+
+  test('re-reads a full history page with one batch read, so a long history costs a round trip a page', async () => {
+    const builder = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns')
+    const items = Array.from({ length: 100 }, (_unused, index) => {
+      const item = builder.createStartItems(createRun({
+        runId: `run_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      }))[0]?.Put?.Item
+      if (!item) throw new Error('The start items need a run put.')
+      return item
+    })
+    const { client, commands } = createClient([{ Items: items }, rereadResponse(items)])
+    const page = await new DynamoDbAgentRunStore(client, 'AgentRuns').listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 100)
+    expect(page.runs).toHaveLength(100)
+    // The index query, one batch read of every run of the page, and the newest-run row: three requests
+    // for a page of a hundred runs, not one for every run.
+    expect(commands).toHaveLength(3)
+    const reread = commands[1]
+    if (!(reread instanceof BatchGetCommand)) throw new Error('The page must be re-read in one batch.')
+    // Every key of the page is asked for, strongly: a run the batch was not asked about would not come
+    // back, and the page would then fail its integrity check rather than show the index's stale row.
+    expect(reread.input.RequestItems?.AgentRuns).toEqual({
+      Keys: items.map((item) => ({ directoryTeamId: item.directoryTeamId, recordKey: item.recordKey })),
+      ConsistentRead: true,
+    })
+  })
+
+  /**
+   * Builds the start row items of runs of `task-1` with distinct run IDs.
+   *
+   * @param count - Number of runs.
+   * @returns The run items, in run ID order.
+   */
+  function historyItems(count: number) {
+    const builder = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns')
+    return Array.from({ length: count }, (_unused, index) => {
+      const item = builder.createStartItems(createRun({
+        runId: `run_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      }))[0]?.Put?.Item
+      if (!item) throw new Error('The start items need a run put.')
+      return item
+    })
+  }
+
+  test('reads keys a history batch left unprocessed again, strongly, and keeps the index order', async () => {
+    const items = historyItems(4)
+    const [first, second, third, fourth] = items
+    if (!first || !second || !third || !fourth) throw new Error('Four runs are needed.')
+    const unprocessed = [third, second].map((item) => ({ directoryTeamId: item.directoryTeamId, recordKey: item.recordKey }))
+    const { client, commands } = createClient([
+      { Items: items },
+      { Responses: { AgentRuns: [fourth, first] }, UnprocessedKeys: { AgentRuns: { Keys: unprocessed } } },
+      rereadResponse([second, third]),
+    ])
+    const page = await new DynamoDbAgentRunStore(client, 'AgentRuns').listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
+    expect(page.runs.map((run) => run.runId)).toEqual(items.map((item) => item.runId))
+    const retry = commands[2]
+    if (!(retry instanceof BatchGetCommand)) throw new Error('The unprocessed keys must be read again in a batch.')
+    expect(retry.input.RequestItems?.AgentRuns).toEqual({ Keys: unprocessed, ConsistentRead: true })
+  })
+
+  test('fails a history read as retryable when batch keys stay unprocessed on every attempt', async () => {
+    const items = historyItems(2)
+    const keys = items.map((item) => ({ directoryTeamId: item.directoryTeamId, recordKey: item.recordKey }))
+    const unread = () => ({ UnprocessedKeys: { AgentRuns: { Keys: keys } } })
+    const { client, commands } = createClient([{ Items: items }, unread(), unread(), unread(), unread()])
+    await expect(new DynamoDbAgentRunStore(client, 'AgentRuns').listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable', status: 503 })
+    // The index query and three batch attempts; the fourth unread response is never asked for.
+    expect(commands.filter((command) => command instanceof BatchGetCommand)).toHaveLength(3)
+  })
+
+  test('ends a history re-read at the caller\'s deadline while it waits to ask for unprocessed keys again', async () => {
+    const items = historyItems(2)
+    const keys = items.map((item) => ({ directoryTeamId: item.directoryTeamId, recordKey: item.recordKey }))
+    const controller = new AbortController()
+    const stopped = new Error('read deadline')
+    const { client, commands } = createClient([
+      { Items: items },
+      // The deadline fires while the backoff before the next attempt runs, so the wait, not the next
+      // request, is what the listing is stopped in.
+      () => {
+        setTimeout(() => controller.abort(stopped), 0)
+        return { UnprocessedKeys: { AgentRuns: { Keys: keys } } }
+      },
+      rereadResponse(items),
+    ])
+    await expect(new DynamoDbAgentRunStore(client, 'AgentRuns')
+      .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20, controller.signal))
+      .rejects.toBe(stopped)
+    // The waiting attempt is given up, so the unprocessed keys are never asked for again.
+    expect(commands.filter((command) => command instanceof BatchGetCommand)).toHaveLength(1)
+  })
+
+  test('fails history integrity when the batch has no row for a listed run or a row of another Work Item', async () => {
+    const items = historyItems(2)
+    const [first, second] = items
+    if (!first || !second) throw new Error('Two runs are needed.')
+    /**
+     * Lists the Work Item's runs when the batch read answers with the given run rows.
+     *
+     * @param answered - Run rows the batch read returns.
+     * @returns The listing.
+     */
+    const list = (answered: Record<string, unknown>[]) => new DynamoDbAgentRunStore(
+      createClient([{ Items: items }, rereadResponse(answered)]).client,
+      'AgentRuns',
+    ).listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
+    await expect(list([first])).rejects.toThrow('Agent Run records are inconsistent.')
+    await expect(list([first, { ...second, workItemId: 'task-2' }])).rejects.toThrow('Agent Run records are inconsistent.')
   })
 
   test('puts the strongly read newest run first when the history index has not caught up', async () => {
@@ -540,13 +737,13 @@ describe('DynamoDB Agent Run store', () => {
     const latestItem = latestPut?.Put?.Item
     if (!olderItem || !newerItem || !latestItem) throw new Error('The start items need run and newest-run puts.')
     // The index returns only the older run; the newest-run row names the newer one.
-    const responses = () => [{ Items: [olderItem] }, { Item: olderItem }, { Item: latestItem }, { Item: newerItem }]
+    const responses = () => [{ Items: [olderItem] }, rereadResponse([olderItem]), { Item: latestItem }, { Item: newerItem }]
     const full = await new DynamoDbAgentRunStore(createClient(responses()).client, 'AgentRuns')
       .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
     expect(full.runs.map((run) => [run.runId, run.outcome])).toEqual([[newer.runId, 'failed'], [older.runId, 'paused']])
     expect(full.nextCursor).toBeUndefined()
     // A full page keeps its size and continues after the newest run, so the older one comes next.
-    const { client, commands } = createClient([...responses(), { Items: [olderItem] }, { Item: olderItem }])
+    const { client, commands } = createClient([...responses(), { Items: [olderItem] }, rereadResponse([olderItem])])
     const reader = new DynamoDbAgentRunStore(client, 'AgentRuns')
     const first = await reader.listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 1)
     expect(first.runs.map((run) => run.runId)).toEqual([newer.runId])
@@ -566,12 +763,12 @@ describe('DynamoDB Agent Run store', () => {
     const latestItem = latestPut?.Put?.Item
     if (!earlierItem || !laterItem || !latestItem) throw new Error('The start items need run and newest-run puts.')
     // The index returns only the later run; the newest-run row names the run that started earlier.
-    const responses = () => [{ Items: [laterItem] }, { Item: laterItem }, { Item: latestItem }, { Item: earlierItem }]
+    const responses = () => [{ Items: [laterItem] }, rereadResponse([laterItem]), { Item: latestItem }, { Item: earlierItem }]
     const full = await new DynamoDbAgentRunStore(createClient(responses()).client, 'AgentRuns')
       .listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 20)
     expect(full.runs.map((run) => run.runId)).toEqual([later.runId, earlier.runId])
     // A page of one keeps the index order, and its cursor continues with the earlier run instead of skipping the later one.
-    const { client, commands } = createClient([...responses(), { Items: [earlierItem] }, { Item: earlierItem }])
+    const { client, commands } = createClient([...responses(), { Items: [earlierItem] }, rereadResponse([earlierItem])])
     const reader = new DynamoDbAgentRunStore(client, 'AgentRuns')
     const first = await reader.listWorkItemRuns('workspace-1', 'core', 'task-1', undefined, 1)
     expect(first.runs.map((run) => run.runId)).toEqual([later.runId])
@@ -681,13 +878,16 @@ describe('DynamoDB Agent Run store', () => {
     }
     const old = createClient([{ Item: legacy }])
     expect(await new DynamoDbAgentRunStore(old.client, 'AgentRuns').getSettings('workspace-1', 'core'))
-      .toEqual({ schemaVersion: 1, teamId: 'core', revision: 3, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {}, fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [], updatedAt: now.toISOString(), updatedBy: 'member-1', workspaceDefaultsRevision: 0 })
+      .toEqual({ schemaVersion: 1, teamId: 'core', revision: 3, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, requireOriginReview: false, projectBriefs: {}, fileFailedRunsToTriage: false, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: [], updatedAt: now.toISOString(), updatedBy: 'member-1', workspaceDefaultsRevision: 0 })
     // An explicit null is corrupt rather than absent: it must not lift the Ready gate.
-    for (const corrupt of [{ readyStatusIds: [7] }, { readyStatusIds: null }, { resumableStatusIds: [''] }, { resumableStatusIds: null }, { requireAcceptanceCriteria: 'yes' }, { acceptNewRuns: 'no' }, { acceptNewRuns: null }, { acceptanceCriteriaFieldId: '' }, { brief: '' }, { brief: null }, { projectBriefs: { web: 3 } }, { projectBriefs: [] }, { projectBriefs: null }, { artifactRepositories: ['https://github.com/org/repo'] }, { artifactRepositories: ['Org/Repo'] }, { artifactRepositories: ['org/repo', 'org/repo'] }]) {
+    for (const corrupt of [{ readyStatusIds: [7] }, { readyStatusIds: null }, { resumableStatusIds: [''] }, { resumableStatusIds: null }, { requireAcceptanceCriteria: 'yes' }, { acceptNewRuns: 'no' }, { acceptNewRuns: null }, { acceptanceCriteriaFieldId: '' }, { brief: '' }, { brief: null }, { projectBriefs: { web: 3 } }, { projectBriefs: [] }, { projectBriefs: null }, { artifactRepositories: ['https://github.com/org/repo'] }, { artifactRepositories: ['Org/Repo'] }, { artifactRepositories: ['org/repo', 'org/repo'] }, { workItemCostLimitMicroUsd: 0 }, { workItemCostLimitMicroUsd: 5_000_001 }, { workItemCostLimitMicroUsd: null }]) {
       const client = createClient([{ Item: { ...legacy, ...corrupt } }])
       await expect(new DynamoDbAgentRunStore(client.client, 'AgentRuns').getSettings('workspace-1', 'core'))
         .rejects.toMatchObject({ category: 'temporarily_unavailable' })
     }
+    const limited = createClient([{ Item: { ...legacy, workItemCostLimitMicroUsd: 5_000_000 } }, {}])
+    expect(await new DynamoDbAgentRunStore(limited.client, 'AgentRuns').getSettings('workspace-1', 'core'))
+      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
   })
 
   test('saves settings with revision CAS and reports a lost update as a conflict', async () => {
@@ -703,7 +903,7 @@ describe('DynamoDB Agent Run store', () => {
       })
     }
     const first = createClient([{}])
-    const update = { expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, readyStatusIds: ['ready'], resumableStatusIds: ['doing'], requireAcceptanceCriteria: true, acceptanceCriteriaFieldId: 'acceptance', brief: 'Brief', projectBriefs: { web: 'Web brief' }, fileFailedRunsToTriage: true, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: ['mnmn0/mukuroji'] }
+    const update = { expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true, readyStatusIds: ['ready'], resumableStatusIds: ['doing'], requireAcceptanceCriteria: true, requireOriginReview: false, acceptanceCriteriaFieldId: 'acceptance', brief: 'Brief', projectBriefs: { web: 'Web brief' }, fileFailedRunsToTriage: true, fileStalledRunsToTriage: false, notifyAssigneeOfRunEvents: false, acceptNewRuns: true, artifactRepositories: ['mnmn0/mukuroji'] }
     const saved = await new DynamoDbAgentRunStore(first.client, 'AgentRuns').saveSettings('workspace-1', 'core', update, 'member-1', now, 'key-1', [])
     expect(saved).toMatchObject({ revision: 1, leaseMinutes: 45, updatedBy: 'member-1' })
     const command = first.commands[0]
@@ -723,6 +923,43 @@ describe('DynamoDB Agent Run store', () => {
     const otherValues = createClient([cancelled, { Item: receipt }])
     await expect(new DynamoDbAgentRunStore(otherValues.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, expectedRevision: 3 }, 'member-1', now, 'key-1', []))
       .rejects.toThrow('already used for a different settings save')
+    const otherLimit = createClient([cancelled, { Item: receipt }])
+    await expect(new DynamoDbAgentRunStore(otherLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-1', []))
+      .rejects.toThrow('already used for a different settings save')
+    // The receipt records whether the save omitted the limit, and a retry must match it.
+    expect(receipt).toMatchObject({ workItemCostLimitKept: false })
+    const omittedLimit = createClient([cancelled, { Item: receipt }])
+    await expect(new DynamoDbAgentRunStore(omittedLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, keptWorkItemCostLimit: true }, 'member-1', now, 'key-1', []))
+      .rejects.toThrow('already used for a different settings save')
+    const keptSave = createClient([{}])
+    const kept = { ...update, keptWorkItemCostLimit: true, workItemCostLimitMicroUsd: 5_000_000 }
+    await new DynamoDbAgentRunStore(keptSave.client, 'AgentRuns').saveSettings('workspace-1', 'core', kept, 'member-1', now, 'key-3', [])
+    const keptCommand = keptSave.commands[0]
+    if (!(keptCommand instanceof TransactWriteCommand)) throw new Error('The save must be a transaction.')
+    const keptReceipt = keptCommand.input.TransactItems?.[1]?.Put?.Item
+    expect(keptReceipt).toMatchObject({ workItemCostLimitKept: true })
+    expect(keptCommand.input.TransactItems?.[0]?.Put?.Item).not.toHaveProperty('workItemCostLimitKept')
+    const keptReplay = createClient([cancelled, { Item: keptReceipt }])
+    expect(await new DynamoDbAgentRunStore(keptReplay.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...kept, workItemCostLimitMicroUsd: 9_000_000 }, 'member-1', now, 'key-3', []))
+      .toMatchObject({ workItemCostLimitMicroUsd: 5_000_000 })
+    const sentLimit = createClient([cancelled, { Item: keptReceipt }])
+    await expect(new DynamoDbAgentRunStore(sentLimit.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-3', []))
+      .rejects.toThrow('already used for a different settings save')
+    // A receipt saved before the limit existed has neither the flag nor a limit, and counts as a save
+    // that omitted the limit: the replay answers what that save committed, not the limit set since.
+    const omittedNames = new Set(['workItemCostLimitKept', 'workItemCostLimitMicroUsd'])
+    const oldReceipt = Object.fromEntries(Object.entries(keptReceipt ?? {}).filter(([name]) => !omittedNames.has(name)))
+    const oldReplay = createClient([cancelled, { Item: oldReceipt }])
+    expect(await new DynamoDbAgentRunStore(oldReplay.client, 'AgentRuns').saveSettings('workspace-1', 'core', kept, 'member-1', now, 'key-3', []))
+      .not.toHaveProperty('workItemCostLimitMicroUsd')
+    const oldSent = createClient([cancelled, { Item: oldReceipt }])
+    await expect(new DynamoDbAgentRunStore(oldSent.client, 'AgentRuns').saveSettings('workspace-1', 'core', { ...update, workItemCostLimitMicroUsd: 5_000_000 }, 'member-1', now, 'key-3', []))
+      .rejects.toThrow('already used for a different settings save')
+    for (const corrupt of ['yes', null]) {
+      const corruptFlag = createClient([cancelled, { Item: { ...keptReceipt, workItemCostLimitKept: corrupt } }])
+      await expect(new DynamoDbAgentRunStore(corruptFlag.client, 'AgentRuns').saveSettings('workspace-1', 'core', kept, 'member-1', now, 'key-3', []))
+        .rejects.toThrow('Agent Run records are inconsistent')
+    }
     const lostUpdate = createClient([cancelled, {}])
     await expect(new DynamoDbAgentRunStore(lostUpdate.client, 'AgentRuns').saveSettings('workspace-1', 'core', update, 'member-1', now, 'key-2', []))
       .rejects.toMatchObject({ category: 'conflict', pointer: '/expectedRevision' })
@@ -845,5 +1082,20 @@ describe('in-memory Agent Run store', () => {
     store.applyTransactItems(store.createMutationFenceConditionChecks({
       directoryId: 'workspace-1', teamId: 'core', workItemId: 'task-1', assigneeUserId: 'member-9', instanceIdHash: run.instanceIdHash, now,
     }))
+  })
+
+  test('lets only one of two settings saves at the same revision through, like the revision CAS', async () => {
+    const store = new InMemoryAgentRunStore()
+    const update = readUpdateAgentSettingsRequest({ expectedRevision: 0, leaseMinutes: 45, allowTakeoverAfterLeaseExpiry: true })
+    const saves = await Promise.allSettled([
+      store.saveSettings('workspace-1', 'core', update, 'member-1', now, 'key-1'),
+      store.saveSettings('workspace-1', 'core', { ...update, leaseMinutes: 30 }, 'member-2', now, 'key-2'),
+    ])
+    // The second save read the revision the first had already raised, so it loses as it would against
+    // the conditional update of the DynamoDB store.
+    expect(saves.filter((save) => save.status === 'fulfilled')).toHaveLength(1)
+    expect(saves.filter((save) => save.status === 'rejected').map((save) => save.reason))
+      .toMatchObject([{ category: 'conflict', pointer: '/expectedRevision' }])
+    expect(await store.getSettings('workspace-1', 'core')).toMatchObject({ revision: 1 })
   })
 })

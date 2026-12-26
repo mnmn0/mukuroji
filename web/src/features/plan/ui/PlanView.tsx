@@ -1,14 +1,25 @@
 import type {
+  BulkOperation,
   CanonicalWorkItem,
   WorkItemScheduleChangePreview,
   WorkItemScheduleOperation,
   WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
+import {
+  createBulkItemIdentity,
+  updateBulkItemSelection,
+  type BulkOperationSelection,
+} from '../../../bulk-operations/model/bulkOperation'
+import type { PlanBulkHandlers } from '../mutations/usePlanBulkEdit'
+import { PlanOutputButtons, type PlanViewUnsettled } from './PlanOutputButtons'
+import { BulkOperationToolbar, type BulkOperationProjectOption } from '../../../bulk-operations/ui/BulkOperationToolbar'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { resolveWorkItemAssignee } from '../../../work-items/model/workItemDisplay'
 import {
   countDaysBetween,
+  createPlanScopeKey,
+  isPlanRowEditable,
   placePlanBar,
   planScopeKinds,
   resolvePlanWindow,
@@ -19,6 +30,7 @@ import {
   type PlanRowsState,
   type PlanScopeKind,
 } from '../model/planRows'
+import { releaseFinishedPlanBulkSelection, type PlanBulkSelection } from '../model/planBulkSelection'
 import {
   applyPlanBarDraft,
   canResizePlanBar,
@@ -31,6 +43,7 @@ import {
 import { TeamIssuesApiError } from '../../../issues/api/errors'
 import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutations/usePlanScheduleChange'
 import { planLayouts, type PlanLayout } from '../model/planCalendar'
+import { fillPlanText } from '../model/planExport'
 import { PlanCalendar } from './PlanCalendar'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
@@ -43,6 +56,24 @@ export type PlanProjectOption = {
   id: string
   /** Project name. */
   name: string
+}
+
+/** Bulk changes to the selected lines of the plan: status, priority, assignee, Project, or archive. */
+export type PlanBulkEdit = {
+  /** Workspace the bulk requests are scoped to. */
+  workspaceId: string
+  /** Preview, apply, retry, and undo of a bulk operation. */
+  handlers: PlanBulkHandlers
+  /** Projects the selected lines can be moved to; none hides the move. */
+  projectOptions: readonly BulkOperationProjectOption[]
+  /** Reports whether an apply whose answer never arrived is kept, so the page can guard leaving it. */
+  onUnconfirmedApplyChange?: (unconfirmed: boolean) => void
+  /**
+   * Whether the viewer may change Work Items now; defaults to `true`. A page keeps the bulk edit
+   * with `false` while an apply's answer is unknown and the viewer has lost the right to edit, so
+   * the request is still there to send again once the right comes back.
+   */
+  writable?: boolean
 }
 
 /** Props of {@link PlanView}. */
@@ -61,6 +92,8 @@ export type PlanViewProps = {
   includeCompleted: boolean
   /** Changes whether completed Work Items stay in the plan. */
   onIncludeCompletedChange: (includeCompleted: boolean) => void
+  /** Whether "Include completed" waits for the saved view to be read, as the filters do. */
+  includeCompletedDisabled?: boolean
   /** Opens one Work Item. */
   onOpenWorkItem: (workItem: CanonicalWorkItem) => void
   /** Starts a new Work Item in the scope; without it the create button is hidden. */
@@ -72,12 +105,38 @@ export type PlanViewProps = {
    * bars are drawn only.
    */
   scheduleChange?: PlanScheduleChange
+  /**
+   * Selects lines with a checkbox and changes them together, with a server preview first; without
+   * it the lines have no checkbox.
+   */
+  bulkEdit?: PlanBulkEdit
   /** Whether the plan is drawn on a timeline or on a month calendar; the timeline when omitted. */
   layout?: PlanLayout
   /** Switches the layout; without it the layout switch is hidden. */
   onLayoutChange?: (layout: PlanLayout) => void
   /** Day the Workspace week starts on, for the calendar; Monday when omitted. */
   weekStartDay?: WorkspaceWeekStartDay
+  /** Saved views and filters, shown under the scope switch; none on a plan without views. */
+  viewControls?: ReactNode
+  /**
+   * Why the lines shown are the built-in view standing in for a saved view that could not be
+   * opened, when they are. Exports and printing wait for the saved view, so nothing leaves with
+   * lines it would hide.
+   */
+  viewUnsettled?: PlanViewUnsettled
+  /**
+   * Name of the view the lines come from, printed and drawn into the image title and given to the
+   * table files, so a reader can tell a filtered plan from the whole one; the built-in plan's name
+   * when omitted.
+   */
+  viewName?: string
+  /** Whether the view's filters were changed on the screen and not saved, which the output says. */
+  viewChanged?: boolean
+  /**
+   * Removes the view's filters; given while some filter is set, so an empty plan says that the
+   * filters hide its tasks and offers to clear them.
+   */
+  onClearFilters?: () => void
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
   today: string
   /** Translation function for the current locale. */
@@ -102,13 +161,20 @@ export function PlanView({
   plan,
   includeCompleted,
   onIncludeCompletedChange,
+  includeCompletedDisabled = false,
   onOpenWorkItem,
   onCreate,
   describeWorkItem,
   scheduleChange,
+  bulkEdit,
   layout = 'timeline',
   onLayoutChange,
   weekStartDay = 1,
+  viewControls,
+  viewUnsettled,
+  viewName,
+  viewChanged = false,
+  onClearFilters,
   today,
   t,
 }: PlanViewProps) {
@@ -135,8 +201,12 @@ export function PlanView({
    */
   const focusAfterReview = useRef<{ rowKey: string; keepWhileReloading: boolean; operation: WorkItemScheduleOperation } | undefined>(undefined)
   const reviewing = pending !== undefined
-  const scopeKey = scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
+  const scopeKey = createPlanScopeKey(scope)
   const [editedScopeKey, setEditedScopeKey] = useState(scopeKey)
+  const [bulkSelection, setBulkSelection] = useState<PlanBulkSelection>({ scopeVisit: 0, items: [] })
+  const selectedItems = bulkSelection.items
+  /** Last result reported for each bulk operation, so a retry or undo releases only what it changed. */
+  const reportedBulkOperations = useRef(new Map<string, BulkOperation>())
 
   // A change belongs to the scope it was made in: switching the scope drops it, so a late preview
   // of the old scope can never be confirmed in the new one.
@@ -144,12 +214,48 @@ export function PlanView({
     setEditedScopeKey(scopeKey)
     setDraft(undefined)
     setPending(undefined)
+    setBulkSelection((current) => ({ scopeVisit: current.scopeVisit + 1, items: [] }))
   }
 
   // A change is made against the dates the bar had when it began: if a reload brings another
-  // version of the Work Item, the change is dropped rather than moved onto the new dates.
-  if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision)) {
+  // version of the Work Item, the change is dropped rather than moved onto the new dates. It is
+  // dropped the same way when a reload makes the line read-only for the viewer.
+  if (draft && !plan.rows.some((row) => `${row.workItem.teamId}:${row.workItem.id}` === draft.rowKey && row.workItem.revision === draft.revision && isPlanRowEditable(row))) {
     setDraft(undefined)
+  }
+
+  // A change under review on a line that a reload made read-only cannot be saved any more, so the
+  // review says why instead of offering to confirm it. A change already sent is left alone: it may
+  // have been saved, and sending it again is how its result is read once the viewer may again.
+  if (pending && !isSentScheduleChange(pending.status) && pending.status !== 'forbidden' && plan.rows.some((row) =>
+    row.workItem.teamId === pending.row.workItem.teamId && row.workItem.id === pending.row.workItem.id && !isPlanRowEditable(row))) {
+    setPending({ ...pending, status: 'forbidden' })
+  }
+
+  // A selected line keeps the revision it had when it was selected, so a change someone else made
+  // since then is reported as a conflict instead of being overwritten. Lines that left the plan are
+  // not sent.
+  // Read-only lines cannot be selected, so selecting every shown line leaves them out.
+  const visibleBulkItems = useMemo(() => plan.rows.filter(isPlanRowEditable).map(createPlanBulkSelection), [plan.rows])
+  const selectedBulkItems = useMemo(() => {
+    const shown = new Set(visibleBulkItems.map((item) => item.selectionKey))
+    return selectedItems.filter((item) => shown.has(item.selectionKey))
+  }, [selectedItems, visibleBulkItems])
+  const selectedKeys = useMemo(() => new Set(selectedItems.map((item) => item.selectionKey)), [selectedItems])
+  const bulkWritable = bulkEdit?.writable ?? true
+  const bulkSelectable = Boolean(bulkEdit) && bulkWritable && layout === 'timeline'
+
+  /**
+   * Selects or clears lines for a bulk change.
+   *
+   * @param keys - Selection keys of the lines.
+   * @param selected - Whether they become selected.
+   */
+  const changeBulkSelection = (keys: string[], selected: boolean) => {
+    setBulkSelection((current) => ({
+      scopeVisit: current.scopeVisit,
+      items: updateBulkItemSelection([...current.items], visibleBulkItems, keys, selected),
+    }))
   }
 
   // Focus moves into the review when it opens.
@@ -214,7 +320,7 @@ export function PlanView({
 
   /** Applies the previewed change. */
   const confirmPending = () => {
-    if (!scheduleChange || pending?.status !== 'ready' && pending?.status !== 'save-error') return
+    if (!scheduleChange || pending?.status !== 'ready' && pending?.status !== 'save-error' && pending?.status !== 'save-forbidden') return
     const { preview } = pending
     if (!preview) return
     const change: PendingScheduleChange = { ...pending, status: 'saving' }
@@ -228,7 +334,12 @@ export function PlanView({
         setPending((current) => current === change ? undefined : current)
       },
       (error: unknown) => setPending((current) => current === change
-        ? { ...change, status: error instanceof PlanSchedulePreviewStaleError ? 'stale' : 'save-error' }
+        ? {
+            ...change,
+            status: error instanceof PlanSchedulePreviewStaleError
+              ? 'stale'
+              : error instanceof TeamIssuesApiError && error.status === 403 ? 'save-forbidden' : 'save-error',
+          }
         : current),
     )
   }
@@ -242,12 +353,21 @@ export function PlanView({
     else if (selectedProjectId) onScopeChange({ kind: 'project', teamId, projectId: selectedProjectId })
   }
 
+  // A saved view is named as one, so a reader can tell it from the built-in plan even when it was
+  // given the built-in plan's name.
+  const shownViewName = viewName === undefined ? t('plan.views.builtIn') : fillPlanText(t('plan.export.savedView'), { view: viewName })
+  const outputViewName = viewChanged ? fillPlanText(t('plan.export.viewChanged'), { view: shownViewName }) : shownViewName
+
   return (
-    <section className="grid gap-3" data-testid="plan" ref={sectionRef}>
+    <section className="grid gap-3" data-print-root="plan" data-testid="plan" ref={sectionRef}>
+      {/* The title names where the paper came from, so only the plan's own print, which waits for
+          the view and for schedule changes, carries it; a browser print of the page gets none. */}
+      {viewUnsettled ? null : <p className="hidden text-sm font-semibold" data-print-only="" data-testid="plan-print-title">{fillPlanText(t('plan.export.title'), { view: outputViewName, date: today })}</p>}
       <div className="flex flex-wrap items-center gap-3">
         {onScopeChange ? (
           <div
             aria-label={t('plan.scope.label')}
+            data-print-hidden=""
             className="inline-flex overflow-hidden rounded-[7px] border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)]"
             role="group"
           >
@@ -271,7 +391,7 @@ export function PlanView({
           </div>
         ) : null}
         {onScopeChange && scope.kind === 'project' ? (
-          <label className="flex items-center gap-2 text-sm" htmlFor={projectSelectId}>
+          <label className="flex items-center gap-2 text-sm" data-print-hidden="" htmlFor={projectSelectId}>
             <span className="sr-only">{t('plan.project.label')}</span>
             <select
               className="workbench-input min-h-[44px] px-2 text-sm"
@@ -289,6 +409,7 @@ export function PlanView({
         {onLayoutChange ? (
           <div
             aria-label={t('plan.layout.label')}
+            data-print-hidden=""
             className="inline-flex overflow-hidden rounded-[7px] border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)]"
             role="group"
           >
@@ -310,10 +431,11 @@ export function PlanView({
             ))}
           </div>
         ) : null}
-        <label className="flex min-h-[44px] items-center gap-2 text-sm">
+        <label className="flex min-h-[44px] items-center gap-2 text-sm" data-print-hidden="">
           <input
             checked={includeCompleted}
             data-testid="plan-include-completed"
+            disabled={includeCompletedDisabled}
             onChange={(event) => onIncludeCompletedChange(event.target.checked)}
             type="checkbox"
           />
@@ -323,6 +445,7 @@ export function PlanView({
         {onCreate ? (
           <button
             className="workbench-button-primary min-h-[44px] px-4 text-sm font-semibold"
+            data-print-hidden=""
             data-testid="plan-create"
             onClick={onCreate}
             type="button"
@@ -331,13 +454,14 @@ export function PlanView({
           </button>
         ) : null}
       </div>
+      {viewControls ? <div data-print-hidden="">{viewControls}</div> : null}
       {onScopeChange && projects.length === 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-no-projects">{t('plan.noProjects')}</p>
       ) : null}
       {plan.failedProjectCount > 0 ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-project-records-unavailable" role="status">
           <span>{t('plan.projectRecordsUnavailable').replace('{count}', String(plan.failedProjectCount))}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-print-hidden="" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -345,7 +469,7 @@ export function PlanView({
       {plan.hierarchyUnavailable ? (
         <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-hierarchy-unavailable" role="status">
           <span>{t('plan.hierarchyUnavailable')}</span>
-          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void plan.retry()} type="button">
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-print-hidden="" onClick={() => void plan.retry()} type="button">
             {t('plan.retry')}
           </button>
         </div>
@@ -363,12 +487,56 @@ export function PlanView({
         />
       ) : null}
       {layout === 'timeline' && scheduleChange && plan.rows.some((row) => row.planned) ? (
-        <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
+        <p className="text-app-meta text-[var(--workbench-muted)] max-[980px]:hidden" data-print-hidden="" data-testid="plan-edit-hint">{t('plan.edit.hint')}</p>
       ) : null}
       {plan.annotationsLoading && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-annotations-loading" role="status">
           {t('plan.annotationsLoading')}
         </p>
+      ) : null}
+      {/*
+        Output waits for the WBS numbers, baselines and pending changes, so no file leaves them out,
+        and an image is drawn on the period of the current lines rather than the scale kept while
+        a bar is being changed.
+      */}
+      {layout === 'timeline' && !plan.isLoading && !plan.annotationsLoading && !plan.error && plan.rows.length > 0 ? (
+        <PlanOutputButtons changing={changing} viewName={outputViewName} {...(viewUnsettled ? { viewUnsettled } : {})} incomplete={plan.shownIncomplete} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
+      ) : null}
+      {/*
+        The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope
+        changes, so a sent change keeps its result, retry and undo; the calendar only hides it, as
+        its lines have no checkboxes. A preview of the old scope cannot be applied, as the new
+        scope starts with no lines selected and only lines on the plan are sent.
+      */}
+      {bulkEdit ? (
+        <div className={layout === 'timeline' ? undefined : 'hidden'} data-print-hidden="" data-testid="plan-bulk-toolbar">
+        <BulkOperationToolbar
+          onApply={bulkEdit.handlers.apply}
+          // Apply, retry, resume and undo all report here. The visit is the one this toolbar was
+          // drawn in, so a late completion from a scope the user has left, even one they have
+          // since come back to, does not touch the selection made after it.
+          onOperationComplete={(operation) => {
+            const previous = reportedBulkOperations.current.get(operation.id)
+            reportedBulkOperations.current.set(operation.id, operation)
+            setBulkSelection((current) => releaseFinishedPlanBulkSelection(current, bulkSelection.scopeVisit, operation, previous))
+          }}
+          onPreview={bulkEdit.handlers.preview}
+          onRetry={bulkEdit.handlers.retry}
+          onUndo={bulkEdit.handlers.undo}
+          onVisibleSelectionChange={changeBulkSelection}
+          projectOptions={[...bulkEdit.projectOptions]}
+          // A schedule change under review owns the Work Items' revisions until it closes, so no bulk
+          // change is sent meanwhile, not even from a preview opened before the review.
+          keepUnconfirmedApply
+          onUnconfirmedApplyChange={bulkEdit.onUnconfirmedApplyChange}
+          onBeforeMutation={() => !reviewing && bulkWritable}
+          readOnly={reviewing || !bulkWritable}
+          selectedItems={selectedBulkItems}
+          t={t}
+          visibleItems={visibleBulkItems}
+          workspaceId={bulkEdit.workspaceId}
+        />
+        </div>
       ) : null}
       {plan.error ? (
         <div
@@ -384,9 +552,14 @@ export function PlanView({
       ) : plan.isLoading ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-loading" role="status">{t('plan.loading')}</p>
       ) : plan.rows.length === 0 ? (
-        <p className="workbench-panel px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
-          {t('plan.empty')}
-        </p>
+        <div className="workbench-panel flex flex-wrap items-center gap-2 px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
+          <span>{t(onClearFilters ? 'plan.emptyFiltered' : 'plan.empty')}</span>
+          {onClearFilters ? (
+            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-testid="plan-empty-clear-filters" onClick={onClearFilters} type="button">
+              {t('plan.filters.clear')}
+            </button>
+          ) : null}
+        </div>
       ) : layout === 'calendar' ? (
         <PlanCalendar
           key={scopeKey}
@@ -400,11 +573,11 @@ export function PlanView({
           weekStartDay={weekStartDay}
         />
       ) : (
-        <div className="workbench-panel overflow-x-auto">
+        <div className="workbench-panel overflow-x-auto" data-print-overflow="">
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
             aria-hidden="true"
-            className="grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] px-3 py-2 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden"
+            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14 print:ps-3' : 'ps-3'}`}
           >
             <span>{t('plan.column.wbs')}</span>
             <span>{t('plan.column.title')}</span>
@@ -415,13 +588,30 @@ export function PlanView({
           <ul className="min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows">
             {plan.rows.map((row) => {
               const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
-              const editable = Boolean(scheduleChange && row.planned && !pending)
+              const writable = isPlanRowEditable(row)
+              const editable = Boolean(scheduleChange && row.planned && !pending && writable)
               return (
                 // The scope is part of the key, so a drag begun in another scope never carries over.
-                <li className="border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
+                <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
+                  {bulkSelectable && !writable ? <span className="w-11 shrink-0" data-print-hidden="" /> : null}
+                  {bulkSelectable && writable ? (
+                    <label className="flex w-11 shrink-0 cursor-pointer items-center justify-center" data-print-hidden="">
+                      <input
+                        aria-label={`${t('bulk.selectItem')}: ${row.workItem.title}`}
+                        checked={selectedKeys.has(createBulkItemIdentity(row.workItem.teamId, row.workItem.id))}
+                        className="h-4 w-4"
+                        data-testid="plan-row-select"
+                        disabled={reviewing}
+                        onChange={(event) => changeBulkSelection([createBulkItemIdentity(row.workItem.teamId, row.workItem.id)], event.target.checked)}
+                        type="checkbox"
+                      />
+                    </label>
+                  ) : null}
+                  <div className="min-w-0 flex-1">
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
+                    readOnly={!writable}
                     row={row}
                     t={t}
                     today={today}
@@ -434,6 +624,7 @@ export function PlanView({
                       },
                     } : {})}
                   />
+                  </div>
                 </li>
               )
             })}
@@ -442,6 +633,22 @@ export function PlanView({
       )}
     </section>
   )
+}
+
+/**
+ * Describes one plan line for the bulk toolbar.
+ *
+ * @param row - Plan line.
+ * @returns The line's bulk target at the revision shown.
+ */
+function createPlanBulkSelection(row: PlanRow): BulkOperationSelection {
+  return {
+    expectedRevision: row.workItem.revision,
+    label: row.workItem.title,
+    selectionKey: createBulkItemIdentity(row.workItem.teamId, row.workItem.id),
+    teamId: row.workItem.teamId,
+    workItemId: row.workItem.id,
+  }
 }
 
 /** Bar editing of one plan line. */
@@ -454,6 +661,19 @@ type PlanBarEdit = {
   onCommit: (draft: PlanBarDraft) => void
 }
 
+/** Where a reviewed schedule change is; see {@link PendingScheduleChange.status}. */
+type PendingScheduleChangeStatus = 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'save-forbidden' | 'stale'
+
+/**
+ * Tells whether a reviewed change has been sent to be saved, so the server may already hold it.
+ *
+ * @param status - Where the change is.
+ * @returns Whether the change was sent.
+ */
+function isSentScheduleChange(status: PendingScheduleChangeStatus): boolean {
+  return status === 'saving' || status === 'save-error' || status === 'save-forbidden'
+}
+
 /** A finished bar change while it is previewed, confirmed, or failed. */
 type PendingScheduleChange = {
   /** Line whose bar was changed. */
@@ -461,11 +681,12 @@ type PendingScheduleChange = {
   /** Schedule operation sent to the server. */
   operation: WorkItemScheduleOperation
   /**
-   * Where the change is: being previewed, ready to confirm, being saved, failed, refused because
-   * the viewer may not change this Work Item, or refused because the Work Items changed after the
-   * preview, which only starting over can fix.
+   * Where the change is: being previewed, ready to confirm, being saved, failed, refused before it
+   * was sent because the viewer may not change this Work Item, refused when it was sent (it may
+   * still have been saved earlier, so it can be sent again), or refused because the Work Items
+   * changed after the preview, which only starting over can fix.
    */
-  status: 'loading' | 'ready' | 'preview-error' | 'forbidden' | 'saving' | 'save-error' | 'stale'
+  status: PendingScheduleChangeStatus
   /** What the server says the change does, once previewed. */
   preview?: WorkItemScheduleChangePreview
   /** Month the calendar showed when the change began, shown again if it is cancelled. */
@@ -519,7 +740,8 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, 
       <div aria-live="polite" role="status">
         {status === 'loading' ? <p>{t('plan.edit.previewLoading')}</p> : null}
         {status === 'preview-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.previewError')}</p> : null}
-        {status === 'forbidden' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-forbidden">{t('plan.edit.forbidden')}</p> : null}
+        {status === 'forbidden' || status === 'save-forbidden' ? <p className="text-[var(--workbench-danger)]" data-testid="plan-schedule-preview-forbidden">{t('plan.edit.forbidden')}</p> : null}
+        {status === 'save-forbidden' ? <p data-testid="plan-schedule-preview-retry">{t('plan.edit.forbiddenRetry')}</p> : null}
         {status === 'saving' ? <p>{t('plan.edit.saving')}</p> : null}
         {status === 'save-error' ? <p className="text-[var(--workbench-danger)]">{t('plan.edit.saveError')}</p> : null}
         {status === 'stale' ? (
@@ -559,7 +781,7 @@ function PlanSchedulePreview({ change, rows, onConfirm, onCancel, reloadFailed, 
         <button
           className="workbench-button-primary min-h-[44px] px-4 font-semibold"
           data-testid="plan-schedule-confirm"
-          disabled={blocked || !preview || status === 'saving' || status === 'loading' || status === 'stale'}
+          disabled={blocked || !preview || status === 'saving' || status === 'loading' || status === 'stale' || status === 'forbidden'}
           onClick={onConfirm}
           type="button"
         >
@@ -606,6 +828,8 @@ type PlanLineProps = {
   onOpen: () => void
   /** Bar editing of the line, when its schedule can be changed. */
   edit?: PlanBarEdit
+  /** Marks a line the viewer may only read, as the list reported it. */
+  readOnly?: boolean
   /** Translation function. */
   t: PlanTranslator
 }
@@ -616,7 +840,7 @@ type PlanLineProps = {
  * @param props - Line, timeline range, and callbacks.
  * @returns The WBS number, title, assignee, dates, and the timeline bars.
  */
-function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLineProps) {
+function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
   // While a bar is being changed, the dates follow it, even past the edge of the timeline.
@@ -647,6 +871,9 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLinePr
           </span>
         </span>
         {context ? <span className="block truncate text-xs text-[var(--workbench-muted)]">{context}</span> : null}
+        {readOnly ? (
+          <span className="block text-xs text-[var(--workbench-muted)]" data-print-hidden="" data-testid="plan-row-read-only">{t('plan.readOnly')}</span>
+        ) : null}
         {row.pendingChanges.length > 0 ? (
           <span className="mt-1 flex flex-wrap gap-1">
             {row.pendingChanges.map((change) => (
@@ -671,7 +898,10 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, t }: PlanLinePr
         {[assignee, dates, delay?.text].filter(Boolean).join(' · ')}
       </span>
     </button>
-      {timeline ? <PlanTrack {...(edit ? { edit } : {})} onOpen={onOpen} row={row} t={t} today={today} timeline={timeline} /> : <span />}
+      {timeline ? (
+        // A line that turns read-only draws its bars afresh, so a drag begun before stops with it.
+        <PlanTrack {...(edit ? { edit } : {})} key={readOnly ? 'read-only' : 'editable'} onOpen={onOpen} row={row} t={t} today={today} timeline={timeline} />
+      ) : <span />}
     </div>
   )
 }

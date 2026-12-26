@@ -1163,6 +1163,7 @@ test('releases the active Agent Run of a Work Item in the same write that archiv
     directoryId: 'user#demo@example.com',
     teamId: 'core-team',
     workItemId: 'onboarding-friction',
+    workItemGeneration: { createdAt: '2026-06-08T00:00:00.000Z' },
     assigneeUserId: 'demo@example.com',
     start: readStartAgentRunRequest({
       expectedRevision: 1,
@@ -2599,6 +2600,8 @@ test('recovers an automation Work Item update only from its deterministic audit 
           auditContext,
         ]: Parameters<TestTeamIssuesClient['updateTeamIssue']>) {
           if (!auditContext) throw new Error('Automation mutation audit context is required.')
+          // A rule's text change drops an earlier check of external text (ADR 0148).
+          expect(input.textSource).toBe('credential')
           const beforeRevision = currentIssue.revision
           const afterRevision = beforeRevision + 1
           currentIssue = {

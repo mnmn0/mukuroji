@@ -20,6 +20,35 @@ export type CreateApiKeyRequest = IdempotentDomainMutationRequest & {
   input: CreateApiKeyInput
   /** Issuance path recorded on the key; omitted means a Workspace key issued by an administrator. */
   issuance?: ApiKeyIssuance
+  /**
+   * Conditions on rows other modules own, checked in the same transaction as the key write: the key
+   * is not written when one fails, and the write fails with `DeveloperPlatformConcurrentMutation`.
+   * The in-memory store does not evaluate them.
+   */
+  externalConditionChecks?: readonly ExternalCredentialConditionCheck[]
+  /**
+   * Correlation ID of the logical mutation the key is issued in, kept on the `api-key.created` audit
+   * event so it can be found with the caller's own events; omitted, the event gets its own.
+   */
+  correlationId?: string
+}
+
+/**
+ * Condition on a row another module owns, checked in the same transaction as a credential write. It
+ * names the row and the condition the owning module built, without the storage SDK's types; the
+ * DynamoDB store turns it into a `ConditionCheck`.
+ */
+export type ExternalCredentialConditionCheck = {
+  /** Table that holds the row. */
+  tableName: string
+  /** Primary key of the row. */
+  key: Readonly<Record<string, string | number>>
+  /** Condition the row must meet. */
+  conditionExpression: string
+  /** Attribute names the condition refers to. */
+  expressionAttributeNames?: Readonly<Record<string, string>>
+  /** Attribute values the condition compares with. */
+  expressionAttributeValues?: Readonly<Record<string, string | number | boolean>>
 }
 
 /** API key creation or rotation result containing the one-time secret. */
@@ -182,10 +211,20 @@ export interface ApiKeyPort {
   ): Promise<AuthenticatedDeveloperCredential>
   /** Reads the Workspace personal credential policy, defaulting to self-issuance enabled. */
   getPersonalCredentialPolicy(workspaceId: string): Promise<PersonalCredentialPolicy>
+  /** Reads the Workspace personal credential policy with the version of its stored row. */
+  readPersonalCredentialPolicySnapshot(workspaceId: string): Promise<PersonalCredentialPolicySnapshot>
   /** Replaces the Workspace personal credential policy. */
   updatePersonalCredentialPolicy(
     request: UpdatePersonalCredentialPolicyRequest,
   ): Promise<PersonalCredentialPolicy>
+}
+
+/** Workspace personal credential policy as read, with the version a later write can check. */
+export type PersonalCredentialPolicySnapshot = {
+  /** Policy; self-issuance is enabled when no row is stored. */
+  policy: PersonalCredentialPolicy
+  /** Version of the stored row; absent when no row is stored. */
+  version?: number
 }
 
 /** Application port for OAuth application and token credentials. */

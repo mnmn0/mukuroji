@@ -134,6 +134,8 @@ describe('audit event type labels', () => {
     expect(formatAuditEventType('auth.sign-in-failed', ja)).toBe('サインインの失敗')
     expect(formatAuditEventType('auth.signed-in', en)).toBe('Sign-in succeeded')
     expect(formatAuditEventType('customer.merged', ja)).toBe('顧客の統合')
+    expect(formatAuditEventType('work-item-cost-limit.updated', ja)).toBe('Work Item の AI 費用の上限の更新')
+    expect(formatAuditEventType('work-item-cost-limit.updated', en)).toBe('Work item AI cost limit updated')
     expect(formatAuditEventType('collection.item-added', en)).toBe('Collection item added')
     expect(formatAuditEventType('workload.profile.updated', ja)).toBe('稼働プロフィールの更新')
     expect(formatAuditEventType('comment.teleported', ja)).toBe('コメント: teleported')

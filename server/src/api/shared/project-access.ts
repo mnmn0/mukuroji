@@ -797,6 +797,25 @@ const DYNAMODB_THROTTLING_ERROR_CODES: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * HTTP status of each error a Work Item create from a Document element can end with (ADR 0151).
+ */
+const documentWorkItemConversionErrorStatuses = new Map<string, 400 | 403 | 404 | 409 | 503>([
+  ['InvalidDocumentWorkItemSource', 400],
+  ['DocumentWorkItemSourceRequiresIdempotencyKey', 400],
+  ['DocumentEditDenied', 403],
+  ['DocumentViewDenied', 403],
+  ['DocumentRelationTargetDenied', 403],
+  ['DocumentNotFound', 404],
+  ['DocumentWorkItemDeleted', 404],
+  ['InvalidDocumentRelationTarget', 409],
+  ['DocumentWorkItemSourceNotFound', 409],
+  ['DocumentWorkItemSourceConverted', 409],
+  ['DocumentAuthorizationChanged', 409],
+  ['DocumentAuthorizationConflict', 409],
+  ['DocumentWorkItemConversionUnreadable', 503],
+])
+
+/**
  * Converts project and Work Item data failures into an HTTP error response.
  *
  * @param c - Hono request context.
@@ -836,10 +855,16 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
       'InvalidWorkItemActualDates',
       'InvalidWorkItemCompletionGateOverride',
       'InvalidWorkItemEffort',
+      'InvalidWorkItemDuplicateSource',
+      'InvalidWorkItemOriginReview',
       'InvalidWorkItemProgress',
     ].includes(error.code)
   ) {
     return c.json({ code: error.code, message: error.message }, 400)
+  }
+
+  if (error.code === 'WorkItemDuplicateSourceNotFound') {
+    return c.json({ code: error.code, message: error.message }, 404)
   }
 
   if (error.code === 'InvalidWorkItemQuery') {
@@ -934,12 +959,17 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
     }, 409)
   }
 
-  if (error.code === 'PlanningRevisionConflict') {
+  if (error.code === 'PlanningRevisionConflict' || error.code === 'WorkItemOriginNotExternal') {
     return c.json({ code: error.code, message: error.message }, 409)
   }
 
   if (error.code === 'IdempotentWorkItemCreateConflict') {
     return c.json({ code: error.code, message: error.message }, 409)
+  }
+
+  const documentConversionStatus = documentWorkItemConversionErrorStatuses.get(error.code)
+  if (documentConversionStatus !== undefined) {
+    return c.json({ code: error.code, message: error.message }, documentConversionStatus)
   }
 
   if (error.code === 'PlanningWorkItemScopeMismatch') {

@@ -105,6 +105,94 @@ export interface GitHubAppGateway {
   ): Promise<GitHubOpenPullRequestReadResult>
 }
 
+/** Limits on sending one `repository_dispatch` event. */
+export type GitHubRepositoryDispatchOptions = {
+  /**
+   * Latest time the POST may start, so the caller keeps time to record whether GitHub took the
+   * event. Past it nothing is sent and a retryable `GitHubDispatchNotSent` error is thrown.
+   */
+  sendBefore?: Date
+}
+
+/** Sends `repository_dispatch` events through the App's installation tokens (ADR 0147). */
+export interface GitHubRepositoryDispatcher {
+  /**
+   * Sends one `repository_dispatch` event, which starts the default branch workflows that listen
+   * for its event type. The App needs the Contents write permission on the repository.
+   *
+   * @param reference - Repository, and the installation whose token sends the event. The event
+   *   goes to the name read for this ID just before sending, never to the stored name; a rename
+   *   between that read and the POST can make the POST fail.
+   * @param eventType - `event_type` the workflow filters on.
+   * @param clientPayload - At most 10 string properties. Anyone who can read the repository's
+   *   Actions runs sees them, so they never carry a secret.
+   * @param options - Latest time the POST may start.
+   * @returns `owner/repo` the event went to: the name read for the repository ID.
+   * @throws GitHubIntegrationError `not-configured` without an App; `unavailable` with code
+   *   `GitHubDispatchRejected` and no retry when GitHub refuses the event (a missing permission or
+   *   a repository ID the installation no longer reads), or retryable for a transient failure.
+   */
+  dispatchRepositoryEvent(
+    reference: GitHubRepositoryReference,
+    eventType: string,
+    clientPayload: Readonly<Record<string, string>>,
+    options?: GitHubRepositoryDispatchOptions,
+  ): Promise<string>
+  /**
+   * Reads the current name of a repository by its ID, without sending anything.
+   *
+   * @param reference - Installation and repository ID.
+   * @returns `owner/repo`, or `null` when the installation cannot read the repository.
+   */
+  readRepositoryName(reference: GitHubRepositoryReference): Promise<string | null>
+}
+
+/** Claims of a GitHub Actions OIDC token whose signature and validity were verified. */
+export type GitHubActionsTokenClaims = {
+  /** GitHub's numeric ID of the repository the workflow runs in (`repository_id`). */
+  repositoryId: string
+  /** `owner/repo` the workflow runs in (`repository`). */
+  repository: string
+  /** Event that started the workflow run (`event_name`). */
+  eventName: string
+  /** Workflow run ID (`run_id`). */
+  runId: string
+  /** GitHub login that started the workflow run (`actor`). */
+  actor: string
+}
+
+/**
+ * Result of verifying a GitHub Actions OIDC token: the claims, or why it was refused. The reason is
+ * for the server log only.
+ */
+export type GitHubActionsTokenVerification =
+  | {
+      /** The token is valid. */
+      valid: true
+      /** Verified claims. */
+      claims: GitHubActionsTokenClaims
+    }
+  | {
+      /** The token is not valid. */
+      valid: false
+      /** Which check refused it. */
+      reason: 'malformed' | 'algorithm' | 'unknown-key' | 'signature' | 'issuer' | 'audience' | 'expired' | 'not-yet-valid' | 'claims'
+    }
+
+/** Verifies the OIDC tokens GitHub Actions issues to workflow runs (ADR 0147). */
+export interface GitHubActionsTokenVerifier {
+  /**
+   * Verifies a token's RS256 signature with GitHub's published keys, its issuer, audience, and
+   * validity period, and reads the claims that identify the workflow run.
+   *
+   * @param token - Compact JWT from the workflow.
+   * @param audience - Audience the workflow must have requested: this deployment's origin.
+   * @returns The claims, or why the token is refused.
+   * @throws GitHubIntegrationError `unavailable` when GitHub's signing keys cannot be read.
+   */
+  verify(token: string, audience: string): Promise<GitHubActionsTokenVerification>
+}
+
 /** Link of a repository to the Team its pull requests belong to. */
 export type GitHubRepositoryLinkRecord = GitHubInstallationRepository & {
   /** Linked Team. */

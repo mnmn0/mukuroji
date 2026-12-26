@@ -21,11 +21,18 @@ deploy する人（Shinji）が1回だけ行います。
 2. **GitHub App を作る**：GitHub の Settings → Developer settings → GitHub Apps → New GitHub App。
    - Homepage URL：アプリの origin
    - Webhook：Active にし、URL は手順 1 の `GitHubAppWebhookUrl`。Secret は 20 文字以上の乱数（例：`openssl rand -hex 32`）
-   - Repository permissions（すべて Read-only）：Pull requests、Issues、Checks、Commit statuses、Contents、Metadata
+   - Repository permissions（すべて Read-only）：Pull requests、Issues、Checks、Commit statuses、Contents、Metadata。
+     Software factory で Work Item を GitHub Actions の coding agent に渡す（[ADR 0147](adr/0147-dispatch-work-items-to-github-actions-agents.md)、
+     [Software factory](software-factory.md#github-actions-の-agent-への受け渡し)）なら、Contents だけを Read and write にします。
+     渡すときに送る `repository_dispatch` に必要な権限で、mukuroji がこの権限で書くのは `repository_dispatch` だけです。
    - Subscribe to events：Pull request、Pull request review、Pull request review comment、Pull request review thread、
      Check run、Check suite、Status、Push、Issues、Issue comment
    - すでに App を作ってある場合は、Issues の権限と Issues・Issue comment の event を足し、install 先の画面で権限の変更を承認します。
      承認するまで issue とコメントは取り込まれません（pull request・レビュー・CI・commit・文書は取り込まれます）。
+   - すでに App を作ってあり、Work Item を GitHub Actions の agent に渡すなら、Contents を Read and write に変えて install 先で承認します。
+     承認するまで、渡す操作は GitHub に拒まれて `502 AgentDispatchGitHubRejected` になります。
+     渡す先の repository には workflow の file と secret も要ります（[coding agent 利用者ガイド](guide/coding-agent.md#github-actions-の-agent-に渡す)、
+     例は [`docs/examples/github-agent-workflow.yml`](examples/github-agent-workflow.yml)）。
    - Where can this GitHub App be installed?：Only on this account
 3. **秘密鍵を作る**：App の画面の「Generate a private key」で PEM をダウンロードします（RSA 鍵）。
 4. **App を install する**：App の「Install App」から、使う repository を選んで install します。
@@ -68,6 +75,12 @@ deploy する人（Shinji）が1回だけ行います。
   レビュー依頼は通知しません。取りこぼした新しい pull request の通知は再送でだけ戻りますが、再送より先に reconcile が
   その pull request を保存していると、同じレビュー依頼は変化にならず通知されません。その場合は GitHub で確かめて
   reviewer に直接知らせてください。
+- `POST /api/integrations/github/agent-token`：Work Item を渡された GitHub Actions の workflow が、Actions の OIDC token
+  （`aud` はアプリの origin）と `{ teamId, dispatchId }` を dispatcher の個人 API key（6 時間）と MCP の設定に 1 回だけ引き換えます
+  （[Software factory](software-factory.md#github-actions-の-agent-への受け渡し)、[ADR 0147](adr/0147-dispatch-work-items-to-github-actions-agents.md)）。
+  署名の鍵は GitHub の JWKS（`https://token.actions.githubusercontent.com/.well-known/jwks`）から読むので、API の Lambda は
+  GitHub へ HTTPS で出られる必要があります。未設定は `404`、Software factory を外した deploy は `503`、token や dispatch が
+  合わなければ一律に `401` です。
 - job は ID だけを持ちます。worker（`GitHubSyncFunction`）は link と installation が一致するときだけ、
   GraphQL で今の状態を読み直し、`syncedAt` が新しいときだけ snapshot を上書きします。
   - pull request 系の event：その番号を読む

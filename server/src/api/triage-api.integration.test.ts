@@ -1132,6 +1132,8 @@ describe('Team Triage API composition', () => {
           triageAcceptance,
         ) {
           expect(triageAcceptance?.entryId).toBe(pendingEntry.id)
+          // A Slack copy is imported text, so agents get it marked untrusted (ADR 0148).
+          expect(triageAcceptance?.origin).toEqual({ kind: 'imported', channel: 'chat' })
           expect(triageAcceptance?.transactItems.length).toBeGreaterThanOrEqual(3)
           expect(input.authorizationConditionChecks?.some((item) =>
             item.ConditionCheck?.TableName === 'DirectoryTable'
@@ -1143,6 +1145,10 @@ describe('Team Triage API composition', () => {
             item.ConditionCheck?.Key?.entryKey === 'PROJECT_MEMBER#refero#demo@example.com'
           )).toBe(true)
           expect(input.customFieldValues).toEqual({ 'request-kind': 'incident' })
+          expect(input.acceptanceCriteria).toEqual([
+            { id: expect.any(String), text: 'Customers can sign in again', satisfied: false },
+            { id: expect.any(String), text: 'The failed sign-ins are explained', satisfied: false },
+          ])
           if (typeof input.idempotentIssueId !== 'string' || !triageAcceptance) {
             throw new Error('Triage acceptance did not supply a deterministic Work Item write.')
           }
@@ -1179,6 +1185,10 @@ describe('Team Triage API composition', () => {
         expectedRevision: 1,
         projectId: 'refero',
         customFieldValues: { 'request-kind': 'incident' },
+        acceptanceCriteria: [
+          { text: ' Customers can sign in again ' },
+          { text: 'The failed sign-ins are explained' },
+        ],
       }),
     }
     const first = await app.request(path, request)

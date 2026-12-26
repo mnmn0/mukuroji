@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AGENT_RUN_PROBLEM_REASONS } from '@mukuroji/contracts'
+import { AGENT_RUN_PROBLEM_REASONS, WORK_ITEM_COMPLETION_GATE_CONDITIONS } from '@mukuroji/contracts'
 import type { AgentPage } from '../../application/work-item-api'
 import { AgentTaskError } from '../../application/work-item-api'
 
@@ -7,7 +7,9 @@ const problemSchema = z.object({
   status: z.number().int(), code: z.string(), retryable: z.boolean(),
   // A workflow rule rejection lists every unmet rule: one actor rule, two built-in fields, and up to
   // 64 custom fields. The 64 KiB body limit still bounds the whole problem.
-  errors: z.array(z.object({ code: z.string(), pointer: z.string().max(300).optional() })).max(100).optional(),
+  errors: z.array(z.object({
+    code: z.string(), pointer: z.string().max(300).optional(), message: z.string().max(1000).optional(),
+  })).max(100).optional(),
 })
 
 /** Field pointers a workflow status can require; only these are forwarded, never remote text. */
@@ -29,6 +31,24 @@ function describeWorkflowRuleProblem(errors: readonly { code: string, pointer?: 
   if (fields.length === 0) return undefined
   return `The target status requires fields that are empty: ${fields.join(', ')}. Fill them with update_task (or ask the user) and change the status again with a new idempotencyKey.`
 }
+/**
+ * Builds safe guidance for a completion the Team's completion Gate rejected. Each unmet condition
+ * is one `gate_not_satisfied` entry whose message starts with the condition ID; only IDs this client
+ * knows are forwarded, never the remote message text.
+ *
+ * @param errors - Problem violations, already bounded by the schema.
+ * @returns Guidance, or `undefined` when no Gate rejection was reported.
+ */
+function describeCompletionGateProblem(errors: readonly { code: string, message?: string }[] | undefined) {
+  const gateErrors = (errors ?? []).filter((error) => error.code === 'gate_not_satisfied')
+  if (gateErrors.length === 0) return undefined
+  const conditions = [...new Set(gateErrors.flatMap((error) => {
+    const id = error.message?.split(':', 1)[0]
+    return WORK_ITEM_COMPLETION_GATE_CONDITIONS.find((condition) => condition === id) ?? []
+  }))]
+  const unmet = conditions.length > 0 ? ` Unmet or unverifiable conditions: ${conditions.join(', ')}.` : ''
+  return `The Team's completion Gate rejected completing this task.${unmet} Tell the user which conditions are unmet instead of retrying, and never try to get around the Gate; read get_task for the current Gate status.`
+}
 /** Safe guidance for Agent Run fence reasons; remote detail text is never forwarded. */
 const reasonMessages: Record<(typeof AGENT_RUN_PROBLEM_REASONS)[number], string> = {
   agent_run_conflict: 'Another agent instance holds this task. Inspect it with get_task and ask the user before continuing; take it over only when the user asks and its run is stalled.',
@@ -39,7 +59,8 @@ const reasonMessages: Record<(typeof AGENT_RUN_PROBLEM_REASONS)[number], string>
   invalid_artifact_url: 'An artifact url is not an https URL without credentials. Nothing was saved; fix the link and report again with a new idempotencyKey.',
   not_resumable: 'This task is not in a status the Team allows agents to resume from (agentSettings.resumableStatusIds in get_configuration). Do not continue it; ask the user.',
   runtime_not_allowed: 'The task\'s Project does not allow your runtime to run agents (projectAllowedRuntimes in get_configuration lists the runtimes it allows). Do not retry and do not change MUKUROJI_MCP_AGENT_RUNTIME; tell the user, who can change the Project\'s agent policy.',
-  not_ready: 'This task is not ready for agents: the Team has stopped accepting new Agent Runs (agentSettings.acceptNewRuns is false in get_configuration), it is not in a Ready status, or the Team requires acceptance criteria and the task has none (check get_task and the agentSettings acceptance criteria field in get_configuration). Do not start it; pick another task with get_next_task or ask the user.',
+  cost_limit_exceeded: 'This task reached its AI cost limit, so no new Agent Run can start on it. Do not retry; tell the user, because a manager can raise the limit. Pick another task with get_next_task.',
+  not_ready: 'This task is not ready for agents: the Team has stopped accepting new Agent Runs (agentSettings.acceptNewRuns is false in get_configuration), it is not in a Ready status, the Team requires acceptance criteria and the task has none (check get_task and the agentSettings acceptance criteria field in get_configuration), or the Team requires a person to check text written outside the Workspace (agentSettings.requireOriginReview is true) and the origin.kind of this task is external-request or imported with no origin.review in get_task (a task a member wrote never needs this check). Do not start it; pick another task with get_next_task or ask the user, who can check the task in the Web app.',
 }
 
 /** Reads a bounded response while always releasing its stream, including on overflow. */
@@ -65,8 +86,22 @@ async function readBody(response: Response, maximumBytes: number): Promise<strin
   return new TextDecoder().decode(bytes)
 }
 
-/** Extracts only allowlisted codes and retry metadata; remote messages and malformed bodies remain private. */
-async function readProblem(response: Response) {
+/** Guidance every request that failed or was given up reports, whichever read of it failed. */
+const TRANSPORT_FAILURE_MESSAGE =
+  'The API request failed or timed out. Retry mutations only with identical arguments and the same idempotencyKey.'
+
+/**
+ * Extracts only allowlisted codes and retry metadata; remote messages and malformed bodies remain private.
+ *
+ * @param response - Error response whose problem body may be read.
+ * @param deadline - Deadline the request was sent under: the caller's own bound and the 15 second
+ *   timeout together. A read it gave up says nothing about the problem, so it is reported as the same
+ *   retryable `transport` failure a given-up request reports, instead of leaving the problem empty and
+ *   letting the bare status answer as a final `conflict` or `forbidden`.
+ * @returns The allowlisted problem, or undefined when the body is missing, malformed, or not a problem.
+ * @throws AgentTaskError retryable `transport` when the deadline gave the body read up.
+ */
+async function readProblem(response: Response, deadline: AbortSignal) {
   if (![400, 403, 409].includes(response.status) || !response.headers.get('content-type')?.includes('application/problem+json')) {
     await response.body?.cancel()
     return undefined
@@ -75,7 +110,7 @@ async function readProblem(response: Response) {
     const parsed = problemSchema.safeParse(JSON.parse(await readBody(response, 64 * 1024)))
     if (!parsed.success || parsed.data.status !== response.status) return undefined
     const reason = AGENT_RUN_PROBLEM_REASONS.find((candidate) => parsed.data.errors?.some((error) => error.code === candidate))
-    const workflowRule = describeWorkflowRuleProblem(parsed.data.errors)
+    const workflowRule = describeWorkflowRuleProblem(parsed.data.errors) ?? describeCompletionGateProblem(parsed.data.errors)
     return {
       idempotencyConflict: response.status === 409 && parsed.data.code === 'idempotency_conflict',
       retryable: parsed.data.retryable,
@@ -83,6 +118,7 @@ async function readProblem(response: Response) {
       ...(workflowRule === undefined ? {} : { workflowRule }),
     }
   } catch {
+    if (deadline.aborted) throw new AgentTaskError('transport', TRANSPORT_FAILURE_MESSAGE, true)
     return undefined
   }
 }
@@ -119,6 +155,8 @@ export type PublicApiConnection = {
  * - `key`: `Idempotency-Key` header value, required by the API for mutations.
  * - `query`: query parameters; `undefined` values are left out.
  * - `maxResponseBytes`: largest response body to read, 2 MiB when omitted.
+ * - `signal`: gives the request up before its own 15 second timeout, for a read whose caller bounds it
+ *   more tightly; a request it stops fails as retryable `transport`, like a timed-out one.
  * Returns the parsed response body, typed by `schema`.
  */
 export type PublicApiRequest = <T>(
@@ -129,6 +167,7 @@ export type PublicApiRequest = <T>(
   key?: string,
   query?: Record<string, string | number | undefined>,
   maxResponseBytes?: number,
+  signal?: AbortSignal,
 ) => Promise<T>
 
 /** Largest successful response body the requester reads by default. */
@@ -155,15 +194,20 @@ export function createPublicApiRequest(
   }
 
   /** Sends a bounded public API request without following credential-bearing redirects. */
-  return async function request<T>(path: string, schema: z.ZodType<T>, method = 'GET', body?: unknown, key?: string, query: Record<string, string | number | undefined> = {}, maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES): Promise<T> {
+  return async function request<T>(path: string, schema: z.ZodType<T>, method = 'GET', body?: unknown, key?: string, query: Record<string, string | number | undefined> = {}, maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES, signal?: AbortSignal): Promise<T> {
     const url = new URL(`/api/v1/${path}`, origin)
     if (config.teamId !== undefined) url.searchParams.set('teamId', config.teamId)
     for (const [name, value] of Object.entries(query)) {
       if (value !== undefined) url.searchParams.set(name, String(value))
     }
+    // The caller's own bound only shortens the request's timeout; it never lengthens it. It is built
+    // once, so the body reads below can tell a read the deadline gave up from one that failed itself.
+    const deadline = signal === undefined
+      ? AbortSignal.timeout(15_000)
+      : AbortSignal.any([signal, AbortSignal.timeout(15_000)])
     try {
       const response = await fetcher(url, {
-        method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+        method, redirect: 'error', signal: deadline,
         headers: {
           Authorization: `Bearer ${config.token}`, Accept: 'application/json',
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -172,7 +216,7 @@ export function createPublicApiRequest(
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       })
       if (!response.ok) {
-        const problem = await readProblem(response)
+        const problem = await readProblem(response, deadline)
         const retry = response.headers.get('Retry-After')
         const retrySeconds = retry && /^\d{1,6}$/.test(retry) ? Number(retry) : undefined
         if (problem?.reason) {
@@ -199,7 +243,7 @@ export function createPublicApiRequest(
     } catch (error) {
       if (error instanceof AgentTaskError) throw error
       if (error instanceof SyntaxError) throw new AgentTaskError('invalid_response', 'The public API returned malformed JSON.')
-      throw new AgentTaskError('transport', 'The API request failed or timed out. Retry mutations only with identical arguments and the same idempotencyKey.', true)
+      throw new AgentTaskError('transport', TRANSPORT_FAILURE_MESSAGE, true)
     }
   }
 }

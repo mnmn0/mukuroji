@@ -23,7 +23,7 @@ package は public にしてあり、login なしで取れます。
 2. GitHub の Actions で **Mirror container images** を開き、**Run workflow** に次を入れて実行する。
    - `source`: `<repository>:<tag>@sha256:<digest>`（tag と digest の両方が要ります）
    - `name`: `ghcr.io/mnmn0/mukuroji/` の下に置く名前（例 `floci`）
-3. 新しい名前の package を初めて作ったときは、package の設定で visibility を public にする
+3. 新しい名前の package を初めて作ったときは、login なしで取れることを確かめる。private なら package の設定で public にする
    （GitHub の自分の Packages → package → Package settings → Change visibility）。
 4. `docker-compose.yml` の `image:` と、この表を新しい tag・digest に変えた PR を出す。
 

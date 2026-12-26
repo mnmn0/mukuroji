@@ -15,7 +15,10 @@ import {
   AGENT_SETTINGS_MAX_READY_STATUSES,
   AGENT_SETTINGS_MAX_RESUMABLE_STATUSES,
   AGENT_SETTINGS_SCHEMA_VERSION,
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD,
+  AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD,
   isArtifactRepositoryPath,
+  isWorkItemCostLimitMicroUsd,
   type AgentRun,
   type AgentRunFinishOutcome,
   type AgentRunOutcome,
@@ -28,6 +31,7 @@ import {
   type WorkspaceAgentDefaults,
 } from '@mukuroji/contracts'
 import { AgentRunError } from './agent-run-error'
+import type { WorkItemGeneration } from './work-item-generation'
 
 /** Persisted Agent Run, including audit-only fields that responses never expose. */
 export type StoredAgentRun = {
@@ -41,6 +45,13 @@ export type StoredAgentRun = {
   teamId: string
   /** Claimed Work Item ID. */
   workItemId: string
+  /**
+   * Creation generation of the Work Item the run claimed (ADR 0149). A Work Item ID is reusable, so this
+   * is what says which Work Item under the ID the run's cost belongs to; the AI cost limit counts only
+   * the runs whose generation is the Work Item's own, instead of comparing start and creation times
+   * stamped by two clocks.
+   */
+  workItemGeneration: WorkItemGeneration
   /** Member responsible for the Work Item when the run started. */
   assigneeUserId: string
   /** Client runtime. */
@@ -293,12 +304,50 @@ function readIdentifier(value: unknown, name: string): string {
  */
 export function readStartAgentRunRequest(value: unknown): ValidatedAgentRunStart {
   if (!isRecord(value)) throw new AgentRunError('validation_failed', 'Agent Run start body is required.')
-  assertKnownFields(value, ['expectedRevision', 'workflowStatusId', 'runtime', 'agentName', 'instanceId'], 'Agent Run start')
+  assertKnownFields(value, ['expectedRevision', 'workflowStatusId', 'runtime', 'agentName', 'instanceId', 'expectedCreatedAt', 'expectedKey'], 'Agent Run start')
+  if ((value.expectedCreatedAt === undefined) !== (value.expectedKey === undefined)) {
+    throw new AgentRunError('validation_failed', 'expectedCreatedAt and expectedKey are given together.', {
+      pointer: value.expectedCreatedAt === undefined ? '/expectedCreatedAt' : '/expectedKey',
+    })
+  }
   return {
     expectedRevision: readRevision(value.expectedRevision, 'expectedRevision', false),
     workflowStatusId: readIdentifier(value.workflowStatusId, 'workflowStatusId'),
     ...readAgentIdentity(value),
+    ...(value.expectedCreatedAt === undefined ? {} : {
+      expectedCreatedAt: readExpectedCreatedAt(value.expectedCreatedAt),
+      expectedKey: readExpectedKey(value.expectedKey),
+    }),
   }
+}
+
+/**
+ * Validates the key a start expects the Work Item to have.
+ *
+ * @param value - Untrusted value.
+ * @returns The key, or null for a Work Item without one.
+ * @throws AgentRunError when it is neither.
+ */
+function readExpectedKey(value: unknown): string | null {
+  if (value === null) return null
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/u.test(value)) {
+    throw new AgentRunError('validation_failed', 'expectedKey must be a Work Item key or null.', { pointer: '/expectedKey' })
+  }
+  return value
+}
+
+/**
+ * Validates the creation time a start expects the Work Item to have.
+ *
+ * @param value - Untrusted value.
+ * @returns The time, as a canonical UTC ISO 8601 string.
+ * @throws AgentRunError when it is not one.
+ */
+function readExpectedCreatedAt(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 32 || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
+    throw new AgentRunError('validation_failed', 'expectedCreatedAt must be a UTC ISO 8601 time.', { pointer: '/expectedCreatedAt' })
+  }
+  return value
 }
 
 /**
@@ -482,6 +531,8 @@ export function createActiveAgentRun(input: {
   teamId: string
   /** Work Item ID. */
   workItemId: string
+  /** Creation generation of the Work Item as the start read it (ADR 0149). */
+  workItemGeneration: WorkItemGeneration
   /** Responsible member. */
   assigneeUserId: string
   /** Runtime, agent name, and instance hash of the agent that starts or takes over the run. */
@@ -508,6 +559,7 @@ export function createActiveAgentRun(input: {
     directoryId: input.directoryId,
     teamId: input.teamId,
     workItemId: input.workItemId,
+    workItemGeneration: input.workItemGeneration,
     assigneeUserId: input.assigneeUserId,
     runtime: input.start.runtime,
     agentName: input.start.agentName,
@@ -603,6 +655,7 @@ export function createDefaultAgentSettings(teamId: string): AgentSettings {
     readyStatusIds: [],
     resumableStatusIds: [],
     requireAcceptanceCriteria: false,
+    requireOriginReview: false,
     projectBriefs: {},
     fileFailedRunsToTriage: false,
     fileStalledRunsToTriage: false,
@@ -735,24 +788,31 @@ function readLeaseAndTakeover(value: Record<string, unknown>): number {
 }
 
 /**
- * Validates an Agent settings update body.
+ * Validates an Agent settings update body. The save replaces the settings, except that an omitted
+ * `workItemCostLimitMicroUsd` keeps the saved limit, so a client that does not know the field cannot
+ * remove it; `null` removes it (ADR 0149).
  *
  * @param value - Untrusted JSON body.
+ * @param savedWorkItemCostLimitMicroUsd - Limit of the saved settings, kept when the body omits the field.
  * @returns Validated update.
  */
-export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSettingsUpdate {
+export function readUpdateAgentSettingsRequest(
+  value: unknown,
+  savedWorkItemCostLimitMicroUsd?: number,
+): ValidatedAgentSettingsUpdate {
   if (!isRecord(value)) throw new AgentRunError('validation_failed', 'Agent settings body is required.')
   assertKnownFields(
     value,
     [
       'expectedRevision', 'leaseMinutes', 'allowTakeoverAfterLeaseExpiry', 'readyStatusIds', 'resumableStatusIds',
-      'requireAcceptanceCriteria', 'acceptanceCriteriaFieldId', 'brief', 'projectBriefs',
+      'requireAcceptanceCriteria', 'acceptanceCriteriaFieldId', 'requireOriginReview', 'brief', 'projectBriefs',
       'fileFailedRunsToTriage', 'fileStalledRunsToTriage', 'notifyAssigneeOfRunEvents', 'acceptNewRuns', 'artifactRepositories',
+      'workItemCostLimitMicroUsd',
     ],
     'Agent settings',
   )
   const leaseMinutes = readLeaseAndTakeover(value)
-  for (const field of ['fileFailedRunsToTriage', 'fileStalledRunsToTriage', 'notifyAssigneeOfRunEvents', 'acceptNewRuns'] as const) {
+  for (const field of ['fileFailedRunsToTriage', 'fileStalledRunsToTriage', 'notifyAssigneeOfRunEvents', 'acceptNewRuns', 'requireOriginReview'] as const) {
     if (value[field] !== undefined && typeof value[field] !== 'boolean') {
       throw new AgentRunError('validation_failed', `${field} must be a boolean.`, { pointer: `/${field}` })
     }
@@ -760,6 +820,20 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
   const acceptanceCriteriaFieldId = value.acceptanceCriteriaFieldId === undefined
     ? undefined
     : readSettingsIdentifier(value.acceptanceCriteriaFieldId, '/acceptanceCriteriaFieldId')
+  if (
+    value.workItemCostLimitMicroUsd !== undefined &&
+    value.workItemCostLimitMicroUsd !== null &&
+    !isWorkItemCostLimitMicroUsd(value.workItemCostLimitMicroUsd)
+  ) {
+    throw new AgentRunError(
+      'validation_failed',
+      `workItemCostLimitMicroUsd must be a multiple of ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} from ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_STEP_MICRO_USD} to ${AGENT_SETTINGS_WORK_ITEM_COST_LIMIT_MAX_MICRO_USD}.`,
+      { pointer: '/workItemCostLimitMicroUsd' },
+    )
+  }
+  const workItemCostLimitMicroUsd = value.workItemCostLimitMicroUsd === undefined
+    ? savedWorkItemCostLimitMicroUsd
+    : value.workItemCostLimitMicroUsd ?? undefined
   const brief = readBrief(value.brief, '/brief')
   const projectBriefs = readProjectBriefs(value.projectBriefs)
   assertAgentSettingsBriefLimits({ brief, projectBriefs })
@@ -771,6 +845,7 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
     resumableStatusIds: readStatusIds(value.resumableStatusIds, 'resumableStatusIds', AGENT_SETTINGS_MAX_RESUMABLE_STATUSES),
     requireAcceptanceCriteria: value.requireAcceptanceCriteria === true,
     ...(acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId }),
+    requireOriginReview: value.requireOriginReview === true,
     ...(brief === undefined ? {} : { brief }),
     projectBriefs,
     fileFailedRunsToTriage: value.fileFailedRunsToTriage === true,
@@ -778,6 +853,8 @@ export function readUpdateAgentSettingsRequest(value: unknown): ValidatedAgentSe
     notifyAssigneeOfRunEvents: value.notifyAssigneeOfRunEvents === true,
     acceptNewRuns: value.acceptNewRuns !== false,
     artifactRepositories: readArtifactRepositories(value.artifactRepositories),
+    ...(workItemCostLimitMicroUsd === undefined ? {} : { workItemCostLimitMicroUsd }),
+    ...(value.workItemCostLimitMicroUsd === undefined ? { keptWorkItemCostLimit: true } : {}),
   }
 }
 
@@ -843,13 +920,17 @@ export function assertAgentSettingsBriefLimits({ brief, projectBriefs }: {
 }
 
 /** Validated settings save: every optional field of the request resolved to its saved value. */
-export type ValidatedAgentSettingsUpdate = UpdateAgentSettingsRequest & {
+export type ValidatedAgentSettingsUpdate = Omit<UpdateAgentSettingsRequest, 'workItemCostLimitMicroUsd'> & {
+  /** AI cost limit of each Work Item in micro USD; absent means no limit. */
+  workItemCostLimitMicroUsd?: number
   /** Status IDs agents may start from. */
   readyStatusIds: string[]
   /** Started status IDs agents may resume from. */
   resumableStatusIds: string[]
   /** Whether only Work Items with acceptance criteria are ready. */
   requireAcceptanceCriteria: boolean
+  /** Whether Work Items with external, unchecked text are not ready. */
+  requireOriginReview: boolean
   /** Non-empty briefs per Project ID. */
   projectBriefs: Record<string, string>
   /** Whether failed runs are filed to Triage. */
@@ -867,6 +948,11 @@ export type ValidatedAgentSettingsUpdate = UpdateAgentSettingsRequest & {
    * a retry is not compared on these briefs.
    */
   keptProjectIds?: string[]
+  /**
+   * Whether the AI cost limit was kept from the saved settings because the save omitted it. A retry
+   * must omit it too, and is then not compared on the limit's value.
+   */
+  keptWorkItemCostLimit?: boolean
 }
 
 /**
@@ -891,11 +977,13 @@ export function createSavedAgentSettings(
     leaseMinutes: update.leaseMinutes,
     acceptNewRuns: update.acceptNewRuns,
     artifactRepositories: [...update.artifactRepositories],
+    ...(update.workItemCostLimitMicroUsd === undefined ? {} : { workItemCostLimitMicroUsd: update.workItemCostLimitMicroUsd }),
     allowTakeoverAfterLeaseExpiry: update.allowTakeoverAfterLeaseExpiry,
     readyStatusIds: [...update.readyStatusIds],
     resumableStatusIds: [...update.resumableStatusIds],
     requireAcceptanceCriteria: update.requireAcceptanceCriteria,
     ...(update.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: update.acceptanceCriteriaFieldId }),
+    requireOriginReview: update.requireOriginReview,
     ...(update.brief === undefined ? {} : { brief: update.brief }),
     projectBriefs: { ...update.projectBriefs },
     fileFailedRunsToTriage: update.fileFailedRunsToTriage,

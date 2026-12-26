@@ -1254,12 +1254,15 @@ export interface PublicAgentRunService {
     idempotency: IdempotencyMutationToken,
   ): Promise<AgentRun>
   /**
-   * Revalidates report permissions before replaying a report receipt.
+   * Revalidates report permissions before replaying a report receipt. While the run is still active,
+   * it also reruns the bounded AI cost limit check that follows a report (ADR 0149), so a mark the first
+   * check could not place is placed on replay; that check never fails the replay.
    * @param credential - Authenticated developer credential.
    * @param teamId - Team ID.
    * @param runId - Run ID.
    * @param instanceIdHash - Hash of the instance ID that started the run.
    * @param assignedProjectId - Project the caller restricts the run's Work Item to, when it sent one.
+   * @param correlationId - Correlation ID of the replayed request, logged with the cost check's warnings.
    * @returns A promise that resolves when the caller still owns the run.
    */
   authorizeReport(
@@ -1268,6 +1271,7 @@ export interface PublicAgentRunService {
     runId: string,
     instanceIdHash: string,
     assignedProjectId?: string,
+    correlationId?: string,
   ): Promise<void>
   /**
    * Saves a structured report and its comment for the caller's own active run.
@@ -1354,9 +1358,11 @@ export interface PublicAgentRunService {
    * Reads the Ready statuses and agent briefs of a Team.
    * @param credential - Authenticated developer credential.
    * @param teamId - Team ID.
+   * @param correlationId - Correlation ID of the request, logged with a warning about the cost-limited
+   * Work Item list.
    * @returns Current values or the defaults, with only Project briefs the caller can view.
    */
-  getContext(credential: AuthenticatedDeveloperCredential, teamId: string): Promise<AgentContext>
+  getContext(credential: AuthenticatedDeveloperCredential, teamId: string, correlationId?: string): Promise<AgentContext>
 }
 
 /** One page of runs from the Agent Run service. */
@@ -2535,7 +2541,9 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
       status: 201,
       body: await agentRuns.report(credential, teamId, runId, reportRequest, context, idempotency, assignedProjectId),
     }), {
-      authorizeReplay: () => agentRuns.authorizeReport(credential, teamId, runId, reportRequest.instanceIdHash, assignedProjectId),
+      authorizeReplay: () => agentRuns.authorizeReport(
+        credential, teamId, runId, reportRequest.instanceIdHash, assignedProjectId, c.req.header('X-Correlation-Id')?.trim(),
+      ),
     })
   })
 
@@ -2579,7 +2587,9 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
   router.get('/v1/agent-context', async (c) => {
     const credential = await authenticatePublicRequest(c, dependencies, ['work-items:read'])
     const agentRuns = requireAgentRunService(dependencies)
-    return c.json(await agentRuns.getContext(credential, readRequiredQuery(c.req.query('teamId'), 'teamId')))
+    return c.json(await agentRuns.getContext(
+      credential, readRequiredQuery(c.req.query('teamId'), 'teamId'), c.req.header('X-Correlation-Id')?.trim(),
+    ))
   })
 
   router.get('/v1/work-items/:workItemId/external-links', async (c) => {
@@ -4681,7 +4691,7 @@ function readPublicAcceptanceCriteria(value: unknown): WorkItemAcceptanceCriteri
   }
   return value.map((entry, index) => {
     const criterion = requireRecord(entry, `acceptanceCriteria[${index}] must be an object.`)
-    assertAllowedFields(criterion, ['id', 'text', 'satisfied'], `acceptanceCriteria[${index}]`)
+    assertAllowedFields(criterion, ['id', 'text', 'satisfied', 'reconfirm'], `acceptanceCriteria[${index}]`)
     if (typeof criterion.text !== 'string') {
       throw new PublicApiServiceError(400, 'validation_failed', `acceptanceCriteria[${index}].text must be a string.`)
     }
@@ -4691,10 +4701,15 @@ function readPublicAcceptanceCriteria(value: unknown): WorkItemAcceptanceCriteri
     if (criterion.satisfied !== undefined && typeof criterion.satisfied !== 'boolean') {
       throw new PublicApiServiceError(400, 'validation_failed', `acceptanceCriteria[${index}].satisfied must be a boolean.`)
     }
+    // The Work Item service checks that a reconfirmed criterion is also marked met.
+    if (criterion.reconfirm !== undefined && criterion.reconfirm !== true) {
+      throw new PublicApiServiceError(400, 'validation_failed', `acceptanceCriteria[${index}].reconfirm must be true.`)
+    }
     return {
       ...(criterion.id === undefined ? {} : { id: criterion.id }),
       text: criterion.text,
       ...(criterion.satisfied === undefined ? {} : { satisfied: criterion.satisfied }),
+      ...(criterion.reconfirm === true ? { reconfirm: true as const } : {}),
     }
   })
 }

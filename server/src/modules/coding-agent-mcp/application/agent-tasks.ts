@@ -1,6 +1,7 @@
 import {
   DEFAULT_WORK_ITEM_TYPE_ID,
   hasWorkItemAcceptanceCriteria,
+  isWorkItemOriginUnreviewed,
   type AgentRunFinishOutcome,
   type AgentRunMutationFence,
   type AgentRunRuntime,
@@ -14,6 +15,7 @@ import {
   type AgentPage,
   type AgentRunRecord,
   type AgentRunReportInput,
+  type AgentRunReportResult,
   type AgentSettingsRecord,
   type AgentTask,
   type AgentTaskAttachment,
@@ -55,8 +57,18 @@ export type AgentTaskScope = {
 /** Summary of a run held by another instance, without identifying that instance. */
 export type OtherAgentRun = Pick<AgentRunRecord, 'runId' | 'workItemId' | 'runtime' | 'agentName' | 'startedAt' | 'leaseExpiresAt' | 'stalled'>
 
+/** Creation of the task an agent was handed, which a start is bound to. */
+export type HandedTaskGeneration = {
+  /** Creation time of the task. */
+  createdAt: string
+  /** Key of the task, or null for a task without one. */
+  key: string | null
+  /** For a read, the Project the task was in when handed (null for none); a task moved since is refused. */
+  projectId?: string | null
+}
+
 /** Why a candidate task was not selected. */
-export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked' | 'runtime_not_allowed'
+export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked' | 'runtime_not_allowed' | 'cost_limit_exceeded'
 
 /**
  * Outcomes of a task's newest run that make a started task a resume candidate: the agent paused it,
@@ -101,6 +113,21 @@ const maximumRunPages = 10
  */
 const claimReadBatchSize = 10
 
+/**
+ * Milliseconds the optional cost limit notice of a report may spend reading, both of its reads together
+ * (ADR 0149). The report itself is already saved when they start, so past this the result goes out
+ * without the notice instead of holding the agent's save confirmation for reads that only add guidance:
+ * a Team with no limit, an older server, or an unrelated read failure would otherwise delay it until each
+ * request ends or hits the public API's own 15 second timeout. The notice is best effort either way, and
+ * the next report or get_next_task reads the limit again.
+ */
+const costLimitNoticeTimeoutMs = 3_000
+
+/** Instruction added to a run's report once the run's task reached its AI cost limit (ADR 0149). */
+const costLimitNotice = 'This task reached its AI cost limit: no new Agent Run can start on it, and this run is not stopped. ' +
+  'Reach a safe stopping point, report a handoff with report_progress (kind handoff), finish this run with finish_run outcome=paused, ' +
+  'and tell the user; a manager can raise the limit.'
+
 /** Report idempotency keys this process remembers with the endpoint they were sent to. */
 const maximumRememberedReportKeys = 100
 
@@ -130,9 +157,10 @@ export type AgentBlockers = {
  * Creates coding-agent use cases over the authenticated public API.
  * @param api - Canonical persistence and authorization boundary.
  * @param scope - Operator-selected assignee and optional project restriction.
+ * @param noticeTimeoutMs - Milliseconds a report's optional cost limit notice may spend reading.
  * @returns Task selection, lifecycle, progress, and status operations.
  */
-export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
+export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope, noticeTimeoutMs = costLimitNoticeTimeoutMs) {
   /**
    * Endpoint each recent report key was sent to, per task. A retry after a lost response must send
    * the same request to replay its receipt, even if a run closed or started in between; a key reused
@@ -141,6 +169,44 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
    * that run again, and a plain message that meets a newer run falls back to the comment endpoint.
    */
   const reportRoutesByKey = new Map<string, ReportRoute>()
+
+  /**
+   * Adds the cost limit notice to a saved run report when the run's task reached its AI cost limit and
+   * the run is still active. A replayed report carries the run as it was when the report was first
+   * saved, so the run is read again before the notice asks to finish it. The report is already saved,
+   * so an API failure while reading the Team's cost-limited tasks or the run leaves the report without
+   * the notice; the next report or get_next_task reads them again.
+   *
+   * Both reads together are bounded by `noticeTimeoutMs`, measured from the first of them: past it they
+   * are given up, which the API port reports as a retryable failure, and the saved report is returned
+   * without the notice. The agent's save is confirmed on time whether or not the limit could be read.
+   * @param saved - Saved or replayed run report.
+   * @returns The report, with `costLimitNotice` when the run's task is cost-limited and the run is active.
+   */
+  async function withCostLimitNotice(saved: AgentRunReportResult): Promise<AgentRunReportResult & { costLimitNotice?: string }> {
+    const lookup = new AbortController()
+    const timer = setTimeout(() => lookup.abort(), noticeTimeoutMs)
+    try {
+      const limited = await api.costLimitedWorkItemIds(lookup.signal).then(
+        (workItemIds) => workItemIds.includes(saved.run.workItemId),
+        (error: unknown) => {
+          if (error instanceof AgentTaskError) return false
+          throw error
+        },
+      )
+      if (!limited) return saved
+      // A replayed report shows the run as it was when first saved, so a run that cannot be read now
+      // gets no notice rather than a stop step that may no longer apply.
+      const current = await api.getRun(saved.run.runId, lookup.signal).catch((error: unknown) => {
+        if (error instanceof AgentTaskError) return undefined
+        throw error
+      })
+      return current?.state === 'active' ? { ...saved, costLimitNotice } : saved
+    } finally {
+      // The lookup ended, so no timer outlives the report.
+      clearTimeout(timer)
+    }
+  }
 
   /**
    * Remembers where a report key was sent, keeping only the most recent keys.
@@ -370,14 +436,31 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
     return { unresolvedCount }
   }
 
-  /** Changes state using the caller's explicit revision, never a silently refreshed revision. */
-  async function transition(id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string): Promise<AgentTask | {
+  /**
+   * Changes state using the caller's explicit revision, never a silently refreshed revision.
+   *
+   * @param id - Task ID.
+   * @param expectedRevision - Revision the caller read.
+   * @param workflowStatusId - Target status.
+   * @param action - Transition.
+   * @param key - Idempotency key.
+   * @param handed - For a start, creation time and key (null without one) of the task the agent was handed.
+   * @returns The task, or the started task and its run.
+   */
+  async function transition(
+    id: string, expectedRevision: number, workflowStatusId: string, action: AgentTransition, key: string,
+    handed?: HandedTaskGeneration,
+  ): Promise<AgentTask | {
     /** Started task. */
     task: AgentTask
     /** Run claimed by this instance. */
     run: AgentRunRecord
   }> {
     const task = await owned(id)
+    // The server checks the key too, in the start transaction.
+    if (handed !== undefined && task.createdAt !== handed.createdAt) {
+      throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not start it.')
+    }
     if (expectedRevision > task.revision) {
       throw new AgentTaskError('conflict', 'The supplied revision has not been observed. Reload the task before choosing a transition.')
     }
@@ -417,6 +500,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
     if (action === 'start') {
       return api.startRun(id, {
         expectedRevision, workflowStatusId, runtime: scope.runtime, agentName: scope.agentName, instanceId: scope.instanceId,
+        ...(handed === undefined ? {} : { expectedCreatedAt: handed.createdAt, expectedKey: handed.key }),
       }, key)
     }
     return api.update(id, { expectedRevision, workflowStatusId }, key, await fenceFor(id))
@@ -441,6 +525,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
           readyStatusIds: agentSettings.readyStatusIds,
           resumableStatusIds: agentSettings.resumableStatusIds,
           requireAcceptanceCriteria: agentSettings.requireAcceptanceCriteria,
+          requireOriginReview: agentSettings.requireOriginReview,
           acceptNewRuns: agentSettings.acceptNewRuns,
           ...(agentSettings.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: agentSettings.acceptanceCriteriaFieldId }),
           // Only the Projects that narrow their runtimes are listed; any other Project allows every runtime.
@@ -468,17 +553,41 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
       const page = await api.list(filters(input), cursor, limit)
       return { ...page, items: page.items.map(inScope) }
     },
-    /** Returns canonical details, acceptance criteria, effort, actual dates, hierarchy, completion Gate, dependency readiness, and the task's active run. */
-    async get(id: string) {
+    /**
+     * Returns canonical details, acceptance criteria, effort, actual dates, hierarchy, completion Gate, dependency readiness, and the task's active run.
+     *
+     * @param id - Task ID.
+     * @param handed - Creation time, key (null without one), and optionally Project (null without one) of the task the agent was handed; another task under the ID, or the task moved to another Project, is refused before its details are read.
+     * @returns The task and its details.
+     */
+    async get(id: string, handed?: HandedTaskGeneration) {
       // Keys are never reused, so the same key before and after the task read means the task read
       // saw that Work Item, even when another one was created under the same ID at the same instant.
       const before = await api.taskKey(id)
-      const scoped = inScope(await api.get(id))
+      /**
+       * Compares a read of the handed task with the Project it was handed in, before the configured
+       * Project scope, so a task moved since fails as conflict rather than out_of_scope.
+       *
+       * @param read - The task as read.
+       * @returns The same read.
+       */
+      const requireHandedProject = (read: AgentTask) => {
+        if (handed?.projectId !== undefined && (read.assignedProjectId ?? null) !== handed.projectId) {
+          throw new AgentTaskError('conflict', 'This task was moved to another Project after it was handed off. Do not work on it.')
+        }
+        return read
+      }
+      const scoped = inScope(requireHandedProject(await api.get(id)))
       const found = await api.taskKey(id)
       if (found?.key !== before?.key || found?.createdAt !== before?.createdAt || (found && found.createdAt !== scoped.createdAt)) {
         throw new AgentTaskError('conflict', 'The task was replaced while it was read. Read it again.', true)
       }
       const task = found?.key === undefined ? scoped : { ...scoped, key: found.key }
+      // A task created again under the handed ID is not the one handed off: none of its text, criteria,
+      // Documents, or files reach the agent.
+      if (handed !== undefined && (task.createdAt !== handed.createdAt || (task.key ?? null) !== handed.key)) {
+        throw new AgentTaskError('conflict', 'This task was created again under the same ID after it was handed off. Do not work on it.')
+      }
       // The claim is read directly, so a run started moments ago or before a restart is found.
       const own = await claimedRun(id, true)
       const holder = own ?? await claimedRun(id, false)
@@ -500,8 +609,13 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         throw new AgentTaskError('conflict', 'The task was replaced while it was read. Read it again.', true)
       }
       // The task may have moved to another Project while its linked Documents, questions, and files were read.
-      if (scope.assignedProjectId !== undefined && ((relatedDocuments?.items.length ?? 0) > 0 || (questions?.items.length ?? 0) > 0 || (attachments?.length ?? 0) > 0)) {
-        inScope(await api.get(id))
+      // A handed task is read again even without details, since a move keeps its key and creation time; a
+      // move there and back also advances its revision, so the details are read again in that case.
+      if (handed?.projectId !== undefined || (scope.assignedProjectId !== undefined && ((relatedDocuments?.items.length ?? 0) > 0 || (questions?.items.length ?? 0) > 0 || (attachments?.length ?? 0) > 0))) {
+        const current = inScope(requireHandedProject(await api.get(id)))
+        if (handed?.projectId !== undefined && current.revision !== scoped.revision) {
+          throw new AgentTaskError('conflict', 'The task changed while it was read. Read it again.', true)
+        }
       }
       return {
         task,
@@ -536,6 +650,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
       // While the Team does not accept new runs, nothing can be started or resumed.
       if (!settings.acceptNewRuns) return { action: 'none', task: null, blockedCount: 0, skipped: [], acceptingNewRuns: false, ...runSummary }
       const resumableStatusIds = new Set(settings.resumableStatusIds)
+      // The server refuses a new run on a task whose AI cost reached its limit (ADR 0149).
+      const costLimited = new Set(settings.costLimitedWorkItemIds)
       const skipped: { taskId: string; reason: SkippedTaskReason }[] = []
       /**
        * Records a skipped task while the report stays within its size limit.
@@ -577,6 +693,9 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         if (!resumableStatusIds.has(task.workflowStatusId)) continue
         // The server would refuse the resume, so a Project that disallows this runtime costs no read.
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
+        // The server refuses a resume until a person checks text written outside the Workspace.
+        if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
+        if (costLimited.has(task.id)) { skip(task.id, 'cost_limit_exceeded'); continue }
         const blockerReads = task.relationIds.filter((relation) => relation.startsWith('blockedBy:')).length
         if (resumeReads + 1 > maximumResumeReads) { skip(task.id, 'resume_unchecked'); break }
         const offer = await rateLimitedAsUndefined(async () => {
@@ -600,6 +719,9 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         // The server rejects a start from any other status, so such tasks are never offered.
         if (readyStatusIds.size > 0 && !readyStatusIds.has(task.workflowStatusId)) { skip(task.id, 'not_ready'); continue }
         if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
+        // The server rejects a start until a person checks text written outside the Workspace.
+        if (settings.requireOriginReview && isWorkItemOriginUnreviewed(task.origin)) { skip(task.id, 'not_ready'); continue }
+        if (costLimited.has(task.id)) { skip(task.id, 'cost_limit_exceeded'); continue }
         if (settings.requireAcceptanceCriteria && !hasWorkItemAcceptanceCriteria(task, settings.acceptanceCriteriaFieldId)) {
           // The custom field is checked first; only then are the canonical criteria read.
           dependencyReads += 1
@@ -659,6 +781,13 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
     async report(id: string, input: AgentRunReportInput, key: string, runId?: string) {
       await owned(id)
       const rememberedKey = JSON.stringify([id, key])
+      /**
+       * Sends the report to a run's report endpoint.
+       * @param target - Run that receives the report.
+       * @returns The saved or replayed report, with the cost limit notice when the task reached its limit.
+       */
+      const reportToRun = async (target: string) =>
+        withCostLimitNotice(await api.reportRun(target, scope.instanceId, input, key, scope.assignedProjectId))
       if (runId !== undefined) {
         const run = await api.getRun(runId)
         if (run.workItemId !== id) {
@@ -668,7 +797,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
           throw new AgentTaskError('out_of_scope', 'This run belongs to a task outside the configured Project.')
         }
         rememberReportRoute(rememberedKey, { runId, implicit: false })
-        return api.reportRun(runId, scope.instanceId, input, key, scope.assignedProjectId)
+        return reportToRun(runId)
       }
       const structured = (input.kind !== undefined && input.kind !== 'progress') ||
         (input.verifications?.length ?? 0) > 0 || (input.artifacts?.length ?? 0) > 0 || input.changedFileCount !== undefined
@@ -688,7 +817,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
        */
       const sendToActiveRun = async (activeRunId: string) => {
         try {
-          return await api.reportRun(activeRunId, scope.instanceId, input, key, scope.assignedProjectId)
+          return await reportToRun(activeRunId)
         } catch (error) {
           if (structured || !(error instanceof AgentTaskError) || error.code !== 'idempotency_conflict' || error.retryable) throw error
           // Remembered first, so a retry after a transient failure of this request comes back here.
@@ -702,7 +831,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         if ('runId' in remembered) {
           return remembered.implicit
             ? sendToActiveRun(remembered.runId)
-            : api.reportRun(remembered.runId, scope.instanceId, input, key, scope.assignedProjectId)
+            : reportToRun(remembered.runId)
         }
         if (structured) throw rejectStructured()
         return { comment: await sendReportComment(id, input, key, remembered.fence) }

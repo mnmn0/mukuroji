@@ -1,5 +1,6 @@
 import {
   deriveWorkItemBaselineEndDelayDays,
+  readWorkspaceWorkItemViewerCanEdit,
   type CanonicalWorkItem,
   type ProjectRaidEntry,
   type ProjectScheduleBaselineEntry,
@@ -39,6 +40,16 @@ export type PlanScope = PlanMineScope | PlanTeamScope | PlanProjectScope
 
 /** Kind of a {@link PlanScope}, which the scope switch shows as one button each. */
 export type PlanScopeKind = PlanScope['kind']
+
+/**
+ * Names a scope by what it covers, so a change made in one scope can be told apart from another.
+ *
+ * @param scope - Scope of the plan.
+ * @returns `mine`, `team:<teamId>`, or `project:<teamId>:<projectId>`.
+ */
+export function createPlanScopeKey(scope: PlanScope): string {
+  return scope.kind === 'mine' ? 'mine' : scope.kind === 'team' ? `team:${scope.teamId}` : `project:${scope.teamId}:${scope.projectId}`
+}
 
 /** Every scope kind, in the order of the scope switch. */
 export const planScopeKinds: readonly PlanScopeKind[] = ['mine', 'team', 'project']
@@ -116,6 +127,11 @@ export type PlanRowsState = {
   failedProjectCount: number
   /** Whether the hierarchy of some Team could not be read; those lines show no WBS number. */
   hierarchyUnavailable: boolean
+  /**
+   * Whether a shown line misses its WBS number, baseline, or pending changes because its Team or
+   * Project could not be read; a failure that only touches lines the view hides leaves it false.
+   */
+  shownIncomplete: boolean
   /** Whether the WBS, baselines, or pending changes are still loading while the lines are shown. */
   annotationsLoading: boolean
   /** Reads the Work Items and their annotations again; settles once the reads are done. */
@@ -458,4 +474,15 @@ export function writePlanScope(searchParams: URLSearchParams, scope: PlanScope):
   else next.set('scope', scope.kind)
   if (scope.kind === 'project') next.set('projectId', scope.projectId)
   return next
+}
+
+/**
+ * Tells whether the caller may change a plan line's Work Item. The Workspace list says so for each
+ * Work Item; a line read without that answer counts as editable and its endpoint decides.
+ *
+ * @param row - Plan line.
+ * @returns False when the server listed the Work Item as read-only.
+ */
+export function isPlanRowEditable(row: PlanRow): boolean {
+  return readWorkspaceWorkItemViewerCanEdit(row.workItem) !== false
 }

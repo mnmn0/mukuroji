@@ -115,6 +115,7 @@ describe('Team intake form submission API', () => {
     }],
     customFieldValues: { severity: 'high' },
     workItemTypeId: 'bug',
+    workflowStatusId: 'ready',
     routingRules: [{ projectId: 'hidden' }],
   }
 
@@ -132,6 +133,7 @@ describe('Team intake form submission API', () => {
       messages: validSubmission.messages,
       customFieldValues: { severity: 'high' },
       workItemTypeId: 'bug',
+      workflowStatusId: 'ready',
     })
   })
 
@@ -140,9 +142,10 @@ describe('Team intake form submission API', () => {
       { ...validSubmission, answers: undefined },
       { ...validSubmission, attachments: [{ ...validSubmission.attachments[0], scanStatus: 'clean' }] },
       { ...validSubmission, messages: [{ ...validSubmission.messages[0], body: 1 }] },
+      { ...validSubmission, workflowStatusId: 7 },
     ])
 
-    for (let index = 0; index < 3; index += 1) {
+    for (let index = 0; index < 4; index += 1) {
       await expect(getTriageFormSubmission('team-1', 'entry-1', 'access-token')).rejects.toMatchObject({
         code: 'InvalidRequestIntakeResponse',
         status: 502,

@@ -335,7 +335,7 @@ Provider未呼び出しが確定した失敗はprovider outcomeを持たない�
 EMFの`refusalReason`はboundedな`content-filter`だけを許可します。Human rejectは別の
 `DecisionRejectedCount`であり、model refusalへ混在させません。
 
-次の表と上の`AiAssistanceObservabilityDlqAlarm`の計10個は、AIを設定したstack（`AiAssistanceConfigured`）にだけ作ります。
+次の表と上の`AiAssistanceObservabilityDlqAlarm`の計11個は、AIを有効にしたstack（condition `AiAssistanceAnyProviderConfigured`。Bedrockか外部provider）にだけ作ります。
 AI未設定のstackにはこれらのalarmがありません。
 
 | Alarm | 条件 | Severity | 解釈 | Content-free evidence |
@@ -346,6 +346,7 @@ AI未設定のstackにはこれらのalarmがありません。
 | `AiAssistanceProviderLatencyAlarm` | p95 `ProviderLatency >= 12,000 ms`、5分 period の2/3 | SEV2 | Provider latencyがgeneration budget付近で持続し、timeoutまたはuser-visible delayのリスクがある | Alarm history、3 periodのp95、bounded `Task` / `Outcome` / `Model`別のcount/latency。Request、prompt、生成本文は保存しない |
 | `AiAssistanceUsageUnavailableAlarm` | `UsageUnavailableCount Sum >= 1` / 5分 | SEV2 | Durable provider attemptにtokenまたはcost accountingがなく、budget/cost evidenceが不完全 | Alarm history、UTC window、bounded `Task` / `Outcome` / `Model`、`usageUnavailableReason`、token/cost fieldの有無。Usageと本文を結び付けるIDは保存しない |
 | `AiAssistanceObservabilityProjectionFailureAlarm` | `ProjectionFailureCount Sum >= 1` / 5分 | SEV2 | 一件以上をpartial-batch failureとして返した。成功responseのためLambda `Errors`には加算されない。Metricは返却件数であり、lowest failed sequence以降を含み得る実retry総record数ではない | Alarm history、UTC window、Lambda request ID、content-free failure logのbounded `category`、`batchItemFailures`件数。Stream recordと`NewImage`は保存しない |
+| `AiAssistanceUsageAccountingFailureAlarm` | `UsageAccountingFailureCount Sum >= 1` / 5分 | SEV2 | 終わったprovider attemptを月次利用量のcounterに足せなかった。月次上限の計算が実際の利用より少なくなる（ADR 0101） | Alarm history、UTC window、metric件数。本文、user / tenant識別子は保存しない |
 | `AiAssistanceObservabilityFunctionErrorAlarm` | Lambda `Errors Sum >= 1` / 5分 | SEV2 | Terminal-row projection invocation全体が失敗し、retry中またはmetric gapへ進む可能性がある | Function名、event-source mapping UUID、UTC window、Lambda request ID、safe error class。Stream recordと`NewImage`は保存しない |
 | `AiAssistanceObservabilityFunctionThrottleAlarm` | Lambda `Throttles Sum >= 1` / 5分 | SEV2 | Projection workerのconcurrency不足またはaccount-level throttleでstream消費が遅延し得る | Function名、event-source mapping UUID、UTC window、throttle count、concurrency metric。Record key/imageは保存しない |
 | `AiAssistanceObservabilityIteratorAgeAlarm` | Lambda `IteratorAge Maximum >= 300,000 ms` / 5分 | SEV2 | 最新処理recordが5分以上遅れ、provider/decision metricの鮮度契約を満たしていない | Function名、event-source mapping UUID、stream ARN、UTC window、maximum iterator age、mappingのenabled state。Record key/imageは保存しない |

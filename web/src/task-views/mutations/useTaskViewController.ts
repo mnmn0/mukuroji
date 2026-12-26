@@ -110,6 +110,15 @@ export type TaskViewController = {
   isDirty: boolean
   /** Whether saved views are loading. */
   isLoading: boolean
+  /** Whether the saved views could not be read, so only the built-in view is offered. */
+  loadFailed: boolean
+  /** Error of the failed saved-view read, for the page's session handling. */
+  loadError?: unknown
+  /**
+   * Whether the shown view stands in for one that could not be opened: the linked view was not found,
+   * or the saved views could not be read, none were read before, and the built-in view was not chosen.
+   */
+  standingIn: boolean
   /** Whether a lifecycle mutation is running. */
   isSaving: boolean
   /** URL, storage, permission, and capability migration notices. */
@@ -121,6 +130,8 @@ export type TaskViewController = {
   ) => Promise<void>
   /** Clears temporary URL overrides while retaining the active base. */
   resetOverrides: () => void
+  /** Reads the saved views again after they could not be read. */
+  retryLoad: () => void
   /** Persists the effective definition as a new saved view. */
   saveAs: (input: TaskViewSaveMutation) => Promise<void>
   /** Selects a saved view or the explicit built-in fallback. */
@@ -597,6 +608,14 @@ export function useTaskViewController(
     ),
     isLoading,
     isSaving,
+    loadFailed: savedViewsError !== undefined,
+    ...(savedViewsError !== undefined ? { loadError: savedViewsError } : {}),
+    standingIn: missingSelectedWarning.length > 0 ||
+      (
+        savedViewsError !== undefined &&
+        savedTaskViewCollection === undefined &&
+        parsedUrl.state.viewId !== BUILT_IN_TASK_VIEW_ID
+      ),
     migrationWarnings,
     patchPreference: async (viewId, patch) => {
       const view = savedViews.find((candidate) => candidate.id === viewId)
@@ -644,6 +663,9 @@ export function useTaskViewController(
       )
     },
     resetOverrides: () => commitUrl(parsedUrl.state.viewId, undefined),
+    retryLoad: () => {
+      void mutate()
+    },
     saveAs: async (draft) => {
       if (
         !input.accessToken ||

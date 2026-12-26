@@ -9,7 +9,7 @@ export type AgentTask = Pick<CanonicalWorkItem,
   'id' | 'key' | 'teamId' | 'revision' | 'title' | 'description' | 'assigneeUserId' |
   'assignedProjectId' | 'workflowStatusId' | 'statusCategory' | 'workItemTypeId' |
   'priority' | 'dueDate' | 'schedule' |
-  'createdAt' | 'updatedAt' | 'relationIds' | 'customFieldValues'>
+  'createdAt' | 'updatedAt' | 'relationIds' | 'customFieldValues' | 'origin'>
 
 /** Bounded public API page; an empty page can still have a continuation. */
 export type AgentPage<T> = {
@@ -65,15 +65,26 @@ export type AgentTaskFilters = {
 /** Agent Run as returned by the public API. */
 export type AgentRunRecord = AgentRun
 
-/** Team Agent settings as returned by the public API, with the Project runtime policies of the Team. */
+/**
+ * Team Agent settings as returned by the public API, with the Project runtime policies of the Team
+ * and its cost-limited Work Items. AI cost amounts never reach the agent.
+ */
 export type AgentSettingsRecord =
-  Omit<AgentSettings, 'fileFailedRunsToTriage' | 'fileStalledRunsToTriage' | 'notifyAssigneeOfRunEvents' | 'artifactRepositories'> & {
+  Omit<
+    AgentSettings,
+    'fileFailedRunsToTriage' | 'fileStalledRunsToTriage' | 'notifyAssigneeOfRunEvents' | 'artifactRepositories' | 'workItemCostLimitMicroUsd'
+  > & {
     /**
      * Runtimes each Project allows, per Project ID the credential can view. A Project that is
      * absent allows every runtime; a listed Project rejects any other runtime with
      * `runtime_not_allowed`.
      */
     projectAllowedRuntimes: Record<string, AgentRunRuntime[]>
+    /**
+     * Tasks whose AI cost reached their limit (ADR 0149); starting, resuming, or taking over a run on
+     * them fails with `cost_limit_exceeded`. Empty from a server older than the limit.
+     */
+    costLimitedWorkItemIds: string[]
   }
 
 /** Input that claims a task for this agent instance. */
@@ -88,10 +99,14 @@ export type AgentRunStartInput = {
   agentName: string
   /** Stable instance identifier of this process. */
   instanceId: string
+  /** Creation time of the task the agent was handed; the start is refused for another Work Item under the same ID. */
+  expectedCreatedAt?: string
+  /** Key of the task the agent was handed, or null for one without a key; given with `expectedCreatedAt`. */
+  expectedKey?: string | null
 }
 
 /** Input that resumes a started task without an active run for this agent instance. */
-export type AgentRunResumeInput = Omit<AgentRunStartInput, 'workflowStatusId'> & {
+export type AgentRunResumeInput = Omit<AgentRunStartInput, 'workflowStatusId' | 'expectedCreatedAt' | 'expectedKey'> & {
   /** Run the agent expects to resume from; the API refuses the resume when a later run exists. */
   expectedPreviousRunId?: string
 }
@@ -249,9 +264,10 @@ export interface AgentWorkItemApi {
   /**
    * Reads one run.
    * @param runId - Run identifier.
+   * @param signal - Gives the read up once aborted, for a caller that bounds its own wait for it.
    * @returns The run.
    */
-  getRun(runId: string): Promise<AgentRunRecord>
+  getRun(runId: string, signal?: AbortSignal): Promise<AgentRunRecord>
   /**
    * Extends a run lease.
    * @param runId - Run identifier.
@@ -273,6 +289,12 @@ export interface AgentWorkItemApi {
    * @returns Current settings or the defaults.
    */
   agentSettings(): Promise<AgentSettingsRecord>
+  /**
+   * Reads only the Team's tasks whose AI cost reached their limit (ADR 0149), without the run settings.
+   * @param signal - Gives the read up once aborted, for a caller that bounds its own wait for it.
+   * @returns Task IDs; empty from a server older than the limit or the agent context.
+   */
+  costLimitedWorkItemIds(signal?: AbortSignal): Promise<string[]>
   /**
    * Reads the acceptance criteria of a task.
    * @param id - Task ID.

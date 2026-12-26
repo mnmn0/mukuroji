@@ -1,4 +1,4 @@
-import type { ProjectRaidEntry, WorkspaceWorkItemListFilter } from '@mukuroji/contracts'
+import type { CanonicalWorkItem, ProjectRaidEntry, WorkspaceWorkItemListFilter } from '@mukuroji/contracts'
 import { useMemo } from 'react'
 import useSWR from 'swr'
 import { useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
@@ -14,17 +14,38 @@ import { useTeamWorkItemHierarchies } from '../../../work-items/queries/useTeamW
 import { createPlanReload } from '../model/planReload'
 import { createPlanProjectKey, createPlanRows, type PlanRowsState, type PlanScope } from '../model/planRows'
 
-/** Baselines and Project log entries of the plan's Projects, and how many Projects failed. */
+/** Baselines and Project log entries of the plan's Projects, and which Projects failed. */
 type PlanProjectRecords = {
   /** Active baseline of each Project whose baseline could be read. */
   baselines: WorkItemBaselineProjectResult[]
   /** Log entries keyed by {@link createPlanProjectKey}. */
   entriesByProject: ReadonlyMap<string, readonly ProjectRaidEntry[]>
-  /** Projects whose baseline or log could not be read. */
-  failedCount: number
+  /**
+   * Keys ({@link createPlanProjectKey}) of the Projects whose baseline or log could not be read. An
+   * array, not a set: SWR compares results by content, and a set would read as unchanged.
+   */
+  failedKeys: readonly string[]
 }
 
 const emptyEntries: ReadonlyMap<string, readonly ProjectRaidEntry[]> = new Map()
+const emptyWorkItems: readonly CanonicalWorkItem[] = []
+
+/** What a saved view adds to the plan's read. */
+export type PlanRowsView = {
+  /** Whether archived Work Items are read too, for a view that shows them. */
+  includeArchived?: boolean
+  /**
+   * Keeps the Work Items the view shows, before the lines are built, so a child whose parent is
+   * hidden starts at the left; keep it referentially stable.
+   */
+  selectWorkItems?: (workItems: readonly CanonicalWorkItem[]) => readonly CanonicalWorkItem[]
+}
+
+/** Plan lines with the Work Items they were drawn from, before a view's filters. */
+export type PlanRowsQuery = PlanRowsState & {
+  /** Every Work Item of the scope the server returned, including ones the filters hide. */
+  sourceWorkItems: readonly CanonicalWorkItem[]
+}
 
 /**
  * Loads the Work Items of a plan scope with their WBS place, baseline, and pending changes.
@@ -36,16 +57,19 @@ const emptyEntries: ReadonlyMap<string, readonly ProjectRaidEntry[]> = new Map()
  * @param scope - Which Work Items to show.
  * @param includeCompleted - Whether completed and canceled Work Items stay in the plan.
  * @param enabled - Whether the requests may run.
- * @returns The plan lines and their load state.
+ * @param view - What a saved view adds to the read, if any.
+ * @returns The plan lines, their load state, and the unfiltered Work Items.
  */
 export function usePlanRows(
   accessToken: string | undefined,
   scope: PlanScope,
   includeCompleted: boolean,
   enabled: boolean,
-): PlanRowsState {
+  view: PlanRowsView = {},
+): PlanRowsQuery {
+  const { includeArchived = false, selectWorkItems } = view
   const filter = useMemo(() => createPlanFilter(scope, includeCompleted), [scope, includeCompleted])
-  const workItemsQuery = useWorkspaceWorkItems(accessToken, enabled, false, filter)
+  const workItemsQuery = useWorkspaceWorkItems(accessToken, enabled, includeArchived, filter)
   const workItems = workItemsQuery.data
   const teamIds = useMemo(() => [...new Set((workItems ?? []).map((item) => item.teamId))], [workItems])
   const hierarchies = useTeamWorkItemHierarchies(accessToken, teamIds, enabled)
@@ -65,13 +89,26 @@ export function usePlanRows(
     () => projectRecords.data ? createWorkItemBaselineLookup(projectRecords.data.baselines) : undefined,
     [projectRecords.data],
   )
+  const shownWorkItems = useMemo(
+    () => selectWorkItems ? selectWorkItems(workItems ?? emptyWorkItems) : workItems ?? emptyWorkItems,
+    [selectWorkItems, workItems],
+  )
   const rows = useMemo(() => createPlanRows({
-    workItems: workItems ?? [],
+    workItems: shownWorkItems,
     keepsHierarchy: scope.kind !== 'mine',
     ...(hierarchies.data ? { hierarchyByTeam: hierarchies.data.nodesByTeam } : {}),
     ...(baselineFor ? { baselineFor } : {}),
     raidEntriesByProject: projectRecords.data?.entriesByProject ?? emptyEntries,
-  }), [baselineFor, hierarchies.data, projectRecords.data, scope.kind, workItems])
+  }), [baselineFor, hierarchies.data, projectRecords.data, scope.kind, shownWorkItems])
+
+  // Files hold back only for what they would carry: a failure of a Project or Team whose lines the
+  // view hides does not.
+  const shownIncomplete = useMemo(() => shownWorkItems.some((item) => {
+    if (hierarchies.error || hierarchies.data?.errorsByTeam.has(item.teamId)) return true
+    if (!item.assignedProjectId) return false
+    return Boolean(projectRecords.error) ||
+      Boolean(projectRecords.data?.failedKeys.includes(createPlanProjectKey(item.teamId, item.assignedProjectId)))
+  }), [hierarchies.data, hierarchies.error, projectRecords.data, projectRecords.error, shownWorkItems])
 
   const { mutate: reloadWorkItems } = workItemsQuery
   const { mutate: reloadHierarchies } = hierarchies
@@ -86,10 +123,12 @@ export function usePlanRows(
     rows,
     isLoading: Boolean(workItemsQuery.key) && workItemsQuery.isLoading,
     error: workItemsQuery.error,
-    failedProjectCount: projectRecords.error ? projects.length : projectRecords.data?.failedCount ?? 0,
+    failedProjectCount: projectRecords.error ? projects.length : projectRecords.data?.failedKeys.length ?? 0,
     hierarchyUnavailable: Boolean(hierarchies.error) || (hierarchies.data?.errorsByTeam.size ?? 0) > 0,
+    shownIncomplete,
     annotationsLoading: hierarchies.isLoading || projectRecords.isLoading,
     retry,
+    sourceWorkItems: workItems ?? emptyWorkItems,
   }
 }
 
@@ -118,7 +157,7 @@ function createPlanFilter(scope: PlanScope, includeCompleted: boolean): Workspac
  *
  * @param accessToken - Bearer token of the current session.
  * @param projects - Team-qualified Projects to read.
- * @returns The readable baselines and log entries, and the number of Projects with a failed read.
+ * @returns The readable baselines and log entries, and the Projects with a failed read.
  */
 async function readProjectRecords(
   accessToken: string,
@@ -130,7 +169,7 @@ async function readProjectRecords(
   ] as const)))
   const baselines: WorkItemBaselineProjectResult[] = []
   const entriesByProject = new Map<string, readonly ProjectRaidEntry[]>()
-  let failedCount = 0
+  const failedKeys: string[] = []
   settled.forEach(([baseline, log], index) => {
     const project = projects[index]
     if (!project) return
@@ -138,7 +177,9 @@ async function readProjectRecords(
     if (log.status === 'fulfilled') {
       entriesByProject.set(createPlanProjectKey(project.teamId, project.projectId), log.value.entries)
     }
-    if (baseline.status === 'rejected' || log.status === 'rejected') failedCount += 1
+    if (baseline.status === 'rejected' || log.status === 'rejected') {
+      failedKeys.push(createPlanProjectKey(project.teamId, project.projectId))
+    }
   })
-  return { baselines, entriesByProject, failedCount }
+  return { baselines, entriesByProject, failedKeys }
 }

@@ -1,4 +1,4 @@
-import type { CanonicalWorkItem, WorkItemSchedule, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
+import type { BulkOperation, BulkOperationPreview, CanonicalWorkItem, WorkItemSchedule, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../../shared/i18n/i18n'
@@ -30,6 +30,7 @@ const meta = {
       error: undefined,
       failedProjectCount: 0,
       hierarchyUnavailable: false,
+      shownIncomplete: false,
       annotationsLoading: false,
       retry: fn(),
     },
@@ -139,6 +140,105 @@ export const Editable: Story = {
   },
 }
 
+/** Lines with checkboxes and the bulk toolbar; the preview never answers, so nothing changes. */
+export const BulkEdit: Story = {
+  args: {
+    bulkEdit: {
+      handlers: {
+        apply: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+        preview: fn((): Promise<BulkOperationPreview> => new Promise(() => undefined)),
+        retry: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+        undo: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+      },
+      projectOptions: [{ id: 'refero', label: 'Refero' }],
+      workspaceId: 'workspace-demo',
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const [first] = canvas.getAllByTestId('plan-row-select')
+    if (first) await userEvent.click(first)
+    await expect(canvas.getByTestId('bulk-selected-count')).toHaveTextContent('1件を選択中')
+  },
+}
+
+/** Plan lines where the server lists「一覧の実装」as read-only for the caller. */
+const mixedAccessRows = planRowFixtures.map((row) =>
+  row.workItem.id === 'build' ? { ...row, workItem: Object.assign({}, row.workItem, { viewerCanEdit: false }) } : row)
+
+/** Shared editing props of the mixed-access stories. */
+const mixedAccessEditing = {
+  bulkEdit: {
+    handlers: {
+      apply: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+      preview: fn((): Promise<BulkOperationPreview> => new Promise(() => undefined)),
+      retry: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+      undo: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+    },
+    projectOptions: [{ id: 'refero', label: 'Refero' }],
+    workspaceId: 'workspace-demo',
+  },
+  scheduleChange: {
+    preview: fn((): Promise<WorkItemScheduleChangePreview> => new Promise(() => undefined)),
+    confirm: fn(async () => undefined),
+  },
+}
+
+/** A read-only line among editable ones: no checkbox, no movable bar, and a "view only" mark. */
+export const MixedAccess: Story = {
+  args: {
+    ...mixedAccessEditing,
+    plan: { ...meta.args.plan, rows: mixedAccessRows },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getAllByTestId('plan-row-read-only')).toHaveLength(1)
+    await expect(canvas.queryByRole('button', { name: /一覧の実装 の日程/ })).toBeNull()
+    await expect(canvas.getByRole('button', { name: /画面の設計 の日程/ })).toBeVisible()
+    await expect(canvas.getAllByTestId('plan-row-select')).toHaveLength(mixedAccessRows.length - 1)
+  },
+}
+
+/** The same lines on the calendar: the read-only card cannot be dragged. */
+export const MixedAccessCalendar: Story = {
+  args: {
+    ...mixedAccessEditing,
+    layout: 'calendar',
+    plan: { ...meta.args.plan, rows: mixedAccessRows },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const cards = canvas.getAllByTestId('plan-calendar-card')
+    const build = cards.find((card) => card.textContent === '一覧の実装')
+    const design = cards.find((card) => card.textContent === '画面の設計')
+    await expect(build?.getAttribute('draggable')).toBe('false')
+    await expect(design?.getAttribute('draggable')).toBe('true')
+  },
+}
+
+/** The viewer lost the right to edit while an apply's answer was unknown: the toolbar stays, read-only, without checkboxes. */
+export const BulkEditKeptReadOnly: Story = {
+  args: {
+    bulkEdit: {
+      handlers: {
+        apply: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+        preview: fn((): Promise<BulkOperationPreview> => new Promise(() => undefined)),
+        retry: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+        undo: fn((): Promise<BulkOperation> => new Promise(() => undefined)),
+      },
+      projectOptions: [],
+      workspaceId: 'workspace-demo',
+      writable: false,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryAllByTestId('plan-row-select')).toHaveLength(0)
+    await expect(canvas.getByTestId('plan-bulk-toolbar')).not.toHaveClass('hidden')
+    await expect(canvas.getByText('このプロジェクトでは一括操作を実行する権限がありません。')).toBeInTheDocument()
+  },
+}
+
 /** A preview still being worked out by the server. */
 export const EditablePreviewLoading: Story = {
   args: {
@@ -178,5 +278,18 @@ export const Phone: Story = {
 
 /** Nothing in the scope. */
 export const Empty: Story = {
-  args: { plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, annotationsLoading: false, retry: fn() } },
+  args: { plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, shownIncomplete: false, annotationsLoading: false, retry: fn() } },
+}
+
+/** Filters leave no line: the empty plan says so and offers to clear them. */
+export const EmptyFiltered: Story = {
+  args: {
+    plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, shownIncomplete: false, annotationsLoading: false, retry: fn() },
+    onClearFilters: fn(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const clear = await within(canvasElement).findByTestId('plan-empty-clear-filters')
+    await userEvent.click(clear)
+    await expect(args.onClearFilters).toHaveBeenCalledTimes(1)
+  },
 }

@@ -1,16 +1,24 @@
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { useEffect, useMemo, useState } from 'react'
+import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-router'
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
-import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { createPlanAssigneeOptions, createPlanTaskViewRowsKey, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
+import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
+import { usePlanTaskView } from '../../features/plan/mutations/usePlanTaskView'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
+import { PlanTaskViewControls } from '../../features/plan/ui/PlanTaskViewControls'
 import { PlanView } from '../../features/plan/ui/PlanView'
 import { createTranslator } from '../../shared/i18n/i18n'
+import { filterTaskViewAudienceTeams } from '../../task-views/model/taskViewSurfaceState'
 import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
+import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
+import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
+import { WorkspaceAccessApiError } from '../../workspace/api/errors'
 import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -26,9 +34,18 @@ export function TeamTasksPage() {
   const { teamId = '' } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
-  const [includeCompleted, setIncludeCompleted] = useState(false)
   const { data: currentUser } = useCurrentUser(workspace.accessToken)
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  // A bulk apply whose answer never arrived lives only in this page, so leaving for another page
+  // asks first; switching the scope or layout keeps the page and its toolbar.
+  const [bulkApplyUnconfirmed, setBulkApplyUnconfirmed] = useState(false)
+  const leaveBlocker = useBlocker(({ currentLocation, nextLocation }) =>
+    bulkApplyUnconfirmed && currentLocation.pathname !== nextLocation.pathname)
+  useEffect(() => {
+    if (leaveBlocker.state !== 'blocked') return
+    if (globalThis.window.confirm(t('plan.bulk.leaveUnconfirmed'))) leaveBlocker.proceed()
+    else leaveBlocker.reset()
+  }, [leaveBlocker, t])
   const team = workspace.teams.find((candidate) => candidate.id === teamId)
   const projects = useMemo(
     () => (team?.projects ?? []).map((project) => ({ id: project.id, name: project.name })),
@@ -38,12 +55,73 @@ export function TeamTasksPage() {
     () => readPlanScope(searchParams, teamId, projects.map((project) => project.id)),
     [projects, searchParams, teamId],
   )
-  const plan = usePlanRows(workspace.accessToken, scope, includeCompleted, workspace.canLoadWorkspaceData && Boolean(team))
+  const canLoad = workspace.canLoadWorkspaceData && Boolean(team)
+  const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canLoad)
+  const workspaceMembers = workspaceAccess.data?.members
+  // A member who may not list the Workspace gets 403 and simply filters without names; any other
+  // failure is shown with a retry. The error also goes to the page's session handling, which leaves
+  // a plain 403 as it is and sends an ended or expired session to sign-in.
+  const membersUnavailable = workspaceAccess.error !== undefined &&
+    !(workspaceAccess.error instanceof WorkspaceAccessApiError && workspaceAccess.error.status === 403)
+  const personOptions = useMemo(() => resolveWorkItemPersonOptions(workspaceMembers ?? []), [workspaceMembers])
+  const personLabels = useMemo(
+    () => Object.fromEntries((workspaceMembers ?? []).map((member) => [member.email, member.name ?? member.email])),
+    [workspaceMembers],
+  )
+  const taskView = usePlanTaskView({
+    accessToken: workspace.accessToken,
+    enabled: canLoad,
+    locale: workspace.locale,
+    onSearchParamsChange: (next) => setSearchParams(next, { replace: true }),
+    personLabels,
+    scope,
+    searchParams,
+    t,
+    ...(team ? { team } : {}),
+  })
+  // The plan waits for the view, so it reads closed Work Items only when the view keeps or asks for them.
+  const planQuery = usePlanRows(workspace.accessToken, scope, taskView.includeClosed, canLoad && taskView.ready, {
+    includeArchived: taskView.includeArchived,
+    selectWorkItems: taskView.selectWorkItems,
+  })
+  // The Work Items are not read until the saved view is known, so the plan shows that wait as loading
+  // instead of an empty plan.
+  const plan = canLoad && !taskView.ready ? { ...planQuery, isLoading: true } : planQuery
+  const assigneeOptions = useMemo(() => createPlanAssigneeOptions(plan.sourceWorkItems), [plan.sourceWorkItems])
+  const { writableTeamIds } = taskView.controller
+  const viewTeams = useMemo(() => {
+    const writable = new Set(writableTeamIds)
+    return filterTaskViewAudienceTeams(
+      workspace.teams.map((candidate) => ({ id: candidate.id, name: candidate.name })),
+      resolvePlanTaskViewTarget(scope).scope,
+    ).filter((candidate) => writable.has(candidate.id))
+  }, [scope, workspace.teams, writableTeamIds])
   const scheduleChange = usePlanScheduleChange({
     accessToken: workspace.accessToken,
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: plan.retry,
   })
+  const bulkHandlers = usePlanBulkEdit({
+    accessToken: workspace.accessToken,
+    guardEnterpriseSession: workspace.guardEnterpriseSession,
+    refresh: plan.retry,
+    rows: plan.rows,
+    // The view's filters, "Include completed" among them, decide which lines show, so they are part
+    // of what the plan shows. Columns and sorting are not, so a shared view's update to those keeps it.
+    viewKey: `${createPlanScopeKey(scope)}\u0000${createPlanTaskViewRowsKey(taskView.definition)}`,
+    scopeKey: createPlanScopeKey(scope),
+    t,
+  })
+  // A move is offered only to the Team's own Projects, so it is left out where the scope spans Teams.
+  const bulkProjectOptions = useMemo(
+    () => scope.kind === 'mine' ? [] : projects.map((project) => ({ id: project.id, label: project.name })),
+    [projects, scope.kind],
+  )
+  const canEdit = Boolean(team) && canMutateWorkspaceContent(currentUser)
+  // Once offered, the bulk toolbar stays for this page even if editing is lost, read-only, so a
+  // result it shows, and its undo once editing is back, are not dropped with it.
+  const [bulkOffered, setBulkOffered] = useState(canEdit)
+  if (canEdit && !bulkOffered) setBulkOffered(true)
   const layout = readPlanLayout(searchParams)
   const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData && layout === 'calendar')
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
@@ -57,9 +135,9 @@ export function TeamTasksPage() {
     return [owner?.name, project?.name].filter(Boolean).join(' · ') || undefined
   }
 
-  /** Writes a new scope into the URL. */
+  /** Writes a new scope into the URL; a saved view belongs to one scope, so its selection is dropped. */
   const changeScope = (next: PlanScope) => {
-    setSearchParams(writePlanScope(searchParams, next))
+    setSearchParams(writePlanScope(removePlanTaskViewParams(searchParams), next))
   }
 
   /** Writes a new layout into the URL. */
@@ -78,7 +156,7 @@ export function TeamTasksPage() {
   }
 
   return (
-    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error]}>
+    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workspaceAccess.error, ...taskView.sessionErrors]}>
       <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
         {layout === 'calendar' && calendarSettings.error ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">
@@ -94,10 +172,45 @@ export function TeamTasksPage() {
         ) : null}
         <PlanView
           describeWorkItem={describeWorkItem}
-          includeCompleted={includeCompleted}
-          onIncludeCompletedChange={setIncludeCompleted}
+          includeCompleted={taskView.includeCompleted}
+          // A change made before the saved views are read would replace the linked or default view
+          // instead of adding to it, so the view's settings wait for them, a failed read included.
+          includeCompletedDisabled={!taskView.editable}
+          onIncludeCompletedChange={taskView.changeIncludeCompleted}
+          // Until the saved views are read the lines may be the built-in view's, so output waits too.
+          // Without the Team settings no saved view can open, and choosing the built-in view does
+          // not settle the lines either, so the note asks for the settings to be read again.
+          {...(taskView.settled ? {} : { viewUnsettled: taskView.configurationUnavailable ? 'configuration' : 'view' })}
+          {...(taskView.controller.activeSavedView ? { viewName: taskView.controller.activeSavedView.name } : {})}
+          viewChanged={taskView.controller.isDirty}
+          {...(taskView.filtered && taskView.editable ? { onClearFilters: taskView.clearFilters } : {})}
+          viewControls={(
+            <PlanTaskViewControls
+              assigneeOptions={assigneeOptions}
+              configurationUnavailable={taskView.configurationUnavailable}
+              onRetryConfiguration={taskView.retryConfiguration}
+              membersUnavailable={membersUnavailable}
+              onRetryMembers={() => void workspaceAccess.mutate()}
+              personOptions={personOptions}
+              {...(taskView.configuration ? { configuration: taskView.configuration } : {})}
+              controller={taskView.controller}
+              definition={taskView.definition}
+              filtersDisabled={!taskView.editable}
+              locale={workspace.locale}
+              onClearFilters={taskView.clearFilters}
+              onDefinitionChange={taskView.changeDefinition}
+              {...(taskView.teamId ? { teamId: taskView.teamId } : {})}
+              t={t}
+              teams={viewTeams}
+            />
+          )}
           onOpenWorkItem={workspace.onOpenTask}
-          {...(team && canMutateWorkspaceContent(currentUser) ? { onCreate: startCreate, scheduleChange } : {})}
+          {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
+          // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
+          // viewer loses the right to edit, so it can be sent again once the right comes back.
+          {...((canEdit || bulkApplyUnconfirmed || bulkOffered) && workspace.workspaceId
+            ? { bulkEdit: { handlers: bulkHandlers, onUnconfirmedApplyChange: setBulkApplyUnconfirmed, projectOptions: bulkProjectOptions, workspaceId: workspace.workspaceId, writable: canEdit } }
+            : {})}
           layout={layout}
           onLayoutChange={changeLayout}
           onScopeChange={changeScope}

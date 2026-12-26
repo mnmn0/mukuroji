@@ -24,6 +24,37 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Added
 
+- `get_task` に任意の `expectedProjectId`（渡されたときのタスクの Project、なければ `null`。`expectedCreatedAt`・`expectedKey` と一緒に渡す）を足しました。渡すと、タスクがその後で別の Project へ移っていれば、MCP を Project に絞っていても `out_of_scope` ではなく、中身を返さずに `conflict` にします。読んでいる間にタスクが変わったときは retryable な `conflict` です。GitHub Actions に渡した Work Item の workflow 例が使います（#931、ADR 0147）。
+- `get_task`・`start_task` と Public API の `POST /api/v1/work-items/{workItemId}/agent-runs` に任意の `expectedCreatedAt` と `expectedKey`（key のない Work Item は `null`、2 つは一緒に渡す）を足しました。渡すと、その ID の Work Item が渡されたときと同じ作成時刻・key のものでなければ（同じ ID で作り直された別の Work Item なら）`conflict`（`409 WorkItemRevisionConflict`）で着手しません。server は着手の transaction を読んだ作成時刻と key で fence します。`get_task` は違う Work Item の中身を返さずに `conflict` にします。GitHub Actions に渡した Work Item の workflow 例が使います（#931、ADR 0147）。
+- `get_task`・`get_next_task` のタスクに `origin`（本文の出どころ。`member`、社外の依頼の `external-request`、ほかの仕組みからの写しの
+  `imported`。社外の 2 種類は受付の channel か連携先の `connector` を `channel` に、人が確かめた記録を `review` に持つ）を追加しました。
+  `get_configuration` の `agentSettings` に `requireOriginReview` を追加し、on の Team では人が確かめていない社外由来のタスクを
+  `get_next_task` が新規・再開の候補から外して `skipped` に `not_ready` として返します。`start_task`・`resume_task`・`take_over_task` の
+  `not_ready` のエラー文にも、確かめていない社外由来のタスクを Web で確かめてもらう案内を加えました（#930、ADR 0148）。
+- server API: Public API の Work Item に必須の `origin` を、`GET /api/v1/agent-context` に `requireOriginReview` を追加しました。
+  `requireOriginReview` が on の Team では Run の開始・再開・引き継ぎが、確かめていない社外由来の Work Item を
+  `409` の reason `not_ready`（pointer `/origin`）で拒みます。developer export の行にも `origin` を出します。連携先の同期で
+  タイトルか説明が変わると確かめた記録が外れ、`member` の Work Item は `imported`（`connector`）になります（社外由来の
+  `kind`・`channel` はそのまま）。`PATCH /api/v1/work-items/{workItemId}` がタイトルか説明を変えたときも確かめた記録が外れます
+  （出どころは変えません）。`PATCH /api/v1/work-items/{workItemId}` は `origin`・`originReviewed` を `400` で拒みます
+  （#930、ADR 0148）。
+- `get_task` の `completionGate` と Public API の `GET /api/v1/work-items/{workItemId}/completion-gate` に、報告した pull request の条件 `pull-requests-merged`・`pull-request-checks`・`pull-request-reviews` が出るようになりました。`required` の Team では、条件を満たさないと `complete_task` が `gate_not_satisfied` で拒否されます。connector で確かめられない pull request があると `unavailable` です。`get_task` の pull request の結果は前に読んだもので古いことがあり、`complete_task` は完了のときに pull request を読み直して判定し、Gate で拒否したときはエラーに満たしていない条件の ID を出します（#929、ADR 0146）。
+- Public API の受け入れ条件（`GET /api/v1/work-items/{workItemId}/acceptance-criteria`）に、満たした印を付けた主体 `satisfiedBy`（`person`・`agent`・`automation`）が出るようになり、MCP の `get_task` の `acceptanceCriteria` にも同じ `satisfiedBy` が出ます。完了 Gate に条件 `acceptance-criteria-by-person` を足しました。MCP や Public API で付けた印は `agent` です。Public API の更新の受け入れ条件の一覧は `reconfirm: true` を受け付け、文言を変えた条件は呼び出し元の印になります（#929、ADR 0146）。
+- `get_next_task` は、AI の費用が Team の上限に届いたタスクを開始・再開の候補から外し、`skipped` に `cost_limit_exceeded`
+  として返します。そのタスクの `start_task`・`resume_task`・`take_over_task` は `cost_limit_exceeded` で失敗します。費用を数えている途中は
+  再試行できる `unavailable` で失敗します。MCP の instructions は、`retryAfterSeconds` 待って同じ引数と `idempotencyKey` でやり直し、数回やり直しても失敗するときはユーザーに伝えるよう案内します（#935、ADR 0149）。
+  数えるのは、Run が着手したときに覚えたタスク（作成時刻とタスクの key の組で表す作成世代）がそのタスク自身である Run だけです。
+  タスクを削除して同じ ID で作り直すと、同じ millisecond に作り直しても別のタスクになるので、前のタスクの Run の費用は
+  入りませんが、読む Run の上限（新しい順に 1,000 件）は前のタスクの Run と分け合います（#935、ADR 0149）。
+- `report_progress` は、Run のタスクの AI の費用が上限に届いていて Run がまだ動いていれば、結果に `costLimitNotice`（区切りのよいところで handoff を
+  report し、`finish_run` を `outcome=paused` で呼ぶ案内）を付けます。通知は best-effort で、金額は返しません。
+  report は先に保存されるので、通知のための上限の読み取りが3秒で終わらないときは読み取りを打ち切り、通知なしで保存結果を返します（#935、ADR 0149）。
+- server API: `GET /api/v1/agent-context` の response に `costLimitedWorkItemIds`（AI の費用が上限に届いた Team の Work Item の ID。
+  金額は含まない）を追加しました。一覧は目安で、最大 1,000 件、かつ応答全体が 2 MiB から 64 KiB を残した大きさに収まる分だけです。印や Work Item の Project を理由を問わず読めないときや3秒で読み終わらないときは空のまま `200` を返します。その場合も開始・再開・引き継ぎは
+  上限に届いた Work Item を断ります。`POST /api/v1/work-items/{workItemId}/agent-runs`・`.../agent-runs/resume`・
+  `.../agent-runs/{runId}/take-over` は、そうした Work Item を `409 conflict` の `errors[].code` `cost_limit_exceeded` で拒みます。
+  費用を数え終えていないあいだは再試行できる `503 temporarily_unavailable` を返し、保存した位置が有効なあいだは再試行のたびにその続きから数えます。
+  位置より前に遅れた usage が届いたときは次の判定が先頭から読み直すので、その再試行も `503` になることがあります（#935、ADR 0149）。
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を
   呼ぶと `runtime_not_allowed` で失敗します（#872、ADR 0137）。
@@ -172,6 +203,10 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
   `list_attachments`・`save_attachment`・`delete_attachment` は使えません。`query` を知らない server は語を無視して全件を返すためです（#705）。
 - MCP API revision を 9 に上げました。server は revision 1〜9 を受け付けます。revision 8 以前の server に接続した新しい MCP は
   server が古いと警告し、`search_sources` は使えません（#829）。
+- MCP API revision を 10 に上げました。server は revision 1〜10 を受け付けます。revision 9 以前の server に接続した新しい MCP は
+  server が古いと警告し、タスクは `origin` なしで返り、`requireOriginReview` による着手の制限もありません（#930）。
+- MCP API revision を 11 に上げました。server は revision 1〜11 を受け付けます。revision 10 以前の server に接続した新しい MCP は
+  server が古いと警告します。その server は `start_task` の `expectedCreatedAt`・`expectedKey` を `400` で拒みます（#931）。
 - server API: Software factory が off の deploy でも、本人用 token の確認・発行・再発行
   （`/api/developer/me/agent-connection`、`POST /api/developer/me/api-keys`、`.../rotate`）と、管理者による本人用 token の
   rotate を `503` で断らないようにしました。Web の「agent を接続」は off では Workspace profile の設定例を出します。
@@ -187,6 +222,10 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Fixed
 
+- MCP: `400`・`403`・`409` の problem body の読み取りを request の期限（15 秒、caller がより短い期限を渡したときはそれ）が
+  打ち切ったとき、status だけを根拠に再試行できない `invalid_request`・`forbidden`・`conflict` として返していました。
+  打ち切られた request と同じ再試行できる `transport` で失敗するようになり、agent は status を server の判断と
+  取り違えずに再試行します（#935）。
 - server API: Workspace ID に `#` を含む環境（deploy の既定値 `workspace#production`、Floci の
   `workspace#mukuroji-local`）で、**agent を接続** の表示と自分用 token の発行・認証が 400 で失敗していました。
 

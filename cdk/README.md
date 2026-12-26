@@ -26,12 +26,13 @@
 | `AiBedrockOutputPricePerMillionTokensUsd` | AI有効時 | deploy時にAWS公式料金表と照合した、選択modelのstandard output 100万token当たりUSD。 |
 | `AiBedrockModelArn` | AI有効時 | API Lambdaに `bedrock:InvokeModel` を許可するexact foundation-modelまたはinference-profile ARN。wildcardは使用できません。 |
 | `AiBedrockDestinationModelArns` | AI有効時のJP profileではyes | Cross-Region inference profileの全destination foundation-model ARNを空白なしcomma-separatedで指定します。Direct model invocationでは空にします。指定時だけprofile ARN一致condition付きIAM statementを作ります。 |
+| `AiExternalProviders` | no | Workspace 管理者が API キーを登録して使える外部 AI provider。`anthropic`、`openai`、`anthropic,openai`、空（無効）のどれか。stack の既定値は `anthropic,openai` です。[GitHub Actions からの deploy](#外部-ai-provider-の指定)では、指定がなければ初回だけ空を渡します。 |
 | `InitialOwnerEmail` | yes | lowercase の初期 owner email。Workspace/member/alias key に使います。 |
 | `InitialOwnerUsername` | yes | `AdminUpdateUserAttributes` に渡す Cognito username。email と異なる username も指定できます。 |
 | `ApiAllowedOrigins` | production では必須 | 空白なしの comma-separated CORS origin。既定値は local development 用です。 |
 | `SystemAdminGroups` | no | system-admin とみなす comma-separated Cognito group。既定値は `mukuroji-system-admins`。 |
 | `ConnectorRuntimeConfiguration` | no（`mukuroji:connectors` 有効時だけ存在） | connector 用 Secrets Manager secret の初期 JSON。`NoEcho`、既定値 `{}`。本番 credential は parameter で渡さず、deploy 後に secret value を更新します。 |
-| `NotificationEmailSender` | no | 通知を Email で送るときの SES 送信元アドレス。既定値は空で、空のあいだは Email 配信を行いません（通知設定の Email は保存だけされます）。設定前に SES でこのアドレスかドメインを検証し、sandbox を解除してください。送信元ドメインの SPF / DKIM / DMARC は運用者が DNS に設定します。stack は SES configuration set を作り、bounce と complaint を EventBridge と SQS で受けて宛先を止めます。詳しくは [`docs/notifications.md`](../docs/notifications.md#email-配信) を参照してください。 |
+| `NotificationEmailSender` | no | 通知を Email で送るときの SES 送信元アドレス。既定値は空で、空のあいだは Email 配信を行いません（通知設定の Email は保存だけされます）。設定前に SES でこのアドレスそのものを検証し（[理由](../docs/notifications.md#email-配信)）、sandbox を解除してください。送信元ドメインの SPF / DKIM / DMARC は運用者が DNS に設定します。stack は SES configuration set を作り、bounce と complaint を EventBridge と SQS で受けて宛先を止めます。詳しくは [`docs/notifications.md`](../docs/notifications.md#email-配信) を参照してください。 |
 | `WebPushVapidPublicKey` | no | 通知の Web Push に使う VAPID 公開鍵（padding なし base64url の非圧縮 P-256）。既定値は空で、空のあいだは push の購読登録も配信も行いません（通知設定のプッシュは保存だけされます）。`bun run web-push:vapid-keys` で鍵の組を作り、秘密鍵を Secrets Manager の secret `mukuroji/web-push/vapid-private-key` に保存してから設定してください。詳しくは [`docs/notifications.md`](../docs/notifications.md#web-push-配信) を参照してください。 |
 | `InboxDigestDeliveryEnabled` | no | `true`（既定）なら、メンバーが「受信トレイのダイジェスト設定」で同意した Update の日次・週次ダイジェストを scheduled-jobs Lambda が15分おきに受信トレイへ配ります。`false` にすると同意は保存されたまま何も配りません。[ADR 0066](../docs/adr/0066-inbox-digest-scheduled-job.md) を参照してください。 |
 | `CognitoEmailSender` | no | stack が作る user pool の招待・パスワード再設定メールを SES から送るときの送信元アドレス。既定値は空で、空のあいだは Cognito の既定の送信機能（1日 50 通まで）を使います。既存の user pool を使う場合は指定できません。[招待と再設定のメールを SES から送る](#招待と再設定のメールを-ses-から送る) を参照してください。 |
@@ -123,13 +124,13 @@ IAM grant も用途ごとの condition で絞っているため、key を分け�
 
 ### Optional SSO and AI
 
-SSO と AI は独立したオプションです。新規 stack では、SSO は関連 parameter をすべて省略すると無効になります。AI は `AiExternalProviders` が既定で有効なため、無効にするには Bedrock の parameter を省略したうえで `AiExternalProviders=` を空にします。一部だけの指定は CloudFormation rule が拒否します。SSOはruntimeでも不完全な設定を拒否し、password loginへ暗黙に切り替えません。
+SSO と AI は独立したオプションです。新規 stack では、SSO は関連 parameter をすべて省略すると無効になります。stack の `AiExternalProviders` は既定が `anthropic,openai` なので、手動の `cdk deploy` で AI を無効にするには Bedrock の parameter を省略したうえで `AiExternalProviders=` を空にします。GitHub Actions からの初回 deploy は、指定がなければ `AiExternalProviders=` を渡すので AI は無効です（[外部 AI provider の指定](#外部-ai-provider-の指定)）。一部だけの指定は CloudFormation rule が拒否します。SSOはruntimeでも不完全な設定を拒否し、password loginへ暗黙に切り替えません。
 
 - SSO: `CognitoSsoUserPoolClientId`、`CognitoHostedUiDomain`、`CognitoSsoRedirectUri`、`CognitoEnterpriseIdpName`、`EnterpriseSsoStateSecret` の5項目をまとめて設定します。未設定時はSSO discovery/redirectと保存済みdomainのSSO強制を使わず、通常のpassword/MFA loginを使います。
 - AI: `AiBedrockModelId`、`AiBedrockModelArn`、input/outputの両token単価をまとめて設定します。現在サポートするJP profileには `AiBedrockDestinationModelArns` も必要です。Bedrock が未設定で `AiExternalProviders` も空のときは保存済みWorkspace policyにかかわらずAI操作を拒否し、Bedrock呼び出しIAM policyを作らず、AI observabilityのstream mappingを無効にします。データ保持のため既存table、queue、log、worker定義は維持します。Webの別途opt-in buildは不要です。
-- 外部 AI provider: `AiExternalProviders`（既定 `anthropic,openai`）で、Workspace 管理者が API キーを登録して使える provider を決めます。空にすると Bedrock だけになります。Bedrock が未設定でもこの値が空でなければ AI は有効になり、AI observability の stream mapping も有効です。API キーは Secrets Manager ではなく既存の `DeveloperPlatformKey` で暗号化して Workspace Search table に保存するため、固定費は増えません（[ADR 0036](../docs/adr/0036-ai-external-provider-workspace-keys.md)）。
+- 外部 AI provider: `AiExternalProviders`（stack の既定 `anthropic,openai`）で、Workspace 管理者が API キーを登録して使える provider を決めます。空にすると Bedrock だけになります。Bedrock が未設定でもこの値が空でなければ AI は有効になり、AI observability の stream mapping も有効です。API キーは Secrets Manager ではなく既存の `DeveloperPlatformKey` で暗号化して Workspace Search table に保存するため、固定費は増えません（[ADR 0036](../docs/adr/0036-ai-external-provider-workspace-keys.md)）。
 
-既存stackの更新ではCloudFormationが前回のparameter値を保持するため、省略だけでは無効化されません。無効にするサービスの上記全parameterへ明示的に空文字を渡し、`ApiRuntimeConfigurationRevision` を更新してください。たとえばAIを止めるなら `--parameters AiBedrockModelId=` に加え、ARN、単価2項目、destination ARN、`AiExternalProviders=` も空にします。Bedrock だけを止めて外部 provider を残す場合は `AiExternalProviders` を空にしません。SSOなら5項目をすべて空にします。API version/aliasの切り替えで新しい設定が適用されます。既に開始した呼び出しの即時取り消しは行いません。
+既存stackの更新ではCloudFormationが前回のparameter値を保持するため、省略だけでは無効化されません。無効にするサービスの上記全parameterへ明示的に空文字を渡し、`ApiRuntimeConfigurationRevision` を更新してください。たとえばAIを止めるなら `--parameters AiBedrockModelId=` に加え、ARN、単価2項目、destination ARN、`AiExternalProviders=` も空にします。GitHub Actions から deploy する stack では、先に deploy access stack の `AiExternalProviders` を `disabled` にします。provider 名のままだと次の deploy で外部 AI が有効に戻ります（[外部 AI provider の指定](#外部-ai-provider-の指定)）。Bedrock だけを止めて外部 provider を残す場合は `AiExternalProviders` を空にしません。SSOなら5項目をすべて空にします。API version/aliasの切り替えで新しい設定が適用されます。既に開始した呼び出しの即時取り消しは行いません。
 
 Workspace、複数Project/Team、権限、監査、backup、export/closureは引き続き利用できます。商用plan、seat quota、月次課金集計はありません。
 
@@ -173,7 +174,7 @@ aws ce update-cost-allocation-tags-status \
 
 | 構成要素 | 数 | 月額の目安 | 備考 |
 | --- | --- | --- | --- |
-| CloudWatch metric alarm | 23 個（25 metric） | 約 $1.50 | $0.10 / alarm metric。アカウントの無料枠 10 metric を差し引いた額です。AI の alarm 10 個は AI を有効にしたときだけ作ります（下の増分の表）。`AiExternalProviders` は既定で有効なので、既定の deploy ではこの 10 個（約 $1）も加わります。Bedrock を設定せず `AiExternalProviders=` を空にすると作りません。 |
+| CloudWatch metric alarm | 23 個（25 metric） | 約 $1.50 | $0.10 / alarm metric。アカウントの無料枠 10 metric を差し引いた額です。AI の alarm 11 個は AI を有効にしたときだけ作ります（下の増分の表）。GitHub Actions からの初回 deploy は外部 AI を無効にするので作りません。手動の `cdk deploy` で `AiExternalProviders` を省略すると stack の既定で有効になり、この 11 個（約 $1.10）も加わります。 |
 | CloudWatch composite alarm | 1 個 | $0.50 | |
 | CloudWatch custom metric（EMF） | 約 15 系列 | 約 $1.50 | $0.30 / metric。アカウントの無料枠 10 metric を差し引いた額です。`Mukuroji/RuntimeControl` 5 個（毎分の heartbeat）、`Mukuroji/API` 6 個（API が呼ばれている時間だけ）、`Mukuroji/Notifications` 4 個（Slack と Email の channel ごと）。AI を設定すると `Mukuroji/AIAssistance` が増えます。metric は data が届いた時間単位で課金されるため、dimension を 1 つ足すと系列の数だけ固定費が増えます。 |
 | Secrets Manager secret | 4 個 | $1.60 | $0.40 / secret。inbound automation Webhook を 1 つ作るごとに secret が 1 つ増えます。 |
@@ -199,7 +200,7 @@ aws ce update-cost-allocation-tags-status \
 | `mukuroji:tenantLifecycle` | +$0〜2 / 月 | Lambda 6 個と queue 6 個。待機中の queue polling が SQS の無料枠を超えた分です。 |
 | `mukuroji:softwareFactory` | ほぼ $0 | 毎分の Agent Run triage job。opt-in した Team がなければ AgentRuns table の index を読むだけです。 |
 | `mukuroji:agentAnalytics` | 利用量に比例（50 人で月 $1 前後） | Firehose は受けた量 1 GB あたり約 $0.09（Direct PUT・Parquet 変換・dynamic partitioning）に加え、dynamic partitioning で S3 に届けた object 1,000 個あたり約 $0.005 と、JQ で partition key を読む処理時間 1 時間あたり約 $0.07 がかかります。Athena は scan 1 TB あたり $5。月 $1 前後は、50 人・1 日 8 時間の利用で月 9 GB 前後の JSON を受け、stream 3 本 × Workspace 数の partition に 15 分ごとに届ける（1 Workspace なら月 9,000 object 前後）前提です。Workspace が多いと object の数に比例して増えます。待機中は S3 の保存分だけです。 |
-| AI（Bedrock の parameter 設定、または `AiExternalProviders` が空でない。既定は有効） | +$1 / 月と利用量に比例 | AI の alarm 10 個（$1）。Bedrock と外部 provider で共有し、両方を使っても増えません。token 料金の上限は Workspace の AI 設定で決めます。 |
+| AI（Bedrock の parameter 設定、または `AiExternalProviders` が空でない。GitHub Actions からの初回 deploy の既定は無効） | +$1.10 / 月と利用量に比例 | AI の alarm 11 個（$1.10）。Bedrock と外部 provider で共有し、両方を使っても増えません。token 料金の上限は Workspace の AI 設定で決めます。 |
 | AI（Claude API・OpenAI のキー登録） | 利用量に比例 | token 料金は各提供元へ直接かかります。AWS 側はキー復号の KMS request（1万回あたり約 $0.03）だけです。 |
 | `LambdaTracingMode=Active`（X-Ray） | 利用量に比例 | 月 10 万 trace まで無料、超えた分は $5 / 100 万 trace。sampling は 1 秒あたり 1 request と残りの 5% で、毎分の job だけで月約 4.3 万 trace、50 人で月約 70 万 trace（約 $3）です。 |
 | `NotificationEmailSender`（SES） | 利用量に比例 | 1,000 通あたり約 $0.10。 |
@@ -212,7 +213,7 @@ aws ce update-cost-allocation-tags-status \
 | 構成要素 | 無効にして下がる固定費 | 任意化しない理由 |
 | --- | --- | --- |
 | SCIM group job と enterprise identity maintenance の worker | 約 $0.20 / 月（DLQ の alarm 2 個） | DynamoDB stream で起動する Lambda なので、待機中は stream の読み取りも含めて課金されません。event filter で SCIM の group job と identity maintenance の記録だけを受けるため、SCIM を使わない Workspace では起動しません。 |
-| AI assistance の observability worker | $0 | DynamoDB stream で起動し、alarm 5 個は AI を設定したときだけ作ります（上の増分の表の「AI」）。 |
+| AI assistance の observability worker | $0 | DynamoDB stream で起動し、alarm 6 個は AI を設定したときだけ作ります（上の増分の表の「AI」）。 |
 | X-Ray | $0 | 既定の `LambdaTracingMode=PassThrough` で記録しません。 |
 | GuardDuty Malware Protection for S3 | $0 | 料金は scan した容量と object 数だけです。無効にすると upload した file を scan できず、download を許す条件（scan 済みの tag）が成り立たないため、必須にしています。 |
 
@@ -251,7 +252,7 @@ Stack は API Lambda の `Errors`、`Throttles`、p95 `Duration`（12秒）、HT
 application EMF の `ServerErrorCount` を CloudWatch alarm として作成します。51 metric alarmと
 1 composite alarmのうち、notification無効のfast-burn component 2件を除く50件の
 `AlarmActions` は、必須parameterで指定した既存のprimary/secondary SNS topicへ接続します。
-AI の alarm 10件（`AiAssistance*`）は AI を設定した stack にだけ作ります。
+AI の alarm 11件（`AiAssistance*`）は AI を設定した stack にだけ作ります。
 Stackはtopic、subscription、Incident Manager escalation planを作成・変更しません。Topic ownerは
 同一account/regionのstandard topicを用意し、managed rosterへのsubscription、暗号化key policy、
 test notificationの受信をdeploy前に確認してください。CloudWatchはalarm遷移時に両topicへ同時に
@@ -820,7 +821,7 @@ role を引き受けられるのは `mnmn0/mukuroji` の `production` Environmen
 | --- | --- |
 | [`deploy-access/github-deploy-access.template.json`](deploy-access/github-deploy-access.template.json) | 一度だけ作る CloudFormation stack。GitHub の OIDC provider、deploy role、alarm 用 SNS topic 2 つ、deploy の非 secret 値（SSM `/mukuroji/deploy/config/`）。 |
 | [`deploy-access/deploy.workflow.yml`](deploy-access/deploy.workflow.yml) | `.github/workflows/deploy.yml` に置く workflow。`scripts/github-deploy.ts` を呼ぶだけです。 |
-| [`../scripts/github-deploy.ts`](../scripts/github-deploy.ts) | deploy の手順。SSM から値を読み、`cdk deploy`、`scripts/deploy-web.sh`、`/api/health` の commit 確認を行います。 |
+| [`../scripts/github-deploy.ts`](../scripts/github-deploy.ts) | deploy の手順。asset を準備し、SSM から値を読み、`cdk deploy`、`scripts/deploy-web.sh`、`/api/health` の commit 確認を行います。 |
 
 deploy role 自身が持つ権限は、CDK bootstrap の deploy / file-publishing / lookup role を引き受けること、
 `Mukuroji` stack の参照、Web bucket への upload と CloudFront の invalidation、runtime control の AppConfig 操作、
@@ -834,8 +835,10 @@ bootstrap の CloudFormation execution role が行います。
 stack の secret parameter（`WorkspaceAuditPseudonymKey`、`EnterpriseIdentityTokenHashSecret`、`RequestTokenHashSecret`、
 `EdgeOriginSecret`）は SSM の SecureString（`/mukuroji/deploy/secrets/`）に置きます。stack がまだないときだけ script が
 32 byte の乱数で作り、上書きせずに保存します。stack ができた後に値がなければ、新しい値で audit ID や token hash が
-変わらないよう deploy を止めます。値を消したときは同じ値を戻してください。SSO・AI の parameter は
-script が渡さないので、CDK の既定どおり前回の値が残ります。有効にするときは script に足す PR を出します。
+変わらないよう deploy を止めます。値を消したときは同じ値を戻してください。SSO と Bedrock の parameter は
+script が渡さないので、初回は stack の既定（空で無効）になり、2 回目からは前回の値が残ります。有効にするときは
+script に足す PR を出します。外部 AI provider は[外部 AI provider の指定](#外部-ai-provider-の指定)、メールの送信元と月額予算は
+[メールの送信元と月額予算の指定](#メールの送信元と月額予算の指定)に従います。
 
 [任意 module](#optional-modules) の CDK context も script は渡さないため、この経路で deploy する stack では
 `cdk/cdk.json` の `context` に書いた module だけが有効になります。現在はどれも書いていないので、本番の stack は
@@ -848,6 +851,176 @@ script が渡さないので、CDK の既定どおり前回の値が残ります
 origin にするときは deploy access stack の `ApiAllowedOrigins` を更新します。
 
 費用: public repository の GitHub Actions は無料です。SNS の email 通知と SSM の standard parameter も無料枠に収まります。
+
+#### 外部 AI provider の指定
+
+stack の `AiExternalProviders` は既定が `anthropic,openai` で、渡さずに stack を作ると外部 AI が有効になります。
+先行 GA（#625）は AI を対象外にしているため、script は次のように渡します（[ADR 0160](../docs/adr/0160-disable-external-ai-on-first-github-deploy.md)）。
+
+| deploy access stack の `AiExternalProviders` | 初回の deploy | 2 回目からの deploy |
+| --- | --- | --- |
+| 空（既定。指定なし） | `AiExternalProviders=`（無効） | 渡さない。stack の今の値が残る |
+| `disabled` | `AiExternalProviders=`（無効） | `AiExternalProviders=`（無効） |
+| `anthropic` / `openai` / `anthropic,openai` | その値（有効） | その値（有効） |
+
+- 「初回」は、stack がないときに加えて、作成に失敗したとき（`ROLLBACK_IN_PROGRESS`、`ROLLBACK_COMPLETE`、`ROLLBACK_FAILED`）、
+  作成前（`REVIEW_IN_PROGRESS`）、削除中（`DELETE_IN_PROGRESS`）も含みます。CDK が新しい stack として作り、
+  前回の値を引き継がないためです。
+- 作成中（`CREATE_IN_PROGRESS`）で指定がないときは、`cdk deploy` の前に止まります。作成が終わるか取り消されてから再実行します。
+- 指定は SSM の `/mukuroji/deploy/config/ai-external-providers` に入ります。SSM は空の値を保存できないので、無効は
+  `disabled` と書きます。上の表にない値なら、`cdk deploy` の前に止まります。
+- 変えるときは[最初に一度だけ行うこと](#最初に一度だけ行うこと)の手順 1 の `curl` と `aws cloudformation deploy` を、
+  `--parameter-overrides` に `AiExternalProviders=<値>` を足して実行し、その後に `deploy` を実行します。
+  一度指定した値を空に戻しても stack の値は変わりません。止めるときは `disabled` にします。
+- 渡した値は job の log（`cdk deploy` の前）と、成功したときの summary の `AiExternalProviders` の行に出ます。
+
+#### メールの送信元と月額予算の指定
+
+次の 3 つは運用者が決めて、deploy access stack に指定します。script も template も、仮の値を入れません。
+
+| deploy access stack の parameter | 値 | SSM（`/mukuroji/deploy/config/`） |
+| --- | --- | --- |
+| `NotificationEmailSender` | 通知メールの送信元アドレス。やめるときは `disabled` | `notification-email-sender` |
+| `CognitoEmailSender` | 招待とパスワード再設定メールの送信元アドレス。Cognito の送信に戻すときは `disabled` | `cognito-email-sender` |
+| `MonthlyCostBudgetUsd` | 月の予算（USD、1〜100000。小数は 2 桁まで） | `monthly-cost-budget-usd` |
+
+- 指定した値は、初回でも更新でもそのまま stack に渡します。
+- 指定がなければ何も渡しません。初回は stack の既定（送信元は空、予算は 20）になり、更新では今の値が残ります。
+- 送信元が未設定なら、job の log と summary に `NOT SET` と名前が出ます。`Not set by the operator:` の行が出ているあいだ、
+  [先行 GA の検証](../docs/post-deploy-verification.md#先行-ga-の実-aws-検証636)は未完です。この行が出なくても、予算が未設定のことはあります。
+- 形式が正しくない値なら、`cdk deploy` の前に止まります（[準備](#deploy-の-log-に出るもの)の後です）。
+- job の log と summary は公開なので、送信元、月額予算、初期 owner の email の値は出しません。
+  - 送信元と初期 owner の email は、設定の状態（`set (value hidden)`、`not passed (keeps the current value)`、`NOT SET` など）だけが出ます。
+  - 月額予算は、指定したかどうかも出しません。未指定だと分かると、公開されている既定額から金額が分かるためです。
+    いつも `hidden (check it in AWS, see cdk/README.md)` と出ます。
+  - 値と予算の指定の有無は[公開されない方法](#公開の-log-に出ない値を確かめる)で確かめます。
+- 送信元は、先に SES で**アドレスそのもの**を検証しておきます（[手順](#招待と再設定のメールを-ses-から送る)）。`CognitoEmailSender` は、
+  ドメインだけの検証では使えません。この経路は `CognitoEmailSesIdentity` を渡さず、stack がアドレス自体を identity として使うためです。
+
+指定するときは、[手順 1](#最初に一度だけ行うこと) の `curl` で新しい template を取り、`--parameter-overrides` に値を足して実行します。
+その後に `deploy` を実行すると stack に反映されます。
+
+```sh
+aws cloudformation deploy --region "$AWS_REGION" --stack-name MukurojiGitHubDeployAccess \
+  --template-file github-deploy-access.json --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides InitialOwnerEmail="$OWNER_EMAIL" \
+    NotificationEmailSender='<通知の送信元>' CognitoEmailSender='<招待の送信元>' MonthlyCostBudgetUsd='<月の予算>'
+```
+
+一度指定した値を空に戻しても、stack の値は変わりません。送信元をなくすときは `disabled`、予算を変えるときは新しい金額を指定します。
+指定した値は `deploy` のたびに stack へ渡すので、手元の deploy で stack の値だけを変えても、次の `deploy` で deploy access stack の値に戻ります。
+値を変えるときは deploy access stack を更新します。
+
+手元からの deploy などで stack に `CognitoEmailSesIdentity` を指定してある場合、`CognitoEmailSender` を `disabled` にするだけでは
+identity が残り、deploy 前に rule が止めます。[両方を空にする手順](#招待と再設定のメールを-ses-から送る)で戻す必要があります。
+
+同じ stack で `CognitoEmailSender` を別のアドレスに変えるときも、前の identity が残り、新しいアドレス自体より優先されます。その identity が
+新しいアドレスを認可しないと、アドレスを検証してあっても deploy が失敗することがあります。手元の deploy で、新しい `CognitoEmailSender` と一緒に
+`CognitoEmailSesIdentity` を空にするか（新しいアドレスそのものを検証した場合）、新しいアドレスを認可する identity に変えてください。
+今の identity が新しいアドレスも認可するなら（同じドメインの identity など）、そのままで構いません。`CognitoEmailSesIdentity` を指定したことがない stack には当てはまりません。
+
+上の 2 つは、手元の deploy と deploy access stack の更新の両方が要ります。`deploy` は実行時に SSM の値を読み、読んだ後の変更は反映しません。
+そのため、前の送信元を読んだ `Deploy` の run が手元の deploy の後に反映すると、前の送信元が stack に戻ります。前のアドレスそのものが SES で
+検証済みなら、identity を空にしてあっても、招待とパスワード再設定のメールは前の送信元から送られます。次の順で切り替えます。
+
+1. Actions の `Deploy` に実行中の run がないことを確かめ、承認待ちの run は `Reject` します。3 が終わるまで、`main` への merge と
+   `Deploy` の承認と `Run workflow` を止めます。
+2. deploy access stack の `CognitoEmailSender` を新しい値（`disabled` か新しいアドレス）に更新し、
+   [公開されない方法](#公開の-log-に出ない値を確かめる)の 1 つ目の出力で、SSM の値が変わったことを確かめます。
+3. 手元の deploy で、stack の `CognitoEmailSender` と `CognitoEmailSesIdentity` を上のとおりに変えます。
+4. 2 つ目の出力で stack の 2 つの値を確かめてから `deploy` を実行し、終わった後も同じ値であることを確かめます。
+
+2 を 3 より先にするのは、途中で run が動いても前の送信元を読ませないためです。
+
+#### 公開の log に出ない値を確かめる
+
+AWS の権限を持つ人が、CloudShell か手元の端末で次を実行します。GitHub Actions では実行しません（log が公開されるため）。
+出力を公開の Issue や PR にも貼りません。
+
+```sh
+# 次の deploy で渡す値（deploy access stack で指定した値）
+aws ssm get-parameters-by-path --region "$AWS_REGION" --path /mukuroji/deploy/config \
+  --query 'Parameters[].[Name,Value]' --output table
+# stack の今の値
+aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji --output table \
+  --query "Stacks[0].Parameters[?contains(['InitialOwnerEmail','NotificationEmailSender','CognitoEmailSender','CognitoEmailSesIdentity','MonthlyCostBudgetUsd'], ParameterKey)].[ParameterKey,ParameterValue]"
+```
+
+予算は、1 つ目の出力に `/mukuroji/deploy/config/monthly-cost-budget-usd` の行があれば指定済み、なければ未指定です。
+2 つ目の出力の `MonthlyCostBudgetUsd` が、stack に反映された額です。未指定でも stack の既定か前回の値が出るので、
+指定の有無は 1 つ目の出力で判断します。
+
+出していない event と理由は、CloudFormation console の `Mukuroji` stack の「イベント」で確かめます。
+
+#### deploy の log に出るもの
+
+`deploy` は CDK を 2 回に分けて動かします。
+
+1. **準備**（`cdk publish-assets`）: stack の合成、Lambda の bundle、asset の upload を行います。SSM の設定を読む前に動かすので、
+   予算額も email アドレスも渡りません。出力は全部そのまま log に出ます。job が取り消されても、それまでの出力は残ります。
+   この command は `Mukuroji` stack を読みません。合成のときに AWS の今の値を調べることも `--no-lookups` で止めています。
+   `cdk publish-assets` は、固定している CDK CLI では `--unstable` で有効にする機能です。CLI の版を上げるときは、この command と
+   option が変わっていないか、`cdk deploy --app` が asset をもう一度 upload しないかを確かめます。
+2. **反映**（`cdk deploy`）: 準備で作った assembly に値を渡して deploy します。asset はもう一度 build も upload もしません。
+
+準備が先なので、SSM の設定の間違いは準備の後に分かります。`cdk deploy` の前に止まることは変わりません。
+
+反映の log には、次の安全だと分かっているものだけを、届いた順に出します。ほかの行は、内容によらず出しません。
+
+- 予算と stack 以外の resource の event と、失敗の報告（理由と error code を含む）。email アドレスは `[address hidden]` に置き換えます。
+- stack 自体の event は状態だけです。理由は、予算の失敗や parameter の値を繰り返すことがあるので出しません。
+- 予算の resource（`MonthlyCostBudget`）の event と進捗の件数は出しません。更新では、額が変わったときだけ予算の event が出て、
+  件数も増えるためです。ほかの resource の失敗で予算の作成や更新が取り消されたときも出しません。
+- 予算の resource 自体が失敗したときは、失敗したことと、決まった文の要約だけを出します（[調べ方](#予算の作成や更新が失敗したとき)）。
+  AWS が返した理由は、金額、アドレス、既定値を含み得るので出しません。更新でこの失敗が出たときは、予算を変えようとしたことが log から分かります。
+- 反映が失敗したときは、終了コードと、どこまで進んだかを示す決まった文を出します（[調べ方](#反映が失敗したとき)）。
+
+`aws` CLI が失敗したときは、AWS の error code と操作の名前だけを出します。code がなければ CLI の
+[終了コード](https://docs.aws.amazon.com/cli/latest/userguide/cli-usage-returncodes.html)を出します（253 は設定か認証情報の問題です）。
+
+#### 反映が失敗したとき
+
+log の最後の行から、調べる場所が分かります。どれも AWS の権限を持つ人が確かめ、理由を公開の Issue や PR に貼りません。
+
+| log の文 | 進んだところ | 理由を読む場所 |
+| --- | --- | --- |
+| `CloudFormation had started to change resources.` | resource の変更中 | CloudFormation console の stack の「イベント」 |
+| `It ended while CloudFormation prepared the change set.` | change set の作成中 | console の stack の「変更セット」にある失敗した change set の「ステータスの理由」。change set がなければ、CloudTrail の `CreateChangeSet` の error |
+| `It ended before it asked CloudFormation for a change set.` | change set を頼む前 | CloudTrail の `AssumeRole` など、拒否された request の error |
+
+- 先頭に `The AWS credentials of the job had expired.` と付いたときは、認証の期限切れです。CloudFormation が変更を始めていたら、
+  stack の更新が終わるのを待ってから `deploy` を実行し直します。
+- `bun could not run: <code>.` は、program を起動できなかったことを示します（`ENOENT` は program がない）。
+- change set を頼む前の network の失敗、CDK CLI 自体の異常終了、runner の強制終了は、console にも CloudTrail にも残りません。
+  log に出るのは上の文と終了コード（signal で止まったときは 128 + signal の番号）だけです。`deploy` を実行し直し、
+  続くときは手元の CDK CLI で `cdk deploy` を動かして出力を読みます。
+
+#### 予算の作成や更新が失敗したとき
+
+log の `MonthlyCostBudget` の行に、失敗したことが出ます。CloudFormation の error code が次のどれかなら、原因の要約も出ます。
+[AWS の定義](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract-errors.html)だけで原因が決まる code に限っています。
+
+| error code | 原因 | 次にすること |
+| --- | --- | --- |
+| `AccessDenied` | 権限が足りない | CDK bootstrap の CloudFormation 実行 role と、組織の SCP が AWS Budgets の操作を許しているか確かめる |
+| `AlreadyExists` | 作成の前から同じ予算がある | Budgets console で確かめる |
+| `InvalidRequest` | 入力が正しくない | 下の手順で理由を読む |
+| `ServiceLimitExceeded` | 上限に達した（待っても解消しない） | 下の手順で、どの上限かを読む |
+| `ServiceInternalError` | AWS の内部 error | 時間を置いて `deploy` をやり直す |
+| `Throttling` | request が多すぎて制限された | 時間を置いて `deploy` をやり直す |
+
+ほかの code や、code がない場合は `The cause is not a known one` とだけ出ます。下の手順で理由を読みます。
+
+AWS が返した理由は、権限を持つ人が CloudFormation console の `Mukuroji` stack の「イベント」で `MonthlyCostBudget` の行を見るか、
+CloudShell か手元の端末で次を実行して読みます。GitHub Actions では実行せず、出力は公開の Issue や PR に貼らずに change record に置きます。
+
+```sh
+aws cloudformation describe-stack-events --region "$AWS_REGION" --stack-name Mukuroji --output table \
+  --query "StackEvents[?LogicalResourceId=='MonthlyCostBudget'].[Timestamp,ResourceStatus,ResourceStatusReason]"
+```
+
+初回の deploy が失敗して stack が作り直された後は、stack 名では前の event を読めません。console の stack の一覧で
+「削除済み」を選んで開きます。
 
 ### 最初に一度だけ行うこと
 
@@ -877,6 +1050,8 @@ origin にするときは deploy access stack の `ApiAllowedOrigins` を更新�
 4. `deploy-access/deploy.workflow.yml` の内容を `.github/workflows/deploy.yml` として追加し、`main` に merge します。
    Claude の GitHub App は workflow file を push できないため、この 1 回は GitHub の画面から追加します。
 5. merge で動いた `Deploy` workflow の `Review deployments` で承認します。初回は 30〜40 分ほどかかります。
+   先行 GA の検証（#636）では、承認の前に[検証する commit SHA を固定](../docs/post-deploy-verification.md#検証する-commit-sha-を固定する)します。
+   検証では前の版を先に deploy するので、手順 6 と 7 は候補版を deploy した後に行います。
 6. Actions → `Deploy` → `Run workflow` で `runtime-control-enable` を選んで実行し、承認します（約 30 分）。
    ここまで API は `/api/health` と `/api/ready` 以外（サインインの `/api/auth/*` を含む）に `503` を返すので、
    owner のサインインはこの後に行います。
@@ -1046,10 +1221,18 @@ stack が作る user pool は、招待メール（仮パスワード）と確認
 送信元も `no-reply@verificationemail.com` になります。全社のメンバーを招待する前に、次の手順で SES から送るように
 切り替えます。通知 Email（`NotificationEmailSender`）と同じアドレスと identity を使えます。
 
-1. stack と同じ region の SES で、送信元アドレスかそのドメインを検証します。ドメインの場合は Easy DKIM の
-   CNAME を DNS に追加し、SPF / DMARC も設定します。user pool は stack と同じ region の identity だけを使います。
+1. stack と同じ region の SES で、送信元アドレスかそのドメインを検証します。GitHub Actions から deploy する stack では
+   ドメインだけの検証は使えないので、送信元アドレスそのものを検証します（[理由](#メールの送信元と月額予算の指定)）。
+   ドメインの場合は Easy DKIM の CNAME を DNS に追加し、SPF / DMARC も設定します。user pool は stack と同じ region の identity だけを使います。
 
    ```sh
+   # 送信元アドレスそのものを検証する（GitHub Actions から deploy する stack はこちら）。
+   # SES からそのアドレスに届く確認メールの link を開くと、2 つ目の command が true を返す
+   aws sesv2 create-email-identity --region "$AWS_REGION" --email-identity no-reply@example.com
+   aws sesv2 get-email-identity --region "$AWS_REGION" --email-identity no-reply@example.com \
+     --query VerifiedForSendingStatus
+
+   # ドメインを検証する（手元から deploy し、CognitoEmailSesIdentity にドメインを指定する stack）
    aws sesv2 create-email-identity --region "$AWS_REGION" --email-identity example.com
    aws sesv2 get-email-identity --region "$AWS_REGION" --email-identity example.com \
      --query '{verified: VerifiedForSendingStatus, dkim: DkimAttributes.Status}'
@@ -1069,13 +1252,18 @@ stack が作る user pool は、招待メール（仮パスワード）と確認
 3. `CognitoEmailSender` に送信元アドレスを指定して deploy します。ドメインを検証した場合は
    `CognitoEmailSesIdentity` にそのドメインを指定します。Cognito は初回に service-linked role
    `AWSServiceRoleForAmazonCognitoIdpEmailService` を作り、それで SES を呼びます。deploy する role に
-   `iam:CreateServiceLinkedRole` が要ります。
+   `iam:CreateServiceLinkedRole` が要ります。GitHub Actions から deploy する stack では
+   [メールの送信元と月額予算の指定](#メールの送信元と月額予算の指定)で指定します。
 4. 自分宛てに member を招待して招待メールが指定の送信元から届くこと、login 画面の「パスワードを忘れた場合」で
    確認コードが届くことを確かめます。届かない場合は SES の送信統計と suppression list を確認します。
 
 Cognito の既定の送信機能に戻すときは、`CognitoEmailSender` と `CognitoEmailSesIdentity` の両方を空にして deploy します
 （例: `--parameters CognitoEmailSender= --parameters CognitoEmailSesIdentity=`）。`CognitoEmailSesIdentity` だけが残っていると
 rule が deploy 前に止めます。文面はどちらでも同じです。
+`CognitoEmailSesIdentity` を指定した stack で送信元を別のアドレスに変えるときは、identity も
+[一緒に見直します](#メールの送信元と月額予算の指定)。
+GitHub Actions から deploy する stack では、戻すときも変えるときも、[同じ節の切り替えの順](#メールの送信元と月額予算の指定)に従います。
+手元の deploy だけでは、次の `Deploy` が deploy access stack に残っている送信元を渡し、元に戻ります。
 既存の user pool を渡す場合、stack は user pool のメール設定を変えないため、`CognitoEmailSender` を指定すると
 deploy 前に rule が止めます。既存の user pool では Cognito console の「メッセージング」で SES を設定してください。
 
@@ -1095,6 +1283,13 @@ export MUKUROJI_AI_BEDROCK_MODEL_ARN='arn:aws:bedrock:ap-northeast-1:<account-id
 export MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD='<reviewed-input-price>'
 export MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD='<reviewed-output-price>'
 export MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS='arn:aws:bedrock:ap-northeast-1::foundation-model/anthropic.claude-sonnet-4-6,arn:aws:bedrock:ap-northeast-3::foundation-model/anthropic.claude-sonnet-4-6'
+# 外部 AI provider。次のどちらかの行頭の # を外します。どちらも外さないと diff と deploy は止まります。
+# 初回: 空にして無効にします（使う場合は anthropic / openai / anthropic,openai のどれか）。
+# export MUKUROJI_AI_EXTERNAL_PROVIDERS=
+# 既存 stack の更新: 今の値を読んで、そのまま渡します。
+# CURRENT_AI="$(aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name Mukuroji \
+#   --query "Stacks[0].Parameters[?ParameterKey=='AiExternalProviders'].ParameterValue" --output text)" \
+#   && export MUKUROJI_AI_EXTERNAL_PROVIDERS="$CURRENT_AI" || unset MUKUROJI_AI_EXTERNAL_PROVIDERS
 export MUKUROJI_API_ALLOWED_ORIGINS=https://app.example.com
 
 bun --filter cdk cdk diff Mukuroji \
@@ -1121,6 +1316,7 @@ bun --filter cdk cdk diff Mukuroji \
   --parameters AiBedrockInputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockOutputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockDestinationModelArns="$MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS" \
+  --parameters AiExternalProviders="${MUKUROJI_AI_EXTERNAL_PROVIDERS?AiExternalProviders is not set}" \
   --parameters ApiAllowedOrigins="$MUKUROJI_API_ALLOWED_ORIGINS"
 
 bun --filter cdk cdk deploy Mukuroji \
@@ -1147,6 +1343,7 @@ bun --filter cdk cdk deploy Mukuroji \
   --parameters AiBedrockInputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_INPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockOutputPricePerMillionTokensUsd="$MUKUROJI_AI_BEDROCK_OUTPUT_PRICE_PER_MILLION_TOKENS_USD" \
   --parameters AiBedrockDestinationModelArns="$MUKUROJI_AI_BEDROCK_DESTINATION_MODEL_ARNS" \
+  --parameters AiExternalProviders="${MUKUROJI_AI_EXTERNAL_PROVIDERS?AiExternalProviders is not set}" \
   --parameters ApiAllowedOrigins="$MUKUROJI_API_ALLOWED_ORIGINS" \
   --outputs-file /tmp/mukuroji-cdk-outputs.json
 ```

@@ -46,6 +46,10 @@ function installFetch(body: unknown, status = 200): RecordedRequest[] {
 describe('Agent settings response validation', () => {
   test('accepts saved and default settings', () => {
     expect(readAgentSettings(agentSettingsFixture)).toEqual(agentSettingsFixture)
+    expect(readAgentSettings({ ...agentSettingsFixture, workItemCostLimitMicroUsd: 5_000_000 })?.workItemCostLimitMicroUsd).toBe(5_000_000)
+    expect(readAgentSettings({ ...agentSettingsFixture, workItemCostLimitMicroUsd: 0 })).toBeUndefined()
+    // Only whole cents are valid, so the form can always show a stored limit unchanged.
+    expect(readAgentSettings({ ...agentSettingsFixture, workItemCostLimitMicroUsd: 5_000_001 })).toBeUndefined()
     const defaults = {
       schemaVersion: 1,
       teamId: 'team-growth',
@@ -54,6 +58,7 @@ describe('Agent settings response validation', () => {
       allowTakeoverAfterLeaseExpiry: false,
       readyStatusIds: [],
       requireAcceptanceCriteria: false,
+      requireOriginReview: false,
       projectBriefs: {},
     }
     // A server older than Triage filing omits the flags, which read as off.
@@ -67,6 +72,8 @@ describe('Agent settings response validation', () => {
     expect(readAgentSettings({ ...defaults, artifactRepositories: 'org/repo' })).toBeUndefined()
     expect(readAgentSettings({ ...defaults, acceptNewRuns: false })?.acceptNewRuns).toBeFalse()
     expect(readAgentSettings({ ...defaults, acceptNewRuns: 'no' })).toBeUndefined()
+    expect(readAgentSettings({ ...defaults, requireOriginReview: true })?.requireOriginReview).toBeTrue()
+    expect(readAgentSettings({ ...defaults, requireOriginReview: undefined })).toBeUndefined()
     expect(readAgentSettings({ ...defaults, fileFailedRunsToTriage: 'yes' })).toBeUndefined()
   })
 

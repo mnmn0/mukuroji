@@ -172,6 +172,7 @@ describe('PlanView', () => {
       error: undefined,
       failedProjectCount: 0,
       hierarchyUnavailable: false,
+      shownIncomplete: false,
       annotationsLoading: false,
       retry: async () => undefined,
       ...overrides,
@@ -260,6 +261,67 @@ describe('PlanView', () => {
     expect(html).toContain('2027/1/4–2027/1/8')
   })
 
+  test('names the view on the printed plan, with unsaved changes called out', () => {
+    expect(render(planState())).toContain('計画（標準の計画・2026-12-03 時点）')
+    const named = renderToStaticMarkup(
+      <PlanView
+        includeCompleted={false}
+        onIncludeCompletedChange={() => undefined}
+        onOpenWorkItem={() => undefined}
+        plan={planState()}
+        projects={[]}
+        scope={{ kind: 'team', teamId: 'core' }}
+        t={t}
+        teamId="core"
+        today="2026-12-03"
+        viewChanged
+        viewName="進行中"
+      />,
+    )
+    expect(named).toContain('計画（保存ビュー「進行中」（保存していない変更あり）・2026-12-03 時点）')
+  })
+
+  test('tells a saved view from the built-in plan and prints its name as written', () => {
+    /**
+     * Renders the plan with a saved view open.
+     *
+     * @param viewName - Name the saved view was given.
+     * @returns The rendered markup.
+     */
+    const renderNamed = (viewName: string) => renderToStaticMarkup(
+      <PlanView
+        includeCompleted={false}
+        onIncludeCompletedChange={() => undefined}
+        onOpenWorkItem={() => undefined}
+        plan={planState()}
+        projects={[]}
+        scope={{ kind: 'team', teamId: 'core' }}
+        t={t}
+        teamId="core"
+        today="2026-12-03"
+        viewName={viewName}
+      />,
+    )
+    expect(renderNamed('標準の計画')).toContain('計画（保存ビュー「標準の計画」・2026-12-03 時点）')
+    expect(renderNamed('R$&D {date}')).toContain('計画（保存ビュー「R$&amp;D {date}」・2026-12-03 時点）')
+    // A view standing in for one that could not open gets no title, even in a browser print.
+    const unsettled = renderToStaticMarkup(
+      <PlanView
+        includeCompleted={false}
+        onIncludeCompletedChange={() => undefined}
+        onOpenWorkItem={() => undefined}
+        plan={planState()}
+        projects={[]}
+        scope={{ kind: 'team', teamId: 'core' }}
+        t={t}
+        teamId="core"
+        today="2026-12-03"
+        viewUnsettled="view"
+      />,
+    )
+    expect(unsettled).not.toContain('data-testid="plan-print-title"')
+  })
+
   test('hides the scope switch on a Project plan tab', () => {
     expect(render(planState(), false)).not.toContain('data-testid="plan-scope-mine"')
   })
@@ -276,5 +338,11 @@ describe('PlanView', () => {
     // A partial failure keeps the lines and offers a retry, not only a full failure.
     expect(render(planState({ hierarchyUnavailable: true })).match(/再読み込み/g)).toHaveLength(1)
     expect(render(planState({ failedProjectCount: 1 })).match(/再読み込み/g)).toHaveLength(1)
+    // Files would show what could not be read as blank, so they wait for the reload.
+    expect(render(planState({ failedProjectCount: 1, shownIncomplete: true }))).toContain('data-testid="plan-export-incomplete"')
+    // A failure that only touches lines the view hides keeps the files.
+    expect(render(planState({ failedProjectCount: 1 }))).not.toContain('data-testid="plan-export-incomplete"')
+    expect(render(planState({ failedProjectCount: 1, shownIncomplete: true }))).not.toContain('data-testid="plan-export-table-csv"')
+    expect(render(planState({ failedProjectCount: 1 }))).toContain('data-testid="plan-export-table-csv"')
   })
 })

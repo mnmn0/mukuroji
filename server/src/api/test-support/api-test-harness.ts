@@ -15,6 +15,7 @@ import {
   type UpdateProjectQuickAccessPreferencesInput,
   type WorkItemConfiguration,
   type WorkItemAcceptanceCriterion,
+  type WorkItemOrigin,
   type WorkItemContributorAssignment,
   type WorkItemJobRoleDefinition,
   type WorkItemRelation,
@@ -104,6 +105,7 @@ import {
   listWorkItemMemberIndexKeys,
   normalizeWorkItemMemberIndexKey,
 } from '../../modules/work-items'
+import type { WorkItemGeneration } from '../../modules/agent-runs'
 import { workspaceDependencies as ambientWorkspaceDependencies } from '../shared/app-dependencies'
 import { type DocumentAccessContext, type DocumentClient } from '../../modules/documents'
 import { resolveDocumentCapabilities } from '../../modules/documents/domain/document-access'
@@ -138,6 +140,19 @@ type ApiTestHarnessState = {
   dependencies: AppDependencies
   /** Application rebuilt after each dependency override. */
   application: ReturnType<typeof createApp>
+}
+
+/**
+ * Narrows the creation generation an update fenced on, which the adapter takes as an untrusted value, so
+ * the hook reports it without an assertion (ADR 0149).
+ *
+ * @param value - Value the caller sent as `expectedGeneration`.
+ * @returns True when it is a creation time with an optional Work Item key.
+ */
+function isWorkItemGenerationInput(value: unknown): value is WorkItemGeneration {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const key = Reflect.get(value, 'key')
+  return typeof Reflect.get(value, 'createdAt') === 'string' && (key === undefined || typeof key === 'string')
 }
 
 /**
@@ -856,6 +871,8 @@ function createDocumentFake(
     listBacklinks: unsupported,
     exportDocument: unsupported,
     prepareWorkItemDeletionFenceTransactWrite: unsupported,
+    findWorkItemConversion: unsupported,
+    prepareWorkItemConversionTransactWrite: unsupported,
     ...overrides,
   } satisfies Required<DocumentClient>
 }
@@ -1597,6 +1614,16 @@ function configureFakeProjectClients(
       /** Canonical owner Team when the test exercises duplicate Project IDs. */
       teamId?: string
     }>>
+    /**
+     * Members the fake Project member list returns, keyed by Project ID, instead of the default
+     * manager `demo@example.com`.
+     */
+    projectMembers?: Record<string, Array<{
+      /** Member key. */
+      id: string
+      /** Project role of the member. */
+      role: ProjectRole
+    }>>
     role?: ProjectRole
     /** Cognito current group membership fake が返す group 名です。 */
     cognitoUserGroups?: string[]
@@ -1619,6 +1646,8 @@ function configureFakeProjectClients(
     detailAssigneeUserId?: string
     /** Detail fake が返す現在の設定済み custom field values です。 */
     detailCustomFieldValues?: Record<string, CustomFieldValue>
+    /** Origin the detail fake returns; absent means a member wrote the Work Item. */
+    detailOrigin?: WorkItemOrigin
     /** Initial acceptance criteria of the detail fake and the first listed Work Item; updates replace them. */
     detailAcceptanceCriteria?: WorkItemAcceptanceCriterion[]
     /** Detail fake が返す現在の canonical schedule です。 */
@@ -1671,7 +1700,10 @@ function configureFakeProjectClients(
     /** Team key prefix states by Team ID; a change replaces the Team's state. */
     teamWorkItemKeyPrefixes?: Record<string, TeamWorkItemKeyPrefixState>
     /** Canonical Work Item create transaction 直前の競合を再現する hook です。 */
-    issueCreateHook?: (input: CreateTeamIssueRequestBody) => Promise<void> | void
+    issueCreateHook?: (
+      input: CreateTeamIssueRequestBody,
+      auditContext?: MutationAuditContext,
+    ) => Promise<void> | void
     /** Work Item an earlier create stored under a deterministic ID, returned to a retry. */
     idempotentCreateReplay?: (input: {
       /** Deterministic Work Item ID derived from the Idempotency-Key. */
@@ -1705,6 +1737,8 @@ function configureFakeProjectClients(
       configurationConditionChecks?: UpdateTeamIssueRequestBody['configurationConditionChecks']
       /** Agent Run writes committed with the update. */
       agentRunTransactItems?: UpdateTeamIssueRequestBody['agentRunTransactItems']
+      /** Creation generation the update fences along with the revision, when the caller sends one. */
+      expectedGeneration?: WorkItemGeneration
       /** Every key of the adapter update input, so tests can prove unknown keys never arrive. */
       inputKeys: string[]
     }) => Promise<void> | void
@@ -2432,28 +2466,38 @@ function configureFakeProjectClients(
       },
     }),
     projectDirectory: {
+      // The conditions are the ones `DynamoDbProjectDirectoryClient` builds, so a caller that commits
+      // these checks is tested against the archive condition it depends on; only the keys are the
+      // harness's own simpler form.
       async createActiveReferenceConditionChecks(directoryId, teamId, projectId) {
         if (projectId && !hasProjectAccess) {
           throw new ProjectDataError(404, 'ProjectNotFound', 'Project is unavailable.')
         }
-        return [
-          {
+        const checks: NonNullable<TransactWriteCommandInput['TransactItems']> = [{
+          ConditionCheck: {
+            TableName: 'DirectoryTable',
+            Key: { directoryId, entryKey: `TEAM#${teamId}` },
+            ConditionExpression: '#entryType = :entryType AND #teamId = :teamId AND attribute_not_exists(#archivedAt)',
+            ExpressionAttributeNames: { '#archivedAt': 'archivedAt', '#entryType': 'entryType', '#teamId': 'teamId' },
+            ExpressionAttributeValues: { ':entryType': 'team', ':teamId': teamId },
+          },
+        }]
+        // An empty Project ID counts as none here, as the refusal above reads it.
+        if (projectId) {
+          checks.push({
             ConditionCheck: {
               TableName: 'DirectoryTable',
-              Key: { directoryId, entryKey: `TEAM#${teamId}` },
-              ConditionExpression: 'attribute_exists(directoryId)',
+              Key: { directoryId, entryKey: `PROJECT#${projectId}` },
+              ConditionExpression:
+                '#entryType = :entryType AND #teamId = :teamId AND #projectId = :projectId AND attribute_not_exists(#archivedAt)',
+              ExpressionAttributeNames: {
+                '#archivedAt': 'archivedAt', '#entryType': 'entryType', '#projectId': 'projectId', '#teamId': 'teamId',
+              },
+              ExpressionAttributeValues: { ':entryType': 'project', ':projectId': projectId, ':teamId': teamId },
             },
-          },
-          ...(projectId
-            ? [{
-                ConditionCheck: {
-                  TableName: 'DirectoryTable',
-                  Key: { directoryId, entryKey: `PROJECT#${projectId}` },
-                  ConditionExpression: 'attribute_exists(directoryId)',
-                },
-              }]
-            : []),
-        ]
+          })
+        }
+        return checks
       },
       async createProjectAccessConditionCheck(directoryId, projectId, memberKey) {
         if (!hasProjectAccess) return undefined
@@ -2629,6 +2673,16 @@ function configureFakeProjectClients(
       },
       async getProjectMembers(directoryId, projectId) {
         calls.memberReads.push({ directoryId, projectId })
+
+        const configuredMembers = options.projectMembers?.[projectId]
+        if (options.projectMembers) {
+          return {
+            projectId,
+            members: (configuredMembers ?? []).map((member) => ({
+              id: member.id, email: member.id, role: member.role, updatedAt: '2026-06-08T00:00:00.000Z',
+            })),
+          }
+        }
 
         return {
           projectId,
@@ -3518,6 +3572,7 @@ function configureFakeProjectClients(
             ...(options.detailActualStartDate ? { actualStartDate: options.detailActualStartDate } : {}),
             ...(options.detailActualEndDate ? { actualEndDate: options.detailActualEndDate } : {}),
             customFieldValues: options.detailCustomFieldValues ?? {},
+            ...(options.detailOrigin ? { origin: options.detailOrigin } : {}),
             relationIds: [],
             dueDate: deriveWorkItemScheduleDueDate(detailSchedule),
             schedule: detailSchedule,
@@ -3553,8 +3608,8 @@ function configureFakeProjectClients(
       async findIdempotentTeamIssueCreate(_directoryId, _teamId, issueId, requestDigest) {
         return options.idempotentCreateReplay?.({ issueId, requestDigest })
       },
-      async createTeamIssue(directoryId, teamId, input, actorUserId) {
-        await options.issueCreateHook?.(input)
+      async createTeamIssue(directoryId, teamId, input, actorUserId, auditContext) {
+        await options.issueCreateHook?.(input, auditContext)
         calls.issueCreates.push({
           actorUserId,
           assignedProjectId: input.assignedProjectId,
@@ -3629,6 +3684,7 @@ function configureFakeProjectClients(
           authorizationConditionChecks: input.authorizationConditionChecks,
           configurationConditionChecks: input.configurationConditionChecks,
           ...(input.agentRunTransactItems ? { agentRunTransactItems: input.agentRunTransactItems } : {}),
+          ...(isWorkItemGenerationInput(input.expectedGeneration) ? { expectedGeneration: input.expectedGeneration } : {}),
           inputKeys: Object.keys(input),
         })
         if ('acceptanceCriteria' in input) {

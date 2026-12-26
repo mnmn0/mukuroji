@@ -36,12 +36,14 @@ describe('Agent settings draft', () => {
       resumableStatusIds: ['active'],
       requireAcceptanceCriteria: true,
       acceptanceCriteriaFieldId: 'definition-of-done',
+      requireOriginReview: false,
       brief: agentSettingsFixture.brief,
       projectBriefs: agentSettingsFixture.projectBriefs,
       fileFailedRunsToTriage: true,
       fileStalledRunsToTriage: false,
       notifyAssigneeOfRunEvents: false,
       acceptNewRuns: true,
+      workItemCostLimitMicroUsd: null,
     })
   })
 
@@ -60,13 +62,19 @@ describe('Agent settings draft', () => {
       readyStatusIds: ['ready'],
       resumableStatusIds: ['active'],
       requireAcceptanceCriteria: true,
+      requireOriginReview: false,
       projectBriefs: { 'project-console': 'Use the design system.' },
       fileFailedRunsToTriage: true,
       fileStalledRunsToTriage: false,
       notifyAssigneeOfRunEvents: false,
       acceptNewRuns: true,
+      workItemCostLimitMicroUsd: null,
     })
     expect(isAgentSettingsDraftChanged(agentSettingsFixture, cleared)).toBeTrue()
+    // Holding external text until a person checks it is a change the save sends.
+    const strict = { ...draft, requireOriginReview: true }
+    expect(isAgentSettingsDraftChanged(agentSettingsFixture, strict)).toBeTrue()
+    expect(createUpdateAgentSettingsRequest(strict, 4)).toMatchObject({ requireOriginReview: true })
     // Turning new runs off is a change the save sends.
     const stopped = { ...draft, acceptNewRuns: false }
     expect(isAgentSettingsDraftChanged(agentSettingsFixture, stopped)).toBeTrue()
@@ -134,6 +142,24 @@ describe('Agent settings draft', () => {
     const total = validateAgentSettingsDraft({ ...draft, brief: 'more', projectBriefs: largeBriefs })
     expect(total.totalOverLimit).toBeTrue()
     expect(total.valid).toBeFalse()
+  })
+
+  test('reads the AI cost limit in USD, keeps it across a save, and blocks invalid amounts', () => {
+    const limited = { ...agentSettingsFixture, workItemCostLimitMicroUsd: 12_500_000 }
+    const limitedDraft = createAgentSettingsDraft(limited)
+    expect(limitedDraft.workItemCostLimitUsd).toBe('12.5')
+    expect(createUpdateAgentSettingsRequest(limitedDraft, limited.revision)?.workItemCostLimitMicroUsd).toBe(12_500_000)
+    expect(isAgentSettingsDraftChanged(limited, { ...limitedDraft, workItemCostLimitUsd: '12.50' })).toBeFalse()
+    expect(isAgentSettingsDraftChanged(limited, { ...limitedDraft, workItemCostLimitUsd: '' })).toBeTrue()
+    // Clearing the limit sends null, since the server keeps the saved limit when the field is omitted.
+    expect(createUpdateAgentSettingsRequest({ ...limitedDraft, workItemCostLimitUsd: ' ' }, 4)).toHaveProperty('workItemCostLimitMicroUsd', null)
+    for (const invalid of ['0', '-1', '1.234', 'abc', '1000001']) {
+      const invalidDraft = { ...limitedDraft, workItemCostLimitUsd: invalid }
+      expect(validateAgentSettingsDraft(invalidDraft).workItemCostLimitValid).toBeFalse()
+      expect(validateAgentSettingsDraft(invalidDraft).valid).toBeFalse()
+      expect(createUpdateAgentSettingsRequest(invalidDraft, 4)).toBeUndefined()
+    }
+    expect(validateAgentSettingsDraft({ ...limitedDraft, workItemCostLimitUsd: '0.01' }).valid).toBeTrue()
   })
 
   test('toggles ready statuses without reordering the others', () => {

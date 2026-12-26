@@ -52,6 +52,7 @@ import type {
   ConnectorLifecycleSnapshot,
   ConsumeRateLimitRequest,
   CreateApiKeyRequest,
+  ExternalCredentialConditionCheck,
   CreateExternalWorkItemLinkRequest,
   CreateImportJobRequest,
   CreateOAuthAppRequest,
@@ -93,6 +94,7 @@ import type {
   RevokeOAuthAppRequest,
   RotateApiKeyRequest,
   UpdatePersonalCredentialPolicyRequest,
+  PersonalCredentialPolicySnapshot,
   RotateOAuthClientSecretRequest,
   RotateWebhookSecretRequest,
   SecretProtector,
@@ -110,6 +112,7 @@ import type {
   WorkItemDeletionFenceTransactWrite,
 } from '../dynamodb/developer-platform-transaction-port'
 import { API_SCOPES } from '../../domain/credential-policy'
+import { PERSONAL_CREDENTIAL_POLICY_RECORD_KEY } from '../dynamodb/personal-credential-policy-fence'
 import {
   createId,
   createPublicIdentifier,
@@ -821,6 +824,8 @@ type PlatformAuditEventInput = {
   actorId?: string
   /** Allowlist した field の変更前後です。 */
   changes?: AuditFieldChange[]
+  /** 呼び出し元の論理 mutation の correlation ID です。省略時は event ごとに採番します。 */
+  correlationId?: string
 }
 
 /** Lifecycle fields shared by the OAuth app and Webhook subscription audit builders. */
@@ -966,7 +971,10 @@ abstract class DeveloperPlatformStorageKernel {
     auditPut: AuditTransactWriteItem,
   ): Promise<boolean>
 
-  /** Atomically saves credential domain/auth rows, an optional receipt, and an audit event while checking the condition rows. */
+  /**
+   * Atomically saves credential domain/auth rows, an optional receipt, and an audit event while checking
+   * the condition rows, including rows other modules own.
+   */
   protected abstract putCredentialRecord(
     record: DeveloperPlatformRecord,
     condition: PutRecordCondition,
@@ -975,6 +983,7 @@ abstract class DeveloperPlatformStorageKernel {
     completion?: PreparedIdempotencyCompletionRecord,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ): Promise<boolean>
 
   /** OAuth app 利用記録、token domain/auth rows を原子的に保存します。 */
@@ -1122,6 +1131,7 @@ abstract class DeveloperPlatformStorageKernel {
     response: unknown,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ) {
     const completion = idempotency
       ? await this.prepareIdempotencyCompletionRecord(
@@ -1138,6 +1148,7 @@ abstract class DeveloperPlatformStorageKernel {
       completion,
       auditPut,
       conditionCheck,
+      externalConditionChecks,
     )
   }
 
@@ -1162,6 +1173,7 @@ abstract class DeveloperPlatformStorageKernel {
         kind: 'system',
         requestId: `developer-platform-${digestText(input.transitionId).slice(0, 24)}`,
       },
+      ...(input.correlationId === undefined ? {} : { correlationId: input.correlationId }),
     })
     return createMutationAuditEventPut(this.auditTableName, context, {
       directoryId: input.workspaceId,
@@ -1585,6 +1597,7 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       action: 'created',
       summary: 'API key was issued.',
       actorId: createdByUserId,
+      ...(request.correlationId === undefined ? {} : { correlationId: request.correlationId }),
     })
     if (!await this.persistCredentialMutationRecord(
       workspaceId,
@@ -1596,6 +1609,7 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       { status: 201, body: result },
       auditPut,
       policyCheck,
+      request.externalConditionChecks,
     )) {
       throw persistenceConflict()
     }
@@ -1875,6 +1889,24 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
     return clone(policy)
   }
 
+  /**
+   * Returns the Workspace personal API key policy with the version of its row, so a write elsewhere
+   * can check in its transaction that the policy has not changed since.
+   *
+   * @param workspaceIdValue - Workspace ID.
+   * @returns The policy, and the row version; no version when none is stored.
+   */
+  async readPersonalCredentialPolicySnapshot(workspaceIdValue: string): Promise<PersonalCredentialPolicySnapshot> {
+    const workspaceId = readDeveloperWorkspaceId(workspaceIdValue)
+    const record = await this.getRecord(workspaceId, PERSONAL_CREDENTIAL_POLICY_RECORD_KEY)
+    if (!record) return { policy: { selfIssuanceEnabled: true } }
+    const policy = readRecordValue<PersonalCredentialPolicy>(record, 'credential-policy')
+    if (typeof policy.selfIssuanceEnabled !== 'boolean') {
+      throw persistenceInvalid('Developer credential-policy row is invalid.')
+    }
+    return { policy: clone(policy), version: record.version }
+  }
+
   /** Replaces the Workspace personal API key policy and records the change in the audit outbox. */
   async updatePersonalCredentialPolicy(
     request: UpdatePersonalCredentialPolicyRequest,
@@ -1942,6 +1974,8 @@ abstract class ApiKeyCapabilityStorage extends DeveloperPlatformStorageKernel {
       summary: string
       /** Mutation actor ID. */
       actorId?: string
+      /** Correlation ID of the caller's logical mutation, when it has one. */
+      correlationId?: string
     },
   ) {
     return this.createPlatformAuditPut({
@@ -5445,7 +5479,10 @@ export class InMemoryDeveloperPlatformStorage extends RateLimitCapabilityStorage
     return this.putRecord(record, condition)
   }
 
-  /** Commits credential domain/auth rows and the receipt in one memory commit; audit events are not emitted. */
+  /**
+   * Commits credential domain/auth rows and the receipt in one memory commit; audit events are not
+   * emitted and conditions on other modules' rows are not evaluated.
+   */
   protected async putCredentialRecord(
     record: DeveloperPlatformRecord,
     condition: PutRecordCondition,
@@ -5454,6 +5491,7 @@ export class InMemoryDeveloperPlatformStorage extends RateLimitCapabilityStorage
     completion?: PreparedIdempotencyCompletionRecord,
     _auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    _externalConditionChecks?: readonly ExternalCredentialConditionCheck[],
   ) {
     const recordKey = createMemoryKey(record.workspaceId, record.recordKey)
     const currentRecord = this.records.get(recordKey)
@@ -6575,6 +6613,7 @@ export class DynamoDbDeveloperPlatformStorage extends RateLimitCapabilityStorage
     completion?: PreparedIdempotencyCompletionRecord,
     auditPut?: AuditTransactWriteItem,
     conditionCheck?: RecordConditionCheck,
+    externalConditionChecks: readonly ExternalCredentialConditionCheck[] = [],
   ) {
     const recordCondition = condition.ifAbsent
       ? {
@@ -6681,6 +6720,19 @@ export class DynamoDbDeveloperPlatformStorage extends RateLimitCapabilityStorage
                 },
               }]
             : []),
+          ...externalConditionChecks.map((check) => ({
+            ConditionCheck: {
+              TableName: check.tableName,
+              Key: { ...check.key },
+              ConditionExpression: check.conditionExpression,
+              ...(check.expressionAttributeNames
+                ? { ExpressionAttributeNames: { ...check.expressionAttributeNames } }
+                : {}),
+              ...(check.expressionAttributeValues
+                ? { ExpressionAttributeValues: { ...check.expressionAttributeValues } }
+                : {}),
+            },
+          })),
         ],
       }))
       return true
@@ -7846,8 +7898,6 @@ function withoutStoredCredential(
   return sanitized
 }
 
-/** Workspace partition 内の自分用 API key policy row です。 */
-const PERSONAL_CREDENTIAL_POLICY_RECORD_KEY = 'POLICY#PERSONALCREDENTIALS'
 
 function createApiKeyRecordKey(id: string) {
   return `APIKEY#${id}`

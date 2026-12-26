@@ -1,7 +1,7 @@
 import type {
   CanonicalWorkItem,
   ConfirmWorkItemScheduleChangeInput,
-  CreateWorkItemInput,
+  WebCreateWorkItemInput,
   CustomerImpactSignal,
   ProjectWorkItemListPage,
   PreviewWorkItemScheduleInput,
@@ -80,12 +80,12 @@ export type TeamIssueDetail = {
 /**
  * チーム所有 Issue 作成 UI の互換名で参照する canonical Work Item 入力です。
  */
-export type CreateTeamIssueInput = CreateWorkItemInput
+export type CreateTeamIssueInput = WebCreateWorkItemInput
 
 /**
  * 画面で編集する Work Item patch です。API 呼び出し時に expectedRevision を付与します。
  */
-export type UpdateTeamIssueInput = WorkItemPatch & Pick<UpdateWorkItemInput, 'completionGateOverride'>
+export type UpdateTeamIssueInput = WorkItemPatch & Pick<UpdateWorkItemInput, 'completionGateOverride' | 'originReviewed'>
 
 /**
  * optimistic concurrency を伴う Work Item 更新 request です。

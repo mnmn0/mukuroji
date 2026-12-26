@@ -25,6 +25,7 @@ Mukuroji の Inbox は、Work Item の現在状態から都度組み立てる at
 - Milestone の完了 / 日付の変更（`planning-entity.milestone-completed` / `planning-entity.milestone-rescheduled`）: `watcher`（下の「Milestone の watch」）
 - Triage assignment / SLA / escalation: `triage-assignment` / `triage-sla` / `triage-escalation`
 - Agent Run の blocker / handoff report、`failed` の finish、停滞（Team の Agent settings で有効にした場合）: 担当者に `agent-run-blocker` / `agent-run-handoff` / `agent-run-failed` / `agent-run-stalled`。agent は担当者の credential で動くため、actor 本人を除く規則の例外として担当者本人に届く。category は `status`（[Software factory](./software-factory.md) の「担当者への通知」）
+- Work Item の AI 費用が上限に届いた（新しい超過の印、ADR 0149）: 担当者と、上限の endpoint で上限を変えられる manager に `agent-run-cost-limit`。manager は Work Item の Project の manager（Project のない Work Item では、Enterprise の role が決めない member のうち Team のすべての Project に manager 行を持つ member）と、Enterprise の `teams.manage` を Team に持つ member。Enterprise の role が決める member は、manager 行があってもその role が Project を管理し、Work Item を書けるときだけ manager として送る（管理と書き込みは別の role にあってもよい）。投影と配信では、今の担当者は Work Item を読めるか、それ以外の宛先はまだ上限を変えられるか（Enterprise の role が決める member は Project の `projects.manage` か Team の `teams.manage`（Project のない Work Item では Team の `teams.manage` と `teams.read`）と `work-items.write`、それ以外は manager 行）を、sign-in の group に割り当てた role も含めて確かめる。宛先の選定でも投影と配信でも、Enterprise の role の scope は上限の endpoint の request と同じ形に直してから見る: 所有 Team が一意に決まる古い Project scope は Team で補い、OrgUnit scope はその配下の活きている Team の scope に開く（ADR 0097）。OrgUnit の role で Team を管理している member も、Team に直接割り当てられた member と同じように送る。上限の endpoint と同じく、Workspace の guest と、外部アクセスの権限上限に `work-items.write` がない外部の member は、manager 行や role があっても外す。Team の `notifyAssigneeOfRunEvents` に関係なく送る。event は印と同じ transaction で書くので、1 つの印が作る event は多くても 1 件である（audit table を設定していない deploy と、宛先が 0 人のときは event を作らない）。実際に届くかどうかは受信者ごとに通知設定（チャネル、種類、ミュート）で決まる（下の[種類ごとの配信先とミュート](#種類ごとの配信先とミュート)）。その transaction には Work Item 行の世代の ConditionCheck も入るので、判定の最中に同じ ID で作り直された Work Item の担当者と manager には届かない。費用を数えている途中の判定は印を付けないので送らない。宛先を読めなかった判定は印だけを付け、行に「通知がまだ残っている」印（`announcementPending`）を書く。効いている印を次に読んだもの（断られる start・resume・take over、report のあとの判定、または `agent-context` の `costLimitedWorkItemIds` の一覧。一覧は 1 回あたり 2 件まで、その一覧自身が認可して読んだ Work Item についてだけ送る）が宛先を読み直し、event とその印を消す条件付き更新を同じ transaction で書くので、1 つの印が作る event はこの場合も多くても 1 件である（event の idempotency key は印の `reachedAt` から決まるので、やり直しても同じ key になる）。この transaction にも Work Item 行の世代の ConditionCheck が入る。event の actor は system なので担当者本人にも届く。通知には金額を入れない。category は `action`
 
 Approval と automation の各 subsystem は、実装時に同じ契約で `approval` / `automation-failure` candidate と deep link を発行します。notification projector は event type を限定せず、候補を持つ audit event を同じ重複排除・認可ルールで扱います。
 
@@ -111,7 +112,7 @@ in-app を無効にした状態で投影された notification は Inbox unread 
 
 通知は受信者ごとに 1 つの種類（category）に入ります（[ADR 0132](adr/0132-notification-three-categories.md)）。種類は次の 3 つです。
 
-- `action`（対応待ち）: 受信者が動くのを待っている通知。reasons の `approval-requested`・`review-requested`・`agent-run-*`・期限（`due`・`due-soon`・`overdue`・`overdue-reminder`・`stale`）・escalation（`escalation`・`triage-escalation`・`triage-sla`）・提出の督促（`timesheet`・`weekly-report`・`weekly-report-escalation`）・`member-access-expiry`
+- `action`（対応待ち）: 受信者が動くのを待っている通知。reasons の `approval-requested`・`review-requested`・`agent-run-*`（`agent-run-cost-limit` を含む）・期限（`due`・`due-soon`・`overdue`・`overdue-reminder`・`stale`）・escalation（`escalation`・`triage-escalation`・`triage-sla`）・提出の督促（`timesheet`・`weekly-report`・`weekly-report-escalation`）・`member-access-expiry`
 - `direct`（自分宛て）: 受信者に向けた通知。reasons の `mention`・`reply`・担当（`assignee`・`assignment`・`contributor`・`triage-assignment`・`workload-assignment`）・`pull-request-author`・`requester`
 - `info`（参考情報）: それ以外。watcher・作成者・Project メンバーとして受け取る状態・日程・ヘルスの変化など
 
@@ -280,11 +281,11 @@ hourly / daily の頻度でまとめる投稿、Microsoft Teams の Webhook、Ag
 
 ### 有効にする
 
-送信は deploy 時の opt-in です。CloudFormation parameter `NotificationEmailSender`（既定は空）に SES で検証した送信元アドレスを 1 つ指定すると有効になります。空のあいだは projection が Email の配信予定を書かず、scheduled job も queue を読まないため、後から有効にしても過去の通知はまとめて送られません。メンバーが Email を選んでも設定が保存されるだけで、設定画面には「無効」と表示します。
+送信は deploy 時の opt-in です。CloudFormation parameter `NotificationEmailSender`（既定は空）に SES で検証した送信元アドレスを 1 つ指定すると有効になります。GitHub Actions から deploy する stack では [deploy access stack で指定](../cdk/README.md#メールの送信元と月額予算の指定)します。空のあいだは projection が Email の配信予定を書かず、scheduled job も queue を読まないため、後から有効にしても過去の通知はまとめて送られません。メンバーが Email を選んでも設定が保存されるだけで、設定画面には「無効」と表示します。
 
 運用者は有効にする前に次を行います。
 
-- SES でこのアドレスか、そのドメインを verified identity にする。本番では sandbox を解除する。
+- SES でこのアドレスそのものを verified identity にする。通知は configuration set を指定して送り、AWS の文書は configuration set を使う送信にアドレスそのものの検証を求めている。ドメインだけの検証で送れるかは、実 AWS では確かめていない。本番では sandbox を解除する。
 - 送信元ドメインの SPF・DKIM（Easy DKIM）・DMARC を DNS に設定する。
 - bounce と complaint はアプリが受け取って宛先を止めます（下の [bounce と complaint](#bounce-と-complaint)）。stack の configuration set でも SES の suppression list を有効にしています。
 

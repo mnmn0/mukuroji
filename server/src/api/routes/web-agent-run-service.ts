@@ -854,7 +854,8 @@ function briefBytes(brief: string | undefined): number {
 }
 
 /**
- * Reads Team Agent settings for a Team the viewer can see.
+ * Reads Team Agent settings for a Team the viewer can see. The AI cost limit is an amount, so only
+ * those who can save the settings read it (ADR 0149); a save that omits it keeps it.
  *
  * @param principal - Viewer.
  * @param teamId - Team ID.
@@ -866,7 +867,10 @@ export async function getWebAgentSettings(principal: WorkspacePrincipal, teamId:
     workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
     canManageTeamAsManager(principal, permission.team),
   ])
-  return { ...withVisibleProjectBriefs(principal, permission, settings), canManage }
+  const visible = withVisibleProjectBriefs(principal, permission, settings)
+  if (canManage) return { ...visible, canManage }
+  const { workItemCostLimitMicroUsd: _workItemCostLimitMicroUsd, ...withoutCostLimit } = visible
+  return { ...withoutCostLimit, canManage }
 }
 
 /**
@@ -887,9 +891,15 @@ export async function updateWebAgentSettings(
 ): Promise<TeamAgentSettingsResponse> {
   requireWorkspaceBusinessWrite(principal)
   const permission = await requireTeamPermission(principal, teamId, 'manager')
-  const requested = readUpdateAgentSettingsRequest(body)
+  // Saving replaces every setting, so a body that leaves out the origin check is refused rather than
+  // read as off: a screen that does not know the setting must not turn a manager's choice off.
+  if (!isRecord(body) || typeof body.requireOriginReview !== 'boolean') {
+    throw new AgentRunError('validation_failed', 'requireOriginReview must be a boolean.', { pointer: '/requireOriginReview' })
+  }
   const store = workItemDependencies.agentRuns
   const before = await store.getSettings(principal.directoryId, teamId)
+  // An omitted cost limit keeps the saved one; the revision check fails the save if it changed since.
+  const requested = readUpdateAgentSettingsRequest(body, before.workItemCostLimitMicroUsd)
   // Briefs belong to the Team's Projects. A manager sees and edits only the briefs of Projects they
   // can view; the others are kept as saved, and briefs of Projects no longer in the Team are dropped.
   const teamProjectIds = new Set(permission.team.projects.map((project) => project.id))
@@ -923,6 +933,11 @@ export async function updateWebAgentSettings(
       { field: 'acceptNewRuns', before: before.acceptNewRuns, after: update.acceptNewRuns },
       { field: 'artifactRepositories', before: before.artifactRepositories.join(','), after: update.artifactRepositories.join(',') },
       {
+        field: 'workItemCostLimitMicroUsd',
+        before: before.workItemCostLimitMicroUsd ?? null,
+        after: update.workItemCostLimitMicroUsd ?? null,
+      },
+      {
         field: 'allowTakeoverAfterLeaseExpiry',
         before: before.allowTakeoverAfterLeaseExpiry,
         after: update.allowTakeoverAfterLeaseExpiry,
@@ -931,6 +946,7 @@ export async function updateWebAgentSettings(
       { field: 'resumableStatusIds', before: before.resumableStatusIds.join(','), after: update.resumableStatusIds.join(',') },
       { field: 'requireAcceptanceCriteria', before: before.requireAcceptanceCriteria, after: update.requireAcceptanceCriteria },
       { field: 'acceptanceCriteriaFieldId', before: before.acceptanceCriteriaFieldId ?? '', after: update.acceptanceCriteriaFieldId ?? '' },
+      { field: 'requireOriginReview', before: before.requireOriginReview, after: update.requireOriginReview },
       { field: 'fileFailedRunsToTriage', before: before.fileFailedRunsToTriage, after: update.fileFailedRunsToTriage },
       { field: 'fileStalledRunsToTriage', before: before.fileStalledRunsToTriage, after: update.fileStalledRunsToTriage },
       { field: 'notifyAssigneeOfRunEvents', before: before.notifyAssigneeOfRunEvents, after: update.notifyAssigneeOfRunEvents },

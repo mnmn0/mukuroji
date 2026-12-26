@@ -21,6 +21,12 @@ export type WebWorkItemCreateIdentityCommand = {
   idempotencyKey: string | undefined
   /** Team that owns the Work Item. */
   teamId: string
+  /**
+   * Document element the Work Item is made from (ADR 0151). It is part of the identity, so one key
+   * used for another element names another create instead of reusing a key whose first send
+   * returned a Work Item someone else made.
+   */
+  documentSourceKey?: string
   /** Public create fields as the client sent them. */
   input: unknown
 }
@@ -44,6 +50,7 @@ export function deriveWebWorkItemCreateIdentity(
     command.actorUserId,
     command.idempotencyKey,
     command.teamId,
+    ...(command.documentSourceKey === undefined ? [] : [command.documentSourceKey]),
   ].join('\n')
   const identityDigest = createHash('sha256').update(requestIdentity).digest('hex')
   const requestDigest = createHash('sha256')

@@ -11,11 +11,13 @@ import {
   type WorkItemAcceptanceCriterion,
   type WorkItemContributorAssignment,
   type WorkItemPriority,
+  type ExternalWorkItemOrigin,
   type WorkItemSchedule,
 } from '@mukuroji/contracts'
 import { isStoredContributorAssignmentList } from './domain/contributor-assignments'
 import { isStoredAcceptanceCriterionList } from './domain/acceptance-criteria'
 import { isOptionalWorkItemActualDate } from './domain/actual-dates'
+import { isStoredWorkItemOrigin } from './domain/work-item-origin'
 import {
   deriveWorkItemScheduleDueDate,
   isCanonicalWorkItemSchedule,
@@ -79,6 +81,8 @@ export type CanonicalWorkItemRecord = Record<string, unknown> & {
   }
   /** Team Triage から作成された場合の source Entry ID です。 */
   sourceTriageEntryId?: string
+  /** Origin of text written outside the Workspace; absent when a member wrote it. */
+  origin?: ExternalWorkItemOrigin
   /** Workflow 内の現在 status ID です。 */
   workflowStatusId: string
   /** Stable Work Item Type identifier; legacy rows resolve to the built-in type. */
@@ -178,6 +182,7 @@ function hasCanonicalWorkItemRecordBase(value: Record<string, unknown>): boolean
     (value.sourceRequester === undefined || isSourceRequester(value.sourceRequester)) &&
     (value.sourceTriageEntryId === undefined ||
       isNonEmptyString(value.sourceTriageEntryId)) &&
+    (value.origin === undefined || isStoredWorkItemOrigin(value.origin)) &&
     hasCanonicalProjectAssignment(value) &&
     forbiddenCanonicalWorkItemFields.every((field) => value[field] === undefined) &&
     isNonEmptyString(value.workflowStatusId) &&

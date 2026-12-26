@@ -14,3 +14,17 @@ export class BulkOperationsApiError extends Error {
     this.code = code
   }
 }
+
+/**
+ * A bulk request the page refused before sending it, such as one that the view shown does not
+ * offer. No answer is on its way, so the toolbar does not wait for one.
+ */
+export class BulkOperationNotSentError extends Error {
+  /**
+   * @param message - Safe message shown in the toolbar.
+   */
+  constructor(message: string) {
+    super(message)
+    this.name = 'BulkOperationNotSentError'
+  }
+}

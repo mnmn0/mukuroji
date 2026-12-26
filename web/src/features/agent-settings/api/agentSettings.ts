@@ -1,5 +1,6 @@
 import {
   AGENT_SETTINGS_SCHEMA_VERSION,
+  isWorkItemCostLimitMicroUsd,
   type AgentSettings,
   type TeamAgentSettingsResponse,
   type UpdateAgentSettingsRequest,
@@ -85,11 +86,13 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     notifyAssigneeOfRunEvents,
     readyStatusIds,
     requireAcceptanceCriteria,
+    requireOriginReview,
     resumableStatusIds,
     revision,
     teamId,
     updatedAt,
     updatedBy,
+    workItemCostLimitMicroUsd,
     workspaceBrief,
   } = value
   const projectBriefs = readProjectBriefs(value.projectBriefs)
@@ -103,6 +106,7 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     // Servers older than resuming omit the list, which then reads as any started status.
     (resumableStatusIds !== undefined && (!Array.isArray(resumableStatusIds) || !resumableStatusIds.every(isNonEmptyString))) ||
     typeof requireAcceptanceCriteria !== 'boolean' ||
+    typeof requireOriginReview !== 'boolean' ||
     // Servers older than Triage filing omit the flags, which then read as off.
     (fileFailedRunsToTriage !== undefined && typeof fileFailedRunsToTriage !== 'boolean') ||
     (fileStalledRunsToTriage !== undefined && typeof fileStalledRunsToTriage !== 'boolean') ||
@@ -113,6 +117,7 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     // Servers older than pull request verification omit the list, which then reads as any repository.
     (artifactRepositories !== undefined && (!Array.isArray(artifactRepositories) || !artifactRepositories.every(isNonEmptyString))) ||
     (acceptanceCriteriaFieldId !== undefined && !isNonEmptyString(acceptanceCriteriaFieldId)) ||
+    (workItemCostLimitMicroUsd !== undefined && !isWorkItemCostLimitMicroUsd(workItemCostLimitMicroUsd)) ||
     (brief !== undefined && typeof brief !== 'string') ||
     !projectBriefs ||
     // Servers older than Workspace defaults omit the inherited brief.
@@ -134,6 +139,8 @@ export function readAgentSettings(value: unknown): AgentSettings | undefined {
     resumableStatusIds: Array.isArray(resumableStatusIds) ? resumableStatusIds.filter(isNonEmptyString) : [],
     requireAcceptanceCriteria,
     ...(acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId }),
+    requireOriginReview,
+    ...(isWorkItemCostLimitMicroUsd(workItemCostLimitMicroUsd) ? { workItemCostLimitMicroUsd } : {}),
     ...(brief === undefined ? {} : { brief }),
     projectBriefs,
     ...(workspaceBrief === undefined ? {} : { workspaceBrief }),
@@ -282,7 +289,7 @@ function createAgentSettingsPath(teamId: string): string {
  * @param init - Request options.
  * @returns Parsed JSON body.
  */
-async function requestJson(path: string, accessToken: string, init: RequestInit = {}): Promise<unknown> {
+export async function requestJson(path: string, accessToken: string, init: RequestInit = {}): Promise<unknown> {
   const response = await fetch(path, {
     ...init,
     headers: { Authorization: `Bearer ${accessToken}`, ...init.headers },
