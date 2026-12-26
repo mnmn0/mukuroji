@@ -142,17 +142,60 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 - 値は `values.schema.json` で検査します。必須の値が空なら、導入の前に失敗します。
 - `objectStorage.endpoint` は pod と利用者の browser の両方から届く URL にします。browser は署名付き URL で直接読み書きします。
   storage 側の CORS で `publicOrigin` を許可してください。
+- 削除した添付を、削除の前に発行した URL から読めなくするのは、storage 側の bucket policy です（[削除した添付を読めなくする](#削除した添付を読めなくする)）。
+  chart も初期化 Job も、この policy を設定せず、確かめもしません。
 - storage へは常に path-style の URL で接続します。bucket 名を host に置く形（virtual-hosted-style）だけの storage は使えません。
 - `objectStorage.region` は storage が署名に求める region で、S3 の client だけが使います。Floci の DynamoDB・Cognito・SQS へは
   `floci.region`（既定の `us-east-1`。Floci の準備が table・user pool・queue を作る region）で接続するので、storage の region を変えても影響しません。
 - 大きな request を通す場合は、Ingress controller の本文の上限を `ingress.annotations` で上げます。
+
+#### 削除した添付を読めなくする
+
+添付を削除すると、API はその版に tag `mukuroji-deleted=true` を付け、新しい取得用の URL を出さなくなります。
+ただし browser は署名付き URL で storage から直接読むので、削除の前に出した URL（既定で 5 分有効）は API を通りません。
+その URL からの取得を断れるのは storage だけです。AWS への deploy では CDK が bucket policy を作りますが、onprem では自分で設定します。
+添付ファイル用の bucket（`objectStorage.fileBucket`）に、次と同じ意味の policy を設定してください。
+1つ目は tag の付いた版の取得を断り、2つ目は付いた tag を外せなくします。
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DeletedObjectsCannotBeRead",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+      "Resource": "arn:aws:s3:::<fileBucket>/workspaces/*",
+      "Condition": { "StringEquals": { "s3:ExistingObjectTag/mukuroji-deleted": "true" } }
+    },
+    {
+      "Sid": "DeletedObjectQuarantineCannotBeRemoved",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["s3:PutObjectTagging", "s3:PutObjectVersionTagging"],
+      "Resource": "arn:aws:s3:::<fileBucket>/workspaces/*",
+      "Condition": {
+        "StringEquals": { "s3:ExistingObjectTag/mukuroji-deleted": "true" },
+        "StringNotEquals": { "s3:RequestObjectTag/mukuroji-deleted": "true" }
+      }
+    }
+  ]
+}
+```
+
+object の tag を条件にした拒否に対応しない storage では、この policy を設定できません。その場合、削除した添付は、
+削除の前に出した URL の期限が切れるまで読めます。この policy が S3 互換の storage で効くことは、まだ確かめていません。
 - 秘密でない環境変数は `extraEnv` で足せます。`PORT` と、chart が Secret から渡す名前や onprem 用に固定する名前（`MUKUROJI_POSTGRES_URL` など）は
   指定できず、指定すると `extraEnv must not set <名前>` で導入の前に失敗します。
 
 ## 更新
 
-1. PostgreSQL の backup を取る。後で戻せるかどうかはこの backup で決まります。
-2. 新しい image を registry に置き、values の tag または digest を変える。
+1. 復元点を用意する。後で戻せるかどうかはこれで決まります。PostgreSQL の backup に加えて、DynamoDB の代わり（今は Floci）と S3 も
+   同じ時点へ戻せるようにします。互換を切る schema の変更から戻すときは、3つを同じ時点に揃える必要があるためです（[rollback](#rollback)）。
+   backup を取る手順はまだ用意していません（#949）。検証用の Floci（`helm/verify/dependencies.yaml`）はデータを保存しないので、復元点を作れません。
+2. 新しい image を registry に置き、values の `image.server` と `image.web` を変える。`digest` を設定している場合は、digest も新しい image のものに
+   変えるか、空にします。chart は digest を tag より優先するので、tag だけを変えても古い image のまま動きます。
 3. 更新する。
 
    ```sh
@@ -196,7 +239,7 @@ helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 `values.yaml` には書かないでください。書くと、次の更新でも確かめずに適用します。同じ理由で、`extraEnv` に `MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA` を書くこともできません。
 Floci の ConfigMap に同じ名前を書いても効きません。Job にはこの値を、許可しないときも `false` として必ず渡します。
 今の schema は1版だけなので、この確認が働く更新はまだありません。
-Job は、S3 への書き込み権限、storage の CORS、利用者の browser から storage に届くかは確かめません。
+Job は、S3 への書き込み権限、storage の CORS、削除した添付を読めなくする bucket policy、利用者の browser から storage に届くかは確かめません。
 object storage の認証情報には、bucket の versioning の設定を読む権限（AWS の `s3:GetBucketVersioning` に当たるもの）も要ります。
 
 ### 更新中の画面
@@ -220,8 +263,10 @@ object storage の認証情報には、bucket の versioning の設定を読む�
 更新や rollback の間、HTML とその中の全ての script・stylesheet が同じ版でそろうことは、次の script で確かめられます。
 引数の `2` は、版が異なる2つの build を見るまで合格にしないという意味です。止まっていた時間も表示します。
 HTML は届いたのにその中のファイルが届かなかった読み込みは `interrupted` に数え、届いた HTML の版を覚えます。その後に Web が止まるか、
-次に全てのファイルが届いた読み込みが別の版なら、更新中の停止として扱います。Web が止まらないまま、次に全てのファイルが届いた読み込みが
+次に全てのファイルが届いた読み込みが別の版なら、更新中の停止として扱います。その後 Web が止まらないまま、次に全てのファイルが届いた読み込みが
 同じ版だった場合は、その版の画面を開けない時間があったことになるので、不合格にします。更新前の版でも、更新後の版でも同じです。
+停止が許すのは、それより前の `interrupted` だけです。切り替えの停止の後に新しい版の HTML が届き、そのファイルが届かなかった場合は、
+次に新しい版が全て届いても不合格にします。
 止まったまま、またはファイルが届かないまま監視が終わった場合も、不合格にします（結果の `unrecovered` に最初の失敗が出ます）。
 全てのファイルが届く読み込みに戻るまで見届けられるよう、秒数は更新にかかる時間より長くしてください。
 
@@ -274,8 +319,16 @@ rollback は image と設定を戻しますが、**PostgreSQL の schema とデ�
    kubectl --namespace mukuroji wait --for=delete pod --selector 'app.kubernetes.io/instance=mukuroji,app.kubernetes.io/component in (api,worker)' --timeout 6m
    ```
 
-2. 更新前に取った backup から PostgreSQL を復元する。DynamoDB の代わり（今は Floci）と S3 のデータも、同じ時点に揃える。
-3. `helm rollback mukuroji <revision> --namespace mukuroji --wait --timeout 10m` を実行する。
+2. 初期化 Job が残っていれば消す。Helm の待機が途中で終わっても、Job は動き続けることがあります。残したまま復元すると、
+   復元した database に Job がもう一度 schema の変更を確定し、手順 4 の rollback がまた断られます。
+   下の command は Job の pod が消えるまで待ちます。確定する前に止まった変更は、database に残りません。
+
+   ```sh
+   kubectl --namespace mukuroji delete job/mukuroji-initialization --cascade=foreground --ignore-not-found --timeout 6m
+   ```
+
+3. 更新前に取った backup から PostgreSQL を復元する。DynamoDB の代わり（今は Floci）と S3 のデータも、同じ時点に揃える。
+4. `helm rollback mukuroji <revision> --namespace mukuroji --wait --timeout 10m` を実行する。
    止めた API と worker の数も、その revision の値に戻ります。
 
 Helm の `--timeout` が Job の失敗より先に来ると、release は `pending-rollback`（更新なら `pending-upgrade`）のまま残り、
@@ -296,7 +349,7 @@ Helm の `--timeout` が Job の失敗より先に来ると、release は `pendi
   schema の版を読んだ時点で止まり、lock・読み取り位置・dead letter には触れないので、データは壊れません。API は worker の table を使わないので、古い版のまま動きます。
   2行目の `values.yaml` には、schema の版が N 以上の image を指定します。
   `--no-hooks` は確認を飛ばすので、この場合のほかには使わないでください。
-- backup へ戻す: 上の「動けない版へ戻す手順」を行います。PostgreSQL を復元した後は、手順 3 の rollback が通り、pending も解けます。
+- backup へ戻す: 上の「動けない版へ戻す手順」を行います。PostgreSQL を復元した後は、手順 4 の rollback が通り、pending も解けます。
 
 ## 運用
 
@@ -346,6 +399,8 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 - tenant の停止・削除などの lifecycle 操作は無効です。
 - Google Calendar と Outlook の接続は、認証情報を暗号化する KMS の鍵が無いので使えません（#948）。
 - Webhook・Connector・外部 AI の認証情報は、KMS ではなく Secret の鍵で暗号化します。鍵の交換に合わせて保存済みの値を暗号化し直す機能はありません（#948）。
+- 検証用の構成（`helm/verify`）は、削除した添付を読めなくする bucket policy を設定しません。削除した添付は、削除の前に出した URL の期限
+  （既定で 5 分）まで読めます。自分の storage を使うときの設定は[削除した添付を読めなくする](#削除した添付を読めなくする)にあります。
 - 初期化 Job は、API と同じ Secret と object storage の認証情報を受け取ります。Job 専用に権限を絞った認証情報は指定できません（理由は ADR 0162）。
 
 まだ確かめていないこと:
@@ -353,7 +408,7 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 - SQS の実際の message の処理と、Slack・メール・Webhook など外部への送信
 - worker の schema が変わる版の間での更新（今の schema は1版だけなので、版の番号を手で進めて rollback の拒否を確かめた）。
   互換を切る変更の後に pending のまま残った release を `--no-hooks` で解く手順も、実際には試していない
-- Floci 以外の S3 互換 storage、TLS で接続する PostgreSQL、Traefik 以外の Ingress controller
+- Floci 以外の S3 互換 storage（削除した添付を読めなくする bucket policy を含む）、TLS で接続する PostgreSQL、Traefik 以外の Ingress controller
 
 ### worker が動かす処理
 

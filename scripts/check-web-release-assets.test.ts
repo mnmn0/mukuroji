@@ -105,7 +105,7 @@ test('counts files that did not arrive as downtime only when the Web app stopped
   expect(changed.longestOutageMilliseconds).toBeGreaterThan(0)
   expect((await run([a, interrupted, b])).broken).toEqual([])
   expect((await run([a, interrupted, outage, a])).broken).toEqual([])
-  expect((await run([a, outage, interruptedNew, b])).broken).toEqual([])
+  expect((await run([a, interruptedNew, outage, b])).broken).toEqual([])
   const served = await run([a, interrupted, a, b])
   expect(served.broken).toEqual(['/assets/index-a.js: 503, while the Web app kept serving the same build'])
   expect(describeAssetCheckFailure(served, 2)).toContain('did not serve')
@@ -122,6 +122,13 @@ test('reports the HTML of the new build served without its files while the Web a
   expect(served.broken).toEqual(['/assets/index-b.js: 503, while the Web app kept serving the same build'])
   expect(describeAssetCheckFailure(served, 2)).toContain('did not serve')
   expect((await run([a, interruptedOld, interruptedNew, b])).broken).toEqual(served.broken)
+  // The outage of the change excuses the old build's missing files, not the new build's after it.
+  const outage: PageLoad = { state: 'outage', reason: '/: 503' }
+  const afterOutage = await run([a, interruptedOld, outage, interruptedNew, b])
+  expect(afterOutage).toMatchObject({ complete: 2, builds: 2, outages: 1, interrupted: 2 })
+  expect(afterOutage.broken).toEqual(served.broken)
+  expect(describeAssetCheckFailure(afterOutage, 2)).toContain('did not serve')
+  expect((await run([a, outage, interruptedNew, outage, b])).broken).toEqual([])
   expect((await run([a, interruptedNew, b, interruptedOld, b])).broken).toEqual(served.broken)
 })
 

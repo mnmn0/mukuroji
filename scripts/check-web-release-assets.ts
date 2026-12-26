@@ -147,11 +147,12 @@ export async function loadPage(origin: string, send: Send): Promise<PageLoad> {
 /**
  * Loads the page repeatedly.
  *
- * An interrupted load is part of the allowed downtime when the Web app stopped answering, or when the
- * next complete load is of another build than the HTML that arrived. When that load is of the same
- * build, with the HTML always served, a page of that build could not be opened while the Web app was
- * up, so it is reported as broken. That holds for the build before a release change and for the one
- * after it.
+ * An interrupted load is part of the allowed downtime when the Web app stopped answering after it, or
+ * when the next complete load is of another build than the HTML that arrived. When that load is of
+ * the same build, with the HTML served ever since, a page of that build could not be opened while the
+ * Web app was up, so it is reported as broken. That holds for the build before a release change and
+ * for the one after it: an outage excuses only the interrupted loads before it, not the new build's
+ * HTML that arrives without its files once the Web app answers again.
  * Failed loads that no complete load follows before the run ends are reported as unrecovered:
  * nothing shows that they were downtime of a release change.
  *
@@ -168,15 +169,15 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
   let outageStart: number | undefined
   let unrecovered: string | undefined
   let longestOutageMilliseconds = 0
-  /** Reason of the first interrupted load of each build since the last complete load. */
+  /** Reason of the first interrupted load of each build since the last complete load or outage. */
   const interruptions = new Map<string, string>()
-  let stoppedAnswering = false
   do {
     const startedAt = performance.now()
     const result = await load()
     if (result.state === 'outage') {
       outages += 1
-      stoppedAnswering = true
+      // The Web app stopped answering after these loads, so they were the start of its downtime.
+      interruptions.clear()
     }
     if (result.state === 'interrupted') {
       interrupted += 1
@@ -192,13 +193,12 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
     if (result.state === 'broken') broken.add(result.reason)
     if (result.state === 'complete') {
       const interruption = interruptions.get(result.build)
-      if (interruption !== undefined && !stoppedAnswering) {
+      if (interruption !== undefined) {
         broken.add(`${interruption}, while the Web app kept serving the same build`)
       }
       complete += 1
       builds.add(result.build)
       interruptions.clear()
-      stoppedAnswering = false
       outageStart = undefined
       unrecovered = undefined
     }

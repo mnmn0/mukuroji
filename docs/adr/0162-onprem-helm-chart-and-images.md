@@ -28,6 +28,10 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   Web の CSP も接続先の host だけを許すためである。
 - object storage の認証情報は必須にし、onprem の入口が全ての S3 client に渡す。依頼フォームの添付の client は、
   接続先を指定すると開発用の固定の認証情報を使うので、そのままでは認証のある storage に断られるためである。
+- 削除した添付を発行済みの URL から読めなくする bucket policy（aws では CDK が作る）は、onprem では導入する人が storage に設定する。
+  chart は storage の設定を持たず、初期化 Job も bucket policy を読まない。S3 互換の storage が object の tag を条件にした拒否に
+  対応するとは限らず、Job が policy を必須にすると、対応しない storage では導入できなくなるためである。設定する policy と、
+  設定できない場合に削除した添付が URL の期限（既定で 5 分）まで読めることは、導入の手順に書く。
 - region は2つに分ける。`AWS_REGION` は Floci の region（`floci.region`）で、DynamoDB・Cognito・SQS の client が使う。
   object storage の region（`objectStorage.region`）は `MUKUROJI_OBJECT_STORAGE_REGION` で渡し、onprem の入口が S3 の client にだけ設定する。
   1つにすると、storage の region を変えたときに、Floci が別の region に作った table・user pool・queue を見失うおそれがある。
