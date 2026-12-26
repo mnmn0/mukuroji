@@ -45,6 +45,19 @@ import { PlanSchedulePreviewStaleError, type PlanScheduleChange } from '../mutat
 import { planLayouts, type PlanLayout } from '../model/planCalendar'
 import { fillPlanText } from '../model/planExport'
 import { PlanCalendar } from './PlanCalendar'
+import { PlanDependencyArrows } from './PlanDependencyArrows'
+import {
+  createPlanRowDependencyKey,
+  listPlanDependencyArrows,
+  listPlanDependencyEndpoints,
+} from '../model/planDependencies'
+import type { PlanDependencies } from '../mutations/usePlanDependencies'
+import {
+  createWorkItemDependencySummaries,
+  type WorkItemDependencySummary,
+} from '../../../work-items/model/workItemDependencies'
+import { WorkItemDependencyChips } from '../../../work-items/ui/WorkItemDependencyChips'
+import { WorkItemDependencyPanel } from '../../../work-items/ui/WorkItemDependencyPanel'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
 
 /** Translation function used by the plan. */
@@ -139,6 +152,11 @@ export type PlanViewProps = {
   onClearFilters?: () => void
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
   today: string
+  /**
+   * Dependencies between Work Items: arrows between the bars, chips on the lines, and the list
+   * where they are added, changed, and removed.
+   */
+  dependencies?: PlanDependencies
   /** Translation function for the current locale. */
   t: PlanTranslator
 }
@@ -176,9 +194,15 @@ export function PlanView({
   viewChanged = false,
   onClearFilters,
   today,
+  dependencies,
   t,
 }: PlanViewProps) {
   const projectSelectId = useId()
+  const rowsRef = useRef<HTMLUListElement>(null)
+  const dependencySnapshot = dependencies?.snapshot
+  const dependencySummaries = useMemo(() => createWorkItemDependencySummaries(dependencySnapshot), [dependencySnapshot])
+  const dependencyArrows = useMemo(() => listPlanDependencyArrows(dependencySnapshot, plan.rows), [dependencySnapshot, plan.rows])
+  const dependencyEndpoints = useMemo(() => listPlanDependencyEndpoints(plan.rows), [plan.rows])
   const planWindow = resolvePlanWindow(plan.rows)
   const liveTimeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
   const [draft, setDraft] = useState<{ rowKey: string; revision: number; draft: PlanBarDraft }>()
@@ -585,7 +609,7 @@ export function PlanView({
             <span>{t('plan.column.dates')}</span>
             {timeline ? <PlanTimelineHeader timeline={timeline} today={today} /> : <span>{t('plan.column.timeline')}</span>}
           </div>
-          <ul className="min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows">
+          <ul className="relative min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows" ref={rowsRef}>
             {plan.rows.map((row) => {
               const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
               const writable = isPlanRowEditable(row)
@@ -610,6 +634,7 @@ export function PlanView({
                   <div className="min-w-0 flex-1">
                   <PlanLine
                     {...(describeWorkItem && scope.kind === 'mine' ? { context: describeWorkItem(row.workItem) } : {})}
+                    dependencySummary={dependencySummaries[createPlanRowDependencyKey(row)]}
                     onOpen={() => onOpenWorkItem(row.workItem)}
                     readOnly={!writable}
                     row={row}
@@ -628,9 +653,41 @@ export function PlanView({
                 </li>
               )
             })}
+            {timeline ? (
+              <PlanDependencyArrows arrows={dependencyArrows} containerRef={rowsRef} label={t('plan.dependencies.arrows')} />
+            ) : null}
           </ul>
         </div>
       )}
+      {dependencies && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
+        <section aria-label={t('workItems.dependencies.title')} className="workbench-panel grid gap-2 px-4 py-3" data-print-hidden="" data-testid="plan-dependencies">
+          {dependencies.error ? (
+            <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-danger)]" data-testid="plan-dependencies-error" role="alert">
+              <span>{t('plan.dependencies.loadError')}</span>
+              <button className="min-h-[44px] px-3 font-semibold" onClick={dependencies.retry} type="button">
+                {t('plan.retry')}
+              </button>
+            </div>
+          ) : null}
+          {dependencies.snapshot ? (
+            <WorkItemDependencyPanel
+              canManageEndpoint={dependencies.canManageEndpoint}
+              {...(dependencies.onCreate ? { onCreate: dependencies.onCreate } : {})}
+              {...(dependencies.onDelete ? { onDelete: dependencies.onDelete } : {})}
+              {...(dependencies.onUpdate ? { onUpdate: dependencies.onUpdate } : {})}
+              onOpenWorkItem={(workItem) => {
+                const row = plan.rows.find((candidate) => candidate.workItem.teamId === workItem.teamId && candidate.workItem.id === workItem.id)
+                if (row) onOpenWorkItem(row.workItem)
+              }}
+              scopeEndpoints={dependencyEndpoints}
+              snapshot={dependencies.snapshot}
+              t={t}
+            />
+          ) : dependencies.isLoading ? (
+            <p className="text-app-meta text-[var(--workbench-muted)]" role="status">{t('plan.dependencies.loading')}</p>
+          ) : null}
+        </section>
+      ) : null}
     </section>
   )
 }
@@ -830,6 +887,8 @@ type PlanLineProps = {
   edit?: PlanBarEdit
   /** Marks a line the viewer may only read, as the list reported it. */
   readOnly?: boolean
+  /** Dependency signals of the Work Item, when the dependency graph is read. */
+  dependencySummary?: WorkItemDependencySummary | undefined
   /** Translation function. */
   t: PlanTranslator
 }
@@ -840,7 +899,7 @@ type PlanLineProps = {
  * @param props - Line, timeline range, and callbacks.
  * @returns The WBS number, title, assignee, dates, and the timeline bars.
  */
-function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, t }: PlanLineProps) {
+function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, dependencySummary, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
   // While a bar is being changed, the dates follow it, even past the edge of the timeline.
@@ -851,6 +910,7 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
   return (
     <div
       className="grid min-h-[44px] w-full grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-center gap-x-3 px-3 py-2 text-sm text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1"
+      data-plan-dependency-key={createPlanRowDependencyKey(row)}
       data-testid="plan-row"
     >
     <button
@@ -871,6 +931,7 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
           </span>
         </span>
         {context ? <span className="block truncate text-xs text-[var(--workbench-muted)]">{context}</span> : null}
+        <WorkItemDependencyChips className="mt-1" summary={dependencySummary} t={t} />
         {readOnly ? (
           <span className="block text-xs text-[var(--workbench-muted)]" data-print-hidden="" data-testid="plan-row-read-only">{t('plan.readOnly')}</span>
         ) : null}

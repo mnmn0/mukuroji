@@ -7142,6 +7142,99 @@ test.describe('authenticated task page', () => {
     await expect(dependencyRow.getByRole('button', { name: /^削除/u })).toHaveCount(0)
   })
 
+  test('Issue #866: 計画画面は依存を矢印・印・一覧で示し、一覧から依存を追加・削除できる', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    const dependency = {
+      id: 'dependency-plan-arrow',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 1,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    const created: unknown[] = []
+    const deleted: string[] = []
+    await page.route(/.*\/api\/planning\/work-item-dependencies(?:\/[^/?]+)?(?:\?.*)?$/u, async (route) => {
+      const request = route.request()
+      if (request.method() === 'POST') {
+        created.push(request.postDataJSON())
+      } else if (request.method() === 'DELETE') {
+        deleted.push(new URL(request.url()).pathname.split('/').at(-1) ?? '')
+      }
+      // Only the requests matter here; the list keeps the graph it read when a change is refused.
+      await route.fulfill({ status: 503, json: { code: 'PlanningUnavailable', message: 'unavailable' } })
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const plan = page.getByTestId('plan')
+    await expect(plan.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toBeVisible()
+    const predecessorLine = plan.getByTestId('plan-row').filter({ hasText: '新しいランディングページのワイヤーフレーム作成' })
+    await expect(predecessorLine.getByTestId('work-item-dependency-chips')).toContainText('1 件をブロック')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toContainText('新しいランディングページのワイヤーフレーム作成')
+    await expect(listRow).toContainText('ブランドガイドラインの更新')
+
+    const form = list.getByTestId('work-item-dependency-create')
+    await form.getByLabel('先行 Work Item').selectOption({ label: 'ブランドガイドラインの更新 · core-team' })
+    await form.getByLabel('後続 Work Item').selectOption({ label: '新しいランディングページのワイヤーフレーム作成 · core-team' })
+    await form.getByRole('button', { name: 'スケジュール依存関係を追加' }).click()
+    await expect.poll(() => created.length).toBe(1)
+    expect(created[0]).toMatchObject({
+      predecessor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      successor: { teamId: 'core-team', workItemId: 'wireframe' },
+    })
+
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => deleted).toEqual([dependency.id])
+  })
+
+  test('Issue #866: 計画画面の依存は両端を変えられない人には参照専用にする', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    const dependency = {
+      id: 'dependency-plan-read-only',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'start-to-start',
+      lagDays: -2,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      currentUser: {
+        username: 'demo@example.com',
+        name: 'Demo User',
+        isSystemAdmin: false,
+        workspaceRole: 'member',
+      },
+      projectMembersByProject: {
+        refero: [{
+          id: 'demo@example.com',
+          email: 'demo@example.com',
+          name: 'Demo User',
+          role: 'viewer',
+          updatedAt: '2026-06-08T00:00:00.000Z',
+          workspaceStatus: 'active',
+        }],
+      },
+      workItemScheduleDependencies: [dependency],
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const listRow = page.getByTestId('plan-dependencies').getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow.getByLabel('依存種別')).toHaveValue('start-to-start')
+    await expect(listRow.getByLabel(/^リード／ラグ/u)).toHaveValue('-2')
+    await expect(listRow).toContainText('スケジュール依存関係は参照専用です。')
+    await expect(listRow.getByRole('button', { name: /^削除/u })).toHaveCount(0)
+    await expect(page.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toBeVisible()
+  })
+
   test('Issue #190: Team Issue の Table・Board・詳細で同じ依存関係を示す', async ({ page }) => {
     const dependency = {
       id: 'dependency-team-surface',
