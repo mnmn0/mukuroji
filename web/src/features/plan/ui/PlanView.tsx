@@ -238,7 +238,7 @@ export function PlanView({
   const dependencySummaries = useMemo(() => createWorkItemDependencySummaries(dependencySnapshot), [dependencySnapshot])
   const dependencyArrows = useMemo(() => listPlanDependencyArrows(dependencySnapshot, plan.rows), [dependencySnapshot, plan.rows])
   const dependencyEndpoints = useMemo(() => listPlanDependencyEndpoints(plan.rows), [plan.rows])
-  const planWindow = resolvePlanWindow(plan.rows)
+  const planWindow = resolvePlanWindow(plan.rows, today)
   const liveTimeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : planWindow
   const [draft, setDraft] = useState<{ rowKey: string; revision: number; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
@@ -1291,9 +1291,9 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
           // The actual bar sits between the plan and the baseline; one still in progress runs to today.
           <span
             aria-hidden="true"
-            className={`absolute top-[1.125rem] h-1 rounded-sm bg-[var(--workbench-primary)] max-[980px]:hidden ${row.actual.endDate ? '' : 'opacity-60'}`}
+            className={`absolute top-[1.125rem] h-1 rounded-sm bg-[var(--workbench-primary)] max-[980px]:hidden ${row.actual.ongoing ? 'opacity-60' : ''}`}
             data-testid="plan-bar-actual"
-            style={barStyle({ startDate: row.actual.startDate, endDate: row.actual.endDate ?? (today > row.actual.startDate ? today : row.actual.startDate) }, timeline)}
+            style={barStyle({ startDate: row.actual.startDate, endDate: row.actual.endDate ?? (row.actual.ongoing && today > row.actual.startDate ? today : row.actual.startDate) }, timeline)}
           />
         ) : null}
         {row.baseline ? (
@@ -1399,12 +1399,13 @@ function barStyle(range: PlanDateRange, timeline: PlanDateRange) {
  * @param actual - Actual range of the line.
  * @param today - Today as `YYYY-MM-DD`.
  * @param t - Translation function.
- * @returns Text such as "Actual 12/1–12/5", or "Actual from 12/1, in progress".
+ * @returns Text such as "Actual 12/1–12/5", "Actual from 12/1, in progress", or "Started 12/1" for
+ *   work that stopped without an end.
  */
 function describeActualRange(actual: PlanActualRange, today: string, t: PlanTranslator): string {
   return actual.endDate
     ? t('plan.actual.range').replace('{range}', formatRange({ startDate: actual.startDate, endDate: actual.endDate }, today))
-    : t('plan.actual.inProgress').replace('{date}', formatDate(actual.startDate, today))
+    : t(actual.ongoing ? 'plan.actual.inProgress' : 'plan.actual.startedOnly').replace('{date}', formatDate(actual.startDate, today))
 }
 
 /**

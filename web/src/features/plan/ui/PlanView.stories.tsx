@@ -426,8 +426,8 @@ export const ActualDates: Story = {
         const start = row.planned?.startDate
         if (!start || index > 1) return row
         return index === 0
-          ? { ...row, actual: { startDate: start, endDate: row.planned?.endDate ?? start }, completionDelayDays: 2 }
-          : { ...row, actual: { startDate: start } }
+          ? { ...row, actual: { startDate: start, endDate: row.planned?.endDate ?? start, ongoing: false }, completionDelayDays: 2 }
+          : { ...row, actual: { startDate: start, ongoing: true } }
       }),
     },
   },

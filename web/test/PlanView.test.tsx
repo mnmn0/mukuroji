@@ -133,14 +133,20 @@ describe('plan rows', () => {
   test('puts the actual dates and the completion delay on the line and widens the timeline to them', () => {
     const done = { ...design, actualStartDate: '2026-11-28', actualEndDate: '2026-12-08' }
     const started = { ...build, actualStartDate: '2026-12-09' }
-    const rows = createPlanRows({ workItems: [done, started, loose], hierarchyByTeam, keepsHierarchy: false })
+    const stopped: CanonicalWorkItem = { ...review, actualStartDate: '2026-12-15', statusCategory: 'canceled' }
+    const rows = createPlanRows({ workItems: [done, started, loose, stopped], hierarchyByTeam, keepsHierarchy: false })
     const byId = new Map(rows.map((row) => [row.workItem.id, row]))
-    expect(byId.get('design')?.actual).toEqual({ startDate: '2026-11-28', endDate: '2026-12-08' })
+    expect(byId.get('design')?.actual).toEqual({ startDate: '2026-11-28', endDate: '2026-12-08', ongoing: false })
     expect(byId.get('design')?.completionDelayDays).toBe(3)
-    expect(byId.get('build')?.actual).toEqual({ startDate: '2026-12-09' })
+    expect(byId.get('build')?.actual).toEqual({ startDate: '2026-12-09', ongoing: true })
+    // A canceled Work Item keeps its start without an end, but its work is not going on.
+    expect(byId.get('review')?.actual).toEqual({ startDate: '2026-12-15', ongoing: false })
     expect(byId.get('build')?.completionDelayDays).toBeUndefined()
     expect(byId.get('loose')?.actual).toBeUndefined()
     expect(resolvePlanWindow(rows)?.startDate).toBe('2026-11-28')
+    // Work still going on runs to today, so the timeline reaches it.
+    expect(resolvePlanWindow(rows, '2027-01-10')?.endDate).toBe('2027-01-10')
+    expect(resolvePlanWindow(rows.filter((row) => row.workItem.id !== 'build'), '2027-01-10')?.endDate).toBe('2026-12-21')
   })
 
   test('places bars as percentages of the timeline', () => {
