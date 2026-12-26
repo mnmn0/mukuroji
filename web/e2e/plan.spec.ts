@@ -1883,3 +1883,30 @@ test('Issue #866: lines up the actual dates under the plan and narrows the plan 
   await expect(rows).toHaveCount(1)
   await expect(rows.first()).toContainText('Design the plan screen')
 })
+
+test('Issue #866: gives a line with no dates its first bar from a date on the timeline', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = [
+    ...workItems.map((item) => structuredClone(item)),
+    createWorkItem({ id: 'research', key: 'CORE-4', teamId: 'core-team', assignedProjectId: 'refero', title: 'Research the rivals', schedule: createDefaultUnscheduledWorkItemSchedule() }),
+  ]
+  await mockWorkspace(page, served)
+  const changes = await mockScheduleChanges(page, served)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-output')).toBeVisible()
+
+  const research = page.getByTestId('plan-row').filter({ hasText: 'Research the rivals' })
+  await expect(research.getByTestId('plan-bar-planned')).toHaveCount(0)
+  await research.getByLabel('Research the rivals の日付を置く').fill('2026-12-08')
+
+  await expect.poll(() => changes.previews.at(-1)?.operation).toMatchObject({
+    type: 'replace',
+    schedule: { mode: 'date-range', startDate: '2026-12-08', endDate: '2026-12-08' },
+  })
+  const preview = page.getByTestId('plan-schedule-preview')
+  await preview.getByTestId('plan-schedule-confirm').click()
+  await expect(preview).toHaveCount(0)
+  expect(changes.confirms).toHaveLength(1)
+  await expect(research.getByTestId('plan-bar-planned')).toHaveCount(1)
+  await expect(research.getByTestId('plan-bar-place')).toHaveCount(0)
+})

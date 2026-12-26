@@ -36,6 +36,7 @@ import { releaseFinishedPlanBulkSelection, type PlanBulkSelection } from '../mod
 import {
   applyPlanBarDraft,
   canResizePlanBar,
+  createPlanPlaceBarOperation,
   createPlanScheduleOperation,
   pixelsToPlanDays,
   widenPlanWindowForEditing,
@@ -677,7 +678,8 @@ export function PlanView({
             {plan.rows.map((row) => {
               const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
               const writable = isPlanRowEditable(row)
-              const editable = Boolean(scheduleChange && row.planned && !pending && writable)
+              // A line with no dates can still get its first bar from a date.
+              const editable = Boolean(scheduleChange && (row.planned || row.workItem.schedule.mode === 'unscheduled') && !pending && writable)
               return (
                 // The scope is part of the key, so a drag begun in another scope never carries over.
                 <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
@@ -713,6 +715,10 @@ export function PlanView({
                         ...(draft?.rowKey === rowKey && draft.revision === row.workItem.revision ? { draft: draft.draft } : {}),
                         onDraft: (next: PlanBarDraft | undefined) => setDraft(next ? { rowKey, revision: row.workItem.revision, draft: next } : undefined),
                         onCommit: (next: PlanBarDraft) => reviewDraft(row, next),
+                        onPlace: (date: string) => {
+                          const operation = createPlanPlaceBarOperation(row.workItem, date)
+                          if (operation) reviewOperation(row, operation)
+                        },
                       },
                     } : {})}
                   />
@@ -803,6 +809,8 @@ type PlanBarEdit = {
   onDraft: (draft: PlanBarDraft | undefined) => void
   /** Finishes a change and asks for its review. */
   onCommit: (draft: PlanBarDraft) => void
+  /** Gives a line with no dates a one-day bar on a date and asks for its review. */
+  onPlace: (date: string) => void
 }
 
 /** Where a reviewed schedule change is; see {@link PendingScheduleChange.status}. */
@@ -1279,6 +1287,23 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
               />
             ) : null}
           </button>
+        ) : !shown && edit && row.workItem.schedule.mode === 'unscheduled' ? (
+          // A line with no dates gets its first bar from a date, then it moves like any other.
+          <label className="absolute inset-y-0 left-0 flex items-center gap-1 text-xs text-[var(--workbench-muted)] max-[980px]:static" onClick={(event) => event.stopPropagation()}>
+            <span>{t('plan.edit.placeLabel')}</span>
+            <input
+              aria-label={t('plan.edit.placeDate').replace('{title}', row.workItem.title)}
+              className="min-h-[32px] rounded border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-1 text-xs text-[var(--workbench-text)]"
+              data-plan-edit-target={`${row.workItem.teamId}:${row.workItem.id}`}
+              data-testid="plan-bar-place"
+              onChange={(event) => {
+                const date = event.currentTarget.value
+                if (/^\d{4}-\d{2}-\d{2}$/u.test(date)) edit.onPlace(date)
+              }}
+              type="date"
+              value=""
+            />
+          </label>
         ) : shown ? (
           <span
             aria-hidden="true"

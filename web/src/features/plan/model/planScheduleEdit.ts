@@ -146,6 +146,30 @@ export function createPlanScheduleOperation(
 }
 
 /**
+ * Builds the schedule change that gives a line with no dates a one-day bar on a chosen date. The
+ * calendar and effort stay; the server works out the duration again when it previews the change.
+ *
+ * @param workItem - Work Item with no dates.
+ * @param date - Day the bar starts and ends on, in `YYYY-MM-DD` form.
+ * @returns The operation to preview, or undefined when the Work Item already has dates.
+ */
+export function createPlanPlaceBarOperation(workItem: CanonicalWorkItem, date: string): WorkItemScheduleOperation | undefined {
+  const { schedule } = workItem
+  if (schedule.mode !== 'unscheduled') return undefined
+  return {
+    type: 'replace',
+    schedule: {
+      calendarPolicy: schedule.calendarPolicy,
+      durationDays: 1,
+      endDate: date,
+      mode: 'date-range',
+      startDate: date,
+      ...(schedule.plannedEffortMinutes === undefined ? {} : { plannedEffortMinutes: schedule.plannedEffortMinutes }),
+    },
+  }
+}
+
+/**
  * Converts a pointer movement across the timeline into whole calendar days.
  *
  * @param deltaPixels - Horizontal pointer movement in pixels.
