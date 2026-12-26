@@ -518,9 +518,22 @@ export function CreateIssuePanel({
 
 /** Schedule the start and due dates of the form ask for: a date range, none, or a reason to fix them. */
 type CreateRangeSchedule =
-  | { kind: 'range'; schedule: DateRangeSchedule }
-  | { kind: 'none' }
-  | { kind: 'error'; message: MessageKey }
+  | {
+      /** Both dates are usable and the new Work Item covers them. */
+      kind: 'range'
+      /** Date range sent with the new Work Item. */
+      schedule: DateRangeSchedule
+    }
+  | {
+      /** No start date, so the schedule is left as the form builds it. */
+      kind: 'none'
+    }
+  | {
+      /** The dates cannot be used. */
+      kind: 'error'
+      /** Message that says why. */
+      message: MessageKey
+    }
 
 /** Date-range schedule the form sends when a start date is given. */
 type DateRangeSchedule = Extract<CreateTeamIssueInput['schedule'], { mode: 'date-range' }>

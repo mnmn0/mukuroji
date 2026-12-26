@@ -19,9 +19,16 @@ type PlanCalendarTranslator = (key: MessageKey) => string
 
 /** Days picked so far for a new Work Item made from the calendar. */
 type PlanCalendarRangePick =
-  | { kind: 'off' }
-  | { kind: 'start' }
   | {
+      /** Days are not being picked for a new Work Item. */
+      kind: 'off'
+    }
+  | {
+      /** The next day picked is the first day of the new Work Item. */
+      kind: 'start'
+    }
+  | {
+      /** The next day picked is the last day of the new Work Item. */
       kind: 'end'
       /** First day picked, as `YYYY-MM-DD`. */
       startDate: string
