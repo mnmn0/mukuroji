@@ -682,6 +682,9 @@ export function TeamIssuePage() {
       )
     }
 
+    // The page the create was sent from; leaving it while the request runs keeps the person
+    // where they went instead of pulling them back to the new Work Item.
+    const sentFromPath = window.location.pathname
     const issue = await guardEnterpriseSession(mutationRequestRunner.run(
       `issue:create:${teamId}`,
       JSON.stringify(input),
@@ -691,7 +694,9 @@ export function TeamIssuePage() {
       createTeamIssuesPath(teamId, issue.id),
       searchParams,
     )
-    navigate(navigationPath)
+    if (window.location.pathname === sentFromPath) {
+      navigate(navigationPath)
+    }
     // The outline places the new Work Item and the parent roll-ups count it.
     // A Team's first Work Item gives the Team its prefix, which key links must learn.
     void revalidateWorkItemKeyPrefixes()

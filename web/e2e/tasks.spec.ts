@@ -6771,6 +6771,38 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('plan-non-working-day').first()).toBeAttached()
   })
 
+  test('Issue #866: 作成の送信中に別の画面へ移ると、作成が終わっても元の画面へ引き戻さない', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createSent = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        createSent = true
+        await createReleased
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.getByTestId('plan-create').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('送信中に離れる Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createSent).toBe(true)
+
+    // Going back to the plan inside the app while the create runs.
+    await page.goBack()
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+    const created = page.waitForResponse((response) => response.request().method() === 'POST' && /\/api\/teams\/core-team\/issues/.test(response.url()))
+    releaseCreate()
+    await created
+    await expect(page.getByTestId('plan-create')).toBeVisible()
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+  })
+
   test('Issue #866: Team の Work Item ページで Project のマネージャーが実績日を補正できる', async ({ page }) => {
     await setScheduleFixtureClock(page)
     const fixtures = referoTaskFixtures.map((task) => task.id === 'wireframe'
@@ -6792,6 +6824,8 @@ test.describe('authenticated task page', () => {
     await actualDates.getByRole('button', { name: '実績日を補正' }).click()
     await expect.poll(() => requestCounts.issueUpdates).toBe(1)
     await expect(actualDates.getByTestId('task-detail-actual-start')).toHaveText('2026-05-29')
+    // The Project's saved baselines can be picked and made current on the same page.
+    await expect(page.getByTestId('task-detail-schedule-baseline')).toBeVisible()
   })
 
   test('Issue #866: 複数 Team が持つ計画タブの Work Item リンクは Team を選ぶと選んだ Team の Work Item ページを開く', async ({ page }) => {
