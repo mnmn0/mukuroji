@@ -6889,6 +6889,41 @@ test.describe('authenticated task page', () => {
     await expect.poll(() => createdSchedules.at(-1)).toMatchObject({ mode: 'date-range', startDate: '2026-06-08', endDate: '2026-06-12', durationDays: 5 })
   })
 
+  test('Issue #866: 稼働日カレンダーを読めなかった作成フォームは、入力を残したまま読み込み直して期間で作れる', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let calendarFailures = 1
+    await page.route((url) => url.pathname.endsWith('/work-calendar'), async (route) => {
+      if (calendarFailures > 0) {
+        calendarFailures -= 1
+        await route.fulfill({ status: 503, json: { error: 'Unavailable' } })
+        return
+      }
+      await fulfillWeekdayWorkCalendar(route)
+    })
+    const createdSchedules: unknown[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        const body: unknown = route.request().postDataJSON()
+        createdSchedules.push(typeof body === 'object' && body !== null && 'schedule' in body ? body.schedule : undefined)
+      }
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues?create=1&projectId=refero&startDate=2026-06-08&dueDate=2026-06-12')
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('読み込み直して作る Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect(form.getByTestId('create-issue-schedule-error')).toContainText('稼働日カレンダーを読み込めない')
+    expect(createdSchedules).toHaveLength(0)
+
+    await form.getByTestId('create-issue-calendar-retry').click()
+    await expect(form.getByTestId('create-issue-schedule-error')).toBeHidden()
+    await expect(form.locator('input[name="title"]')).toHaveValue('読み込み直して作る Work Item')
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createdSchedules.at(-1)).toMatchObject({ mode: 'date-range', startDate: '2026-06-08', endDate: '2026-06-12', durationDays: 5 })
+  })
+
   test('AI activity entry follows effective preference and workspace policy', async ({ page }) => {
     let preferenceEnabled = false
     let policyEnabled = true
