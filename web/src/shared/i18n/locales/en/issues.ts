@@ -20,6 +20,8 @@ export const issuesMessages = {
   'issues.create.startDate': 'Start date (optional)',
   'issues.create.startAfterDue': 'The start date must be on or before the due date.',
   'issues.create.noWorkingDay': 'There is no working day between the start date and the due date.',
+  'issues.create.calendarUnavailable': 'The working calendar could not be loaded, so the range cannot be counted. Try again later.',
+  'issues.create.calendarLoading': 'The working calendar is still loading. Wait a moment and try again.',
   'issues.create.title': 'Issue name',
   'issues.create.titlePlaceholder': 'Ex: Improve onboarding experience',
   'issues.create.project': 'Assignment',

@@ -443,6 +443,18 @@ export function PlanView({
   const shownViewName = viewName === undefined ? t('plan.views.builtIn') : fillPlanText(t('plan.export.savedView'), { view: viewName })
   const outputViewName = viewChanged ? fillPlanText(t('plan.export.viewChanged'), { view: shownViewName }) : shownViewName
 
+  // Said when no line is shown, with a way back when filters hide them all.
+  const emptyNotice = (
+    <div className="workbench-panel flex flex-wrap items-center gap-2 px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
+      <span>{t(onClearFilters ? 'plan.emptyFiltered' : 'plan.empty')}</span>
+      {onClearFilters ? (
+        <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-testid="plan-empty-clear-filters" onClick={onClearFilters} type="button">
+          {t('plan.filters.clear')}
+        </button>
+      ) : null}
+    </div>
+  )
+
   return (
     <section className="grid gap-3" data-print-root="plan" data-testid="plan" ref={sectionRef}>
       {/* The title names where the paper came from, so only the plan's own print, which waits for
@@ -639,16 +651,12 @@ export function PlanView({
         </div>
       ) : plan.isLoading ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-loading" role="status">{t('plan.loading')}</p>
-      ) : plan.rows.length === 0 ? (
-        <div className="workbench-panel flex flex-wrap items-center gap-2 px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
-          <span>{t(onClearFilters ? 'plan.emptyFiltered' : 'plan.empty')}</span>
-          {onClearFilters ? (
-            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-testid="plan-empty-clear-filters" onClick={onClearFilters} type="button">
-              {t('plan.filters.clear')}
-            </button>
-          ) : null}
-        </div>
+      ) : plan.rows.length === 0 && !(layout === 'calendar' && onCreateRange) ? (
+        emptyNotice
       ) : layout === 'calendar' ? (
+        <>
+        {/* An empty plan keeps its calendar for someone who can create, so the first Work Item can be made from it. */}
+        {plan.rows.length === 0 ? emptyNotice : null}
         <PlanCalendar
           key={scopeKey}
           month={calendarMonth}
@@ -661,6 +669,7 @@ export function PlanView({
           today={today}
           weekStartDay={weekStartDay}
         />
+        </>
       ) : (
         <div
           className="workbench-panel overflow-x-auto"

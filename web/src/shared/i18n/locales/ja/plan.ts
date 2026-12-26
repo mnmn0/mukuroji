@@ -109,6 +109,8 @@ export const planMessages = {
   'plan.calendar.rangePickEnd': '{date} から始めます。終わる日を選んでください。',
   'plan.calendar.rangeFrom': 'ここから',
   'plan.calendar.rangeTo': 'ここまで',
+  'plan.calendar.rangeFromLabel': '{date}（{weekday}）から始める',
+  'plan.calendar.rangeToLabel': '{date}（{weekday}）で終える',
   'plan.calendar.hint': 'カードを別の日にドラッグすると日程を動かせます。「日付なし」に落とすと日付を外します。',
   'plan.calendar.cardLabel': '{title}。矢印キーで日付を動かし、Enter で確認。Delete で日付を外す',
   'plan.calendar.unscheduledCardLabel': '{title}。日付なし。矢印キーで日付を置いて動かし、Enter で確認',

@@ -110,6 +110,8 @@ export const planMessages = {
   'plan.calendar.rangePickEnd': 'Starts {date}. Pick the day it ends.',
   'plan.calendar.rangeFrom': 'Start here',
   'plan.calendar.rangeTo': 'End here',
+  'plan.calendar.rangeFromLabel': 'Start on {weekday} {date}',
+  'plan.calendar.rangeToLabel': 'End on {weekday} {date}',
   'plan.calendar.hint': 'Drag a card to another day to move its dates. Drop it on "No dates" to clear them.',
   'plan.calendar.cardLabel': '{title}. Move the date with the arrow keys, then press Enter to review. Delete clears the dates',
   'plan.calendar.unscheduledCardLabel': '{title}. No dates. Press an arrow key to place it on a day, move it with the arrow keys, then press Enter to review',

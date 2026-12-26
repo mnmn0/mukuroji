@@ -6800,9 +6800,10 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('plan-calendar-range-create').click()
     const status = page.getByTestId('plan-calendar-range-status')
     await expect(status).toHaveText('始まる日を選んでください。')
-    await page.locator('[data-testid="plan-calendar-day"][data-date="2026-06-12"]').getByTestId('plan-calendar-range-day').click()
+    // Each day's button names its date, so it can be found without the surrounding cell.
+    await page.getByRole('button', { name: '6/12（金）から始める', exact: true }).click()
     await expect(status).toHaveText('6/12 から始めます。終わる日を選んでください。')
-    await page.locator('[data-testid="plan-calendar-day"][data-date="2026-06-08"]').getByTestId('plan-calendar-range-day').click()
+    await page.getByRole('button', { name: '6/8（月）で終える', exact: true }).click()
     await expect(page).toHaveURL('/teams/core-team/issues')
     const rangeForm = page.getByTestId('create-issue-form')
     await expect(rangeForm.locator('select[name="assignedProjectId"]')).toHaveValue('refero')

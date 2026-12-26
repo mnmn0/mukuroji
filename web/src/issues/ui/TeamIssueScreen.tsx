@@ -279,6 +279,8 @@ export function TeamIssueScreen({
   const [createDuplicateDraft, setCreateDuplicateDraft] = useState<WorkItemDuplicateDraft>()
   // Due date entered before a template was picked or cleared, so the restarted form keeps it.
   const [createKeptDueDate, setCreateKeptDueDate] = useState<string>()
+  // Start date entered before a template was picked or cleared, kept the same way.
+  const [createKeptStartDate, setCreateKeptStartDate] = useState<string>()
   // Values another screen opened the form with; they apply to that opening only.
   const [createOpenedValues, setCreateOpenedValues] = useState<TeamIssueCreateValues | undefined>(() =>
     defaultCreateIssueOpen ? defaultCreateValues : undefined)
@@ -461,6 +463,7 @@ export function TeamIssueScreen({
     setCreateWorkItemTypeId(undefined)
     setCreateDuplicateDraft(undefined)
     setCreateKeptDueDate(undefined)
+    setCreateKeptStartDate(undefined)
     setCreateOpenedValues(undefined)
     setIsCreateOpen(false)
   }, [])
@@ -472,6 +475,7 @@ export function TeamIssueScreen({
     setCreateWorkItemTypeId(context?.workItemTypeId)
     setCreateDuplicateDraft(context?.duplicateDraft)
     setCreateKeptDueDate(undefined)
+    setCreateKeptStartDate(undefined)
     setCreateOpenedValues(undefined)
     setIsCreateOpen(true)
   }, [])
@@ -1682,12 +1686,14 @@ export function TeamIssueScreen({
       duplicateDraft={createDuplicateDraft}
       initialDueDate={createKeptDueDate ?? createOpenedValues?.dueDate}
       initialProjectId={createOpenedValues?.projectId}
-      initialStartDate={createOpenedValues?.startDate}
+      initialStartDate={createKeptStartDate ?? createOpenedValues?.startDate}
+      {...(accessToken ? { rangeCalendar: { accessToken, teamId } } : {})}
       errorMessage={createErrorMessage}
-      onApplyTemplate={(template, dueDate) => {
+      onApplyTemplate={(template, dueDate, startDate) => {
         setCreateErrorMessage(undefined)
-        // The restarted form keeps the due date the member entered, with or without a template.
+        // The restarted form keeps the dates the member entered, with or without a template.
         setCreateKeptDueDate(dueDate)
+        setCreateKeptStartDate(startDate)
         setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
       }}
       templateLoadFailed={createTemplates.hasLoadError}
