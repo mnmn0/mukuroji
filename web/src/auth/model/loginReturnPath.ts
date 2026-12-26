@@ -72,7 +72,6 @@ export function resolveSafeLoginReturnPath(value: string | null | undefined) {
         // Unsaved Document edits kept across an ended session come back on the Document itself.
         '/documents',
         '/home',
-        '/work-items',
         '/workload',
         '/time',
         '/ask',

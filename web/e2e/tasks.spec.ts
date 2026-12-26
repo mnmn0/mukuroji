@@ -13995,7 +13995,7 @@ test.describe('authenticated task page', () => {
   test('DB の Quick Access と現在の Team をサイドバーに表示し、選択したプロジェクトのタスクへ遷移する', async ({
     page,
   }) => {
-    await page.goto('/work-items')
+    await page.goto('/teams/core-team/overview')
     const requestCounts = getMockRequestCounts(page)
     const sidebar = page.getByLabel('メインサイドバー')
 

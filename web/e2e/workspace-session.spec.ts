@@ -203,9 +203,9 @@ test('expired session is cleared before replacing a protected Workspace route', 
 
 test('missing session returns to the requested Workspace route after sign-in', async ({ page }) => {
   await mockWorkspaceSessionApis(page)
-  await openProtectedRoute(page, '/work-items')
+  await openProtectedRoute(page, '/home')
 
-  await expect(page).toHaveURL('/?returnTo=%2Fwork-items')
+  await expect(page).toHaveURL('/?returnTo=%2Fhome')
 
   // A stored session makes the login page continue to its return path, as a successful sign-in does.
   await page.evaluate((storedSession) => {
@@ -213,7 +213,7 @@ test('missing session returns to the requested Workspace route after sign-in', a
   }, activeAuthSession)
   await page.reload()
 
-  await expect(page).toHaveURL('/work-items')
+  await expect(page).toHaveURL('/home')
 })
 
 test('missing session uses the plain login entry for routes outside the return allowlist', async ({
@@ -251,12 +251,12 @@ test('route-specific MFA step-up clears the session and preserves the deep retur
   })
   await openProtectedRoute(
     page,
-    '/work-items?source=session-test#attention',
+    '/teams/core-team/overview?source=session-test#attention',
     activeAuthSession,
   )
 
   await expect(page).toHaveURL(
-    '/login?returnTo=%2Fwork-items%3Fsource%3Dsession-test%23attention',
+    '/login?returnTo=%2Fteams%2Fcore-team%2Foverview%3Fsource%3Dsession-test%23attention',
   )
   await expect(readStoredAuthSession(page)).resolves.toEqual({
     local: null,
@@ -274,7 +274,7 @@ test('route-specific IP denial keeps the session and replaces history with recov
       status: 403,
     },
   })
-  await openProtectedRoute(page, '/work-items', activeAuthSession)
+  await openProtectedRoute(page, '/teams/core-team/overview', activeAuthSession)
 
   await expect(page).toHaveURL('/security/recovery')
   await expect(
@@ -299,9 +299,9 @@ test('generic route failure stays on the Workspace route and keeps the session',
       status: 500,
     },
   })
-  await openProtectedRoute(page, '/work-items', activeAuthSession)
+  await openProtectedRoute(page, '/teams/core-team/overview', activeAuthSession)
 
-  await expect(page).toHaveURL('/work-items')
+  await expect(page).toHaveURL('/teams/core-team/overview')
   await expect(page.getByTestId('workspace-task-partial-error')).toBeVisible()
   await expect(readStoredAuthSession(page)).resolves.toEqual({
     local: JSON.stringify(activeAuthSession),
