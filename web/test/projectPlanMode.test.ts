@@ -15,6 +15,8 @@ describe('Project plan tab URL', () => {
   test('sends a Work Item, with its comment, and the create form to the owning Team', () => {
     expect(createProjectPlanWorkItemTarget('?teamId=core-team&issueId=build&commentId=c1&rootCommentId=r1', 'refero', 'core-team'))
       .toBe('/teams/core-team/issues?issueId=build&commentId=c1&rootCommentId=r1')
+    expect(createProjectPlanWorkItemTarget('?teamId=core-team&issueId=build&contextItemId=ctx-1&mode=list', 'refero', 'core-team'))
+      .toBe('/teams/core-team/issues?issueId=build&contextItemId=ctx-1')
     expect(createProjectPlanWorkItemTarget('?teamId=core-team&create=1', 'refero', 'core-team'))
       .toBe('/teams/core-team/issues?create=1&projectId=refero')
   })

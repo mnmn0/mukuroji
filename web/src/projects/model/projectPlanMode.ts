@@ -20,7 +20,8 @@ export function opensProjectPlanWorkItem(search: string): boolean {
 
 /**
  * Finds where a Project plan tab URL that opens a Work Item or the create form goes: the Work
- * Item's page, or the create form starting in the Project, on the owning Team's page.
+ * Item's page, with every target the link names such as a comment or a collaboration item, or the
+ * create form starting in the Project, on the owning Team's page.
  *
  * @param search - Query string of the plan tab URL, with or without the leading `?`.
  * @param projectId - Project of the plan tab.
@@ -31,12 +32,10 @@ export function createProjectPlanWorkItemTarget(search: string, projectId: strin
   const searchParams = new URLSearchParams(search)
   const issueId = searchParams.get('issueId')
   if (issueId) {
-    return createTeamIssuesPath(
-      teamId,
-      issueId,
-      searchParams.get('commentId') ?? undefined,
-      searchParams.get('rootCommentId') ?? undefined,
-    )
+    // The Work Item page reads the rest, such as a comment or a collaboration item to focus.
+    const next = new URLSearchParams(searchParams)
+    for (const name of ['teamId', 'mode', 'create']) next.delete(name)
+    return `${createTeamIssuesPath(teamId)}?${next.toString()}`
   }
   // Only `create` is left: the create form, starting in the Project.
   const query = new URLSearchParams({ create: '1', projectId })

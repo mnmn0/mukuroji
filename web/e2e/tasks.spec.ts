@@ -6771,6 +6771,15 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('plan-non-working-day').first()).toBeAttached()
   })
 
+  test('Issue #866: 複数 Team が持つ計画タブの Work Item リンクは Team を選ぶと選んだ Team の Work Item ページを開く', async ({ page }) => {
+    await page.goto('/projects/shared-launch/plan?issueId=launch-plan&contextItemId=ctx-1')
+    const choice = page.getByTestId('project-team-choice')
+    await expect(choice).toBeVisible()
+    await choice.getByRole('link', { name: 'デザインチーム / 共通ローンチ', exact: true }).click()
+    // The Work Item and its collaboration target go on with the chosen Team.
+    await expect(page).toHaveURL('/teams/design-team/issues?issueId=launch-plan&contextItemId=ctx-1')
+  })
+
   test('Issue #866: 計画画面の作成は Project を初期値にした Team の作成フォームを開き、カレンダーで選んだ 2 日を期間にする', async ({ page }) => {
     await setScheduleFixtureClock(page)
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)

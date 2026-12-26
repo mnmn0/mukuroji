@@ -39,7 +39,8 @@ export function ProjectPlanRoute() {
   if (!teamId && owners.length > 1) {
     return (
       <div className="px-[clamp(16px,3vw,32px)] py-4">
-        <ProjectTeamChoice options={owners} projectId={projectId} t={t} tab="plan" />
+        {/* A Work Item or the create form the link asked for goes on with the chosen Team. */}
+        <ProjectTeamChoice carriedSearch={location.search} options={owners} projectId={projectId} t={t} tab="plan" />
       </div>
     )
   }
