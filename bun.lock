@@ -4,9 +4,6 @@
   "workspaces": {
     "": {
       "name": "mukuroji",
-      "dependencies": {
-        "@aws-sdk/client-dynamodb-streams": "3.1057.0",
-      },
       "devDependencies": {
         "@playwright/test": "^1.65.0",
         "dependency-cruiser": "^18.1.0",
@@ -51,6 +48,7 @@
         "@aws-sdk/client-cloudwatch": "3.1057.0",
         "@aws-sdk/client-cognito-identity-provider": "^3.1057.0",
         "@aws-sdk/client-dynamodb": "3.1057.0",
+        "@aws-sdk/client-dynamodb-streams": "3.1057.0",
         "@aws-sdk/client-firehose": "3.1057.0",
         "@aws-sdk/client-kms": "3.1057.0",
         "@aws-sdk/client-lambda": "3.1057.0",

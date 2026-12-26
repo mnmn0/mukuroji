@@ -1,7 +1,8 @@
 import { DynamoDBClient, DescribeTableCommand } from '@aws-sdk/client-dynamodb'
 import { DynamoDBStreamsClient, DescribeStreamCommand, GetShardIteratorCommand, GetRecordsCommand } from '@aws-sdk/client-dynamodb-streams'
 import { SQSClient } from '@aws-sdk/client-sqs'
-import { deliverStreamBatch, pollQueue, requireLocalOrigin } from './transport'
+import { pollQueue } from '../../src/infrastructure/onprem/worker/queue-consumer'
+import { deliverStreamBatch, requireLocalOrigin } from './transport'
 
 if (process.env.NODE_ENV === 'production' || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.AWS_EXECUTION_ENV) {
   throw new Error('Local workers cannot run in a production runtime.')

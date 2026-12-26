@@ -1,6 +1,7 @@
 /** Automation module public application and domain surface. */
 export {
   DynamoDbAutomationRepository,
+  ensureLocalAutomationTable,
 } from './adapter-out/dynamodb/automation-repository'
 export { normalizeAutomationActionFailure } from './application/action-failure'
 export { AutomationEngine } from './application/execution-service'

@@ -13,8 +13,8 @@ describe('createGoogleCalendarPorts', () => {
     expect(await local.cipher.decrypt(sealed, 'workspace-1', 'member-1')).toBe('refresh-token')
   })
 
-  test('cannot connect Google Calendar against an AWS table without a KMS key, even outside production', async () => {
-    for (const environment of [{}, { DYNAMODB_ENDPOINT: 'https://dynamodb.ap-northeast-1.amazonaws.com' }]) {
+  test('cannot connect Google Calendar against an AWS table or on onprem without a KMS key, even outside production', async () => {
+    for (const environment of [{}, { DYNAMODB_ENDPOINT: 'http://floci:4566', MUKUROJI_PLATFORM: 'onprem' }, { DYNAMODB_ENDPOINT: 'https://dynamodb.ap-northeast-1.amazonaws.com' }]) {
       const ports = createGoogleCalendarPorts('capacity', documentClient, environment, false)
       expect(await ports.config.read()).toBeUndefined()
       await expect(ports.cipher.encrypt('refresh-token', 'workspace-1', 'member-1')).rejects.toMatchObject({ status: 503, code: 'CalendarCredentialUnavailable' })
