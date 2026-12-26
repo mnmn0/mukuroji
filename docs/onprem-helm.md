@@ -149,7 +149,9 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
   `floci.region`（既定の `us-east-1`。Floci の準備が table・user pool・queue を作る region）で接続するので、storage の region を変えても影響しません。
 - 大きな request を通す場合は、Ingress controller の本文の上限を `ingress.annotations` で上げます。
 - 秘密でない環境変数は `extraEnv` で足せます。`PORT` と、chart が Secret から渡す名前や onprem 用に固定する名前（`MUKUROJI_POSTGRES_URL` など）は
-  指定できず、指定すると `extraEnv must not set <名前>` で導入の前に失敗します。
+  指定できず、指定すると `extraEnv must not set <名前>` で導入の前に失敗します。storage の接続先（`AWS_ENDPOINT_URL_S3`）も指定できません。
+  Web が browser に許可する接続先は `objectStorage.endpoint` から作るので、API だけが別の接続先を使うと、browser の添付の通信が止まるためです。
+  接続先は `objectStorage.endpoint` で変えてください。
 
 #### 削除した添付を読めなくする
 
