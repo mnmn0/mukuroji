@@ -1,5 +1,6 @@
 import {
   deriveWorkItemBaselineEndDelayDays,
+  deriveWorkItemScheduleVariance,
   readWorkspaceWorkItemViewerCanEdit,
   type CanonicalWorkItem,
   type ProjectRaidEntry,
@@ -78,6 +79,14 @@ type PlanProjectRef = {
   projectId: string
 }
 
+/** Dates a Work Item was actually worked on. */
+export type PlanActualRange = {
+  /** Day the work started, as `YYYY-MM-DD`. */
+  startDate: string
+  /** Day the work ended, as `YYYY-MM-DD`; absent while it is still in progress. */
+  endDate?: string
+}
+
 /** Schedule change of an open change request that is still waiting for a decision. */
 export type PlanPendingChange = {
   /** Project log entry that requests the change. */
@@ -111,6 +120,10 @@ export type PlanRow = {
    * is measured by its actual end, the same number Focus and the Gantt chart show.
    */
   baselineEndDelayDays?: number
+  /** Dates the work was actually done on, once it started. */
+  actual?: PlanActualRange
+  /** Calendar days the actual end is after the planned end; negative when early. */
+  completionDelayDays?: number
   /** Change requests that wait for approval and would change this Work Item's dates. */
   pendingChanges: PlanPendingChange[]
 }
@@ -187,6 +200,8 @@ export function createPlanRows(sources: PlanRowSources): PlanRow[] {
     const baselineEntry = sources.baselineFor?.(workItem)
     const baseline = resolveBaselineRange(baselineEntry)
     const baselineEndDelayDays = baselineEntry ? deriveWorkItemBaselineEndDelayDays(baselineEntry, workItem) : undefined
+    const actual = resolveActualRange(workItem)
+    const { completionDelayDays } = deriveWorkItemScheduleVariance(workItem)
     const parentShown = node?.parentWorkItemId
       ? shown.has(createWorkItemKey(workItem.teamId, node.parentWorkItemId))
       : false
@@ -202,6 +217,8 @@ export function createPlanRows(sources: PlanRowSources): PlanRow[] {
       ...(planned ? { planned } : {}),
       ...(baseline ? { baseline } : {}),
       ...(baselineEndDelayDays === undefined ? {} : { baselineEndDelayDays }),
+      ...(actual ? { actual } : {}),
+      ...(completionDelayDays === undefined ? {} : { completionDelayDays }),
     }
   })
 
@@ -218,6 +235,7 @@ export function resolvePlanWindow(rows: readonly PlanRow[]): PlanDateRange | und
   const dates = rows.flatMap((row) => [
     ...(row.planned ? [row.planned.startDate, row.planned.endDate] : []),
     ...(row.baseline ? [row.baseline.startDate, row.baseline.endDate] : []),
+    ...(row.actual ? [row.actual.startDate, ...(row.actual.endDate ? [row.actual.endDate] : [])] : []),
     ...row.pendingChanges.flatMap((change) => change.proposed
       ? [change.proposed.startDate, change.proposed.endDate]
       : [change.date]),
@@ -227,6 +245,21 @@ export function resolvePlanWindow(rows: readonly PlanRow[]): PlanDateRange | und
   const startDate = dates[0]
   const endDate = dates[dates.length - 1]
   return startDate && endDate ? { startDate, endDate } : undefined
+}
+
+/**
+ * Reads the dates a Work Item was actually worked on. An end without a start is not drawn, since
+ * the bar would have no left edge.
+ *
+ * @param workItem - Work Item of the line.
+ * @returns The actual range, or undefined before the work started.
+ */
+function resolveActualRange(workItem: CanonicalWorkItem): PlanActualRange | undefined {
+  const { actualStartDate, actualEndDate } = workItem
+  if (!actualStartDate) return undefined
+  return actualEndDate && actualEndDate >= actualStartDate
+    ? { startDate: actualStartDate, endDate: actualEndDate }
+    : { startDate: actualStartDate }
 }
 
 /**

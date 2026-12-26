@@ -130,6 +130,19 @@ describe('plan rows', () => {
     expect(rows[0]?.depth).toBe(0)
   })
 
+  test('puts the actual dates and the completion delay on the line and widens the timeline to them', () => {
+    const done = { ...design, actualStartDate: '2026-11-28', actualEndDate: '2026-12-08' }
+    const started = { ...build, actualStartDate: '2026-12-09' }
+    const rows = createPlanRows({ workItems: [done, started, loose], hierarchyByTeam, keepsHierarchy: false })
+    const byId = new Map(rows.map((row) => [row.workItem.id, row]))
+    expect(byId.get('design')?.actual).toEqual({ startDate: '2026-11-28', endDate: '2026-12-08' })
+    expect(byId.get('design')?.completionDelayDays).toBe(3)
+    expect(byId.get('build')?.actual).toEqual({ startDate: '2026-12-09' })
+    expect(byId.get('build')?.completionDelayDays).toBeUndefined()
+    expect(byId.get('loose')?.actual).toBeUndefined()
+    expect(resolvePlanWindow(rows)?.startDate).toBe('2026-11-28')
+  })
+
   test('places bars as percentages of the timeline', () => {
     const timeline = { startDate: '2026-12-01', endDate: '2026-12-10' }
     expect(placePlanBar({ startDate: '2026-12-01', endDate: '2026-12-05' }, timeline)).toEqual({ left: 0, width: 50 })
@@ -252,6 +265,16 @@ describe('PlanView', () => {
     expect(html).toContain('ベースラインから +3 日')
     // The bars are hidden from screen readers, so the baseline range is read out as text.
     expect(html).toContain('<span class="sr-only">ベースライン: 12/7–12/15</span>')
+  })
+
+  test('draws the actual bar and names the actual dates and the delay at completion', () => {
+    const done = { ...design, actualStartDate: '2026-12-01', actualEndDate: '2026-12-08' }
+    const started = { ...build, actualStartDate: '2026-12-09' }
+    const html = render(planState({ rows: createPlanRows({ workItems: [done, started], hierarchyByTeam, keepsHierarchy: true }) }))
+    expect(html.match(/data-testid="plan-bar-actual"/g)).toHaveLength(2)
+    expect(html).toContain('実績 12/1–12/8')
+    expect(html).toContain('完了: 3 日遅れ')
+    expect(html).toContain('実績 12/9〜 進行中')
   })
 
   test('shows the year of a date outside the current year', () => {

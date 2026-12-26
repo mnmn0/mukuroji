@@ -1451,7 +1451,7 @@ test('Issue #866: downloads the plan as a table and an image, and prints only th
   const csv = await readFile(await csvFile.path(), 'utf8')
   expect(csv).toContain('ベースライン開始日')
   expect(csv).toContain('Build the plan screen')
-  expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18,2026-12-07,2026-12-15,3,Push the build back: 2026-12-10 に移動,標準の計画')
+  expect(csv).toContain('Build the plan screen,Sato,2026-12-07,2026-12-18,2026-12-07,2026-12-15,3,,,,Push the build back: 2026-12-10 に移動,標準の計画')
 
   const svgDownload = page.waitForEvent('download')
   await page.getByTestId('plan-export-svg').click()
@@ -1855,4 +1855,31 @@ test('Issue #866: draws the progress line across Teams with each Team settings, 
   await notice.getByRole('button', { name: '再読み込み' }).click()
   await expect(notice).toHaveCount(0)
   await expect(page.getByTestId('plan-progress-line')).toBeAttached()
+})
+
+test('Issue #866: lines up the actual dates under the plan and narrows the plan to work finished late', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-10T10:00:00+09:00'))
+  const served = workItems.map((item) => {
+    if (item.id === 'design') {
+      return { ...item, actualStartDate: '2026-12-01', actualEndDate: '2026-12-08', statusCategory: 'completed', workflowStatusId: 'done' } satisfies CanonicalWorkItem
+    }
+    if (item.id === 'build') return { ...item, actualStartDate: '2026-12-09' } satisfies CanonicalWorkItem
+    return item
+  })
+  await mockWorkspace(page, served)
+  await page.goto('/teams/core-team/tasks')
+
+  const rows = page.getByTestId('plan-row')
+  await page.getByTestId('plan-include-completed').click()
+  const design = rows.filter({ hasText: 'Design the plan screen' })
+  const build = rows.filter({ hasText: 'Build the plan screen' })
+  await expect(design.getByTestId('plan-actual-dates')).toHaveText('実績 12/1–12/8')
+  await expect(design.getByTestId('plan-completion-delay')).toHaveText('完了: 3 日遅れ')
+  await expect(design.getByTestId('plan-bar-actual')).toHaveCount(1)
+  await expect(build.getByTestId('plan-actual-dates')).toHaveText('実績 12/9〜 進行中')
+  await expect(build.getByTestId('plan-completion-delay')).toHaveCount(0)
+
+  await page.getByTestId('plan-filter-due-date').selectOption('completed-late')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('Design the plan screen')
 })

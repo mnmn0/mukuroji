@@ -24,6 +24,7 @@ import {
   placePlanBar,
   planScopeKinds,
   resolvePlanWindow,
+  type PlanActualRange,
   type PlanDateRange,
   type PlanPendingChange,
   type PlanRow,
@@ -70,6 +71,7 @@ import {
 import { WorkItemDependencyChips } from '../../../work-items/ui/WorkItemDependencyChips'
 import { WorkItemDependencyPanel } from '../../../work-items/ui/WorkItemDependencyPanel'
 import { resolveTaskScheduleEndDate, resolveTaskScheduleStartDate } from '../../../tasks/model/taskSchedule'
+import { formatTaskScheduleVariance } from '../../../tasks/model/taskActualDates'
 
 /** Translation function used by the plan. */
 type PlanTranslator = (key: MessageKey) => string
@@ -997,6 +999,10 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
   const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.workItem, row.planned, edit.draft) : row.planned
   const dates = shown ? formatRange(shown, today) : t('plan.unscheduled')
   const delay = describeBaselineDelay(row.baselineEndDelayDays, t)
+  const actual = row.actual ? describeActualRange(row.actual, today, t) : undefined
+  const completionDelay = row.completionDelayDays === undefined
+    ? undefined
+    : t('plan.actual.completionDelay').replace('{delay}', formatTaskScheduleVariance(row.completionDelayDays, t))
 
   return (
     <div
@@ -1046,9 +1052,18 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
       <span className="text-xs max-[980px]:hidden">
         <span className="block">{dates}</span>
         {delay ? <span className={`block ${delay.tone}`} data-testid="plan-baseline-delay">{delay.text}</span> : null}
+        {actual ? <span className="block text-[var(--workbench-muted)]" data-testid="plan-actual-dates">{actual}</span> : null}
+        {completionDelay ? (
+          <span
+            className={`block ${(row.completionDelayDays ?? 0) > 0 ? 'text-[var(--workbench-danger)]' : 'text-[var(--workbench-muted)]'}`}
+            data-testid="plan-completion-delay"
+          >
+            {completionDelay}
+          </span>
+        ) : null}
       </span>
       <span className="hidden text-xs text-[var(--workbench-muted)] max-[980px]:block">
-        {[assignee, dates, delay?.text].filter(Boolean).join(' · ')}
+        {[assignee, dates, delay?.text, actual, completionDelay].filter(Boolean).join(' · ')}
       </span>
     </button>
       {timeline ? (
@@ -1272,10 +1287,19 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
             style={barStyle(shown, timeline)}
           />
         ) : null}
+        {row.actual ? (
+          // The actual bar sits between the plan and the baseline; one still in progress runs to today.
+          <span
+            aria-hidden="true"
+            className={`absolute top-[1.125rem] h-1 rounded-sm bg-[var(--workbench-primary)] max-[980px]:hidden ${row.actual.endDate ? '' : 'opacity-60'}`}
+            data-testid="plan-bar-actual"
+            style={barStyle({ startDate: row.actual.startDate, endDate: row.actual.endDate ?? (today > row.actual.startDate ? today : row.actual.startDate) }, timeline)}
+          />
+        ) : null}
         {row.baseline ? (
           <span
             aria-hidden="true"
-            className="absolute bottom-1 h-1 rounded-sm bg-[var(--workbench-muted-soft)] max-[980px]:bottom-0"
+            className="absolute bottom-0 h-1 rounded-sm bg-[var(--workbench-muted-soft)]"
             data-testid="plan-bar-baseline"
             style={barStyle(row.baseline, timeline)}
           />
@@ -1367,6 +1391,20 @@ function createPlanTrackStyle(width: number): Record<string, string> {
 function barStyle(range: PlanDateRange, timeline: PlanDateRange) {
   const { left, width } = placePlanBar(range, timeline)
   return { left: `${left}%`, width: `${width}%` }
+}
+
+/**
+ * Describes the dates a line was actually worked on.
+ *
+ * @param actual - Actual range of the line.
+ * @param today - Today as `YYYY-MM-DD`.
+ * @param t - Translation function.
+ * @returns Text such as "Actual 12/1–12/5", or "Actual from 12/1, in progress".
+ */
+function describeActualRange(actual: PlanActualRange, today: string, t: PlanTranslator): string {
+  return actual.endDate
+    ? t('plan.actual.range').replace('{range}', formatRange({ startDate: actual.startDate, endDate: actual.endDate }, today))
+    : t('plan.actual.inProgress').replace('{date}', formatDate(actual.startDate, today))
 }
 
 /**
