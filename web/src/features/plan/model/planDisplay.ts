@@ -105,14 +105,17 @@ export type PlanRowProgress = {
  * Reads where a plan line's work stands.
  *
  * @param workItem - Work Item of the line.
- * @param configuration - Settings of the Work Item's Team that say how progress is counted.
+ * @param configuration - Settings of the Work Item's Team that say how progress is counted, or
+ *   `null` while they are not read.
  * @returns Only the values the line has.
  */
 export function resolvePlanRowProgress(
   workItem: CanonicalWorkItem,
-  configuration?: Pick<WorkItemConfiguration, 'progressMode'>,
+  configuration: Pick<WorkItemConfiguration, 'progressMode'> | null,
 ): PlanRowProgress {
-  const progressPercent = resolveWorkItemEffortColumnValue(workItem, 'progress', configuration)
+  // Without the Team's settings the rate is unknown, so the line sits on today's line rather than
+  // at a rate counted another way.
+  const progressPercent = configuration ? resolveWorkItemEffortColumnValue(workItem, 'progress', configuration) : undefined
   const startDate = resolveTaskScheduleStartDate(workItem.schedule) ?? resolveTaskScheduleEndDate(workItem.schedule)
   const endDate = resolveTaskScheduleEndDate(workItem.schedule) ?? startDate
   return {

@@ -25,6 +25,8 @@ export const planMessages = {
   'plan.dependencies.arrows': 'Arrows of the Work Item dependencies',
   'plan.dependencies.loadError': 'The dependencies could not be loaded. The arrows and the list show what was loaded before, or nothing.',
   'plan.dependencies.rolesError': 'Your role in some Projects could not be loaded, so their dependencies cannot be changed yet.',
+  'plan.display.calendarError': 'The working calendar could not be loaded, so the shaded days off and the week and quarter columns may be wrong.',
+  'plan.display.progressSettingsError': 'The settings of some Teams could not be loaded, so their tasks are drawn on the progress line without a progress rate.',
   'plan.dependencies.loading': 'Loading dependencies',
   'plan.retry': 'Retry',
   'plan.empty': 'No tasks in this scope.',

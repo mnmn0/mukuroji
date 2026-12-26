@@ -5,7 +5,10 @@ import {
   describePlanProgressStanding,
   listPlanNonWorkingDates,
   placePlanProgressPoint,
+  resolvePlanRowProgress,
 } from '../src/features/plan/model/planDisplay'
+import { referoTaskFixtures } from '../src/tasks/fixtures'
+import { teamWorkItemConfigurationFixture } from '../src/work-items/fixtures'
 import type { TaskCalendarPeriods } from '../src/tasks/model/taskGanttTimeline'
 
 /** Monday weeks and calendar-year quarters. */
@@ -67,5 +70,16 @@ describe('listPlanNonWorkingDates', () => {
     const week = createPlanTimelineScale(range, 'week', periods)
     expect(day ? listPlanNonWorkingDates(day, isWorkingDate) : undefined).toEqual(['2026-06-06', '2026-06-07'])
     expect(week ? listPlanNonWorkingDates(week, isWorkingDate) : undefined).toEqual([])
+  })
+})
+
+describe('resolvePlanRowProgress', () => {
+  test('leaves the rate out while the Team settings are not read', () => {
+    const workItem = referoTaskFixtures.find((item) => item.schedule)
+    expect(workItem).toBeDefined()
+    if (!workItem) return
+    expect(resolvePlanRowProgress(workItem, null).progressPercent).toBeUndefined()
+    const counted = resolvePlanRowProgress(workItem, teamWorkItemConfigurationFixture)
+    expect(counted.startDate).toBeDefined()
   })
 })

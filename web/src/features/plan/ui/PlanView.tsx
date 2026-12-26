@@ -174,8 +174,12 @@ export type PlanViewProps = {
   fiscalYearStartMonth?: number
   /** Tells whether a day is a working day, so the day scale shades the others; none shaded when omitted. */
   isWorkingDate?: (date: string) => boolean
-  /** Settings that say how a Work Item's progress is counted, for the progress line. */
-  progressConfigurationFor?: (workItem: CanonicalWorkItem) => Pick<WorkItemConfiguration, 'progressMode'> | undefined
+  /**
+   * Settings of a Work Item's Team that say how its progress is counted, for the progress line;
+   * `null` while they are not read, which leaves the line without a rate. Every rate is unknown
+   * when omitted.
+   */
+  progressConfigurationFor?: (workItem: CanonicalWorkItem) => Pick<WorkItemConfiguration, 'progressMode'> | null
   /**
    * Dependencies between Work Items: arrows between the bars, chips on the lines, and the list
    * where they are added, changed, and removed.
@@ -259,7 +263,7 @@ export function PlanView({
     if (!display.showsProgressLine) return undefined
     return new Map(plan.rows.map((row) => [
       createPlanRowDependencyKey(row),
-      resolvePlanRowProgress(row.workItem, progressConfigurationFor?.(row.workItem)),
+      resolvePlanRowProgress(row.workItem, progressConfigurationFor?.(row.workItem) ?? null),
     ]))
   }, [display.showsProgressLine, plan.rows, progressConfigurationFor])
   const sectionRef = useRef<HTMLElement>(null)
@@ -650,13 +654,14 @@ export function PlanView({
           className="workbench-panel overflow-x-auto"
           data-print-overflow=""
           data-testid="plan-timeline"
-          // A calendar scale gives the timeline column a fixed width; the phone layout keeps its own.
+          // A calendar scale gives the timeline column a fixed width; the phone layout keeps its own,
+          // and printing fits the timeline to the paper as the print zoom expects.
           style={scaledTimeline ? createPlanTrackStyle(scaledTimeline.width) : undefined}
         >
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
           <div
             aria-hidden="true"
-            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_var(--plan-track,minmax(14rem,3fr))] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14 print:ps-3' : 'ps-3'}`}
+            className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_var(--plan-track,minmax(14rem,3fr))] print:grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14 print:ps-3' : 'ps-3'}`}
           >
             <span>{t('plan.column.wbs')}</span>
             <span>{t('plan.column.title')}</span>
@@ -995,7 +1000,7 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
 
   return (
     <div
-      className={`grid min-h-[44px] w-full ${compact ? 'py-1' : 'py-2'} grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_var(--plan-track,minmax(14rem,3fr))] items-center gap-x-3 px-3 text-sm text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1`}
+      className={`grid min-h-[44px] w-full ${compact ? 'py-1' : 'py-2'} grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_var(--plan-track,minmax(14rem,3fr))] print:grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-center gap-x-3 px-3 text-sm text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1`}
       data-compact={compact ? 'true' : undefined}
       data-plan-dependency-key={createPlanRowDependencyKey(row)}
       data-testid="plan-row"

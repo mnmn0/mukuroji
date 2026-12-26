@@ -1835,3 +1835,24 @@ test('Issue #866: shows the plan with its editing in the Project plan tab, fixed
   await page.goto('/projects/refero/plan?teamId=core-team&mode=list')
   await expect(page.getByTestId('plan')).toHaveCount(0)
 })
+
+test('Issue #866: draws the progress line across Teams with each Team settings, and says when they cannot be read', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.goto('/teams/core-team/tasks?scope=mine')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(rows).toHaveCount(2)
+  let configurationFails = true
+  await page.route('**/api/teams/*/work-item-configuration', (route) => configurationFails
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fulfill({ json: { configuration: structuredClone(teamWorkItemConfigurationFixture) } }))
+  await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
+
+  const notice = page.getByTestId('plan-progress-settings-error')
+  await expect(notice).toContainText('一部のチームの設定を読み込めなかった')
+  configurationFails = false
+  await notice.getByRole('button', { name: '再読み込み' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(page.getByTestId('plan-progress-line')).toBeAttached()
+})
