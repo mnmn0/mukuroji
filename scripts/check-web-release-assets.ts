@@ -147,12 +147,12 @@ export async function loadPage(origin: string, send: Send): Promise<PageLoad> {
 /**
  * Loads the page repeatedly.
  *
- * An interrupted load is part of the allowed downtime when the Web app stopped answering after it, or
- * when the next complete load is of another build than the HTML that arrived. When that load is of
- * the same build, with the HTML served ever since, a page of that build could not be opened while the
- * Web app was up, so it is reported as broken. That holds for the build before a release change and
- * for the one after it: an outage excuses only the interrupted loads before it, not the new build's
- * HTML that arrives without its files once the Web app answers again.
+ * An interrupted load is part of the allowed downtime in two cases: the next complete load is of
+ * another build than the HTML that arrived, or the HTML was of the build that the last complete load
+ * had and the Web app stopped answering right after, which is that build going down. Otherwise a
+ * complete load of the same build means that a page of that build could not be opened while the Web
+ * app was up, so it is reported as broken. An outage therefore never excuses the HTML of a build that
+ * is coming up without its files, whether another outage follows it or not.
  * Failed loads that no complete load follows before the run ends are reported as unrecovered:
  * nothing shows that they were downtime of a release change.
  *
@@ -169,15 +169,20 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
   let outageStart: number | undefined
   let unrecovered: string | undefined
   let longestOutageMilliseconds = 0
-  /** Reason of the first interrupted load of each build since the last complete load or outage. */
+  /** Reason of the first interrupted load of each build since the last complete load that is not excused. */
   const interruptions = new Map<string, string>()
+  /** Build of the last complete load. */
+  let servedBuild: string | undefined
+  /** Whether the Web app stopped answering since the last complete load. */
+  let wentDown = false
   do {
     const startedAt = performance.now()
     const result = await load()
     if (result.state === 'outage') {
       outages += 1
-      // The Web app stopped answering after these loads, so they were the start of its downtime.
-      interruptions.clear()
+      // The build that was being served lost its files and then stopped answering: it was going down.
+      if (!wentDown && servedBuild !== undefined) interruptions.delete(servedBuild)
+      wentDown = true
     }
     if (result.state === 'interrupted') {
       interrupted += 1
@@ -198,6 +203,8 @@ export async function watchPage(load: () => Promise<PageLoad>, isDone: () => boo
       }
       complete += 1
       builds.add(result.build)
+      servedBuild = result.build
+      wentDown = false
       interruptions.clear()
       outageStart = undefined
       unrecovered = undefined

@@ -155,7 +155,8 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 ただし browser は署名付き URL で storage から直接読むので、削除の前に出した URL（既定で 5 分有効）は API を通りません。
 その URL からの取得を断れるのは storage だけです。AWS への deploy では CDK が bucket policy を作りますが、onprem では自分で設定します。
 添付ファイル用の bucket（`objectStorage.fileBucket`）に、次と同じ意味の policy を設定してください。
-1つ目は tag の付いた版の取得を断り、2つ目は付いた tag を外せなくします。
+1つ目は tag の付いた版の取得を断り、2つ目は付いた tag の書き換えを、3つ目は tag の削除を断ります。
+1つ目と2つ目は CDK が作るものと同じ内容です。
 
 ```json
 {
@@ -179,10 +180,24 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
         "StringEquals": { "s3:ExistingObjectTag/mukuroji-deleted": "true" },
         "StringNotEquals": { "s3:RequestObjectTag/mukuroji-deleted": "true" }
       }
+    },
+    {
+      "Sid": "DeletedObjectQuarantineCannotBeDeleted",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["s3:DeleteObjectTagging", "s3:DeleteObjectVersionTagging"],
+      "Resource": "arn:aws:s3:::<fileBucket>/workspaces/*",
+      "Condition": { "StringEquals": { "s3:ExistingObjectTag/mukuroji-deleted": "true" } }
     }
   ]
 }
 ```
+
+object storage の認証情報には、添付の版の tag を読み書きする権限も要ります（AWS の `s3:GetObjectTagging`・`s3:GetObjectVersionTagging`・
+`s3:PutObjectTagging`・`s3:PutObjectVersionTagging` に当たるもの）。初期化 Job はこの権限を確かめません。
+権限が無いと、削除の記録は残るのに版に tag が付かず、policy を設定していても読めるままになります。このとき API の削除は error を返します。
+監査 stream を読む worker も同じ tag 付けを試みますが、4回失敗すると dead letter に入り、pod を再起動しても再実行されません（[状態を調べる](#状態を調べる)）。
+権限を直した後、その添付の削除を API でもう一度実行してください。削除済みの添付への削除は、tag 付けをやり直します。
 
 object の tag を条件にした拒否に対応しない storage では、この policy を設定できません。その場合、削除した添付は、
 削除の前に出した URL の期限が切れるまで読めます。この policy が S3 互換の storage で効くことは、まだ確かめていません。
@@ -262,11 +277,14 @@ object storage の認証情報には、bucket の versioning の設定を読む�
 
 更新や rollback の間、HTML とその中の全ての script・stylesheet が同じ版でそろうことは、次の script で確かめられます。
 引数の `2` は、版が異なる2つの build を見るまで合格にしないという意味です。止まっていた時間も表示します。
-HTML は届いたのにその中のファイルが届かなかった読み込みは `interrupted` に数え、届いた HTML の版を覚えます。その後に Web が止まるか、
-次に全てのファイルが届いた読み込みが別の版なら、更新中の停止として扱います。その後 Web が止まらないまま、次に全てのファイルが届いた読み込みが
-同じ版だった場合は、その版の画面を開けない時間があったことになるので、不合格にします。更新前の版でも、更新後の版でも同じです。
-停止が許すのは、それより前の `interrupted` だけです。切り替えの停止の後に新しい版の HTML が届き、そのファイルが届かなかった場合は、
-次に新しい版が全て届いても不合格にします。
+HTML は届いたのにその中のファイルが届かなかった読み込みは `interrupted` に数え、届いた HTML の版を覚えます。更新中の停止として扱うのは、
+次の2つだけです。
+
+- 次に全てのファイルが届いた読み込みが、別の版だった。
+- 届いた HTML が、直前まで全てのファイルが届いていた版のもので、その後に Web が止まった（その版が止まっていく途中）。
+
+どちらでもなく、次に全てのファイルが届いた読み込みが同じ版だった場合は、その版の画面を開けない時間があったことになるので、不合格にします。
+立ち上がってくる版の HTML が届いたのにファイルが届かなかった場合は、その後にもう一度止まっても、次にその版が全て届けば不合格です。
 止まったまま、またはファイルが届かないまま監視が終わった場合も、不合格にします（結果の `unrecovered` に最初の失敗が出ます）。
 全てのファイルが届く読み込みに戻るまで見届けられるよう、秒数は更新にかかる時間より長くしてください。
 

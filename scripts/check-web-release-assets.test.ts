@@ -105,7 +105,6 @@ test('counts files that did not arrive as downtime only when the Web app stopped
   expect(changed.longestOutageMilliseconds).toBeGreaterThan(0)
   expect((await run([a, interrupted, b])).broken).toEqual([])
   expect((await run([a, interrupted, outage, a])).broken).toEqual([])
-  expect((await run([a, interruptedNew, outage, b])).broken).toEqual([])
   const served = await run([a, interrupted, a, b])
   expect(served.broken).toEqual(['/assets/index-a.js: 503, while the Web app kept serving the same build'])
   expect(describeAssetCheckFailure(served, 2)).toContain('did not serve')
@@ -128,7 +127,12 @@ test('reports the HTML of the new build served without its files while the Web a
   expect(afterOutage).toMatchObject({ complete: 2, builds: 2, outages: 1, interrupted: 2 })
   expect(afterOutage.broken).toEqual(served.broken)
   expect(describeAssetCheckFailure(afterOutage, 2)).toContain('did not serve')
-  expect((await run([a, outage, interruptedNew, outage, b])).broken).toEqual([])
+  // A second outage does not excuse them either, and neither does one that follows HTML of a build not served before.
+  expect((await run([a, outage, interruptedNew, outage, b])).broken).toEqual(served.broken)
+  expect((await run([a, interruptedNew, outage, b])).broken).toEqual(served.broken)
+  // The same build coming back after a restart is held to the same rule.
+  expect((await run([a, interruptedOld, outage, interruptedOld, outage, a])).broken)
+    .toEqual(['/assets/index-a.js: 503, while the Web app kept serving the same build'])
   expect((await run([a, interruptedNew, b, interruptedOld, b])).broken).toEqual(served.broken)
 })
 
@@ -143,7 +147,8 @@ test('fails a run that ends before a page load completes again', async () => {
   expect(describeAssetCheckFailure(stuck, 2)).toContain('not seen to recover')
   expect(describeAssetCheckFailure(await run([a, b, outage]), 2)).toContain('/: 503')
   expect(describeAssetCheckFailure(await run([a, interrupted, outage]), 1)).toContain('/assets/index-b.js: 503')
-  const recovered = await run([a, interrupted, outage, b])
+  // The old build lost its files and stopped, then the new build arrived complete.
+  const recovered = await run([a, { state: 'interrupted', reason: '/assets/index-a.js: 503', build: 'a' }, outage, b])
   expect(recovered.unrecovered).toBeUndefined()
   expect(describeAssetCheckFailure(recovered, 2)).toBeUndefined()
 })
