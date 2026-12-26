@@ -69,6 +69,7 @@ import {
 } from '../../issues/model/collaborationTabs'
 import { readIssueSourceKind } from '../../issues/model/contextSources'
 import {
+  canManagePlanningScope,
   canManagePlanningWorkItemDependencyEndpoint,
   createPlanningAccessSnapshot,
 } from '../../planning/model/permissions'
@@ -603,6 +604,25 @@ export function TeamIssuePage() {
     [taskViewController.writableTeamIds, taskViewScope, teams],
   )
 
+  /**
+   * Mirrors the server's check for correcting actual dates and overriding the completion Gate:
+   * a manager of the Work Item's Team or Project, or a system administrator.
+   *
+   * @param issue - Work Item to check.
+   * @returns Whether the current user may correct it.
+   */
+  const canCorrectActualDates = (issue: TeamIssue): boolean =>
+    Boolean(user && canMutateWorkspaceContent(user)) && (
+      Boolean(user?.isSystemAdmin) ||
+      canManagePlanningScope(
+        user,
+        issue.assignedProjectId
+          ? { teamId: issue.teamId, projectId: issue.assignedProjectId }
+          : { teamId: issue.teamId },
+        planningAccess,
+      )
+    )
+
   /** Mirrors the server's manager check for one visible dependency endpoint. */
   const canManageDependencyEndpoint = (endpoint: WorkItemDependencyEndpoint) =>
     canManagePlanningWorkItemDependencyEndpoint(
@@ -1110,6 +1130,10 @@ export function TeamIssuePage() {
       canCreateUnassignedIssue={canCreateUnassignedIssue}
       canMutateIssue={canMutateTeamIssue}
       canManageDependencyEndpoint={canManageDependencyEndpoint}
+      canCorrectActualDates={canCorrectActualDates}
+      customerImpact={issueDetail && issueDetail.issue.id === resolvedSelectedIssueId
+        ? issueDetail.customerImpact
+        : undefined}
       collaboration={collaboration}
       collaborationRoute={{
         collaborationTab,

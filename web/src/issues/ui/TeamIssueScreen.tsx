@@ -198,6 +198,8 @@ export function TeamIssueScreen({
   canCreateUnassignedIssue = true,
   canMutateIssue,
   canManageDependencyEndpoint,
+  canCorrectActualDates,
+  customerImpact,
   canManageExternalLinks = false,
   collaboration,
   collaborationRoute,
@@ -1788,6 +1790,8 @@ export function TeamIssueScreen({
       assigneeOptions={assigneeOptions}
       artifacts={artifacts}
       canManageDependencyEndpoint={canManageDependencyEndpoint}
+      canCorrectActualDates={canCorrectActualDates}
+      customerImpact={customerImpact}
       canManageExternalLinks={canManageExternalLinks}
       collaboration={collaboration}
       collaborationRoute={collaborationRoute}

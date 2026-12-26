@@ -1,4 +1,5 @@
 import type {
+  CustomerImpactSignal,
   BulkOperation,
   BulkOperationPreview,
   BulkOperationRequest,
@@ -212,6 +213,13 @@ export type TeamIssueScreenProps = {
   onRetryPlanning?: () => void
   /** Determines whether the current user may manage one canonical dependency endpoint. */
   canManageDependencyEndpoint?: CanManageWorkItemDependencyEndpoint
+  /**
+   * Determines whether the current user manages the Team or Project of one Work Item, which lets
+   * them correct its actual dates and complete it past an unmet completion Gate.
+   */
+  canCorrectActualDates?: (issue: TeamIssue) => boolean
+  /** Customer Requests aggregated onto the open Work Item, when its detail has them. */
+  customerImpact?: CustomerImpactSignal
   /** Creates a canonical Work Item schedule dependency. */
   onCreateScheduleDependency?: (input: WorkItemDependencyCreateDraft) => void | Promise<void>
   /** Deletes a canonical Work Item schedule dependency. */

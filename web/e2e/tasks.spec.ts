@@ -6771,6 +6771,29 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('plan-non-working-day').first()).toBeAttached()
   })
 
+  test('Issue #866: Team の Work Item ページで Project のマネージャーが実績日を補正できる', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    const fixtures = referoTaskFixtures.map((task) => task.id === 'wireframe'
+      ? {
+          ...task,
+          actualStartDate: '2026-06-01',
+          actualEndDate: '2026-06-05',
+          workflowStatusId: 'done',
+          statusCategory: 'completed',
+        } satisfies CanonicalWorkItem
+      : task)
+    await mockAuthenticatedTaskPage(page, fixtures)
+    const requestCounts = getMockRequestCounts(page)
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const actualDates = page.getByTestId('task-detail-actual-dates')
+    await expect(actualDates.getByTestId('task-detail-completion-delay')).toHaveText('2 日遅れ')
+    await actualDates.getByLabel('実績開始').fill('2026-05-29')
+    await actualDates.getByRole('button', { name: '実績日を補正' }).click()
+    await expect.poll(() => requestCounts.issueUpdates).toBe(1)
+    await expect(actualDates.getByTestId('task-detail-actual-start')).toHaveText('2026-05-29')
+  })
+
   test('Issue #866: 複数 Team が持つ計画タブの Work Item リンクは Team を選ぶと選んだ Team の Work Item ページを開く', async ({ page }) => {
     await page.goto('/projects/shared-launch/plan?issueId=launch-plan&contextItemId=ctx-1')
     const choice = page.getByTestId('project-team-choice')

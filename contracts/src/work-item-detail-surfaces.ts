@@ -30,8 +30,8 @@ export type WorkItemDetailSurfaceCapabilities = {
   /** Panels and actions the surface shows, subject to the person's permissions and the data loaded. */
   panels: readonly WorkItemDetailPanel[]
   /**
-   * Whether the surface may correct actual start and finish dates. Correction needs Project
-   * management, which only the Project screen resolves, so other surfaces show the dates read-only.
+   * Whether the surface may correct actual start and finish dates. Correction also needs Team or
+   * Project management, which the surface resolves for the person viewing it.
    */
   correctsActualDates: boolean
 }
@@ -59,7 +59,8 @@ const SHARED_WORK_ITEM_DETAIL_PANELS: readonly WorkItemDetailPanel[] = [
  * Capabilities of each Work Item detail surface.
  *
  * The schedule baseline and customer impact panels read Project data (the Project baseline and
- * the customer signals linked to the Project), so only the Project screen offers them.
+ * the customer signals linked to the Project), so they show only for a Work Item in a Project. The
+ * Team Work Item page is where every Work Item opens, Project ones included, so it offers them too.
  */
 export const WORK_ITEM_DETAIL_SURFACE_CAPABILITIES: Readonly<
   Record<WorkItemDetailSurface, WorkItemDetailSurfaceCapabilities>
@@ -69,8 +70,8 @@ export const WORK_ITEM_DETAIL_SURFACE_CAPABILITIES: Readonly<
     panels: [...SHARED_WORK_ITEM_DETAIL_PANELS, 'schedule-baseline', 'customer-impact'],
   },
   team: {
-    correctsActualDates: false,
-    panels: SHARED_WORK_ITEM_DETAIL_PANELS,
+    correctsActualDates: true,
+    panels: [...SHARED_WORK_ITEM_DETAIL_PANELS, 'schedule-baseline', 'customer-impact'],
   },
 }
 

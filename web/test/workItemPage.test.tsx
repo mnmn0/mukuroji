@@ -148,4 +148,39 @@ describe('Work Item page', () => {
     expect(html).toContain('一覧に戻る')
     expect(html).not.toContain('この Work Item は見つからないか')
   })
+
+  test('lets a manager of the Work Item correct its actual dates and complete it past the Gate', () => {
+    /**
+     * Renders a Project Work Item whose required acceptance criterion is still open.
+     *
+     * @param isManager - Whether the viewer manages the Work Item's Team or Project.
+     * @returns Static markup of the page.
+     */
+    const renderGatedPage = (isManager: boolean) => renderToStaticMarkup(<IssueDetailPane
+      assigneeOptions={[]}
+      canAssignUnassigned={false}
+      canCorrectActualDates={() => isManager}
+      canManageExternalLinks={false}
+      collaboration={issueCollaborationControllerFixture}
+      configuration={{ ...teamWorkItemConfigurationFixture, completionGate: { acceptanceCriteria: 'required' } }}
+      isAiSummaryOperationPending={false}
+      isRelationsLoading={false}
+      issue={{ ...fixture, acceptanceCriteria: [{ id: 'a', text: 'Open', satisfied: false }] }}
+      layout="page"
+      locale="ja"
+      onUpdateIssue={async () => undefined}
+      projects={[]}
+      relationCandidates={[]}
+      relations={[]}
+      t={t}
+      workspaceMembers={[]}
+    />)
+
+    const manager = renderGatedPage(true)
+    expect(manager).toContain('name="completionGateOverrideReason"')
+    expect(manager).toContain(t('tasks.detail.actualDatesSave'))
+    const member = renderGatedPage(false)
+    expect(member).not.toContain('name="completionGateOverrideReason"')
+    expect(member).not.toContain(t('tasks.detail.actualDatesSave'))
+  })
 })

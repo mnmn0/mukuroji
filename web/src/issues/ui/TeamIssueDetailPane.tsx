@@ -1,6 +1,7 @@
 import { WorkItemSlackMessagesPanelContainer } from '../../features/slack-ingest/ui/WorkItemSlackMessagesPanel'
 import type {
   AiWorkItemSource,
+  CustomerImpactSignal,
   PlanningSnapshot,
   WorkItemConfiguration,
   WorkItemDetailSectionId,
@@ -10,7 +11,6 @@ import {
   DEFAULT_WORK_ITEM_TYPE_ID,
   DEFAULT_WORK_ITEM_TYPE,
   hasWorkItemDetailPanel,
-  WORK_ITEM_DETAIL_SURFACE_CAPABILITIES,
 } from '@mukuroji/contracts'
 import {
   Fragment,
@@ -47,6 +47,9 @@ import { useAgentRunReportCommentDetails } from '../../work-items/ui/useAgentRun
 import { WorkItemAgentRunsPanelContainer } from '../../work-items/ui/WorkItemAgentRunsPanel'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
 import { TaskActualDatesPanel } from '../../tasks/ui/TaskActualDatesPanel'
+import { TaskScheduleBaselinePanel } from '../../tasks/ui/TaskScheduleBaselinePanel'
+import { CustomerImpactPanel } from '../../customers/ui'
+import { readCompletionGateOverrideSubmission } from '../../work-items/model/completionGateOverride'
 import { WorkItemTimePanelContainer } from '../../features/time-tracking/ui/WorkItemTimePanel'
 import {
   resolveRecordedRemainingEffortMinutes,
@@ -135,11 +138,13 @@ export function IssueDetailPane({
   backLink,
   canAssignUnassigned,
   canManageDependencyEndpoint,
+  canCorrectActualDates,
   canManageExternalLinks,
   collaboration,
   collaborationRoute,
   configuration,
   currentWorkspaceMemberKey,
+  customerImpact,
   detailErrorMessage,
   detailErrorReveal,
   externalLinksAccessToken,
@@ -183,6 +188,10 @@ export function IssueDetailPane({
   canAssignUnassigned: boolean
   /** Determines whether the current user may manage one canonical dependency endpoint. */
   canManageDependencyEndpoint?: CanManageWorkItemDependencyEndpoint
+  /** Determines whether the current user may correct actual dates and override the completion Gate. */
+  canCorrectActualDates?: TeamIssueScreenProps['canCorrectActualDates']
+  /** Customer Requests aggregated onto this Work Item. */
+  customerImpact?: CustomerImpactSignal
   canManageExternalLinks: boolean
   collaboration?: IssueCollaborationController
   collaborationRoute?: IssueCollaborationRoute
@@ -255,6 +264,8 @@ export function IssueDetailPane({
       backLink={backLink}
       canAssignUnassigned={canAssignUnassigned}
       canManageDependencyEndpoint={canManageDependencyEndpoint}
+      canCorrectActualDates={canCorrectActualDates}
+      customerImpact={customerImpact}
       canManageExternalLinks={canManageExternalLinks}
       collaboration={collaboration}
       collaborationRoute={collaborationRoute}
@@ -302,11 +313,13 @@ function IssueDetailContent({
   backLink,
   canAssignUnassigned,
   canManageDependencyEndpoint,
+  canCorrectActualDates,
   canManageExternalLinks,
   collaboration,
   collaborationRoute,
   configuration,
   currentWorkspaceMemberKey,
+  customerImpact,
   detailErrorMessage,
   detailErrorReveal,
   externalLinksAccessToken,
@@ -353,6 +366,10 @@ function IssueDetailContent({
   canAssignUnassigned: boolean
   /** Determines whether the current user may manage one canonical dependency endpoint. */
   canManageDependencyEndpoint?: CanManageWorkItemDependencyEndpoint
+  /** Determines whether the current user may correct actual dates and override the completion Gate. */
+  canCorrectActualDates?: TeamIssueScreenProps['canCorrectActualDates']
+  /** Customer Requests aggregated onto this Work Item. */
+  customerImpact?: CustomerImpactSignal
   /** External link の作成、更新、解除が許可されているかどうかです。 */
   canManageExternalLinks: boolean
   /** 選択中 Issue の discussion controller です。 */
@@ -550,6 +567,9 @@ function IssueDetailContent({
     collaborationRoute?.onCollaborationTabChange,
   )
   const isIssueReadOnly = !onUpdateIssue
+  // A manager of the Work Item's Team or Project may correct its actual dates and complete it past
+  // an unmet completion Gate with a reason.
+  const canCorrectIssueActualDates = Boolean(onUpdateIssue && canCorrectActualDates?.(issue))
   // A save in flight locks the editors, so a draft cannot change or be submitted twice
   // before the refreshed issue remounts them.
   const [isIssueUpdatePending, setIssueUpdatePending] = useState(false)
@@ -812,6 +832,10 @@ function IssueDetailContent({
     if (acceptanceCriteriaSubmission) {
       nextIssueInput.acceptanceCriteria = acceptanceCriteriaSubmission.criteria
     }
+    const completionGateOverride = canCorrectIssueActualDates ? readCompletionGateOverrideSubmission(formData) : undefined
+    if (completionGateOverride) {
+      nextIssueInput.completionGateOverride = completionGateOverride
+    }
 
     setIssueUpdatePending(true)
     void onUpdateIssue(issue.id, nextIssueInput)
@@ -866,6 +890,21 @@ function IssueDetailContent({
     setIssueUpdatePending(true)
     try {
       await onUpdateIssue(issue.id, toWorkItemEffortPatch(change, issue.schedule))
+    } finally {
+      setIssueUpdatePending(false)
+    }
+  }
+
+  /**
+   * Saves a correction of the actual start or finish date on its own, outside the editor form.
+   *
+   * @param patch - Corrected actual dates.
+   */
+  const correctActualDates = async (patch: Pick<UpdateTeamIssueInput, 'actualStartDate' | 'actualEndDate'>) => {
+    if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) return
+    setIssueUpdatePending(true)
+    try {
+      await onUpdateIssue(issue.id, patch)
     } finally {
       setIssueUpdatePending(false)
     }
@@ -1013,6 +1052,10 @@ function IssueDetailContent({
         acceptanceCriteria={issue.acceptanceCriteria}
         approvalSummary={issue.approvalSummary}
         locale={locale}
+        {...(canCorrectIssueActualDates && issue.statusCategory !== 'completed'
+          // The manager who may correct actual dates is the one who may override the Gate.
+          ? { overrideFormId: editorFormId }
+          : {})}
         policy={configuration?.completionGate}
         pullRequestSource={{
           accessToken: softwareFactoryEnabled ? accessToken : undefined,
@@ -1246,13 +1289,28 @@ function IssueDetailContent({
             </div>
             {hasWorkItemDetailPanel('team', 'actual-dates') ? (
               <TaskActualDatesPanel
-                // Correcting needs Project management, which the Project screen resolves.
-                canCorrect={WORK_ITEM_DETAIL_SURFACE_CAPABILITIES.team.correctsActualDates}
-                disabled
-                onCorrect={() => undefined}
+                canCorrect={canCorrectIssueActualDates && !isIssueReadOnly}
+                disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}
+                onCorrect={(patch) => {
+                  void correctActualDates(patch).catch(() => undefined)
+                }}
                 t={t}
                 task={issue}
               />
+            ) : null}
+            {accessToken && issue.assignedProjectId && hasWorkItemDetailPanel('team', 'schedule-baseline') ? (
+              <TaskScheduleBaselinePanel
+                accessToken={accessToken}
+                // Capturing needs Project management, not Work Item write access.
+                canCapture={Boolean(canCorrectActualDates?.(issue))}
+                disabled={false}
+                projectId={issue.assignedProjectId}
+                t={t}
+                task={issue}
+              />
+            ) : null}
+            {customerImpact && hasWorkItemDetailPanel('team', 'customer-impact') ? (
+              <CustomerImpactPanel signal={customerImpact} t={t} />
             ) : null}
           </div>
         )
