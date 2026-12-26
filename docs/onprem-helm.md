@@ -349,6 +349,22 @@ Floci の ConfigMap に同じ名前を書いても効きません。Job には�
 Job は、S3 への書き込み権限、storage の CORS、削除した添付を読めなくする bucket policy、利用者の browser から storage に届くかは確かめません。
 object storage の認証情報には、bucket の versioning の設定を読む権限（AWS の `s3:GetBucketVersioning` に当たるもの）も要ります。
 
+### 添付の bucket と storage は替えない
+
+添付がある release では、`objectStorage.fileBucket` と、`objectStorage.endpoint` の先にある storage そのものを替えないでください。
+mukuroji は添付の版ごとに object の key と版の ID（VersionId）を保存していて、添付を別の bucket や storage へ移す機能はありません。
+初期化 Job は bucket があることと versioning だけを確かめ、保存済みの版が替えた先にあるかは確かめないので、この更新を止めません。
+
+替えた先に同じ key と同じ版の ID の object が無いと、次のようになります。
+
+- 既存の添付は読めません。
+- 既存の添付を削除しても、前の storage に残った版には `mukuroji-deleted=true` が付きません。API と worker は今の bucket だけを見て、
+  そこに版が無ければ隔離は済んだものとして扱うためです。前の storage に残った object は、mukuroji からは隔離も削除もできません。
+  前の storage の側で、読めないようにするか削除してください。
+
+同じ storage の URL だけが変わる場合（`objectStorage.endpoint` の変更）は、key と版の ID が変わらないので当てはまりません。
+版の ID を保ったまま複製した先（S3 の replication など）へ替えることは、確かめていません。
+
 ### 更新中の画面
 
 **更新と rollback のたびに、Web が短い間止まります。** Web の image には自分の版のファイルだけが入っているので、
@@ -526,6 +542,8 @@ dead letter は自動では再実行しません。`error` の原因を直し、
   tag を外せなくする policy を設定した storage では、storage の管理者が policy を一度外して tag を消すまで、その版は読めません。
   chart と `helm/verify` は NetworkPolicy を作りません。Floci へは、この release の API・worker・初期化 Job だけが届くようにし、
   残したい data を持つ bucket をこの構成につながないでください。
+- 添付を別の bucket や storage へ移す機能はありません。添付がある release では替えないでください
+  （[添付の bucket と storage は替えない](#添付の-bucket-と-storage-は替えない)）。
 - 初期化 Job は、API と同じ Secret と object storage の認証情報を受け取ります。Job 専用に権限を絞った認証情報は指定できません（理由は ADR 0162）。
 
 まだ確かめていないこと:
