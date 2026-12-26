@@ -1,4 +1,4 @@
-import type { BulkOperation, BulkOperationPreview, CanonicalWorkItem, WorkItemSchedule, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
+import type { BulkOperation, BulkOperationPreview, CanonicalWorkItem, PlanningSnapshot, PlanningWorkItemSummary, WorkItemSchedule, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../../shared/i18n/i18n'
@@ -9,7 +9,8 @@ import {
   resolveTaskScheduleStartDate,
 } from '../../../tasks/model/taskSchedule'
 import { addDays, countDaysBetween } from '../model/planRows'
-import { planRowFixtures } from '../fixtures'
+import { planningSnapshotFixture } from '../../../planning/fixtures'
+import { planRowFixtures, planWorkItemFixtures } from '../fixtures'
 import { PlanView } from './PlanView'
 
 const changeScope = fn()
@@ -291,5 +292,100 @@ export const EmptyFiltered: Story = {
     const clear = await within(canvasElement).findByTestId('plan-empty-clear-filters')
     await userEvent.click(clear)
     await expect(args.onClearFilters).toHaveBeenCalledTimes(1)
+  },
+}
+
+/**
+ * Planning snapshot of the dependency stories: the design must finish before the build starts,
+ * and the build is linked to a Work Item of another Project outside the plan.
+ */
+const dependencySnapshot: PlanningSnapshot = {
+  ...planningSnapshotFixture,
+  workItems: [
+    ...planWorkItemFixtures.map((workItem): PlanningWorkItemSummary => ({
+      id: workItem.id,
+      revision: workItem.revision,
+      teamId: workItem.teamId,
+      title: workItem.title,
+      projectId: 'refero',
+      statusCategory: 'started',
+      dueDate: resolveTaskScheduleEndDate(workItem.schedule) ?? '',
+      schedule: workItem.schedule,
+    })),
+    {
+      id: 'outside',
+      revision: 1,
+      teamId: 'core-team',
+      title: '外部ローンチ準備',
+      projectId: 'product-roadmap',
+      statusCategory: 'started',
+      dueDate: '2026-08-20',
+      schedule: createDefaultDueDateTaskSchedule('2026-08-20'),
+    },
+  ],
+  workItemDependencies: [
+    {
+      id: 'design-build',
+      predecessor: { teamId: 'core-team', workItemId: 'design' },
+      successor: { teamId: 'core-team', workItemId: 'build' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-07-01T00:00:00.000Z',
+      updatedAt: '2026-07-01T00:00:00.000Z',
+    },
+    {
+      id: 'build-outside',
+      predecessor: { teamId: 'core-team', workItemId: 'build' },
+      successor: { teamId: 'core-team', workItemId: 'outside' },
+      type: 'finish-to-start',
+      lagDays: 2,
+      createdAt: '2026-07-01T00:00:00.000Z',
+      updatedAt: '2026-07-01T00:00:00.000Z',
+    },
+  ],
+  workItemDependencySummary: {
+    ...planningSnapshotFixture.workItemDependencySummary,
+    criticalPath: {
+      workItems: [{ teamId: 'core-team', workItemId: 'design' }, { teamId: 'core-team', workItemId: 'build' }],
+      totalDurationDays: 19,
+      slackByWorkItemKey: { 'core-team/design': 0, 'core-team/build': 0 },
+    },
+    conflicts: [],
+  },
+}
+
+/** Dependencies: an arrow between the bars, chips on the lines, and the list to change them. */
+export const Dependencies: Story = {
+  args: {
+    dependencies: {
+      snapshot: dependencySnapshot,
+      isLoading: false,
+      error: undefined,
+      sessionErrors: [],
+      retry: fn(),
+      canManageEndpoint: () => true,
+      onCreate: fn(),
+      onDelete: fn(),
+      onUpdate: fn(),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByTestId('plan-dependency-arrow-design-build')).toBeInTheDocument()
+    await expect(canvas.getByTestId('plan-dependencies')).toBeVisible()
+  },
+}
+
+/** Dependencies the viewer may only read, after the graph failed to load again. */
+export const DependenciesReadOnly: Story = {
+  args: {
+    dependencies: {
+      snapshot: dependencySnapshot,
+      isLoading: false,
+      error: new Error('unavailable'),
+      sessionErrors: [],
+      retry: fn(),
+      canManageEndpoint: () => false,
+    },
   },
 }

@@ -7,6 +7,7 @@ import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQu
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { createPlanAssigneeOptions, createPlanTaskViewRowsKey, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
+import { usePlanDependencies } from '../../features/plan/mutations/usePlanDependencies'
 import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
 import { usePlanTaskView } from '../../features/plan/mutations/usePlanTaskView'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
@@ -157,6 +158,15 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     [projects, scope.kind],
   )
   const canEdit = Boolean(team) && canMutateWorkspaceContent(currentUser)
+  const dependencies = usePlanDependencies({
+    accessToken: workspace.accessToken,
+    enabled: canLoad,
+    editable: canEdit,
+    ...(currentUser ? { user: currentUser } : {}),
+    teams: workspace.teams,
+    guardEnterpriseSession: workspace.guardEnterpriseSession,
+    t,
+  })
   // Once offered, the bulk toolbar stays for this page even if editing is lost, read-only, so a
   // result it shows, and its undo once editing is back, are not dropped with it.
   const [bulkOffered, setBulkOffered] = useState(canEdit)
@@ -195,7 +205,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   }
 
   return (
-    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workspaceAccess.error, ...taskView.sessionErrors]}>
+    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workspaceAccess.error, ...dependencies.sessionErrors, ...taskView.sessionErrors]}>
       <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
         {layout === 'calendar' && calendarSettings.error ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">
@@ -244,6 +254,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
             />
           )}
           onOpenWorkItem={workspace.onOpenTask}
+          dependencies={dependencies}
           {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
           // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
           // viewer loses the right to edit, so it can be sent again once the right comes back.
