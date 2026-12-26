@@ -98,7 +98,6 @@ test('counts files that did not arrive as downtime only when the Web app stopped
   const a: PageLoad = { state: 'complete', build: 'a' }
   const b: PageLoad = { state: 'complete', build: 'b' }
   const interrupted: PageLoad = { state: 'interrupted', reason: '/assets/index-a.js: 503', build: 'a' }
-  const interruptedNew: PageLoad = { state: 'interrupted', reason: '/assets/index-b.js: 503', build: 'b' }
   const outage: PageLoad = { state: 'outage', reason: '/: 503' }
   const changed = await run([a, interrupted, outage, b])
   expect(changed).toMatchObject({ complete: 2, outages: 1, interrupted: 1, broken: [] })
