@@ -2,7 +2,7 @@
 
 - 状態: 提案
 - 日付: 2026-12-17
-- 関連: PR #937・#953 の CI 失敗、PR #965
+- 関連: PR #937・#953 の CI 失敗、PR #965、[docs/container-images.md](../container-images.md)
 
 ## 背景
 
@@ -33,4 +33,5 @@ CI の workflow は Floci の image を tag だけで上書きしており、dig
 - 写しを作って公開し、PR #965 で compose の取得先を切り替えた時点から、CI とローカルの起動が Docker Hub の制限に
   左右されなくなる。それまでは引き続き Docker Hub から取るため、429 が起こり得る。
 - image を更新するときは、workflow を実行してから compose の digest を変える2段階になる。
-- 写した package の visibility を public にする操作は、package を初めて作ったときに owner が手で行う。
+- 最初の2つの package は、workflow で作った時点で public だった。新しい package が private で作られた場合は、
+  owner が手で public にする。
