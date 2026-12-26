@@ -76,8 +76,9 @@ AWS_REGION is Floci's region, which every client but S3 uses; the S3 clients tak
 the object storage from MUKUROJI_OBJECT_STORAGE_REGION.
 extraEnv may replace the settings in the dict below, but not PORT, which the probes and the
 Services assume, nor AWS_ENDPOINT_URL_S3, which must stay the objectStorage.endpoint that the Web's
-Content-Security-Policy allows, nor a name the chart sets from a Secret, fixes for onprem, or sets
-for one upgrade from initialization.allowIncompatibleSchema.
+Content-Security-Policy allows, nor the two bucket names, which must stay the objectStorage buckets
+that the operator protects with bucket policies, nor a name the chart sets from a Secret, fixes for
+onprem, or sets for one upgrade from initialization.allowIncompatibleSchema.
 */}}
 {{- define "mukuroji.serverEnv" -}}
 {{- $reserved := list
@@ -85,7 +86,8 @@ for one upgrade from initialization.allowIncompatibleSchema.
   "MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY" "ENTERPRISE_IDENTITY_TOKEN_HASH_SECRET" "PUBLIC_API_CURSOR_SECRET"
   "REQUEST_TOKEN_HASH_SECRET" "DEVELOPER_PLATFORM_SECRET_PROTECTOR_KEY" "DOCUMENT_PUBLIC_SHARE_TOKEN_SECRET"
   "CONNECTOR_SYNC_CURSOR_SIGNING_SECRET" "AI_ASSISTANCE_PROVIDER_CREDENTIAL_LOCAL_KEY"
-  "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_ENDPOINT_URL_S3" "MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA"
+  "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_ENDPOINT_URL_S3" "FILE_BUCKET_NAME" "WORK_ITEM_IMPORT_BUCKET_NAME"
+  "MUKUROJI_ONPREM_ALLOW_INCOMPATIBLE_SCHEMA"
 -}}
 {{- range $name := keys .Values.extraEnv | sortAlpha -}}
 {{- if has $name $reserved -}}
