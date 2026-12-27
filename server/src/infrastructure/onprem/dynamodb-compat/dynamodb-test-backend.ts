@@ -48,8 +48,7 @@ export async function openDynamoDbTestBackend(
     return { name, client, documentClient: createDynamoDbDocumentClient(client), tablePrefix, close: async () => client.destroy() }
   }
   if (name !== 'compat') throw new Error(`Unknown MUKUROJI_DYNAMODB_TEST_BACKEND ${name}`)
-  const url = environment.MUKUROJI_TEST_POSTGRES_URL
-  const database = url ? createBunPostgresDatabase(url) : createPGliteDatabase()
+  const database = openTestPostgresDatabase(environment)
   // The aws platform keeps the given requestHandler, which lets a test use the compat layer
   // without registering the process-wide onprem handler.
   const client = createDynamoDbSdkClient({
@@ -59,6 +58,19 @@ export async function openDynamoDbTestBackend(
     requestHandler: new PostgresDynamoDbRequestHandler(database),
   }, {})
   return { name, client, documentClient: createDynamoDbDocumentClient(client), tablePrefix, close: () => database.close() }
+}
+
+/**
+ * Opens the PostgreSQL database for storage tests.
+ *
+ * @param environment - Environment whose `MUKUROJI_TEST_POSTGRES_URL` selects a real server.
+ * @returns That server's database, or a new in-process PGlite database.
+ */
+export function openTestPostgresDatabase(
+  environment: Record<string, string | undefined> = process.env,
+): PostgresDatabase & { close(): Promise<void> } {
+  const url = environment.MUKUROJI_TEST_POSTGRES_URL
+  return url ? createBunPostgresDatabase(url) : createPGliteDatabase()
 }
 
 /**
