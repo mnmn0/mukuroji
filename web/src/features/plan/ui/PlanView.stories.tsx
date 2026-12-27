@@ -1,14 +1,15 @@
 import type { BulkOperation, BulkOperationPreview, CanonicalWorkItem, PlanningSnapshot, PlanningWorkItemSummary, WorkItemSchedule, WorkItemScheduleChangePreview, WorkItemScheduleOperation } from '@mukuroji/contracts'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, fireEvent, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../../shared/i18n/i18n'
 import {
   createDefaultDateRangeTaskSchedule,
   createDefaultDueDateTaskSchedule,
+  createDefaultUnscheduledTaskSchedule,
   resolveTaskScheduleEndDate,
   resolveTaskScheduleStartDate,
 } from '../../../tasks/model/taskSchedule'
-import { addDays, countDaysBetween, type PlanRow } from '../model/planRows'
+import { addDays, countDaysBetween, createPlanRows, type PlanRow } from '../model/planRows'
 import { planningSnapshotFixture } from '../../../planning/fixtures'
 import { planRowFixtures, planWorkItemFixtures } from '../fixtures'
 import { PlanView } from './PlanView'
@@ -157,6 +158,35 @@ export const HierarchyMove: Story = {
     line.focus()
     await userEvent.keyboard('{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}')
     await expect(moveInHierarchy).toHaveBeenCalledWith(expect.anything(), 'indent')
+  },
+}
+
+const [firstPlanWorkItem] = planWorkItemFixtures
+if (!firstPlanWorkItem) throw new Error('Plan Work Item fixtures must not be empty.')
+
+/** Work Items of {@link EditableUnscheduled}: the plan's lines and one with no dates yet. */
+const unscheduledWorkItems: CanonicalWorkItem[] = [
+  ...planWorkItemFixtures,
+  { ...firstPlanWorkItem, id: 'research', key: 'CORE-5', title: '利用者の調査', schedule: createDefaultUnscheduledTaskSchedule() },
+]
+
+/** A line with no dates gets its first bar from a typed date; a day off is named and not sent. */
+export const EditableUnscheduled: Story = {
+  args: {
+    plan: { ...meta.args.plan, rows: createPlanRows({ workItems: unscheduledWorkItems, keepsHierarchy: false }) },
+    scheduleChange: { preview: fn(previewStoryChange), confirm: confirmChange },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const date = await canvas.findByTestId('plan-bar-place')
+    // Saturday is a day off, so the bar is not offered for it.
+    fireEvent.change(date, { target: { value: '2026-07-25' } })
+    await expect(await canvas.findByTestId('plan-bar-place-non-working')).toBeVisible()
+    await expect(canvas.getByTestId('plan-bar-place-submit')).toBeDisabled()
+    fireEvent.change(date, { target: { value: '2026-07-27' } })
+    await expect(canvas.queryByTestId('plan-bar-place-non-working')).toBeNull()
+    await userEvent.click(canvas.getByTestId('plan-bar-place-submit'))
+    await expect(await canvas.findByTestId('plan-schedule-preview-direct')).toHaveTextContent('利用者の調査')
   },
 }
 

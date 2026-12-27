@@ -1426,6 +1426,8 @@ function PlanPlaceBar({ workItem, onPlace, t }: PlanPlaceBarProps) {
   return (
     <span
       className="absolute inset-y-0 left-0 flex items-center gap-1 whitespace-nowrap text-xs text-[var(--workbench-muted)] max-[980px]:static"
+      // A printed plan shows saved dates only, not a date being typed.
+      data-print-hidden=""
       onClick={(event) => event.stopPropagation()}
     >
       <input
