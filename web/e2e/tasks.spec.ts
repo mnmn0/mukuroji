@@ -10808,6 +10808,32 @@ test.describe('authenticated task page', () => {
     await expect(title).toHaveValue('kept-duplicate-draft')
   })
 
+  test('Issue #866: 複製から作成フォームに戻って作成に失敗したら、フォームを残して理由を出す', async ({ page }) => {
+    await page.route(/\/api\/teams\/core-team\/issues$/u, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('failed-duplicate')
+    await page.getByTestId('work-item-page-back').click()
+    await expect(page).toHaveURL('/teams/core-team/issues')
+
+    const createRequest = page.waitForRequest((request) =>
+      request.method() === 'POST' && new URL(request.url()).pathname === '/api/teams/core-team/issues')
+    await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
+    await form.getByRole('button', { name: 'Issue を作成' }).click()
+    await createRequest
+    // No list is left under the form, so the form stays with its text and says why.
+    await expect(form.getByText('Unavailable.')).toBeVisible()
+    await expect(form.locator('input[name="title"]')).toHaveValue('failed-duplicate')
+    await expect(page).toHaveURL('/teams/core-team/issues')
+  })
+
   test('Issue #866: 作成だけの画面で Work Item 設定を読めないときは理由を出す', async ({ page }) => {
     await mockAuthenticatedTaskPage(page)
     await page.route(/.*\/api\/teams\/core-team\/work-item-configuration$/u, async (route) => {

@@ -896,10 +896,17 @@ test('Issue #866: selects lines and changes their priority together after a prev
       },
     })
   })
+  let archivedReads = 0
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) => {
+    archivedReads += 1
+    return route.fulfill({ json: { issues: [] } })
+  })
   await page.goto('/teams/core-team/tasks')
 
   const rows = page.getByTestId('plan-rows').locator('li')
   await expect(rows).toHaveCount(3)
+  await page.getByTestId('archived-work-items').getByText('アーカイブ済み Work Item', { exact: true }).click()
+  await expect.poll(() => archivedReads).toBeGreaterThan(0)
   const toolbar = page.getByTestId('bulk-operation-toolbar')
   await expect(toolbar).toContainText('一括操作するタスクを選択してください。')
   await rows.filter({ hasText: 'Design the plan screen' }).getByTestId('plan-row-select').check()
@@ -924,11 +931,14 @@ test('Issue #866: selects lines and changes their priority together after a prev
   expect(readItems(requests.at(-1)?.body).find((item) => item.workItemId === 'design')?.expectedRevision).toBe(selectedRevision)
 
   const reads = listQueries.length
+  const archivedReadsBeforeApply = archivedReads
   await preview.getByRole('button', { name: '適用', exact: true }).click()
   await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
   expect(requests.at(-1)?.path).toBe('apply')
-  // The plan is read again, and the lines the change reached are no longer selected.
+  // The plan is read again, and the lines the change reached are no longer selected. A bulk
+  // change can archive lines too, so the archived list under the plan is read again as well.
   await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
+  await expect.poll(() => archivedReads).toBeGreaterThan(archivedReadsBeforeApply)
   await expect(page.getByTestId('plan-row-select').first()).not.toBeChecked()
   await expect(page.getByTestId('plan-row-select').nth(1)).not.toBeChecked()
   // The result and its undo survive a trip to the calendar.

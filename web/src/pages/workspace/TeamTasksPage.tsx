@@ -178,10 +178,18 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: refreshPlan,
   })
+  const refreshArchivedWorkItems = useArchivedWorkItemsRefresh()
+  /**
+   * Reads the plan and the archived Work Items again after a bulk change. An archive, its retry,
+   * or its undo moves Work Items between the plan and the archived list under it, so both follow.
+   */
+  const refreshAfterBulk = useCallback(async () => {
+    await Promise.all([refreshPlan(), refreshArchivedWorkItems()])
+  }, [refreshArchivedWorkItems, refreshPlan])
   const bulkHandlers = usePlanBulkEdit({
     accessToken: workspace.accessToken,
     guardEnterpriseSession: workspace.guardEnterpriseSession,
-    refresh: refreshPlan,
+    refresh: refreshAfterBulk,
     rows: plan.rows,
     // The view's filters, "Include completed" among them, decide which lines show, so they are part
     // of what the plan shows. Columns and sorting are not, so a shared view's update to those keeps it.
@@ -244,7 +252,6 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     t,
   })
   const [archiveRunner] = useState(() => createMutationRequestRunner())
-  const refreshArchivedWorkItems = useArchivedWorkItemsRefresh()
   const { writableProjectScopes } = taskView.controller
   /** Tells whether the viewer may restore one archived Work Item in its current Team or Project. */
   const canRestoreArchived = useCallback(
