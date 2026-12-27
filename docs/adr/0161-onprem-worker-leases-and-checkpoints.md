@@ -31,6 +31,11 @@ onprem の worker は複数の pod で動かすので（ADR 0155）、位置を�
   同じ message を2回受けても結果が変わらないことを前提にする。
   SQS への受信・削除・timeout の延長は、応答が 10 秒（受信は待ち時間に加えて 10 秒）返らなければ打ち切り、次の受信からやり直す。
   runtime control が worker を止めている間は受信しない。受信のたびに受信回数が増え、上限を超えた message は dead letter queue へ移るためである。
+- message を隠す時間は、queue の設定に任せず、受信のときと 60 秒ごとの延長で worker が指定する。最初の延長より前に process が止まっても同じ長さになる。
+  Work Item の取り込みは 25 分、ほかの queue は 15 分にする。取り込みは、lock（最後に進めてから 20 分）を別の worker が持っていると
+  message を消すので、止まった process の message が lock より先に戻ると、取り込みが `running` のまま残る。
+  lease を失った process や制限時間を超えた process の終了は、同じ process が進めていた取り込みも止めるので、この順序が要る。
+  aws の queue が message を 90 分隠すのと同じ理由である。
 - worker の table の key に、release や環境を区別する値は入れない。PostgreSQL の database 1つを導入1つの単位とし、
   複数の release で共有しないことを導入の条件にする。database を共有すると、一方の release が実行した定期処理をもう一方が実行済みとみなす。
   DynamoDB を互換層（ADR 0156）に替えると（#947）、application のデータも同じ database に release を区別しない table 名で入る。

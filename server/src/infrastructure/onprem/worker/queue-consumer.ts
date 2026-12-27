@@ -10,6 +10,9 @@ const RENEWAL_WAIT_MILLISECONDS = 5_000
 /** Longest wait for an answer from SQS, on top of the long poll of a receive. */
 const REQUEST_TIMEOUT_MILLISECONDS = 10_000
 
+/** How long a received message stays hidden from other consumers unless the queue needs longer. */
+const VISIBILITY_SECONDS = 900
+
 /** One SQS message in the shape Lambda handlers receive. */
 export interface QueueRecord {
   /** SQS message ID. */
@@ -32,6 +35,8 @@ export interface QueueEvent {
  * Several processes may poll the same queue. SQS hides a received message from the others while its
  * visibility timeout runs, which is extended while the handler runs, but a standard queue may still
  * deliver a message more than once, so the handler has to give the same result when it does.
+ * The visibility timeout is set when the message is received and not left to the queue's own
+ * setting, so a process that dies before the first extension leaves the message hidden just as long.
  *
  * Every request to SQS is aborted when no answer arrives in time: the SDK's HTTP handler has no
  * response deadline of its own, and an endpoint that keeps the connection open without answering
@@ -43,6 +48,7 @@ export interface QueueEvent {
  * @param waitTimeSeconds - How long one receive waits for a message.
  * @param renewalMilliseconds - Pause between two extensions of the visibility timeout.
  * @param requestTimeoutMilliseconds - Longest wait for an answer from SQS, on top of the long poll of a receive.
+ * @param visibilitySeconds - How long the message stays hidden after it is received and after every extension.
  * @returns Number of messages received.
  * @throws Error when SQS does not answer in time, the handler fails or reports a failed message, or
  *   the visibility timeout could not be extended.
@@ -54,11 +60,13 @@ export async function pollQueue(
   waitTimeSeconds = 1,
   renewalMilliseconds = 60_000,
   requestTimeoutMilliseconds = REQUEST_TIMEOUT_MILLISECONDS,
+  visibilitySeconds = VISIBILITY_SECONDS,
 ): Promise<number> {
   const batch = await client.send(new ReceiveMessageCommand({
     QueueUrl: queueUrl,
     MaxNumberOfMessages: 1,
     WaitTimeSeconds: waitTimeSeconds,
+    VisibilityTimeout: visibilitySeconds,
     MessageSystemAttributeNames: ['ApproximateReceiveCount'],
   }), { abortSignal: AbortSignal.timeout(waitTimeSeconds * 1_000 + requestTimeoutMilliseconds) })
   for (const message of batch.Messages ?? []) {
@@ -69,7 +77,7 @@ export async function pollQueue(
       renewal = renewal.then(async () => {
         try {
           await client.send(new ChangeMessageVisibilityCommand({
-            QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle, VisibilityTimeout: 900,
+            QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle, VisibilityTimeout: visibilitySeconds,
           }), { abortSignal: AbortSignal.timeout(requestTimeoutMilliseconds) })
         } catch {
           renewalFailed = true
@@ -129,6 +137,8 @@ export interface QueueConsumerOptions {
   readonly retryMilliseconds?: number
   /** Longest wait for an answer from SQS, on top of the long poll of a receive. */
   readonly requestTimeoutMilliseconds?: number
+  /** How long a message stays hidden after it is received and after every extension. */
+  readonly visibilitySeconds?: number
 }
 
 /**
@@ -145,14 +155,14 @@ export interface QueueConsumerOptions {
 export async function consumeQueue(options: QueueConsumerOptions): Promise<void> {
   const {
     client, name, queueUrl, timeoutMilliseconds, handle, isAllowed, log, signal, onTimeout,
-    waitTimeSeconds = 10, retryMilliseconds = 5_000, requestTimeoutMilliseconds,
+    waitTimeSeconds = 10, retryMilliseconds = 5_000, requestTimeoutMilliseconds, visibilitySeconds,
   } = options
   while (!signal.aborted) {
     try {
       if (await isAllowed()) {
         await pollQueue(
           client, queueUrl, (event) => withWorkTimeout(timeoutMilliseconds, () => handle(event)),
-          waitTimeSeconds, undefined, requestTimeoutMilliseconds,
+          waitTimeSeconds, undefined, requestTimeoutMilliseconds, visibilitySeconds,
         )
         continue
       }

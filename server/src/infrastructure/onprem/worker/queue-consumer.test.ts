@@ -9,9 +9,12 @@ import { WorkerTimeoutError } from './work-timeout'
  * @param operations - Receives the name of every operation sent.
  * @param neverAnswers - Suffix of the operation that gets no answer, if any.
  * @param unansweredRequests - How many requests of that operation get no answer; the later ones are answered.
+ * @param bodies - Receives the JSON body of every operation sent.
  * @returns The client.
  */
-function queueClient(operations: string[], neverAnswers?: string, unansweredRequests = Number.POSITIVE_INFINITY) {
+function queueClient(
+  operations: string[], neverAnswers?: string, unansweredRequests = Number.POSITIVE_INFINITY, bodies: string[] = [],
+) {
   let unanswered = 0
   return new SQSClient({
     region: 'us-east-1', endpoint: 'http://localhost:4566',
@@ -19,11 +22,15 @@ function queueClient(operations: string[], neverAnswers?: string, unansweredRequ
     requestHandler: {
       /** Returns a synthetic AWS JSON response without opening a socket, or fails once the request is aborted. */
       async handle(
-        request: { /** AWS JSON protocol headers. */ headers: Record<string, string> },
+        request: {
+          /** AWS JSON protocol headers. */ headers: Record<string, string>
+          /** AWS JSON protocol body. */ body?: unknown
+        },
         options?: { /** Signal the caller aborts the request with. */ abortSignal?: AbortSignal },
       ) {
         const operation = request.headers['x-amz-target'] ?? ''
         operations.push(operation)
+        bodies.push(typeof request.body === 'string' ? request.body : '')
         if (neverAnswers && operation.endsWith(neverAnswers) && unanswered < unansweredRequests) {
           unanswered += 1
           // Like the SDK's HTTP handler, which rejects an aborted request with an AbortError.
@@ -75,6 +82,23 @@ test('a handler that ran too long is reported at once while a visibility renewal
   await expect(pending).rejects.toBeInstanceOf(WorkerTimeoutError)
   expect(performance.now() - startedAt).toBeLessThan(1_000)
   expect(operations.some((operation) => operation.endsWith('DeleteMessage'))).toBe(false)
+  client.destroy()
+})
+
+test('hides a message for the time the queue asks for, from the receive on', async () => {
+  const operations: string[] = []
+  const bodies: string[] = []
+  const client = queueClient(operations, undefined, undefined, bodies)
+  await pollQueue(client, 'http://localhost:4566/000000000000/test', async () => {
+    while (!operations.some((operation) => operation.endsWith('ChangeMessageVisibility'))) await Bun.sleep(1)
+    return { batchItemFailures: [] }
+  }, 0, 5, undefined, 1_500)
+  const hidden = operations.flatMap((operation, index) =>
+    operation.endsWith('ReceiveMessage') || operation.endsWith('ChangeMessageVisibility')
+      ? [Number(/"VisibilityTimeout":(\d+)/.exec(bodies[index] ?? '')?.[1])]
+      : [])
+  expect(hidden.length).toBeGreaterThanOrEqual(2)
+  expect(new Set(hidden)).toEqual(new Set([1_500]))
   client.destroy()
 })
 

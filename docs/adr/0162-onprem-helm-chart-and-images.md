@@ -21,9 +21,8 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
 - pod の中の process 1 は pause コンテナにする（`shareProcessNamespace`）。process 1 は、受け口を登録するまで SIGTERM を無視するので、
   起動中に止められた pod が猶予時間いっぱいまで動き続けるためである。
 - worker の pod を止めるときの猶予は 960 秒にする。Work Item の取り込みは message 1件を最長 15 分かけて進め、途中で強制終了すると、
-  queue に戻った message を次の worker が取り込みの lock（20 分）のために捨て、取り込みが `running` のまま止まるためである。
-  通常の更新でこの経路を通らないよう、猶予を 15 分より長くする。node の障害などで強制終了した場合は残るので、
-  message を送り直す手順を導入の手順に書く。取り込みの側で自動で続ける変更は、aws と共通の処理なのでこの ADR では扱わない。
+  message が queue に戻る 25 分ほど後（ADR 0161）まで続きが進まないためである。通常の更新でこの遅れが出ないよう、猶予を 15 分より長くする。
+  queue の message そのものが失われた取り込みは自動では続かないので、message を送り直す手順を導入の手順に書く。
 - image の build には commit SHA を必須にする。Web と `/api/health` が同じ仕組みで版を示し、違いを画面で知らせる。
 - 秘密の値は values で受けない。chart は namespace に既にある Secret の名前だけを受け取る。環境ごとの値も image に入れない。
 - 未設定だと公開済みの固定値や pod ごとの乱数で動く秘密は、onprem では全て必須にし、無ければ起動を失敗させる。
