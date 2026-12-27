@@ -276,6 +276,8 @@ export function PlanView({
   // may be older than the lines, so the chart leaves out its arrows and marks rather than judge
   // the new bars by the old graph.
   const dependencySnapshot = dependencies?.error || dependencies?.stale ? undefined : dependencies?.snapshot
+  // The dependency list shows only beside the lines of the plan.
+  const showDependencies = !plan.isLoading && !plan.error && plan.rows.length > 0
   const dependencySummaries = useMemo(() => createWorkItemDependencySummaries(dependencySnapshot), [dependencySnapshot])
   const dependencyArrows = useMemo(() => listPlanDependencyArrows(dependencySnapshot, plan.rows), [dependencySnapshot, plan.rows])
   const dependencyEndpoints = useMemo(() => listPlanDependencyEndpoints(plan.rows), [plan.rows])
@@ -801,8 +803,10 @@ export function PlanView({
           ) : null}
         </div>
       )}
-      {dependencies && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
-        <section aria-label={t('workItems.dependencies.title')} className="workbench-panel grid gap-2 px-4 py-3" data-print-hidden="" data-testid="plan-dependencies">
+      {/* The list stays mounted, hidden, while the lines fail to read or none are shown, so a change
+          sent from it keeps its progress and its failure until the lines show again. */}
+      {dependencies && (showDependencies || dependencies.snapshot) ? (
+        <section aria-label={t('workItems.dependencies.title')} className="workbench-panel grid gap-2 px-4 py-3" data-print-hidden="" data-testid="plan-dependencies" hidden={!showDependencies}>
           {dependencies.rolesUnavailable && !dependencies.error ? (
             <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-danger)]" data-testid="plan-dependencies-roles-error" role="alert">
               <span>{t('plan.dependencies.rolesError')}</span>

@@ -82,6 +82,16 @@ export type PlanDependencies = {
   onUpdate?: (dependency: WorkItemScheduleDependency, patch: WorkItemScheduleDependencyPatch) => Promise<void>
 }
 
+/** Outcome of the latest read of the graph started by the plan. */
+type LatestPlanGraphRead = {
+  /** Access token the read was made with, when one has been made. */
+  token?: string
+  /** Whether a read started by the plan has settled. */
+  settled: boolean
+  /** Failure of that read, or nothing when it succeeded. */
+  error: unknown
+}
+
 /** Roles used before the viewer's Project roles are read. */
 const emptyProjectRoles: Readonly<Record<string, ProjectMemberRole>> = {}
 
@@ -107,8 +117,10 @@ export function usePlanDependencies({
   // the cache keeps the failure of an older read that ends late, and a failure stays after a later
   // read succeeds, so neither is read from the cache once a read started here has settled. Until
   // then the cache's error is shown, as a read shared with another screen fails there.
+  // The outcome is kept with the token it was read with, so a failure read with another session's
+  // token is not shown for this one.
   const latestReadRef = useRef(0)
-  const [latestRead, setLatestRead] = useState<{ settled: boolean; error: unknown }>({ settled: false, error: undefined })
+  const [latestRead, setLatestRead] = useState<LatestPlanGraphRead>({ settled: false, error: undefined })
   /**
    * Reads the graph as the latest read, and records its outcome only while no read started after
    * it.
@@ -121,13 +133,14 @@ export function usePlanDependencies({
     const readNumber = latestReadRef.current
     try {
       const next = await read()
-      if (latestReadRef.current === readNumber) setLatestRead({ settled: true, error: undefined })
+      if (latestReadRef.current === readNumber) setLatestRead({ token: accessToken, settled: true, error: undefined })
       return next
     } catch (error) {
-      if (latestReadRef.current === readNumber) setLatestRead({ settled: true, error })
+      if (latestReadRef.current === readNumber) setLatestRead({ token: accessToken, settled: true, error })
       throw error
     }
-  }, [])
+  }, [accessToken])
+  const shownRead = latestRead.token === accessToken ? latestRead : undefined
   const planning = usePlanningSnapshot(accessToken, enabled, undefined, { runRead })
   const projectScopes = useMemo(
     () => teams.flatMap((team) => team.projects.map((project) => ({ teamId: team.id, projectId: project.id }))),
@@ -180,6 +193,7 @@ export function usePlanDependencies({
   const refresh = useCallback(async (linesRead?: Promise<unknown>) => {
     latestRefreshRef.current += 1
     const generation = latestRefreshRef.current
+    /** Tells whether this read is still the latest read of the graph after a change. */
     const isLatest = () => latestRefreshRef.current === generation
     setRefreshGenerations((current) => ({ ...current, latest: generation }))
     if (linesRead) {
@@ -216,12 +230,26 @@ export function usePlanDependencies({
     }
   }, [accessToken, mutatePlanning, runRead])
 
+  /**
+   * Wraps a dependency change so that, once it is saved, its graph is the latest one: the failure
+   * of an earlier read no longer shows, and a read started before it that ends late is ignored.
+   *
+   * @param change - Change sent to the server, which writes the graph it answers into the cache.
+   * @returns The same change, which then ends the reads before it.
+   */
+  const endReadsOnChange = <Args extends unknown[]>(change: (...args: Args) => Promise<void>) =>
+    async (...args: Args): Promise<void> => {
+      await change(...args)
+      latestReadRef.current += 1
+      setLatestRead({ token: accessToken, settled: true, error: undefined })
+    }
+
   return {
     ...(snapshot ? { snapshot } : {}),
     isLoading: planning.isLoading,
-    error: latestRead.settled ? latestRead.error : planning.error,
+    error: shownRead?.settled ? shownRead.error : planning.error,
     stale: refreshGenerations.latest !== refreshGenerations.settled,
-    sessionErrors: [latestRead.error, planning.error, roles.error, ...(roles.data?.errors ?? [])],
+    sessionErrors: [shownRead?.error, planning.error, roles.error, ...(roles.data?.errors ?? [])],
     // A system administrator may change any dependency without a Project role, and a viewer who
     // may not change the plan has nothing held, so only the others are told about missing roles.
     rolesUnavailable: editable && !user?.isSystemAdmin
@@ -239,7 +267,11 @@ export function usePlanDependencies({
       planningAccess,
     ),
     ...(canChange
-      ? { onCreate: controller.create, onDelete: controller.delete, onUpdate: controller.update }
+      ? {
+          onCreate: endReadsOnChange(controller.create),
+          onDelete: endReadsOnChange(controller.delete),
+          onUpdate: endReadsOnChange(controller.update),
+        }
       : {}),
   }
 }
