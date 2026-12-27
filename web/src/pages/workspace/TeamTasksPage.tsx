@@ -164,10 +164,12 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   /**
    * Reads the plan's lines and the dependency graph again after a change. A change can break or
    * meet a dependency's rule, so the conflicts and the critical path follow the saved dates and
-   * statuses as the bars do.
+   * statuses as the bars do. Only the lines are waited for: a saved change reports its result once
+   * they are read, and a graph read that hangs or fails is shown by the dependency list instead.
    */
   const refreshPlan = useCallback(async () => {
-    await Promise.all([retryPlan(), refreshDependencies()])
+    void refreshDependencies().catch(() => undefined)
+    await retryPlan()
   }, [refreshDependencies, retryPlan])
   const scheduleChange = usePlanScheduleChange({
     accessToken: workspace.accessToken,
