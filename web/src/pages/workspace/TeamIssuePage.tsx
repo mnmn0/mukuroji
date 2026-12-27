@@ -917,6 +917,8 @@ export function TeamIssuePage() {
       onBeforeSelectIssue={confirmCommentDraftIssueChange}
       onCommentDraftDirtyChange={reportCommentDraftDirty}
       onCreateDraftDirtyChange={reportCreateDraftDirty}
+      // An old Team list link with a saved view opens the same view on the tasks.
+      tasksPath={preserveTaskViewUrlState(createTeamViewPath(teamId, 'tasks'), searchParams)}
       canManageExternalLinks={canManageStructure}
       configurationErrorMessage={configurationErrorMessage}
       currentWorkspaceMemberKey={resolveCurrentMemberKey(

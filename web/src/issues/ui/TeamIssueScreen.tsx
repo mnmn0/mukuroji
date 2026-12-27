@@ -116,6 +116,7 @@ export function TeamIssueScreen({
   onAuthenticatedApiError,
   onCommentDraftDirtyChange,
   onCreateDraftDirtyChange,
+  tasksPath,
   onBeforeSelectIssue,
   configurationErrorMessage,
   currentWorkspaceMemberKey,
@@ -1175,7 +1176,7 @@ export function TeamIssueScreen({
   // Without a Work Item or the create form there is nothing to show here: the Team's Work Items
   // are listed on its tasks screen.
   if (selectedIssueId === undefined && !isCreateOpen) {
-    return <Navigate replace to={createTeamViewPath(teamId, 'tasks')} />
+    return <Navigate replace to={tasksPath ?? createTeamViewPath(teamId, 'tasks')} />
   }
 
   return (
@@ -1233,6 +1234,10 @@ export function TeamIssueScreen({
           >
             {configurationErrorMessage}
           </p>
+        ) : null}
+        {/* The create form falls back to the default calendar when the Workspace calendar cannot be read. */}
+        {!isLoading && !isWorkItemPage && isCreateOpen ? (
+          <div className="px-[clamp(16px,3vw,34px)] empty:hidden">{renderScheduleAlerts()}</div>
         ) : null}
         {isLoading ? (
           <div className="grid min-h-0 flex-1 place-items-center px-6 text-sm font-medium text-[var(--workbench-muted)]">

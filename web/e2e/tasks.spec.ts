@@ -10659,6 +10659,28 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('create-issue-form')).toHaveCount(0)
   })
 
+  test('Issue #866: 作成だけの画面で Workspace の稼働カレンダーを読めないときは知らせて読み直せる', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page)
+    let failCalendar = true
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      if (failCalendar) {
+        await route.fulfill({ status: 500, json: { message: 'Calendar is unavailable.' } })
+        return
+      }
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: 1, workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], holidays: [] } })
+    })
+    await page.goto('/teams/core-team/issues?create=1')
+
+    // The form stays usable with the default calendar, and the notice says so and offers a retry.
+    await expect(page.getByTestId('create-issue-form')).toBeVisible()
+    const calendarError = page.getByTestId('team-issue-workspace-calendar-error')
+    await expect(calendarError).toContainText('Workspace の稼働カレンダーを取得できませんでした。')
+    failCalendar = false
+    await calendarError.getByRole('button', { name: 'もう一度読み込む' }).click()
+    await expect(calendarError).toHaveCount(0)
+    await expect(page.getByTestId('create-issue-form')).toBeVisible()
+  })
+
   test('Issue #866: Team の Issues 一覧の URL はタスクへ移り、作成フォームと Work Item のページは残る', async ({ page }) => {
     await page.goto('/teams/core-team/issues')
     await expect(page).toHaveURL('/teams/core-team/tasks')

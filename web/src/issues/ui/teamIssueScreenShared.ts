@@ -244,6 +244,11 @@ export type TeamIssueScreenProps = {
   onCommentDraftDirtyChange?: (isDirty: boolean, issueId?: string) => void
   /** Reports whether the create form holds typed text, so the page can ask before leaving it. */
   onCreateDraftDirtyChange?: (isDirty: boolean) => void
+  /**
+   * Path of the Team's tasks screen that the route opens when it has no Work Item and no create form;
+   * the page carries the saved view of the link in it. Defaults to the plain tasks path.
+   */
+  tasksPath?: string
   /** Confirms a destructive Issue selection before action focus or ownership changes. */
   onBeforeSelectIssue?: (issueId: string) => boolean
   /**
