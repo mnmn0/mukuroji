@@ -48,6 +48,12 @@ data:
         types { }
         default_type application/manifest+json;
       }
+      # The tokens of the public share and request pages can contain a dot, so these paths are never files.
+      location ~ ^/(share|request)/ {
+        include /etc/nginx/mukuroji/headers.conf;
+        add_header Cache-Control no-cache;
+        try_files /index.html =404;
+      }
       # A path whose last segment has an extension is a file; any other path is a client-side route.
       location ~ \.[^/]*$ {
         include /etc/nginx/mukuroji/headers.conf;
