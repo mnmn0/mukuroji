@@ -262,7 +262,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   }
 
   return (
-    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workCalendar.error, teamConfigurations.error, workspaceAccess.error, ...dependencies.sessionErrors, ...taskView.sessionErrors]}>
+    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workCalendar.error, teamConfigurations.error, ...(teamConfigurations.data?.errors ?? []), workspaceAccess.error, ...dependencies.sessionErrors, ...taskView.sessionErrors]}>
       <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
         {layout === 'calendar' && calendarSettings.error ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">

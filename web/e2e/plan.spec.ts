@@ -1836,6 +1836,19 @@ test('Issue #866: shows the plan with its editing in the Project plan tab, fixed
   await expect(page).toHaveURL('/teams/core-team/issues?issueId=build')
 })
 
+test('Issue #866: a Team settings read refused by an ended session for the progress line leads to signing in again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ status: 401, json: { code: 'InvalidRefreshToken', message: 'Sign in again.' } }))
+  await page.goto('/teams/core-team/tasks?scope=mine')
+  await expect(page.getByTestId('plan-row')).toHaveCount(2)
+
+  // Each Team's settings are read on their own, so the refused read reaches the session handling too.
+  await page.route('**/api/teams/*/work-item-configuration', (route) => route.fulfill({ status: 401, json: { code: 'Unauthorized', message: 'Unauthorized' } }))
+  await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
+  await expect(page).toHaveURL(/returnTo=/u)
+})
+
 test('Issue #866: draws the progress line across Teams with each Team settings, and says when they cannot be read', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
