@@ -26,6 +26,7 @@ export const planMessages = {
   'plan.dependencies.loadError': 'The dependencies could not be loaded. The arrows and the list show what was loaded before, or nothing.',
   'plan.dependencies.rolesError': 'Your role in some Projects could not be loaded, so their dependencies cannot be changed yet.',
   'plan.dependencies.loading': 'Loading dependencies',
+  'plan.dependencies.updating': 'Updating the dependencies for the change. The arrows and the list come back once they are read.',
   'plan.retry': 'Retry',
   'plan.empty': 'No tasks in this scope.',
   'plan.emptyFiltered': 'No tasks match the filters.',
