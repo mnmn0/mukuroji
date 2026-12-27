@@ -6884,6 +6884,12 @@ test.describe('authenticated task page', () => {
     await expect(rangeForm.getByTestId('create-issue-schedule-error')).toHaveText('開始日は期限と同じ日か、それより前にしてください。')
     expect(createdSchedules).toHaveLength(0)
 
+    // A year the working-day counter cannot use (a typo like 0206) is named too, instead of the submit doing nothing.
+    await rangeForm.locator('input[name="startDate"]').fill('0206-06-08')
+    await rangeForm.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect(rangeForm.getByTestId('create-issue-schedule-error')).toHaveText('日付は 1000 年以降、期間は 100 年以内にしてください。')
+    expect(createdSchedules).toHaveLength(0)
+
     await rangeForm.locator('input[name="startDate"]').fill('2026-06-08')
     await rangeForm.getByRole('button', { name: 'Issue を作成', exact: true }).click()
     await expect.poll(() => createdSchedules.at(-1)).toMatchObject({ mode: 'date-range', startDate: '2026-06-08', endDate: '2026-06-12', durationDays: 5 })

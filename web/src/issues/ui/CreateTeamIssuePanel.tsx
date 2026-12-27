@@ -571,9 +571,32 @@ function readCreateRangeSchedule(
   if (!startDate) return { kind: 'none' }
   if (!dueDate || dueDate < startDate) return { kind: 'error', message: 'issues.create.startAfterDue' }
   const policy = calendarPolicy ? structuredClone(calendarPolicy) : createDefaultTaskScheduleCalendarPolicy()
-  const durationDays = countTaskSchedulePolicyWorkingDays(startDate, dueDate, policy)
+  const durationDays = countCreateRangeWorkingDays(startDate, dueDate, policy)
+  if (durationDays === undefined) return { kind: 'error', message: 'issues.create.rangeOutOfBounds' }
   if (durationDays === 0) return { kind: 'error', message: 'issues.create.noWorkingDay' }
   return { kind: 'range', schedule: { calendarPolicy: policy, durationDays, endDate: dueDate, mode: 'date-range', startDate } }
+}
+
+/**
+ * Counts the working days of the entered range, turning the counter's range checks (a year
+ * before 1000, or a range longer than the counter allows) into a missing count.
+ *
+ * @param startDate - Start date entered.
+ * @param dueDate - Due date entered.
+ * @param policy - Working calendar the new Work Item keeps.
+ * @returns The working-day count, or undefined when the dates are out of the counter's range.
+ */
+function countCreateRangeWorkingDays(
+  startDate: string,
+  dueDate: string,
+  policy: WorkItemScheduleCalendarPolicy,
+): number | undefined {
+  try {
+    return countTaskSchedulePolicyWorkingDays(startDate, dueDate, policy)
+  } catch (error) {
+    if (error instanceof RangeError) return undefined
+    throw error
+  }
 }
 
 /**
