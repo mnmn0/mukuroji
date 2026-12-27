@@ -550,6 +550,13 @@ export function TeamIssueScreen({
           create: (context) => {
             const createContext = pendingCreateContextRef.current
             pendingCreateContextRef.current = undefined
+            // A create opened over typed text, such as Duplicate, replaces it only once confirmed.
+            if (isCreateDraftDirty) {
+              if (!globalThis.window.confirm(t('tasks.create.discardConfirm'))) {
+                return createCancelledTaskActionResult(context.actionId, [])
+              }
+              reportCreateDraftDirty(false)
+            }
             const completion = taskActionCompletion.begin(context, dismissCreateIssueEditor)
             showCreateIssueEditor(createContext)
             return completion
@@ -633,7 +640,9 @@ export function TeamIssueScreen({
     dismissCreateIssueEditor,
     executeTeamIssueDetailAction,
     executeTeamIssueMoveAction,
+    isCreateDraftDirty,
     opensWatchOnPage,
+    reportCreateDraftDirty,
     selectedIssue,
     showCreateIssueEditor,
     t,

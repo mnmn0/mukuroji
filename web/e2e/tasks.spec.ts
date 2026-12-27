@@ -6696,6 +6696,70 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('plan-dependencies-error')).toBeVisible()
   })
 
+  test('Issue #866: 計画画面の依存の変更の答えが遅れても、その後に読んだ依存を上書きしない', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-late-answer',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    const laterDependency = {
+      ...dependency,
+      id: 'dependency-plan-read-after-change',
+      type: 'start-to-start',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    let lastSnapshot: PlanningSnapshot | undefined
+    page.on('response', async (response) => {
+      if (response.request().method() !== 'GET' || !/\/api\/planning(?:\?.*)?$/u.test(response.url()) || !response.ok()) return
+      lastSnapshot = await response.json()
+    })
+    // After the change is saved, reads give the graph saved after it.
+    const later: { snapshot?: PlanningSnapshot } = {}
+    await page.route(/.*\/api\/planning(?:\?.*)?$/u, async (route) => {
+      if (later.snapshot && route.request().method() === 'GET') {
+        await route.fulfill({ json: later.snapshot })
+        return
+      }
+      await route.fallback()
+    })
+    const heldChanges: Route[] = []
+    await page.route(/.*\/api\/planning\/work-item-dependencies\/[^/?]+(?:\?.*)?$/u, (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      heldChanges.push(route)
+      return undefined
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => heldChanges.length).toBe(1)
+    if (!lastSnapshot) throw new Error('The snapshot was not seen.')
+    const savedRevision = lastSnapshot.revision + 1
+
+    // The change is saved, and a read on focus brings the graph saved after it before its answer.
+    later.snapshot = { ...lastSnapshot, revision: savedRevision, workItemDependencies: [laterDependency] }
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(list.getByTestId(`work-item-dependency-${laterDependency.id}`)).toBeVisible()
+
+    // The late answer of the change does not bring back the graph from before that read.
+    const [change] = heldChanges
+    if (!change) throw new Error('The change was not sent.')
+    await change.fulfill({ json: { ...lastSnapshot, revision: savedRevision, workItemDependencies: [] } })
+    await expect(list.getByTestId(`work-item-dependency-${laterDependency.id}`)).toBeVisible()
+    await expect(list.getByTestId(`work-item-dependency-${dependency.id}`)).toHaveCount(0)
+  })
+
   test('Issue #866: 依存の変更を送っている間に計画の行を読めなくなっても、一覧は送信の結果を残す', async ({ page }) => {
     await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
     const dependency = {
@@ -11091,6 +11155,22 @@ test.describe('authenticated task page', () => {
     for (const right of controlRightEdges) {
       expect(right).toBeLessThanOrEqual(asideBox.x + asideBox.width + 1)
     }
+  })
+
+  test('Issue #866: 入力した作成フォームを複製で置き換えるときは確かめ、断れば入力を残す', async ({ page }) => {
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await page.getByTestId('team-issue-duplicate').click()
+    const title = page.getByTestId('create-issue-form').locator('input[name="title"]')
+    await title.fill('typed-before-duplicate')
+
+    const declined = page.waitForEvent('dialog').then(async (dialog) => {
+      const message = dialog.message()
+      await dialog.dismiss()
+      return message
+    })
+    await page.getByTestId('team-issue-duplicate').click()
+    expect(await declined).toBe('入力したタスクの内容を破棄しますか？')
+    await expect(title).toHaveValue('typed-before-duplicate')
   })
 
   test('ページで複製して直した下書きは、ページを離れても作成フォームに残る', async ({ page }) => {
