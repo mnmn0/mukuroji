@@ -10432,6 +10432,33 @@ test.describe('authenticated task page', () => {
     page.off('dialog', unexpectedDialogHandler)
   })
 
+  test('Issue #866: Work Item のページで関係を変えてタスクへ戻ると、計画の階層を読み直す', async ({ page }) => {
+    let hierarchyReads = 0
+    page.on('request', (request) => {
+      if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/teams/core-team/work-item-hierarchy') {
+        hierarchyReads += 1
+      }
+    })
+    await page.goto('/teams/core-team/tasks')
+    const row = page.getByTestId('plan-row').filter({ hasText: 'SEO キーワードリサーチ' })
+    await expect(row).toBeVisible()
+    await expect.poll(() => hierarchyReads).toBeGreaterThan(0)
+    await row.getByTestId('plan-row-open').click()
+
+    const relationEditor = page.getByTestId('work-item-relations-editor')
+    await expect(relationEditor).toBeVisible()
+    await relationEditor.getByRole('combobox', { name: '関係', exact: true }).selectOption('related')
+    await relationEditor.getByLabel('対象 Work Item').selectOption('brand-guideline')
+    await relationEditor.getByRole('button', { name: '関係を追加' }).click()
+    await expect(page.getByTestId('work-item-relation-related-brand-guideline')).toBeVisible()
+    const readsAfterSave = hierarchyReads
+
+    // Back within the five seconds a hierarchy read is reused, the plan reads the tree again.
+    await page.getByTestId('work-item-page-back').click()
+    await expect(page).toHaveURL(/\/teams\/core-team\/tasks/u)
+    await expect.poll(() => hierarchyReads).toBeGreaterThan(readsAfterSave)
+  })
+
   test('Issue #866: コマンドメニューから始めた Relation が失敗しても Work Item のページに理由を残す', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     await page.route('**/api/teams/core-team/issues/seo-research/relations', async (route) => {

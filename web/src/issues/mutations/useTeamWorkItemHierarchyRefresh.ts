@@ -13,6 +13,8 @@ import { refreshCachedHierarchy } from './hierarchyMoveCacheRefresh'
  * the save returns. A Team whose hierarchy was never read has nothing cached and is left alone.
  * A cached hierarchy is read again and written to the cache; when that read fails, the old
  * hierarchy is cleared instead of being shown with numbers from before the write.
+ * The cross-Team hierarchies that hold the Team, which the tasks plan reads, are cleared and read
+ * again too, so going back to the plan shows the change and its graph revision.
  *
  * @param accessToken - Access token of the signed-in person.
  * @param teamId - Team the page writes to.
@@ -28,5 +30,25 @@ export function useTeamWorkItemHierarchyRefresh(accessToken: string | undefined,
       createTeamWorkItemHierarchyKey(accessToken, teamId),
       () => getTeamWorkItemHierarchy(teamId, accessToken),
     )
+    await mutate(
+      (key) => isCrossTeamHierarchyKeyOf(key, accessToken, teamId),
+      undefined,
+      { revalidate: true },
+    )
   }, [accessToken, cache, mutate, teamId])
+}
+
+/**
+ * Tells whether a cache key holds cross-Team hierarchies of the person that include the Team.
+ *
+ * @param key - Cache key supplied by the global mutator.
+ * @param accessToken - Access token of the signed-in person.
+ * @param teamId - Team the page writes to.
+ * @returns Whether the key caches hierarchies read with the token that include the Team.
+ */
+function isCrossTeamHierarchyKeyOf(key: unknown, accessToken: string, teamId: string): boolean {
+  return Array.isArray(key) &&
+    key[0] === 'team-work-item-hierarchies' &&
+    key[1] === accessToken &&
+    key.slice(2).includes(teamId)
 }
