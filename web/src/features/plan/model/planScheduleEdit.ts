@@ -147,9 +147,20 @@ export function createPlanScheduleOperation(
 
 /** What a date typed for a line's first bar allows: a bar on it, or why not. */
 export type PlanPlaceDateCheck =
-  | { kind: 'ready'; date: string }
-  | { kind: 'incomplete' }
-  | { kind: 'non-working' }
+  | {
+      /** The date is a working day the bar can start and end on. */
+      kind: 'ready'
+      /** The checked date, as `YYYY-MM-DD`. */
+      date: string
+    }
+  | {
+      /** The date is still being typed, or lies outside the dates the server accepts. */
+      kind: 'incomplete'
+    }
+  | {
+      /** The date is a day off under the Work Item's calendar. */
+      kind: 'non-working'
+    }
 
 /**
  * Checks a date typed for a line's first bar. A date still being typed, or one the server does not
