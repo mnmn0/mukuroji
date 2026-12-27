@@ -10638,6 +10638,46 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('select[name="priority"]').first()).toHaveValue('high')
   })
 
+  test('Issue #866: 承認した AI の Work plan の状態を保存したあと、別の状態を保存してもその状態のまま出す', async ({ page }) => {
+    await page.route('**/api/ai-assistance/preferences/me', (route) => route.fulfill({ json: aiAssistancePreferenceFixture }))
+    await page.route('**/api/ai-assistance/policy', (route) => route.fulfill({ json: aiAssistancePolicyFixture }))
+    // The draft proposes only a workflow status.
+    const draft = { ...aiPlanningGenerationFixture.content.draft, title: undefined, priority: undefined, description: undefined }
+    const generation = { ...aiPlanningGenerationFixture, content: { ...aiPlanningGenerationFixture.content, draft } }
+    await page.route('**/api/ai-assistance/generations', (route) => route.fulfill({ json: generation }))
+    const approved = { ...generation, decision: { outcome: 'approved', decidedAt: '2026-08-25T02:31:00.000Z' } }
+    await page.route('**/api/ai-assistance/generations/*/decision', (route) => route.fulfill({ json: approved }))
+    await page.route('**/api/ai-assistance/generations/ai-generation-planning-1', (route) => route.fulfill({ json: approved }))
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    // A title saved first, so the status saves after it change no other field.
+    const save = page.getByRole('button', { name: '変更を保存' }).first()
+    await page.locator('input[name="title"]').first().fill('ワイヤーフレームの範囲を決める')
+    await save.click()
+    const requestCounts = getMockRequestCounts(page)
+    await expect.poll(() => requestCounts.issueUpdates).toBe(1)
+    const assistant = page.getByTestId('ai-work-item-planning-assistant')
+    await assistant.getByRole('button', { name: 'Work plan を生成' }).click()
+    await assistant.getByRole('button', { name: '対応する項目をフォームで使用' }).click()
+    const status = page.locator('select[name="workflowStatusId"]').first()
+    await expect(status).toHaveValue('review')
+    await save.click()
+    await expect.poll(() => requestCounts.issueUpdates).toBe(2)
+
+    // Another status saved afterwards stays in the editor instead of the adopted proposal.
+    const otherStatus = await status.locator('option').evaluateAll((options) =>
+      options.map((option) => option instanceof HTMLOptionElement ? option.value : '').find((value) => value !== '' && value !== 'review'))
+    if (!otherStatus) throw new Error('The workflow has no other status.')
+    await status.selectOption(otherStatus)
+    const saved = page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().includes('/issues/wireframe'))
+    await save.click()
+    await saved
+    await expect.poll(() => requestCounts.issueUpdates).toBe(3)
+    // The saved status replaces the select once the answer is read.
+    await expect(page.locator('[data-testid="team-issue-detail-pane"]')).toBeVisible()
+    await expect(save).toBeEnabled()
+    await expect(status).toHaveValue(otherStatus)
+  })
+
   test('Brief の生成中は Work Item のページから一覧に戻らない', async ({ page }) => {
     await page.route('**/api/ai-assistance/preferences/me', (route) => route.fulfill({ json: aiAssistancePreferenceFixture }))
     await page.route('**/api/ai-assistance/policy', (route) => route.fulfill({ json: aiAssistancePolicyFixture }))

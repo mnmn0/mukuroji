@@ -129,6 +129,11 @@ type AiPlanningFormSeed = {
   identity: string
   /** Increases with each adoption, so the seeded fields remount with the new values. */
   revision: number
+  /**
+   * Saved workflow status when the draft was adopted. The status is not part of the draft
+   * revision, so once another status is saved the draft's status no longer seeds the editor.
+   */
+  workflowStatusId?: string
 }
 /** Where the Work Item detail renders: beside a list, or as its own page with a right column. */
 export type WorkItemDetailLayout = 'pane' | 'page'
@@ -728,7 +733,8 @@ function IssueDetailContent({
   const activeAiDraft = activeAiFormSeed?.draft
   const aiSeedRevision = activeAiFormSeed?.revision ?? 0
   const editorWorkflowStatusId = isWorkItemTypeChangeRequested ? selectedTypeWorkflowStatusId : currentWorkflowStatusId
-  const seededWorkflowStatusId = activeAiDraft?.status && workflowStatuses.some((status) => status.id === activeAiDraft.status?.value)
+  const seededWorkflowStatusId = activeAiDraft?.status && activeAiFormSeed?.workflowStatusId === currentWorkflowStatusId &&
+    workflowStatuses.some((status) => status.id === activeAiDraft.status?.value)
     ? activeAiDraft.status.value
     : editorWorkflowStatusId
   const hasApplicableAiWorkflowStatus = Boolean(activeAiDraft?.status && seededWorkflowStatusId === activeAiDraft.status.value)
@@ -736,7 +742,12 @@ function IssueDetailContent({
   /** Copies the supported fields of an approved planning draft into the editor without saving them. */
   const adoptAiPlanningDraft = (draft: AiPlanningDraft) => {
     if (isIssueUpdatePending || isAiSummaryOperationPending) return
-    setAiFormSeed((current) => ({ draft, identity: editorIdentity, revision: current.revision + 1 }))
+    setAiFormSeed((current) => ({
+      draft,
+      identity: editorIdentity,
+      revision: current.revision + 1,
+      ...(currentWorkflowStatusId ? { workflowStatusId: currentWorkflowStatusId } : {}),
+    }))
   }
 
   /** Tells whether the editor holds unsaved edits to a field a planning draft would replace. */
