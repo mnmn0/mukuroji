@@ -1,5 +1,5 @@
 import type { CanonicalWorkItem, ProjectRaidEntry, WorkspaceWorkItemListFilter } from '@mukuroji/contracts'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { isWorkspaceOrProjectWorkItemListKey, useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
 import { getProjectRaidLog } from '../../../projects/api/raidLog'
@@ -114,7 +114,10 @@ export function usePlanRows(
   const { mutate: reloadHierarchies } = hierarchies
   const { mutate: reloadProjectRecords } = projectRecords
   const { mutate: mutateCache } = useSWRConfig()
-  const workItemsKey = JSON.stringify(workItemsQuery.key ?? null)
+  // The key of the lines shown now. A reload started before the scope changed reads the shown
+  // scope's lines through the bound mutators, so it leaves that key to them and waits for their read.
+  const shownWorkItemsKeyRef = useRef('')
+  shownWorkItemsKeyRef.current = JSON.stringify(workItemsQuery.key ?? null)
   // One read at a time, and each caller waits for a read started after it called, so a reload
   // after a saved change never settles with dates read before the change.
   // The Workspace lists of other scopes were read before the change too, so they are dropped and
@@ -126,12 +129,12 @@ export function usePlanRows(
       reloadHierarchies(),
       reloadProjectRecords(),
       mutateCache(
-        (key: unknown) => isWorkspaceOrProjectWorkItemListKey(key) && JSON.stringify(key) !== workItemsKey,
+        (key: unknown) => isWorkspaceOrProjectWorkItemListKey(key) && JSON.stringify(key) !== shownWorkItemsKeyRef.current,
         undefined,
         { revalidate: true },
       ),
     ])
-  }), [mutateCache, reloadHierarchies, reloadProjectRecords, reloadWorkItems, workItemsKey])
+  }), [mutateCache, reloadHierarchies, reloadProjectRecords, reloadWorkItems])
 
   /** Finds a Team's read hierarchy with its revision, for a move planned on it. */
   const hierarchyFor = useCallback((teamId: string): PlanTeamHierarchy | undefined => {
