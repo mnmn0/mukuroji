@@ -946,6 +946,8 @@ test('Issue #866: moves a line in the Team WBS with Alt+Shift and the arrow keys
   await expect(status).toHaveText('「Build the plan screen」を移動しました。')
   expect(moves).toEqual([{ workItemId: 'build', body: expect.objectContaining({ parentWorkItemId: null, expectedGraphRevision: 1 }) }])
   await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
+  // The next move waits until the plan is read again.
+  await expect(status).not.toHaveAttribute('aria-busy', 'true')
   await expect(build).toBeFocused()
 
   // A hierarchy someone else changed is refused, not overwritten.

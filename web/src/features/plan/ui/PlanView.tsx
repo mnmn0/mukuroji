@@ -714,7 +714,7 @@ export function PlanView({
           {movesInHierarchy ? (
             <div className="grid gap-1 px-3 py-2 text-app-meta text-[var(--workbench-muted)]" data-print-hidden="">
               <p data-testid="plan-hierarchy-move-hint">{t('issues.outline.moveHint')}</p>
-              <p aria-live="polite" data-testid="plan-hierarchy-move-status" role="status">{hierarchyMove?.message ?? ''}</p>
+              <p aria-busy={hierarchyMove?.pending ? true : undefined} aria-live="polite" data-testid="plan-hierarchy-move-status" role="status">{hierarchyMove?.message ?? ''}</p>
             </div>
           ) : null}
           <div
