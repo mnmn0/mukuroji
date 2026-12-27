@@ -340,6 +340,11 @@ export function CreateIssuePanel({
               const formData = form instanceof HTMLFormElement ? new FormData(form) : undefined
               const dueDate = formData?.get('dueDate')
               const startDate = formData?.get('startDate')
+              // A template restarts the form, so typed text is only dropped once the member agrees.
+              if (
+                hasTypedCreateText(formData) &&
+                !globalThis.window.confirm(t('tasks.create.discardConfirm'))
+              ) return
               onApplyTemplate(template, typeof dueDate === 'string' ? dueDate : today, typeof startDate === 'string' ? startDate : '')
             }}
             selectedTemplateId={duplicateDraft?.sourceTemplate?.id}
@@ -571,6 +576,19 @@ type CreateRangeSchedule =
 
 /** Date-range schedule the form sends when a start date is given. */
 type DateRangeSchedule = Extract<CreateTeamIssueInput['schedule'], { mode: 'date-range' }>
+
+/**
+ * Tells whether the create form holds a title or description the member typed.
+ *
+ * @param formData - Current values of the create form, when the form is found.
+ * @returns Whether the title or description has text beyond spaces.
+ */
+function hasTypedCreateText(formData: FormData | undefined): boolean {
+  const title = formData?.get('title')
+  const description = formData?.get('description')
+  return (typeof title === 'string' && title.trim() !== '') ||
+    (typeof description === 'string' && description.trim() !== '')
+}
 
 /**
  * Reads the start date of the form. With one, the new Work Item covers the start through the due
