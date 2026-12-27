@@ -691,6 +691,36 @@ test('Issue #866: after a saved change, another scope read before it reads its l
   await expect.poll(() => listQueries.filter((query) => query.get('involvement') === 'mine').length).toBe(2)
 })
 
+test('Issue #866: a scope opened while a change is saved reads its lines once after it', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  await mockScheduleChanges(page)
+  const heldConfirms: Route[] = []
+  await page.route(/\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/confirm$/, (route) => {
+    heldConfirms.push(route)
+  })
+  await page.goto('/teams/core-team/tasks')
+
+  await page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-bar-planned').focus()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await page.getByTestId('plan-schedule-preview').getByTestId('plan-schedule-confirm').click()
+  await expect.poll(() => heldConfirms.length).toBe(1)
+
+  // The scope changes while the change is on its way.
+  await page.getByTestId('plan-scope-mine').click()
+  const mine = () => listQueries.filter((query) => query.get('involvement') === 'mine').length
+  await expect.poll(mine).toBe(1)
+
+  const [confirm] = heldConfirms
+  if (!confirm) throw new Error('The change was not sent.')
+  await confirm.fallback()
+  // The shown scope is read again once after the change, not once more for the other scopes.
+  await expect.poll(mine).toBe(2)
+  await page.waitForTimeout(500)
+  expect(mine()).toBe(2)
+})
+
 test('Issue #866: asks to start over when the dates changed after the preview', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
