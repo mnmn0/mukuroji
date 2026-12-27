@@ -944,6 +944,8 @@ export function TeamIssuePage() {
       emptyContent={<Navigate replace to={tasksPath} />}
       canManageExternalLinks={canManageStructure}
       configurationErrorMessage={configurationErrorMessage}
+      onRetryWriteAccess={taskViewController.retryLoad}
+      writeAccessErrorMessage={taskViewController.loadFailed ? t('issues.writeAccess.loadError') : undefined}
       currentWorkspaceMemberKey={resolveCurrentMemberKey(
         workspaceAccess?.currentMember.memberKey,
         user?.attributes.email,

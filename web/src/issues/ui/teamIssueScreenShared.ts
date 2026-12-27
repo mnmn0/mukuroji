@@ -276,6 +276,15 @@ export type TeamIssueScreenProps = {
    */
   configurationErrorMessage?: string
   /**
+   * Message shown when the scopes the viewer may write to could not be read, so creating and
+   * editing are held back until a retry.
+   */
+  writeAccessErrorMessage?: string
+  /**
+   * Reads the writable scopes again after they failed to load.
+   */
+  onRetryWriteAccess?: () => void
+  /**
    * Relation 候補の取得中かどうかです。
    */
   isRelationsLoading?: boolean

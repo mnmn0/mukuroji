@@ -117,6 +117,8 @@ export function TeamIssueScreen({
   emptyContent,
   onBeforeSelectIssue,
   configurationErrorMessage,
+  writeAccessErrorMessage,
+  onRetryWriteAccess,
   currentWorkspaceMemberKey,
   defaultCreateIssueOpen = false,
   defaultCreateValues,
@@ -1169,6 +1171,27 @@ export function TeamIssueScreen({
     />
   )
 
+  /**
+   * Draws the notice that the writable scopes could not be read, with a retry, so missing create
+   * and edit controls are not taken for missing permission.
+   *
+   * @returns The notice, or nothing when the scopes were read.
+   */
+  const renderWriteAccessError = () => writeAccessErrorMessage ? (
+    <div
+      className="mx-[clamp(16px,3vw,34px)] mt-5 flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+      data-testid="work-item-write-access-error"
+      role="alert"
+    >
+      <span>{writeAccessErrorMessage}</span>
+      {onRetryWriteAccess ? (
+        <button className="min-h-[44px] px-3 font-semibold underline-offset-2 hover:underline" onClick={onRetryWriteAccess} type="button">
+          {t('issues.writeAccess.retry')}
+        </button>
+      ) : null}
+    </div>
+  ) : null
+
   // Without a Work Item or the create form there is nothing to show here; the page decides what
   // its route does then.
   if (selectedIssueId === undefined && !isCreateOpen && !defaultCreateIssueOpen) {
@@ -1221,6 +1244,7 @@ export function TeamIssueScreen({
           // It waits for the configuration, because the form picks its first Work Item Type when it mounts.
           <div className="px-[clamp(16px,3vw,34px)] pt-5 empty:hidden">{renderCreatePanel()}</div>
         )}
+        {!isLoading && !isWorkItemPage ? renderWriteAccessError() : null}
         {/* Without the configuration the create form is not drawn, so the create screen says why. */}
         {!isLoading && !isWorkItemPage && configurationErrorMessage ? (
           <p
@@ -1241,6 +1265,7 @@ export function TeamIssueScreen({
           </div>
         ) : isWorkItemPage ? (
           <div className="min-h-0 flex-1">
+            {renderWriteAccessError()}
             {configurationErrorMessage ? (
               <p
                 className="mx-[clamp(16px,3vw,34px)] mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"

@@ -138,6 +138,8 @@ export const issuesMessages = {
   'issues.error.workflowRule.separator': ', ',
   'issues.error.comment': 'Failed to add the comment',
   'issues.page.back': 'Back to tasks',
+  'issues.writeAccess.loadError': 'Could not read where you can write. Creating and editing come back after a retry.',
+  'issues.writeAccess.retry': 'Retry',
   'issues.page.backToCreate': 'Back to the create form',
   'issues.page.notFound': 'This Work Item was not found, or you cannot view it.',
   'issues.page.aside': 'Owner, schedule, and effort',

@@ -138,6 +138,8 @@ export const issuesMessages = {
   'issues.error.workflowRule.separator': '、',
   'issues.error.comment': 'コメントを追加できませんでした',
   'issues.page.back': 'タスクに戻る',
+  'issues.writeAccess.loadError': '書き込める範囲を読み込めませんでした。作成と編集は再読み込みの後に使えます。',
+  'issues.writeAccess.retry': '再読み込み',
   'issues.page.backToCreate': '作成フォームに戻る',
   'issues.page.notFound': 'この Work Item は見つからないか、表示する権限がありません。',
   'issues.page.aside': '担当・日程・工数',

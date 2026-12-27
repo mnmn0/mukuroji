@@ -11022,6 +11022,26 @@ test.describe('authenticated task page', () => {
     await expect(title).toHaveValue('kept-duplicate-draft')
   })
 
+  test('Issue #866: 書き込める範囲を読めない作成画面は理由を出し、再読み込みでフォームを出す', async ({ page }) => {
+    let failing = true
+    await page.route(/.*\/api\/task-views(?:\?.*)?$/, async (route) => {
+      if (!failing) return route.fallback()
+      return route.fulfill({ status: 500, json: { message: 'unavailable' } })
+    })
+    await page.goto('/teams/core-team/issues?create=1')
+
+    // Without the writable scopes the form stays closed, and the page says why instead of looking
+    // like missing permission.
+    const notice = page.getByTestId('work-item-write-access-error')
+    await expect(notice).toContainText('書き込める範囲を読み込めませんでした')
+    await expect(page.getByTestId('create-issue-form')).toHaveCount(0)
+
+    failing = false
+    await notice.getByRole('button', { name: '再読み込み', exact: true }).click()
+    await expect(notice).toHaveCount(0)
+    await expect(page.getByTestId('create-issue-form')).toBeVisible()
+  })
+
   test('Issue #866: 複製から作成フォームに戻っても、開いたタスクの範囲と保存ビューを持ち続ける', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=seo-research&tasksScope=project&tasksProjectId=website-refresh&view=web-view')
     await page.getByTestId('team-issue-duplicate').click()
