@@ -691,7 +691,7 @@ test('Issue #866: after a saved change, another scope read before it reads its l
   await expect.poll(() => listQueries.filter((query) => query.get('involvement') === 'mine').length).toBe(2)
 })
 
-test('Issue #866: a scope opened while a change is saved reads its lines once after it', async ({ page }) => {
+test('Issue #866: a scope opened while a change is saved shows its lines only once read after it', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   const listQueries = await mockWorkspace(page)
   await mockScheduleChanges(page)
@@ -707,18 +707,29 @@ test('Issue #866: a scope opened while a change is saved reads its lines once af
   await page.getByTestId('plan-schedule-preview').getByTestId('plan-schedule-confirm').click()
   await expect.poll(() => heldConfirms.length).toBe(1)
 
-  // The scope changes while the change is on its way.
+  // The scope changes while the change is on its way, and its lines are read before the change.
   await page.getByTestId('plan-scope-mine').click()
   const mine = () => listQueries.filter((query) => query.get('involvement') === 'mine').length
   await expect.poll(mine).toBe(1)
+  await expect(page.getByTestId('plan-row')).toHaveCount(2)
 
+  // The reads after the change are held.
+  const heldReads: Route[] = []
+  await page.route(/\/api\/work-items(?:\?.*)?$/u, (route) => {
+    if (new URL(route.request().url()).searchParams.get('involvement') !== 'mine') return route.fallback()
+    heldReads.push(route)
+    return undefined
+  })
   const [confirm] = heldConfirms
   if (!confirm) throw new Error('The change was not sent.')
   await confirm.fallback()
-  // The shown scope is read again once after the change, not once more for the other scopes.
-  await expect.poll(mine).toBe(2)
-  await page.waitForTimeout(500)
-  expect(mine()).toBe(2)
+  await expect.poll(() => heldReads.length).toBeGreaterThan(0)
+  // The lines read before the change do not stay on the plan beside the saved change.
+  await expect(page.getByTestId('plan-row')).toHaveCount(0)
+
+  for (const read of heldReads.splice(0)) await read.fallback()
+  await page.unroute(/\/api\/work-items(?:\?.*)?$/u)
+  await expect(page.getByTestId('plan-row')).toHaveCount(2)
 })
 
 test('Issue #866: asks to start over when the dates changed after the preview', async ({ page }) => {
