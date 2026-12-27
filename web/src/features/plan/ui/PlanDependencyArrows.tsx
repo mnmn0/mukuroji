@@ -135,10 +135,15 @@ function arrowColor(tone: 'normal' | 'critical' | 'conflict'): string {
  */
 function measureDrawing(container: HTMLElement, arrows: readonly PlanDependencyArrow[]): Drawing {
   const box = container.getBoundingClientRect()
+  // The lines are looked up once per measure, so an arrow's ends do not each walk every line.
+  const lines = new Map<string, HTMLElement>()
+  for (const element of container.querySelectorAll<HTMLElement>('[data-plan-dependency-key]')) {
+    const key = element.dataset.planDependencyKey
+    if (key !== undefined && !lines.has(key)) lines.set(key, element)
+  }
   /** Finds where an edge of a line's planned bar is, relative to the plan lines. */
   const locate = (key: string, edge: PlanBarEdge) => {
-    const line = [...container.querySelectorAll<HTMLElement>('[data-plan-dependency-key]')]
-      .find((element) => element.dataset.planDependencyKey === key)
+    const line = lines.get(key)
     const bar = line?.querySelector('[data-testid="plan-bar-planned"]')
     if (!bar) return undefined
     const rect = bar.getBoundingClientRect()
