@@ -418,6 +418,13 @@ test('Issue #866: a saved change closes its review even while the dependency gra
   await expect(page.getByTestId('plan-dependencies-updating')).toBeVisible()
   await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toHaveCount(0)
   await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toHaveCount(0)
+
+  // The read that hangs is left behind: reading again brings the graph back, even though the
+  // first read never answers.
+  hangPlanning = false
+  await page.getByTestId('plan-dependencies-updating').getByRole('button').click()
+  await expect(page.getByTestId('plan-dependencies-updating')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
 })
 
 test('Issue #866: moves a bar and its end from the keyboard, and cancels a change', async ({ page }) => {
