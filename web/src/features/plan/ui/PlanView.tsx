@@ -775,7 +775,13 @@ export function PlanView({
               t={t}
             />
           ) : dependencies.stale && !dependencies.error ? (
-            <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-dependencies-updating" role="status">{t('plan.dependencies.updating')}</p>
+            <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-dependencies-updating" role="status">
+              <span>{t('plan.dependencies.updating')}</span>
+              {/* A read that never answers would hold the list away, so it can be read again. */}
+              <button className="min-h-[44px] px-3 font-semibold" onClick={dependencies.retry} type="button">
+                {t('plan.retry')}
+              </button>
+            </div>
           ) : dependencies.isLoading ? (
             <p className="text-app-meta text-[var(--workbench-muted)]" role="status">{t('plan.dependencies.loading')}</p>
           ) : null}
