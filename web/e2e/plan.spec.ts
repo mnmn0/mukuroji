@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import {
   AUTOMATION_SCHEMA_VERSION,
   createDefaultDueDateWorkItemSchedule,
@@ -388,9 +388,12 @@ test('Issue #866: a saved change closes its review even while the dependency gra
     },
   }
   let hangPlanning = false
-  await page.route((url) => url.pathname === '/api/planning', (route) => hangPlanning
-    ? new Promise<void>(() => undefined)
-    : route.fulfill({ json: snapshot }))
+  const heldPlanning: Route[] = []
+  await page.route((url) => url.pathname === '/api/planning', (route) => {
+    if (!hangPlanning) return route.fulfill({ json: snapshot })
+    heldPlanning.push(route)
+    return undefined
+  })
   await page.goto('/teams/core-team/tasks')
   await expect(page.getByTestId('plan-output')).toBeVisible()
 
@@ -425,6 +428,12 @@ test('Issue #866: a saved change closes its review even while the dependency gra
   await page.getByTestId('plan-dependencies-updating').getByRole('button').click()
   await expect(page.getByTestId('plan-dependencies-updating')).toHaveCount(0)
   await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+
+  // The read left behind fails only now. It is older than the one shown, so the graph stays.
+  expect(heldPlanning.length).toBeGreaterThan(0)
+  await Promise.all(heldPlanning.map((route) => route.fulfill({ status: 500, json: { error: 'InternalError' } })))
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+  await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toBeVisible()
 })
 
 test('Issue #866: moves a bar and its end from the keyboard, and cancels a change', async ({ page }) => {
