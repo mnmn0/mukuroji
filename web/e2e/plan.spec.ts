@@ -1005,7 +1005,7 @@ test('Issue #866: a Work Item moved in the WBS reads its detail again when it is
   await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) =>
     route.fulfill({ json: { teamId: 'core-team', issues: coreTeamItems } }))
   await page.route((url) => url.pathname === '/api/teams/core-team/issues/build', (route) =>
-    route.fulfill({ json: coreTeamItems.find((workItem) => workItem.id === 'build') }))
+    route.fulfill({ json: { issue: coreTeamItems.find((workItem) => workItem.id === 'build'), activity: [] } }))
   const detailReads: string[] = []
   page.on('request', (request) => {
     if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/teams/core-team/issues/build') detailReads.push(request.url())
@@ -2016,7 +2016,7 @@ test('Issue #866: an old Team list link with a saved view opens the same view on
   await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) =>
     route.fulfill({ json: { teamId: 'core-team', issues: coreTeamItems } }))
   await page.route((url) => url.pathname === '/api/teams/core-team/issues/build', (route) =>
-    route.fulfill({ json: coreTeamItems.find((workItem) => workItem.id === 'build') }))
+    route.fulfill({ json: { issue: coreTeamItems.find((workItem) => workItem.id === 'build'), activity: [] } }))
   await page.goto('/teams/core-team/issues?issueId=build&view=build-view')
   await expect(page.getByTestId('work-item-page-back').first()).toHaveAttribute('href', '/teams/core-team/tasks?view=build-view')
 })
