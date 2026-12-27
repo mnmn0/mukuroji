@@ -199,7 +199,9 @@ export function PlanView({
 }: PlanViewProps) {
   const projectSelectId = useId()
   const rowsRef = useRef<HTMLUListElement>(null)
-  const dependencySnapshot = dependencies?.snapshot
+  // When the graph could not be read again, the one held may be older than the lines, so the
+  // chart leaves out its arrows and marks rather than judge the new bars by the old graph.
+  const dependencySnapshot = dependencies?.error ? undefined : dependencies?.snapshot
   const dependencySummaries = useMemo(() => createWorkItemDependencySummaries(dependencySnapshot), [dependencySnapshot])
   const dependencyArrows = useMemo(() => listPlanDependencyArrows(dependencySnapshot, plan.rows), [dependencySnapshot, plan.rows])
   const dependencyEndpoints = useMemo(() => listPlanDependencyEndpoints(plan.rows), [plan.rows])
