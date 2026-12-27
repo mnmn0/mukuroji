@@ -8,18 +8,29 @@ const planningQueryConfig = {
   shouldRetryOnError: false,
 } as const
 
+/** Options of {@link usePlanningSnapshot}. */
+export type PlanningSnapshotQueryOptions = {
+  /**
+   * Runs each read the cache starts, so a caller can order it against reads it makes itself, for
+   * example to tell which read's failure is the latest one.
+   */
+  runRead?: (read: () => Promise<PlanningSnapshot>) => Promise<PlanningSnapshot>
+}
+
 /**
  * Workspace planning snapshot を取得します。
  *
  * @param accessToken - Planning API の access token です。
  * @param enabled - Current user の確認後に取得を有効にするかどうかです。
  * @param readScope - 指定すると、その Team / Project / Portfolio だけを読みます。
+ * @param options - 読み取りの包み方です。
  * @returns Planning snapshot の SWR state です。
  */
 export function usePlanningSnapshot(
   accessToken?: string,
   enabled = true,
   readScope?: PlanningReadScope,
+  options: PlanningSnapshotQueryOptions = {},
 ) {
   const key = accessToken && enabled
     ? readScope === undefined
@@ -29,7 +40,10 @@ export function usePlanningSnapshot(
 
   const query = useSWR(
     key,
-    ([, token]: readonly [string, string, ...string[]]) => getPlanningSnapshot(token, readScope),
+    ([, token]: readonly [string, string, ...string[]]) => {
+      const read = () => getPlanningSnapshot(token, readScope)
+      return options.runRead ? options.runRead(read) : read()
+    },
     planningQueryConfig,
   )
 

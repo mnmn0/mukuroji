@@ -7328,7 +7328,8 @@ test.describe('authenticated task page', () => {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     const loadError = page.getByTestId('plan-dependencies-error')
     await expect(loadError).toBeVisible()
-    await expect(listRow).toHaveCount(0)
+    // The list stays mounted, hidden, so a change sent from it keeps its result.
+    await expect(listRow).toBeHidden()
     await expect(arrow).toHaveCount(0)
 
     failPlanning = false
