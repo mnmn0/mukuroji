@@ -232,9 +232,10 @@ export function PlanView({
 }: PlanViewProps) {
   const projectSelectId = useId()
   const rowsRef = useRef<HTMLUListElement>(null)
-  // When the graph could not be read again, the one held may be older than the lines, so the
-  // chart leaves out its arrows and marks rather than judge the new bars by the old graph.
-  const dependencySnapshot = dependencies?.error ? undefined : dependencies?.snapshot
+  // When the graph could not be read again, or is still being read after a change, the one held
+  // may be older than the lines, so the chart leaves out its arrows and marks rather than judge
+  // the new bars by the old graph.
+  const dependencySnapshot = dependencies?.error || dependencies?.stale ? undefined : dependencies?.snapshot
   const dependencySummaries = useMemo(() => createWorkItemDependencySummaries(dependencySnapshot), [dependencySnapshot])
   const dependencyArrows = useMemo(() => listPlanDependencyArrows(dependencySnapshot, plan.rows), [dependencySnapshot, plan.rows])
   const dependencyEndpoints = useMemo(() => listPlanDependencyEndpoints(plan.rows), [plan.rows])
@@ -771,6 +772,8 @@ export function PlanView({
               snapshot={dependencySnapshot}
               t={t}
             />
+          ) : dependencies.stale && !dependencies.error ? (
+            <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-dependencies-updating" role="status">{t('plan.dependencies.updating')}</p>
           ) : dependencies.isLoading ? (
             <p className="text-app-meta text-[var(--workbench-muted)]" role="status">{t('plan.dependencies.loading')}</p>
           ) : null}
