@@ -48,6 +48,11 @@ export type PlanDependencies = {
   /** Error of the snapshot, if its read failed. */
   error: unknown
   /**
+   * Whether the graph is being read again after the plan changed. Until it is read, the graph
+   * held may judge the new dates and statuses by the old ones, so it is not to be shown.
+   */
+  stale: boolean
+  /**
    * Errors of every read here, the viewer's Project roles included, for the page's session
    * handling. Without the roles the dependencies stay readable, and only changing them is held.
    */
@@ -123,20 +128,28 @@ export function usePlanDependencies({
   })
   const canChange = editable && Boolean(snapshot) && Boolean(accessToken)
   const { mutate: mutatePlanning } = planning
+  const [pendingRefreshes, setPendingRefreshes] = useState(0)
   /**
-   * Reads the dependency graph again after the plan changed. It stays the same function between
-   * renders, so the plan's change hooks that take it keep their callbacks.
+   * Reads the dependency graph again after the plan changed, and marks the graph held as stale
+   * until the read settles. It stays the same function between renders, so the plan's change
+   * hooks that take it keep their callbacks.
    *
    * @returns A promise that settles once the graph is read.
    */
   const refresh = useCallback(async () => {
-    await mutatePlanning()
+    setPendingRefreshes((count) => count + 1)
+    try {
+      await mutatePlanning()
+    } finally {
+      setPendingRefreshes((count) => count - 1)
+    }
   }, [mutatePlanning])
 
   return {
     ...(snapshot ? { snapshot } : {}),
     isLoading: planning.isLoading,
     error: planning.error,
+    stale: pendingRefreshes > 0,
     sessionErrors: [planning.error, roles.error, ...(roles.data?.errors ?? [])],
     // A system administrator may change any dependency without a Project role, and a viewer who
     // may not change the plan has nothing held, so only the others are told about missing roles.
