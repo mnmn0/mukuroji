@@ -366,19 +366,35 @@ mukuroji は添付の版ごとに object の key と版の ID（VersionId）を�
 同じ storage の URL だけが変わる場合（`objectStorage.endpoint` の変更）は、key と版の ID が変わらないので当てはまりません。
 版の ID を保ったまま複製した先（S3 の replication など）へ替えることは、確かめていません。
 
-### 取り込み用の bucket を替える前に
+### 取り込み用の bucket と storage を替える前に
 
-Work Item の取り込みは、受け付けた入力を `objectStorage.workItemImportBucket` に置き、その bucket の名前と版の ID を取り込みごとに保存します。
-worker は、保存した bucket の名前が今の設定と違う入力を読みません。終わっていない取り込み（状態が `queued`・`validating`・`running`）を残したまま
-この値を替えると、その取り込みは失敗（`failed`）になり、前の bucket に残った入力は mukuroji から削除できません。
-初期化 Job は新しい bucket があることと versioning だけを確かめるので、この更新を止めません。添付の bucket を替えなくても起きます。
+Work Item の取り込みは、受け付けた入力を `objectStorage.workItemImportBucket` に置き、その bucket の名前、key、版の ID を取り込みごとに保存します。
+worker は、保存した bucket の名前が今の設定と違う入力を読みません。名前が同じでも、今の接続先に同じ key と版が無ければ読めません。
+このため、終わっていない取り込み（状態が `queued`・`running`）を残したまま次のどちらかをすると、その取り込みは完了しません。
+
+- `objectStorage.workItemImportBucket` を替える。取り込みは失敗（`failed`）になります。
+- `objectStorage.endpoint` の先を別の storage に替える。bucket の名前が同じでも、入力を読めないので取り込みは終わりません。
+
+どちらの場合も、前の bucket に残った入力は mukuroji から削除できません。初期化 Job は新しい bucket があることと versioning だけを確かめるので、
+この更新を止めません。添付の bucket を替えなくても起きます。同じ storage の URL だけが変わる場合は当てはまりません。
 
 替えるときは、次の順にします。
 
 1. 利用者に、新しい取り込みを始めないよう知らせる。
-2. 始めた取り込みが全て終わる（`completed`・`failed`・`cancelled`）のを待つ。全ての Workspace の取り込みをまとめて調べる command はありません。
-   取り込みを始めた人が、**設定** → **Workspace 管理** → **API と外部連携** の **Import / Export** で終わったことを確かめます。
-3. `objectStorage.workItemImportBucket` を替えて更新する。
+2. 終わっていない取り込みが無くなるのを待つ。画面（**設定** → **Workspace 管理** → **API と外部連携** の **Import / Export**）には
+   最新の取り込み1件しか出ないので、全ての Workspace の分を次の command で調べます。table の名前は、ConfigMap `mukuroji-floci` の
+   `DEVELOPER_PLATFORM_TABLE_NAME` です。結果が `[]` なら、終わっていない取り込みはありません。
+
+   ```sh
+   kubectl --namespace mukuroji exec deployment/floci -- aws dynamodb scan --consistent-read \
+     --table-name '<DEVELOPER_PLATFORM_TABLE_NAME の値>' \
+     --filter-expression 'entryType = :type AND (#status = :queued OR #status = :running)' \
+     --expression-attribute-names '{"#status":"status"}' \
+     --expression-attribute-values '{":type":{"S":"work-item-import-execution"},":queued":{"S":"queued"},":running":{"S":"running"}}' \
+     --output json --query 'Items[].{workspaceId:workspaceId.S,jobId:jobId.S,status:status.S}'
+   ```
+
+3. `objectStorage.workItemImportBucket` か `objectStorage.endpoint` を替えて更新する。
 4. 前の bucket に入力が残っていれば、前の bucket の側で削除する。失敗した取り込みは、新しい bucket でやり直してもらう。
 
 ### 更新中の画面
@@ -560,8 +576,8 @@ dead letter は自動では再実行しません。`error` の原因を直し、
   残したい data を持つ bucket をこの構成につながないでください。
 - 添付を別の bucket や storage へ移す機能はありません。添付がある release では替えないでください
   （[添付の bucket と storage は替えない](#添付の-bucket-と-storage-は替えない)）。
-- 取り込み用の bucket は、終わっていない取り込みを残したまま替えると、その取り込みが失敗します
-  （[取り込み用の bucket を替える前に](#取り込み用の-bucket-を替える前に)）。
+- 取り込み用の bucket や storage は、終わっていない取り込みを残したまま替えると、その取り込みが完了しません
+  （[取り込み用の bucket と storage を替える前に](#取り込み用の-bucket-と-storage-を替える前に)）。
 - 初期化 Job は、API と同じ Secret と object storage の認証情報を受け取ります。Job 専用に権限を絞った認証情報は指定できません（理由は ADR 0162）。
 
 まだ確かめていないこと:
