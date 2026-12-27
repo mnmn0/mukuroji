@@ -5,7 +5,7 @@ import type {
   WorkItemScheduleDependency,
   WorkItemScheduleDependencyPatch,
 } from '@mukuroji/contracts'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { CurrentUser } from '../../../auth/api'
 import {
   canManagePlanningWorkItemDependencyEndpoint,
@@ -62,10 +62,13 @@ export type PlanDependencies = {
    * refused, so changes there are held until the roles are read again.
    */
   rolesUnavailable: boolean
-  /** Reads the snapshot and the roles again. */
+  /** Reads the snapshot and the roles again; a read that ends this way also ends {@link stale}. */
   retry: () => void
-  /** Reads the snapshot again after the plan changed, and settles once it is read. */
-  refresh: () => Promise<void>
+  /**
+   * Reads the snapshot again after the plan changed, and settles once it is read. The graph stays
+   * {@link stale} until this read, and the lines' read passed with it, have both settled.
+   */
+  refresh: (linesRead?: Promise<unknown>) => Promise<void>
   /** Opens a Work Item the dependency list names, also one that is not a line of the plan. */
   onOpenEndpoint?: (workItem: PlanningWorkItemSummary) => void
   /** Tells whether the viewer may change dependencies that touch an endpoint. */
@@ -128,20 +131,32 @@ export function usePlanDependencies({
   })
   const canChange = editable && Boolean(snapshot) && Boolean(accessToken)
   const { mutate: mutatePlanning } = planning
-  const [pendingRefreshes, setPendingRefreshes] = useState(0)
+  // Each read of the graph after a change gets the next generation. Only the latest one ends the
+  // stale state, so an older read that hangs or ends late neither holds it nor ends it.
+  const latestRefreshRef = useRef(0)
+  const [refreshGenerations, setRefreshGenerations] = useState({ latest: 0, settled: 0 })
   /**
    * Reads the dependency graph again after the plan changed, and marks the graph held as stale
-   * until the read settles. It stays the same function between renders, so the plan's change
-   * hooks that take it keep their callbacks.
+   * until the latest such read settles together with the lines' read passed with it. It stays the
+   * same function between renders, so the plan's change hooks that take it keep their callbacks.
    *
+   * @param linesRead - Read of the plan's lines started for the same change, if any.
    * @returns A promise that settles once the graph is read.
    */
-  const refresh = useCallback(async () => {
-    setPendingRefreshes((count) => count + 1)
+  const refresh = useCallback(async (linesRead?: Promise<unknown>) => {
+    latestRefreshRef.current += 1
+    const generation = latestRefreshRef.current
+    setRefreshGenerations((current) => ({ ...current, latest: generation }))
+    const graphRead = mutatePlanning()
     try {
-      await mutatePlanning()
+      // A graph read ahead of the lines would judge the old bars by the new graph, so the lines
+      // are waited for as well before the graph shows again.
+      await Promise.allSettled([graphRead, linesRead])
+      await graphRead
     } finally {
-      setPendingRefreshes((count) => count - 1)
+      if (latestRefreshRef.current === generation) {
+        setRefreshGenerations((current) => ({ ...current, settled: generation }))
+      }
     }
   }, [mutatePlanning])
 
@@ -149,14 +164,15 @@ export function usePlanDependencies({
     ...(snapshot ? { snapshot } : {}),
     isLoading: planning.isLoading,
     error: planning.error,
-    stale: pendingRefreshes > 0,
+    stale: refreshGenerations.latest !== refreshGenerations.settled,
     sessionErrors: [planning.error, roles.error, ...(roles.data?.errors ?? [])],
     // A system administrator may change any dependency without a Project role, and a viewer who
     // may not change the plan has nothing held, so only the others are told about missing roles.
     rolesUnavailable: editable && !user?.isSystemAdmin
       && [roles.error, ...(roles.data?.errors ?? [])].some(isUnavailableRoleRead),
     retry: () => {
-      void planning.mutate()
+      // The read again counts as the latest one after a change, so it ends the stale state too.
+      void refresh().catch(() => undefined)
       void roles.mutate()
     },
     refresh,
