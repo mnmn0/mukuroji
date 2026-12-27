@@ -89,9 +89,6 @@ const myTimeRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
   titleKey: 'timeTracking.myTime.title',
 }
-const workItemsRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'workItems.crossProject.title',
-}
 const helpRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'help',
   titleKey: 'workspace.help.title',
@@ -704,10 +701,6 @@ function resolveWorkspaceRouteMetadata(
   if (matchPath('/workload', pathname)) return workspaceWorkloadRouteMetadata
 
   if (matchPath('/time', pathname)) return myTimeRouteMetadata
-
-  if (matchPath('/work-items', pathname)) {
-    return workItemsRouteMetadata
-  }
 
   if (matchPath('/ask', pathname) || matchPath('/precedents', pathname)) return askRouteMetadata
 
