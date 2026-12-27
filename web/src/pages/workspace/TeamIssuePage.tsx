@@ -30,6 +30,7 @@ import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssi
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { readWorkItemArchiveFailureMessageKey } from '../../bulk-operations/model/workItemArchive'
 import { applyWorkItemArchive } from '../../bulk-operations/mutations/workItemArchive'
+import { useWorkspaceWorkItemListsRefresh } from '../../issues/mutations/useWorkspaceWorkItemListsRefresh'
 import { useArchivedWorkItemsRefresh } from '../../issues/queries/useArchivedWorkItems'
 import { type FileArtifactScope, useFileArtifacts } from '../../files/mutations/useFileArtifacts'
 import { createTranslator, getInitialLocale, type Locale } from '../../shared/i18n/i18n'
@@ -159,6 +160,8 @@ export function TeamIssuePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [mutationRequestRunner] = useState(() => createMutationRequestRunner())
   const refreshArchivedWorkItems = useArchivedWorkItemsRefresh()
+  // The tasks plan reads the Workspace lists, so a change saved here shows there when going back.
+  const refreshWorkspaceWorkItemLists = useWorkspaceWorkItemListsRefresh()
   const teamId = params.teamId ?? 'core-team'
   const [session] = useState(() => getAuthSession())
   const [locale] = useState<Locale>(() => getInitialLocale())
@@ -650,7 +653,7 @@ export function TeamIssuePage() {
     // The outline places the new Work Item and the parent roll-ups count it.
     // A Team's first Work Item gives the Team its prefix, which key links must learn.
     void revalidateWorkItemKeyPrefixes()
-    await Promise.all([mutateIssues(), refreshTeamHierarchy()])
+    await Promise.all([mutateIssues(), refreshTeamHierarchy(), refreshWorkspaceWorkItemLists()])
     return { issue, navigationPath }
   }
 
@@ -721,7 +724,7 @@ export function TeamIssuePage() {
       await mutateIssues()
       await mutateIssueDetail()
       // Status, estimate, and dates feed the parent roll-ups shown in the outline.
-      await refreshTeamHierarchy()
+      await Promise.all([refreshTeamHierarchy(), refreshWorkspaceWorkItemLists()])
       return updatedIssue
     } catch (error) {
       if (error instanceof TeamIssuesApiError && error.code === 'WorkItemRevisionConflict') {
@@ -766,7 +769,7 @@ export function TeamIssuePage() {
     } finally {
       // A failed preview is often a stale revision, so a retry needs the current one.
       // A refresh failure must not hide the archive outcome, which the server already decided.
-      await Promise.all([mutateIssues(), mutateIssueDetail(), refreshArchivedWorkItems()])
+      await Promise.all([mutateIssues(), mutateIssueDetail(), refreshArchivedWorkItems(), refreshWorkspaceWorkItemLists()])
         // Archived Work Items leave the outline, so the roll-ups change too.
         .then(() => refreshTeamHierarchy())
         .catch(() => undefined)

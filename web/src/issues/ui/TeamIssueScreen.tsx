@@ -175,6 +175,16 @@ export function TeamIssueScreen({
   const [createOpenedValues, setCreateOpenedValues] = useState<TeamIssueCreateValues | undefined>(() =>
     defaultCreateIssueOpen ? defaultCreateValues : undefined)
   const [createErrorMessage, setCreateErrorMessage] = useState<string | undefined>()
+  // A request to open the form, from a link or from going Back to one, opens it in the same render,
+  // so the screen never decides there is nothing to show and leaves for the tasks screen first.
+  const [seenCreateRequest, setSeenCreateRequest] = useState(defaultCreateIssueOpen)
+  if (defaultCreateIssueOpen !== seenCreateRequest) {
+    setSeenCreateRequest(defaultCreateIssueOpen)
+    if (defaultCreateIssueOpen) {
+      setCreateOpenedValues(defaultCreateValues)
+      setIsCreateOpen(true)
+    }
+  }
   const createTemplates = useWorkItemCreateTemplates(accessToken, isCreateOpen && Boolean(onCreateIssue))
   const teamCreateTemplates = useMemo(
     () => listWorkItemTemplatesForTeam(createTemplates.templates, teamId),
@@ -269,14 +279,6 @@ export function TeamIssueScreen({
     onCommentDraftDirtyChange?.(isDirty, reportedIssueId)
   }, [onCommentDraftDirtyChange, selectedIssue?.id])
 
-  useEffect(() => {
-    if (defaultCreateIssueOpen) {
-      queueMicrotask(() => {
-        setCreateOpenedValues(defaultCreateValues)
-        setIsCreateOpen(true)
-      })
-    }
-  }, [defaultCreateIssueOpen, defaultCreateValues])
 
   const configuration = resolvedConfiguration?.configuration
   // The Team this screen currently shows; cleared on unmount, so a focus retry that runs after the
@@ -1170,7 +1172,7 @@ export function TeamIssueScreen({
 
   // Without a Work Item or the create form there is nothing to show here: the Team's Work Items
   // are listed on its tasks screen.
-  if (selectedIssueId === undefined && !isCreateOpen) {
+  if (selectedIssueId === undefined && !isCreateOpen && !defaultCreateIssueOpen) {
     return <Navigate replace to={tasksPath ?? createTeamViewPath(teamId, 'tasks')} />
   }
 

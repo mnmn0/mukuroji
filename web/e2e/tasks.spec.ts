@@ -10887,6 +10887,38 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/teams/core-team/tasks')
   })
 
+  test('Issue #866: Work Item のページから作成フォームの URL へ戻ると、タスクへ移らずにフォームを開く', async ({ page }) => {
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await expect(page.getByTestId('team-issue-detail-pane')).toBeVisible()
+
+    // Going Back or Forward to a create link changes the address while the screen stays open.
+    await page.evaluate(() => {
+      window.history.pushState(window.history.state, '', '/teams/core-team/issues?create=1')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
+    })
+    await expect(page.getByTestId('create-issue-form')).toBeVisible()
+    await expect(page).toHaveURL('/teams/core-team/issues')
+  })
+
+  test('Issue #866: Work Item のページで保存した変更は、タスクへ戻るとすぐ行に出る', async ({ page }) => {
+    await page.goto('/teams/core-team/tasks')
+    const row = page.getByTestId('plan-row').filter({ hasText: 'SEO キーワードリサーチ' })
+    await expect(row).toBeVisible()
+    await row.getByTestId('plan-row-open').click()
+
+    const detailPane = page.getByTestId('team-issue-detail-pane')
+    await expect(detailPane).toBeVisible()
+    await detailPane.locator('input[name="title"]').fill('SEO キーワードを洗い出す')
+    await detailPane.getByRole('button', { name: '変更を保存' }).click()
+    await expect(page.getByTestId('work-item-page-group-schedule')).toBeVisible()
+    await expect(detailPane.locator('input[name="title"]')).toHaveValue('SEO キーワードを洗い出す')
+
+    // Back within the ten seconds a read is reused, the plan shows the saved title.
+    await page.getByTestId('work-item-page-back').click()
+    await expect(page).toHaveURL(/\/teams\/core-team\/tasks/u)
+    await expect(page.getByTestId('plan-row').filter({ hasText: 'SEO キーワードを洗い出す' })).toBeVisible()
+  })
+
   test('Team Issue の単一期限 editor は range schedule を暗黙に変更しない', async ({ page }) => {
     const rangedIssue = createStoredTeamIssue({
       dueDate: '2026-08-07',
