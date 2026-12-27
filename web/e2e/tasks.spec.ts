@@ -11022,6 +11022,16 @@ test.describe('authenticated task page', () => {
     await expect(title).toHaveValue('kept-duplicate-draft')
   })
 
+  test('Issue #866: 複製から作成フォームに戻っても、開いたタスクの範囲と保存ビューを持ち続ける', async ({ page }) => {
+    await page.goto('/teams/core-team/issues?issueId=seo-research&tasksScope=project&tasksProjectId=website-refresh&view=web-view')
+    await page.getByTestId('team-issue-duplicate').click()
+
+    // The form keeps the Project's tasks and saved view it came from, so leaving it goes back there.
+    await page.getByTestId('work-item-page-back').click()
+    await expect(page).toHaveURL('/teams/core-team/issues?view=web-view&tasksScope=project&tasksProjectId=website-refresh')
+    await expect(page.getByTestId('create-issue-form')).toBeVisible()
+  })
+
   test('Issue #866: 複製から作成フォームに戻って作成に失敗したら、フォームを残して理由を出す', async ({ page }) => {
     await page.route(/\/api\/teams\/core-team\/issues$/u, async (route) => {
       if (route.request().method() !== 'POST') {

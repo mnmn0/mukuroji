@@ -1010,7 +1010,8 @@ export function TeamIssuePage() {
         <Link
           className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
           data-testid="work-item-page-back"
-          to={createTeamIssuesPath(teamId)}
+          // The form keeps the saved view and scope of the tasks it was opened from.
+          to={preservePlanReturnScope(preserveTaskViewUrlState(createTeamIssuesPath(teamId), searchParams), searchParams)}
         >
           ← {t('issues.page.backToCreate')}
         </Link>
