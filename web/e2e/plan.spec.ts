@@ -510,8 +510,9 @@ test('Issue #866: a saved change shows the dependencies again only once the line
  * Changes the end of "Build the plan screen" by two days from the keyboard and confirms it.
  *
  * @param page - Page showing the plan.
+ * @param waitForClose - Whether to wait for the review to close, which it does once the lines are read.
  */
-async function confirmBuildEndChange(page: Page) {
+async function confirmBuildEndChange(page: Page, waitForClose = true) {
   const bar = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-bar-planned')
   await bar.focus()
   await page.keyboard.press('Shift+ArrowRight')
@@ -520,7 +521,7 @@ async function confirmBuildEndChange(page: Page) {
   const preview = page.getByTestId('plan-schedule-preview')
   await expect(preview.getByTestId('plan-schedule-confirm')).toBeEnabled()
   await preview.getByTestId('plan-schedule-confirm').click()
-  await expect(preview).toHaveCount(0)
+  if (waitForClose) await expect(preview).toHaveCount(0)
 }
 
 test('Issue #866: a read on focus that succeeds after a failed read for a change shows the dependencies again', async ({ page }) => {
@@ -584,6 +585,49 @@ test('Issue #866: a read on focus that fails after a later read for a change kee
   await page.evaluate(() => new Promise<void>((resolve) => { setTimeout(resolve, 100) }))
   await expect(page.getByTestId('plan-dependencies-error')).toHaveCount(0)
   await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+})
+
+test('Issue #866: a read on focus that starts while a change waits for its lines keeps its newer graph', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  await mockScheduleChanges(page)
+  // Once someone else removes the dependency, the graph is read without it.
+  let removed = false
+  await page.route((url) => url.pathname === '/api/planning', (route) => {
+    const snapshot = createDependencySnapshot()
+    return route.fulfill({ json: removed ? { ...snapshot, revision: 2, workItemDependencies: [] } : snapshot })
+  })
+  let holdLines = false
+  const heldLines: Route[] = []
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    if (!holdLines) return route.fallback()
+    heldLines.push(route)
+    return undefined
+  })
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+
+  // The change's graph read answers with the dependency, while its lines are held.
+  holdLines = true
+  const graphRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/planning')
+  await confirmBuildEndChange(page, false)
+  await graphRead
+  await expect.poll(() => heldLines.length).toBeGreaterThan(0)
+
+  // A read on focus starts after it and reads the graph without the dependency.
+  removed = true
+  const focusRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/planning')
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await focusRead
+
+  holdLines = false
+  await Promise.all(heldLines.map((route) => route.fallback()))
+  await expect(page.getByTestId('plan-dependencies-updating')).toHaveCount(0)
+  // The older graph of the change is not written over the newer one.
+  await page.evaluate(() => new Promise<void>((resolve) => { setTimeout(resolve, 100) }))
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toHaveCount(0)
 })
 
 test('Issue #866: moves a bar and its end from the keyboard, and cancels a change', async ({ page }) => {

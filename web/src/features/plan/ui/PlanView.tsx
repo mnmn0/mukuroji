@@ -247,7 +247,8 @@ export function PlanView({
   t,
 }: PlanViewProps) {
   const projectSelectId = useId()
-  const rowsRef = useRef<HTMLUListElement>(null)
+  // The plan lines' element, kept as state so the arrows drawn inside it measure once it is attached.
+  const [rowsElement, setRowsElement] = useState<HTMLUListElement | null>(null)
   // Across Teams the lines are ordered by date, not by WBS, so a move there would not show.
   const movesInHierarchy = Boolean(hierarchyMove) && scope.kind !== 'mine'
   /**
@@ -259,15 +260,15 @@ export function PlanView({
    */
   const moveInHierarchy = (row: PlanRow, direction: WorkItemHierarchyMoveDirection) => {
     if (!hierarchyMove) return
-    const rowsElement = rowsRef.current
+    const lines = rowsElement
     const key = createPlanRowDependencyKey(row)
     void hierarchyMove.move(row.workItem, direction).then((moved) => {
       if (!moved) return
       globalThis.requestAnimationFrame(() => {
         const active = document.activeElement
         if (active !== null && active !== document.body) return
-        if (!rowsElement?.isConnected) return
-        rowsElement.querySelector<HTMLElement>(`[data-plan-dependency-key="${CSS.escape(key)}"] [data-testid="plan-row-open"]`)?.focus()
+        if (!lines?.isConnected) return
+        lines.querySelector<HTMLElement>(`[data-plan-dependency-key="${CSS.escape(key)}"] [data-testid="plan-row-open"]`)?.focus()
       })
     })
   }
@@ -732,7 +733,7 @@ export function PlanView({
               <PlanTimelineColumns scaled={scaledTimeline} today={today} />
             ) : timeline ? <PlanTimelineHeader timeline={timeline} today={today} /> : <span>{t('plan.column.timeline')}</span>}
           </div>
-          <ul className="relative min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows" ref={rowsRef}>
+          <ul className="relative min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows" ref={setRowsElement}>
             {plan.rows.map((row) => {
               const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
               const writable = isPlanRowEditable(row)
@@ -786,10 +787,10 @@ export function PlanView({
               )
             })}
             {timeline ? (
-              <PlanDependencyArrows arrows={dependencyArrows} containerRef={rowsRef} label={t('plan.dependencies.arrows')} />
+              <PlanDependencyArrows arrows={dependencyArrows} container={rowsElement} label={t('plan.dependencies.arrows')} />
             ) : null}
             {timeline && progressPoints ? (
-              <PlanProgressLine containerRef={rowsRef} todayPercent={placePlanProgressPoint({}, today, timeline)} />
+              <PlanProgressLine container={rowsElement} todayPercent={placePlanProgressPoint({}, today, timeline)} />
             ) : null}
           </ul>
           {progressPoints ? (

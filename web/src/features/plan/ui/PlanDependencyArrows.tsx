@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import {
   createPlanDependencyPath,
   type PlanBarEdge,
@@ -7,8 +7,12 @@ import {
 
 /** Props of {@link PlanDependencyArrows}. */
 export type PlanDependencyArrowsProps = {
-  /** Element holding the plan lines; the arrows are drawn over it. */
-  containerRef: RefObject<HTMLElement | null>
+  /**
+   * Element holding the plan lines, once it is attached; the arrows are drawn over it. It is given
+   * as an element, not a ref, so the arrows are measured again once the element is attached: a
+   * ref of an element around this one is attached only after this one's layout effects ran.
+   */
+  container: HTMLElement | null
   /** Dependencies to draw. */
   arrows: readonly PlanDependencyArrow[]
   /** Accessible name of the drawing, which repeats what the dependency list says. */
@@ -48,13 +52,12 @@ const emptyDrawing: Drawing = { width: 0, height: 0, arrows: [] }
  * @param props - Plan lines' element, arrows, and label.
  * @returns An SVG over the plan lines, or nothing when there is no arrow.
  */
-export function PlanDependencyArrows({ containerRef, arrows, label }: PlanDependencyArrowsProps) {
+export function PlanDependencyArrows({ container, arrows, label }: PlanDependencyArrowsProps) {
   const [drawing, setDrawing] = useState<Drawing>(emptyDrawing)
 
   // Where the bars are is known only once they are laid out, so the arrows are measured after each
   // render and whenever the lines change size, and kept only when they moved.
   useLayoutEffect(() => {
-    const container = containerRef.current
     if (!container) return
     /** Measures the bars and redraws the arrows when they moved. */
     const measure = () => {
