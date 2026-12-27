@@ -756,25 +756,30 @@ export function PlanView({
               </button>
             </div>
           ) : null}
-          {/* A failed reload keeps the last snapshot in SWR, so the list hides it like the chart does. */}
-          {dependencySnapshot ? (
-            <WorkItemDependencyPanel
-              canManageEndpoint={dependencies.canManageEndpoint}
-              {...(dependencies.onCreate ? { onCreate: dependencies.onCreate } : {})}
-              {...(dependencies.onDelete ? { onDelete: dependencies.onDelete } : {})}
-              {...(dependencies.onUpdate ? { onUpdate: dependencies.onUpdate } : {})}
-              onOpenWorkItem={(workItem) => {
-                // A Work Item outside the plan, of another Project or hidden by the filters, still
-                // opens from the list by its Team and ID.
-                const row = plan.rows.find((candidate) => candidate.workItem.teamId === workItem.teamId && candidate.workItem.id === workItem.id)
-                if (row) onOpenWorkItem(row.workItem)
-                else dependencies.onOpenEndpoint?.(workItem)
-              }}
-              scopeEndpoints={dependencyEndpoints}
-              snapshot={dependencySnapshot}
-              t={t}
-            />
-          ) : dependencies.stale && !dependencies.error ? (
+          {/* A failed reload keeps the last snapshot in SWR, so the list hides it like the chart does.
+              The list stays mounted while hidden, so a change sent from it keeps its progress and
+              its failure until the list shows again. */}
+          {dependencies.snapshot ? (
+            <div hidden={!dependencySnapshot}>
+              <WorkItemDependencyPanel
+                canManageEndpoint={dependencies.canManageEndpoint}
+                {...(dependencies.onCreate ? { onCreate: dependencies.onCreate } : {})}
+                {...(dependencies.onDelete ? { onDelete: dependencies.onDelete } : {})}
+                {...(dependencies.onUpdate ? { onUpdate: dependencies.onUpdate } : {})}
+                onOpenWorkItem={(workItem) => {
+                  // A Work Item outside the plan, of another Project or hidden by the filters, still
+                  // opens from the list by its Team and ID.
+                  const row = plan.rows.find((candidate) => candidate.workItem.teamId === workItem.teamId && candidate.workItem.id === workItem.id)
+                  if (row) onOpenWorkItem(row.workItem)
+                  else dependencies.onOpenEndpoint?.(workItem)
+                }}
+                scopeEndpoints={dependencyEndpoints}
+                snapshot={dependencies.snapshot}
+                t={t}
+              />
+            </div>
+          ) : null}
+          {dependencySnapshot ? null : dependencies.stale && !dependencies.error ? (
             <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-dependencies-updating" role="status">
               <span>{t('plan.dependencies.updating')}</span>
               {/* A read that never answers would hold the list away, so it can be read again. */}
