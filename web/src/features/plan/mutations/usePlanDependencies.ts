@@ -102,15 +102,16 @@ export function usePlanDependencies({
   guardEnterpriseSession,
   t,
 }: UsePlanDependenciesOptions): PlanDependencies {
-  // Every read of the graph, the cache's own (the first one and those on focus) and those after a
-  // change, gets the next number. Only the latest read's outcome is the error shown: the cache
-  // keeps the failure of an older read that ends late, and a failure stays after a later read
-  // succeeds, so neither is read from the cache.
+  // Every read of the graph started here, the cache's own (the first one and those on focus) and
+  // those after a change, gets the next number. Only the latest read's outcome is the error shown:
+  // the cache keeps the failure of an older read that ends late, and a failure stays after a later
+  // read succeeds, so neither is read from the cache once a read started here has settled. Until
+  // then the cache's error is shown, as a read shared with another screen fails there.
   const latestReadRef = useRef(0)
-  const [readError, setReadError] = useState<unknown>(undefined)
+  const [latestRead, setLatestRead] = useState<{ settled: boolean; error: unknown }>({ settled: false, error: undefined })
   /**
-   * Reads the graph as the latest read, and records its failure, or clears an earlier one, only
-   * while no read started after it.
+   * Reads the graph as the latest read, and records its outcome only while no read started after
+   * it.
    *
    * @param read - Read of the snapshot.
    * @returns The snapshot read.
@@ -120,10 +121,10 @@ export function usePlanDependencies({
     const readNumber = latestReadRef.current
     try {
       const next = await read()
-      if (latestReadRef.current === readNumber) setReadError(undefined)
+      if (latestReadRef.current === readNumber) setLatestRead({ settled: true, error: undefined })
       return next
     } catch (error) {
-      if (latestReadRef.current === readNumber) setReadError(error)
+      if (latestReadRef.current === readNumber) setLatestRead({ settled: true, error })
       throw error
     }
   }, [])
@@ -169,7 +170,8 @@ export function usePlanDependencies({
    * Reads the dependency graph again after the plan changed, and marks the graph held as stale
    * until the latest such read settles together with the lines' read passed with it. The graph
    * is read outside the cache's own revalidation, so only the latest change's snapshot reaches
-   * it, and its failure is shown only while no later read started. It stays the same function
+   * it, and only while the cache started no read after it; its failure is shown only while no
+   * later read started. It stays the same function
    * between renders, so the plan's change hooks that take it keep their callbacks.
    *
    * @param linesRead - Read of the plan's lines started for the same change, if any.
@@ -187,13 +189,21 @@ export function usePlanDependencies({
       })
     }
     const lines = linesRead ?? pendingLinesReadRef.current
+    // The number this read gets: a read the cache starts after it, on focus, reads a newer graph,
+    // so this one's snapshot is then not written over it.
+    const readNumber = latestReadRef.current + 1
     const graphRead = accessToken ? runRead(() => getPlanningSnapshot(accessToken)) : Promise.resolve(undefined)
     try {
       // A graph read ahead of the lines would judge the old bars by the new graph, so the lines
       // are waited for as well before the graph shows again.
       await Promise.allSettled([graphRead, lines])
       const next = await graphRead
-      if (isLatest() && next) await mutatePlanning(next, { revalidate: false })
+      if (isLatest() && next) {
+        // A read the cache started after this one may still be running, so the graph is read
+        // once more through the cache instead, and shows again once that read is in.
+        if (latestReadRef.current === readNumber) await mutatePlanning(next, { revalidate: false })
+        else await mutatePlanning().catch(() => undefined)
+      }
     } finally {
       if (isLatest()) setRefreshGenerations((current) => ({ ...current, settled: generation }))
     }
@@ -202,9 +212,9 @@ export function usePlanDependencies({
   return {
     ...(snapshot ? { snapshot } : {}),
     isLoading: planning.isLoading,
-    error: readError,
+    error: latestRead.settled ? latestRead.error : planning.error,
     stale: refreshGenerations.latest !== refreshGenerations.settled,
-    sessionErrors: [readError, planning.error, roles.error, ...(roles.data?.errors ?? [])],
+    sessionErrors: [latestRead.error, planning.error, roles.error, ...(roles.data?.errors ?? [])],
     // A system administrator may change any dependency without a Project role, and a viewer who
     // may not change the plan has nothing held, so only the others are told about missing roles.
     rolesUnavailable: editable && !user?.isSystemAdmin
