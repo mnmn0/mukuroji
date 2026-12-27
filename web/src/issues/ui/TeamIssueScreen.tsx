@@ -1,14 +1,12 @@
+import { Navigate } from 'react-router'
+import { createTeamViewPath } from '../../shared/routing/paths'
 import { describeWorkflowRuleRejection, isCompletionGateRejection } from '../model/workflowRuleErrors'
 import type {
   TeamTaskViewScope,
   WorkItemActionContext,
-  WorkItemActionId,
   WorkItemActionResult,
   WorkItemActionSelection,
-  WorkItemScheduleOperation,
-  BulkOperation,
 } from '@mukuroji/contracts'
-import { createSearchWorkItemTypeKey, DEFAULT_WORK_ITEM_TYPE_ID } from '@mukuroji/contracts'
 import {
   useCallback,
   useEffect,
@@ -20,29 +18,13 @@ import {
 } from 'react'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { type TeamIssue, type UpdateTeamIssueInput } from '../api'
-import { createWorkItemDependencySummaries } from '../../work-items/model/workItemDependencies'
-import { WorkItemDefinitionFilters } from '../../work-items/ui/WorkItemDefinitionFilters'
 import {
-  matchesWorkItemDefinitionFilter,
-  type WorkItemDefinitionFilter,
-} from '../../work-items/model/workItemFilters'
-import {
-  resolveWorkItemTypeWorkflowStatuses,
   resolveEditableWorkflowStatuses,
-  resolveWorkItemPersonOptions,
-  resolveWorkItemTypes,
   resolveWorkItemWorkflowStatusId,
-  createWorkItemTypeWorkflowStatusKey,
 } from '../../work-items/model/workItemDisplay'
 import {
-  applyTaskViewDefinitionToTasks,
-  type TeamIssueViewState,
-} from '../../task-views/model/taskViewSurfaceState'
-import {
-  createFocusedTaskViewActionSelection,
   createTaskViewActionSelection,
   createTaskViewItemKey,
-  createTaskViewSelectionKeyboardAction,
   createTaskViewSelectionState,
   reduceTaskViewSelection,
   type TaskViewSelectionState,
@@ -65,8 +47,6 @@ import {
   resolvePendingTaskActionContext,
 } from '../../task-views/model/taskActionCompletion'
 import {
-  clearTaskStatusMoveRequest,
-  createTaskStatusMoveRequest,
   type TaskStatusMoveRequestSlot,
 } from '../../task-views/model/taskStatusMoveRequest'
 import {
@@ -74,7 +54,6 @@ import {
   isTeamIssueRevisionConflict,
 } from '../../task-views/model/teamIssueDirectMove'
 import {
-  createTaskSurfaceActionBaseContext,
   resolveTaskSurfaceActionTarget,
   resolveTaskSurfaceActionTargets,
   useTaskSurfaceActions,
@@ -84,16 +63,7 @@ import {
   type TaskSurfaceActionPermissions,
 } from '../../task-views/mutations/useTaskSurfaceActions'
 import {
-  createTaskSurfaceKeyboardInput,
-  formatTaskSurfaceKeyboardShortcut,
-} from '../../task-views/ui/taskSurfaceKeyboard'
-import type { TaskActionContextMenuAnchorPoint } from '../../task-views/model/taskActionContextMenu'
-import { TaskActionContextMenu } from '../../task-views/ui/TaskActionContextMenu'
-import {
   isWorkItemRelationGraphConflict,
-  matchesTeamIssueKeyword,
-  resolveIssueTitle,
-  resolveTeamIssueStatusFilter,
 } from '../model/teamIssueDisplay'
 import { isCancelledTeamIssueUpdate } from '../model/teamIssueUpdateOutcome'
 import { CreateIssuePanel } from './CreateTeamIssuePanel'
@@ -103,75 +73,16 @@ import {
   listWorkItemTemplatesForTeam,
   type WorkItemDuplicateDraft,
 } from '../model/workItemDuplicate'
-import { IssueBoard } from './TeamIssueBoard'
 import { IssueDetailPane, type WorkItemDetailLayout } from './TeamIssueDetailPane'
 import {
   emptyWorkspaceMembers,
-  type IssueViewMode,
-  issueViewPanelId,
-  type TeamIssueActionMenuOpenHandler,
   type TeamIssueCreateValues,
   type TeamIssueScreenProps,
 } from './teamIssueScreenShared'
-import { IssueTable } from './TeamIssueTable'
-import {
-  createWorkItemOutlineRows,
-  planWorkItemHierarchyMove,
-  readWorkItemHierarchyMoveShortcut,
-  type WorkItemHierarchyMoveBlockReason,
-  type WorkItemHierarchyMoveDirection,
-} from '../../work-items/model/workItemHierarchy'
-import {
-  readCollapsedWorkItemOutlineIds,
-  writeCollapsedWorkItemOutlineIds,
-} from '../../shared/lib/preferences/workItemOutlineCollapse'
-import type { MessageKey } from '../../shared/i18n/i18n'
-import { IssueToolbar } from './TeamIssueToolbar'
-import { TaskGanttView, type TaskGanttOutline } from '../../tasks/ui/TaskGanttView'
-import { createTaskGanttDisplayBinding } from '../../tasks/model/taskGanttDisplay'
-import { TaskCalendarView } from '../../tasks/ui/TaskCalendarView'
-import { startWorkItemListScheduleChange } from '../../task-views/model/workItemListScheduleChange'
-import {
-  BulkOperationToolbar,
-  type BulkOperationMutationContext,
-} from '../../bulk-operations/ui/BulkOperationToolbar'
-import {
-  clearSucceededBulkSelection,
-  type BulkOperationSelection,
-} from '../../bulk-operations/model/bulkOperation'
-import { getCurrentTaskMonth } from '../../tasks/model/taskScheduleWindow'
-import { listTaskCalendarMonthTasks } from '../../tasks/model/taskCalendarMonth'
-import { listTaskGanttRowTasks, type TaskGanttGrouping } from '../../tasks/model/taskGanttRows'
-import { resolveTeamIssueGroupValue } from '../model/teamIssueDisplay'
-import { createWorkItemOutlineKey } from '../../work-items/model/workItemHierarchy'
-import { useWorkItemScheduleBaselines } from '../../work-items/queries/useWorkItemScheduleBaselines'
 import { useWorkItemCreateTemplates } from '../../automation/queries/useWorkItemCreateTemplates'
-import { WORK_ITEM_BASELINE_END_DELAY_COLUMN } from '../../work-items/model/workItemScheduleBaselines'
 import { createWorkItemCreateSessionDraftKey } from '../../work-items/model/workItemCreateSessionDraft'
 import { hasPendingSessionDraft } from '../../auth/useSessionDraft'
 import type { WorkItemPageReveal } from './WorkItemPage'
-
-/** Message shown when a hierarchy move cannot be made. */
-const outlineMoveBlockMessageKeys = {
-  'not-in-hierarchy': 'issues.outline.move.not-in-hierarchy',
-  'parent-hidden': 'issues.outline.move.parent-hidden',
-  'no-previous-sibling': 'issues.outline.move.no-previous-sibling',
-  'no-next-sibling': 'issues.outline.move.no-next-sibling',
-  'top-level': 'issues.outline.move.top-level',
-  'rank-exhausted': 'issues.outline.move.rank-exhausted',
-} as const satisfies Record<WorkItemHierarchyMoveBlockReason, MessageKey>
-
-/** Transient Team Issue context-menu target retained independently from keyboard selection. */
-type TeamIssueActionContextMenuState = {
-  /** Pointer or overflow-control position used by the responsive menu layout. */
-  anchorPoint: TaskActionContextMenuAnchorPoint
-  /** Element that regains focus after the menu closes. */
-  returnFocusElement: HTMLElement
-  /** Revision-bound target selected by this row or card entrance. */
-  selection: WorkItemActionSelection
-  /** Work Item the menu was opened on; screen-owned actions such as Duplicate read it. */
-  issue: TeamIssue
-}
 
 /** Context retained while a canonical Team Create action is being accepted. */
 type TeamIssueCreateContext = {
@@ -194,7 +105,6 @@ export function TeamIssueScreen({
   accessToken,
   assigneeOptions = [],
   artifacts,
-  bulkWorkspaceId,
   canCreateUnassignedIssue = true,
   canMutateIssue,
   canManageDependencyEndpoint,
@@ -214,9 +124,7 @@ export function TeamIssueScreen({
   externalLinksAccessToken,
   focusedCommentId,
   focusedRootCommentId,
-  initialViewMode = 'table',
   issueErrorMessage,
-  issueOutline,
   issues = [],
   isLoading = false,
   isPlanningLoading = false,
@@ -224,16 +132,10 @@ export function TeamIssueScreen({
   locale,
   onAddRelation,
   onArchiveIssue,
-  onBulkApply,
-  onBulkPreview,
-  onBulkRetry,
-  onBulkUndo,
   onCreateIssue,
-  onConfirmScheduleChange,
   onCreateScheduleDependency,
   onDeleteRelation,
   onDeleteScheduleDependency,
-  onPreviewScheduleChange,
   onRetryPlanning,
   onSelectIssue,
   onUpdateIssue,
@@ -241,37 +143,21 @@ export function TeamIssueScreen({
   planningErrorMessage,
   planningSnapshot,
   workingCalendar,
-  calendarPeriods,
   workingCalendarErrorMessage,
   onRetryWorkingCalendar,
   createIssueProjects,
   relations = [],
   resolvedConfiguration,
   selectedIssueId,
-  presentation = 'split',
   listBackLink,
+  createBackLink,
   teamId,
   teamName,
   teams,
-  taskViewToolbar,
-  taskViewDefinition,
-  taskViewPresentation,
-  onTaskViewPresentationChange,
   userInitial,
-  viewState,
-  onViewStateChange,
   workspaceMembers = emptyWorkspaceMembers,
 }: TeamIssueScreenProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
-  const [localViewMode, setLocalViewMode] = useState<IssueViewMode>(initialViewMode)
-  const [calendarMonth, setCalendarMonth] = useState(() => getCurrentTaskMonth())
-  const [localSearchQuery, setLocalSearchQuery] = useState('')
-  const [localStatusFilter, setLocalStatusFilter] = useState<string>('all')
-  const [localWorkItemTypeFilter, setLocalWorkItemTypeFilter] = useState<string>('all')
-  const [localDefinitionFilter, setLocalDefinitionFilter] = useState<WorkItemDefinitionFilter>({
-    category: 'all',
-    customFieldId: '',
-  })
   const createSessionDraftKey = createWorkItemCreateSessionDraftKey(['team', teamId])
   // A create form whose text was kept when the session ended opens again so the text comes back.
   const [isCreateOpen, setIsCreateOpen] = useState(() =>
@@ -298,9 +184,6 @@ export function TeamIssueScreen({
     createTaskViewSelectionState,
   )
   const [taskActionErrorMessage, setTaskActionErrorMessage] = useState<string>()
-  const [taskActionContextMenuState, setTaskActionContextMenuState] = useState<
-    TeamIssueActionContextMenuState
-  >()
   const [taskActionCompletion] = useState(createTaskActionCompletionBridge)
   const directStatusMoveRequestSlotRef = useRef<TaskStatusMoveRequestSlot>({
     current: undefined,
@@ -330,7 +213,6 @@ export function TeamIssueScreen({
     pendingAiSummaryIssueKeyRef.current = pending ? issueKey : undefined
     isAiSummaryOperationPendingRef.current = pending
     setPendingAiSummaryIssueKey(pending ? issueKey : undefined)
-    if (pending) setTaskActionContextMenuState(undefined)
   }, [])
 
   /** Clears a failed action's selected Team Issue without closing another Issue's dirty draft. */
@@ -367,33 +249,10 @@ export function TeamIssueScreen({
   useEffect(() => () => {
     taskActionCompletion.cancel()
   }, [taskActionCompletion])
-  const viewMode = viewState?.viewMode ?? localViewMode
-  const searchQuery = viewState?.searchQuery ?? localSearchQuery
-  const statusFilter = viewState?.statusFilter ?? localStatusFilter
-  const workItemTypeFilter = viewState?.workItemTypeFilter ?? localWorkItemTypeFilter
-  const definitionFilter = viewState?.definitionFilter ?? localDefinitionFilter
-  const currentViewState: TeamIssueViewState = {
-    definitionFilter,
-    searchQuery,
-    statusFilter,
-    workItemTypeFilter,
-    viewMode,
-  }
-
-  /** Applies one Team Issue view state locally and forwards it to the route controller. */
-  const commitViewState = (nextViewState: TeamIssueViewState) => {
-    if (isAiSummaryOperationPendingRef.current) return
-    setLocalDefinitionFilter(nextViewState.definitionFilter)
-    setLocalSearchQuery(nextViewState.searchQuery)
-    setLocalStatusFilter(nextViewState.statusFilter)
-    setLocalWorkItemTypeFilter(nextViewState.workItemTypeFilter)
-    setLocalViewMode(nextViewState.viewMode)
-    onViewStateChange?.(nextViewState)
-  }
   const activeTeam = teams.find((team) => team.id === teamId)
   const selectedIssue = issues.find((issue) => issue.id === selectedIssueId)
   // A page shows one Work Item in place of the list, so it opens only once one is asked for.
-  const isWorkItemPage = presentation === 'pages' && selectedIssueId !== undefined
+  const isWorkItemPage = selectedIssueId !== undefined
   /** Reports Team-local comment dirtiness while retaining its exact Issue owner. */
   const handleCommentDraftDirtyChange = useCallback((isDirty: boolean, issueId?: string) => {
     const reportedIssueId = issueId ?? selectedIssue?.id
@@ -407,10 +266,6 @@ export function TeamIssueScreen({
     }
     onCommentDraftDirtyChange?.(isDirty, reportedIssueId)
   }, [onCommentDraftDirtyChange, selectedIssue?.id])
-  const dependencySummaries = useMemo(
-    () => createWorkItemDependencySummaries(planningSnapshot),
-    [planningSnapshot],
-  )
 
   useEffect(() => {
     if (defaultCreateIssueOpen) {
@@ -422,32 +277,15 @@ export function TeamIssueScreen({
   }, [defaultCreateIssueOpen, defaultCreateValues])
 
   const configuration = resolvedConfiguration?.configuration
-  const workflowStatusFilterOptions = useMemo(
-    () => resolveWorkItemTypeWorkflowStatuses(configuration),
-    [configuration],
-  )
-  const workflowStatuses = useMemo(
-    () => resolveWorkItemTypeWorkflowStatuses(configuration),
-    [configuration],
-  )
-  const effectiveStatusFilter = resolveTeamIssueStatusFilter(
-    statusFilter,
-    teamId,
-    workflowStatusFilterOptions,
-  )
-  const effectiveDefinitionFilter = useMemo(() =>
-    !definitionFilter.customFieldId ||
-      configuration?.customFields.some((field) => field.id === definitionFilter.customFieldId)
-      ? definitionFilter
-      : {
-          category: definitionFilter.category,
-          customFieldId: '',
-        },
-  [configuration?.customFields, definitionFilter])
-  const personLabels = useMemo(
-    () => Object.fromEntries(workspaceMembers.map((member) => [member.email, member.name ?? member.email])),
-    [workspaceMembers],
-  )
+  // The Team this screen currently shows; cleared on unmount, so a focus retry that runs after the
+  // person left the screen or switched Team changes nothing here.
+  const shownTeamIdRef = useRef<string | undefined>(teamId)
+  useEffect(() => {
+    shownTeamIdRef.current = teamId
+    return () => {
+      shownTeamIdRef.current = undefined
+    }
+  }, [teamId])
   const selectedIssueUpdateErrorKey = selectedIssue
     ? JSON.stringify([selectedIssue.teamId, selectedIssue.id])
     : undefined
@@ -488,259 +326,20 @@ export function TeamIssueScreen({
     dismissCreateIssueEditor()
   }, [dismissCreateIssueEditor, taskActionCompletion])
 
+  // The page shows one Work Item, so keyboard commands and actions resolve against it alone.
   const visibleIssues = useMemo(
-    () => taskViewDefinition
-      ? applyTaskViewDefinitionToTasks(issues, taskViewDefinition, {
-          resolveProgressMode: () => configuration?.progressMode,
-          keywordMatcher: (issue, normalizedKeyword) => matchesTeamIssueKeyword(
-            issue,
-            normalizedKeyword,
-            activeTeam,
-            configuration,
-            locale,
-            personLabels,
-            t,
-          ),
-        })
-      : issues.filter((issue) => {
-        const matchesStatus = effectiveStatusFilter === 'all' ||
-          createWorkItemTypeWorkflowStatusKey(
-            issue.teamId,
-            issue.workItemTypeId ?? DEFAULT_WORK_ITEM_TYPE_ID,
-            resolveWorkItemWorkflowStatusId(issue),
-          ) === effectiveStatusFilter
-        const matchesWorkItemType = workItemTypeFilter === 'all' ||
-          createSearchWorkItemTypeKey(
-            issue.teamId,
-            issue.workItemTypeId ?? DEFAULT_WORK_ITEM_TYPE_ID,
-          ) === workItemTypeFilter
-        const matchesDefinition = matchesWorkItemDefinitionFilter(
-          issue,
-          configuration,
-          effectiveDefinitionFilter,
-        )
-        const normalizedQuery = searchQuery.trim().toLowerCase()
-
-        if (!matchesStatus || !matchesWorkItemType || !matchesDefinition) {
-          return false
-        }
-
-        if (!normalizedQuery) {
-          return true
-        }
-
-        return matchesTeamIssueKeyword(
-          issue,
-          normalizedQuery,
-          activeTeam,
-          configuration,
-          locale,
-          personLabels,
-          t,
-        )
-      }),
-    [
-      activeTeam,
-      configuration,
-      effectiveDefinitionFilter,
-      effectiveStatusFilter,
-      issues,
-      locale,
-      personLabels,
-      searchQuery,
-      workItemTypeFilter,
-      t,
-      taskViewDefinition,
-    ],
+    () => selectedIssue ? [selectedIssue] : [],
+    [selectedIssue],
   )
-  // Collapsed rows belong to one Team: the screen stays mounted when the person switches Team,
-  // so rows saved for the previous Team are dropped and the new Team's saved rows are read.
-  const [collapsedOutlineState, setCollapsedOutlineState] = useState(
-    () => ({ teamId, ids: readCollapsedWorkItemOutlineIds(teamId) }),
-  )
-  const collapsedOutlineIds = useMemo(
-    () => collapsedOutlineState.teamId === teamId
-      ? collapsedOutlineState.ids
-      : readCollapsedWorkItemOutlineIds(teamId),
-    [collapsedOutlineState, teamId],
-  )
-  // Latest collapsed rows, read when a move finishes so collapses made while it saved are kept.
-  const collapsedOutlineIdsRef = useRef(collapsedOutlineIds)
-  useEffect(() => {
-    collapsedOutlineIdsRef.current = collapsedOutlineIds
-  }, [collapsedOutlineIds])
-  // The Team this screen currently shows; cleared on unmount, so a move that finishes after the
-  // person left the screen or switched Team changes nothing here.
-  const shownTeamIdRef = useRef<string | undefined>(teamId)
-  useEffect(() => {
-    shownTeamIdRef.current = teamId
-    return () => {
-      shownTeamIdRef.current = undefined
-    }
-  }, [teamId])
-  const [outlineStatusMessage, setOutlineStatusMessage] = useState<string>()
-  const outlineMovePendingRef = useRef(false)
-  const issueViewPanelRef = useRef<HTMLDivElement>(null)
-  // Set when the person retries the hierarchy from the retry button, which disappears once the
-  // read succeeds; focus then moves to the loaded view instead of falling back to the page.
-  const outlineRetryFocusPendingRef = useRef(false)
-  // The table nests rows only without grouping; the Gantt chart nests them within each group.
-  const isOutlineRequested = (taskViewPresentation?.display.showOutline ?? false) && (
-    viewMode === 'gantt' || (viewMode === 'table' && !taskViewPresentation?.groupBy)
-  )
-  const outlineNodes = isOutlineRequested ? issueOutline?.nodes : undefined
-  const outlineRows = useMemo(
-    () => outlineNodes && viewMode === 'table'
-      ? createWorkItemOutlineRows(visibleIssues, outlineNodes, collapsedOutlineIds)
-      : undefined,
-    [collapsedOutlineIds, outlineNodes, viewMode, visibleIssues],
-  )
-  const hasOutlineError = Boolean(isOutlineRequested && issueOutline?.errorMessage)
-  // Whether the outline is on screen, and how many times it has been hidden. A move that
-  // finishes after the outline gave way to the flat table, such as while the hierarchy reloads,
-  // leaves focus alone instead of moving it to the flat row with the same ID. That holds even if
-  // the outline came back meanwhile, because the rows were rebuilt.
-  const outlineShownRef = useRef({ shown: false, hiddenCount: 0 })
-  useEffect(() => {
-    const shown = outlineRows !== undefined
-    if (outlineShownRef.current.shown && !shown) outlineShownRef.current.hiddenCount += 1
-    outlineShownRef.current.shown = shown
-  }, [outlineRows])
-  useEffect(() => {
-    // A retry started before the outline closed does not move focus once it is shown again.
-    if (!isOutlineRequested) outlineRetryFocusPendingRef.current = false
-  }, [isOutlineRequested])
-  useEffect(() => {
-    // Waits for the error to clear rather than for new rows: a retry that returns the same
-    // hierarchy as before the failure keeps the rows, but the retry button still goes away.
-    if (hasOutlineError || !outlineRows || !outlineRetryFocusPendingRef.current) return
-    outlineRetryFocusPendingRef.current = false
-    // Only reclaim focus the retry button lost; focus the person moved elsewhere stays put.
-    const activeElement = document.activeElement
-    if (activeElement === null || activeElement === document.body) {
-      issueViewPanelRef.current?.focus()
-    }
-  }, [hasOutlineError, outlineRows])
-
-  /** Shows or hides the rows nested under one outline row and remembers the choice. */
-  const toggleOutlineCollapsed = useCallback((issueId: string) => {
-    const next = new Set(collapsedOutlineIds)
-    if (!next.delete(issueId)) next.add(issueId)
-    writeCollapsedWorkItemOutlineIds(teamId, next)
-    setCollapsedOutlineState({ teamId, ids: next })
-  }, [collapsedOutlineIds, teamId])
-
-  const ganttOutline = useMemo<TaskGanttOutline | undefined>(() => outlineNodes && viewMode === 'gantt'
-    ? {
-        hierarchies: new Map([[teamId, outlineNodes]]),
-        collapsedKeys: new Set([...collapsedOutlineIds].map((id) => createWorkItemOutlineKey(teamId, id))),
-        onToggleCollapsed: (issue) => toggleOutlineCollapsed(issue.id),
-      }
-    : undefined, [collapsedOutlineIds, outlineNodes, teamId, toggleOutlineCollapsed, viewMode])
-  // Baselines are read only while the Gantt chart or the table's baseline column shows them.
-  const scheduleBaselineFor = useWorkItemScheduleBaselines(
-    accessToken,
-    visibleIssues,
-    viewMode === 'gantt' || (
-      viewMode === 'table' &&
-      (taskViewPresentation?.columns ?? []).some((column) => column.field === WORK_ITEM_BASELINE_END_DELAY_COLUMN)
-    ),
-  )
-  const ganttGroupBy = viewMode === 'gantt' ? taskViewPresentation?.groupBy : undefined
-  const ganttGroupDirection = taskViewPresentation?.groupDirection ?? 'asc'
-  const ganttGroup = useMemo<TaskGanttGrouping | undefined>(() => ganttGroupBy
-    ? {
-        direction: ganttGroupDirection,
-        resolve: (issue) => resolveTeamIssueGroupValue(issue, ganttGroupBy, configuration, activeTeam, t),
-      }
-    : undefined, [activeTeam, configuration, ganttGroupBy, ganttGroupDirection, t])
-  // Keyboard navigation and selection follow the rows shown: the outline order without the rows
-  // under a collapsed parent, and in the Gantt chart its groups and schedule order as well.
-  // The calendar keeps only the cards of the shown month and the unscheduled bucket.
-  const navigableIssues = useMemo(
-    () => viewMode === 'gantt'
-      ? listTaskGanttRowTasks(visibleIssues, {
-          ...(ganttOutline ? { outline: ganttOutline } : {}),
-          ...(ganttGroup ? { group: ganttGroup } : {}),
-        })
-      : viewMode === 'calendar'
-        ? listTaskCalendarMonthTasks(visibleIssues, calendarMonth)
-        : outlineRows ? outlineRows.map((row) => row.item) : visibleIssues,
-    [calendarMonth, ganttGroup, ganttOutline, outlineRows, viewMode, visibleIssues],
-  )
-  // A page keeps its Work Item open even when the hidden list's filters no longer match it, so
-  // commands on the page resolve against the shown item as well as the filtered rows.
-  const actionIssues = useMemo(
-    () => isWorkItemPage && selectedIssue && !visibleIssues.some((issue) => issue.id === selectedIssue.id)
-      ? [...visibleIssues, selectedIssue]
-      : visibleIssues,
-    [isWorkItemPage, selectedIssue, visibleIssues],
-  )
+  const actionIssues = visibleIssues
   const visibleIssueActionTargets = useMemo(
-    () => navigableIssues.map((issue) => ({
+    () => visibleIssues.map((issue) => ({
       expectedRevision: issue.revision,
       teamId: issue.teamId,
       workItemId: issue.id,
     })),
-    [navigableIssues],
+    [visibleIssues],
   )
-  const ganttConfigurationsByTeam = useMemo(
-    () => resolvedConfiguration ? { [teamId]: resolvedConfiguration } : {},
-    [resolvedConfiguration, teamId],
-  )
-  const saveOutlineMove = issueOutline?.onMove
-  /** Plans and saves one indent, outdent, or sibling move, then reports the outcome. */
-  const moveIssueInOutline = useCallback((issue: TeamIssue, direction: WorkItemHierarchyMoveDirection) => {
-    if (!outlineNodes || !saveOutlineMove || outlineMovePendingRef.current) return
-    const plan = planWorkItemHierarchyMove(outlineNodes, issue.id, direction)
-    if (!plan.ok) {
-      setOutlineStatusMessage(t(outlineMoveBlockMessageKeys[plan.reason]))
-      return
-    }
-    outlineMovePendingRef.current = true
-    setOutlineStatusMessage(undefined)
-    // Kept from the start of the move: if the view is rebuilt while the move saves, such as by
-    // a reload, focus is not handed to a row in the new view the person did not move from.
-    const viewPanel = issueViewPanelRef.current
-    const outlineHiddenCountAtStart = outlineShownRef.current.hiddenCount
-    saveOutlineMove(issue.id, {
-      parentWorkItemId: plan.parentWorkItemId,
-      hierarchyRank: plan.hierarchyRank,
-    }).then(() => {
-      // The move saved, but the screen that started it is gone or shows another Team: its
-      // collapsed rows and focus belong to that other view now.
-      if (shownTeamIdRef.current !== teamId) return
-      // Indenting under a collapsed row would hide the moved row, so the new parent opens.
-      const latestCollapsedIds = collapsedOutlineIdsRef.current
-      if (plan.parentWorkItemId !== null && latestCollapsedIds.has(plan.parentWorkItemId)) {
-        const next = new Set(latestCollapsedIds)
-        next.delete(plan.parentWorkItemId)
-        writeCollapsedWorkItemOutlineIds(teamId, next)
-        collapsedOutlineIdsRef.current = next
-        setCollapsedOutlineState({ teamId, ids: next })
-      }
-      setOutlineStatusMessage(t('issues.outline.moved').replace('{title}', resolveIssueTitle(issue, t)))
-      // Moving the row in the DOM drops focus; return it so repeated moves keep working. Focus
-      // the person moved elsewhere while the move saved stays where it is.
-      globalThis.requestAnimationFrame(() => {
-        const activeElement = document.activeElement
-        if (activeElement !== null && activeElement !== document.body) return
-        // Only the view that started the move is searched, so a row with the same ID in another
-        // Team's view never takes focus.
-        if (!viewPanel?.isConnected || shownTeamIdRef.current !== teamId) return
-        const outlineShown = outlineShownRef.current
-        if (!outlineShown.shown || outlineShown.hiddenCount !== outlineHiddenCountAtStart) return
-        viewPanel.querySelector<HTMLElement>(`[data-testid="issue-row-${CSS.escape(issue.id)}"]`)?.focus()
-      })
-    }, (error: unknown) => {
-      if (shownTeamIdRef.current !== teamId) return
-      setOutlineStatusMessage(
-        error instanceof Error && error.message ? error.message : t('issues.outline.move.failed'),
-      )
-    }).finally(() => {
-      outlineMovePendingRef.current = false
-    })
-  }, [outlineNodes, saveOutlineMove, t, teamId])
   const visibleIssueKeys = useMemo(
     () => visibleIssueActionTargets.map((target) =>
       createTaskViewItemKey(target.teamId, target.workItemId)
@@ -804,100 +403,6 @@ export function TeamIssueScreen({
     singleSelectionRequired: t('taskViews.action.singleSelectionRequired'),
     unavailable: t('taskViews.action.unavailable'),
   }), [t])
-
-  const canUseBulkOperations = viewMode === 'table' && bulkWorkspaceId !== undefined &&
-    onBulkPreview !== undefined && onBulkApply !== undefined
-  const bulkProjectOptions = useMemo(
-    () => (activeTeam?.projects ?? []).map((project) => ({ id: project.id, label: project.name })),
-    [activeTeam],
-  )
-  const selectedIssueKeySet = useMemo(
-    () => new Set(taskViewSelection.selectedKeys),
-    [taskViewSelection.selectedKeys],
-  )
-  // Like keyboard selection, "select all shown" leaves out the rows under a collapsed parent.
-  const visibleBulkItems = useMemo(
-    () => navigableIssues.map(createTeamIssueBulkSelection),
-    [navigableIssues],
-  )
-  const selectedBulkItems = useMemo(
-    () => visibleBulkItems.filter((item) => selectedIssueKeySet.has(item.selectionKey)),
-    [selectedIssueKeySet, visibleBulkItems],
-  )
-
-  /** Selects or clears one table row for a bulk operation. */
-  const changeIssueBulkSelection = useCallback((issue: TeamIssue, selected: boolean) => {
-    const key = createTaskViewItemKey(issue.teamId, issue.id)
-    setTaskViewSelection((current) => {
-      if (current.selectedKeys.includes(key) === selected) return current
-      return reduceTaskViewSelection(current, {
-        key,
-        mode: 'toggle',
-        orderedKeys: visibleIssueKeys,
-        type: 'select',
-      })
-    })
-  }, [visibleIssueKeys])
-
-  /** Selects or clears every listed row from the bulk toolbar. */
-  const changeVisibleBulkSelection = useCallback((selectionKeys: string[], selected: boolean) => {
-    setTaskViewSelection((current) => {
-      const changedKeys = new Set(selectionKeys)
-      const selectedKeys = selected
-        ? [...current.selectedKeys, ...selectionKeys.filter((key) => !current.selectedKeys.includes(key))]
-        : current.selectedKeys.filter((key) => !changedKeys.has(key))
-      return { ...current, selectedKeys }
-    })
-  }, [])
-
-  /** Clears the rows a finished bulk operation changed, keeping the failed ones selected. */
-  const handleBulkOperationComplete = useCallback((operation: BulkOperation) => {
-    setTaskViewSelection((current) => ({
-      ...current,
-      selectedKeys: clearSucceededBulkSelection(
-        [...current.selectedKeys],
-        selectedBulkItems,
-        operation,
-      ),
-    }))
-  }, [selectedBulkItems])
-
-  /**
-   * Confirms discarding an unsaved comment before a bulk archive removes its Work Item from view.
-   *
-   * @param context - Request or operation about to be dispatched.
-   * @returns Whether the mutation may run.
-   */
-  const handleBeforeBulkMutation = useCallback((context: BulkOperationMutationContext) => {
-    const action = context.request?.action ?? context.operation?.action
-    if (context.kind === 'undo' || action?.type !== 'archive' || !action.archived) return true
-    const ownerIssueId = commentDraftDirtyRef.current ? commentDraftOwnerRef.current : undefined
-    if (!ownerIssueId) return true
-    const items = context.request?.items ?? context.operation?.items ?? []
-    if (!items.some((item) => item.teamId === teamId && item.workItemId === ownerIssueId)) return true
-    if (!globalThis.window.confirm(t('collaboration.composer.discardConfirm'))) return false
-    handleCommentDraftDirtyChange(false, ownerIssueId)
-    return true
-  }, [handleCommentDraftDirtyChange, t, teamId])
-
-  /** Starts a Calendar or Gantt schedule change; the view shows its preview for confirmation. */
-  const handleRequestScheduleChange = useMemo(() => onPreviewScheduleChange && onConfirmScheduleChange && canEditIssueAction
-    ? (issue: TeamIssue, operation: WorkItemScheduleOperation) => startWorkItemListScheduleChange(
-        teamId,
-        issue,
-        operation,
-        { confirm: onConfirmScheduleChange, preview: onPreviewScheduleChange },
-        !isAiSummaryOperationPendingRef.current && canMutateTeamIssueAction(issue),
-        teamActionDisabledReasons.unavailable,
-      )
-    : undefined, [
-    canEditIssueAction,
-    canMutateTeamIssueAction,
-    onConfirmScheduleChange,
-    onPreviewScheduleChange,
-    teamActionDisabledReasons.unavailable,
-    teamId,
-  ])
 
   /** Opens one Team Issue detail and focuses an existing mutation control when requested. */
   const executeTeamIssueDetailAction = useCallback((
@@ -971,7 +476,7 @@ export function TeamIssueScreen({
     ? collaboration.toggleWatch
     : undefined
   // The page list selects nothing, so its row Watch opens the Work Item at its Watch control.
-  const opensWatchOnPage = presentation === 'pages' && selectedIssue === undefined && canOpenIssueAction
+  const opensWatchOnPage = selectedIssue === undefined && canOpenIssueAction
   const canMutateSelectedIssue = selectedIssue !== undefined &&
     canMutateTeamIssueAction(selectedIssue)
 
@@ -1231,38 +736,6 @@ export function TeamIssueScreen({
     surface: 'team',
   })
 
-  /** Routes a Team Board status selection or drop through the canonical Move registry. */
-  const handleTeamIssueStatusMove = useCallback(async (
-    issue: TeamIssue,
-    destinationWorkflowStatusId: string,
-  ): Promise<void> => {
-    if (isAiSummaryOperationPendingRef.current) return
-    const target = {
-      expectedRevision: issue.revision,
-      teamId: issue.teamId,
-      workItemId: issue.id,
-    }
-    const request = createTaskStatusMoveRequest(target, destinationWorkflowStatusId)
-    const requestSlot = directStatusMoveRequestSlotRef.current
-    requestSlot.current = request
-    setTaskActionErrorMessage(undefined)
-    setTaskViewSelection((currentSelection) => reduceTaskViewSelection(currentSelection, {
-      key: createTaskViewItemKey(issue.teamId, issue.id),
-      type: 'focus',
-    }))
-
-    try {
-      await teamActions.execute(
-        'move',
-        'click',
-        undefined,
-        createFocusedTaskViewActionSelection(target),
-      )
-    } finally {
-      clearTaskStatusMoveRequest(requestSlot, request)
-    }
-  }, [teamActions])
-
   /**
    * Routes header and Board-column Create clicks through the canonical Team registry.
    *
@@ -1455,20 +928,6 @@ export function TeamIssueScreen({
     }
   }, [clearSelectedIssueIfAllowed, t, taskActionCompletion, teamId])
 
-  const taskActionContextMenuContext = useMemo(() => {
-    if (!taskActionContextMenuState) return undefined
-    return createTaskSurfaceActionBaseContext(
-      'team',
-      teamActionScope,
-      taskActionContextMenuState.selection,
-      activeTaskViewId,
-    )
-  }, [
-    activeTaskViewId,
-    taskActionContextMenuState,
-    teamActionScope,
-  ])
-
   useEffect(() => {
     queueMicrotask(() => {
       setTaskViewSelection((currentSelection) => reduceTaskViewSelection(currentSelection, {
@@ -1478,150 +937,10 @@ export function TeamIssueScreen({
     })
   }, [visibleIssueKeys])
 
-  /**
-   * Opens one clicked Team Issue through the canonical action registry.
-   *
-   * @param issue - Visible Team Issue activated by pointer input.
-   * @returns Nothing.
-   */
-  const handleOpenIssue = useCallback((issue: TeamIssue) => {
-    if (isAiSummaryOperationPendingRef.current) return
-    if (onBeforeSelectIssue && !onBeforeSelectIssue(issue.id)) return
-    const issueKey = createTaskViewItemKey(issue.teamId, issue.id)
-    setTaskViewSelection((currentSelection) => reduceTaskViewSelection(currentSelection, {
-      key: issueKey,
-      type: 'focus',
-    }))
-    void teamActions.execute(
-      'open',
-      'click',
-      undefined,
-      createFocusedTaskViewActionSelection({
-        expectedRevision: issue.revision,
-        teamId: issue.teamId,
-        workItemId: issue.id,
-      }),
-    )
-  }, [onBeforeSelectIssue, teamActions])
-
-  /** Opens a revision-bound Team Issue menu without inheriting unrelated selection. */
-  const handleTeamIssueActionMenuOpen = useCallback<TeamIssueActionMenuOpenHandler>((
-    issue,
-    anchorPoint,
-    returnFocusElement,
-  ) => {
-    if (isAiSummaryOperationPendingRef.current) return
-    const issueKey = createTaskViewItemKey(issue.teamId, issue.id)
-    setTaskViewSelection((currentSelection) => reduceTaskViewSelection(currentSelection, {
-      key: issueKey,
-      type: 'focus',
-    }))
-    setTaskActionContextMenuState({
-      anchorPoint,
-      issue,
-      returnFocusElement,
-      selection: createFocusedTaskViewActionSelection({
-        expectedRevision: issue.revision,
-        teamId: issue.teamId,
-        workItemId: issue.id,
-      }),
-    })
-  }, [])
-
-  /** Routes one Team Issue menu activation through the canonical action registry. */
-  const handleTeamIssueActionMenuExecute = useCallback((actionId: WorkItemActionId) => {
-    if (isAiSummaryOperationPendingRef.current || !taskActionContextMenuState) return
-    void teamActions.execute(
-      actionId,
-      'context-menu',
-      undefined,
-      taskActionContextMenuState.selection,
-    )
-  }, [taskActionContextMenuState, teamActions])
-
-  const menuIssue = taskActionContextMenuState?.issue
-  const taskActionContextMenuExtraActions = useMemo(() => onCreateIssue && menuIssue
-    ? [{
-        id: 'duplicate',
-        label: t('issues.duplicate.menuAction'),
-        onSelect: () => handleDuplicateIssue(menuIssue),
-      }]
-    : [], [handleDuplicateIssue, menuIssue, onCreateIssue, t])
-
-  useEffect(() => {
-    /**
-     * Routes Team navigation and action shortcuts through shared reducers and registry policy.
-     *
-     * @param event - Document keydown event to normalize and route.
-     * @returns Nothing.
-     */
-    const handleTeamKeyboard = (event: KeyboardEvent) => {
-      if (isAiSummaryOperationPendingRef.current) return
-      const input = createTaskSurfaceKeyboardInput(
-        event,
-        isCreateOpen || Boolean(taskActionContextMenuState),
-      )
-      // A move applies to the row chosen in the table, so it needs the key press to come from the
-      // table or from the page itself after J/K; focus on another control leaves the row alone.
-      const target = event.target
-      const isOutlineKeyTarget = target === document.body ||
-        (target instanceof Node && issueViewPanelRef.current?.contains(target) === true)
-      const outlineDirection = outlineRows && isOutlineKeyTarget && !input.isEditableTarget && !input.isModalOpen
-        ? readWorkItemHierarchyMoveShortcut(event)
-        : undefined
-      const outlineIssue = outlineDirection
-        ? outlineRows?.find((row) =>
-            createTaskViewItemKey(row.item.teamId, row.item.id) === taskViewSelection.focusedKey
-          )?.item
-        : undefined
-      if (outlineDirection && outlineIssue) {
-        event.preventDefault()
-        moveIssueInOutline(outlineIssue, outlineDirection)
-        return
-      }
-      const selectionAction = createTaskViewSelectionKeyboardAction(
-        input,
-        taskViewSelection,
-        visibleIssueKeys,
-      )
-      if (selectionAction) {
-        event.preventDefault()
-        taskActionCompletion.cancel()
-        setTaskActionErrorMessage(undefined)
-        setTaskViewSelection(reduceTaskViewSelection(taskViewSelection, selectionAction))
-        return
-      }
-
-      const definition = teamActions.resolveShortcut(input)
-      if (!definition) return
-      event.preventDefault()
-      void teamActions.execute(
-        definition.id,
-        'keyboard',
-        definition.shortcut
-          ? formatTaskSurfaceKeyboardShortcut(definition.shortcut)
-          : undefined,
-      )
-    }
-
-    // A Work Item page hides the list, so list shortcuts would act on rows nobody can see.
-    if (isWorkItemPage) return undefined
-    document.addEventListener('keydown', handleTeamKeyboard)
-    return () => document.removeEventListener('keydown', handleTeamKeyboard)
-  }, [
-    isCreateOpen,
-    isWorkItemPage,
-    moveIssueInOutline,
-    outlineRows,
-    taskActionContextMenuState,
-    taskActionCompletion,
-    taskViewSelection,
-    teamActions,
-    visibleIssueKeys,
-  ])
-
+  // While the create form is open, going back leaves the form open on its own, as the list used to.
+  const pageBackLink = isCreateOpen && createBackLink ? createBackLink : listBackLink
   // A pending AI operation fences navigation away from its Work Item, and the back link is one way out.
-  const fencedListBackLink = listBackLink ? (
+  const fencedListBackLink = pageBackLink ? (
     <span
       aria-disabled={isAiSummaryOperationPending || undefined}
       className="contents"
@@ -1629,9 +948,9 @@ export function TeamIssueScreen({
         if (isAiSummaryOperationPendingRef.current) event.preventDefault()
       }}
     >
-      {listBackLink}
+      {pageBackLink}
     </span>
-  ) : listBackLink
+  ) : pageBackLink
 
   /**
    * Renders the calendar and planning read failures, which the create form and the schedule editors
@@ -1845,6 +1164,12 @@ export function TeamIssueScreen({
     />
   )
 
+  // Without a Work Item or the create form there is nothing to show here: the Team's Work Items
+  // are listed on its tasks screen.
+  if (selectedIssueId === undefined && !isCreateOpen) {
+    return <Navigate replace to={createTeamViewPath(teamId, 'tasks')} />
+  }
+
   return (
     <>
         {isWorkItemPage ? null : (
@@ -1886,11 +1211,11 @@ export function TeamIssueScreen({
         </header>
         )}
 
-        {presentation === 'pages' && !isLoading ? (
-          // One mount point for the list and the page keeps an unsaved create draft across both.
+        {isLoading ? null : (
+          // One mount point for the create form, also under a page, keeps an unsaved draft across both.
           // It waits for the configuration, because the form picks its first Work Item Type when it mounts.
           <div className="px-[clamp(16px,3vw,34px)] pt-5 empty:hidden">{renderCreatePanel()}</div>
-        ) : null}
+        )}
         {isLoading ? (
           <div className="grid min-h-0 flex-1 place-items-center px-6 text-sm font-medium text-[var(--workbench-muted)]">
             {t('issues.loading')}
@@ -1931,247 +1256,6 @@ export function TeamIssueScreen({
             <div className="px-[clamp(16px,3vw,34px)] empty:hidden">{renderScheduleAlerts()}</div>
             {selectedIssue || !issueErrorMessage ? renderIssueDetail('page') : null}
           </div>
-        ) : null}
-        {isLoading ? null : (
-          // The list stays mounted under a page, so its bulk operation result and Undo survive a look at one item.
-          <div className="min-h-0 flex-1" hidden={isWorkItemPage}>
-            <div className={presentation === 'pages'
-              ? 'grid min-h-full grid-cols-1'
-              : 'grid min-h-full grid-cols-[minmax(0,1fr)_minmax(360px,440px)] gap-0 max-[1080px]:grid-cols-1'}
-            >
-              <section className="min-w-0 px-[clamp(20px,3vw,34px)] py-5">
-                {configurationErrorMessage ? (
-                  <p
-                    className="mb-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
-                    role="alert"
-                  >
-                    {configurationErrorMessage}
-                  </p>
-                ) : null}
-                {presentation === 'pages' ? null : renderCreatePanel()}
-                {taskViewToolbar}
-                <IssueToolbar
-                  onSearchQueryChange={(nextSearchQuery) => commitViewState({
-                    ...currentViewState,
-                    searchQuery: nextSearchQuery,
-                  })}
-                  onStatusFilterChange={(nextStatusFilter) => commitViewState({
-                    ...currentViewState,
-                    statusFilter: nextStatusFilter,
-                  })}
-                  onWorkItemTypeFilterChange={(nextWorkItemTypeFilter) => commitViewState({
-                    ...currentViewState,
-                    workItemTypeFilter: nextWorkItemTypeFilter,
-                  })}
-                  onViewModeChange={(nextViewMode) => commitViewState({
-                    ...currentViewState,
-                    viewMode: nextViewMode,
-                  })}
-                  searchQuery={searchQuery}
-                  statusFilter={effectiveStatusFilter}
-                  teamId={teamId}
-                  t={t}
-                  viewMode={viewMode}
-                  workItemTypeFilter={workItemTypeFilter}
-                  workItemTypes={resolveWorkItemTypes(configuration)}
-                  workflowStatuses={workflowStatusFilterOptions}
-                />
-                <div className="workbench-toolbar mt-3 px-3 py-2">
-                  <WorkItemDefinitionFilters
-                    configuration={configuration}
-                    idPrefix="team-issues"
-                    locale={locale}
-                    onChange={(nextDefinitionFilter) => commitViewState({
-                      ...currentViewState,
-                      definitionFilter: nextDefinitionFilter,
-                    })}
-                    personOptions={resolveWorkItemPersonOptions(workspaceMembers)}
-                    value={effectiveDefinitionFilter}
-                  />
-                </div>
-                {issueErrorMessage ? (
-                  <p className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700">
-                    {issueErrorMessage}
-                  </p>
-                ) : null}
-                {isWorkItemPage ? null : renderScheduleAlerts()}
-                {taskActionErrorMessage && !isWorkItemPage ? (
-                  <p
-                    className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
-                    role="alert"
-                  >
-                    {taskActionErrorMessage}
-                  </p>
-                ) : null}
-                {isOutlineRequested && issueOutline?.isLoading && !hasOutlineError ? (
-                  <p
-                    className="mt-5 text-sm font-semibold text-[var(--workbench-muted)]"
-                    data-testid="team-issue-outline-loading"
-                    role="status"
-                  >
-                    {t('issues.outline.loading')}
-                  </p>
-                ) : null}
-                {hasOutlineError && issueOutline?.errorMessage ? (
-                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3" data-testid="team-issue-outline-unavailable">
-                    <p className="text-sm font-semibold text-fg-amber-800" role="alert">{issueOutline.errorMessage}</p>
-                    {issueOutline.onRetry ? (
-                      <button
-                        aria-busy={issueOutline.isRetrying ? true : undefined}
-                        // aria-disabled rather than disabled keeps focus on the button while the
-                        // read runs, so a failed retry leaves the person where they were.
-                        aria-disabled={issueOutline.isRetrying ? true : undefined}
-                        className="workbench-button-secondary min-h-9 px-3 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
-                        onClick={(event) => {
-                          if (issueOutline.isRetrying) return
-                          outlineRetryFocusPendingRef.current = document.activeElement === event.currentTarget
-                          issueOutline.onRetry?.()
-                        }}
-                        type="button"
-                      >
-                        {issueOutline.isRetrying ? t('issues.outline.retrying') : t('issues.outline.retry')}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-                {outlineRows ? (
-                  <p
-                    className={outlineStatusMessage
-                      ? 'mt-5 text-sm font-semibold text-[var(--workbench-muted)]'
-                      : 'sr-only'}
-                    data-testid="team-issue-outline-status"
-                    role="status"
-                  >
-                    {outlineStatusMessage}
-                  </p>
-                ) : null}
-                <div
-                  aria-label={t(`issues.view.${viewMode}`)}
-                  id={issueViewPanelId}
-                  ref={issueViewPanelRef}
-                  role="region"
-                  tabIndex={-1}
-                >
-                  {canUseBulkOperations ? (
-                    <BulkOperationToolbar
-                      key={teamId}
-                      onApply={onBulkApply}
-                      onBeforeMutation={handleBeforeBulkMutation}
-                      onOperationComplete={handleBulkOperationComplete}
-                      onPreview={onBulkPreview}
-                      onRetry={onBulkRetry}
-                      onUndo={onBulkUndo}
-                      onVisibleSelectionChange={changeVisibleBulkSelection}
-                      projectOptions={bulkProjectOptions}
-                      readOnly={isAiSummaryOperationPending}
-                      selectedItems={selectedBulkItems}
-                      t={t}
-                      visibleItems={visibleBulkItems}
-                      workspaceId={bulkWorkspaceId}
-                    />
-                  ) : null}
-                  {viewMode === 'table' ? (
-                    <IssueTable
-                      activeTeam={activeTeam}
-                      configuration={configuration}
-                      dependencySummaries={dependencySummaries}
-                      focusedIssueKey={taskViewSelection.focusedKey}
-                      isAiOperationPending={isAiSummaryOperationPending}
-                      issues={visibleIssues}
-                      presentation={taskViewPresentation}
-                      locale={locale}
-                      onIssueActionMenuOpen={handleTeamIssueActionMenuOpen}
-                      onIssueSelectionChange={canUseBulkOperations ? changeIssueBulkSelection : undefined}
-                      onOpenIssue={canOpenIssueAction ? handleOpenIssue : undefined}
-                      scheduleBaselineFor={scheduleBaselineFor}
-                      outline={outlineRows
-                        ? {
-                            rows: outlineRows,
-                            onToggleCollapsed: toggleOutlineCollapsed,
-                            ...(saveOutlineMove ? { onMove: moveIssueInOutline } : {}),
-                          }
-                        : undefined}
-                      selectedIssueKeys={taskViewSelection.selectedKeys}
-                      selectedIssueId={selectedIssueId}
-                      t={t}
-                      workspaceMembers={workspaceMembers}
-                    />
-                  ) : viewMode === 'calendar' ? (
-                    <TaskCalendarView
-                      calendarPeriods={calendarPeriods}
-                      configuration={configuration}
-                      configurationsByTeam={ganttConfigurationsByTeam}
-                      month={calendarMonth}
-                      monthNote="shown-month"
-                      onMonthChange={setCalendarMonth}
-                      onRequestScheduleChange={handleRequestScheduleChange}
-                      onSelectTask={canOpenIssueAction ? handleOpenIssue : undefined}
-                      t={t}
-                      tasks={visibleIssues}
-                      workingCalendar={workingCalendar}
-                    />
-                  ) : viewMode === 'gantt' ? (
-                    <TaskGanttView
-                      configuration={configuration}
-                      configurationsByTeam={ganttConfigurationsByTeam}
-                      group={ganttGroup}
-                      onRequestScheduleChange={handleRequestScheduleChange}
-                      onSelectTask={canOpenIssueAction ? handleOpenIssue : undefined}
-                      outline={ganttOutline}
-                      planningSnapshot={planningSnapshot}
-                      scheduleBaselineFor={scheduleBaselineFor}
-                      t={t}
-                      tasks={visibleIssues}
-                      workingCalendar={workingCalendar}
-                      calendarPeriods={calendarPeriods}
-                      {...createTaskGanttDisplayBinding(
-                        taskViewPresentation,
-                        onTaskViewPresentationChange,
-                      )}
-                    />
-                  ) : (
-                    <IssueBoard
-                      activeTeam={activeTeam}
-                      configuration={configuration}
-                      dependencySummaries={dependencySummaries}
-                      focusedIssueKey={taskViewSelection.focusedKey}
-                      isAiOperationPending={isAiSummaryOperationPending}
-                      issues={visibleIssues}
-                      presentation={taskViewPresentation}
-                      locale={locale}
-                      canMoveIssueStatus={canMoveTeamIssueAction}
-                      onCreateIssueOpen={onCreateIssue ? handleTeamCreateClick : undefined}
-                      onIssueActionMenuOpen={handleTeamIssueActionMenuOpen}
-                      onMoveIssueStatus={canEditIssueAction
-                        ? handleTeamIssueStatusMove
-                        : undefined}
-                      onOpenIssue={canOpenIssueAction ? handleOpenIssue : undefined}
-                      selectedIssueKeys={taskViewSelection.selectedKeys}
-                      selectedIssueId={selectedIssueId}
-                      t={t}
-                      workflowStatuses={workflowStatuses}
-                      workspaceMembers={workspaceMembers}
-                    />
-                  )}
-                </div>
-              </section>
-              {presentation === 'pages' ? null : renderIssueDetail('pane')}
-            </div>
-          </div>
-        )}
-        {taskActionContextMenuState && taskActionContextMenuContext ? (
-          <TaskActionContextMenu
-            anchorPoint={taskActionContextMenuState.anchorPoint}
-            context={taskActionContextMenuContext}
-            labels={teamActionLabels}
-            menuLabel={t('tasks.action.more')}
-            onClose={() => setTaskActionContextMenuState(undefined)}
-            extraActions={taskActionContextMenuExtraActions}
-            onExecute={handleTeamIssueActionMenuExecute}
-            registry={teamActions.registry}
-            returnFocusElement={taskActionContextMenuState.returnFocusElement}
-            testId="team-issue-action-context-menu"
-          />
         ) : null}
     </>
   )
@@ -2221,20 +1305,4 @@ function focusTeamIssueDetailControl(
     }
     if (performance.now() < deadline) focusTeamIssueDetailControl(selector, isTargetShown, deadline, request)
   })
-}
-
-/**
- * Builds the bulk-operation snapshot of one Team Work Item, keyed like the table selection.
- *
- * @param issue - Work Item at the revision the table shows.
- * @returns Revision-bound selection item.
- */
-function createTeamIssueBulkSelection(issue: TeamIssue): BulkOperationSelection {
-  return {
-    expectedRevision: issue.revision,
-    label: issue.title,
-    selectionKey: createTaskViewItemKey(issue.teamId, issue.id),
-    teamId: issue.teamId,
-    workItemId: issue.id,
-  }
 }

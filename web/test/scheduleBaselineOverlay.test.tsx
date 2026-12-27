@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { CanonicalWorkItem, WorkItemSchedule } from '@mukuroji/contracts'
 import { teamIssueFixtures } from '../src/issues/fixtures'
-import { IssueTable } from '../src/issues/ui/TeamIssueTable'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { TaskGanttView } from '../src/tasks/ui/TaskGanttView'
 import { TaskTableView } from '../src/tasks/ui/TaskTableView'
@@ -119,41 +118,6 @@ describe('schedule baseline overlay', () => {
     )
     expect(html).not.toContain('task-gantt-baseline')
     expect(html).toContain('height:124px')
-  })
-
-  test('measures a completed Work Item by its actual end in the Team table column', () => {
-    const html = renderToStaticMarkup(
-      <IssueTable
-        configuration={teamWorkItemConfigurationFixture}
-        dependencySummaries={{}}
-        isAiOperationPending={false}
-        issues={[
-          createItem('late'),
-          createItem('done', { id: 'late', key: 'DONE', statusCategory: 'completed', actualEndDate: '2026-12-04' }),
-          createItem('new'),
-        ]}
-        locale="ja"
-        presentation={{
-          columns: [{ field: 'title' }, { field: WORK_ITEM_BASELINE_END_DELAY_COLUMN }],
-          display: {
-            showArchived: false,
-            showAssigneeAvatars: false,
-            showCompleted: true,
-            showEmptyGroups: false,
-            showSubtasks: true,
-            wrapTitles: false,
-          },
-        }}
-        scheduleBaselineFor={lookup}
-        selectedIssueKeys={[]}
-        t={t}
-        workspaceMembers={[]}
-      />,
-    )
-    expect(html).toContain('ベースライン比の遅れ')
-    expect(html).toContain('3 日遅れ')
-    expect(html).toContain('1 日前倒し')
-    expect(html).toMatch(/data-testid="team-issue-baseline-delay-new"[^>]*>—</)
   })
 
   test('shows the baseline delay column in the Project WBS table', () => {

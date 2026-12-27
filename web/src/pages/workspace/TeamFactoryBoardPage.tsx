@@ -9,7 +9,7 @@ import { useFactoryAnalytics, useFactoryBoardReports, useTeamAgentRunBoardPages 
 import { FactoryAnalyticsSummary, type ComparisonField } from '../../features/factory-board/ui/FactoryAnalyticsSummary'
 import { FactoryBoard } from '../../features/factory-board/ui/FactoryBoard'
 import { createFactoryAnalyticsLabels, createFactoryBoardLabels } from '../../features/factory-board/ui/factoryBoardLabels'
-import { createTeamIssuesPath, createTeamRunHistoryPath } from '../../shared/routing/paths'
+import { createTeamIssuesPath, createTeamRunHistoryPath, createTeamViewPath } from '../../shared/routing/paths'
 import { useWorkItemConfiguration } from '../../work-items/queries/useWorkItemConfigurations'
 import { SoftwareFactoryGate } from '../../workspace/ui/SoftwareFactoryGate'
 import { useWorkspaceWorkPhases } from '../../workspace/queries/useWorkspaceWorkPhases'
@@ -28,7 +28,7 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
 export function TeamFactoryBoardPage() {
   const teamId = useParams().teamId
   return (
-    <SoftwareFactoryGate fallbackPath={teamId ? createTeamIssuesPath(teamId) : '/'}>
+    <SoftwareFactoryGate fallbackPath={teamId ? createTeamViewPath(teamId, 'tasks') : '/'}>
       <TeamFactoryBoardContent key={teamId} teamId={teamId} />
     </SoftwareFactoryGate>
   )

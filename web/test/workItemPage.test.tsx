@@ -105,7 +105,6 @@ describe('Work Item page', () => {
         listBackLink={<a href="/teams/core-team/issues">一覧に戻る</a>}
         locale="ja"
         onCreateIssue={async () => undefined}
-        presentation="pages"
         resolvedConfiguration={{ configuration: teamWorkItemConfigurationFixture }}
         {...(selectedIssueId ? { selectedIssueId } : {})}
         teamId="core-team"
@@ -116,15 +115,15 @@ describe('Work Item page', () => {
 
     const page = renderScreen(teamIssue.id)
     expect(page).toContain('data-testid="work-item-page-aside"')
-    // The list stays mounted but hidden under the page, keeping its bulk operation state.
-    expect(page).toMatch(new RegExp(`<div class="min-h-0 flex-1" hidden="">[\\s\\S]*data-testid="issue-row-${teamIssue.id}"`))
+    expect(page).not.toContain('data-testid="issue-row-')
     expect(page).not.toContain('data-testid="team-issues-heading"')
     // A duplicate asked for on the page opens the create form there, not on the hidden list.
     expect(page).toContain('data-testid="create-issue-form"')
 
-    const list = renderScreen()
-    expect(list).toContain(`data-testid="issue-row-${teamIssue.id}"`)
-    expect(list).not.toContain('data-testid="team-issue-detail-pane"')
+    // Without a Work Item the screen shows the create form alone; the list is on the tasks screen.
+    const createOnly = renderScreen()
+    expect(createOnly).toContain('data-testid="create-issue-form"')
+    expect(createOnly).not.toContain('data-testid="team-issue-detail-pane"')
   })
 
   test('reports a failed list read on the page instead of calling the Work Item missing', () => {
@@ -134,7 +133,6 @@ describe('Work Item page', () => {
         issues={[]}
         listBackLink={<a href="/teams/core-team/issues">一覧に戻る</a>}
         locale="ja"
-        presentation="pages"
         resolvedConfiguration={{ configuration: teamWorkItemConfigurationFixture }}
         selectedIssueId="wireframe"
         teamId="core-team"

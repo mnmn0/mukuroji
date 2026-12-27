@@ -7,6 +7,8 @@ import type {
   WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref } from 'react'
+import type { WorkItemHierarchyMoveDirection } from '../../../work-items/model/workItemHierarchy'
+import type { PlanHierarchyMove } from '../mutations/usePlanHierarchyMove'
 import {
   createBulkItemIdentity,
   updateBulkItemSelection,
@@ -141,6 +143,11 @@ export type PlanViewProps = {
    * it the lines have no checkbox.
    */
   bulkEdit?: PlanBulkEdit
+  /**
+   * Moves lines in their Team's WBS with Alt+Shift and the arrow keys; without it the WBS can only
+   * be read. Lines move only where the plan keeps the WBS order, so not across Teams.
+   */
+  hierarchyMove?: PlanHierarchyMove
   /** Whether the plan is drawn on a timeline or on a month calendar; the timeline when omitted. */
   layout?: PlanLayout
   /** Switches the layout; without it the layout switch is hidden. */
@@ -221,6 +228,7 @@ export function PlanView({
   describeWorkItem,
   scheduleChange,
   bulkEdit,
+  hierarchyMove,
   layout = 'timeline',
   onLayoutChange,
   weekStartDay = 1,
@@ -240,6 +248,29 @@ export function PlanView({
 }: PlanViewProps) {
   const projectSelectId = useId()
   const rowsRef = useRef<HTMLUListElement>(null)
+  // Across Teams the lines are ordered by date, not by WBS, so a move there would not show.
+  const movesInHierarchy = Boolean(hierarchyMove) && scope.kind !== 'mine'
+  /**
+   * Moves one line in its Team's WBS and, once the plan is read again, gives the focus back to the
+   * line where it moved to, so the next move can follow; focus the person put elsewhere stays.
+   *
+   * @param row - Line to move.
+   * @param direction - Indent, outdent, or a move among its siblings.
+   */
+  const moveInHierarchy = (row: PlanRow, direction: WorkItemHierarchyMoveDirection) => {
+    if (!hierarchyMove) return
+    const rowsElement = rowsRef.current
+    const key = createPlanRowDependencyKey(row)
+    void hierarchyMove.move(row.workItem, direction).then((moved) => {
+      if (!moved) return
+      globalThis.requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active !== null && active !== document.body) return
+        if (!rowsElement?.isConnected) return
+        rowsElement.querySelector<HTMLElement>(`[data-plan-dependency-key="${CSS.escape(key)}"] [data-testid="plan-row-open"]`)?.focus()
+      })
+    })
+  }
   const dependencySnapshot = dependencies?.snapshot
   const dependencySummaries = useMemo(() => createWorkItemDependencySummaries(dependencySnapshot), [dependencySnapshot])
   const dependencyArrows = useMemo(() => listPlanDependencyArrows(dependencySnapshot, plan.rows), [dependencySnapshot, plan.rows])
@@ -680,6 +711,12 @@ export function PlanView({
           style={scaledTimeline ? createPlanTrackStyle(scaledTimeline.width) : undefined}
         >
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
+          {movesInHierarchy ? (
+            <div className="grid gap-1 px-3 py-2 text-app-meta text-[var(--workbench-muted)]" data-print-hidden="">
+              <p data-testid="plan-hierarchy-move-hint">{t('issues.outline.moveHint')}</p>
+              <p aria-live="polite" data-testid="plan-hierarchy-move-status" role="status">{hierarchyMove?.message ?? ''}</p>
+            </div>
+          ) : null}
           <div
             aria-hidden="true"
             className={`grid min-w-[52rem] grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_var(--plan-track,minmax(14rem,3fr))] print:grid-cols-[4.5rem_minmax(12rem,2fr)_8rem_9.5rem_minmax(14rem,3fr)] items-end gap-x-3 border-b border-[var(--workbench-border)] py-2 pe-3 text-xs font-semibold text-[var(--workbench-muted)] max-[980px]:hidden ${bulkSelectable ? 'ps-14 print:ps-3' : 'ps-3'}`}
@@ -723,6 +760,7 @@ export function PlanView({
                     nonWorkingDates={nonWorkingDates}
                     {...(progressPoints && timeline ? { progressPoint: placePlanProgressPoint(progressPoints.get(createPlanRowDependencyKey(row)) ?? {}, today, timeline) } : {})}
                     onOpen={() => onOpenWorkItem(row.workItem)}
+                    {...(movesInHierarchy && writable && row.wbsNumber ? { onMoveInHierarchy: (direction: WorkItemHierarchyMoveDirection) => moveInHierarchy(row, direction) } : {})}
                     readOnly={!writable}
                     row={row}
                     t={t}
@@ -984,6 +1022,14 @@ function scheduleRange(schedule: CanonicalWorkItem['schedule']): PlanDateRange |
   return { startDate: startDate && startDate <= endDate ? startDate : endDate, endDate }
 }
 
+/** Direction each arrow key moves a line in the WBS, with Alt+Shift held. */
+const hierarchyMoveKeys: Partial<Record<string, WorkItemHierarchyMoveDirection>> = {
+  ArrowRight: 'indent',
+  ArrowLeft: 'outdent',
+  ArrowUp: 'up',
+  ArrowDown: 'down',
+}
+
 /** Props of {@link PlanLine}. */
 type PlanLineProps = {
   /** Plan line to draw. */
@@ -996,6 +1042,8 @@ type PlanLineProps = {
   today: string
   /** Opens the Work Item. */
   onOpen: () => void
+  /** Moves the line in its Team's WBS, when the viewer may change it there. */
+  onMoveInHierarchy?: (direction: WorkItemHierarchyMoveDirection) => void
   /** Bar editing of the line, when its schedule can be changed. */
   edit?: PlanBarEdit
   /** Marks a line the viewer may only read, as the list reported it. */
@@ -1018,7 +1066,7 @@ type PlanLineProps = {
  * @param props - Line, timeline range, and callbacks.
  * @returns The WBS number, title, assignee, dates, and the timeline bars.
  */
-function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, dependencySummary, compact = false, nonWorkingDates = [], progressPoint, t }: PlanLineProps) {
+function PlanLine({ row, timeline, context, today, onOpen, onMoveInHierarchy, edit, readOnly = false, dependencySummary, compact = false, nonWorkingDates = [], progressPoint, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
   // While a bar is being changed, the dates follow it, even past the edge of the timeline.
@@ -1041,6 +1089,15 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
       className="col-span-4 grid grid-cols-subgrid items-center text-left max-[980px]:col-span-1 max-[980px]:grid-cols-[minmax(0,1fr)] max-[980px]:gap-y-1"
       data-testid="plan-row-open"
       onClick={onOpen}
+      {...(onMoveInHierarchy ? {
+        onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+          if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey) return
+          const direction = hierarchyMoveKeys[event.key]
+          if (!direction) return
+          event.preventDefault()
+          onMoveInHierarchy(direction)
+        },
+      } : {})}
       type="button"
     >
       <span className="font-mono text-xs text-[var(--workbench-muted)] max-[980px]:hidden">{row.wbsNumber ?? ''}</span>

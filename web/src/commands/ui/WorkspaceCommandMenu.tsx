@@ -743,8 +743,22 @@ function HighlightedCommandField({
   ) : <span key={`${fragment.text}-${index}`}>{fragment.text}</span>)
 }
 
+/**
+ * Builds the URL that opens the create form from the screen being shown, if it lists Work Items.
+ * A Team's tasks open the Team's create form, starting in the Project the tasks show.
+ *
+ * @param currentLocation - Path and query of the screen being shown.
+ * @returns The create form's URL, or undefined where the screen lists no Work Items.
+ */
 function createQuickCreatePath(currentLocation: string) {
   const url = new URL(currentLocation, 'http://localhost')
+  const teamTasks = /^\/teams\/([^/]+)\/tasks$/.exec(url.pathname)
+  if (teamTasks?.[1]) {
+    const query = new URLSearchParams({ create: '1' })
+    const projectId = url.searchParams.get('scope') === 'project' ? url.searchParams.get('projectId') : null
+    if (projectId) query.set('projectId', projectId)
+    return `/teams/${teamTasks[1]}/issues?${query.toString()}`
+  }
   const isWorkItemView = /^\/projects\/[^/]+\/plan$/.test(url.pathname) || /^\/teams\/[^/]+\/issues$/.test(url.pathname)
 
   if (!isWorkItemView) {

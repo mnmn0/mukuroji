@@ -854,6 +854,112 @@ test('Issue #866: selects lines and changes their priority together after a prev
   await expect(page.getByTestId('bulk-operation-toolbar')).toBeHidden()
 })
 
+test('Issue #866: lists the Team\'s archived Work Items under the plan and restores one', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = structuredClone(workItems)
+  const listQueries = await mockWorkspace(page, served)
+  const [source] = served
+  if (!source) throw new Error('Expected a Work Item fixture.')
+  // The views grant the Team itself, so the archived Work Item is one in no Project.
+  const unassigned = structuredClone(source)
+  delete unassigned.assignedProjectId
+  let archived: CanonicalWorkItem | undefined = { ...unassigned, id: 'old-research', title: 'Old research', archivedAt: '2026-12-01T00:00:00.000Z' }
+  const archiveActions: unknown[] = []
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) => route.fulfill({
+    json: { issues: archived ? [archived] : [] },
+  }))
+  await page.route(/\/api\/bulk-operations\/preview$/u, (route) => {
+    const body: unknown = route.request().postDataJSON()
+    if (typeof body === 'object' && body !== null && 'action' in body) archiveActions.push(body.action)
+    return route.fulfill({ json: {
+      action: { type: 'archive', archived: false },
+      canApply: true,
+      items: [{ expectedRevision: source.revision, retryable: false, status: 'ready', teamId: 'core-team', undoable: false, workItemId: 'old-research' }],
+      operationToken: 'restore-preview',
+    } })
+  })
+  await page.route(/\/api\/bulk-operations$/u, (route) => {
+    archived = undefined
+    return route.fulfill({ json: {
+      action: { type: 'archive', archived: false },
+      actorMemberKey: 'demo@example.com',
+      createdAt: '2026-12-03T01:00:00.000Z',
+      id: 'restore-operation',
+      items: [{ expectedRevision: source.revision, resultingRevision: source.revision + 1, retryable: false, status: 'succeeded', teamId: 'core-team', undoable: false, workItemId: 'old-research' }],
+      revision: 1,
+      schemaVersion: AUTOMATION_SCHEMA_VERSION,
+      status: 'succeeded',
+      updatedAt: '2026-12-03T01:00:01.000Z',
+      workspaceId: 'workspace-demo',
+    } })
+  })
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-rows').locator('li')).toHaveCount(3)
+
+  // Archived Work Items leave the plan, so the Team's are listed under it.
+  const panel = page.getByTestId('archived-work-items')
+  await panel.getByText('アーカイブ済み Work Item', { exact: true }).click()
+  const item = panel.getByTestId('archived-work-item-old-research')
+  await expect(item).toContainText('Old research')
+  const reads = listQueries.length
+  await item.getByRole('button', { name: /^復元/u }).click()
+  await expect(item).toHaveCount(0)
+  expect(archiveActions).toEqual([{ type: 'archive', archived: false }])
+  // The restored Work Item comes back to the plan, so the plan is read again.
+  await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
+
+  // Across Teams there is no single list to restore from.
+  await page.getByTestId('plan-scope-mine').click()
+  await expect(panel).toHaveCount(0)
+})
+
+test('Issue #866: moves a line in the Team WBS with Alt+Shift and the arrow keys', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  const moves: { workItemId: string; body: unknown }[] = []
+  let answer: 'ok' | 'conflict' = 'ok'
+  await page.route(/\/api\/teams\/core-team\/issues\/([^/]+)\/parent$/u, (route) => {
+    const workItemId = /\/issues\/([^/]+)\/parent$/u.exec(new URL(route.request().url()).pathname)?.[1] ?? ''
+    moves.push({ workItemId, body: route.request().postDataJSON() })
+    if (answer === 'conflict') {
+      return route.fulfill({ status: 409, json: { code: 'WorkItemRelationGraphConflict', message: 'The hierarchy changed.' } })
+    }
+    return route.fulfill({ json: { previousParentWorkItemId: 'design', parentWorkItemId: null, graphRevision: 2 } })
+  })
+  await page.goto('/teams/core-team/tasks')
+  const rows = page.getByTestId('plan-rows').locator('li')
+  await expect(rows).toHaveCount(3)
+  await expect(page.getByTestId('plan-hierarchy-move-hint')).toBeVisible()
+  const status = page.getByTestId('plan-hierarchy-move-status')
+
+  // A top-level line has no level above it, so nothing is sent.
+  await rows.filter({ hasText: 'Design the plan screen' }).getByTestId('plan-row-open').focus()
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await expect(status).toHaveText('最上位の Work Item は 1 つ上の階層に移せません。')
+  expect(moves).toHaveLength(0)
+
+  // The child moves up a level, against the revision the hierarchy was read at, and the plan is read again.
+  const build = rows.filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-open')
+  await build.focus()
+  const reads = listQueries.length
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await expect(status).toHaveText('「Build the plan screen」を移動しました。')
+  expect(moves).toEqual([{ workItemId: 'build', body: expect.objectContaining({ parentWorkItemId: null, expectedGraphRevision: 1 }) }])
+  await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
+  await expect(build).toBeFocused()
+
+  // A hierarchy someone else changed is refused, not overwritten.
+  answer = 'conflict'
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await expect(status).not.toHaveText('「Build the plan screen」を移動しました。')
+  await expect(status).not.toHaveText('')
+  expect(moves).toHaveLength(2)
+
+  // Across Teams the lines follow the dates, so they cannot be moved in a WBS.
+  await page.getByTestId('plan-scope-mine').click()
+  await expect(page.getByTestId('plan-hierarchy-move-hint')).toHaveCount(0)
+})
+
 test('Issue #866: sends a bulk apply again when its answer was lost, whatever is selected now', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   const served = structuredClone(workItems)

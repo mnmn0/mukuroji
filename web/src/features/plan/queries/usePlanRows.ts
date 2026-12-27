@@ -1,5 +1,5 @@
 import type { CanonicalWorkItem, ProjectRaidEntry, WorkspaceWorkItemListFilter } from '@mukuroji/contracts'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import useSWR from 'swr'
 import { useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
 import { getProjectRaidLog } from '../../../projects/api/raidLog'
@@ -12,7 +12,7 @@ import {
 } from '../../../work-items/model/workItemScheduleBaselines'
 import { useTeamWorkItemHierarchies } from '../../../work-items/queries/useTeamWorkItemHierarchies'
 import { createPlanReload } from '../model/planReload'
-import { createPlanProjectKey, createPlanRows, type PlanRowsState, type PlanScope } from '../model/planRows'
+import { createPlanProjectKey, createPlanRows, type PlanRowsState, type PlanScope, type PlanTeamHierarchy } from '../model/planRows'
 
 /** Baselines and Project log entries of the plan's Projects, and which Projects failed. */
 type PlanProjectRecords = {
@@ -119,8 +119,16 @@ export function usePlanRows(
     await Promise.all([reloadWorkItems(), reloadHierarchies(), reloadProjectRecords()])
   }), [reloadHierarchies, reloadProjectRecords, reloadWorkItems])
 
+  /** Finds a Team's read hierarchy with its revision, for a move planned on it. */
+  const hierarchyFor = useCallback((teamId: string): PlanTeamHierarchy | undefined => {
+    const nodes = hierarchies.data?.nodesByTeam.get(teamId)
+    const graphRevision = hierarchies.data?.graphRevisionByTeam.get(teamId)
+    return nodes && graphRevision !== undefined ? { nodes, graphRevision } : undefined
+  }, [hierarchies.data])
+
   return {
     rows,
+    hierarchyFor,
     isLoading: Boolean(workItemsQuery.key) && workItemsQuery.isLoading,
     error: workItemsQuery.error,
     failedProjectCount: projectRecords.error ? projects.length : projectRecords.data?.failedKeys.length ?? 0,

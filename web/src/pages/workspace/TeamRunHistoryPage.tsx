@@ -44,7 +44,7 @@ function downloadCsv(csv: string, fileName: string) {
 export function TeamRunHistoryPage() {
   const teamId = useParams().teamId
   return (
-    <SoftwareFactoryGate fallbackPath={teamId ? createTeamIssuesPath(teamId) : '/'}>
+    <SoftwareFactoryGate fallbackPath={teamId ? createTeamViewPath(teamId, 'tasks') : '/'}>
       <TeamRunHistoryContent teamId={teamId} />
     </SoftwareFactoryGate>
   )

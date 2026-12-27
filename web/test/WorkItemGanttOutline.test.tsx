@@ -21,7 +21,6 @@ import {
 import { TaskGanttView } from '../src/tasks/ui/TaskGanttView'
 import { TaskTableView } from '../src/tasks/ui/TaskTableView'
 import { createTranslator } from '../src/shared/i18n/i18n'
-import type { TaskViewPresentationSettings } from '../src/task-views/model/taskViewPresentation'
 import {
   createMultiTeamWorkItemOutlineRows,
   createWorkItemOutlineKey,
@@ -287,59 +286,6 @@ describe('Project table outline', () => {
   })
 })
 
-/**
- * Builds Team presentation settings for the Gantt layout.
- *
- * @param overrides - Settings replacing the defaults.
- * @returns The presentation settings.
- */
-function ganttPresentation(overrides: Partial<TaskViewPresentationSettings> = {}): TaskViewPresentationSettings {
-  return {
-    columns: [{ field: 'title' }],
-    density: 'comfortable',
-    display: {
-      showArchived: false,
-      showAssigneeAvatars: false,
-      showCompleted: true,
-      showEmptyGroups: true,
-      showSubtasks: true,
-      wrapTitles: false,
-      showOutline: true,
-    },
-    ...overrides,
-  }
-}
-
-describe('Team Issue Gantt', () => {
-  test('shows the Team Work Items as an outlined Gantt chart grouped by Project', () => {
-    const html = renderToStaticMarkup(
-      <TeamIssueScreen
-        issueOutline={{ nodes: coreNodes, onMove: async () => undefined }}
-        issues={[task, deliverable, phase]}
-        locale="ja"
-        resolvedConfiguration={{ configuration: teamWorkItemConfigurationFixture }}
-        taskViewPresentation={ganttPresentation({ groupBy: 'project', groupDirection: 'asc' })}
-        teamId="core-team"
-        teams={projectDirectoryFixtures}
-        userInitial="J"
-        viewState={{
-          definitionFilter: { category: 'all', customFieldId: '' },
-          searchQuery: '',
-          statusFilter: 'all',
-          viewMode: 'gantt',
-          workItemTypeFilter: 'all',
-        }}
-      />,
-    )
-
-    expect(html).toContain('aria-pressed="true"')
-    expect(html).toContain('ガント</button>')
-    expect(html).toContain('data-testid="task-gantt-summary-phase"')
-    expect(html).toContain('data-testid="task-gantt-group-')
-    expect(html).not.toContain('data-testid="team-issue-table-group"')
-  })
-})
-
 describe('My Tasks Gantt', () => {
   test('switches to an outlined Gantt chart across Teams', () => {
     const html = renderToStaticMarkup(
@@ -399,9 +345,12 @@ describe('My Tasks Gantt working calendar', () => {
 
 describe('Team Issue working calendar notice', () => {
   test('shows a retry when the Workspace working calendar could not be read', () => {
+    const [issue] = teamIssueFixtures
+    if (!issue) throw new Error('Expected a Team Issue fixture.')
     const render = (message?: string) => renderToStaticMarkup(
       <TeamIssueScreen
-        issues={[]}
+        issues={[issue]}
+        selectedIssueId={issue.id}
         locale="ja"
         onRetryWorkingCalendar={() => undefined}
         resolvedConfiguration={{ configuration: teamWorkItemConfigurationFixture }}
