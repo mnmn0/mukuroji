@@ -10647,6 +10647,18 @@ test.describe('authenticated task page', () => {
     await expect(title).toHaveValue('kept-duplicate-draft')
   })
 
+  test('Issue #866: 作成だけの画面で Work Item 設定を読めないときは理由を出す', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page)
+    await page.route(/.*\/api\/teams\/core-team\/work-item-configuration$/u, async (route) => {
+      await route.fulfill({ status: 500, json: { message: 'Work Item configuration is unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?create=1')
+
+    await expect(page.getByTestId('create-issue-configuration-error'))
+      .toHaveText('Work Item 設定を取得できませんでした。設定を再取得するまで作成・更新はできません。')
+    await expect(page.getByTestId('create-issue-form')).toHaveCount(0)
+  })
+
   test('Issue #866: Team の Issues 一覧の URL はタスクへ移り、作成フォームと Work Item のページは残る', async ({ page }) => {
     await page.goto('/teams/core-team/issues')
     await expect(page).toHaveURL('/teams/core-team/tasks')

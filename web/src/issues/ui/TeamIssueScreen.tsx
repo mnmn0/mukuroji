@@ -1224,6 +1224,16 @@ export function TeamIssueScreen({
           // It waits for the configuration, because the form picks its first Work Item Type when it mounts.
           <div className="px-[clamp(16px,3vw,34px)] pt-5 empty:hidden">{renderCreatePanel()}</div>
         )}
+        {/* Without the configuration the create form is not drawn, so the create screen says why. */}
+        {!isLoading && !isWorkItemPage && configurationErrorMessage ? (
+          <p
+            className="mx-[clamp(16px,3vw,34px)] mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+            data-testid="create-issue-configuration-error"
+            role="alert"
+          >
+            {configurationErrorMessage}
+          </p>
+        ) : null}
         {isLoading ? (
           <div className="grid min-h-0 flex-1 place-items-center px-6 text-sm font-medium text-[var(--workbench-muted)]">
             {t('issues.loading')}
