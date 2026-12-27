@@ -1927,6 +1927,15 @@ test('Issue #866: an old Team list link with a saved view opens the same view on
   await expect(page).toHaveURL('/teams/core-team/tasks?view=build-view')
   await expect(page.getByTestId('plan-filters').getByLabel('キーワード')).toHaveValue('build')
   await expect(page.getByTestId('plan-row')).toHaveCount(1)
+
+  // A Work Item opened with the view in its link goes back to the same view.
+  const coreTeamItems = workItems.filter((workItem) => workItem.teamId === 'core-team')
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) =>
+    route.fulfill({ json: { teamId: 'core-team', issues: coreTeamItems } }))
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues/build', (route) =>
+    route.fulfill({ json: coreTeamItems.find((workItem) => workItem.id === 'build') }))
+  await page.goto('/teams/core-team/issues?issueId=build&view=build-view')
+  await expect(page.getByTestId('work-item-page-back').first()).toHaveAttribute('href', '/teams/core-team/tasks?view=build-view')
 })
 
 test('Issue #866: holds files and printing while the view in the link cannot be found, until the standard plan is chosen', async ({ page }) => {

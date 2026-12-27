@@ -886,6 +886,9 @@ export function TeamIssuePage() {
     )
   }
 
+  /** Team tasks path carrying the saved view and filters of the current link. */
+  const tasksPath = preserveTaskViewUrlState(createTeamViewPath(teamId, 'tasks'), searchParams)
+
   return (
     <TeamIssueScreen
       aiAssistanceEnabled={workspaceRouteContext?.isAiAssistanceTaskEnabled?.('summary') ?? aiAssistanceUiEnabled}
@@ -918,7 +921,7 @@ export function TeamIssuePage() {
       onCommentDraftDirtyChange={reportCommentDraftDirty}
       onCreateDraftDirtyChange={reportCreateDraftDirty}
       // An old Team list link with a saved view opens the same view on the tasks.
-      tasksPath={preserveTaskViewUrlState(createTeamViewPath(teamId, 'tasks'), searchParams)}
+      tasksPath={tasksPath}
       canManageExternalLinks={canManageStructure}
       configurationErrorMessage={configurationErrorMessage}
       currentWorkspaceMemberKey={resolveCurrentMemberKey(
@@ -977,7 +980,8 @@ export function TeamIssuePage() {
         <Link
           className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
           data-testid="work-item-page-back"
-          to={createTeamViewPath(teamId, 'tasks')}
+          // Going back keeps the saved view and filters the Work Item was opened with.
+          to={tasksPath}
         >
           ← {t('issues.page.back')}
         </Link>
