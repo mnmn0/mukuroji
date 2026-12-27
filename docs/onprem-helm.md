@@ -24,7 +24,8 @@ chart に含まれず、先に用意するもの:
 - PostgreSQL（17 で確認）。worker の lock、読み取り位置、dead letter を保存する。**database は release ごとに分けてください。**
   worker の table は処理の名前だけで行を分け、release を区別しません。2つの release が同じ database を使うと、
   一方が実行した定期処理をもう一方は実行済みとみなして飛ばします。
-- path-style の URL（`https://host/bucket/key`）を受け付ける S3 互換の storage と、versioning を有効にした bucket 2つ（添付ファイル用、取り込み用）
+- path-style の URL（`https://host/bucket/key`）を受け付ける S3 互換の storage と、versioning を有効にした bucket 2つ（添付ファイル用、取り込み用）。
+  取り込み用の bucket には lifecycle も設定します（[取り込みの入力の期限](#取り込みの入力の期限)）
 - 今の段階では Floci
 
 ## 導入
@@ -296,6 +297,21 @@ mukuroji が削除や upload の完了で tag を書くときは、付いてい�
 この3つは CDK が作る `OnlyGuardDutyCanUploadScanStatus`・`OnlyGuardDutyCanSetScanStatus`・`GuardDutyScanStatusCannotBeChanged` と同じ条件で、
 検査する主体だけを置き換えています。主体の書き方（`aws:PrincipalArn`）は storage によって違います。
 判定の tag を自分で付けて取得できることと、この statement が S3 互換の storage で効くことは、この構成ではまだ確かめていません。
+
+#### 取り込みの入力の期限
+
+Work Item の取り込みは、入力を取り込み用の bucket の `work-item-imports/` の下に置き、取り込みが終わると（完了・失敗・取り消しのどれでも）
+その版を削除します。削除に失敗しても、mukuroji は知らせず、やり直しません。残った版を消すのは bucket の lifecycle です。
+AWS への deploy では CDK が設定します。onprem では、取り込み用の bucket に次と同じ lifecycle を設定してください。
+chart は設定せず、初期化 Job も確かめません。
+
+- 今の版と古い版（noncurrent）を、どちらも 15 日で削除する。
+- 版が残っていない delete marker を削除する。
+- 途中で止まった multipart upload を 1 日で中止する。
+
+日数は 15 日より短くしないでください。mukuroji は、入力が 15 日残るものとして取り込みのやり直しを扱います。
+lifecycle に対応しない storage では、削除に失敗した入力が残り続けます。`work-item-imports/` の下の 15 日より古い版を、
+storage の側で定期的に削除してください。この lifecycle が S3 互換の storage で効くことは、まだ確かめていません。
 
 ## 更新
 

@@ -36,6 +36,9 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   `NO_THREATS_FOUND` の版にだけ取得用の URL を出すので、判定の無い版は取得できない。導入する人が自分で判定を付ける場合に、
   mukuroji の認証情報が判定の tag を書けないよう断る policy（aws では CDK が作る）も、導入する人が storage に設定する。
   理由は削除の policy と同じで、設定する statement は導入の手順に書く。
+- 取り込みの入力を 15 日で消す bucket の lifecycle（aws では CDK が作る）も、onprem では導入する人が取り込み用の bucket に設定する。
+  worker は取り込みが終わると入力を削除するが、削除の失敗は lifecycle に任せているためである。chart は storage の設定を持たず、
+  初期化 Job も lifecycle を読まない。設定する内容は導入の手順に書く。
 - Floci に届く主体は、認証なしで全ての table と queue を書ける。worker はその内容をもとに object storage の tag も書くので、
   Floci を使う間は、Floci へ届く範囲を release の pod に限ることと、残したい data の bucket をつながないことを導入の条件にする。
   chart は NetworkPolicy を作らない。この条件は、Floci を置き換える #947・#948 で見直す。
