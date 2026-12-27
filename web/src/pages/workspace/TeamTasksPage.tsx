@@ -153,10 +153,12 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
    * meet a dependency's rule, so the conflicts and the critical path follow the saved dates and
    * statuses as the bars do. Only the lines are waited for: a saved change reports its result once
    * they are read, and a graph read that hangs or fails is shown by the dependency list instead.
+   * The graph is told about the lines' read, so it shows again only once both are read.
    */
   const refreshPlan = useCallback(async () => {
-    void refreshDependencies().catch(() => undefined)
-    await retryPlan()
+    const linesRead = retryPlan()
+    void refreshDependencies(linesRead).catch(() => undefined)
+    await linesRead
   }, [refreshDependencies, retryPlan])
   const scheduleChange = usePlanScheduleChange({
     accessToken: workspace.accessToken,
