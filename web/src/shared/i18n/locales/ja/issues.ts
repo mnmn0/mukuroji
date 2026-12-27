@@ -19,6 +19,7 @@ export const issuesMessages = {
   'issues.project.unassigned': '未アサイン',
   'issues.create.startDate': '開始日（任意）',
   'issues.create.startAfterDue': '開始日は期限と同じ日か、それより前にしてください。',
+  'issues.create.rangeOutOfBounds': '日付は 1000 年以降、期間は 100 年以内にしてください。',
   'issues.create.noWorkingDay': '開始日から期限までに稼働日がありません。',
   'issues.create.calendarUnavailable': '稼働日カレンダーを読み込めないため、期間を数えられません。カレンダーを読み込み直してから、もう一度作成してください。',
   'issues.create.calendarRetry': 'カレンダーを再読み込み',
