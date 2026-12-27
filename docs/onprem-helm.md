@@ -417,12 +417,31 @@ worker は、保存した bucket の名前が今の設定と違う入力を読�
      --message-body '{"workspaceId":"<workspaceId>","jobId":"<jobId>"}'
    ```
 
-4. `objectStorage.workItemImportBucket` か `objectStorage.endpoint` を替えて更新する。`helm upgrade` は API の pod の数を values の値に戻します。
-   更新の後に `kubectl --namespace mukuroji get deployment/mukuroji-api` で確かめ、0 のままなら `kubectl scale` で戻します。
-5. 前の bucket に入力が残っていれば、前の bucket の側で削除する。失敗した取り込みは、新しい bucket でやり直してもらう。
+4. worker も止める。更新の途中は、古い設定の worker と新しい設定の API が同時に動くことがあります。新しい bucket に受け付けた取り込みを
+   古い設定の worker が受け取ると、その取り込みは失敗することがあります。
+
+   ```sh
+   kubectl --namespace mukuroji scale deployment/mukuroji-worker --replicas 0
+   kubectl --namespace mukuroji wait --for=delete pod --selector 'app.kubernetes.io/instance=mukuroji,app.kubernetes.io/component=worker' --timeout 6m
+   ```
+
+5. `objectStorage.workItemImportBucket` か `objectStorage.endpoint` を替えて更新する。`helm upgrade` は、止めた API と worker の数を
+   values の値に戻します。更新の後に `kubectl --namespace mukuroji get deployments` で確かめます。
+
+   初期化 Job が失敗すると、Helm は Deployment を変えないので、API と worker は止まったままです。原因を直してもう一度更新するか、
+   やめるときは今の設定のまま数を戻します。数は values の `api.replicas` と `worker.replicas` です（下は既定の `2` のとき）。
+
+   ```sh
+   kubectl --namespace mukuroji scale deployment/mukuroji-api --replicas 2
+   kubectl --namespace mukuroji scale deployment/mukuroji-worker --replicas 2
+   kubectl --namespace mukuroji get deployments
+   ```
+
+6. 前の bucket に入力が残っていれば、前の bucket の側で削除する。失敗した取り込みは、新しい bucket でやり直してもらう。
 
 **rollback で前の bucket や storage に戻すときも同じです。** 更新の後に始まった取り込みは新しい bucket を指しているので、
-手順 1〜3 を済ませてから `helm rollback` を実行します。初期化 Job は、終わっていない取り込みがあっても rollback を止めません。
+手順 1〜4 を済ませてから `helm rollback` を実行します。初期化 Job は、終わっていない取り込みがあっても rollback を止めません。
+rollback が初期化 Job で失敗したときも、API と worker は止まったままです。手順 5 の command で数を戻します。
 新しい版が動かず待てないときは、終わっていない取り込みは戻した後に失敗するか終わらないままになります。利用者にやり直してもらい、
 新しい bucket に残った入力は新しい bucket の側で削除します。
 
@@ -497,7 +516,8 @@ helm rollback mukuroji <revision> --namespace mukuroji --wait --timeout 10m
 rollback でも Web は[更新中の画面](#更新中の画面)と同じように短い間止まります。
 
 戻し先の revision で取り込み用の bucket か storage が今と違うときは、先に
-[取り込み用の bucket と storage を替える前に](#取り込み用の-bucket-と-storage-を替える前に)の手順 1〜3 を行います。
+[取り込み用の bucket と storage を替える前に](#取り込み用の-bucket-と-storage-を替える前に)の手順 1〜4 を行います。
+その後の rollback が失敗すると API と worker は止まったままなので、同じ節の手順 5 の command で数を戻します。
 
 rollback は image と設定を戻しますが、**PostgreSQL の schema とデータは戻しません**。戻し先の image の初期化 Job が、
 今の schema で動けるかを先に確かめます。
