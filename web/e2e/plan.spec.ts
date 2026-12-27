@@ -345,13 +345,13 @@ test('Issue #866: drags a bar to move its dates, reviews what moves with it, and
   await expect.poll(() => listQueries.length).toBeGreaterThan(queriesBefore)
 })
 
-test('Issue #866: a saved change closes its review even while the dependency graph is not read back', async ({ page }) => {
-  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
-  await mockWorkspace(page)
-  const changes = await mockScheduleChanges(page)
-  // The graph holds "Design" finishing before "Build" starts. Once the change is confirmed,
-  // reading it again never answers.
-  const snapshot: PlanningSnapshot = {
+/**
+ * Builds a planning snapshot whose graph holds "Design" finishing before "Build" starts.
+ *
+ * @returns The snapshot that the planning read answers with.
+ */
+function createDependencySnapshot(): PlanningSnapshot {
+  return {
     schemaVersion: PLANNING_SCHEMA_VERSION,
     revision: 1,
     entities: [],
@@ -387,6 +387,15 @@ test('Issue #866: a saved change closes its review even while the dependency gra
       unresolvedBlockerCount: 1,
     },
   }
+}
+
+test('Issue #866: a saved change closes its review even while the dependency graph is not read back', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  // The graph holds "Design" finishing before "Build" starts. Once the change is confirmed,
+  // reading it again never answers.
+  const snapshot = createDependencySnapshot()
   let hangPlanning = false
   const heldPlanning: Route[] = []
   await page.route((url) => url.pathname === '/api/planning', (route) => {
@@ -431,9 +440,61 @@ test('Issue #866: a saved change closes its review even while the dependency gra
 
   // The read left behind fails only now. It is older than the one shown, so the graph stays.
   expect(heldPlanning.length).toBeGreaterThan(0)
+  const oldReadsFailed = Promise.all(heldPlanning.map((route) => page.waitForEvent('requestfinished', (request) => request === route.request())))
   await Promise.all(heldPlanning.map((route) => route.fulfill({ status: 500, json: { error: 'InternalError' } })))
+  await oldReadsFailed
+  // Let the page handle the failed answers before looking at the list.
+  await page.evaluate(() => new Promise<void>((resolve) => { setTimeout(resolve, 100) }))
   await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
   await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toBeVisible()
+})
+
+test('Issue #866: a saved change shows the dependencies again only once the lines are read too', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  await page.route((url) => url.pathname === '/api/planning', (route) => route.fulfill({ json: createDependencySnapshot() }))
+  // Once the change is confirmed, the lines are read again only when they are let go.
+  let holdLines = false
+  const heldLines: Route[] = []
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    if (!holdLines) return route.fallback()
+    heldLines.push(route)
+    return undefined
+  })
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-output')).toBeVisible()
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  await bar.scrollIntoViewIfNeeded()
+  const track = await build.getByTestId('plan-track').boundingBox()
+  const barBox = await bar.boundingBox()
+  if (!track || !barBox) throw new Error('The bar is not drawn.')
+  const threeDays = (track.width * 3) / 36
+  await page.mouse.move(barBox.x + barBox.width / 3, barBox.y + barBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays, barBox.y + barBox.height / 2, { steps: 5 })
+  await page.mouse.up()
+  const preview = page.getByTestId('plan-schedule-preview')
+  await expect(preview.getByTestId('plan-schedule-confirm')).toBeEnabled()
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+
+  holdLines = true
+  const graphRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/planning')
+  await preview.getByTestId('plan-schedule-confirm').click()
+  await graphRead
+  await expect.poll(() => heldLines.length).toBeGreaterThan(0)
+  expect(changes.confirms).toHaveLength(1)
+  // The graph is read, but the lines still show the old dates, so the graph waits for them.
+  await page.evaluate(() => new Promise<void>((resolve) => { setTimeout(resolve, 100) }))
+  await expect(page.getByTestId('plan-dependencies-updating')).toBeVisible()
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toHaveCount(0)
+
+  holdLines = false
+  await Promise.all(heldLines.map((route) => route.fallback()))
+  await expect(page.getByTestId('plan-dependencies-updating')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
 })
 
 test('Issue #866: moves a bar and its end from the keyboard, and cancels a change', async ({ page }) => {
