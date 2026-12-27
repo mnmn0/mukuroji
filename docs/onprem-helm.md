@@ -145,6 +145,9 @@ helm install mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --
 - 値は `values.schema.json` で検査します。必須の値が空なら、導入の前に失敗します。
 - `objectStorage.endpoint` は pod と利用者の browser の両方から届く URL にします。browser は署名付き URL で直接読み書きします。
   storage 側の CORS で `publicOrigin` を許可してください。
+- `objectStorage.endpoint` は、検証用の Floci を除き、`https://` の URL にしてください。chart は `http://` の URL も受け付け、
+  初期化 Job も TLS を確かめません。`http://` にすると、API と worker が storage と交わす添付と取り込みの入力を、
+  経路を見られる相手が読めます。Ingress の TLS は、この経路を守りません。
 - 削除した添付を、削除の前に発行した URL から読めなくするのは、storage 側の bucket policy です（[削除した添付を読めなくする](#削除した添付を読めなくする)）。
   chart も初期化 Job も、この policy を設定せず、確かめもしません。
 - storage へは常に path-style の URL で接続します。bucket 名を host に置く形（virtual-hosted-style）だけの storage は使えません。
@@ -641,9 +644,13 @@ Helm の `--timeout` が Job の失敗より先に来ると、release は `pendi
   その途中で process が止まると（node の障害、メモリ不足、下の項目の終了）、message は 40 分のあいだ queue で隠れたままになり、
   その後で別の worker に渡ります。取り込みの lock（最後に進めてから 20 分）が残っているうちに渡ると、受け取った worker は
   何もせずに message を消すので、隠す時間を、message 1件の制限時間（15 分）と lock（20 分）を足した時間より長くしています。
-  worker は受信のときにこの時間を指定するので、その後の延長が全て失敗していても、message が lock より先に戻ることはありません。
+  worker は受信のときにこの時間を指定するので、その後の延長が全て失敗していても、隠す時間が切れて message が戻るのは lock が切れた後です。
+  これは隠す時間が切れて戻る場合の話で、queue が隠している間に同じ message をもう一度渡すこと（標準の queue では起こりえます）までは防ぎません。
+  もう一度渡された message は lock が残っているので消され、その後に元の process が止まった取り込みは、
+  下の「message そのものが失われた取り込み」と同じく、自動では続きません。
   通常の停止では、worker は処理中の message が終わるまで待ちます。待つ時間は `worker.terminationGracePeriodSeconds`（既定で 960 秒）で、
-  15 分より短くしないでください。短くすると、更新のたびに処理中の取り込みが 40 分ほど遅れます。
+  既定より短くしないでください。停止の合図の時点で始まっていた受信（最長 20 秒）が message を返すと、worker はその message も
+  最長 15 分かけて処理してから止まるので、15 分ちょうどでは足りません。短くすると、更新のたびに処理中の取り込みが 40 分ほど遅れます。
   queue の message そのものが失われた取り込み（Floci の pod が入れ替わって queue が作り直されたときなど）は、自動では続きません。
   [取り込み用の bucket と storage を替える前に](#取り込み用の-bucket-と-storage-を替える前に)の手順 3 の command で
   `running` のまま残った取り込みを探し、同じ message を送り直します。

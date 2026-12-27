@@ -47,6 +47,7 @@ application:
 # S3-compatible storage that accepts path-style URLs (https://host/bucket/key). Both buckets must exist and have versioning enabled.
 objectStorage:
   # Endpoint that pods and browsers both reach: browsers use presigned URLs on the same host.
+  # Use https for everything but the verification Floci: the chart accepts http and does not check TLS.
   endpoint: ""
   # Region the storage expects in request signatures. Only the S3 clients use it.
   region: us-east-1
@@ -82,8 +83,9 @@ worker:
     limits: { memory: 1Gi }
   # Time to finish the work in progress when a pod stops. A periodic job or a stream record that is
   # cut off runs again elsewhere. A Work Item import that is cut off continues only once its queue
-  # message is visible again, about 40 minutes later. So keep this longer than the 15 minutes one
-  # import message may take.
+  # message is visible again, about 40 minutes later. So do not go below the default: a receive that
+  # was already waiting when the pod is told to stop (up to 20 seconds) may still return a message,
+  # which then takes up to 15 minutes.
   terminationGracePeriodSeconds: 960
 
 web:

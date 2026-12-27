@@ -21,7 +21,8 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
 - pod の中の process 1 は pause コンテナにする（`shareProcessNamespace`）。process 1 は、受け口を登録するまで SIGTERM を無視するので、
   起動中に止められた pod が猶予時間いっぱいまで動き続けるためである。
 - worker の pod を止めるときの猶予は 960 秒にする。Work Item の取り込みは message 1件を最長 15 分かけて進め、途中で強制終了すると、
-  message が queue に戻る 40 分ほど後（ADR 0161）まで続きが進まないためである。通常の更新でこの遅れが出ないよう、猶予を 15 分より長くする。
+  message が queue に戻る 40 分ほど後（ADR 0161）まで続きが進まないためである。通常の更新でこの遅れが出ないよう、
+  猶予を、15 分に、停止の合図の時点で始まっていた受信の待ち（最長 20 秒）と後始末の時間を足した長さより長くする。
   queue の message そのものが失われた取り込みは自動では続かないので、message を送り直す手順を導入の手順に書く。
 - image の build には commit SHA を必須にする。Web と `/api/health` が同じ仕組みで版を示し、違いを画面で知らせる。
 - 秘密の値は values で受けない。chart は namespace に既にある Secret の名前だけを受け取る。環境ごとの値も image に入れない。
@@ -53,6 +54,8 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
 - Floci に届く主体は、認証なしで全ての table と queue を書ける。worker はその内容をもとに object storage の tag も書くので、
   Floci を使う間は、Floci へ届く範囲を release の pod に限ることと、残したい data の bucket をつながないことを導入の条件にする。
   chart は NetworkPolicy を作らない。この条件は、Floci を置き換える #947・#948 で見直す。
+- `objectStorage.endpoint` は `http://` の URL も受け付ける。検証用の Floci へ http でつなぐためである。
+  それ以外の storage を `https://` にすることは導入の条件とし、chart と初期化 Job は確かめない。
 - region は2つに分ける。`AWS_REGION` は Floci の region（`floci.region`）で、DynamoDB・Cognito・SQS の client が使う。
   object storage の region（`objectStorage.region`）は `MUKUROJI_OBJECT_STORAGE_REGION` で渡し、onprem の入口が S3 の client にだけ設定する。
   1つにすると、storage の region を変えたときに、Floci が別の region に作った table・user pool・queue を見失うおそれがある。
