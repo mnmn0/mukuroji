@@ -1,0 +1,70 @@
+{{- $labels := dict "root" $ "component" "api" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mukuroji.fullname" . }}-api
+  labels:
+    {{- include "mukuroji.labels" $labels | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicas }}
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "mukuroji.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mukuroji.selectorLabels" $labels | nindent 8 }}
+    spec:
+      {{- include "mukuroji.podSettings" . | nindent 6 }}
+      terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
+      containers:
+        - name: api
+          image: {{ include "mukuroji.image" .Values.image.server }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [/app/onprem-api.js]
+          {{- include "mukuroji.serverEnv" . | nindent 10 }}
+          ports:
+            - name: http
+              containerPort: 3000
+          startupProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 3
+            failureThreshold: 40
+          livenessProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /api/ready, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          lifecycle:
+            preStop:
+              # Lets the Service and the Ingress stop sending requests before the server closes.
+              exec: { command: [sleep, "5"] }
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext:
+            {{- include "mukuroji.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "mukuroji.fullname" . }}-api
+  labels:
+    {{- include "mukuroji.labels" $labels | nindent 4 }}
+spec:
+  selector:
+    {{- include "mukuroji.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
