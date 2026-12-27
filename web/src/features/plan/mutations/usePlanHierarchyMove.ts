@@ -1,6 +1,8 @@
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
 import { useCallback, useRef, useState } from 'react'
+import { useSWRConfig } from 'swr'
 import { isWorkItemRelationGraphConflict } from '../../../issues/model/teamIssueDisplay'
+import { createTeamIssueDetailKey } from '../../../issues/queries/useWorkItems'
 import { createMutationRequestRunner } from '../../../shared/api/mutationHeaders'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { replaceWorkItemParent } from '../../../work-items/api'
@@ -66,6 +68,7 @@ export function usePlanHierarchyMove({
   t,
 }: PlanHierarchyMoveOptions): PlanHierarchyMove {
   const [runner] = useState(() => createMutationRequestRunner())
+  const { mutate } = useSWRConfig()
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState<string>()
   // Held outside state as well, so a key held down sends one move, not one per repeat.
@@ -105,10 +108,14 @@ export function usePlanHierarchyMove({
     } finally {
       // A refused move is often a hierarchy someone else changed, so both outcomes read it again.
       await refresh().catch(() => undefined)
+      // The plan does not show the Work Item's detail, so its cached detail is cleared: opening it
+      // next reads the new parent and graph revision instead of the copy from before the move.
+      await mutate(createTeamIssueDetailKey(accessToken, workItem.teamId, workItem.id), undefined, { revalidate: true })
+        .catch(() => undefined)
       pendingRef.current = false
       setPending(false)
     }
-  }, [accessToken, guardEnterpriseSession, hierarchyFor, refresh, runner, t])
+  }, [accessToken, guardEnterpriseSession, hierarchyFor, mutate, refresh, runner, t])
 
   return { move, pending, message }
 }

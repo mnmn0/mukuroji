@@ -962,6 +962,42 @@ test('Issue #866: moves a line in the Team WBS with Alt+Shift and the arrow keys
   await expect(page.getByTestId('plan-hierarchy-move-hint')).toHaveCount(0)
 })
 
+test('Issue #866: a Work Item moved in the WBS reads its detail again when it is opened next', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.route(/\/api\/teams\/core-team\/issues\/build\/parent$/u, (route) =>
+    route.fulfill({ json: { previousParentWorkItemId: 'design', parentWorkItemId: null, graphRevision: 2 } }))
+  // The Work Item page reads the Team's list and then the opened Work Item's detail.
+  const coreTeamItems = workItems.filter((workItem) => workItem.teamId === 'core-team')
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) =>
+    route.fulfill({ json: { teamId: 'core-team', issues: coreTeamItems } }))
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues/build', (route) =>
+    route.fulfill({ json: coreTeamItems.find((workItem) => workItem.id === 'build') }))
+  const detailReads: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/teams/core-team/issues/build') detailReads.push(request.url())
+  })
+  await page.goto('/teams/core-team/tasks')
+  const rows = page.getByTestId('plan-rows').locator('li')
+  await expect(rows).toHaveCount(3)
+
+  // The detail is read once when the Work Item opens, then the plan comes back.
+  await rows.filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-open').click()
+  await expect(page).toHaveURL(/issueId=build/u)
+  await expect.poll(() => detailReads.length).toBeGreaterThan(0)
+  await page.goBack()
+  const build = rows.filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-open')
+  await build.focus()
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await expect(page.getByTestId('plan-hierarchy-move-status')).toHaveText('「Build the plan screen」を移動しました。')
+
+  // Opening it again reads the detail with its new parent instead of reusing the one from before.
+  const readsBefore = detailReads.length
+  await build.click()
+  await expect(page).toHaveURL(/issueId=build/u)
+  await expect.poll(() => detailReads.length).toBeGreaterThan(readsBefore)
+})
+
 test('Issue #866: sends a bulk apply again when its answer was lost, whatever is selected now', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   const served = structuredClone(workItems)
