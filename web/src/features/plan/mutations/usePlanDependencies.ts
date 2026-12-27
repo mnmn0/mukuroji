@@ -138,7 +138,10 @@ export function usePlanDependencies({
     isLoading: planning.isLoading,
     error: planning.error,
     sessionErrors: [planning.error, roles.error, ...(roles.data?.errors ?? [])],
-    rolesUnavailable: [roles.error, ...(roles.data?.errors ?? [])].some(isUnavailableRoleRead),
+    // A system administrator may change any dependency without a Project role, and a viewer who
+    // may not change the plan has nothing held, so only the others are told about missing roles.
+    rolesUnavailable: editable && !user?.isSystemAdmin
+      && [roles.error, ...(roles.data?.errors ?? [])].some(isUnavailableRoleRead),
     retry: () => {
       void planning.mutate()
       void roles.mutate()
