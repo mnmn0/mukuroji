@@ -25,7 +25,7 @@ chart に含まれず、先に用意するもの:
   worker の table は処理の名前だけで行を分け、release を区別しません。2つの release が同じ database を使うと、
   一方が実行した定期処理をもう一方は実行済みとみなして飛ばします。
 - path-style の URL（`https://host/bucket/key`）を受け付ける S3 互換の storage と、versioning を有効にした bucket 2つ（添付ファイル用、取り込み用）。
-  取り込み用の bucket には lifecycle も設定します（[取り込みの入力の期限](#取り込みの入力の期限)）
+  どちらの bucket にも lifecycle を設定します（[削除した添付の版を消す期限](#削除した添付の版を消す期限)、[取り込みの入力の期限](#取り込みの入力の期限)）
 - 今の段階では Floci
 
 ## 導入
@@ -239,6 +239,23 @@ object storage の認証情報には、添付の版の tag を読み書きする
 object の tag を条件にした拒否に対応しない storage では、この policy を設定できません。その場合、削除した添付は、
 削除の前に出した URL の期限が切れるまで読めます。この policy が S3 互換の storage で効くことは、まだ確かめていません。
 
+#### 削除した添付の版を消す期限
+
+添付を削除しても、mukuroji はその版を storage から消しません。tag `mukuroji-deleted=true` を付け、delete marker を作って
+古い版（noncurrent）にするだけです。版を消すのは bucket の lifecycle です。上の policy は読めなくするだけで、版は消しません。
+AWS への deploy では CDK が設定します。onprem では、添付ファイル用の bucket（`objectStorage.fileBucket`）に次と同じ lifecycle を設定してください。
+chart は設定せず、初期化 Job も確かめません。設定しないと、削除した添付の版と、確定しなかった upload が storage に残り続けます。
+
+- 古い版（noncurrent）を、古い版になってから 30 日で削除する。30 日は AWS への deploy の既定で、削除した添付を消すまでの日数です。
+- tag `mukuroji-deleted=true` の付いた今の版を、1 日で期限切れにする。delete marker を作れなかった削除を、ここで古い版にします。
+- tag `mukuroji-upload=pending` の付いた今の版を、1 日で期限切れにする。upload した後で添付として確定しなかった版です。
+- 版が残っていない delete marker を削除する。
+- 途中で止まった multipart upload を 1 日で中止する。
+
+期限切れにした今の版は古い版になり、消えるのはそこから 30 日後です。object の tag を条件にした lifecycle に対応しない storage では、
+2つ目と3つ目を設定できません。lifecycle に対応しない storage では、同じ条件の版を storage の側で定期的に削除してください。
+この lifecycle が S3 互換の storage で効くことは、まだ確かめていません。
+
 #### 添付の取得と malware 検査の判定
 
 onprem では malware 検査が動かないので、添付した版には検査の判定の tag（`GuardDutyMalwareScanStatus`）が付きません。
@@ -315,7 +332,8 @@ chart は設定せず、初期化 Job も確かめません。
 2つの期限は続けて数えるので、削除に失敗した入力は、置いてから 30 日ほど storage に残ります。15 日で全ての版が消えるわけではありません。
 storage が lifecycle を処理する時刻によっては、さらに延びます。
 
-今の版の日数は 15 日より短くしないでください。mukuroji は、入力が 15 日残るものとして取り込みのやり直しを扱います。
+今の版と古い版のどちらの日数も、15 日より短くしないでください。mukuroji は、入力が 15 日残るものとして取り込みのやり直しを扱います。
+mukuroji が同じ入力を置き直すと、先の取り込みが使う版が古い版になることがあるので、古い版を先に消すと、やり直しに使う入力が無くなります。
 lifecycle に対応しない storage では、削除に失敗した入力が残り続けます。`work-item-imports/` の下の 15 日より古い版を、
 storage の側で定期的に削除してください。この lifecycle が S3 互換の storage で効くことは、まだ確かめていません。
 
