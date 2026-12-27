@@ -3,6 +3,7 @@ import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/wor
 import { precedentSearchFixture, projectPrecedentFixture } from '../src/features/precedents/precedentFixtures'
 import type { Dialog, Locator, Page, Route } from '@playwright/test'
 import {
+  AUTOMATION_SCHEMA_VERSION,
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
   DEFAULT_WORK_ITEM_TYPE,
   DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
