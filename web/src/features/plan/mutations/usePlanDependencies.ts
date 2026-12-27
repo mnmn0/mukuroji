@@ -120,6 +120,10 @@ export function usePlanDependencies({
   // The outcome is kept with the token it was read with, so a failure read with another session's
   // token is not shown for this one.
   const latestReadRef = useRef(0)
+  // The token of the latest render. A read or change answered after the session changed writes
+  // nothing into the cache, which the cache's own key then gives to the new token.
+  const accessTokenRef = useRef(accessToken)
+  accessTokenRef.current = accessToken
   const [latestRead, setLatestRead] = useState<LatestPlanGraphRead>({ settled: false, error: undefined })
   /**
    * Reads the graph as the latest read, and records its outcome only while no read started after
@@ -168,6 +172,7 @@ export function usePlanDependencies({
     planningSnapshot: snapshot,
     t,
     user,
+    isCurrentSession: () => accessTokenRef.current === accessToken,
   })
   const canChange = editable && Boolean(snapshot) && Boolean(accessToken)
   const { mutate: mutatePlanning } = planning
@@ -212,7 +217,7 @@ export function usePlanDependencies({
       // are waited for as well before the graph shows again.
       await Promise.allSettled([graphRead, lines])
       const next = await graphRead
-      if (isLatest() && next) {
+      if (isLatest() && next && accessTokenRef.current === accessToken) {
         // A read the cache started after this one may still be running, so the graph is read
         // once more through the cache instead, and shows again once that read is in.
         // A dependency change saved while this read ran writes its own, newer graph, so a graph of an
@@ -233,13 +238,20 @@ export function usePlanDependencies({
   /**
    * Wraps a dependency change so that, once it is saved, its graph is the latest one: the failure
    * of an earlier read no longer shows, and a read started before it that ends late is ignored.
+   * A read after another change of the plan started while this one was on its way, or a change
+   * answered for another session, leaves the reads as they are.
    *
    * @param change - Change sent to the server, which writes the graph it answers into the cache.
    * @returns The same change, which then ends the reads before it.
    */
   const endReadsOnChange = <Args extends unknown[]>(change: (...args: Args) => Promise<void>) =>
     async (...args: Args): Promise<void> => {
+      // A read after another change of the plan, such as a schedule change saved while this one was
+      // on its way, judges dates newer than this change's graph, so its outcome and its failure
+      // are kept. A failed read of the cache's own, on focus, is not about newer dates and ends.
+      const refreshBefore = latestRefreshRef.current
       await change(...args)
+      if (latestRefreshRef.current !== refreshBefore || accessTokenRef.current !== accessToken) return
       latestReadRef.current += 1
       setLatestRead({ token: accessToken, settled: true, error: undefined })
     }
