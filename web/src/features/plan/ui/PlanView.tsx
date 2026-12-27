@@ -726,7 +726,7 @@ export function PlanView({
               <PlanDependencyArrows arrows={dependencyArrows} container={rowsElement} label={t('plan.dependencies.arrows')} />
             ) : null}
             {timeline && progressPoints ? (
-              <PlanProgressLine containerRef={rowsRef} todayPercent={placePlanProgressPoint({}, today, timeline)} />
+              <PlanProgressLine container={rowsElement} todayPercent={placePlanProgressPoint({}, today, timeline)} />
             ) : null}
           </ul>
           {progressPoints ? (
