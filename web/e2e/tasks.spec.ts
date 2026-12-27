@@ -7292,6 +7292,118 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toBeVisible()
   })
 
+  test('Issue #866: 計画画面の依存の変更が通ると、その前に失敗した読み直しの知らせを消す', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-change-after-failure',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    let lastSnapshot: PlanningSnapshot | undefined
+    page.on('response', async (response) => {
+      if (response.request().method() !== 'GET' || !/\/api\/planning(?:\?.*)?$/u.test(response.url()) || !response.ok()) return
+      lastSnapshot = await response.json()
+    })
+    let failPlanning = false
+    await page.route(/.*\/api\/planning(?:\?.*)?$/u, async (route) => {
+      if (failPlanning && route.request().method() === 'GET') {
+        await route.fulfill({ status: 500, json: { message: 'Planning is unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    // The change is held until the read on focus has failed.
+    const heldChanges: Route[] = []
+    await page.route(/.*\/api\/planning\/work-item-dependencies\/[^/?]+(?:\?.*)?$/u, (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      heldChanges.push(route)
+      return undefined
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => heldChanges.length).toBe(1)
+
+    failPlanning = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByTestId('plan-dependencies-error')).toBeVisible()
+
+    // The change goes through, and its graph is newer than the failed read.
+    const [change] = heldChanges
+    if (!change || !lastSnapshot) throw new Error('The change or the snapshot was not seen.')
+    await change.fulfill({ json: { ...lastSnapshot, revision: lastSnapshot.revision + 1, workItemDependencies: [] } })
+    await expect(page.getByTestId('plan-dependencies-error')).toHaveCount(0)
+    await expect(list.getByTestId(`work-item-dependency-${dependency.id}`)).toHaveCount(0)
+    await expect(list.getByTestId('work-item-dependency-create')).toBeVisible()
+  })
+
+  test('Issue #866: 依存の変更を送っている間に計画の行を読めなくなっても、一覧は送信の結果を残す', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-lines-fail',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    const heldChanges: Route[] = []
+    await page.route(/.*\/api\/planning\/work-item-dependencies\/[^/?]+(?:\?.*)?$/u, (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      heldChanges.push(route)
+      return undefined
+    })
+    let failLines = false
+    await page.route('**/api/work-items**', async (route) => {
+      if (failLines && new URL(route.request().url()).pathname === '/api/work-items') {
+        await route.fulfill({ status: 500, json: { message: 'Work Items are unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => heldChanges.length).toBe(1)
+
+    // The lines fail to read while the change is out, so the list hides but stays.
+    failLines = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(list).toBeHidden()
+    await expect(list).toBeAttached()
+
+    const [change] = heldChanges
+    if (!change) throw new Error('The change was not held.')
+    await change.fulfill({ status: 503, json: { code: 'PlanningUnavailable', message: 'Dependency change failed.' } })
+    failLines = false
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    // Once the lines show again, the list still says why the change failed.
+    await expect(listRow).toBeVisible()
+    await expect(list).toContainText('スケジュール依存関係を更新できませんでした。')
+  })
+
   test('Issue #866: 計画画面の依存を読み直せないときは、古い依存を矢印からも一覧からも外す', async ({ page }) => {
     await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
     const dependency = {
@@ -7330,6 +7442,7 @@ test.describe('authenticated task page', () => {
     await expect(loadError).toBeVisible()
     // The list stays mounted, hidden, so a change sent from it keeps its result.
     await expect(listRow).toBeHidden()
+    await expect(listRow).toBeAttached()
     await expect(arrow).toHaveCount(0)
 
     failPlanning = false

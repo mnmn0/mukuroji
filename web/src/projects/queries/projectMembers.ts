@@ -160,6 +160,9 @@ export async function loadActiveDirectoryMembers(
   }
 }
 
+/** Time one Project's members may take before its role read fails like any other failed read. */
+const planningProjectRoleTimeoutMilliseconds = 15_000
+
 /**
  * Loads the selected member's Project roles for Planning authorization.
  *
@@ -167,6 +170,8 @@ export async function loadActiveDirectoryMembers(
  * `teamId\0projectId` key. An unqualified Project scope also receives a `projectId` key only when
  * that Project appears once, which avoids ambiguity when the same Project ID exists in multiple
  * Teams. Individual request failures are returned in `errors` instead of rejecting the aggregate.
+ * A Project that does not answer in time fails the same way, so one Project never holds back the
+ * roles of the others.
  *
  * @param accessToken - Bearer token for the Project directory API.
  * @param memberKey - Member ID whose role should be resolved.
@@ -188,7 +193,12 @@ export async function loadPlanningProjectRoles(
   const responses = await Promise.allSettled(
     scopes.map(async (scope) => ({
       scope,
-      members: await getProjectMembers(accessToken, scope.projectId, scope.teamId),
+      members: await getProjectMembers(
+        accessToken,
+        scope.projectId,
+        scope.teamId,
+        AbortSignal.timeout(planningProjectRoleTimeoutMilliseconds),
+      ),
     })),
   )
   const roles: Record<string, ProjectMemberRole> = {}
