@@ -108,6 +108,8 @@ kubectl --namespace "$NS" exec deployment/floci -- cat /app/generated/cognito.en
 
 - `helm/verify/dependencies.yaml` は、Service 名 `floci` の Floci と、検証用の PostgreSQL を起動します。どちらもデータを保存せず、
   PostgreSQL の password は公開されています。自分の PostgreSQL を使うときは、このファイルから `postgres` の Deployment と Service を除いて適用します。
+  使い捨てでないクラスタでは、自分の PostgreSQL を使ってください。検証用の PostgreSQL を置く場合は、Service `postgres` にも
+  この release の API・worker・初期化 Job だけが届くようにします（[今の制約](#今の制約)）。
 - ConfigMap の中身は2種類です。`cognito.env` と `services.env` は Floci の準備が終わると書き出され、user pool と client の ID
   （`COGNITO_USER_POOL_ID`、`COGNITO_CLIENT_ID`）、Workspace の ID（`MUKUROJI_WORKSPACE_DIRECTORY_ID`）、3つの queue の URL（`*_QUEUE_URL`）、
   Floci が作る table の名前を持ちます。`helm/verify/server-tables.env` は、初期化 Job が作る table の名前です。
@@ -305,11 +307,15 @@ Work Item の取り込みは、入力を取り込み用の bucket の `work-item
 AWS への deploy では CDK が設定します。onprem では、取り込み用の bucket に次と同じ lifecycle を設定してください。
 chart は設定せず、初期化 Job も確かめません。
 
-- 今の版と古い版（noncurrent）を、どちらも 15 日で削除する。
+- 今の版を、置いてから 15 日で期限切れにする。versioning が有効なので、版は消えずに古い版（noncurrent）になり、delete marker が付く。
+- 古い版（noncurrent）を、古い版になってから 15 日で削除する。
 - 版が残っていない delete marker を削除する。
 - 途中で止まった multipart upload を 1 日で中止する。
 
-日数は 15 日より短くしないでください。mukuroji は、入力が 15 日残るものとして取り込みのやり直しを扱います。
+2つの期限は続けて数えるので、削除に失敗した入力は、置いてから 30 日ほど storage に残ります。15 日で全ての版が消えるわけではありません。
+storage が lifecycle を処理する時刻によっては、さらに延びます。
+
+今の版の日数は 15 日より短くしないでください。mukuroji は、入力が 15 日残るものとして取り込みのやり直しを扱います。
 lifecycle に対応しない storage では、削除に失敗した入力が残り続けます。`work-item-imports/` の下の 15 日より古い版を、
 storage の側で定期的に削除してください。この lifecycle が S3 互換の storage で効くことは、まだ確かめていません。
 
@@ -582,6 +588,11 @@ Helm の `--timeout` が Job の失敗より先に来ると、release は `pendi
   schema の版を読んだ時点で止まり、lock・読み取り位置・dead letter には触れないので、データは壊れません。API は worker の table を使わないので、古い版のまま動きます。
   2行目の `values.yaml` には、schema の版が N 以上の image を指定します。
   `--no-hooks` は確認を飛ばすので、この場合のほかには使わないでください。
+
+  この更新で取り込み用の bucket か storage も替えていたときは、1行目で古い設定の API が戻り、前の bucket に取り込みを受け付けます。
+  1行目のすぐ後に、[取り込み用の bucket と storage を替える前に](#取り込み用の-bucket-と-storage-を替える前に)の手順 2 の command で API を止め、
+  それから 2行目を実行してください。2行目が API の数を戻します。止めるまでの間に受け付けた取り込みは、更新の後に失敗することがあります。
+  利用者にやり直してもらい、前の bucket に残った入力は、その bucket の側で削除します。
 - backup へ戻す: 上の「動けない版へ戻す手順」を行います。PostgreSQL を復元した後は、手順 4 の rollback が通り、pending も解けます。
 
 ## 運用
@@ -642,6 +653,9 @@ dead letter は自動では再実行しません。`error` の原因を直し、
   tag を外せなくする policy を設定した storage では、storage の管理者が policy を一度外して tag を消すまで、その版は読めません。
   chart と `helm/verify` は NetworkPolicy を作りません。Floci へは、この release の API・worker・初期化 Job だけが届くようにし、
   残したい data を持つ bucket をこの構成につながないでください。
+- 検証用の PostgreSQL（`helm/verify/dependencies.yaml`）は password が公開されています。その Service に届く主体は、worker の lock・読み取り位置・
+  dead letter を読み書きできます。worker の lock は worker どうしの競合を防ぐもので、database に直接書く主体は防ぎません。
+  使い捨てでないクラスタでは自分の PostgreSQL を指定し、検証用のものを置くなら Floci と同じように届く主体を絞ってください。
 - 添付を別の bucket や storage へ移す機能はありません。添付がある release では替えないでください
   （[添付の bucket と storage は替えない](#添付の-bucket-と-storage-は替えない)）。
 - 取り込み用の bucket や storage は、終わっていない取り込みを残したまま替えると、その取り込みが完了しません
