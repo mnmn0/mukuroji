@@ -165,7 +165,8 @@ export function usePlanDependencies({
   /**
    * Writes a snapshot into the cache entry of the session this render reads with, or reads that
    * entry again when called without one. A change or read answered after the session changed so
-   * writes into the old session's entry, never into the new one's.
+   * writes into the old session's entry, never into the new one's. A change answered late does not
+   * replace a graph of its revision or a later one: that graph was read after the change was saved.
    *
    * @param data - Snapshot to write, keeping the cached viewer Team grants; none reads again.
    * @param options - Whether to read again after writing.
@@ -174,7 +175,11 @@ export function usePlanDependencies({
   const writePlanning = useCallback(async (data?: PlanningSnapshot, options?: { revalidate: boolean }) => {
     if (!planningKey) return undefined
     if (data === undefined) return mutateCache(planningKey)
-    return mutateCache<PlanningSnapshot>(planningKey, (current) => keepViewerTeamGrants(data, current), options)
+    return mutateCache<PlanningSnapshot>(
+      planningKey,
+      (current) => current && current.revision >= data.revision ? current : keepViewerTeamGrants(data, current),
+      options,
+    )
   }, [mutateCache, planningKey])
   const controller = createWorkItemDependencyMutationController({
     accessToken,
