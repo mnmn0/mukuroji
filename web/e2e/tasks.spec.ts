@@ -7101,6 +7101,47 @@ test.describe('authenticated task page', () => {
     await expect.poll(() => createdSchedules.at(-1)).toMatchObject({ mode: 'date-range', startDate: '2026-06-08', endDate: '2026-06-12', durationDays: 5 })
   })
 
+  test('Issue #866: Project から開いた作成フォームで入力したあとにテンプレートを選ぶと、破棄してよいか確かめる', async ({ page }) => {
+    await page.route('**/automation/templates', (route) => route.fulfill({
+      json: {
+        templates: [{
+          schemaVersion: AUTOMATION_SCHEMA_VERSION,
+          id: 'release-check',
+          workspaceId: 'workspace-1',
+          kind: 'work-item',
+          name: 'リリース確認',
+          enabled: true,
+          version: 1,
+          revision: 1,
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+          payload: { title: 'リリースを確認する' },
+        }],
+      },
+    }))
+    await page.goto('/projects/refero/plan?teamId=core-team&create=1')
+    await expect(page).toHaveURL(/\/teams\/core-team\/issues/u)
+    const form = page.getByTestId('create-issue-form')
+    const title = form.locator('input[name="title"]')
+    await title.fill('typed-before-template')
+    const picker = page.getByTestId('create-issue-template')
+
+    // Declining keeps the typed text and the form as it was.
+    page.once('dialog', (dialog) => {
+      expect(dialog.message()).toBe('入力したタスクの内容を破棄しますか？')
+      void dialog.dismiss()
+    })
+    await picker.selectOption('release-check')
+    await expect(title).toHaveValue('typed-before-template')
+
+    // Agreeing restarts the form from the template.
+    page.once('dialog', (dialog) => {
+      void dialog.accept()
+    })
+    await picker.selectOption('release-check')
+    await expect(form.locator('input[name="title"]')).toHaveValue('リリースを確認する')
+  })
+
   test('Issue #866: Project から開いた作成フォームは、入力したまま別の画面へ移る前に確かめる', async ({ page }) => {
     await mockAuthenticatedTaskPage(page)
     await page.goto('/projects/refero/plan?teamId=core-team&create=1')
