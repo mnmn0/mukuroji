@@ -1,0 +1,121 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "publicOrigin", "postgres", "application", "objectStorage", "floci"],
+  "definitions": {
+    "name": { "type": "string", "minLength": 1 },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string", "not": { "const": "latest" } },
+        "digest": { "type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$" }
+      },
+      "anyOf": [
+        { "required": ["tag"], "properties": { "tag": { "minLength": 1 } } },
+        { "required": ["digest"], "properties": { "digest": { "minLength": 1 } } }
+      ]
+    },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 0 },
+        "resources": { "type": "object" },
+        "terminationGracePeriodSeconds": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "properties": {
+    "global": { "type": "object" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "web"],
+      "properties": {
+        "server": { "$ref": "#/definitions/image" },
+        "web": { "$ref": "#/definitions/image" },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "imagePullSecrets": { "type": "array" },
+    "publicOrigin": {
+      "type": "string",
+      "pattern": "^(https://[A-Za-z0-9.-]+(:[0-9]+)?|http://localhost(:[0-9]+)?)$"
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string" },
+        "annotations": { "type": "object" },
+        "tlsSecretName": { "type": "string" }
+      }
+    },
+    "postgres": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": { "$ref": "#/definitions/name" },
+        "urlKey": { "$ref": "#/definitions/name" }
+      }
+    },
+    "application": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": { "$ref": "#/definitions/name" },
+        "auditPseudonymKey": { "$ref": "#/definitions/name" },
+        "tokenHashSecretKey": { "$ref": "#/definitions/name" },
+        "publicApiCursorSecretKey": { "$ref": "#/definitions/name" },
+        "requestTokenHashSecretKey": { "$ref": "#/definitions/name" },
+        "developerPlatformProtectorKey": { "$ref": "#/definitions/name" },
+        "publicShareTokenSecretKey": { "$ref": "#/definitions/name" },
+        "connectorCursorSecretKey": { "$ref": "#/definitions/name" },
+        "aiProviderCredentialKey": { "$ref": "#/definitions/name" }
+      }
+    },
+    "objectStorage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": { "type": "string", "pattern": "^https?://[A-Za-z0-9.-]+(:[0-9]+)?$" },
+        "region": { "$ref": "#/definitions/name" },
+        "fileBucket": { "$ref": "#/definitions/name" },
+        "workItemImportBucket": { "$ref": "#/definitions/name" },
+        "existingSecret": { "$ref": "#/definitions/name" },
+        "accessKeyIdKey": { "$ref": "#/definitions/name" },
+        "secretAccessKeyKey": { "$ref": "#/definitions/name" }
+      }
+    },
+    "floci": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": { "type": "string", "pattern": "^http://floci(:[0-9]+)?$" },
+        "region": { "$ref": "#/definitions/name" },
+        "existingConfigMap": { "$ref": "#/definitions/name" }
+      }
+    },
+    "api": { "$ref": "#/definitions/workload" },
+    "worker": { "$ref": "#/definitions/workload" },
+    "web": { "$ref": "#/definitions/workload" },
+    "initialization": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "activeDeadlineSeconds": { "type": "integer", "minimum": 1 },
+        "backoffLimit": { "type": "integer", "minimum": 0 },
+        "allowIncompatibleSchema": { "type": "boolean" }
+      }
+    },
+    "extraEnv": { "type": "object", "additionalProperties": { "type": "string" } },
+    "nodeSelector": { "type": "object" },
+    "tolerations": { "type": "array" },
+    "affinity": { "type": "object" }
+  }
+}
