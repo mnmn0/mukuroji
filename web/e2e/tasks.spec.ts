@@ -57,7 +57,7 @@ import {
 import { documentRecordFixture, editableDocumentCapabilities } from '../src/documents/fixtures'
 import { factoryBoardFixture } from '../src/features/factory-board/fixtures'
 import { focusQueueResponseFixture } from '../src/features/focus-queue/fixtures'
-import { aiAssistancePolicyFixture, aiAssistancePreferenceFixture } from '../src/features/ai-assistance/fixtures'
+import { aiAssistancePolicyFixture, aiAssistancePreferenceFixture, aiPlanningGenerationFixture } from '../src/features/ai-assistance/fixtures'
 import type { TeamIssue, TeamIssueActivity, TeamIssueComment } from '../src/issues/api'
 import type { InboxNotification, NotificationPreferences } from '../src/notifications/api'
 import { planningSnapshotFixture } from '../src/planning/fixtures'
@@ -6918,6 +6918,29 @@ test.describe('authenticated task page', () => {
     expect(createRequests).toBe(1)
   })
 
+  test('Issue #866: 作成のあと一覧を読み直せなくても、作った Work Item を開く', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let created = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        created = true
+        return route.fallback()
+      }
+      // The list read after the create fails, so the new Work Item is only known from the create.
+      if (created) return route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+      return route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.getByTestId('plan-create').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('一覧に出る前の Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect(page).toHaveURL(/issueId=/u)
+    await expect(page.getByTestId('work-item-page-back')).toBeVisible()
+    await expect(page.locator('input[name="title"]')).toHaveValue('一覧に出る前の Work Item')
+  })
+
   test('Issue #866: 作成の送信中に別の画面へ移ると、作成が終わっても元の画面へ引き戻さない', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     let releaseCreate: () => void = () => undefined
@@ -10594,6 +10617,25 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/issueId=seo-research/)
     // The type has no timeline, so the page header carries the watch button.
     await expect(page.getByTestId('issue-watch-toggle')).toBeFocused()
+  })
+
+  test('Issue #866: 承認した AI の Work plan のタイトルと優先度を Work Item のページのフォームに写す', async ({ page }) => {
+    await page.route('**/api/ai-assistance/preferences/me', (route) => route.fulfill({ json: aiAssistancePreferenceFixture }))
+    await page.route('**/api/ai-assistance/policy', (route) => route.fulfill({ json: aiAssistancePolicyFixture }))
+    // Only fields this page edits are offered; the status of the fixture is left out.
+    const draft = { ...aiPlanningGenerationFixture.content.draft, status: undefined }
+    const generation = { ...aiPlanningGenerationFixture, content: { ...aiPlanningGenerationFixture.content, draft } }
+    await page.route('**/api/ai-assistance/generations', (route) => route.fulfill({ json: generation }))
+    const approved = { ...generation, decision: { outcome: 'approved', decidedAt: '2026-08-25T02:31:00.000Z' } }
+    // The decision is recorded, and reading the generation back returns it approved.
+    await page.route('**/api/ai-assistance/generations/*/decision', (route) => route.fulfill({ json: approved }))
+    await page.route('**/api/ai-assistance/generations/ai-generation-planning-1', (route) => route.fulfill({ json: approved }))
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const assistant = page.getByTestId('ai-work-item-planning-assistant')
+    await assistant.getByRole('button', { name: 'Work plan を生成' }).click()
+    await assistant.getByRole('button', { name: '対応する項目をフォームで使用' }).click()
+    await expect(page.locator('input[name="title"]')).toHaveValue('Complete launch accessibility review')
+    await expect(page.locator('select[name="priority"]').first()).toHaveValue('high')
   })
 
   test('Brief の生成中は Work Item のページから一覧に戻らない', async ({ page }) => {

@@ -1,3 +1,4 @@
+import { DEFAULT_WORK_ITEM_TYPE, type CustomerImpactSignal } from '@mukuroji/contracts'
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -42,6 +43,46 @@ function renderDetail(layout: 'pane' | 'page', withIssue = true) {
 }
 
 describe('Work Item page', () => {
+  test('shows customer impact with the overview even when the type has no schedule', () => {
+    const signal: CustomerImpactSignal = {
+      businessValueTotal: 5,
+      customerCount: 1,
+      customers: [],
+      openRequestCount: 1,
+      prioritySignal: 'watch',
+      requestCount: 1,
+      requests: [],
+    }
+    const configuration = {
+      ...teamWorkItemConfigurationFixture,
+      workItemTypes: [{
+        ...DEFAULT_WORK_ITEM_TYPE,
+        detailSections: DEFAULT_WORK_ITEM_TYPE.detailSections.filter((section) => section !== 'schedule'),
+      }],
+    }
+    for (const layout of ['page', 'pane'] satisfies ReadonlyArray<'page' | 'pane'>) {
+      const html = renderToStaticMarkup(<IssueDetailPane
+        assigneeOptions={[]}
+        canAssignUnassigned={false}
+        canManageExternalLinks={false}
+        collaboration={issueCollaborationControllerFixture}
+        configuration={configuration}
+        customerImpact={signal}
+        isAiSummaryOperationPending={false}
+        isRelationsLoading={false}
+        issue={issue}
+        layout={layout}
+        locale="ja"
+        projects={[]}
+        relationCandidates={[]}
+        relations={[]}
+        t={t}
+        workspaceMembers={[]}
+      />)
+      expect(html).toContain('data-testid="customer-impact-panel"')
+    }
+  })
+
   test('puts who, when, and how the Work Item is classified in the right column', () => {
     const html = renderDetail('page')
     const aside = html.slice(html.indexOf('data-testid="work-item-page-aside"'))
