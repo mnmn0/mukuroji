@@ -14,6 +14,7 @@ import { createAskPath } from '../../features/ai-assistance/model/askPath'
 import { createPrecedentsPath } from '../../features/precedents/model/precedentsPath'
 import { resolveSearchResultPath } from '../../search/api'
 import { searchWorkspaceForCommandMenu } from '../../search/queries/commandMenuSearch'
+import { preserveTaskViewUrlState } from '../../task-views/model/taskViewUrlState'
 import {
   createWorkspaceCommandMenuWorkItemActionRegistry,
   executeWorkspaceCommandMenuWorkItemAction,
@@ -757,7 +758,8 @@ function createQuickCreatePath(currentLocation: string) {
     const query = new URLSearchParams({ create: '1' })
     const projectId = url.searchParams.get('scope') === 'project' ? url.searchParams.get('projectId') : null
     if (projectId) query.set('projectId', projectId)
-    return `/teams/${teamTasks[1]}/issues?${query.toString()}`
+    // The saved view of the tasks goes with it, so creating or going back returns to that view.
+    return preserveTaskViewUrlState(`/teams/${teamTasks[1]}/issues?${query.toString()}`, url.searchParams)
   }
   const isWorkItemView = /^\/projects\/[^/]+\/plan$/.test(url.pathname) || /^\/teams\/[^/]+\/issues$/.test(url.pathname)
 

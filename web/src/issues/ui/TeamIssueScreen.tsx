@@ -1,5 +1,3 @@
-import { Navigate } from 'react-router'
-import { createTeamViewPath } from '../../shared/routing/paths'
 import { describeWorkflowRuleRejection, isCompletionGateRejection } from '../model/workflowRuleErrors'
 import type {
   TeamTaskViewScope,
@@ -116,7 +114,7 @@ export function TeamIssueScreen({
   onAuthenticatedApiError,
   onCommentDraftDirtyChange,
   onCreateDraftDirtyChange,
-  tasksPath,
+  emptyContent,
   onBeforeSelectIssue,
   configurationErrorMessage,
   currentWorkspaceMemberKey,
@@ -1171,10 +1169,10 @@ export function TeamIssueScreen({
     />
   )
 
-  // Without a Work Item or the create form there is nothing to show here: the Team's Work Items
-  // are listed on its tasks screen.
+  // Without a Work Item or the create form there is nothing to show here; the page decides what
+  // its route does then.
   if (selectedIssueId === undefined && !isCreateOpen && !defaultCreateIssueOpen) {
-    return <Navigate replace to={tasksPath ?? createTeamViewPath(teamId, 'tasks')} />
+    return <>{emptyContent ?? null}</>
   }
 
   return (

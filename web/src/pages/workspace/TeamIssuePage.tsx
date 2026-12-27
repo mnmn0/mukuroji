@@ -12,6 +12,7 @@ import {
 } from 'react'
 import {
   Link,
+  Navigate,
   useBlocker,
   useLocation,
   useNavigate,
@@ -931,8 +932,9 @@ export function TeamIssuePage() {
       onBeforeSelectIssue={confirmCommentDraftIssueChange}
       onCommentDraftDirtyChange={reportCommentDraftDirty}
       onCreateDraftDirtyChange={reportCreateDraftDirty}
-      // An old Team list link with a saved view opens the same view on the tasks.
-      tasksPath={tasksPath}
+      // The Team's Work Items are listed on its tasks screen, so the route goes there when nothing
+      // is open; an old Team list link with a saved view opens the same view on the tasks.
+      emptyContent={<Navigate replace to={tasksPath} />}
       canManageExternalLinks={canManageStructure}
       configurationErrorMessage={configurationErrorMessage}
       currentWorkspaceMemberKey={resolveCurrentMemberKey(

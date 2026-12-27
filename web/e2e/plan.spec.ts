@@ -2285,6 +2285,36 @@ test('Issue #866: an old Team list link with a saved view opens the same view on
   await expect(page.getByTestId('work-item-page-back').first()).toHaveAttribute('href', '/teams/core-team/tasks?view=build-view')
 })
 
+test('Issue #866: the command menu create from a saved view of the tasks keeps the view for going back', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await mockTaskViews(page, [{
+    schemaVersion: 1,
+    id: 'build-view',
+    name: 'ビルド',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'build' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: false, isPersonalDefault: false, isTeamDefault: false, isProjectDefault: false },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }])
+  await page.goto('/teams/core-team/tasks?view=build-view')
+  await expect(page.getByTestId('plan-filters').getByLabel('キーワード')).toHaveValue('build')
+
+  await page.keyboard.press('ControlOrMeta+K')
+  const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+  await commandMenu.getByRole('option', { name: /この一覧で Work Item を作成/u }).click()
+  await expect(page).toHaveURL(/\/teams\/core-team\/issues\?(?:.*&)?view=build-view/u)
+})
+
 test('Issue #866: holds files and printing while the view in the link cannot be found, until the standard plan is chosen', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
