@@ -198,7 +198,8 @@ export function PlanView({
   t,
 }: PlanViewProps) {
   const projectSelectId = useId()
-  const rowsRef = useRef<HTMLUListElement>(null)
+  // The plan lines' element, kept as state so the arrows drawn inside it measure once it is attached.
+  const [rowsElement, setRowsElement] = useState<HTMLUListElement | null>(null)
   // When the graph could not be read again, or is still being read after a change, the one held
   // may be older than the lines, so the chart leaves out its arrows and marks rather than judge
   // the new bars by the old graph.
@@ -612,7 +613,7 @@ export function PlanView({
             <span>{t('plan.column.dates')}</span>
             {timeline ? <PlanTimelineHeader timeline={timeline} today={today} /> : <span>{t('plan.column.timeline')}</span>}
           </div>
-          <ul className="relative min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows" ref={rowsRef}>
+          <ul className="relative min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows" ref={setRowsElement}>
             {plan.rows.map((row) => {
               const rowKey = `${row.workItem.teamId}:${row.workItem.id}`
               const writable = isPlanRowEditable(row)
@@ -657,7 +658,7 @@ export function PlanView({
               )
             })}
             {timeline ? (
-              <PlanDependencyArrows arrows={dependencyArrows} containerRef={rowsRef} label={t('plan.dependencies.arrows')} />
+              <PlanDependencyArrows arrows={dependencyArrows} container={rowsElement} label={t('plan.dependencies.arrows')} />
             ) : null}
           </ul>
         </div>
