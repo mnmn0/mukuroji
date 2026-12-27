@@ -1,0 +1,80 @@
+# Disposable dependencies for verifying the chart on kind or k3d. Never use them for real data:
+# Floci has no authentication, both stores lose their data with the pod, and the passwords are public.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: floci
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: floci } }
+  template:
+    metadata: { labels: { app: floci } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: floci
+          # The same image as docker-compose.yml.
+          image: floci/floci:1.5.33-compat@sha256:2303afd62d098444ac037486dd2f4fabcf794153dc11b0355224416d06dbe751
+          env:
+            - { name: FLOCI_BASE_URL, value: "http://floci:4566" }
+            - { name: FLOCI_HOSTNAME, value: floci }
+            - { name: FLOCI_INIT_HOOKS_TIMEOUT_SECONDS, value: "240" }
+            - { name: MUKUROJI_PUBLIC_FLOCI_ENDPOINT, value: "http://floci:4566" }
+            - name: MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY
+              valueFrom: { secretKeyRef: { name: mukuroji-application, key: audit-pseudonym-key } }
+          ports: [{ containerPort: 4566 }]
+          readinessProbe:
+            # The setup writes this file last.
+            exec: { command: [test, -s, /app/generated/services.env] }
+            periodSeconds: 3
+            failureThreshold: 100
+          volumeMounts:
+            - { name: ready-hooks, mountPath: /etc/floci/init/ready.d }
+            - { name: tables, mountPath: /etc/floci/init/dynamodb }
+            - { name: generated, mountPath: /app/generated }
+      volumes:
+        - { name: ready-hooks, configMap: { name: floci-ready-hooks, defaultMode: 0555 } }
+        - { name: tables, configMap: { name: floci-tables } }
+        - { name: generated, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: floci
+spec:
+  selector: { app: floci }
+  ports: [{ port: 4566 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: postgres
+          image: postgres:17.9@sha256:5b96f1a16bd9768b060dd2ffe55cb6225c4d9ef4d214a8b21eb08134869a97e4
+          env:
+            - { name: POSTGRES_DB, value: mukuroji }
+            - { name: POSTGRES_PASSWORD, value: verification-only }
+          ports: [{ containerPort: 5432 }]
+          readinessProbe:
+            exec: { command: [pg_isready, -h, 127.0.0.1, -U, postgres] }
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]

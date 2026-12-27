@@ -1,0 +1,7 @@
+Mukuroji {{ .Release.Revision }} is installed for {{ .Values.publicOrigin }}.
+
+THIS RELEASE IS FOR VERIFICATION ONLY. DynamoDB, sign-in, and queues run on the Floci emulator,
+which has no authentication and no durability guarantee. Do not store real data in it.
+
+Initialization log: kubectl --namespace {{ .Release.Namespace }} logs job/{{ include "mukuroji.fullname" . }}-initialization
+Upgrade, rollback, and current limits: docs/onprem-helm.md in the Mukuroji repository
