@@ -10,6 +10,7 @@ import {
   type GoogleCalendarConfigSource,
 } from '../../modules/capacity-planning'
 import { createSecretsManagerClient } from '../../infrastructure/aws/secrets-manager-client'
+import { readDeploymentPlatform } from '../../infrastructure/config/deployment-platform'
 import { isExplicitLocalHttpEndpoint } from './api-runtime-environment'
 
 /** Ports shared by the Google Calendar connection and its reader. */
@@ -27,8 +28,8 @@ export type GoogleCalendarPorts = {
 /**
  * Creates the durable Google Calendar ports: the OAuth client from Secrets Manager, connections in
  * the capacity planning table, and refresh tokens encrypted with KMS (ADR 0135). Without a KMS key,
- * only a local emulator table may hold tokens under the publicly known local key; against any other
- * table, members cannot connect Google Calendar.
+ * only a local emulator table of a development process may hold tokens under the publicly known local
+ * key; against any other table and on onprem, members cannot connect Google Calendar.
  *
  * @param tableName - Capacity planning table.
  * @param documentClient - Configured DocumentClient.
@@ -111,6 +112,8 @@ function createCalendarCredentialCipher(
   const keyId = environment.CALENDAR_CREDENTIAL_KMS_KEY_ID?.trim()
   if (keyId) return createKmsCalendarCredentialCipher(keyId)
   if (production) throw new TypeError('CALENDAR_CREDENTIAL_KMS_KEY_ID must be set for Google Calendar connections.')
+  // onprem reaches its table through a local-looking endpoint, but its tokens are real.
+  if (readDeploymentPlatform(environment) === 'onprem') return undefined
   return isExplicitLocalHttpEndpoint(environment.DYNAMODB_ENDPOINT?.trim())
     ? createLocalCalendarCredentialCipher(LOCAL_DEVELOPMENT_CALENDAR_CREDENTIAL_KEY)
     : undefined
