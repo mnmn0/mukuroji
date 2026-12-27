@@ -403,9 +403,28 @@ worker は、保存した bucket の名前が今の設定と違う入力を読�
      --output json --query 'Items[].{workspaceId:workspaceId.S,jobId:jobId.S,status:status.S}'
    ```
 
+   `queued` の取り込みは、worker が queue から受け取ると `running` に変わります。API は取り込みの行を作った後で queue に入れるので、
+   queue に入れるのに失敗した取り込みは `queued` のまま残り、待っても進みません。queue の2つの数がどちらも `0` なのに `queued` が残るときが
+   これです。API を止めている間は利用者が送り直せないので、scan で出た `workspaceId` と `jobId` で、API が送るのと同じ message を送ります。
+   worker が受け取って取り込みを進めます。queue の URL は、同じ ConfigMap の `WORK_ITEM_IMPORT_QUEUE_URL` です。
+
+   ```sh
+   kubectl --namespace mukuroji exec deployment/floci -- aws sqs get-queue-attributes --endpoint-url http://localhost:4566 \
+     --queue-url '<WORK_ITEM_IMPORT_QUEUE_URL の値>' \
+     --attribute-names ApproximateNumberOfMessages ApproximateNumberOfMessagesNotVisible
+   kubectl --namespace mukuroji exec deployment/floci -- aws sqs send-message --endpoint-url http://localhost:4566 \
+     --queue-url '<WORK_ITEM_IMPORT_QUEUE_URL の値>' \
+     --message-body '{"workspaceId":"<workspaceId>","jobId":"<jobId>"}'
+   ```
+
 4. `objectStorage.workItemImportBucket` か `objectStorage.endpoint` を替えて更新する。`helm upgrade` は API の pod の数を values の値に戻します。
    更新の後に `kubectl --namespace mukuroji get deployment/mukuroji-api` で確かめ、0 のままなら `kubectl scale` で戻します。
 5. 前の bucket に入力が残っていれば、前の bucket の側で削除する。失敗した取り込みは、新しい bucket でやり直してもらう。
+
+**rollback で前の bucket や storage に戻すときも同じです。** 更新の後に始まった取り込みは新しい bucket を指しているので、
+手順 1〜3 を済ませてから `helm rollback` を実行します。初期化 Job は、終わっていない取り込みがあっても rollback を止めません。
+新しい版が動かず待てないときは、終わっていない取り込みは戻した後に失敗するか終わらないままになります。利用者にやり直してもらい、
+新しい bucket に残った入力は新しい bucket の側で削除します。
 
 ### 更新中の画面
 
@@ -476,6 +495,9 @@ helm rollback mukuroji <revision> --namespace mukuroji --wait --timeout 10m
 ```
 
 rollback でも Web は[更新中の画面](#更新中の画面)と同じように短い間止まります。
+
+戻し先の revision で取り込み用の bucket か storage が今と違うときは、先に
+[取り込み用の bucket と storage を替える前に](#取り込み用の-bucket-と-storage-を替える前に)の手順 1〜3 を行います。
 
 rollback は image と設定を戻しますが、**PostgreSQL の schema とデータは戻しません**。戻し先の image の初期化 Job が、
 今の schema で動けるかを先に確かめます。
