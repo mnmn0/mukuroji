@@ -4,7 +4,9 @@ import {
   AUTOMATION_SCHEMA_VERSION,
   createDefaultDueDateWorkItemSchedule,
   createDefaultUnscheduledWorkItemSchedule,
+  PLANNING_SCHEMA_VERSION,
   type CanonicalWorkItem,
+  type PlanningSnapshot,
   type PreviewWorkItemScheduleInput,
   type CreateSavedTaskViewInput,
   type ProjectRaidEntry,
@@ -347,11 +349,48 @@ test('Issue #866: a saved change closes its review even while the dependency gra
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
   const changes = await mockScheduleChanges(page)
-  // Once the change is confirmed, reading the dependency graph again never answers.
+  // The graph holds "Design" finishing before "Build" starts. Once the change is confirmed,
+  // reading it again never answers.
+  const snapshot: PlanningSnapshot = {
+    schemaVersion: PLANNING_SCHEMA_VERSION,
+    revision: 1,
+    entities: [],
+    dependencies: [],
+    workItemDependencies: [{
+      id: 'design-before-build',
+      predecessor: { teamId: 'core-team', workItemId: 'design' },
+      successor: { teamId: 'core-team', workItemId: 'build' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-11-22T00:00:00.000Z',
+      updatedAt: '2026-11-22T00:00:00.000Z',
+    }],
+    workItemLinks: [],
+    workItems: workItems.map((workItem) => ({
+      id: workItem.id,
+      teamId: workItem.teamId,
+      title: workItem.title,
+      revision: workItem.revision,
+      statusCategory: workItem.statusCategory,
+      schedule: workItem.schedule,
+      ...(workItem.assignedProjectId ? { projectId: workItem.assignedProjectId } : {}),
+      ...(workItem.dueDate ? { dueDate: workItem.dueDate } : {}),
+    })),
+    updateTargets: [],
+    criticalPath: { entityIds: [], slackByEntityId: {}, totalDurationDays: 0 },
+    capacity: { level: 'normal', liveRowCount: 1, liveRowCapacity: 20_000, warningRowCount: 16_000, liveByteCount: 1_000, liveByteCapacity: 24_000_000, warningByteCount: 19_200_000 },
+    workItemDependencySummary: {
+      affectedMilestoneIds: [],
+      affectedProjects: [],
+      conflicts: [],
+      criticalPath: { slackByWorkItemKey: {}, totalDurationDays: 0, workItems: [] },
+      unresolvedBlockerCount: 1,
+    },
+  }
   let hangPlanning = false
   await page.route((url) => url.pathname === '/api/planning', (route) => hangPlanning
     ? new Promise<void>(() => undefined)
-    : route.fallback())
+    : route.fulfill({ json: snapshot }))
   await page.goto('/teams/core-team/tasks')
   await expect(page.getByTestId('plan-output')).toBeVisible()
 
@@ -369,11 +408,16 @@ test('Issue #866: a saved change closes its review even while the dependency gra
   const preview = page.getByTestId('plan-schedule-preview')
   await expect(preview.getByTestId('plan-schedule-preview-direct')).toBeVisible()
 
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
   hangPlanning = true
   await preview.getByTestId('plan-schedule-confirm').click()
   // The lines are read again, so the review closes without waiting for the graph.
   await expect(preview).toHaveCount(0)
   expect(changes.confirms).toHaveLength(1)
+  // The graph held was read before the change, so it is not shown beside the new dates.
+  await expect(page.getByTestId('plan-dependencies-updating')).toBeVisible()
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toHaveCount(0)
 })
 
 test('Issue #866: moves a bar and its end from the keyboard, and cancels a change', async ({ page }) => {
