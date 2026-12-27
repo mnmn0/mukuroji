@@ -19,6 +19,7 @@ export const issuesMessages = {
   'issues.project.unassigned': 'Unassigned',
   'issues.create.startDate': 'Start date (optional)',
   'issues.create.startAfterDue': 'The start date must be on or before the due date.',
+  'issues.create.rangeOutOfBounds': 'Use dates from the year 1000 on, and a range of 100 years or less.',
   'issues.create.noWorkingDay': 'There is no working day between the start date and the due date.',
   'issues.create.calendarUnavailable': 'The working calendar could not be loaded, so the range cannot be counted. Reload the calendar, then create again.',
   'issues.create.calendarRetry': 'Reload calendar',
