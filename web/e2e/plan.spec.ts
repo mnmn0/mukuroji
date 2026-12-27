@@ -669,6 +669,28 @@ test('Issue #866: moves a bar and its end from the keyboard, and cancels a chang
   await expect.poll(() => changes.previews.at(-1)?.operation).toEqual({ type: 'move', targetDate: '2026-12-21' })
 })
 
+test('Issue #866: after a saved change, another scope read before it reads its lines again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  await mockScheduleChanges(page)
+  await page.goto('/teams/core-team/tasks')
+  await page.getByTestId('plan-scope-mine').click()
+  await expect.poll(() => listQueries.filter((query) => query.get('involvement') === 'mine').length).toBe(1)
+  await page.getByTestId('plan-scope-team').click()
+
+  await page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-bar-planned').focus()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  const preview = page.getByTestId('plan-schedule-preview')
+  await preview.getByTestId('plan-schedule-confirm').click()
+  await expect(preview).toHaveCount(0)
+
+  // My tasks were read before the change, so they are read again when shown, and the graph does
+  // not show beside lines from before the change.
+  await page.getByTestId('plan-scope-mine').click()
+  await expect.poll(() => listQueries.filter((query) => query.get('involvement') === 'mine').length).toBe(2)
+})
+
 test('Issue #866: asks to start over when the dates changed after the preview', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
