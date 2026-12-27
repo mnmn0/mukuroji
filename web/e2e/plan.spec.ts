@@ -343,6 +343,39 @@ test('Issue #866: drags a bar to move its dates, reviews what moves with it, and
   await expect.poll(() => listQueries.length).toBeGreaterThan(queriesBefore)
 })
 
+test('Issue #866: a saved change closes its review even while the dependency graph is not read back', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  const changes = await mockScheduleChanges(page)
+  // Once the change is confirmed, reading the dependency graph again never answers.
+  let hangPlanning = false
+  await page.route((url) => url.pathname === '/api/planning', (route) => hangPlanning
+    ? new Promise<void>(() => undefined)
+    : route.fallback())
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-output')).toBeVisible()
+
+  const build = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' })
+  const bar = build.getByTestId('plan-bar-planned')
+  await bar.scrollIntoViewIfNeeded()
+  const track = await build.getByTestId('plan-track').boundingBox()
+  const barBox = await bar.boundingBox()
+  if (!track || !barBox) throw new Error('The bar is not drawn.')
+  const threeDays = (track.width * 3) / 36
+  await page.mouse.move(barBox.x + barBox.width / 3, barBox.y + barBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(barBox.x + barBox.width / 3 + threeDays, barBox.y + barBox.height / 2, { steps: 5 })
+  await page.mouse.up()
+  const preview = page.getByTestId('plan-schedule-preview')
+  await expect(preview.getByTestId('plan-schedule-preview-direct')).toBeVisible()
+
+  hangPlanning = true
+  await preview.getByTestId('plan-schedule-confirm').click()
+  // The lines are read again, so the review closes without waiting for the graph.
+  await expect(preview).toHaveCount(0)
+  expect(changes.confirms).toHaveLength(1)
+})
+
 test('Issue #866: moves a bar and its end from the keyboard, and cancels a change', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
