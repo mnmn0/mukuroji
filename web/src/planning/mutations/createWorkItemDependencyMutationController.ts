@@ -40,6 +40,11 @@ export type WorkItemDependencyMutationControllerOptions = {
   t: (key: MessageKey) => string
   /** Authenticated user whose endpoint authority is checked before mutations. */
   user?: CurrentUser | null
+  /**
+   * Tells whether the session a change was sent with is still the current one. A change answered
+   * after the session changed writes nothing into the cache, which then belongs to another token.
+   */
+  isCurrentSession?: () => boolean
 }
 
 /** Canonical dependency mutations shared by task and Team Work Item routes. */
@@ -70,6 +75,7 @@ export function createWorkItemDependencyMutationController({
   planningSnapshot,
   t,
   user,
+  isCurrentSession = () => true,
 }: WorkItemDependencyMutationControllerOptions): WorkItemDependencyMutationController {
   /** Persists one dependency mutation and refreshes stale Planning authority on conflicts. */
   const runMutation = async (
@@ -77,9 +83,9 @@ export function createWorkItemDependencyMutationController({
   ): Promise<void> => {
     try {
       const result = await request()
-      await mutatePlanning(result, { revalidate: false })
+      if (isCurrentSession()) await mutatePlanning(result, { revalidate: false })
     } catch (error) {
-      if (isPlanningSnapshotConflict(error)) await mutatePlanning()
+      if (isPlanningSnapshotConflict(error) && isCurrentSession()) await mutatePlanning()
       throw error
     }
   }
