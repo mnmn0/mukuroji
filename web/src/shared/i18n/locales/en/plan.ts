@@ -28,6 +28,7 @@ export const planMessages = {
   'plan.display.calendarError': 'The working calendar could not be loaded, so the shaded days off and the week and quarter columns may be wrong.',
   'plan.display.progressSettingsError': 'The settings of some Teams could not be loaded, so their tasks are drawn on the progress line without a progress rate.',
   'plan.dependencies.loading': 'Loading dependencies',
+  'plan.dependencies.updating': 'Updating the dependencies for the change. The arrows and the list come back once they are read.',
   'plan.retry': 'Retry',
   'plan.empty': 'No tasks in this scope.',
   'plan.emptyFiltered': 'No tasks match the filters.',

@@ -26,6 +26,7 @@ export const planMessages = {
   'plan.display.calendarError': '稼働日カレンダーを読み込めなかったため、休日の網掛けや週・四半期の区切りが違うことがあります。',
   'plan.display.progressSettingsError': '一部のチームの設定を読み込めなかったため、そのチームのタスクは進捗率なしとして進捗線を引いています。',
   'plan.dependencies.loading': '依存関係を読み込み中',
+  'plan.dependencies.updating': '変更に合わせて依存関係を読み直しています。読み終わると矢印と一覧を出します。',
   'plan.retry': '再読み込み',
   'plan.empty': 'この範囲のタスクはありません。',
   'plan.emptyFiltered': '絞り込みに合うタスクはありません。',
