@@ -1,5 +1,5 @@
 import type { CanonicalWorkItem, ProjectRaidEntry, WorkspaceWorkItemListFilter } from '@mukuroji/contracts'
-import { useMemo, useRef } from 'react'
+import { useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { isWorkspaceOrProjectWorkItemListKey, useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
 import { getProjectRaidLog } from '../../../projects/api/raidLog'
@@ -114,27 +114,26 @@ export function usePlanRows(
   const { mutate: reloadHierarchies } = hierarchies
   const { mutate: reloadProjectRecords } = projectRecords
   const { mutate: mutateCache } = useSWRConfig()
-  // The key of the lines shown now. A reload started before the scope changed reads the shown
-  // scope's lines through the bound mutators, so it leaves that key to them and waits for their read.
-  const shownWorkItemsKeyRef = useRef('')
-  shownWorkItemsKeyRef.current = JSON.stringify(workItemsQuery.key ?? null)
+  const workItemsKey = JSON.stringify(workItemsQuery.key ?? null)
   // One read at a time, and each caller waits for a read started after it called, so a reload
   // after a saved change never settles with dates read before the change.
   // The Workspace lists of other scopes were read before the change too, so they are dropped and
-  // read afresh: a scope opened later, or opened while the change was on its way, shows its lines
-  // and the graph only once its lines are read after the change.
+  // read afresh: a scope opened later, or opened while the change was on its way, shows no lines,
+  // and so no graph, until its lines are read after the change. The bound mutator reads the scope
+  // shown now, so when the scope changed while the change was on its way that scope is read by
+  // both; the plan shows nothing for it until a read after the change is in.
   const retry = useMemo(() => createPlanReload(async () => {
     await Promise.all([
       reloadWorkItems(),
       reloadHierarchies(),
       reloadProjectRecords(),
       mutateCache(
-        (key: unknown) => isWorkspaceOrProjectWorkItemListKey(key) && JSON.stringify(key) !== shownWorkItemsKeyRef.current,
+        (key: unknown) => isWorkspaceOrProjectWorkItemListKey(key) && JSON.stringify(key) !== workItemsKey,
         undefined,
         { revalidate: true },
       ),
     ])
-  }), [mutateCache, reloadHierarchies, reloadProjectRecords, reloadWorkItems])
+  }), [mutateCache, reloadHierarchies, reloadProjectRecords, reloadWorkItems, workItemsKey])
 
   return {
     rows,
