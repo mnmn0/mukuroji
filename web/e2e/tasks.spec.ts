@@ -6786,6 +6786,39 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('plan-non-working-day').first()).toBeAttached()
   })
 
+  test('Issue #866: 作成の送信中は入力と作成ボタンを止め、2 件目を作らない', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createRequests = 0
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        createRequests += 1
+        await createReleased
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.getByTestId('plan-create').click()
+    const form = page.getByTestId('create-issue-form')
+    const title = form.locator('input[name="title"]')
+    await title.fill('一度だけ作る Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    const submit = form.getByRole('button', { name: 'Issue を作成', exact: true })
+    await submit.click()
+    await expect.poll(() => createRequests).toBe(1)
+
+    // While the create runs, the text cannot be changed and the form cannot be sent again.
+    await expect(title).toBeDisabled()
+    await expect(submit).toBeDisabled()
+    await title.press('Enter').catch(() => undefined)
+    releaseCreate()
+    await expect(form).toHaveCount(0)
+    expect(createRequests).toBe(1)
+  })
+
   test('Issue #866: 作成の送信中に別の画面へ移ると、作成が終わっても元の画面へ引き戻さない', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     let releaseCreate: () => void = () => undefined
