@@ -1,7 +1,7 @@
 import type { CanonicalWorkItem, ProjectRaidEntry, WorkspaceWorkItemListFilter } from '@mukuroji/contracts'
 import { useMemo } from 'react'
-import useSWR from 'swr'
-import { useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
+import useSWR, { useSWRConfig } from 'swr'
+import { isWorkspaceOrProjectWorkItemListKey, useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
 import { getProjectRaidLog } from '../../../projects/api/raidLog'
 import { getProjectScheduleBaseline } from '../../../work-items/api/scheduleBaseline'
 import {
@@ -113,11 +113,25 @@ export function usePlanRows(
   const { mutate: reloadWorkItems } = workItemsQuery
   const { mutate: reloadHierarchies } = hierarchies
   const { mutate: reloadProjectRecords } = projectRecords
+  const { mutate: mutateCache } = useSWRConfig()
+  const workItemsKey = JSON.stringify(workItemsQuery.key ?? null)
   // One read at a time, and each caller waits for a read started after it called, so a reload
   // after a saved change never settles with dates read before the change.
+  // The Workspace lists of other scopes were read before the change too, so they are dropped and
+  // read afresh: a scope opened later, or opened while the change was on its way, shows its lines
+  // and the graph only once its lines are read after the change.
   const retry = useMemo(() => createPlanReload(async () => {
-    await Promise.all([reloadWorkItems(), reloadHierarchies(), reloadProjectRecords()])
-  }), [reloadHierarchies, reloadProjectRecords, reloadWorkItems])
+    await Promise.all([
+      reloadWorkItems(),
+      reloadHierarchies(),
+      reloadProjectRecords(),
+      mutateCache(
+        (key: unknown) => isWorkspaceOrProjectWorkItemListKey(key) && JSON.stringify(key) !== workItemsKey,
+        undefined,
+        { revalidate: true },
+      ),
+    ])
+  }), [mutateCache, reloadHierarchies, reloadProjectRecords, reloadWorkItems, workItemsKey])
 
   return {
     rows,
