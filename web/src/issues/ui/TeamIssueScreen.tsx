@@ -300,6 +300,18 @@ export function TeamIssueScreen({
     ? detailUpdateError[2]
     : undefined
 
+  /** Whether the create form holds typed text, read when the form is closed. */
+  const [isCreateDraftDirty, setIsCreateDraftDirty] = useState(false)
+  /**
+   * Records whether the create form holds typed text and tells the page.
+   *
+   * @param isDirty - Whether the title or the description holds text.
+   */
+  const reportCreateDraftDirty = useCallback((isDirty: boolean) => {
+    setIsCreateDraftDirty(isDirty)
+    onCreateDraftDirtyChange?.(isDirty)
+  }, [onCreateDraftDirtyChange])
+
   /** Dismisses the Team create form without completing another invocation. */
   const dismissCreateIssueEditor = useCallback(() => {
     setCreateErrorMessage(undefined)
@@ -311,8 +323,8 @@ export function TeamIssueScreen({
     setCreateOpenedValues(undefined)
     setIsCreateOpen(false)
     // The form and its text are gone, so leaving the page needs no question for them.
-    onCreateDraftDirtyChange?.(false)
-  }, [onCreateDraftDirtyChange])
+    reportCreateDraftDirty(false)
+  }, [reportCreateDraftDirty])
 
   /** Opens the Team create form for an already accepted canonical invocation. */
   const showCreateIssueEditor = useCallback((context?: TeamIssueCreateContext) => {
@@ -326,11 +338,12 @@ export function TeamIssueScreen({
     setIsCreateOpen(true)
   }, [])
 
-  /** Closes the Team create form and clears its contextual defaults. */
+  /** Closes the Team create form and clears its contextual defaults, asking first when it holds typed text. */
   const closeCreateIssue = useCallback(() => {
+    if (isCreateDraftDirty && !globalThis.window.confirm(t('tasks.create.discardConfirm'))) return
     taskActionCompletion.cancel('create')
     dismissCreateIssueEditor()
-  }, [dismissCreateIssueEditor, taskActionCompletion])
+  }, [dismissCreateIssueEditor, isCreateDraftDirty, t, taskActionCompletion])
 
   // The page shows one Work Item, so keyboard commands and actions resolve against it alone.
   const visibleIssues = useMemo(
@@ -1024,7 +1037,7 @@ export function TeamIssueScreen({
         setCreateKeptStartDate(startDate)
         setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
         // The restarted form starts without typed text.
-        onCreateDraftDirtyChange?.(false)
+        reportCreateDraftDirty(false)
       }}
       templateLoadFailed={createTemplates.hasLoadError}
       onRetryTemplates={createTemplates.retry}
@@ -1035,7 +1048,7 @@ export function TeamIssueScreen({
       onCancel={() => {
         closeCreateIssue()
       }}
-      {...(onCreateDraftDirtyChange ? { onDraftDirtyChange: onCreateDraftDirtyChange } : {})}
+      onDraftDirtyChange={reportCreateDraftDirty}
       onSubmit={async (input) => {
         if (!onCreateIssue || isAiSummaryOperationPendingRef.current) {
           return
@@ -1089,7 +1102,7 @@ export function TeamIssueScreen({
             describeWorkflowRuleRejection(error, t)
               ?? (error instanceof Error ? error.message : t('issues.error.create')),
           )
-          onCreateDraftDirtyChange?.(true)
+          reportCreateDraftDirty(true)
         }
       }}
       sessionDraftKey={createSessionDraftKey}

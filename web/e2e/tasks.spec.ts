@@ -7021,6 +7021,27 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('input[name="title"]')).toHaveValue('一覧に出る前の Work Item')
   })
 
+  test('Issue #866: 入力した作成フォームを閉じるときは確かめ、断れば入力を残す', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.getByTestId('plan-create').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('閉じる前の Work Item')
+
+    const declined = page.waitForEvent('dialog').then(async (dialog) => {
+      const message = dialog.message()
+      await dialog.dismiss()
+      return message
+    })
+    await form.getByRole('button', { name: 'キャンセル', exact: true }).click()
+    expect(await declined).toBe('入力したタスクの内容を破棄しますか？')
+    await expect(form.locator('input[name="title"]')).toHaveValue('閉じる前の Work Item')
+
+    page.once('dialog', (dialog) => dialog.accept())
+    await form.getByRole('button', { name: 'キャンセル', exact: true }).click()
+    await expect(page.getByTestId('create-issue-form')).toHaveCount(0)
+  })
+
   test('Issue #866: 作成の送信中に別の画面へ移ると、作成が終わっても元の画面へ引き戻さない', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     let releaseCreate: () => void = () => undefined

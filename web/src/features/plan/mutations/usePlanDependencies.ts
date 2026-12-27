@@ -6,6 +6,7 @@ import type {
   WorkItemScheduleDependencyPatch,
 } from '@mukuroji/contracts'
 import { useCallback, useMemo, useRef, useState } from 'react'
+import { useSWRConfig } from 'swr'
 import type { CurrentUser } from '../../../auth/api'
 import {
   canManagePlanningWorkItemDependencyEndpoint,
@@ -120,10 +121,6 @@ export function usePlanDependencies({
   // The outcome is kept with the token it was read with, so a failure read with another session's
   // token is not shown for this one.
   const latestReadRef = useRef(0)
-  // The token of the latest render. A read or change answered after the session changed writes
-  // nothing into the cache, which the cache's own key then gives to the new token.
-  const accessTokenRef = useRef(accessToken)
-  accessTokenRef.current = accessToken
   const [latestRead, setLatestRead] = useState<LatestPlanGraphRead>({ settled: false, error: undefined })
   /**
    * Reads the graph as the latest read, and records its outcome only while no read started after
@@ -163,19 +160,33 @@ export function usePlanDependencies({
     () => createPlanningAccessSnapshot(teams, projectRoles, snapshot?.viewerTeamGrants),
     [projectRoles, snapshot?.viewerTeamGrants, teams],
   )
+  const { mutate: mutateCache } = useSWRConfig()
+  const planningKey = planning.key
+  /**
+   * Writes a snapshot into the cache entry of the session this render reads with, or reads that
+   * entry again when called without one. A change or read answered after the session changed so
+   * writes into the old session's entry, never into the new one's.
+   *
+   * @param data - Snapshot to write, keeping the cached viewer Team grants; none reads again.
+   * @param options - Whether to read again after writing.
+   * @returns The cached snapshot after the write.
+   */
+  const writePlanning = useCallback(async (data?: PlanningSnapshot, options?: { revalidate: boolean }) => {
+    if (!planningKey) return undefined
+    if (data === undefined) return mutateCache(planningKey)
+    return mutateCache<PlanningSnapshot>(planningKey, (current) => keepViewerTeamGrants(data, current), options)
+  }, [mutateCache, planningKey])
   const controller = createWorkItemDependencyMutationController({
     accessToken,
     guardEnterpriseSession,
-    mutatePlanning: planning.mutate,
     mutationRequestRunner,
     planningAccess,
     planningSnapshot: snapshot,
     t,
     user,
-    isCurrentSession: () => accessTokenRef.current === accessToken,
+    mutatePlanning: writePlanning,
   })
   const canChange = editable && Boolean(snapshot) && Boolean(accessToken)
-  const { mutate: mutatePlanning } = planning
   // Each read of the graph after a change gets the next generation. Only the latest one ends the
   // stale state or shows its failure, so an older read that hangs or ends late, well or badly,
   // neither holds the graph away nor hides the latest one.
@@ -217,29 +228,30 @@ export function usePlanDependencies({
       // are waited for as well before the graph shows again.
       await Promise.allSettled([graphRead, lines])
       const next = await graphRead
-      if (isLatest() && next && accessTokenRef.current === accessToken) {
+      if (isLatest() && next && planningKey) {
         // A read the cache started after this one may still be running, so the graph is read
         // once more through the cache instead, and shows again once that read is in.
         // A dependency change saved while this read ran writes its own, newer graph, so a graph of an
         // older revision is not written over it.
         if (latestReadRef.current === readNumber) {
-          await mutatePlanning(
+          await mutateCache<PlanningSnapshot>(
+            planningKey,
             (current) => current && current.revision > next.revision ? current : keepViewerTeamGrants(next, current),
             { revalidate: false },
           )
         }
-        else await mutatePlanning().catch(() => undefined)
+        else await mutateCache(planningKey).catch(() => undefined)
       }
     } finally {
       if (isLatest()) setRefreshGenerations((current) => ({ ...current, settled: generation }))
     }
-  }, [accessToken, mutatePlanning, runRead])
+  }, [accessToken, mutateCache, planningKey, runRead])
 
   /**
    * Wraps a dependency change so that, once it is saved, its graph is the latest one: the failure
    * of an earlier read no longer shows, and a read started before it that ends late is ignored.
-   * A read after another change of the plan started while this one was on its way, or a change
-   * answered for another session, leaves the reads as they are.
+   * A read after another change of the plan started while this one was on its way leaves the
+   * reads as they are.
    *
    * @param change - Change sent to the server, which writes the graph it answers into the cache.
    * @returns The same change, which then ends the reads before it.
@@ -251,7 +263,7 @@ export function usePlanDependencies({
       // are kept. A failed read of the cache's own, on focus, is not about newer dates and ends.
       const refreshBefore = latestRefreshRef.current
       await change(...args)
-      if (latestRefreshRef.current !== refreshBefore || accessTokenRef.current !== accessToken) return
+      if (latestRefreshRef.current !== refreshBefore) return
       latestReadRef.current += 1
       setLatestRead({ token: accessToken, settled: true, error: undefined })
     }
