@@ -93,6 +93,26 @@ export function canManagePlanningScope(
 }
 
 /**
+ * Determines whether the current user manages one Work Item, as the server's Work Item manager
+ * check does for correcting actual dates and overriding the completion Gate: a direct manager
+ * grant on the Work Item's Team counts, besides a manager role on its assigned Project.
+ *
+ * @param user - Current authenticated user.
+ * @param scope - Team of the Work Item and, when assigned, its Project.
+ * @param access - Current user's Project role and Team grant snapshot.
+ * @returns True when the user may act as a manager of the Work Item.
+ */
+export function canManagePlanningWorkItem(
+  user: CurrentUser | null | undefined,
+  scope: PlanningScope,
+  access: PlanningAccessSnapshot,
+) {
+  if (!canWritePlanning(user)) return false
+  if (scope.teamId && access.teamGrantRoles[scope.teamId] === 'manager') return true
+  return canManagePlanningScope(user, scope, access)
+}
+
+/**
  * Determines whether the current user may configure one Project or Initiative update cadence.
  *
  * @param user - Current authenticated user.

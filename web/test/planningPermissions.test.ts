@@ -12,6 +12,7 @@ import {
   canLinkPlanningEntity,
   canManageAnyPlanningScope,
   canManagePlanningScope,
+  canManagePlanningWorkItem,
   canManagePlanningUpdateTarget,
   canPublishPlanningUpdateTarget,
   canUpdatePlanningWorkItemLink,
@@ -46,6 +47,23 @@ const teams = [{
 }]
 
 describe('planning permissions', () => {
+  test('lets a direct Team manager manage a Work Item of a Project they hold no role in', () => {
+    const access = createPlanningAccessSnapshot(teams, {}, [{ teamId: 'team-1', role: 'manager' }])
+
+    expect(canManagePlanningWorkItem(memberUser, { teamId: 'team-1', projectId: 'project-1' }, access)).toBe(true)
+    expect(canManagePlanningWorkItem(memberUser, { teamId: 'team-1' }, access)).toBe(true)
+    expect(canManagePlanningScope(memberUser, { teamId: 'team-1', projectId: 'project-1' }, access)).toBe(false)
+  })
+
+  test('keeps a Work Item of another Team or a member grant unmanaged', () => {
+    const memberGrant = createPlanningAccessSnapshot(teams, {}, [{ teamId: 'team-1', role: 'member' }])
+    const otherTeam = createPlanningAccessSnapshot(teams, {}, [{ teamId: 'team-2', role: 'manager' }])
+
+    expect(canManagePlanningWorkItem(memberUser, { teamId: 'team-1', projectId: 'project-1' }, memberGrant)).toBe(false)
+    expect(canManagePlanningWorkItem(memberUser, { teamId: 'team-1', projectId: 'project-1' }, otherTeam)).toBe(false)
+    expect(canManagePlanningWorkItem(memberUser, { teamId: 'team-1', projectId: 'project-1' }, createPlanningAccessSnapshot(teams, { 'project-1': 'manager' }))).toBe(true)
+  })
+
   test('allows a workspace member with a project manager role to manage scoped plans', () => {
     const access = createPlanningAccessSnapshot(teams, { 'project-1': 'manager' })
 
