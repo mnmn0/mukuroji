@@ -11,6 +11,7 @@ import {
   type WorkItemHierarchyMoveBlockReason,
   type WorkItemHierarchyMoveDirection,
 } from '../../../work-items/model/workItemHierarchy'
+import { useTeamWorkItemHierarchiesRefresh } from '../../../work-items/queries/useTeamWorkItemHierarchies'
 import type { PlanTeamHierarchy } from '../model/planRows'
 
 /** Message shown for each reason a move cannot be made. */
@@ -69,6 +70,7 @@ export function usePlanHierarchyMove({
 }: PlanHierarchyMoveOptions): PlanHierarchyMove {
   const [runner] = useState(() => createMutationRequestRunner())
   const { mutate } = useSWRConfig()
+  const refreshHierarchies = useTeamWorkItemHierarchiesRefresh()
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState<string>()
   // Held outside state as well, so a key held down sends one move, not one per repeat.
@@ -108,6 +110,9 @@ export function usePlanHierarchyMove({
     } finally {
       // A refused move is often a hierarchy someone else changed, so both outcomes read it again.
       await refresh().catch(() => undefined)
+      // The plan may have left this scope meanwhile, and a scope no longer shown is not read again
+      // by the refresh above, so the hierarchy the move was planned on is read into its own entry.
+      await refreshHierarchies(accessToken, hierarchy.readTeamIds).catch(() => undefined)
       // The plan does not show the Work Item's detail, so its cached detail is cleared: opening it
       // next reads the new parent and graph revision instead of the copy from before the move.
       await mutate(createTeamIssueDetailKey(accessToken, workItem.teamId, workItem.id), undefined, { revalidate: true })
@@ -115,7 +120,7 @@ export function usePlanHierarchyMove({
       pendingRef.current = false
       setPending(false)
     }
-  }, [accessToken, guardEnterpriseSession, hierarchyFor, mutate, refresh, runner, t])
+  }, [accessToken, guardEnterpriseSession, hierarchyFor, mutate, refresh, refreshHierarchies, runner, t])
 
   return { move, pending, message }
 }

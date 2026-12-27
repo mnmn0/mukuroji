@@ -164,6 +164,8 @@ export type PlanTeamHierarchy = {
   nodes: readonly TeamWorkItemHierarchyNode[]
   /** Relation graph revision the nodes were read at. */
   graphRevision: number
+  /** Teams whose hierarchies were read together with this one; they name its cache entry. */
+  readTeamIds: readonly string[]
 }
 
 /** Inputs of {@link createPlanRows}, all of them already filtered to what the viewer may read. */

@@ -998,6 +998,56 @@ test('Issue #866: a Work Item moved in the WBS reads its detail again when it is
   await expect.poll(() => detailReads.length).toBeGreaterThan(readsBefore)
 })
 
+test('Issue #866: a WBS move finished after leaving the plan still shows its new place on return', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  let moved = false
+  await page.route('**/api/teams/*/work-item-hierarchy', (route) => route.fulfill({ json: {
+    schemaVersion: 1,
+    teamId: 'core-team',
+    graphRevision: moved ? 2 : 1,
+    nodes: moved
+      ? [
+          { workItemId: 'design', parentWorkItemId: null, depth: 0, wbsNumber: '1', hierarchyRank: 'a', childWorkItemIds: [] },
+          { workItemId: 'build', parentWorkItemId: null, depth: 0, wbsNumber: '2', hierarchyRank: 'b', childWorkItemIds: [] },
+          { workItemId: 'roadmap', parentWorkItemId: null, depth: 0, wbsNumber: '3', hierarchyRank: 'c', childWorkItemIds: [] },
+        ]
+      : [
+          { workItemId: 'design', parentWorkItemId: null, depth: 0, wbsNumber: '1', hierarchyRank: 'a', childWorkItemIds: ['build'] },
+          { workItemId: 'build', parentWorkItemId: 'design', depth: 1, wbsNumber: '1.1', hierarchyRank: 'a', childWorkItemIds: [] },
+          { workItemId: 'roadmap', parentWorkItemId: null, depth: 0, wbsNumber: '2', hierarchyRank: 'b', childWorkItemIds: [] },
+        ],
+  } }))
+  const answer = { release: () => {} }
+  const held = new Promise<void>((resolve) => { answer.release = resolve })
+  await page.route(/\/api\/teams\/core-team\/issues\/build\/parent$/u, async (route) => {
+    await held
+    moved = true
+    await route.fulfill({ json: { previousParentWorkItemId: 'design', parentWorkItemId: null, graphRevision: 2 } })
+  })
+  const coreTeamItems = workItems.filter((workItem) => workItem.teamId === 'core-team')
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) =>
+    route.fulfill({ json: { teamId: 'core-team', issues: coreTeamItems } }))
+  await page.route((url) => /^\/api\/teams\/core-team\/issues\/[^/]+$/u.test(url.pathname), (route) =>
+    route.fulfill({ json: coreTeamItems.find((workItem) => route.request().url().includes(`/issues/${workItem.id}`)) }))
+  await page.goto('/teams/core-team/tasks')
+  const rows = page.getByTestId('plan-rows').locator('li')
+  const build = rows.filter({ hasText: 'Build the plan screen' })
+  await expect(build).toContainText('1.1')
+
+  // The move is sent, and the person opens another Work Item before its answer comes back.
+  await build.getByTestId('plan-row-open').focus()
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await rows.filter({ hasText: 'Update the roadmap' }).getByTestId('plan-row-open').click()
+  await expect(page).toHaveURL(/issueId=roadmap/u)
+  answer.release()
+
+  // Back on the plan, the WBS is the one saved by the move, not the one from before it.
+  await page.waitForResponse((response) => response.url().endsWith('/work-item-hierarchy') && moved)
+  await page.goBack()
+  await expect(build.locator('span.font-mono').first()).toHaveText('2')
+})
+
 test('Issue #866: sends a bulk apply again when its answer was lost, whatever is selected now', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   const served = structuredClone(workItems)

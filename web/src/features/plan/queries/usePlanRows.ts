@@ -123,8 +123,8 @@ export function usePlanRows(
   const hierarchyFor = useCallback((teamId: string): PlanTeamHierarchy | undefined => {
     const nodes = hierarchies.data?.nodesByTeam.get(teamId)
     const graphRevision = hierarchies.data?.graphRevisionByTeam.get(teamId)
-    return nodes && graphRevision !== undefined ? { nodes, graphRevision } : undefined
-  }, [hierarchies.data])
+    return nodes && graphRevision !== undefined ? { nodes, graphRevision, readTeamIds: teamIds } : undefined
+  }, [hierarchies.data, teamIds])
 
   return {
     rows,
