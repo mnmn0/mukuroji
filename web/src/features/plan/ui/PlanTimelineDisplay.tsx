@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { isTaskGanttScale, taskGanttScales } from '../../../tasks/model/taskGanttTimeline'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import {
@@ -113,8 +113,11 @@ export function PlanTimelineColumns({ scaled, today }: PlanTimelineColumnsProps)
 
 /** Props of {@link PlanProgressLine}. */
 export type PlanProgressLineProps = {
-  /** Element holding the plan lines; the line is drawn over it. */
-  containerRef: RefObject<HTMLElement | null>
+  /**
+   * Element holding the plan lines, once it is attached; the line is drawn over it. It is given as
+   * an element, not a ref, so the line is measured again once the element is attached.
+   */
+  container: HTMLElement | null
   /** Where today is, in percent of the timeline. */
   todayPercent: number
 }
@@ -140,13 +143,12 @@ const emptyProgressDrawing: ProgressDrawing = { width: 0, height: 0, points: '' 
  * @param props - Plan lines' element and today's position.
  * @returns An SVG over the plan lines, or nothing before the lines are laid out.
  */
-export function PlanProgressLine({ containerRef, todayPercent }: PlanProgressLineProps) {
+export function PlanProgressLine({ container, todayPercent }: PlanProgressLineProps) {
   const [drawing, setDrawing] = useState<ProgressDrawing>(emptyProgressDrawing)
 
   // Where the timelines are is known only once they are laid out, so the line is measured after
   // each render and whenever the lines change size, and kept only when it moved.
   useLayoutEffect(() => {
-    const container = containerRef.current
     if (!container) return
     /** Measures the timelines and redraws the line when it moved. */
     const measure = () => {
