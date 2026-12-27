@@ -380,8 +380,17 @@ worker は、保存した bucket の名前が今の設定と違う入力を読�
 
 替えるときは、次の順にします。
 
-1. 利用者に、新しい取り込みを始めないよう知らせる。
-2. 終わっていない取り込みが無くなるのを待つ。画面（**設定** → **Workspace 管理** → **API と外部連携** の **Import / Export**）には
+1. 利用者に、作業のあいだ画面と API が使えないことを知らせる。
+2. API を止めて、新しい取り込みを受け付けないようにする。worker は動かしたままにして、始まっている取り込みを進めさせます。
+   API は、入力を bucket に置いた後で取り込みの行を作ります。受付中の request が残っているうちに手順 3 を調べると、
+   その取り込みを見落とすので、API の pod が無くなるまで待ちます（release 名が `mukuroji` のとき下のとおり）。
+
+   ```sh
+   kubectl --namespace mukuroji scale deployment/mukuroji-api --replicas 0
+   kubectl --namespace mukuroji wait --for=delete pod --selector 'app.kubernetes.io/instance=mukuroji,app.kubernetes.io/component=api' --timeout 6m
+   ```
+
+3. 終わっていない取り込みが無くなるのを待つ。画面（**設定** → **Workspace 管理** → **API と外部連携** の **Import / Export**）には
    最新の取り込み1件しか出ないので、全ての Workspace の分を次の command で調べます。table の名前は、ConfigMap `mukuroji-floci` の
    `DEVELOPER_PLATFORM_TABLE_NAME` です。結果が `[]` なら、終わっていない取り込みはありません。
 
@@ -394,8 +403,9 @@ worker は、保存した bucket の名前が今の設定と違う入力を読�
      --output json --query 'Items[].{workspaceId:workspaceId.S,jobId:jobId.S,status:status.S}'
    ```
 
-3. `objectStorage.workItemImportBucket` か `objectStorage.endpoint` を替えて更新する。
-4. 前の bucket に入力が残っていれば、前の bucket の側で削除する。失敗した取り込みは、新しい bucket でやり直してもらう。
+4. `objectStorage.workItemImportBucket` か `objectStorage.endpoint` を替えて更新する。`helm upgrade` は API の pod の数を values の値に戻します。
+   更新の後に `kubectl --namespace mukuroji get deployment/mukuroji-api` で確かめ、0 のままなら `kubectl scale` で戻します。
+5. 前の bucket に入力が残っていれば、前の bucket の側で削除する。失敗した取り込みは、新しい bucket でやり直してもらう。
 
 ### 更新中の画面
 
