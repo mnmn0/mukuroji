@@ -102,6 +102,20 @@ test('hides a message for the time the queue asks for, from the receive on', asy
   client.destroy()
 })
 
+test('asks for the whole hidden time at the receive, so failed extensions do not shorten it', async () => {
+  const operations: string[] = []
+  const bodies: string[] = []
+  const client = queueClient(operations, 'ChangeMessageVisibility', undefined, bodies)
+  const pending = pollQueue(client, 'http://localhost:4566/000000000000/test', async () => {
+    while (!operations.some((operation) => operation.endsWith('ChangeMessageVisibility'))) await Bun.sleep(1)
+    return { batchItemFailures: [] }
+  }, 0, 5, 20, 2_400)
+  await expect(pending).rejects.toThrow('SQS visibility renewal failed; message retained.')
+  expect(bodies[operations.findIndex((operation) => operation.endsWith('ReceiveMessage'))]).toContain('"VisibilityTimeout":2400')
+  expect(operations.some((operation) => operation.endsWith('DeleteMessage'))).toBe(false)
+  client.destroy()
+})
+
 for (const operation of ['ReceiveMessage', 'DeleteMessage']) {
   test(`gives up a ${operation} that SQS does not answer in time`, async () => {
     const operations: string[] = []

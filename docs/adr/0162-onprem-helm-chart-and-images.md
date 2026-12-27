@@ -21,7 +21,7 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
 - pod の中の process 1 は pause コンテナにする（`shareProcessNamespace`）。process 1 は、受け口を登録するまで SIGTERM を無視するので、
   起動中に止められた pod が猶予時間いっぱいまで動き続けるためである。
 - worker の pod を止めるときの猶予は 960 秒にする。Work Item の取り込みは message 1件を最長 15 分かけて進め、途中で強制終了すると、
-  message が queue に戻る 25 分ほど後（ADR 0161）まで続きが進まないためである。通常の更新でこの遅れが出ないよう、猶予を 15 分より長くする。
+  message が queue に戻る 40 分ほど後（ADR 0161）まで続きが進まないためである。通常の更新でこの遅れが出ないよう、猶予を 15 分より長くする。
   queue の message そのものが失われた取り込みは自動では続かないので、message を送り直す手順を導入の手順に書く。
 - image の build には commit SHA を必須にする。Web と `/api/health` が同じ仕組みで版を示し、違いを画面で知らせる。
 - 秘密の値は values で受けない。chart は namespace に既にある Secret の名前だけを受け取る。環境ごとの値も image に入れない。

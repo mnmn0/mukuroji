@@ -82,7 +82,7 @@ worker:
     limits: { memory: 1Gi }
   # Time to finish the work in progress when a pod stops. A periodic job or a stream record that is
   # cut off runs again elsewhere. A Work Item import that is cut off continues only once its queue
-  # message is visible again, about 25 minutes later. So keep this longer than the 15 minutes one
+  # message is visible again, about 40 minutes later. So keep this longer than the 15 minutes one
   # import message may take.
   terminationGracePeriodSeconds: 960
 

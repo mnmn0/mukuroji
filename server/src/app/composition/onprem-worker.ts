@@ -28,15 +28,20 @@ const SCHEDULE_TIMEOUT_MILLISECONDS = 15 * 60_000
 /** Pause between two checks for due periodic jobs. */
 const SCHEDULE_CHECK_MILLISECONDS = 5_000
 
+/** Longest time one Work Item import message may take, the timeout of the AWS Lambda. */
+export const WORK_ITEM_IMPORT_TIMEOUT_SECONDS = 15 * 60
+
 /**
  * How long a Work Item import message stays hidden after a worker received it or last extended it.
  *
  * A worker that finds the import's lease held by another worker deletes the message, and the lease
  * lasts 20 minutes after the import's last step. So the message of a worker that died must come back
- * only after that lease has run out, or the import would stay unfinished. The AWS queue hides its
+ * only after that lease has run out, or the import would stay unfinished. The handler may record
+ * steps until its time limit, so the time set at the receive alone has to outlast the limit plus the
+ * lease: the extensions may all fail while the import still moves on. The AWS queue hides its
  * messages for 90 minutes for the same reason.
  */
-export const WORK_ITEM_IMPORT_VISIBILITY_SECONDS = 25 * 60
+export const WORK_ITEM_IMPORT_VISIBILITY_SECONDS = 40 * 60
 
 /** Audit entity type of runtime-control switch events, which AWS filters out of the same consumers. */
 const RUNTIME_CONTROL_AUDIT_ENTITY_TYPE = 'runtime-control'
@@ -142,7 +147,8 @@ export async function runOnpremWorker(
 
   const queues: readonly WorkerQueue[] = [
     {
-      name: 'work-item-import', urlVariable: 'WORK_ITEM_IMPORT_QUEUE_URL', timeoutMilliseconds: 15 * 60_000,
+      name: 'work-item-import', urlVariable: 'WORK_ITEM_IMPORT_QUEUE_URL',
+      timeoutMilliseconds: WORK_ITEM_IMPORT_TIMEOUT_SECONDS * 1_000,
       visibilitySeconds: WORK_ITEM_IMPORT_VISIBILITY_SECONDS, handle: handlers.importWorkItems,
     },
     { name: 'webhook-delivery', urlVariable: 'WEBHOOK_DELIVERY_QUEUE_URL', timeoutMilliseconds: 60_000, handle: handlers.deliverWebhooks },
