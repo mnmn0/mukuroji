@@ -31,6 +31,7 @@ import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssi
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { readWorkItemArchiveFailureMessageKey } from '../../bulk-operations/model/workItemArchive'
 import { applyWorkItemArchive } from '../../bulk-operations/mutations/workItemArchive'
+import { createPlanReturnPath, preservePlanReturnScope } from '../../features/plan/model/planReturnScope'
 import { useWorkspaceWorkItemListsRefresh } from '../../issues/mutations/useWorkspaceWorkItemListsRefresh'
 import { useArchivedWorkItemsRefresh } from '../../issues/queries/useArchivedWorkItems'
 import { type FileArtifactScope, useFileArtifacts } from '../../files/mutations/useFileArtifacts'
@@ -644,10 +645,10 @@ export function TeamIssuePage() {
       (context) => createTeamIssue(teamId, accessToken, input, context),
     ))
     setConfirmedCreate({ teamId, issue })
-    const navigationPath = preserveTaskViewUrlState(
+    const navigationPath = preservePlanReturnScope(preserveTaskViewUrlState(
       createTeamIssuesPath(teamId, issue.id),
       searchParams,
-    )
+    ), searchParams)
     if (window.location.pathname === sentFromPath) {
       navigate(navigationPath)
     }
@@ -898,8 +899,14 @@ export function TeamIssuePage() {
     )
   }
 
-  /** Team tasks path carrying the saved view and filters of the current link. */
-  const tasksPath = preserveTaskViewUrlState(createTeamViewPath(teamId, 'tasks'), searchParams)
+  /**
+   * Team tasks path carrying the saved view of the current link, in the scope the page was opened
+   * from, so a view saved for that scope is found there again.
+   */
+  const tasksPath = preserveTaskViewUrlState(
+    createPlanReturnPath(createTeamViewPath(teamId, 'tasks'), searchParams),
+    searchParams,
+  )
 
   return (
     <TeamIssueScreen
@@ -973,10 +980,10 @@ export function TeamIssuePage() {
         ? () => void Promise.all([mutatePlanning(), mutateProjectRoles()])
             .catch(() => undefined)
         : undefined}
-      onSelectIssue={(issueId) => navigate(preserveTaskViewUrlState(
+      onSelectIssue={(issueId) => navigate(preservePlanReturnScope(preserveTaskViewUrlState(
         createTeamIssuesPath(teamId, issueId),
         searchParams,
-      ))}
+      ), searchParams))}
       onUpdateIssue={hasWritableWorkItemScope && !workItemConfigurationError
         ? handleUpdateIssue
         : undefined}
