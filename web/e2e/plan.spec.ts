@@ -429,7 +429,7 @@ test('Issue #866: a saved change closes its review even while the dependency gra
   // The graph held was read before the change, so it is not shown beside the new dates.
   await expect(page.getByTestId('plan-dependencies-updating')).toBeVisible()
   await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toHaveCount(0)
-  await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toBeHidden()
 
   // The read that hangs is left behind: reading again brings the graph back, even though the
   // first read never answers.
@@ -491,9 +491,98 @@ test('Issue #866: a saved change shows the dependencies again only once the line
   await expect(page.getByTestId('plan-dependencies-updating')).toBeVisible()
   await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toHaveCount(0)
 
+  // Reading the graph again from the list still waits for the lines being read.
+  const graphReadAgain = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/planning')
+  await page.getByTestId('plan-dependencies-updating').getByRole('button').click()
+  await graphReadAgain
+  await page.evaluate(() => new Promise<void>((resolve) => { setTimeout(resolve, 100) }))
+  await expect(page.getByTestId('plan-dependencies-updating')).toBeVisible()
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toBeHidden()
+
   holdLines = false
   await Promise.all(heldLines.map((route) => route.fallback()))
   await expect(page.getByTestId('plan-dependencies-updating')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+})
+
+/**
+ * Changes the end of "Build the plan screen" by two days from the keyboard and confirms it.
+ *
+ * @param page - Page showing the plan.
+ */
+async function confirmBuildEndChange(page: Page) {
+  const bar = page.getByTestId('plan-row').filter({ hasText: 'Build the plan screen' }).getByTestId('plan-bar-planned')
+  await bar.focus()
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Enter')
+  const preview = page.getByTestId('plan-schedule-preview')
+  await expect(preview.getByTestId('plan-schedule-confirm')).toBeEnabled()
+  await preview.getByTestId('plan-schedule-confirm').click()
+  await expect(preview).toHaveCount(0)
+}
+
+test('Issue #866: a read on focus that succeeds after a failed read for a change shows the dependencies again', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  await mockScheduleChanges(page)
+  let failPlanning = false
+  await page.route((url) => url.pathname === '/api/planning', (route) => failPlanning
+    ? route.fulfill({ status: 500, json: { error: 'InternalError' } })
+    : route.fulfill({ json: createDependencySnapshot() }))
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+
+  // The graph read for the change fails.
+  failPlanning = true
+  await confirmBuildEndChange(page)
+  await expect(page.getByTestId('plan-dependencies-error')).toBeVisible()
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toHaveCount(0)
+
+  // A later read on focus succeeds, so the failure before it is no longer shown.
+  failPlanning = false
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(page.getByTestId('plan-dependencies-error')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+  await expect(page.getByTestId('plan-dependencies').getByTestId('work-item-dependency-design-before-build')).toBeVisible()
+})
+
+test('Issue #866: a read on focus that fails after a later read for a change keeps the dependencies', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  await mockScheduleChanges(page)
+  // The read on focus is held; every other read answers.
+  let holdNext = false
+  const held: Route[] = []
+  await page.route((url) => url.pathname === '/api/planning', (route) => {
+    if (!holdNext) return route.fulfill({ json: createDependencySnapshot() })
+    holdNext = false
+    held.push(route)
+    return undefined
+  })
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+
+  holdNext = true
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(() => held.length).toBe(1)
+
+  // The read for the change starts after it and succeeds.
+  await confirmBuildEndChange(page)
+  await expect(page.getByTestId('plan-dependencies-updating')).toHaveCount(0)
+  await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
+
+  // The read on focus fails only now. It started first, so the dependencies stay.
+  const [focusRead] = held
+  if (!focusRead) throw new Error('The read on focus was not held.')
+  const failed = page.waitForEvent('requestfinished', (request) => request === focusRead.request())
+  await focusRead.fulfill({ status: 500, json: { error: 'InternalError' } })
+  await failed
+  await page.evaluate(() => new Promise<void>((resolve) => { setTimeout(resolve, 100) }))
+  await expect(page.getByTestId('plan-dependencies-error')).toHaveCount(0)
   await expect(page.getByTestId('plan-dependency-arrow-design-before-build')).toBeVisible()
 })
 
