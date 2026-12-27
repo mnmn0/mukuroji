@@ -76,6 +76,13 @@ export function usePlanHierarchyMove({
   // Held outside state as well, so a key held down sends one move, not one per repeat.
   const pendingRef = useRef(false)
 
+  /**
+   * Moves one Work Item in its Team's WBS, then reads the plan and the hierarchy again.
+   *
+   * @param workItem - Work Item of the line to move.
+   * @param direction - Indent, outdent, or a move among its siblings.
+   * @returns Whether the move was saved.
+   */
   const move = useCallback(async (workItem: CanonicalWorkItem, direction: WorkItemHierarchyMoveDirection) => {
     const hierarchy = hierarchyFor?.(workItem.teamId)
     if (!accessToken || !hierarchy || pendingRef.current) return false
