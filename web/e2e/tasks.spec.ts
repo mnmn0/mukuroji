@@ -6574,6 +6574,52 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toBeVisible()
   })
 
+  test('Issue #866: 計画画面の依存を読み直せないときは、古い依存を矢印からも一覧からも外す', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-stale',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    let failPlanning = false
+    await page.route(/.*\/api\/planning(?:\?.*)?$/u, async (route) => {
+      if (failPlanning && route.request().method() === 'GET') {
+        await route.fulfill({ status: 500, json: { message: 'Planning is unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    const arrow = page.getByTestId(`plan-dependency-arrow-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await expect(arrow).toBeVisible()
+
+    // Past the ten seconds a read is reused, regaining focus reads the graph again, and that read fails.
+    failPlanning = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    const loadError = page.getByTestId('plan-dependencies-error')
+    await expect(loadError).toBeVisible()
+    await expect(listRow).toHaveCount(0)
+    await expect(arrow).toHaveCount(0)
+
+    failPlanning = false
+    await loadError.getByRole('button', { name: '再読み込み' }).click()
+    await expect(loadError).toHaveCount(0)
+    await expect(listRow).toBeVisible()
+    await expect(arrow).toBeVisible()
+  })
+
   test('Issue #866: 計画画面の依存の一覧から計画にない Work Item も開け、役割を読めないときは再読み込みを出す', async ({ page }) => {
     await setScheduleFixtureClock(page)
     const externalIssue = createStoredTeamIssue({

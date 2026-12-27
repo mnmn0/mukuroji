@@ -817,7 +817,8 @@ export function PlanView({
               </button>
             </div>
           ) : null}
-          {dependencies.snapshot ? (
+          {/* A failed reload keeps the last snapshot in SWR, so the list hides it like the chart does. */}
+          {dependencySnapshot ? (
             <WorkItemDependencyPanel
               canManageEndpoint={dependencies.canManageEndpoint}
               {...(dependencies.onCreate ? { onCreate: dependencies.onCreate } : {})}
@@ -831,7 +832,7 @@ export function PlanView({
                 else dependencies.onOpenEndpoint?.(workItem)
               }}
               scopeEndpoints={dependencyEndpoints}
-              snapshot={dependencies.snapshot}
+              snapshot={dependencySnapshot}
               t={t}
             />
           ) : dependencies.isLoading ? (
