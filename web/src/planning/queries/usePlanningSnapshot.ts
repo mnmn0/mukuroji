@@ -41,6 +41,7 @@ export function usePlanningSnapshot(
   const query = useSWR(
     key,
     ([, token]: readonly [string, string, ...string[]]) => {
+      /** Reads the snapshot the cache asks for, with the token and scope of its key. */
       const read = () => getPlanningSnapshot(token, readScope)
       return options.runRead ? options.runRead(read) : read()
     },
