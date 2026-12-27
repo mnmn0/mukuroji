@@ -69,7 +69,7 @@ import {
 } from '../../issues/model/collaborationTabs'
 import { readIssueSourceKind } from '../../issues/model/contextSources'
 import {
-  canManagePlanningScope,
+  canManagePlanningWorkItem,
   canManagePlanningWorkItemDependencyEndpoint,
   createPlanningAccessSnapshot,
 } from '../../planning/model/permissions'
@@ -632,7 +632,7 @@ export function TeamIssuePage() {
 
   /**
    * Mirrors the server's check for correcting actual dates and overriding the completion Gate:
-   * a manager of the Work Item's Team or Project, or a system administrator.
+   * a manager of the Work Item's Project, a direct manager of its Team, or a system administrator.
    *
    * @param issue - Work Item to check.
    * @returns Whether the current user may correct it.
@@ -640,7 +640,7 @@ export function TeamIssuePage() {
   const canCorrectActualDates = (issue: TeamIssue): boolean =>
     Boolean(user && canMutateWorkspaceContent(user)) && (
       Boolean(user?.isSystemAdmin) ||
-      canManagePlanningScope(
+      canManagePlanningWorkItem(
         user,
         issue.assignedProjectId
           ? { teamId: issue.teamId, projectId: issue.assignedProjectId }
