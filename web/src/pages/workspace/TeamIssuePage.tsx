@@ -187,6 +187,9 @@ export function TeamIssuePage() {
   const [authenticatedApiError, setAuthenticatedApiError] = useState<unknown>()
   const commentDraftDirtyRef = useRef(false)
   const commentDraftDirtyScopeRef = useRef<string | undefined>(undefined)
+  // Text typed into the create form, so leaving the page asks first as the old Project list did.
+  const createDraftDirtyRef = useRef(false)
+  const [isCreateDraftDirty, setIsCreateDraftDirty] = useState(false)
   const requestedIssueId = searchParams.get('issueId')?.trim() || undefined
   const focusedCommentId = searchParams.get('commentId')?.trim() || undefined
   const focusedRootCommentId = searchParams.get('rootCommentId')?.trim() || undefined
@@ -309,6 +312,8 @@ export function TeamIssuePage() {
   const isCommentDraftDirty = commentDraftDirtyState.isDirty &&
     commentDraftDirtyState.scopeKey === commentDraftScopeKey
   const navigationBlocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (getAuthSession() && createDraftDirtyRef.current &&
+      currentLocation.pathname !== nextLocation.pathname) return true
     if (!getAuthSession() || !commentDraftDirtyRef.current ||
       commentDraftDirtyScopeRef.current !== commentDraftScopeKey) return false
     if (currentLocation.pathname !== nextLocation.pathname) return true
@@ -331,16 +336,30 @@ export function TeamIssuePage() {
     commentDraftDirtyScopeRef.current = commentDraftScopeKey
     setCommentDraftDirtyState({ isDirty, scopeKey: commentDraftScopeKey })
   }, [commentDraftPrincipalKey, commentDraftScopeKey, commentDraftWorkspaceKey, resolvedSelectedIssueId, teamId])
+  /**
+   * Records whether the create form holds typed text.
+   *
+   * @param isDirty - Whether the title or the description holds text.
+   */
+  const reportCreateDraftDirty = useCallback((isDirty: boolean) => {
+    createDraftDirtyRef.current = isDirty
+    setIsCreateDraftDirty(isDirty)
+  }, [])
   useEffect(() => {
     if (navigationBlocker.state !== 'blocked') return
-    if (window.confirm(createTranslator(locale)('collaboration.composer.discardConfirm'))) {
-      reportCommentDraftDirty(false)
-      commentDraftDirtyScopeRef.current = undefined
+    const leavesCreateDraft = createDraftDirtyRef.current
+    const message = leavesCreateDraft ? 'tasks.create.discardConfirm' : 'collaboration.composer.discardConfirm'
+    if (window.confirm(createTranslator(locale)(message))) {
+      if (leavesCreateDraft) reportCreateDraftDirty(false)
+      if (commentDraftDirtyRef.current) {
+        reportCommentDraftDirty(false)
+        commentDraftDirtyScopeRef.current = undefined
+      }
       navigationBlocker.proceed()
     } else {
       navigationBlocker.reset()
     }
-  }, [locale, navigationBlocker, reportCommentDraftDirty])
+  }, [locale, navigationBlocker, reportCommentDraftDirty, reportCreateDraftDirty])
   /** Confirms a local Issue selection before the action registry mutates focus or ownership. */
   const confirmCommentDraftIssueChange = useCallback((nextIssueId: string) => {
     if (!commentDraftDirtyRef.current ||
@@ -354,7 +373,7 @@ export function TeamIssuePage() {
     return true
   }, [commentDraftScopeKey, locale, reportCommentDraftDirty, resolvedSelectedIssueId])
   useEffect(() => {
-    if (!isCommentDraftDirty) return
+    if (!isCommentDraftDirty && !isCreateDraftDirty) return
     /** Protects a dirty comment draft from browser-level navigation while authenticated. */
     const preventUnload = (event: BeforeUnloadEvent) => {
       if (!getAuthSession()) return
@@ -363,7 +382,7 @@ export function TeamIssuePage() {
     }
     window.addEventListener('beforeunload', preventUnload)
     return () => window.removeEventListener('beforeunload', preventUnload)
-  }, [isCommentDraftDirty])
+  }, [isCommentDraftDirty, isCreateDraftDirty])
   const collaboration = useIssueCollaboration({
     accessToken,
     issueId: resolvedSelectedIssueId,
@@ -1153,6 +1172,7 @@ export function TeamIssuePage() {
       onAuthenticatedApiError={setAuthenticatedApiError}
       onBeforeSelectIssue={confirmCommentDraftIssueChange}
       onCommentDraftDirtyChange={reportCommentDraftDirty}
+      onCreateDraftDirtyChange={reportCreateDraftDirty}
       canManageExternalLinks={canManageStructure}
       configurationErrorMessage={configurationErrorMessage}
       currentWorkspaceMemberKey={resolveCurrentMemberKey(

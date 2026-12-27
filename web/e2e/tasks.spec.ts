@@ -6998,6 +6998,33 @@ test.describe('authenticated task page', () => {
     await expect.poll(() => createdSchedules.at(-1)).toMatchObject({ mode: 'date-range', startDate: '2026-06-08', endDate: '2026-06-12', durationDays: 5 })
   })
 
+  test('Issue #866: Project から開いた作成フォームは、入力したまま別の画面へ移る前に確かめる', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page)
+    await page.goto('/projects/refero/plan?teamId=core-team&create=1')
+    // The Project link opens the Team's create form, which then drops `create=1` from the address.
+    await expect(page).toHaveURL(/\/teams\/core-team\/issues/u)
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('移る前に確かめる Work Item')
+
+    // Declining keeps the form and its text.
+    const dialogs: string[] = []
+    page.once('dialog', async (dialog) => {
+      dialogs.push(dialog.message())
+      await dialog.dismiss()
+    })
+    await page.getByRole('navigation', { name: 'グローバルナビゲーション' }).getByRole('button', { name: '工数と週報' }).click()
+    await expect.poll(() => dialogs).toEqual(['入力したタスクの内容を破棄しますか？'])
+    await expect(page).toHaveURL(/\/teams\/core-team\/issues/u)
+    await expect(form.locator('input[name="title"]')).toHaveValue('移る前に確かめる Work Item')
+
+    // Accepting leaves the form.
+    page.once('dialog', async (dialog) => {
+      await dialog.accept()
+    })
+    await page.getByRole('navigation', { name: 'グローバルナビゲーション' }).getByRole('button', { name: '工数と週報' }).click()
+    await expect(page).toHaveURL(/\/time/u)
+  })
+
   test('AI activity entry follows effective preference and workspace policy', async ({ page }) => {
     let preferenceEnabled = false
     let policyEnabled = true

@@ -205,6 +205,7 @@ export function TeamIssueScreen({
   collaborationRoute,
   onAuthenticatedApiError,
   onCommentDraftDirtyChange,
+  onCreateDraftDirtyChange,
   onBeforeSelectIssue,
   configurationErrorMessage,
   currentWorkspaceMemberKey,
@@ -468,7 +469,9 @@ export function TeamIssueScreen({
     setCreateKeptStartDate(undefined)
     setCreateOpenedValues(undefined)
     setIsCreateOpen(false)
-  }, [])
+    // The form and its text are gone, so leaving the page needs no question for them.
+    onCreateDraftDirtyChange?.(false)
+  }, [onCreateDraftDirtyChange])
 
   /** Opens the Team create form for an already accepted canonical invocation. */
   const showCreateIssueEditor = useCallback((context?: TeamIssueCreateContext) => {
@@ -1697,6 +1700,8 @@ export function TeamIssueScreen({
         setCreateKeptDueDate(dueDate)
         setCreateKeptStartDate(startDate)
         setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
+        // The restarted form starts without typed text.
+        onCreateDraftDirtyChange?.(false)
       }}
       templateLoadFailed={createTemplates.hasLoadError}
       onRetryTemplates={createTemplates.retry}
@@ -1707,6 +1712,7 @@ export function TeamIssueScreen({
       onCancel={() => {
         closeCreateIssue()
       }}
+      {...(onCreateDraftDirtyChange ? { onDraftDirtyChange: onCreateDraftDirtyChange } : {})}
       onSubmit={async (input) => {
         if (!onCreateIssue || isAiSummaryOperationPendingRef.current) {
           return
@@ -1763,6 +1769,8 @@ export function TeamIssueScreen({
               describeWorkflowRuleRejection(error, t)
                 ?? (error instanceof Error ? error.message : t('issues.error.create')),
             )
+            // The form stays with the text that was not created, so leaving asks again.
+            onCreateDraftDirtyChange?.(true)
           }
         }
       }}

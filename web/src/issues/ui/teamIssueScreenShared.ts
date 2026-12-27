@@ -267,6 +267,8 @@ export type TeamIssueScreenProps = {
   onAuthenticatedApiError?: (error: unknown) => void
   /** Reports retained comment input with the Team-local Issue owner to the navigation guard. */
   onCommentDraftDirtyChange?: (isDirty: boolean, issueId?: string) => void
+  /** Reports whether the create form holds typed text, so the page can ask before leaving it. */
+  onCreateDraftDirtyChange?: (isDirty: boolean) => void
   /** Confirms a destructive Issue selection before action focus or ownership changes. */
   onBeforeSelectIssue?: (issueId: string) => boolean
   /**

@@ -74,6 +74,7 @@ export function CreateIssuePanel({
   locale,
   onApplyTemplate,
   onCancel,
+  onDraftDirtyChange,
   onRetryTemplates,
   onSubmit,
   projects,
@@ -118,6 +119,11 @@ export function CreateIssuePanel({
    */
   onApplyTemplate?: (template: WorkItemTemplate | undefined, dueDate: string, startDate: string) => void
   onCancel: () => void
+  /**
+   * Reports whether the title or the description holds text the member typed, so the page can
+   * ask before leaving the form.
+   */
+  onDraftDirtyChange?: (isDirty: boolean) => void
   onSubmit: (input: CreateTeamIssueInput) => Promise<void>
   projects: ProjectDirectoryTeam['projects']
   /**
@@ -228,10 +234,10 @@ export function CreateIssuePanel({
           const formData = new FormData(event.currentTarget)
           const title = formData.get('title')
           const description = formData.get('description')
-          setSessionDraft(createWorkItemCreateSessionDraft(
-            typeof title === 'string' ? title : '',
-            typeof description === 'string' ? description : '',
-          ))
+          const titleText = typeof title === 'string' ? title : ''
+          const descriptionText = typeof description === 'string' ? description : ''
+          setSessionDraft(createWorkItemCreateSessionDraft(titleText, descriptionText))
+          onDraftDirtyChange?.(titleText.trim() !== '' || descriptionText.trim() !== '')
         }}
         onSubmit={(event) => {
           event.preventDefault()
@@ -293,6 +299,8 @@ export function CreateIssuePanel({
           }
 
           setFieldErrors({})
+          // Sent text is no longer at risk of being lost by leaving; a failed create reports it again.
+          onDraftDirtyChange?.(false)
 
           void onSubmit({
             title,
