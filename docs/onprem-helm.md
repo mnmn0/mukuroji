@@ -260,8 +260,9 @@ onprem では検査が動かないので、添付済みの版にも `pending` �
 この rule を設定しないので、upload した後で添付として確定しなかった版は storage に残ります。tag では添付済みの版と区別できません。
 
 object の tag を条件にした lifecycle に対応しない storage では、2つ目を設定できず、delete marker を作れなかった削除の版が今の版のまま残ります。
-その場合は、tag `mukuroji-deleted=true` の付いた今の版を、storage の側で定期的に削除してください。lifecycle に対応しない storage では、
-これに加えて、古い版になってから 30 日を過ぎた版も storage の側で定期的に削除します。
+その場合は、tag `mukuroji-deleted=true` の付いた今の版のうち、置いてから 1 日を過ぎたものを、storage の側で定期的に古い版にしてください。
+版の ID を指定せずに object を削除すると、delete marker ができて古い版になります。版の ID を指定して削除すると、30 日を待たずにその場で消えます。
+lifecycle に対応しない storage では、これに加えて、古い版になってから 30 日を過ぎた版を、版の ID を指定して storage の側で定期的に削除します。
 この lifecycle が S3 互換の storage で効くことは、まだ確かめていません。
 
 #### 添付の取得と malware 検査の判定
@@ -456,6 +457,8 @@ worker は、保存した bucket の名前が今の設定と違う入力を読�
    queue に入れるのに失敗した取り込みは `queued` のまま残り、待っても進みません。queue の2つの数がどちらも `0` なのに `queued` が残るときが
    これです。API を止めている間は利用者が送り直せないので、scan で出た `workspaceId` と `jobId` で、API が送るのと同じ message を送ります。
    worker が受け取って取り込みを進めます。queue の URL は、同じ ConfigMap の `WORK_ITEM_IMPORT_QUEUE_URL` です。
+   queue の2つの数がどちらも `0` なのに `running` が残るときは、処理の途中で worker の pod が強制終了した取り込みです
+   （[複数の worker pod](#複数の-worker-pod)）。これも待っても進みません。止まってから 20 分たった後に、同じ message を送ると続きから進みます。
 
    ```sh
    kubectl --namespace mukuroji exec deployment/floci -- aws sqs get-queue-attributes --endpoint-url http://localhost:4566 \
@@ -471,7 +474,7 @@ worker は、保存した bucket の名前が今の設定と違う入力を読�
 
    ```sh
    kubectl --namespace mukuroji scale deployment/mukuroji-worker --replicas 0
-   kubectl --namespace mukuroji wait --for=delete pod --selector 'app.kubernetes.io/instance=mukuroji,app.kubernetes.io/component=worker' --timeout 6m
+   kubectl --namespace mukuroji wait --for=delete pod --selector 'app.kubernetes.io/instance=mukuroji,app.kubernetes.io/component=worker' --timeout 17m
    ```
 
 5. `objectStorage.workItemImportBucket` か `objectStorage.endpoint` を替えて更新する。`helm upgrade` は、止めた API と worker の数を
@@ -582,7 +585,7 @@ rollback は image と設定を戻しますが、**PostgreSQL の schema とデ�
 
    ```sh
    kubectl --namespace mukuroji scale deployment/mukuroji-api deployment/mukuroji-worker --replicas 0
-   kubectl --namespace mukuroji wait --for=delete pod --selector 'app.kubernetes.io/instance=mukuroji,app.kubernetes.io/component in (api,worker)' --timeout 6m
+   kubectl --namespace mukuroji wait --for=delete pod --selector 'app.kubernetes.io/instance=mukuroji,app.kubernetes.io/component in (api,worker)' --timeout 17m
    ```
 
 2. 初期化 Job が残っていれば消す。Helm の待機が途中で終わっても、Job は動き続けることがあります。残したまま復元すると、
@@ -631,6 +634,13 @@ Helm の `--timeout` が Job の失敗より先に来ると、release は `pendi
 - 処理の途中で止まると、同じ処理や record をもう一度実行することがあります。通知と Automation は event ごとに一度だけ記録するので、画面には重ねて出ません。
   Webhook など外部への送信は、同じものが2回届くことがあります。
   途中で止まった Automation は、5〜6 分ほど後に続きから実行されます。終わった action は繰り返しません。
+- Work Item の取り込みは、途中で止まると自動では続きません。worker は取り込み1件を、queue の message 1件につき最長 15 分ずつ進めます。
+  その途中で pod が強制終了すると、message は 15 分以内に queue に戻りますが、止まった pod の取り込みの lock（最後に進めてから 20 分）が
+  残っていると、受け取った worker は何もせずに message を消します。取り込みは `running` のまま残ります。
+  通常の停止では、worker は処理中の message が終わるまで待ちます。待つ時間は `worker.terminationGracePeriodSeconds`（既定で 960 秒）で、
+  15 分より短くしないでください。node の障害やメモリ不足で pod が強制終了した場合は、
+  [取り込み用の bucket と storage を替える前に](#取り込み用の-bucket-と-storage-を替える前に)の手順 3 の command で
+  `running` のまま残った取り込みを探し、止まってから 20 分たった後に同じ message を送り直します。
 - lock を失う、処理が制限時間を超える、または stream が作り直されると、process は自分で終了し Kubernetes が起動し直します。
 - worker が全て止まっていた間の定期処理は、再開後に1回だけ実行します。
 - 実行を止める設定（`extraEnv` の `MUKUROJI_LOCAL_RUNTIME_CONTROL_MODE` が `disabled` か `read-only`）の間、worker は queue から受信しません。
