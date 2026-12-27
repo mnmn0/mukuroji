@@ -10390,6 +10390,37 @@ test.describe('authenticated task page', () => {
     page.off('dialog', unexpectedDialogHandler)
   })
 
+  test('Issue #866: コマンドメニューから始めた Relation が失敗しても Work Item のページに理由を残す', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.route('**/api/teams/core-team/issues/seo-research/relations', async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({
+        status: 409,
+        json: { code: 'WorkItemRelationGraphConflict', message: 'Relation changed.' },
+      })
+    })
+
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await expect(page.getByTestId('team-issue-detail-pane')).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    await commandMenu.getByRole('option', { name: /Work Item の関連を管理/u }).click()
+
+    const relationEditor = page.getByTestId('work-item-relations-editor')
+    await expect(relationEditor).toBeVisible()
+    await relationEditor.getByRole('combobox', { name: '関係', exact: true }).selectOption('related')
+    await relationEditor.getByLabel('対象 Work Item').selectOption('brand-guideline')
+    await relationEditor.getByRole('button', { name: '関係を追加' }).click()
+
+    // The page has no list beside it, so it stays open with the reason and leaves room to retry.
+    await expect(relationEditor).toContainText('Relation changed.')
+    await expect(page).toHaveURL('/teams/core-team/issues?issueId=seo-research')
+    await expect(page.getByTestId('team-issue-detail-pane')).toBeVisible()
+  })
+
   test('スマホ幅の Work Item ページは保存を止めた入力欄のある部分を開く', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/teams/core-team/issues?issueId=wireframe')

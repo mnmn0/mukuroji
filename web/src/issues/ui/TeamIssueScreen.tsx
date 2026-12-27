@@ -928,11 +928,12 @@ export function TeamIssueScreen({
           t('taskViews.action.failed'),
           isConflict,
         ))
-        if (canDismissOwner) clearSelectedIssueIfAllowed(issueId)
+        // A page has no list beside it, so a failed Relation keeps the page open with its reason on it.
+        if (canDismissOwner && !isWorkItemPage) clearSelectedIssueIfAllowed(issueId)
       }
       throw error
     }
-  }, [clearSelectedIssueIfAllowed, t, taskActionCompletion, teamId])
+  }, [clearSelectedIssueIfAllowed, isWorkItemPage, t, taskActionCompletion, teamId])
 
   useEffect(() => {
     queueMicrotask(() => {
