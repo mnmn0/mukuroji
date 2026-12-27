@@ -13,7 +13,7 @@ import {
 } from '../../../planning/model/permissions'
 import { getPlanningSnapshot } from '../../../planning/api/snapshot'
 import { createWorkItemDependencyMutationController } from '../../../planning/mutations/createWorkItemDependencyMutationController'
-import { usePlanningSnapshot } from '../../../planning/queries/usePlanningSnapshot'
+import { keepViewerTeamGrants, usePlanningSnapshot } from '../../../planning/queries/usePlanningSnapshot'
 import type { ProjectDirectoryTeam, ProjectMemberRole } from '../../../projects/api'
 import { ProjectDirectoryApiError } from '../../../projects/api/errors'
 import { usePlanningProjectRoles } from '../../../projects/queries/useProjectMembers'
@@ -201,7 +201,14 @@ export function usePlanDependencies({
       if (isLatest() && next) {
         // A read the cache started after this one may still be running, so the graph is read
         // once more through the cache instead, and shows again once that read is in.
-        if (latestReadRef.current === readNumber) await mutatePlanning(next, { revalidate: false })
+        // A dependency change saved while this read ran writes its own, newer graph, so a graph of an
+        // older revision is not written over it.
+        if (latestReadRef.current === readNumber) {
+          await mutatePlanning(
+            (current) => current && current.revision > next.revision ? current : keepViewerTeamGrants(next, current),
+            { revalidate: false },
+          )
+        }
         else await mutatePlanning().catch(() => undefined)
       }
     } finally {
