@@ -140,6 +140,8 @@ export const issuesMessages = {
   'issues.page.back': 'タスクに戻る',
   'issues.writeAccess.loadError': '書き込める範囲を読み込めませんでした。作成と編集は再読み込みの後に使えます。',
   'issues.writeAccess.retry': '再読み込み',
+  'issues.create.unavailable': 'この Team には、あなたが Work Item を作成できる範囲がありません。',
+  'issues.create.unavailableClose': '作成画面を閉じる',
   'issues.page.backToCreate': '作成フォームに戻る',
   'issues.page.notFound': 'この Work Item は見つからないか、表示する権限がありません。',
   'issues.page.aside': '担当・日程・工数',

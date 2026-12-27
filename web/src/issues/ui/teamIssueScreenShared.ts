@@ -281,6 +281,11 @@ export type TeamIssueScreenProps = {
    */
   writeAccessErrorMessage?: string
   /**
+   * Why the create form cannot be drawn once the viewer's writable scopes are read, such as
+   * holding no scope in this Team where a Work Item may be created; nothing while it can be.
+   */
+  createUnavailableMessage?: string
+  /**
    * Reads the writable scopes again after they failed to load.
    */
   onRetryWriteAccess?: () => void

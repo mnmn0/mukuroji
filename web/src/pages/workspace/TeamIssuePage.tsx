@@ -946,6 +946,9 @@ export function TeamIssuePage() {
       configurationErrorMessage={configurationErrorMessage}
       onRetryWriteAccess={taskViewController.retryLoad}
       writeAccessErrorMessage={taskViewController.loadFailed ? t('issues.writeAccess.loadError') : undefined}
+      createUnavailableMessage={!taskViewController.isLoading && !taskViewController.loadFailed && !canCreateTeamIssue
+        ? t('issues.create.unavailable')
+        : undefined}
       currentWorkspaceMemberKey={resolveCurrentMemberKey(
         workspaceAccess?.currentMember.memberKey,
         user?.attributes.email,

@@ -118,6 +118,7 @@ export function TeamIssueScreen({
   onBeforeSelectIssue,
   configurationErrorMessage,
   writeAccessErrorMessage,
+  createUnavailableMessage,
   onRetryWriteAccess,
   currentWorkspaceMemberKey,
   defaultCreateIssueOpen = false,
@@ -1258,6 +1259,24 @@ export function TeamIssueScreen({
           <div className="px-[clamp(16px,3vw,34px)] pt-5 empty:hidden">{renderCreatePanel()}</div>
         )}
         {!isLoading && !isWorkItemPage ? renderWriteAccessError() : null}
+        {/* The create form is not drawn for a viewer who may not create here, so the screen says why and leads back. */}
+        {!isLoading && !isWorkItemPage && isCreateOpen && !onCreateIssue && createUnavailableMessage ? (
+          <div
+            className="mx-[clamp(16px,3vw,34px)] mt-5 grid gap-2 rounded-lg border border-[var(--workbench-border)] px-4 py-3 text-sm font-bold"
+            data-testid="create-issue-unavailable"
+            role="status"
+          >
+            <span>{createUnavailableMessage}</span>
+            {/* Closing the form leaves nothing to show, so the page's own route takes over. */}
+            <button
+              className="min-h-[44px] justify-self-start font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
+              onClick={closeCreateIssue}
+              type="button"
+            >
+              {t('issues.create.unavailableClose')}
+            </button>
+          </div>
+        ) : null}
         {/* Without the configuration the create form is not drawn, so the create screen says why. */}
         {!isLoading && !isWorkItemPage && configurationErrorMessage ? (
           <p

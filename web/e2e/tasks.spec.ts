@@ -11127,6 +11127,29 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('create-issue-form')).toBeVisible()
   })
 
+  test('Issue #866: 作成できる範囲がない人の作成画面は理由を出し、タスクへ戻れる', async ({ page }) => {
+    await page.route(/.*\/api\/task-views(?:\?.*)?$/, (route) => route.fulfill({
+      json: {
+        capabilities: {
+          canManageSharedViews: false,
+          canSetTeamDefault: false,
+          canSetProjectDefault: false,
+          canWrite: false,
+          writableProjectScopes: [],
+          writableTeamIds: [],
+        },
+        views: [],
+      },
+    }))
+    await page.goto('/teams/core-team/issues?create=1')
+
+    const notice = page.getByTestId('create-issue-unavailable')
+    await expect(notice).toContainText('Work Item を作成できる範囲がありません')
+    await expect(page.getByTestId('create-issue-form')).toHaveCount(0)
+    await notice.getByRole('button', { name: '作成画面を閉じる', exact: true }).click()
+    await expect(page).toHaveURL(/\/teams\/core-team\/tasks/u)
+  })
+
   test('Issue #866: 複製から作成フォームに戻っても、開いたタスクの範囲と保存ビューを持ち続ける', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=seo-research&tasksScope=project&tasksProjectId=website-refresh&view=web-view')
     await page.getByTestId('team-issue-duplicate').click()

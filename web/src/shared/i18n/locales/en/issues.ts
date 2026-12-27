@@ -140,6 +140,8 @@ export const issuesMessages = {
   'issues.page.back': 'Back to tasks',
   'issues.writeAccess.loadError': 'Could not read where you can write. Creating and editing come back after a retry.',
   'issues.writeAccess.retry': 'Retry',
+  'issues.create.unavailable': 'You have no scope in this Team where you can create a Work Item.',
+  'issues.create.unavailableClose': 'Close the create screen',
   'issues.page.backToCreate': 'Back to the create form',
   'issues.page.notFound': 'This Work Item was not found, or you cannot view it.',
   'issues.page.aside': 'Owner, schedule, and effort',
