@@ -42,8 +42,11 @@ Floci には認証も保存の保証も無いので、この段階の chart を�
   worker は取り込みが終わると入力を削除するが、削除の失敗は lifecycle に任せているためである。chart は storage の設定を持たず、
   初期化 Job も lifecycle を読まない。設定する内容は導入の手順に書く。
 - 削除した添付の版を消す lifecycle（aws では CDK が作る）も、同じ理由で導入する人が添付ファイル用の bucket に設定する。
-  mukuroji は削除した版に tag を付けて delete marker を作るだけで、版そのものは消さない。設定しないと、削除した添付の版と
-  確定しなかった upload が storage に残り続ける。発行済みの URL を断る bucket policy とは別の設定である。
+  mukuroji は削除した版に tag を付けて delete marker を作るだけで、版そのものは消さない。設定しないと、削除した添付の版が
+  storage に残り続ける。発行済みの URL を断る bucket policy とは別の設定である。
+  aws の CDK が作る rule のうち、tag `mukuroji-upload=pending` の版を期限切れにするものは、onprem では設定しない。
+  mukuroji が tag を `completed` に書き換えるのは検査の判定が付いた版だけで、検査の動かない onprem では添付済みの版にも
+  `pending` が残り、この rule が添付済みの版を消すためである。確定しなかった upload の版は storage に残る。
 - Floci に届く主体は、認証なしで全ての table と queue を書ける。worker はその内容をもとに object storage の tag も書くので、
   Floci を使う間は、Floci へ届く範囲を release の pod に限ることと、残したい data の bucket をつながないことを導入の条件にする。
   chart は NetworkPolicy を作らない。この条件は、Floci を置き換える #947・#948 で見直す。

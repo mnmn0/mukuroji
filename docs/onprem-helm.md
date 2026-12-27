@@ -244,16 +244,24 @@ object の tag を条件にした拒否に対応しない storage では、こ�
 添付を削除しても、mukuroji はその版を storage から消しません。tag `mukuroji-deleted=true` を付け、delete marker を作って
 古い版（noncurrent）にするだけです。版を消すのは bucket の lifecycle です。上の policy は読めなくするだけで、版は消しません。
 AWS への deploy では CDK が設定します。onprem では、添付ファイル用の bucket（`objectStorage.fileBucket`）に次と同じ lifecycle を設定してください。
-chart は設定せず、初期化 Job も確かめません。設定しないと、削除した添付の版と、確定しなかった upload が storage に残り続けます。
+chart は設定せず、初期化 Job も確かめません。設定しないと、削除した添付の版が storage に残り続けます。
 
 - 古い版（noncurrent）を、古い版になってから 30 日で削除する。30 日は AWS への deploy の既定で、削除した添付を消すまでの日数です。
 - tag `mukuroji-deleted=true` の付いた今の版を、1 日で期限切れにする。delete marker を作れなかった削除を、ここで古い版にします。
-- tag `mukuroji-upload=pending` の付いた今の版を、1 日で期限切れにする。upload した後で添付として確定しなかった版です。
 - 版が残っていない delete marker を削除する。
 - 途中で止まった multipart upload を 1 日で中止する。
 
-期限切れにした今の版は古い版になり、消えるのはそこから 30 日後です。object の tag を条件にした lifecycle に対応しない storage では、
-2つ目と3つ目を設定できません。lifecycle に対応しない storage では、同じ条件の版を storage の側で定期的に削除してください。
+期限切れにした今の版は古い版になり、消えるのはそこから 30 日後です。
+
+**tag `mukuroji-upload=pending` の版を期限切れにする rule は、onprem では設定しないでください。** CDK は AWS への deploy にこの rule も作りますが、
+onprem では添付済みの版も消します。mukuroji が tag を `mukuroji-upload=completed` に書き換えるのは、malware 検査の判定が付いた版だけです。
+onprem では検査が動かないので、添付済みの版にも `pending` が残り、この rule があると 1 日で期限切れになって 30 日後に消えます。
+自分で判定の tag を付ける場合も同じです。mukuroji が書き換えるのは、判定が付いた後に API がその添付を読んだときで、それまでは `pending` のままです。
+この rule を設定しないので、upload した後で添付として確定しなかった版は storage に残ります。tag では添付済みの版と区別できません。
+
+object の tag を条件にした lifecycle に対応しない storage では、2つ目を設定できず、delete marker を作れなかった削除の版が今の版のまま残ります。
+その場合は、tag `mukuroji-deleted=true` の付いた今の版を、storage の側で定期的に削除してください。lifecycle に対応しない storage では、
+これに加えて、古い版になってから 30 日を過ぎた版も storage の側で定期的に削除します。
 この lifecycle が S3 互換の storage で効くことは、まだ確かめていません。
 
 #### 添付の取得と malware 検査の判定
@@ -378,7 +386,8 @@ N は、まだ適用していない変更を全て適用した後の値です。
    先に API と worker を止める（[rollback](#rollback) の手順 1 と同じ command）。
 3. 確定した後に新しい pod が起動しなかった場合の戻し方を決めておく。schema は戻らないので、`helm rollback` で古い版へは戻せません。
    戻し方は、schema の版が N 以上の版で直して更新するか、更新前の backup から復元して戻す（[rollback](#rollback) の「動けない版へ戻す手順」。
-   backup 以降の書き込みは失われます）かのどちらかです。
+   backup 以降の書き込みは失われます）かのどちらかです。Job が schema を確定した後で失敗した場合も同じです。Helm は Deployment を変えませんが、
+   古い版の worker は、止めた後や再起動の後には起動できません。API と worker の数を手で戻しても、動くのは API だけです。
 
 ```sh
 helm upgrade mukuroji helm/mukuroji --namespace mukuroji --values values.yaml --set initialization.allowIncompatibleSchema=true --wait --timeout 10m
@@ -669,6 +678,8 @@ dead letter は自動では再実行しません。`error` の原因を直し、
 - Floci は request を認証しません。Floci の Service に届く主体は、全ての table と queue を読み書きでき、API と worker はその内容を正しいものとして扱います。
   たとえば添付の行を削除済みに書き換えて監査 event を足すと、worker は object storage の認証情報で、その版に `mukuroji-deleted=true` を付けます。
   tag を外せなくする policy を設定した storage では、storage の管理者が policy を一度外して tag を消すまで、その版は読めません。
+  [削除した添付の版を消す期限](#削除した添付の版を消す期限)の lifecycle を設定した storage では、tag の付いた版は 1 日で期限切れになり、
+  その 30 日後に消えます。消えた版は戻せません。
   chart と `helm/verify` は NetworkPolicy を作りません。Floci へは、この release の API・worker・初期化 Job だけが届くようにし、
   残したい data を持つ bucket をこの構成につながないでください。
 - 検証用の PostgreSQL（`helm/verify/dependencies.yaml`）は password が公開されています。その Service に届く主体は、worker の lock・読み取り位置・
