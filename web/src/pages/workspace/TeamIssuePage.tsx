@@ -256,7 +256,7 @@ export function TeamIssuePage() {
   )
   const activeTeam = teams.find((team) => team.id === teamId)
   const {
-    data: issues = emptyIssues,
+    data: listedIssues = emptyIssues,
     error: issueError,
     isLoading: isIssuesLoading,
     mutate: mutateIssues,
@@ -270,6 +270,13 @@ export function TeamIssuePage() {
     teamId,
     Boolean(user && !currentUserError),
   )
+  // A Work Item the server confirmed creating stays openable while a list read fails or does not
+  // have it yet, so the person lands on it instead of on the create form.
+  const [confirmedCreate, setConfirmedCreate] = useState<{ teamId: string; issue: TeamIssue }>()
+  const issues = useMemo(() => confirmedCreate && confirmedCreate.teamId === teamId &&
+      !listedIssues.some((issue) => issue.id === confirmedCreate.issue.id)
+    ? [confirmedCreate.issue, ...listedIssues]
+    : listedIssues, [confirmedCreate, listedIssues, teamId])
   const resolvedSelectedIssueId = resolveTeamIssueSelectionId(issues, requestedIssueId)
   const resolvedSelectedIssue = issues.find((issue) => issue.id === resolvedSelectedIssueId)
   const commentDraftPrincipalKey = user?.username ?? user?.attributes.email ?? ''
@@ -632,6 +639,7 @@ export function TeamIssuePage() {
       JSON.stringify(input),
       (context) => createTeamIssue(teamId, accessToken, input, context),
     ))
+    setConfirmedCreate({ teamId, issue })
     const navigationPath = preserveTaskViewUrlState(
       createTeamIssuesPath(teamId, issue.id),
       searchParams,

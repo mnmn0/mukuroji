@@ -1,5 +1,6 @@
 import { WorkItemSlackMessagesPanelContainer } from '../../features/slack-ingest/ui/WorkItemSlackMessagesPanel'
 import type {
+  AiPlanningDraft,
   AiWorkItemSource,
   CustomerImpactSignal,
   PlanningSnapshot,
@@ -119,6 +120,16 @@ import {
 import { usePromoteProjectRisk } from '../../projects/mutations/usePromoteProjectRisk'
 import { RecordDecisionButton } from '../../projects/ui/RecordDecisionButton'
 
+
+/** Approved AI planning draft copied into the editor, for one editor identity. */
+type AiPlanningFormSeed = {
+  /** Draft whose supported fields seed the editor; absent before any adoption. */
+  draft?: AiPlanningDraft
+  /** Editor identity (Team, Work Item, draft revision) the draft was adopted for. */
+  identity: string
+  /** Increases with each adoption, so the seeded fields remount with the new values. */
+  revision: number
+}
 /** Where the Work Item detail renders: beside a list, or as its own page with a right column. */
 export type WorkItemDetailLayout = 'pane' | 'page'
 
@@ -711,6 +722,33 @@ function IssueDetailContent({
   // True while the description field is still inserting uploaded attachments; saving waits for it.
   const [isDescriptionUploading, setIsDescriptionUploading] = useState(false)
   const editorIdentity = [issue.teamId, issue.id, draftRevision].join(':')
+  // An approved AI planning draft seeds the editor's fields once, for the revision it was adopted at.
+  const [aiFormSeed, setAiFormSeed] = useState<AiPlanningFormSeed>({ identity: '', revision: 0 })
+  const activeAiFormSeed = aiFormSeed.identity === editorIdentity ? aiFormSeed : undefined
+  const activeAiDraft = activeAiFormSeed?.draft
+  const aiSeedRevision = activeAiFormSeed?.revision ?? 0
+  const editorWorkflowStatusId = isWorkItemTypeChangeRequested ? selectedTypeWorkflowStatusId : currentWorkflowStatusId
+  const seededWorkflowStatusId = activeAiDraft?.status && workflowStatuses.some((status) => status.id === activeAiDraft.status?.value)
+    ? activeAiDraft.status.value
+    : editorWorkflowStatusId
+  const hasApplicableAiWorkflowStatus = Boolean(activeAiDraft?.status && seededWorkflowStatusId === activeAiDraft.status.value)
+
+  /** Copies the supported fields of an approved planning draft into the editor without saving them. */
+  const adoptAiPlanningDraft = (draft: AiPlanningDraft) => {
+    if (isIssueUpdatePending || isAiSummaryOperationPending) return
+    setAiFormSeed((current) => ({ draft, identity: editorIdentity, revision: current.revision + 1 }))
+  }
+
+  /** Tells whether the editor holds unsaved edits to a field a planning draft would replace. */
+  const hasUnsavedPlanningFieldEdits = (): boolean => {
+    if (hasUnsavedEditorText(editorFormId, { title: resolveIssueTitle(issue, t), description: issue.description ?? '' })) return true
+    const form = document.getElementById(editorFormId)
+    if (!(form instanceof HTMLFormElement)) return false
+    const priority = form.elements.namedItem('priority')
+    const status = form.elements.namedItem('workflowStatusId')
+    return (priority instanceof HTMLSelectElement && priority.value !== issue.priority) ||
+      (status instanceof HTMLSelectElement && status.value !== editorWorkflowStatusId)
+  }
   // Held here so a Work Item Type change that moves the contributor editor keeps its draft.
   const contributorDraftState = useContributorDraft(editorIdentity)
   const acceptanceCriteriaDraftState = useAcceptanceCriteriaDraft(editorIdentity)
@@ -1112,9 +1150,9 @@ function IssueDetailContent({
       {t('issues.column.title')}
       <input
         className="workbench-input w-full min-w-0 px-3 py-2 text-lg font-semibold disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-        defaultValue={resolveIssueTitle(issue, t)}
+        defaultValue={activeAiDraft?.title?.value ?? resolveIssueTitle(issue, t)}
         form={editorFormId}
-        key={editorIdentity + ':title'}
+        key={`${editorIdentity}:title:${activeAiDraft?.title ? aiSeedRevision : 0}`}
         name="title"
         required
       />
@@ -1174,9 +1212,9 @@ function IssueDetailContent({
         {t('tasks.column.priority')}
         <select
           className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-          defaultValue={issue.priority}
+          defaultValue={activeAiDraft?.priority?.value ?? issue.priority}
           form={editorFormId}
-          key={editorIdentity + ':priority'}
+          key={`${editorIdentity}:priority:${activeAiDraft?.priority ? aiSeedRevision : 0}`}
           name="priority"
         >
           {issuePriorities.map((priority) => (
@@ -1186,6 +1224,11 @@ function IssueDetailContent({
       </label>
     </div>
   )
+
+  /** Renders the customer impact of the overview, which does not depend on scheduling being shown. */
+  const renderCustomerImpact = (): ReactNode => customerImpact && hasWorkItemDetailPanel('team', 'customer-impact')
+    ? <CustomerImpactPanel signal={customerImpact} t={t} />
+    : null
 
   /** Renders one configured Team Issue detail section in its persisted order. */
   const renderDetailSection = (section: WorkItemDetailSectionId): ReactNode => {
@@ -1201,6 +1244,7 @@ function IssueDetailContent({
               {renderTitleInput()}
               {renderOverviewFields()}
               {renderContributorsEditor()}
+              {renderCustomerImpact()}
             </section>
           </fieldset>
         )
@@ -1209,10 +1253,10 @@ function IssueDetailContent({
           <>
             <MarkdownDescriptionField
               artifacts={artifacts}
-              defaultValue={issue.description}
+              defaultValue={activeAiDraft?.description?.value ?? issue.description}
               disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}
               form={editorFormId}
-              key={editorIdentity + ':description'}
+              key={`${editorIdentity}:description:${activeAiDraft?.description ? aiSeedRevision : 0}`}
               label={t('issues.create.description')}
               name="description"
               onUploadingChange={setIsDescriptionUploading}
@@ -1252,9 +1296,9 @@ function IssueDetailContent({
               {t('tasks.column.status')}
               <select
                 className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-                defaultValue={isWorkItemTypeChangeRequested ? selectedTypeWorkflowStatusId : currentWorkflowStatusId}
+                defaultValue={seededWorkflowStatusId}
                 form={editorFormId}
-                key={editorIdentity + ':workflow:' + selectedWorkItemTypeId + ':' + currentWorkflowStatusId}
+                key={editorIdentity + ':workflow:' + selectedWorkItemTypeId + ':' + currentWorkflowStatusId + ':' + (hasApplicableAiWorkflowStatus ? aiSeedRevision : 0)}
                 name="workflowStatusId"
               >
                 {workflowStatuses.map((status) => (
@@ -1308,9 +1352,6 @@ function IssueDetailContent({
                 t={t}
                 task={issue}
               />
-            ) : null}
-            {customerImpact && hasWorkItemDetailPanel('team', 'customer-impact') ? (
-              <CustomerImpactPanel signal={customerImpact} t={t} />
             ) : null}
           </div>
         )
@@ -1524,6 +1565,12 @@ function IssueDetailContent({
     {aiPlanningAssistanceEnabled && accessToken ? (
       <AiWorkItemPlanningAssistant
         accessToken={accessToken}
+        // Only fields this editor shows are copied, and a status must be one the type offers.
+        canAdoptDraft={(draft) => {
+          const offersField = Boolean((hasOverviewSection && (draft.title || draft.priority)) ||
+            (hasDescriptionSection && draft.description) || (hasWorkflowSection && draft.status))
+          return offersField && (draft.status === undefined || workflowStatuses.some((status) => status.id === draft.status?.value))
+        }}
         isMutationPending={isIssueUpdatePending || isAiSummaryOperationPending}
         key={createAiAssistantSessionKey(aiSummarySource)}
         locale={locale}
@@ -1531,6 +1578,8 @@ function IssueDetailContent({
         // Decisions and structure adoption hold the same save guard as the Summary assistant,
         // so a save cannot change the source revision and remount this assistant mid-way.
         onOperationPendingChange={(pending) => reportAiOperationPending('planning', pending)}
+        {...(isIssueReadOnly ? {} : { onAdopt: adoptAiPlanningDraft, shouldConfirmAdoption: hasUnsavedPlanningFieldEdits })}
+        resolveStatusLabel={(statusId) => workflowStatuses.find((status) => status.id === statusId)?.name ?? statusId}
         resolveWorkItemLabel={(endpoint) => planningSnapshot?.workItems.find(
           (workItem) => workItem.teamId === endpoint.teamId && workItem.id === endpoint.workItemId,
         )?.title ?? `${endpoint.teamId} / ${endpoint.workItemId}`}
@@ -1615,10 +1664,13 @@ function IssueDetailContent({
     const groups: WorkItemPageGroup[] = [{
       id: 'assignment',
       content: (
-        <fieldset className="contents" disabled={fieldsDisabled}>
-          {hasOverviewSection ? renderOverviewFields() : null}
-          {renderContributors()}
-        </fieldset>
+        <>
+          <fieldset className="contents" disabled={fieldsDisabled}>
+            {hasOverviewSection ? renderOverviewFields() : null}
+            {renderContributors()}
+          </fieldset>
+          {hasOverviewSection ? renderCustomerImpact() : null}
+        </>
       ),
     }]
     if (hasWorkflowSection || hasScheduleSection) {
