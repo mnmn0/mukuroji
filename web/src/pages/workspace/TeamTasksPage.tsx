@@ -8,6 +8,7 @@ import { readPlanDisplay, writePlanDisplay, type PlanDisplay } from '../../featu
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { createPlanAssigneeOptions, createPlanTaskViewRowsKey, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
+import { useRestoredWorkItemCacheRefresh } from '../../issues/mutations/useRestoredWorkItemCacheRefresh'
 import { usePlanDependencies } from '../../features/plan/mutations/usePlanDependencies'
 import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
 import { usePlanHierarchyMove } from '../../features/plan/mutations/usePlanHierarchyMove'
@@ -259,11 +260,13 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     [canEdit, writableProjectScopes, writableTeamIds],
   )
   /**
-   * Restores one archived Work Item, then reads the plan and the archived list again, whether or
-   * not the restore went through, since a failure is often a revision someone else changed.
+   * Restores one archived Work Item, then reads the plan, the archived list, and the Work Item's
+   * Team list and detail again, whether or not the restore went through, since a failure is often
+   * a revision someone else changed.
    *
    * @param workItem - Archived Work Item at the revision the viewer saw.
    */
+  const refreshRestoredWorkItem = useRestoredWorkItemCacheRefresh(workspace.accessToken)
   const restoreArchived = async (workItem: TeamIssue) => {
     const workspaceId = workspace.workspaceId
     if (!workspace.accessToken || !workspaceId) return
@@ -281,7 +284,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
         workspaceId,
       }))
     } finally {
-      await Promise.all([refreshPlan(), refreshArchivedWorkItems()]).catch(() => undefined)
+      await Promise.all([refreshPlan(), refreshArchivedWorkItems(), refreshRestoredWorkItem(workItem)]).catch(() => undefined)
     }
   }
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
