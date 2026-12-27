@@ -1,5 +1,5 @@
 import type { WorkItemConfiguration, WorkItemScheduleCalendarPolicy } from '@mukuroji/contracts'
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { type CreateTeamIssueInput } from '../api'
 import { type ProjectDirectoryTeam, type ProjectMember } from '../../projects/api'
@@ -166,6 +166,9 @@ export function CreateIssuePanel({
   const selectedProjectId = pickedProjectId ??
     resolveInitialProjectId(projects, canCreateUnassignedIssue, duplicateDraft?.assignedProjectId ?? initialProjectId)
   const [scheduleError, setScheduleError] = useState<MessageKey>()
+  // While a create is sent the form is locked, so a changed title cannot be sent as a second Work Item.
+  const submittingRef = useRef(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
   // A range is counted in the working days of where the Work Item goes: the chosen Project, or the Team.
   const destinationCalendar = useWorkCalendar(rangeCalendar?.accessToken, rangeCalendar?.teamId, selectedProjectId || undefined, rangeCalendar !== undefined)
   const [carriesContributors, setCarriesContributors] = useState(true)
@@ -241,7 +244,7 @@ export function CreateIssuePanel({
         }}
         onSubmit={(event) => {
           event.preventDefault()
-          if (!hasLoadedWorkItemConfiguration || !hasCreatableWorkItemType) return
+          if (submittingRef.current || !hasLoadedWorkItemConfiguration || !hasCreatableWorkItemType) return
           const formData = new FormData(event.currentTarget)
           const title = String(formData.get('title') ?? '').trim()
           const description = String(formData.get('description') ?? '').trim()
@@ -302,6 +305,8 @@ export function CreateIssuePanel({
           // Sent text is no longer at risk of being lost by leaving; a failed create reports it again.
           onDraftDirtyChange?.(false)
 
+          submittingRef.current = true
+          setIsSubmitting(true)
           void onSubmit({
             title,
             description,
@@ -319,9 +324,13 @@ export function CreateIssuePanel({
             ...(acceptanceCriteria && acceptanceCriteria.criteria.length > 0
               ? { acceptanceCriteria: acceptanceCriteria.criteria.map(({ text, satisfied }) => ({ text, satisfied })) }
               : {}),
+          }).finally(() => {
+            submittingRef.current = false
+            setIsSubmitting(false)
           })
         }}
       >
+        <fieldset aria-busy={isSubmitting} className="contents" data-testid="create-issue-fields" disabled={isSubmitting}>
         {onApplyTemplate && !(duplicateDraft && !duplicateDraft.sourceTemplate) ? (
           <WorkItemTemplatePicker
             hasLoadError={templateLoadFailed}
@@ -535,6 +544,7 @@ export function CreateIssuePanel({
           </button>
           {errorMessage ? <p className="text-sm font-bold text-fg-red-600">{errorMessage}</p> : null}
         </div>
+        </fieldset>
       </form>
     </section>
   )
