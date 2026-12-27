@@ -11327,6 +11327,22 @@ test.describe('authenticated task page', () => {
     }
   })
 
+  test('Issue #866: 入力した作成フォームを複製で置き換えるときは確かめ、断れば入力を残す', async ({ page }) => {
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await page.getByTestId('team-issue-duplicate').click()
+    const title = page.getByTestId('create-issue-form').locator('input[name="title"]')
+    await title.fill('typed-before-duplicate')
+
+    const declined = page.waitForEvent('dialog').then(async (dialog) => {
+      const message = dialog.message()
+      await dialog.dismiss()
+      return message
+    })
+    await page.getByTestId('team-issue-duplicate').click()
+    expect(await declined).toBe('入力したタスクの内容を破棄しますか？')
+    await expect(title).toHaveValue('typed-before-duplicate')
+  })
+
   test('ページで複製して直した下書きは一覧に戻っても消えない', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=seo-research')
     await page.getByTestId('team-issue-duplicate').click()
