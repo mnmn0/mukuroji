@@ -8,6 +8,7 @@ import {
   type WorkItemContributorAssignmentCreateInput,
   type WorkItemDuplicateSource,
   type WorkItemPriority,
+  type WorkItemSchedule,
 } from '@mukuroji/contracts'
 import type { TeamIssue } from '../api'
 
@@ -58,6 +59,11 @@ export type WorkItemDuplicateDraft = {
    * a template draft, which keeps the form's own date.
    */
   dueDate?: string
+  /**
+   * Whole schedule of the source (its mode, range, calendar, and planned effort), sent unchanged
+   * when the member keeps the copied dates. Absent for a template draft.
+   */
+  schedule?: WorkItemSchedule
   /** Custom field values copied from the source. */
   customFieldValues: Readonly<Record<string, CustomFieldValue>>
   /** Contributor plan copied from the source, reset to `planned` as new assignments. */
@@ -88,6 +94,7 @@ export function createWorkItemDuplicateDraft(issue: TeamIssue): WorkItemDuplicat
     assigneeUserId: issue.assigneeUserId,
     priority: issue.priority,
     dueDate: deriveWorkItemScheduleDueDate(issue.schedule),
+    schedule: structuredClone(issue.schedule),
     customFieldValues: { ...issue.customFieldValues },
     contributorAssignments: (issue.contributorAssignments ?? []).map((assignment) => ({
       ...(assignment.memberUserId ? { memberUserId: assignment.memberUserId } : {}),
