@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { drainFileScanResults, parseFileScanResult, type FileScanResultMessage } from './file-scan-results'
+import {
+  drainFileScanResults,
+  parseFileScanResult,
+  type FileScanResultMessage,
+  type ScannedFileVersionOutcome,
+} from './file-scan-results'
 
 const bucketName = 'mukuroji-files'
 const objectKey = 'workspaces/workspace-1/files/file-1/version-1'
@@ -50,7 +55,10 @@ describe('File scan result parsing', () => {
 
 describe('File scan result drain', () => {
   /** Builds a queue holding the given bodies and a marker with scripted outcomes. */
-  function fixture(bodies: string[], settle: (objectVersionId: string) => Promise<boolean> = async () => true) {
+  function fixture(
+    bodies: string[],
+    settle: (objectVersionId: string) => Promise<ScannedFileVersionOutcome> = async () => 'settled',
+  ) {
     const queued: FileScanResultMessage[] = bodies.map((body, index) => ({ handle: `h-${index}`, body }))
     const acknowledged: string[] = []
     const settledVersions: string[] = []
@@ -71,6 +79,7 @@ describe('File scan result drain', () => {
         },
         telemetry: {
           reportInvalid: () => { telemetry.push('invalid') },
+          reportUnresolved: () => { telemetry.push('unresolved') },
           reportFailure: (error: unknown) => { telemetry.push(error instanceof Error ? error.message : 'failure') },
         },
         now: () => new Date('2026-12-28T00:00:00.000Z'),
@@ -84,7 +93,7 @@ describe('File scan result drain', () => {
       scanResultEvent('THREATS_FOUND'),
       scanResultEvent('NO_THREATS_FOUND', { bucketName: 'another-bucket', objectKey, versionId: 'object-version-2' }),
       scanResultEvent('NO_THREATS_FOUND', { bucketName, objectKey, versionId: 'abandoned-version-3' }),
-    ], async (objectVersionId) => objectVersionId !== 'abandoned-version-3')
+    ], async (objectVersionId) => objectVersionId === 'abandoned-version-3' ? 'unreferenced' : 'settled')
     expect(await drainFileScanResults(f.dependencies)).toBe(1)
     expect(f.settledVersions).toEqual([`${objectKey}@object-version-1`, `${objectKey}@abandoned-version-3`])
     expect(f.acknowledged).toEqual(['h-0', 'h-1', 'h-2', 'h-3'])
@@ -97,11 +106,20 @@ describe('File scan result drain', () => {
       scanResultEvent('NO_THREATS_FOUND', { bucketName, objectKey, versionId: 'object-version-2' }),
     ], async (objectVersionId) => {
       if (objectVersionId === 'object-version-1') throw new Error('Tag update was denied.')
-      return true
+      return 'settled'
     })
     await expect(drainFileScanResults(f.dependencies)).rejects.toThrow('File scan result processing requires attention.')
     expect(f.acknowledged).toEqual(['h-2'])
     expect(f.telemetry).toEqual(['invalid', 'Tag update was denied.'])
+  })
+  test('keeps a verdict whose File is not found queued without failing the run', async () => {
+    const f = fixture([
+      scanResultEvent(),
+      scanResultEvent('NO_THREATS_FOUND', { bucketName, objectKey, versionId: 'object-version-2' }),
+    ], async (objectVersionId) => objectVersionId === 'object-version-1' ? 'file-not-found' : 'settled')
+    expect(await drainFileScanResults(f.dependencies)).toBe(1)
+    expect(f.acknowledged).toEqual(['h-1'])
+    expect(f.telemetry).toEqual(['unresolved'])
   })
   test('drains more than one receive and stops on an empty queue', async () => {
     const f = fixture(Array.from({ length: 12 }, (_, index) =>

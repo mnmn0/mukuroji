@@ -14,19 +14,30 @@ export type FileScanResultQueue = {
   acknowledge(messages: FileScanResultMessage[]): Promise<void>
 }
 
+/** What marking one clean object version came to. */
+export type ScannedFileVersionOutcome =
+  /** A completed upload references the version, and it was marked. */
+  | 'settled'
+  /** The File exists and no completed upload references the version, so it keeps the pending tag. */
+  | 'unreferenced'
+  /** No File was found for the object key; its index entry may not have arrived yet. */
+  | 'file-not-found'
+
 /** Marks a clean object version that a completed upload references. */
 export type ScannedFileVersionSettler = {
   /**
    * Takes the version out of the abandoned-upload lifecycle when a completed upload references it.
-   * Returns whether it was marked; transient failures reject.
+   * Returns what it came to; transient failures reject.
    */
-  settleScannedVersion(objectKey: string, objectVersionId: string): Promise<boolean>
+  settleScannedVersion(objectKey: string, objectVersionId: string): Promise<ScannedFileVersionOutcome>
 }
 
 /** Safe logs for scan verdict processing, without object keys. */
 export type FileScanResultTelemetry = {
   /** Reports a message that cannot be read; it stays queued until the dead-letter queue takes it. */
   reportInvalid(): void
+  /** Reports a verdict whose File was not found; it stays queued and is tried again. */
+  reportUnresolved(): void
   /** Reports a verdict whose version could not be marked; it stays queued and is tried again. */
   reportFailure(error: unknown): void
 }
@@ -74,8 +85,8 @@ const RUN_DEADLINE_MS = 30_000
 
 /**
  * Marks every queued clean version that a completed upload references, then acknowledges the
- * messages. A malformed message is left in the queue, so it reaches the dead-letter queue and its
- * alarm.
+ * messages. A malformed message and a verdict whose File is not found are left in the queue, so
+ * they are received again and reach the dead-letter queue and its alarm after the last try.
  *
  * @param dependencies - Queue, bucket name, marker, telemetry, and clock.
  * @returns Number of versions marked.
@@ -96,7 +107,13 @@ export async function drainFileScanResults(dependencies: FileScanResultDependenc
       }
       if (result.kind === 'clean' && result.bucketName === dependencies.bucketName) {
         try {
-          if (await dependencies.files.settleScannedVersion(result.objectKey, result.objectVersionId)) settled += 1
+          const outcome = await dependencies.files.settleScannedVersion(result.objectKey, result.objectVersionId)
+          if (outcome === 'settled') settled += 1
+          if (outcome === 'file-not-found') {
+            // The File index trails the table, so the File of a new upload can be missing for a moment.
+            dependencies.telemetry.reportUnresolved()
+            continue
+          }
         } catch (error) {
           // The message stays queued and is received again after its visibility timeout.
           dependencies.telemetry.reportFailure(error)

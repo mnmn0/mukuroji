@@ -64,6 +64,7 @@ import {
 } from '../../infrastructure/aws/dynamodb-client'
 import { FILE_UPLOAD_MAX_SIZE_BYTES } from '../file-upload-policy'
 import { PLANNING_STORAGE_SCHEMA_VERSION } from '../planning'
+import type { ScannedFileVersionOutcome } from './application/file-scan-results'
 import { isMissingFileObjectVersionError } from './file-object-errors'
 import {
   isInlineImageFileContentType,
@@ -814,9 +815,11 @@ export interface FileProofingClient {
    *
    * @param objectKey - Object key named by the scan verdict.
    * @param objectVersionId - Immutable object version named by the scan verdict.
-   * @returns Whether a completed upload references the version, so it was marked.
+   * @returns `settled` when a completed upload references the version and it was marked,
+   * `unreferenced` when the File exists without such a reference, and `file-not-found` when no
+   * File was found for a File body key.
    */
-  settleScannedVersion(objectKey: string, objectVersionId: string): Promise<boolean>
+  settleScannedVersion(objectKey: string, objectVersionId: string): Promise<ScannedFileVersionOutcome>
   /** 新規 file upload session を作成します。 */
   createUpload(
     scope: FileProofingScope,
@@ -1448,18 +1451,23 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
    * references it.
    *
    * An upload that was never completed has no pinned object version, so its object keeps the
-   * pending tag and expires.
+   * pending tag and expires. The File is located through an eventually consistent index, so a
+   * File that is not found is reported apart from one that does not reference the version; the
+   * caller tries that verdict again.
    *
    * @param objectKey - Object key named by the scan verdict.
    * @param objectVersionId - Immutable object version named by the scan verdict.
-   * @returns Whether a completed upload references the version, so it was marked.
+   * @returns `settled` when a completed upload references the version and it was marked,
+   * `unreferenced` when the File exists without such a reference, and `file-not-found` when no
+   * File was found for a File body key.
    */
-  async settleScannedVersion(objectKey: string, objectVersionId: string): Promise<boolean> {
+  async settleScannedVersion(objectKey: string, objectVersionId: string): Promise<ScannedFileVersionOutcome> {
     await this.ensureReady()
     const fileId = readFileIdFromObjectKey(objectKey)
     if (!fileId) {
-      return false
+      return 'unreferenced'
     }
+    let found = false
     let exclusiveStartKey: Record<string, unknown> | undefined
     do {
       // Annotations and approvals of the File share this index partition, so the File row can sit
@@ -1475,17 +1483,21 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
       for (const located of (response.Items ?? []).filter(isStoredFileItem)) {
         // The index lags the table, and upload completion may have pinned this version a moment ago.
         const file = await this.getFile(located.scopeKey, located.fileId, false)
-        const referenced = file?.versions.some((version) =>
+        if (!file) {
+          continue
+        }
+        found = true
+        const referenced = file.versions.some((version) =>
           version.objectKey === objectKey && version.objectVersionId === objectVersionId
         )
         if (referenced) {
           await this.objectClient.markCompleted(objectKey, objectVersionId)
-          return true
+          return 'settled'
         }
       }
       exclusiveStartKey = response.LastEvaluatedKey
     } while (exclusiveStartKey)
-    return false
+    return found ? 'unreferenced' : 'file-not-found'
   }
 
   /** 新規 file upload session を作成します。 */

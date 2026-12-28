@@ -40,6 +40,8 @@ class MemoryDocumentClient {
 
   /** DynamoDB pagination を再現する任意 page size です。 */
   queryPageSize?: number
+  /** Hides every row from the File ID index, as if the index had not caught up with the table. */
+  fileIdIndexLagging = false
 
   /** 次の transaction request で返す任意 error です。 */
   nextTransactionError?: Error
@@ -98,7 +100,7 @@ class MemoryDocumentClient {
       const prefix = values[':recordPrefix']
       this.queryPrefixes.push(prefix)
       const matchingItems = [...this.items.values()].filter((item) => input.IndexName === 'FileIdIndex'
-        ? item.fileId === values[':fileId']
+        ? !this.fileIdIndexLagging && item.fileId === values[':fileId']
         : item.scopeKey === scopeKey &&
           (!prefix || String(item.recordKey).startsWith(prefix)))
       // A newest-first Query reads the sort keys in descending order, like DynamoDB.
@@ -1228,7 +1230,7 @@ describe('file proofing domain', () => {
     expect(objectClient.completedObjectVersionIds).toEqual([])
 
     objectClient.objects.set(objectKey, { ...object, scanStatus: 'available' })
-    await expect(client.settleScannedVersion(objectKey, 'unread-object-version-1')).resolves.toBe(true)
+    await expect(client.settleScannedVersion(objectKey, 'unread-object-version-1')).resolves.toBe('settled')
     expect(objectClient.completedObjectVersionIds).toEqual(['unread-object-version-1'])
   })
 
@@ -1266,8 +1268,31 @@ describe('file proofing domain', () => {
       sizeBytes: 10,
     })
 
-    await expect(client.settleScannedVersion(objectKey, 'annotated-object-version-1')).resolves.toBe(true)
+    await expect(client.settleScannedVersion(objectKey, 'annotated-object-version-1')).resolves.toBe('settled')
     expect(objectClient.completedObjectVersionIds).toEqual(['annotated-object-version-1'])
+  })
+
+  test('reports a File the index does not show yet, so its verdict is tried again', async () => {
+    const { client, documentClient, objectClient } = createClient()
+    const session = await client.createUpload(
+      scope,
+      manager,
+      { contentType: 'image/png', fileName: 'lagging.png', sizeBytes: 10 },
+      createAuditContext('lagging-upload'),
+    )
+    const objectKey = objectClient.lastObjectKey!
+    const object = { contentType: 'image/png', objectVersionId: 'lagging-object-version-1', sizeBytes: 10 }
+    objectClient.objects.set(objectKey, { ...object, scanStatus: 'scanning' })
+    await client.completeUpload(scope, manager, session.file.id, session.version.id, createAuditContext('lagging-complete'))
+    objectClient.objects.set(objectKey, { ...object, scanStatus: 'available' })
+
+    documentClient.fileIdIndexLagging = true
+    await expect(client.settleScannedVersion(objectKey, 'lagging-object-version-1')).resolves.toBe('file-not-found')
+    expect(objectClient.completedObjectVersionIds).toEqual([])
+
+    documentClient.fileIdIndexLagging = false
+    await expect(client.settleScannedVersion(objectKey, 'lagging-object-version-1')).resolves.toBe('settled')
+    expect(objectClient.completedObjectVersionIds).toEqual(['lagging-object-version-1'])
   })
 
   test('leaves a clean object pending while no completed upload references its version', async () => {
@@ -1283,16 +1308,16 @@ describe('file proofing domain', () => {
     objectClient.objects.set(objectKey, { ...object, objectVersionId: 'abandoned-object-version-1' })
 
     // The upload was never completed, so its object is abandoned.
-    await expect(client.settleScannedVersion(objectKey, 'abandoned-object-version-1')).resolves.toBe(false)
+    await expect(client.settleScannedVersion(objectKey, 'abandoned-object-version-1')).resolves.toBe('unreferenced')
     await client.completeUpload(scope, manager, session.file.id, session.version.id, createAuditContext('late-complete'))
     // A stale upload URL wrote another version of the same key after completion.
-    await expect(client.settleScannedVersion(objectKey, 'stale-url-object-version-2')).resolves.toBe(false)
-    await expect(client.settleScannedVersion(`${objectKey}-other`, 'abandoned-object-version-1')).resolves.toBe(false)
+    await expect(client.settleScannedVersion(objectKey, 'stale-url-object-version-2')).resolves.toBe('unreferenced')
+    await expect(client.settleScannedVersion(`${objectKey}-other`, 'abandoned-object-version-1')).resolves.toBe('unreferenced')
     await expect(client.settleScannedVersion(
       'workspaces/digest/request-submissions/attachment-1/content',
       'request-object-version-1',
-    )).resolves.toBe(false)
-    await expect(client.settleScannedVersion('workspaces/ws/files/%E0%A4%A/v1', 'object-version-1')).resolves.toBe(false)
+    )).resolves.toBe('unreferenced')
+    await expect(client.settleScannedVersion('workspaces/ws/files/%E0%A4%A/v1', 'object-version-1')).resolves.toBe('unreferenced')
     expect(objectClient.completedObjectVersionIds).toEqual(['abandoned-object-version-1'])
   })
 
@@ -1312,7 +1337,7 @@ describe('file proofing domain', () => {
       // The verdict lands after completion read the tags; the scan-result job finds no pinned
       // version yet and drops it.
       objectClient.objects.set(objectKey, { ...object, scanStatus: 'available' })
-      await expect(client.settleScannedVersion(objectKey, 'raced-object-version-1')).resolves.toBe(false)
+      await expect(client.settleScannedVersion(objectKey, 'raced-object-version-1')).resolves.toBe('unreferenced')
     }
 
     const completed = await client.completeUpload(

@@ -33,7 +33,9 @@ delete marker の下の古い版になり、`FileRetentionDays`（既定 30 日�
   捨てられるので、その場合は API がここで tag を書き換える。
 - job は tag を書き換える前に、object の判定の tag が clean であることを読んで確かめる。event が判定の tag より先に届いたときは
   ここで失敗し、event は queue に残って後でやり直す。
-- 読めない event と、tag の書き換えに失敗した event は queue に残す。5 回受信した後に DLQ `FileScanResultDlq` へ移り、
+- `FileIdIndex` は結果整合なので、作ったばかりの File の row がまだ見えないことがある。File の row が 1 つも見つからない event は
+  捨てずに queue に残し、次の受信でやり直す。File の row があって版が固定されていない event だけを捨てる。
+- 読めない event、File の row が見つからない event、tag の書き換えに失敗した event は queue に残す。5 回受信した後に DLQ `FileScanResultDlq` へ移り、
   `FileScanResultDlqAlarm` を出す。
 - `ExpireAbandonedUploads` の期限を 1 日から 7 日に延ばす。job が止まったときや event が DLQ に入ったときに、添付が期限切れになる前に
   直して流し直す時間を取るためである。
