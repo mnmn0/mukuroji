@@ -1,5 +1,6 @@
 import { useCallback } from 'react'
 import { useSWRConfig } from 'swr'
+import { isTeamWorkItemHierarchiesKeyFor } from '../../work-items/queries/useTeamWorkItemHierarchies'
 import { createTeamIssueDetailKey, createTeamIssuesKey } from '../queries/useWorkItems'
 
 /** Work Item whose restore the caches are refreshed for. */
@@ -14,8 +15,8 @@ export type RestoredWorkItemIdentity = {
 const restoredDetailScopes = ['team-issue-detail', 'project-issue-detail'] as const
 
 /**
- * Refreshes the Team list and the detail of a Work Item after it was restored, or a restore was
- * sent. The entries are cleared as well as read again: an entry no screen reads now would keep
+ * Refreshes the Team list, the Team's hierarchies, and the detail of a Work Item after it was
+ * restored, or a restore was sent. The entries are cleared as well as read again: an entry no screen reads now would keep
  * the archived Work Item and its old revision, and a screen opened within the reads' reuse
  * interval would show it, with its Restore button, and send edits against that revision.
  *
@@ -29,6 +30,10 @@ export function useRestoredWorkItemCacheRefresh(accessToken: string | undefined)
     await Promise.all([
       mutate(createTeamIssuesKey(accessToken, workItem.teamId, true), undefined, { revalidate: true }),
       mutate(createTeamIssuesKey(accessToken, workItem.teamId, false), undefined, { revalidate: true }),
+      // Every read of the Team's hierarchy is cleared, not only one a screen shows now: a plan
+      // emptied by the archive reads none, and the one it reads again once the Work Item is back
+      // would otherwise be the tree from before the restore, without it.
+      mutate((key) => isTeamWorkItemHierarchiesKeyFor(key, accessToken, workItem.teamId), undefined, { revalidate: true }),
       ...restoredDetailScopes.map((scope) => mutate(
         createTeamIssueDetailKey(accessToken, workItem.teamId, workItem.id, scope),
         undefined,

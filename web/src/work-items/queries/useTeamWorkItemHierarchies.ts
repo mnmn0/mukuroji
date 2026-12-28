@@ -37,6 +37,22 @@ export function createTeamWorkItemHierarchiesKey(
 }
 
 /**
+ * Tells whether a cache key holds hierarchies read with a token that include one Team, whichever
+ * other Teams were read with it.
+ *
+ * @param key - Any SWR cache key.
+ * @param accessToken - Access token the entry was read with.
+ * @param teamId - Team whose hierarchy the entry must include.
+ * @returns Whether the key is such an entry.
+ */
+export function isTeamWorkItemHierarchiesKeyFor(key: unknown, accessToken: string, teamId: string): boolean {
+  return Array.isArray(key) &&
+    key[0] === 'team-work-item-hierarchies' &&
+    key[1] === accessToken &&
+    key.slice(2).includes(teamId)
+}
+
+/**
  * Reads the hierarchies of every Team a cross-Team view shows.
  *
  * @param accessToken - Access token for the Work Item API.
