@@ -158,6 +158,10 @@ export function CreateIssuePanel({
       setSessionDraft(draft)
     },
   })
+  // A copied date range starts the form from its first day, so keeping the dates keeps the range.
+  const duplicateDraftStartDate = duplicateDraft?.schedule?.mode === 'date-range'
+    ? duplicateDraft.schedule.startDate
+    : ''
   const draftCriteria = duplicateDraft?.acceptanceCriteria ?? []
   const [acceptanceCriteriaDraft, setAcceptanceCriteriaDraft] = useState<AcceptanceCriteriaDraft>(() =>
     createNewWorkItemAcceptanceCriteriaDraft(draftCriteria))
@@ -242,6 +246,12 @@ export function CreateIssuePanel({
           setSessionDraft(createWorkItemCreateSessionDraft(titleText, descriptionText))
           onDraftDirtyChange?.(titleText.trim() !== '' || descriptionText.trim() !== '')
         }}
+        onKeyDown={(event) => {
+          // Enter that confirms Japanese text in an input method never sends the form.
+          if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
+            event.preventDefault()
+          }
+        }}
         onSubmit={(event) => {
           event.preventDefault()
           if (submittingRef.current || !hasLoadedWorkItemConfiguration || !hasCreatableWorkItemType) return
@@ -252,8 +262,16 @@ export function CreateIssuePanel({
           const assigneeUserId = String(formData.get('assigneeUserId') ?? '').trim()
           const dueDate = String(formData.get('dueDate') ?? '').trim()
           const startDate = String(formData.get('startDate') ?? '').trim()
+          // A copy whose dates were kept keeps the source's whole schedule, its planned effort too, so
+          // it needs no working calendar to count the range again.
+          const copiedSchedule = duplicateDraft?.schedule &&
+            startDate === duplicateDraftStartDate && dueDate === (duplicateDraft.dueDate ?? '')
+            ? structuredClone(duplicateDraft.schedule)
+            : undefined
           const calendarMissing: MessageKey = destinationCalendar.error ? 'issues.create.calendarUnavailable' : 'issues.create.calendarLoading'
-          const rangeSchedule: CreateRangeSchedule = rangeCalendar && startDate && !destinationCalendar.data
+          const rangeSchedule: CreateRangeSchedule = copiedSchedule
+            ? { kind: 'none' }
+            : rangeCalendar && startDate && !destinationCalendar.data
             ? { kind: 'error', message: calendarMissing }
             : readCreateRangeSchedule(startDate, dueDate, destinationCalendar.data?.resolvedPolicy ?? calendarPolicy)
           if (rangeSchedule.kind === 'error') {
@@ -264,11 +282,11 @@ export function CreateIssuePanel({
           const defaultSchedule = dueDate
             ? createDefaultDueDateTaskSchedule(dueDate)
             : createDefaultUnscheduledTaskSchedule()
-          const schedule = rangeSchedule.kind === 'range'
+          const schedule = copiedSchedule ?? (rangeSchedule.kind === 'range'
             ? rangeSchedule.schedule
             : calendarPolicy
               ? { ...defaultSchedule, calendarPolicy: structuredClone(calendarPolicy) }
-              : defaultSchedule
+              : defaultSchedule)
           const workflowStatusId = String(
             formData.get('workflowStatusId') ?? initialWorkflowStatusId,
           ).trim()
@@ -443,7 +461,7 @@ export function CreateIssuePanel({
           </label>
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('issues.create.startDate')}
-            <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialStartDate ?? ''} name="startDate" type="date" />
+            <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialStartDate ?? duplicateDraftStartDate} name="startDate" type="date" />
           </label>
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('tasks.column.dueDate')}

@@ -74,6 +74,7 @@ describe('Work Item duplicate draft', () => {
       assigneeUserId: 'sato@example.com',
       priority: 'low',
       dueDate: '2026-12-24',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-12-24'),
       customFieldValues: { 'story-points': 5 },
       contributorAssignments: [
         { memberUserId: 'suzuki@example.com', jobRoleId: 'reviewer', plannedEffortMinutes: 120 },

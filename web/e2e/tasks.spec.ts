@@ -11525,6 +11525,57 @@ test.describe('authenticated task page', () => {
     await expect(scheduleOutput).toContainText('期間: 2026-08-03 – 2026-08-07')
   })
 
+  test('Issue #866: 期間を持つ Project の Work Item を複製すると、日付を変えなければ元の期間のまま作る', async ({ page }) => {
+    const rangedIssue = createStoredTeamIssue({
+      assignedProjectId: 'refero',
+      dueDate: '2026-08-07',
+      id: 'ranged-project-issue',
+      schedule: {
+        calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+        durationDays: 5,
+        endDate: '2026-08-07',
+        mode: 'date-range',
+        startDate: '2026-08-03',
+      },
+      title: '期間を持つ Project の Work Item',
+    })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamIssuesByTeam: { 'core-team': [rangedIssue] },
+    })
+    /** Schedules sent by the create requests, oldest first. */
+    const createdSchedules: unknown[] = []
+    await page.route(/\/api\/teams\/core-team\/issues$/u, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      const body: unknown = route.request().postDataJSON()
+      createdSchedules.push(typeof body === 'object' && body !== null && 'schedule' in body ? body.schedule : undefined)
+      return route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=ranged-project-issue')
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    await expect(form.locator('input[name="startDate"]')).toHaveValue('2026-08-03')
+    await expect(form.locator('input[name="dueDate"]')).toHaveValue('2026-08-07')
+
+    // Enter that confirms text in an input method is held back, so it never sends the form.
+    const composingEnterHeld = await form.locator('input[name="title"]').evaluate((input) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, isComposing: true, key: 'Enter', keyCode: 229 })
+      input.dispatchEvent(event)
+      return event.defaultPrevented
+    })
+    expect(composingEnterHeld).toBe(true)
+
+    await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
+    await form.getByRole('button', { name: 'Issue を作成' }).click()
+    await expect.poll(() => createdSchedules.length).toBe(1)
+    expect(createdSchedules[0]).toEqual({
+      calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+      durationDays: 5,
+      endDate: '2026-08-07',
+      mode: 'date-range',
+      startDate: '2026-08-03',
+    })
+  })
+
   test('成果物を API body 経由せず upload し、annotation と approval を保存できる', async ({ page }) => {
     const proofingIssue = createStoredTeamIssue({
       assignedProjectId: 'refero',
