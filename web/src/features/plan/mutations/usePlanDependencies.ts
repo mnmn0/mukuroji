@@ -205,8 +205,7 @@ export function usePlanDependencies({
    * until the latest such read settles together with the lines' read passed with it. The graph
    * is read outside the cache's own revalidation, so only the latest change's snapshot reaches
    * it, and only while the cache started no read after it; its failure is shown only while no
-   * later read started. It stays the same function
-   * between renders, so the plan's change hooks that take it keep their callbacks.
+   * later read started.
    *
    * @param linesRead - Read of the plan's lines started for the same change, if any.
    * @returns A promise that settles once the graph is read.
