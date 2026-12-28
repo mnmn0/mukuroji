@@ -284,6 +284,15 @@ export function TeamIssueScreen({
   // Values another screen opened the form with; they apply to that opening only.
   const [createOpenedValues, setCreateOpenedValues] = useState<TeamIssueCreateValues | undefined>(() =>
     defaultCreateIssueOpen ? defaultCreateValues : undefined)
+  // The opening asked for by another screen, as text, so a new one is taken in during render.
+  const requestedCreateValuesKey = defaultCreateIssueOpen && defaultCreateValues
+    ? JSON.stringify(defaultCreateValues)
+    : undefined
+  const [takenCreateValuesKey, setTakenCreateValuesKey] = useState(requestedCreateValuesKey)
+  if (requestedCreateValuesKey !== takenCreateValuesKey) {
+    setTakenCreateValuesKey(requestedCreateValuesKey)
+    if (requestedCreateValuesKey !== undefined) setCreateOpenedValues(defaultCreateValues)
+  }
   const [createErrorMessage, setCreateErrorMessage] = useState<string | undefined>()
   const createTemplates = useWorkItemCreateTemplates(accessToken, isCreateOpen && Boolean(onCreateIssue))
   const teamCreateTemplates = useMemo(
@@ -412,12 +421,9 @@ export function TeamIssueScreen({
 
   useEffect(() => {
     if (defaultCreateIssueOpen) {
-      queueMicrotask(() => {
-        setCreateOpenedValues(defaultCreateValues)
-        setIsCreateOpen(true)
-      })
+      queueMicrotask(() => setIsCreateOpen(true))
     }
-  }, [defaultCreateIssueOpen, defaultCreateValues])
+  }, [defaultCreateIssueOpen])
 
   const configuration = resolvedConfiguration?.configuration
   const workflowStatusFilterOptions = useMemo(
