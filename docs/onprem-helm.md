@@ -258,8 +258,9 @@ chart は設定せず、初期化 Job も確かめません。設定しないと
 
 **tag `mukuroji-upload=pending` の版を期限切れにする rule は、onprem では設定しないでください。** CDK は AWS への deploy にこの rule も作りますが、
 onprem では添付済みの版も消します。mukuroji が tag を `mukuroji-upload=completed` に書き換えるのは、malware 検査の判定が付いた版だけです。
-onprem では検査が動かないので、添付済みの版にも `pending` が残り、この rule があると 1 日で期限切れになって 30 日後に消えます。
-自分で判定の tag を付ける場合も同じです。mukuroji が書き換えるのは、判定が付いた後に API がその添付を読んだときで、それまでは `pending` のままです。
+onprem では検査が動かないので、添付済みの版にも `pending` が残り、この rule があると 7 日で期限切れになって 30 日後に消えます。
+自分で判定の tag を付ける場合も同じです。onprem で mukuroji が書き換えるのは、判定が付いた後に API がその添付を読んだときで、それまでは `pending` のままです。
+AWS への deploy では、GuardDuty の検査結果の event を受けた job が書き換えます（[ADR 0163](adr/0163-settle-upload-tag-on-scan-result-event.md)）。onprem にはこの event がありません。
 この rule を設定しないので、upload した後で添付として確定しなかった版は storage に残ります。tag では添付済みの版と区別できません。
 
 object の tag を条件にした lifecycle に対応しない storage では、2つ目を設定できず、delete marker を作れなかった削除の版が今の版のまま残ります。

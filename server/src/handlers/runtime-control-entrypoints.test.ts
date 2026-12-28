@@ -87,6 +87,11 @@ const runtimeControlledEntrypoints: readonly RuntimeControlledEntrypoint[] = [
     surface: 'notification-schedule',
   },
   {
+    filename: 'file-scan-results-handler.ts',
+    exportName: 'handler',
+    surface: 'automation-schedule',
+  },
+  {
     filename: 'email-notifications-handler.ts',
     exportName: 'handler',
     surface: 'notification-schedule',

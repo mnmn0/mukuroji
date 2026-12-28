@@ -15,6 +15,12 @@ export {
   type FileMetadataIntegrityFailureCode,
   type FileMetadataIntegrityResult,
 } from './file-integrity'
+/** Exposes the scan verdict drain, its ports, and its telemetry adapter. */
+export {
+  drainFileScanResults,
+  type FileScanResultQueue,
+} from './application/file-scan-results'
+export { createFileScanResultTelemetry } from './adapter-out/file-scan-result-telemetry'
 export {
   FileProofingError,
   GUARDDUTY_SCAN_STATUS_TAG,

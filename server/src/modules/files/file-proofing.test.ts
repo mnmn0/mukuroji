@@ -1213,6 +1213,82 @@ describe('file proofing domain', () => {
     )).rejects.toMatchObject({ code: 'FileUploadIncomplete', status: 423 })
   })
 
+  test('marks a clean version of a completed upload when its verdict arrives, without anyone reading the file', async () => {
+    const { client, objectClient } = createClient()
+    const session = await client.createUpload(
+      scope,
+      manager,
+      { contentType: 'image/png', fileName: 'unread.png', sizeBytes: 10 },
+      createAuditContext('unread-upload'),
+    )
+    const objectKey = objectClient.lastObjectKey!
+    const object = { contentType: 'image/png', objectVersionId: 'unread-object-version-1', sizeBytes: 10 }
+    objectClient.objects.set(objectKey, { ...object, scanStatus: 'scanning' })
+    await client.completeUpload(scope, manager, session.file.id, session.version.id, createAuditContext('unread-complete'))
+    expect(objectClient.completedObjectVersionIds).toEqual([])
+
+    objectClient.objects.set(objectKey, { ...object, scanStatus: 'available' })
+    await expect(client.settleScannedVersion(objectKey, 'unread-object-version-1')).resolves.toBe(true)
+    expect(objectClient.completedObjectVersionIds).toEqual(['unread-object-version-1'])
+  })
+
+  test('leaves a clean object pending while no completed upload references its version', async () => {
+    const { client, objectClient } = createClient()
+    const session = await client.createUpload(
+      scope,
+      manager,
+      { contentType: 'image/png', fileName: 'abandoned.png', sizeBytes: 10 },
+      createAuditContext('abandoned-upload'),
+    )
+    const objectKey = objectClient.lastObjectKey!
+    const object = { contentType: 'image/png', sizeBytes: 10, scanStatus: 'available' as const }
+    objectClient.objects.set(objectKey, { ...object, objectVersionId: 'abandoned-object-version-1' })
+
+    // The upload was never completed, so its object is abandoned.
+    await expect(client.settleScannedVersion(objectKey, 'abandoned-object-version-1')).resolves.toBe(false)
+    await client.completeUpload(scope, manager, session.file.id, session.version.id, createAuditContext('late-complete'))
+    // A stale upload URL wrote another version of the same key after completion.
+    await expect(client.settleScannedVersion(objectKey, 'stale-url-object-version-2')).resolves.toBe(false)
+    await expect(client.settleScannedVersion(`${objectKey}-other`, 'abandoned-object-version-1')).resolves.toBe(false)
+    await expect(client.settleScannedVersion(
+      'workspaces/digest/request-submissions/attachment-1/content',
+      'request-object-version-1',
+    )).resolves.toBe(false)
+    await expect(client.settleScannedVersion('workspaces/ws/files/%E0%A4%A/v1', 'object-version-1')).resolves.toBe(false)
+    expect(objectClient.completedObjectVersionIds).toEqual(['abandoned-object-version-1'])
+  })
+
+  test('marks a version whose clean verdict landed while upload completion was pinning it', async () => {
+    const { client, objectClient } = createClient()
+    const session = await client.createUpload(
+      scope,
+      manager,
+      { contentType: 'image/png', fileName: 'raced.png', sizeBytes: 10 },
+      createAuditContext('raced-upload'),
+    )
+    const objectKey = objectClient.lastObjectKey!
+    const object = { contentType: 'image/png', objectVersionId: 'raced-object-version-1', sizeBytes: 10 }
+    objectClient.objects.set(objectKey, { ...object, scanStatus: 'scanning' })
+    objectClient.beforeVerify = async () => {
+      objectClient.beforeVerify = undefined
+      // The verdict lands after completion read the tags; the scan-result job finds no pinned
+      // version yet and drops it.
+      objectClient.objects.set(objectKey, { ...object, scanStatus: 'available' })
+      await expect(client.settleScannedVersion(objectKey, 'raced-object-version-1')).resolves.toBe(false)
+    }
+
+    const completed = await client.completeUpload(
+      scope,
+      manager,
+      session.file.id,
+      session.version.id,
+      createAuditContext('raced-complete'),
+    )
+
+    expect(completed.version.scanStatus).toBe('available')
+    expect(objectClient.completedObjectVersionIds).toEqual(['raced-object-version-1'])
+  })
+
   test('keeps a durable scanning repair state when completed tag persistence fails', async () => {
     const { client, documentClient, objectClient } = createClient()
     const session = await client.createUpload(

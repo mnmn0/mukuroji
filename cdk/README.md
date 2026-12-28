@@ -766,7 +766,8 @@ File body は API request body に通さず、認証・認可済み API が発�
 - upload / download の各 TTL より古い SigV4 query 署名は bucket policy でも拒否します。署名 URL は bearer token として log、audit event、永続 metadata に保存しません。
 - delete は S3 delete marker と metadata の soft delete を先に確定し、noncurrent object version と metadata TTL を `FileRetentionDays` 後に失効させます。`file.deleted` audit stream consumer は immutable VersionId に `mukuroji-deleted=true` を冪等に付けて全 principal の read を bucket policy で拒否し、この quarantine tag 自体の削除も拒否します。annotation / approval / reviewer metadata の TTL も補完し、失敗時は stream retry / DLQ で同期 cleanup の取りこぼしを回復します。
 - delete marker が作れず deleted-tagged object が current のまま残った場合は 1 日後に lifecycle で非現行化します。scan 完了済みの通常の live current object は lifecycle で期限切れにしません。
-- direct upload は `mukuroji-upload=pending` tag で開始し、clean scan 確認後だけ API が `completed` へ更新します。未使用または削除後に再利用された旧 PUT URL による孤立 current object は 1 日後に delete marker で非現行化し、通常の retention 後に物理削除します。
+- direct upload は `mukuroji-upload=pending` tag で開始し、clean scan 確認後だけ API と scheduled job `file-scan-results` が `completed` へ更新します。未使用または削除後に再利用された旧 PUT URL による孤立 current object は 7 日後に delete marker で非現行化し、通常の retention 後に物理削除します。
+- EventBridge の rule `FileScanResultRule` は、GuardDuty の検査結果の event のうち file bucket の `NO_THREATS_FOUND` を SQS queue `FileScanResultQueue` に入れます。毎分の `file-scan-results` がこれを読み、upload 完了で固定した版の tag を `completed` へ更新します。誰も開かない添付が `pending` のまま失効しないようにするためです。5 回受信しても処理できない event は `FileScanResultDlq` に移り、`FileScanResultDlqAlarm` を出します（[ADR 0163](../docs/adr/0163-settle-upload-tag-on-scan-result-event.md)）。
 - incomplete multipart upload は 1 日後に破棄します。
 
 GuardDuty plan の作成は Malware Protection for S3 の利用条件と課金対象です。deploy 前の `cdk diff` で `AWS::GuardDuty::MalwareProtectionPlan`、専用 IAM role、S3 bucket policy を確認してください。scan result が `THREATS_FOUND`、`UNSUPPORTED`、`ACCESS_DENIED`、`FAILED` または tag 未設定の間は download できない fail-closed contract です。

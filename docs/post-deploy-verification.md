@@ -128,6 +128,20 @@ unset MUKUROJI_SMOKE_ACCESS_TOKEN
 - [ ] owner の token で `GET /api/workspace/calendar-settings` の `nationalHolidayDates` に今年の祝日が入っている。
       Gantt で祝日が網掛けされる。
 
+### 添付の検査結果（ADR 0163）
+
+GuardDuty の検査結果の event は実 AWS でしか出ません。rule と job が実際の event で動くことを、次の手順で確かめます
+（[ADR 0163](adr/0163-settle-upload-tag-on-scan-result-event.md)）。
+
+- [ ] Work Item に file を添付し、画面を再読み込みせずに Work Item を閉じる。3 分後に、file bucket のその object
+      （`workspaces/<workspaceId>/files/<fileId>/<versionId>`）の tag を `aws s3api get-object-tagging` で読み、
+      `GuardDutyMalwareScanStatus=NO_THREATS_FOUND` と `mukuroji-upload=completed` の両方が付いている。
+      `pending` のままなら、`FileScanResultQueue` と `FileScanResultDlq` の message 数、`ScheduledJobsFunctionName` の log group の
+      `file-scan-results` を含む行を見る。
+- [ ] `FileScanResultDlq` に message がなく、`FileScanResultDlqAlarm` が `OK`。
+- [ ] 添付の途中で upload を完了させなかった object（presigned URL へ PUT しただけのもの）は、検査が終わっても
+      `mukuroji-upload=pending` のまま。
+
 ### SES の招待メール（#635）
 
 既定では Cognito が自分で送ります（1 日 50 通、送信元 `no-reply@verificationemail.com`）。手順は

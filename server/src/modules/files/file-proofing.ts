@@ -808,6 +808,15 @@ export interface FileProofingClient {
     actor: FileProofingActor,
     fileId: string,
   ): Promise<FileProofingFileLookup | undefined>
+  /**
+   * Takes one clean object version out of the abandoned-upload lifecycle, when a completed upload
+   * references it.
+   *
+   * @param objectKey - Object key named by the scan verdict.
+   * @param objectVersionId - Immutable object version named by the scan verdict.
+   * @returns Whether a completed upload references the version, so it was marked.
+   */
+  settleScannedVersion(objectKey: string, objectVersionId: string): Promise<boolean>
   /** 新規 file upload session を作成します。 */
   createUpload(
     scope: FileProofingScope,
@@ -1434,6 +1443,44 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
     }
   }
 
+  /**
+   * Takes one clean object version out of the abandoned-upload lifecycle, when a completed upload
+   * references it.
+   *
+   * An upload that was never completed has no pinned object version, so its object keeps the
+   * pending tag and expires.
+   *
+   * @param objectKey - Object key named by the scan verdict.
+   * @param objectVersionId - Immutable object version named by the scan verdict.
+   * @returns Whether a completed upload references the version, so it was marked.
+   */
+  async settleScannedVersion(objectKey: string, objectVersionId: string): Promise<boolean> {
+    await this.ensureReady()
+    const fileId = readFileIdFromObjectKey(objectKey)
+    if (!fileId) {
+      return false
+    }
+    const response = await this.documentClient.send(new QueryCommand({
+      TableName: this.tableName,
+      IndexName: FILE_ID_INDEX_NAME,
+      KeyConditionExpression: '#fileId = :fileId',
+      ExpressionAttributeNames: { '#fileId': 'fileId' },
+      ExpressionAttributeValues: { ':fileId': fileId },
+    }))
+    for (const located of (response.Items ?? []).filter(isStoredFileItem)) {
+      // The index lags the table, and upload completion may have pinned this version a moment ago.
+      const file = await this.getFile(located.scopeKey, located.fileId, false)
+      const referenced = file?.versions.some((version) =>
+        version.objectKey === objectKey && version.objectVersionId === objectVersionId
+      )
+      if (referenced) {
+        await this.objectClient.markCompleted(objectKey, objectVersionId)
+        return true
+      }
+    }
+    return false
+  }
+
   /** 新規 file upload session を作成します。 */
   async createUpload(
     scope: FileProofingScope,
@@ -1630,7 +1677,12 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
       action: 'upload-completed',
       metadata: createFileAuditMetadata(scope, actor, fileId, versionId),
     }, promotesReplacement ? 0 : undefined)
-    if (verified.scanStatus !== 'available') {
+    // The scan-result job settles only a version this write has pinned, so a verdict that landed
+    // between the read above and this write is read here instead.
+    const scanStatus = verified.scanStatus === 'available'
+      ? verified.scanStatus
+      : await this.objectClient.getScanStatus(version.objectKey, verified.objectVersionId)
+    if (scanStatus !== 'available') {
       return { file: toFileAttachment(staged, actor), version: toFileVersion(stagedVersion) }
     }
 
@@ -4004,6 +4056,24 @@ function createFileObjectKey(
     encodeURIComponent(fileId),
     encodeURIComponent(versionId),
   ].join('/')
+}
+
+/**
+ * Reads the File ID from a File body object key, with or without the legacy file name suffix.
+ *
+ * @param objectKey - Object key in the file bucket.
+ * @returns The File ID, or undefined for a key that is not a File body.
+ */
+function readFileIdFromObjectKey(objectKey: string): string | undefined {
+  const [root, , area, fileId] = objectKey.split('/')
+  if (root !== 'workspaces' || area !== 'files' || !fileId) {
+    return undefined
+  }
+  try {
+    return decodeURIComponent(fileId)
+  } catch {
+    return undefined
+  }
 }
 
 /** Stored file を API response へ変換します。 */

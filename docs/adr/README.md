@@ -182,3 +182,4 @@
 | [0160](0160-disable-external-ai-on-first-github-deploy.md) | GitHub Actions からの初回 deploy は、指定がなければ外部 AI provider を無効にする | 提案 |
 | [0161](0161-onprem-worker-leases-and-checkpoints.md) | onprem の worker は PostgreSQL の期限付き lock と checkpoint で、複数 pod でも定期処理と stream を1つずつ動かす | 提案 |
 | [0162](0162-onprem-helm-chart-and-images.md) | onprem の chart は server と Web の2つの image を、既存の Secret と初期化 Job で動かす | 提案 |
+| [0163](0163-settle-upload-tag-on-scan-result-event.md) | 添付の検査結果を event で受け、判定が付いた時点で upload 完了の tag を確定する | 提案 |

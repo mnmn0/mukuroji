@@ -11,6 +11,7 @@ import { handler as calendarTimeOffRefreshHandler } from './calendar-time-off-re
 import { handler as cycleScheduleHandler } from './cycle-schedule-handler'
 import { handler as emailFeedbackHandler } from './email-feedback-handler'
 import { handler as emailNotificationHandler } from './email-notifications-handler'
+import { handler as fileScanResultHandler } from './file-scan-results-handler'
 import { handler as inboxDigestWorkerHandler } from './inbox-digest-worker-handler'
 import { handler as japanesePublicHolidaySyncHandler } from './japanese-public-holiday-sync-handler'
 import { handler as memberAccessExpiryHandler } from './member-access-expiry-handler'
@@ -33,6 +34,9 @@ export const scheduledJobs: readonly ScheduledJob[] = Object.freeze([
   { name: 'email-notifications', everyMinutes: 1, attempts: 1, run: () => emailNotificationHandler() },
   { name: 'push-notifications', everyMinutes: 1, attempts: 1, run: () => pushNotificationHandler() },
   { name: 'email-feedback', everyMinutes: 1, attempts: 1, run: () => emailFeedbackHandler() },
+  // Marks clean versions of completed uploads before their pending tag expires (ADR 0163). A failed
+  // verdict stays queued and is received again, so one try is enough.
+  { name: 'file-scan-results', everyMinutes: 1, attempts: 1, run: () => fileScanResultHandler() },
   { name: 'analytics-schedule', everyMinutes: 5, attempts: 3, run: analyticsScheduleHandler },
   { name: 'notification-schedule', everyMinutes: 60, attempts: 3, run: notificationScheduleHandler },
   { name: 'cycle-schedule', everyMinutes: 60, attempts: 3, run: cycleScheduleHandler },
