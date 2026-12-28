@@ -257,11 +257,20 @@ export function PlanView({
   if (changing && !frozenTimeline && liveTimeline) setFrozenTimeline(liveTimeline)
   if (!changing && frozenTimeline) setFrozenTimeline(undefined)
   const fittedTimeline = changing ? frozenTimeline ?? liveTimeline : liveTimeline
-  // On a calendar scale the timeline widens to whole columns of a fixed width and scrolls sideways;
-  // the bars are still placed by day, so they line up with the columns.
-  const scaledTimeline = fittedTimeline && layout === 'timeline'
-    ? createPlanTimelineScale(fittedTimeline, display.scale, { weekStartDay, fiscalYearStartMonth })
-    : undefined
+  // Printing fits the timeline to the paper, so a chosen scale applies to the screen alone.
+  const [printing, setPrinting] = useState(false)
+  // On a calendar scale the timeline widens to whole columns, keeps a fixed width per day, and
+  // scrolls sideways; the bars are still placed by day, so they line up with the columns. The
+  // columns are built again only when the range or the scale changes, as a long range on the day
+  // scale is costly to lay out.
+  const fittedStartDate = fittedTimeline?.startDate
+  const fittedEndDate = fittedTimeline?.endDate
+  const scaledTimeline = useMemo(
+    () => fittedStartDate && fittedEndDate && layout === 'timeline' && !printing
+      ? createPlanTimelineScale({ startDate: fittedStartDate, endDate: fittedEndDate }, display.scale, { weekStartDay, fiscalYearStartMonth })
+      : undefined,
+    [display.scale, fiscalYearStartMonth, fittedEndDate, fittedStartDate, layout, printing, weekStartDay],
+  )
   const timeline = scaledTimeline?.range ?? fittedTimeline
   const nonWorkingDates = useMemo(
     () => scaledTimeline && isWorkingDate ? listPlanNonWorkingDates(scaledTimeline, isWorkingDate) : [],
@@ -585,7 +594,7 @@ export function PlanView({
         a bar is being changed.
       */}
       {layout === 'timeline' && !plan.isLoading && !plan.annotationsLoading && !plan.error && plan.rows.length > 0 ? (
-        <PlanOutputButtons changing={changing} viewName={outputViewName} {...(viewUnsettled ? { viewUnsettled } : {})} incomplete={plan.shownIncomplete} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
+        <PlanOutputButtons changing={changing} viewName={outputViewName} {...(viewUnsettled ? { viewUnsettled } : {})} incomplete={plan.shownIncomplete} onPrintingChange={setPrinting} printRootRef={sectionRef} rows={plan.rows} t={t} today={today} {...(liveTimeline ? { timeline: liveTimeline } : {})} />
       ) : null}
       {/*
         The toolbar stays mounted when a change empties the plan, the calendar is shown or the scope
@@ -663,7 +672,7 @@ export function PlanView({
           data-print-overflow=""
           data-testid="plan-timeline"
           // A calendar scale gives the timeline column a fixed width; the phone layout keeps its own,
-          // and printing fits the timeline to the paper as the print zoom expects.
+          // and printing leaves the scale out, so the timeline fits the paper as the print zoom expects.
           style={scaledTimeline ? createPlanTrackStyle(scaledTimeline.width) : undefined}
         >
           <p className="sr-only" data-testid="plan-count">{t('plan.count').replace('{count}', String(plan.rows.length))}</p>
