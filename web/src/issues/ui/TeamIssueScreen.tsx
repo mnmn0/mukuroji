@@ -1775,10 +1775,6 @@ export function TeamIssueScreen({
           if (canDismissOwner) dismissCreateIssueEditor()
         } catch (error) {
           if (claimedContext) {
-            const canDismissOwner = canDismissCompletedTaskActionOwner(
-              taskActionCompletion,
-              claimedContext,
-            )
             taskActionCompletion.settle(claimedContext, createFailedTaskActionResult(
               claimedContext.actionId,
               undefined,
@@ -1786,16 +1782,14 @@ export function TeamIssueScreen({
               'unknown',
               describeWorkflowRuleRejection(error, t) ?? t('issues.error.create'),
             ))
-            if (canDismissOwner) dismissCreateIssueEditor()
           }
-          if (!claimedContext) {
-            setCreateErrorMessage(
-              describeWorkflowRuleRejection(error, t)
-                ?? (error instanceof Error ? error.message : t('issues.error.create')),
-            )
-            // The form stays with the text that was not created, so leaving asks again.
-            reportCreateDraftDirty(true)
-          }
+          // The form stays open with its error and the text that was not created, whichever action
+          // opened it, such as Duplicate, so it can be corrected and sent again; leaving asks again.
+          setCreateErrorMessage(
+            describeWorkflowRuleRejection(error, t)
+              ?? (error instanceof Error ? error.message : t('issues.error.create')),
+          )
+          reportCreateDraftDirty(true)
         }
       }}
       sessionDraftKey={createSessionDraftKey}

@@ -7204,6 +7204,26 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('work-item-triage-sources').getByRole('link')).toHaveAttribute('href', /triage-linked/u)
   })
 
+  test('Issue #866: 複製から作った作成が失敗しても、フォームと入力を残して理由を出す', async ({ page }) => {
+    await page.route(/\/api\/teams\/core-team\/issues$/u, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      return route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('failed-duplicate')
+    const createRequest = page.waitForRequest((request) =>
+      request.method() === 'POST' && new URL(request.url()).pathname === '/api/teams/core-team/issues')
+    await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
+    await form.getByRole('button', { name: 'Issue を作成' }).click()
+    await createRequest
+
+    await expect(form).toBeVisible()
+    await expect(form.locator('input[name="title"]')).toHaveValue('failed-duplicate')
+    await expect(form.getByText('Unavailable.')).toBeVisible()
+  })
+
   test('Issue #866: 入力した作成フォームを閉じるときは確かめ、断れば入力を残す', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     await page.goto('/projects/refero/plan?teamId=core-team')
