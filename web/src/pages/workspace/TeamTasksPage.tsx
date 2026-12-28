@@ -214,19 +214,21 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   // A Project or Team calendar replaces the Workspace one (ADR 0058); across Teams only the
   // Workspace one applies.
   const workCalendar = useWorkCalendar(workspace.accessToken, scope.kind === 'mine' ? undefined : scope.teamId, scope.kind === 'project' ? scope.projectId : undefined, canLoad)
+  const timelineCalendarFailed = Boolean(calendarSettings.error) || (scope.kind !== 'mine' && Boolean(workCalendar.error))
   // The days off are shaded only from the calendar that applies, once it is read; a stand-in would
-  // shade days that may be working days.
+  // shade days that may be working days. While a read of it fails, the calendar held may be out of
+  // date, so nothing is shaded and the timeline offers a reload instead.
   const workingPolicy = useMemo(
-    () => scope.kind === 'mine'
-      ? calendarSettings.settings ? createWorkspaceTaskScheduleCalendarPolicy(calendarSettings.settings) : undefined
-      : workCalendar.data?.resolvedPolicy,
-    [calendarSettings.settings, scope.kind, workCalendar.data?.resolvedPolicy],
+    () => {
+      if (scope.kind !== 'mine') return workCalendar.error ? undefined : workCalendar.data?.resolvedPolicy
+      return !calendarSettings.error && calendarSettings.settings ? createWorkspaceTaskScheduleCalendarPolicy(calendarSettings.settings) : undefined
+    },
+    [calendarSettings.error, calendarSettings.settings, scope.kind, workCalendar.data?.resolvedPolicy, workCalendar.error],
   )
   const isWorkingDate = useMemo(
     () => workingPolicy ? (date: string) => countTaskSchedulePolicyWorkingDays(date, date, workingPolicy) > 0 : undefined,
     [workingPolicy],
   )
-  const timelineCalendarFailed = Boolean(calendarSettings.error) || (scope.kind !== 'mine' && Boolean(workCalendar.error))
   const display = readPlanDisplay(taskView.definition)
   // Across Teams each line counts progress the way its own Team does, so every Team's settings are
   // read for the progress line; a Team or Project plan uses the settings its views already read.

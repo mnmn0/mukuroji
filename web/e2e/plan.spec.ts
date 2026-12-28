@@ -2537,23 +2537,72 @@ test('Issue #866: a Team settings read refused by an ended session for the progr
 
 test('Issue #866: draws the progress line across Teams with each Team settings, and says when they cannot be read', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
-  await mockWorkspace(page)
+  // The design Team counts progress from the rate entered by hand, the core Team from the status,
+  // so a line read with the other Team's settings would stand elsewhere.
+  const brand = createWorkItem({ id: 'brand', key: 'DES-1', teamId: 'design-team', assignedProjectId: 'brand-refresh', title: 'Refresh the brand', assigneeUserId: 'demo@example.com', assigneeName: 'Demo', progressPercent: 20, schedule: range('2026-12-01', '2026-12-10') })
+  await mockWorkspace(page, [...workItems, brand])
   await page.goto('/teams/core-team/tasks?scope=mine')
 
   const rows = page.getByTestId('plan-row')
-  await expect(rows).toHaveCount(2)
-  let configurationFails = true
-  await page.route('**/api/teams/*/work-item-configuration', (route) => configurationFails
-    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
-    : route.fulfill({ json: { configuration: structuredClone(teamWorkItemConfigurationFixture) } }))
+  await expect(rows).toHaveCount(3)
+  let designFails = true
+  await page.route('**/api/teams/*/work-item-configuration', (route) => {
+    const isDesign = new URL(route.request().url()).pathname.startsWith('/api/teams/design-team/')
+    if (isDesign && designFails) return route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    return route.fulfill({ json: { configuration: { ...structuredClone(teamWorkItemConfigurationFixture), progressMode: isDesign ? 'manual' : 'status-category' } } })
+  })
   await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
 
   const notice = page.getByTestId('plan-progress-settings-error')
   await expect(notice).toContainText('一部のチームの設定を読み込めなかった')
-  configurationFails = false
+  const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
+  // Without its Team's settings the design line's rate is not known, and it is in none of the counts.
+  await expect(summary).toContainText('今日時点で遅れ 0 件、先行 2 件、予定どおり 0 件')
+  await expect(summary.getByRole('listitem')).toHaveText([
+    'Design the plan screen: 1 日先行',
+    'Refresh the brand: 予定日または進捗率なし',
+    'Update the roadmap: 20 日先行',
+  ])
+  designFails = false
   await notice.getByRole('button', { name: '再読み込み' }).click()
   await expect(notice).toHaveCount(0)
   await expect(page.getByTestId('plan-progress-line')).toBeAttached()
+  // Its hand-entered 20% of ten days is two days done by the third day; read with the core Team's
+  // settings, its started status would count as half done and three days ahead.
+  await expect(summary).toContainText('今日時点で遅れ 0 件、先行 2 件、予定どおり 1 件')
+  await expect(summary.getByRole('listitem')).toHaveText([
+    'Design the plan screen: 1 日先行',
+    'Refresh the brand: 予定どおり',
+    'Update the roadmap: 20 日先行',
+  ])
+})
+
+test('Issue #866: prints the plan on the timeline fitted to the paper, whatever scale the screen shows', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+
+  await page.getByTestId('plan-display').getByLabel('表示倍率').selectOption('day')
+  const timeline = page.getByTestId('plan-timeline')
+  await expect(timeline.getByTestId('plan-timeline-column').first()).toBeAttached()
+  await page.evaluate(() => {
+    window.print = () => {
+      const panel = document.querySelector<HTMLElement>('[data-testid="plan-timeline"]')
+      // What reaches the paper is what is laid out when the print dialog opens.
+      document.body.dataset.e2ePrinted = [
+        String(panel?.querySelectorAll('[data-testid="plan-timeline-column"], [data-testid="plan-today-column"]').length ?? -1),
+        panel?.style.getPropertyValue('--plan-track') ?? '',
+      ].join(',')
+    }
+  })
+  await page.getByTestId('plan-print-a4').click()
+  await expect(page.locator('body')).toHaveAttribute('data-e2e-printed', '0,')
+
+  // Once the print dialog closes, the screen shows the chosen scale again.
+  await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+  await expect(timeline.getByTestId('plan-timeline-column').first()).toBeAttached()
+  await expect(page.getByTestId('plan-display').getByLabel('表示倍率')).toHaveValue('day')
 })
 
 test('Issue #866: lines up the actual dates under the plan and narrows the plan to work finished late', async ({ page }) => {

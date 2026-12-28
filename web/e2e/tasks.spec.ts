@@ -6962,7 +6962,18 @@ test.describe('authenticated task page', () => {
 
   test('Issue #866: 計画画面の倍率・今日の列・1 行表示・進捗線・休日の網掛けを切り替え、再読み込み後も残る', async ({ page }) => {
     await setScheduleFixtureClock(page)
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    // A dependency puts a note under the titles of its two lines, which the one-line lines hide.
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [{
+        id: 'dependency-plan-display',
+        predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+        successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+        type: 'finish-to-start',
+        lagDays: 0,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }],
+    })
     await page.route((url) => url.pathname.endsWith('/work-calendar'), fulfillWeekdayWorkCalendar)
     await page.goto('/projects/refero/plan?teamId=core-team')
 
@@ -6986,10 +6997,14 @@ test.describe('authenticated task page', () => {
 
     const firstRow = page.getByTestId('plan-row').first()
     const standardHeight = (await firstRow.boundingBox())?.height ?? 0
+    // The notes under a title, such as the dependency marks, show until the lines are made one line.
+    const notes = page.getByTestId('plan-rows').getByTestId('work-item-dependency-chips')
+    await expect(notes.first()).toBeVisible()
     const compact = display.getByRole('button', { name: '1 行表示', exact: true })
     await compact.click()
     await expect(compact).toHaveAttribute('aria-pressed', 'true')
     await expect(firstRow).toHaveAttribute('data-compact', 'true')
+    await expect(notes).toHaveCount(0)
     await expect.poll(async () => (await firstRow.boundingBox())?.height ?? 0).toBeLessThanOrEqual(standardHeight)
 
     const progressLine = display.getByRole('button', { name: '進捗線', exact: true })
@@ -6998,8 +7013,14 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('plan-progress-line')).toBeVisible()
     // The drawn line is hidden from screen readers, so its standing is also told in words.
     const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
-    await expect(summary).toContainText(/今日時点で遅れ \d+ 件、先行 \d+ 件、予定どおり \d+ 件/u)
-    await expect(summary.getByRole('listitem').first()).toContainText(': ')
+    // On 2026-06-05 the fixtures' rates put the wireframe behind, the brand guideline ahead, and
+    // the keyword research on schedule.
+    await expect(summary).toContainText('今日時点で遅れ 1 件、先行 1 件、予定どおり 1 件')
+    await expect(summary.getByRole('listitem')).toHaveText([
+      '新しいランディングページのワイヤーフレーム作成: 2 日遅れ',
+      'ブランドガイドラインの更新: 1 日先行',
+      'SEO キーワードリサーチ: 予定どおり',
+    ])
 
     await page.reload()
     const reloaded = page.getByTestId('plan-display')
