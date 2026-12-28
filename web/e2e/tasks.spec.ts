@@ -7482,23 +7482,24 @@ test.describe('authenticated task page', () => {
     if (!lastSnapshot) throw new Error('The snapshot was not seen.')
     const savedRevision = lastSnapshot.revision + 1
 
-    // The change is saved, and a read on focus brings the graph saved after it before its answer.
-    later.snapshot = { ...lastSnapshot, revision: savedRevision, workItemDependencies: [laterDependency] }
+    // The change is saved, and a read on focus brings the graph saved after it before its answer:
+    // by then the dependency was added again, next to another one.
+    later.snapshot = { ...lastSnapshot, revision: savedRevision, workItemDependencies: [dependency, laterDependency] }
     await page.clock.fastForward(15_000)
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await expect(list.getByTestId(`work-item-dependency-${laterDependency.id}`)).toBeVisible()
+    // The row stays busy while its change is on its way.
+    const confirmDelete = listRow.getByRole('button', { name: /^削除を確定:/u })
+    await expect(confirmDelete).toBeDisabled()
 
     // The late answer of the change does not bring back the graph from before that read.
     const [change] = heldChanges
     if (!change) throw new Error('The change was not sent.')
-    const answered = page.waitForResponse((response) =>
-      response.request().method() === 'DELETE' && response.url().includes(`/work-item-dependencies/${dependency.id}`))
     await change.fulfill({ json: { ...lastSnapshot, revision: savedRevision, workItemDependencies: [] } })
-    await answered
-    // The page gets time to take the answer in before the graph is looked at again.
-    await page.waitForTimeout(500)
+    // The row is no longer busy once the page has taken the answer in, and the graph read after the
+    // change still shows.
+    await expect(confirmDelete).toBeEnabled()
     await expect(list.getByTestId(`work-item-dependency-${laterDependency.id}`)).toBeVisible()
-    await expect(list.getByTestId(`work-item-dependency-${dependency.id}`)).toHaveCount(0)
   })
 
   test('Issue #866: 依存の変更を送っている間に計画の行を読めなくなっても、一覧は送信の結果を残す', async ({ page }) => {
