@@ -685,10 +685,21 @@ test('Issue #866: after a saved change, another scope read before it reads its l
   await preview.getByTestId('plan-schedule-confirm').click()
   await expect(preview).toHaveCount(0)
 
-  // My tasks were read before the change, so they are read again when shown, and the graph does
-  // not show beside lines from before the change.
+  // My tasks were read before the change, so they are read again when shown, and their lines
+  // from before the change do not show while that read is on its way.
+  const heldReads: Route[] = []
+  await page.route(/\/api\/work-items(?:\?.*)?$/u, (route) => {
+    if (new URL(route.request().url()).searchParams.get('involvement') !== 'mine') return route.fallback()
+    heldReads.push(route)
+    return undefined
+  })
   await page.getByTestId('plan-scope-mine').click()
+  await expect.poll(() => heldReads.length).toBeGreaterThan(0)
+  await expect(page.getByTestId('plan-row')).toHaveCount(0)
+  for (const read of heldReads.splice(0)) await read.fallback()
+  await page.unroute(/\/api\/work-items(?:\?.*)?$/u)
   await expect.poll(() => listQueries.filter((query) => query.get('involvement') === 'mine').length).toBe(2)
+  await expect(page.getByTestId('plan-row')).toHaveCount(2)
 })
 
 test('Issue #866: a scope opened while a change is saved shows its lines only once read after it', async ({ page }) => {
@@ -709,6 +720,11 @@ test('Issue #866: a scope opened while a change is saved shows its lines only on
 
   // The scope changes while the change is on its way, and its lines are read before the change.
   await page.getByTestId('plan-scope-mine').click()
+  /**
+   * Counts the Workspace list requests made for my tasks.
+   *
+   * @returns The number of those requests so far.
+   */
   const mine = () => listQueries.filter((query) => query.get('involvement') === 'mine').length
   await expect.poll(mine).toBe(1)
   await expect(page.getByTestId('plan-row')).toHaveCount(2)
@@ -730,6 +746,21 @@ test('Issue #866: a scope opened while a change is saved shows its lines only on
   for (const read of heldReads.splice(0)) await read.fallback()
   await page.unroute(/\/api\/work-items(?:\?.*)?$/u)
   await expect(page.getByTestId('plan-row')).toHaveCount(2)
+
+  // The Team the change was saved from was left before the plan was read again, so going back to
+  // it shows no lines until they are read after the change either.
+  const heldTeamReads: Route[] = []
+  await page.route(/\/api\/work-items(?:\?.*)?$/u, (route) => {
+    if (new URL(route.request().url()).searchParams.get('teamId') !== 'core-team') return route.fallback()
+    heldTeamReads.push(route)
+    return undefined
+  })
+  await page.getByTestId('plan-scope-team').click()
+  await expect.poll(() => heldTeamReads.length).toBeGreaterThan(0)
+  await expect(page.getByTestId('plan-row')).toHaveCount(0)
+  for (const read of heldTeamReads.splice(0)) await read.fallback()
+  await page.unroute(/\/api\/work-items(?:\?.*)?$/u)
+  await expect(page.getByTestId('plan-row')).not.toHaveCount(0)
 })
 
 test('Issue #866: asks to start over when the dates changed after the preview', async ({ page }) => {
