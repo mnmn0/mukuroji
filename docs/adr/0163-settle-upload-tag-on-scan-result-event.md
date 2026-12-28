@@ -31,11 +31,12 @@ delete marker の下の古い版になり、`FileRetentionDays`（既定 30 日�
   `pending` のまま期限切れになる。clean 以外の判定は rule が queue に入れない。
 - upload 完了の API は、版を row に固定した後で、検査結果をもう一度読む。固定の前に届いた event は「固定した版がない」として
   捨てられるので、その場合は API がここで tag を書き換える。
-- job は tag を書き換える前に、object の判定の tag が clean であることを読んで確かめる。event が判定の tag より先に届いたときは
-  ここで失敗し、event は queue に残って後でやり直す。
+- job は File の row を読む前に、object の判定の tag が clean であることを読んで確かめる。event が判定の tag より先に届いて tag が
+  まだ付いていないときは、何も決めずに event を queue に残し、次の受信でやり直す。tag を先に読むのは、「tag が見えた後で row を読み、
+  版が固定されていなかった」なら、upload 完了の API が固定の後に読む tag は必ず clean になり、API が書き換えるからである。
 - `FileIdIndex` は結果整合なので、作ったばかりの File の row がまだ見えないことがある。File の row が 1 つも見つからない event は
   捨てずに queue に残し、次の受信でやり直す。File の row があって版が固定されていない event だけを捨てる。
-- 読めない event、File の row が見つからない event、tag の書き換えに失敗した event は queue に残す。5 回受信した後に DLQ `FileScanResultDlq` へ移り、
+- 読めない event、判定の tag がまだ付いていない event、File の row が見つからない event、tag の書き換えに失敗した event は queue に残す。5 回受信した後に DLQ `FileScanResultDlq` へ移り、
   `FileScanResultDlqAlarm` を出す。
 - `ExpireAbandonedUploads` の期限を 1 日から 7 日に延ばす。job が止まったときや event が DLQ に入ったときに、添付が期限切れになる前に
   直して流し直す時間を取るためである。
@@ -62,6 +63,8 @@ delete marker の下の古い版になり、`FileRetentionDays`（既定 30 日�
 - 誰も開かない添付も、検査結果が出てから通常 1〜2 分で `completed` になり、期限切れにならない。
 - 完了しなかった upload の object が消えるまでは 1 日から 7 日に延びる。
 - scheduled-jobs Lambda の job が 1 つ、EventBridge rule が 1 つ、SQS queue が 2 つ、alarm が 1 つ増える。
+- upload 完了の API が版を固定した後、tag の書き換えの前に失敗した場合は、event がすでに捨てられていることがある。この版は
+  これまでどおり、次にその添付を読んだ API が直す。誰も読まなければ期限切れになる。
 - `automation-schedule` を 7 日より長く止めると、その間に検査が終わって誰も開かなかった添付が期限切れになる。
 - event の形（`s3ObjectDetails.bucketName`、`objectKey`、`versionId`、`scanResultDetails.scanResultStatus`）は GuardDuty の文書に
   よる。実際の event で rule と job が動くことは実 AWS でしか確かめられないので、deploy 後の確認項目にする（#636）。

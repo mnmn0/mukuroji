@@ -13,8 +13,8 @@ export function createFileScanResultTelemetry(
     reportInvalid() {
       write(JSON.stringify({ event: 'FileScanResultInvalid' }))
     },
-    reportUnresolved() {
-      write(JSON.stringify({ event: 'FileScanResultUnresolved' }))
+    reportUnresolved(reason) {
+      write(JSON.stringify({ event: 'FileScanResultUnresolved', reason }))
     },
     reportFailure(error) {
       write(JSON.stringify({

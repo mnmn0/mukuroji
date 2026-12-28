@@ -1295,6 +1295,35 @@ describe('file proofing domain', () => {
     expect(objectClient.completedObjectVersionIds).toEqual(['lagging-object-version-1'])
   })
 
+  test('keeps a verdict that arrived ahead of its tag until the tag is on the object', async () => {
+    const { client, objectClient } = createClient()
+    const session = await client.createUpload(
+      scope,
+      manager,
+      { contentType: 'image/png', fileName: 'early.png', sizeBytes: 10 },
+      createAuditContext('early-upload'),
+    )
+    const objectKey = objectClient.lastObjectKey!
+    const object = { contentType: 'image/png', objectVersionId: 'early-object-version-1', sizeBytes: 10 }
+    objectClient.objects.set(objectKey, { ...object, scanStatus: 'scanning' })
+
+    // The event is handled before the tag is written and before upload completion pins the version.
+    await expect(client.settleScannedVersion(objectKey, 'early-object-version-1')).resolves.toBe('verdict-not-visible')
+    const completed = await client.completeUpload(
+      scope,
+      manager,
+      session.file.id,
+      session.version.id,
+      createAuditContext('early-complete'),
+    )
+    expect(completed.version.scanStatus).toBe('scanning')
+    expect(objectClient.completedObjectVersionIds).toEqual([])
+
+    objectClient.objects.set(objectKey, { ...object, scanStatus: 'available' })
+    await expect(client.settleScannedVersion(objectKey, 'early-object-version-1')).resolves.toBe('settled')
+    expect(objectClient.completedObjectVersionIds).toEqual(['early-object-version-1'])
+  })
+
   test('leaves a clean object pending while no completed upload references its version', async () => {
     const { client, objectClient } = createClient()
     const session = await client.createUpload(
@@ -1312,6 +1341,7 @@ describe('file proofing domain', () => {
     await client.completeUpload(scope, manager, session.file.id, session.version.id, createAuditContext('late-complete'))
     // A stale upload URL wrote another version of the same key after completion.
     await expect(client.settleScannedVersion(objectKey, 'stale-url-object-version-2')).resolves.toBe('unreferenced')
+    objectClient.objects.set(`${objectKey}-other`, { ...object, objectVersionId: 'abandoned-object-version-1' })
     await expect(client.settleScannedVersion(`${objectKey}-other`, 'abandoned-object-version-1')).resolves.toBe('unreferenced')
     await expect(client.settleScannedVersion(
       'workspaces/digest/request-submissions/attachment-1/content',

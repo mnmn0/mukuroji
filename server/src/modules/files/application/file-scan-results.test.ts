@@ -79,7 +79,7 @@ describe('File scan result drain', () => {
         },
         telemetry: {
           reportInvalid: () => { telemetry.push('invalid') },
-          reportUnresolved: () => { telemetry.push('unresolved') },
+          reportUnresolved: (reason: string) => { telemetry.push(reason) },
           reportFailure: (error: unknown) => { telemetry.push(error instanceof Error ? error.message : 'failure') },
         },
         now: () => new Date('2026-12-28T00:00:00.000Z'),
@@ -112,14 +112,18 @@ describe('File scan result drain', () => {
     expect(f.acknowledged).toEqual(['h-2'])
     expect(f.telemetry).toEqual(['invalid', 'Tag update was denied.'])
   })
-  test('keeps a verdict whose File is not found queued without failing the run', async () => {
+  test('keeps a verdict that cannot be decided yet queued without failing the run', async () => {
     const f = fixture([
       scanResultEvent(),
       scanResultEvent('NO_THREATS_FOUND', { bucketName, objectKey, versionId: 'object-version-2' }),
-    ], async (objectVersionId) => objectVersionId === 'object-version-1' ? 'file-not-found' : 'settled')
+      scanResultEvent('NO_THREATS_FOUND', { bucketName, objectKey, versionId: 'object-version-3' }),
+    ], async (objectVersionId) => {
+      if (objectVersionId === 'object-version-1') return 'file-not-found'
+      return objectVersionId === 'object-version-2' ? 'verdict-not-visible' : 'settled'
+    })
     expect(await drainFileScanResults(f.dependencies)).toBe(1)
-    expect(f.acknowledged).toEqual(['h-1'])
-    expect(f.telemetry).toEqual(['unresolved'])
+    expect(f.acknowledged).toEqual(['h-2'])
+    expect(f.telemetry).toEqual(['file-not-found', 'verdict-not-visible'])
   })
   test('drains more than one receive and stops on an empty queue', async () => {
     const f = fixture(Array.from({ length: 12 }, (_, index) =>

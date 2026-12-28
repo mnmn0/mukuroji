@@ -22,6 +22,11 @@ export type ScannedFileVersionOutcome =
   | 'unreferenced'
   /** No File was found for the object key; its index entry may not have arrived yet. */
   | 'file-not-found'
+  /** The object version does not carry the clean verdict tag yet, so nothing was decided. */
+  | 'verdict-not-visible'
+
+/** Why a clean verdict is kept in the queue without counting as a failure. */
+export type FileScanResultUnresolvedReason = Exclude<ScannedFileVersionOutcome, 'settled' | 'unreferenced'>
 
 /** Marks a clean object version that a completed upload references. */
 export type ScannedFileVersionSettler = {
@@ -36,8 +41,8 @@ export type ScannedFileVersionSettler = {
 export type FileScanResultTelemetry = {
   /** Reports a message that cannot be read; it stays queued until the dead-letter queue takes it. */
   reportInvalid(): void
-  /** Reports a verdict whose File was not found; it stays queued and is tried again. */
-  reportUnresolved(): void
+  /** Reports a verdict that cannot be decided yet; it stays queued and is tried again. */
+  reportUnresolved(reason: FileScanResultUnresolvedReason): void
   /** Reports a verdict whose version could not be marked; it stays queued and is tried again. */
   reportFailure(error: unknown): void
 }
@@ -85,8 +90,9 @@ const RUN_DEADLINE_MS = 30_000
 
 /**
  * Marks every queued clean version that a completed upload references, then acknowledges the
- * messages. A malformed message and a verdict whose File is not found are left in the queue, so
- * they are received again and reach the dead-letter queue and its alarm after the last try.
+ * messages. A malformed message and a verdict that cannot be decided yet (its File is not found, or
+ * its tag is not on the object) are left in the queue, so they are received again and reach the
+ * dead-letter queue and its alarm after the last try.
  *
  * @param dependencies - Queue, bucket name, marker, telemetry, and clock.
  * @returns Number of versions marked.
@@ -109,9 +115,9 @@ export async function drainFileScanResults(dependencies: FileScanResultDependenc
         try {
           const outcome = await dependencies.files.settleScannedVersion(result.objectKey, result.objectVersionId)
           if (outcome === 'settled') settled += 1
-          if (outcome === 'file-not-found') {
-            // The File index trails the table, so the File of a new upload can be missing for a moment.
-            dependencies.telemetry.reportUnresolved()
+          if (outcome === 'file-not-found' || outcome === 'verdict-not-visible') {
+            // The File index trails the table, and the event can arrive ahead of the verdict tag.
+            dependencies.telemetry.reportUnresolved(outcome)
             continue
           }
         } catch (error) {

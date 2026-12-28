@@ -816,8 +816,9 @@ export interface FileProofingClient {
    * @param objectKey - Object key named by the scan verdict.
    * @param objectVersionId - Immutable object version named by the scan verdict.
    * @returns `settled` when a completed upload references the version and it was marked,
-   * `unreferenced` when the File exists without such a reference, and `file-not-found` when no
-   * File was found for a File body key.
+   * `unreferenced` when the File exists without such a reference, `file-not-found` when no File
+   * was found for a File body key, and `verdict-not-visible` when the object version does not
+   * carry the clean verdict tag yet.
    */
   settleScannedVersion(objectKey: string, objectVersionId: string): Promise<ScannedFileVersionOutcome>
   /** 新規 file upload session を作成します。 */
@@ -1453,19 +1454,26 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
    * An upload that was never completed has no pinned object version, so its object keeps the
    * pending tag and expires. The File is located through an eventually consistent index, so a
    * File that is not found is reported apart from one that does not reference the version; the
-   * caller tries that verdict again.
+   * caller tries that verdict again. It also tries again a verdict whose tag is not on the object
+   * yet.
    *
    * @param objectKey - Object key named by the scan verdict.
    * @param objectVersionId - Immutable object version named by the scan verdict.
    * @returns `settled` when a completed upload references the version and it was marked,
-   * `unreferenced` when the File exists without such a reference, and `file-not-found` when no
-   * File was found for a File body key.
+   * `unreferenced` when the File exists without such a reference, `file-not-found` when no File
+   * was found for a File body key, and `verdict-not-visible` when the object version does not
+   * carry the clean verdict tag yet.
    */
   async settleScannedVersion(objectKey: string, objectVersionId: string): Promise<ScannedFileVersionOutcome> {
     await this.ensureReady()
     const fileId = readFileIdFromObjectKey(objectKey)
     if (!fileId) {
       return 'unreferenced'
+    }
+    // Read before the File row. Upload completion reads the tag after it pins the version, so a
+    // version found unpinned below, with its tag already visible here, is marked by that read.
+    if (await this.objectClient.getScanStatus(objectKey, objectVersionId) !== 'available') {
+      return 'verdict-not-visible'
     }
     let found = false
     let exclusiveStartKey: Record<string, unknown> | undefined
