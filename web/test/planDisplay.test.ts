@@ -24,7 +24,29 @@ describe('createPlanTimelineScale', () => {
     expect(scaled?.scale).toBe('week')
     expect(scaled?.range).toEqual({ startDate: '2026-06-01', endDate: '2026-06-21' })
     expect(scaled?.columns).toHaveLength(3)
-    expect(scaled?.width).toBeGreaterThan(0)
+    expect(scaled?.width).toBe(3 * 42)
+  })
+
+  test('keeps one width per day, so a month is as wide in any range', () => {
+    const short = createPlanTimelineScale({ startDate: '2027-01-10', endDate: '2027-02-10' }, 'month', periods)
+    const long = createPlanTimelineScale({ startDate: '2027-01-10', endDate: '2027-06-10' }, 'month', periods)
+    const perDay = 56 / (365.25 / 12)
+    expect(short?.width).toBeCloseTo((31 + 28) * perDay)
+    expect(long?.width).toBeCloseTo((31 + 28 + 31 + 30 + 31 + 30) * perDay)
+  })
+
+  test('ends at 9999-12-31 on every scale', () => {
+    for (const scale of ['day', 'week', 'month', 'quarter'] as const) {
+      const scaled = createPlanTimelineScale({ startDate: '9999-12-20', endDate: '9999-12-31' }, scale, periods)
+      expect(scaled?.range.endDate).toBe('9999-12-31')
+      expect(scaled?.columns.at(-1)?.endDate).toBe('9999-12-31')
+    }
+  })
+
+  test('falls back to a coarser scale without building every day of a very long range', () => {
+    const scaled = createPlanTimelineScale({ startDate: '2026-01-01', endDate: '9999-12-31' }, 'day', periods)
+    expect(scaled?.scale).toBe('quarter')
+    expect(scaled?.range.endDate).toBe('9999-12-31')
   })
 })
 
@@ -48,16 +70,19 @@ describe('placePlanProgressPoint', () => {
 })
 
 describe('progress standings', () => {
-  test('counts lines behind, ahead, and on schedule, a line without a rate as on schedule', () => {
+  test('counts lines behind, ahead, and on schedule, and leaves out a line without a rate', () => {
     const standings = [
       describePlanProgressStanding('Behind', { startDate: '2026-06-01', endDate: '2026-06-10', progressPercent: 20 }, '2026-06-06'),
       describePlanProgressStanding('Ahead', { startDate: '2026-06-01', endDate: '2026-06-10', progressPercent: 90 }, '2026-06-06'),
       describePlanProgressStanding('No rate', { startDate: '2026-06-01', endDate: '2026-06-10' }, '2026-06-06'),
+      describePlanProgressStanding('On time', { startDate: '2026-06-01', endDate: '2026-06-10', progressPercent: 50 }, '2026-06-06'),
     ]
     expect(standings[0]?.varianceDays).toBe(-3)
     expect(standings[1]?.varianceDays).toBe(4)
     expect(standings[2]?.varianceDays).toBeUndefined()
+    expect(standings[3]?.varianceDays).toBe(0)
     expect(countPlanProgressStandings(standings)).toEqual({ behind: 1, ahead: 1, onSchedule: 1 })
+    expect(countPlanProgressStandings(standings.slice(0, 3))).toEqual({ behind: 1, ahead: 1, onSchedule: 0 })
   })
 })
 
