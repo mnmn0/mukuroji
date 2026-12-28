@@ -96,6 +96,16 @@ describe('listPlanNonWorkingDates', () => {
     expect(day ? listPlanNonWorkingDates(day, isWorkingDate) : undefined).toEqual(['2026-06-06', '2026-06-07'])
     expect(week ? listPlanNonWorkingDates(week, isWorkingDate) : undefined).toEqual([])
   })
+
+  test('stops at 9999-12-31', () => {
+    const scaled = createPlanTimelineScale({ startDate: '9999-12-25', endDate: '9999-12-31' }, 'day', periods)
+    /** Treats every day but the last as a working day, and refuses dates past it. */
+    const isWorkingDate = (date: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/u.test(date)) throw new RangeError(date)
+      return date !== '9999-12-31'
+    }
+    expect(scaled ? listPlanNonWorkingDates(scaled, isWorkingDate) : undefined).toEqual(['9999-12-31'])
+  })
 })
 
 describe('resolvePlanRowProgress', () => {
