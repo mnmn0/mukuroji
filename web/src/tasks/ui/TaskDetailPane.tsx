@@ -395,6 +395,7 @@ export function TaskDetailPane({
     commentCount: collaboration?.comments.length ?? 0,
     locale,
     onAnswered: collaboration?.refresh,
+    projectId: task?.assignedProjectId ?? undefined,
     teamId: task?.teamId,
     workItemId: task?.id ?? '',
   })

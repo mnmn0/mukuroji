@@ -1,6 +1,8 @@
 import type { AgentRunArtifactStatus, AgentRunReport, AgentRunVerificationStatus } from '@mukuroji/contracts'
 import { isAgentRunReportAwaitingDecision, readAgentRunArtifactText } from '../model/agentRunReportDisplay'
 import type { AgentRunReportAnswerResult } from '../mutations/useAnswerAgentRunReport'
+import { AgentRunAnswerBriefForm, type AgentRunAnswerBriefResult } from './AgentRunAnswerBriefForm'
+import { createAgentRunAnswerBriefEntry, type AgentRunAnswerBriefTarget } from '../model/agentRunAnswerBrief'
 import { AgentRunReportAnswerForm, type AgentRunReportAnswerDraft } from './AgentRunReportAnswerForm'
 import type { AgentRunArtifactStatusLabels, AgentRunReportChipsLabels, AgentRunReportsNoticeLabels } from './agentRunReportLabels'
 
@@ -18,6 +20,15 @@ export type AgentRunReportChipsProps = {
   onAnswerDraftChange?: (draft: AgentRunReportAnswerDraft | undefined) => void
   /** Provider status of reported pull requests by URL; a pull request without one shows only its link. */
   artifactStatuses?: ReadonlyMap<string, AgentRunArtifactStatus>
+  /**
+   * Adds the answer of an answered blocker or hand-off to an agent brief; without it, the report
+   * offers no such action. Given only to members who may change the Team's Agent settings.
+   */
+  onAddAnswerToBrief?: (target: AgentRunAnswerBriefTarget, entry: string) => Promise<AgentRunAnswerBriefResult>
+  /** Whether the Work Item has a Project, so its Project brief can be chosen. */
+  hasProject?: boolean
+  /** Body of the comment that carries the report, quoted when its answer is added to a brief. */
+  commentBody?: string
 }
 
 /** Badge class of each verification result. */
@@ -30,13 +41,24 @@ const verificationBadgeClasses: Record<AgentRunVerificationStatus, string> = {
 /**
  * Shows the structured parts of an agent report under its comment: the kind, each verification
  * result, artifact links, and the changed file count. A blocker or hand-off shows whether a person
- * answered it, and offers the answer form while it waits when `onAnswer` is given. Links open in a new tab without a referrer,
+ * answered it, and offers the answer form while it waits when `onAnswer` is given; once answered, it offers to add the
+ * answer to an agent brief when `onAddAnswerToBrief` is given. Links open in a new tab without a referrer,
  * like links in comment bodies.
  *
  * @param props - Report and text.
  * @returns Chip group.
  */
-export function AgentRunReportChips({ answerDraft, artifactStatuses, labels, onAnswer, onAnswerDraftChange, report }: AgentRunReportChipsProps) {
+export function AgentRunReportChips({
+  answerDraft,
+  artifactStatuses,
+  commentBody = '',
+  hasProject = false,
+  labels,
+  onAddAnswerToBrief,
+  onAnswer,
+  onAnswerDraftChange,
+  report,
+}: AgentRunReportChipsProps) {
   const question = isAgentRunReportAwaitingDecision(report.kind)
   const awaitingDecision = question && report.answer === undefined
   return (
@@ -86,6 +108,14 @@ export function AgentRunReportChips({ answerDraft, artifactStatuses, labels, onA
       )}
       {awaitingDecision && onAnswer ? (
         <AgentRunReportAnswerForm draft={answerDraft} labels={labels.answer} onAnswer={onAnswer} onDraftChange={onAnswerDraftChange} />
+      ) : null}
+      {question && report.answer && onAddAnswerToBrief ? (
+        <AgentRunAnswerBriefForm
+          hasProject={hasProject}
+          initialEntry={createAgentRunAnswerBriefEntry(commentBody, report.answer)}
+          labels={labels.answerBrief}
+          onSave={onAddAnswerToBrief}
+        />
       ) : null}
     </div>
   )
