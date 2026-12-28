@@ -1166,6 +1166,11 @@ export function TeamIssuePage() {
       customerImpact={issueDetail && issueDetail.issue.id === resolvedSelectedIssueId
         ? issueDetail.customerImpact
         : undefined}
+      // Team Triage is open to active members other than guests, so only they see where a Work Item came from there.
+      canAccessTriage={workspaceAccess?.currentMember.status === 'active' && workspaceAccess.currentMember.role !== 'guest'}
+      triageContextSnapshots={issueDetail && issueDetail.issue.id === resolvedSelectedIssueId
+        ? issueDetail.triageContextSnapshots
+        : undefined}
       collaboration={collaboration}
       collaborationRoute={{
         collaborationTab,

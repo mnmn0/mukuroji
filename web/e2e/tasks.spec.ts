@@ -64,6 +64,7 @@ import { planningSnapshotFixture } from '../src/planning/fixtures'
 import type { ProjectDirectoryTeam, ProjectMember, ProjectMemberRole, ProjectUser } from '../src/projects/api'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
 import { referoTaskFixtures } from '../src/tasks/fixtures'
+import { triageEntryFixtures } from '../src/triage/fixtures'
 import {
   teamWorkItemConfigurationFixture,
   workspaceWorkItemConfigurationFixture,
@@ -7181,6 +7182,26 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/issueId=/u)
     await expect(page.getByTestId('work-item-page-back')).toBeVisible()
     await expect(page.locator('input[name="title"]')).toHaveValue('一覧に出る前の Work Item')
+  })
+
+  test('Issue #866: Work Item のページに受付から作った元と後から結んだ受付を出す', async ({ page }) => {
+    const triagedIssue = createStoredTeamIssue({
+      id: 'triaged-issue',
+      sourceTriageEntryId: 'triage-origin',
+      title: '受付から作った Work Item',
+    })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamIssuesByTeam: { 'core-team': [triagedIssue] },
+    })
+    const [linkedFixture] = triageEntryFixtures
+    if (!linkedFixture) throw new Error('A Triage entry fixture is missing.')
+    const linked = { ...structuredClone(linkedFixture), id: 'triage-linked', teamId: 'core-team' }
+    await page.route(/.*\/teams\/core-team\/work-items\/triaged-issue\/triage-sources(?:\?.*)?$/u, (route) =>
+      route.fulfill({ json: { entries: [linked] } }))
+    await page.goto('/teams/core-team/issues?issueId=triaged-issue')
+
+    await expect(page.getByTestId('work-item-triage-source')).toHaveAttribute('href', /triage-origin/u)
+    await expect(page.getByTestId('work-item-triage-sources').getByRole('link')).toHaveAttribute('href', /triage-linked/u)
   })
 
   test('Issue #866: 入力した作成フォームを閉じるときは確かめ、断れば入力を残す', async ({ page }) => {
