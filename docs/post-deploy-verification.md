@@ -100,6 +100,8 @@ unset MUKUROJI_SMOKE_ACCESS_TOKEN
 - [ ] browser で `WebUrl` を開き、開発者ツールの Console に CSP 違反が出ていない。WebSocket（`RealtimeWebSocketUrl`）と
       file bucket への接続が CSP で止められていない（Document を開く、file を添付する）。
 - [ ] Help 画面の「稼働中の Web build」が deploy した commit と同じ。
+- [ ] Project の進捗レポートで共有リンクを作り、サインインしていない browser で開くとレポートが表示される
+      （link は `/share/project-status/<Workspace ID>.<secret>` で、token に dot がある）。
 
 ### AppConfig の配信（runtime control）
 
