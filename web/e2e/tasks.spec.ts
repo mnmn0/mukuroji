@@ -11388,6 +11388,11 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #866: Work Item のページで保存した変更は、タスクへ戻るとすぐ行に出る', async ({ page }) => {
+    /** Planning snapshot reads, so going back can be seen to read the dependencies again. */
+    let snapshotReads = 0
+    page.on('request', (request) => {
+      if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/planning') snapshotReads += 1
+    })
     await page.goto('/teams/core-team/tasks')
     const row = page.getByTestId('plan-row').filter({ hasText: 'SEO キーワードリサーチ' })
     await expect(row).toBeVisible()
@@ -11399,11 +11404,14 @@ test.describe('authenticated task page', () => {
     await detailPane.getByRole('button', { name: '変更を保存' }).click()
     await expect(page.getByTestId('work-item-page-group-schedule')).toBeVisible()
     await expect(detailPane.locator('input[name="title"]')).toHaveValue('SEO キーワードを洗い出す')
+    const readsBeforeBack = snapshotReads
 
     // Back within the ten seconds a read is reused, the plan shows the saved title.
     await page.getByTestId('work-item-page-back').click()
     await expect(page).toHaveURL(/\/teams\/core-team\/tasks/u)
     await expect(page.getByTestId('plan-row').filter({ hasText: 'SEO キーワードを洗い出す' })).toBeVisible()
+    // Its dependencies come from a snapshot read after the change, not the one read before it.
+    await expect.poll(() => snapshotReads).toBeGreaterThan(readsBeforeBack)
   })
 
   test('Team Issue の単一期限 editor は range schedule を暗黙に変更しない', async ({ page }) => {
