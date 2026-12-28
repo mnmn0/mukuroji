@@ -352,7 +352,9 @@ client の送った値を上書きして `x-mukuroji-viewer-address` に viewer 
 では両 header を無視して transport の接続元を使います。`EdgeOriginSecret` を変えると CloudFront と
 Lambda が同じ deploy で切り替わりますが、切り替え中の数分は一部の request が edge address で判定されます。
 それ以外の path は Web bucket から返し、拡張子のない path は CloudFront Function が `index.html` に
-書き換えるため、client-side route を直接開いても SPA が表示されます。この書き換えは `/api/*` には
+書き換えるため、client-side route を直接開いても SPA が表示されます。`/share/` と `/request/` の
+path は、token に dot があっても（Project Status の共有リンクの token は `<Workspace ID>.<secret>`）
+`index.html` に書き換えます。この書き換えは `/api/*` には
 かからないので、API の 404 はそのまま返ります。HTTP API は `<base>/teams/projects` と
 `<base>/api/teams/projects` を同じ canonical `/api` route へ正規化します。
 

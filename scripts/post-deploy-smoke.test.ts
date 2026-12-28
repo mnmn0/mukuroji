@@ -231,6 +231,8 @@ interface FakeOptions {
   readonly ready?: boolean
   /** Messages in a DLQ of an optional-module nested stack; no module stack when omitted. */
   readonly moduleDlqDepth?: string
+  /** Whether a share link with a dot in its token gets `index.html`; the bucket answers 403 when false. */
+  readonly shareRouteRewritten?: boolean
 }
 
 /**
@@ -307,6 +309,9 @@ function fakeDependencies(options: FakeOptions = {}): { readonly dependencies: S
       if (url.includes('.s3.')) return response(403, '<Error/>', { 'content-type': 'application/xml' })
       const path = new URL(url).pathname
       if (path === '/' || path === '/login') return html()
+      if (path.startsWith('/share/')) {
+        return options.shareRouteRewritten === false ? response(403, '<Error/>', { 'content-type': 'application/xml' }) : html()
+      }
       if (path.endsWith('/health')) return json(200, { ok: true, status: 'alive', applicationCommitSha: COMMIT })
       if (path === '/api/ready') return json(options.ready === false ? 503 : 200, {})
       if (path === '/api/maintenance') return json(200, { state: options.ready === false ? 'stopped' : 'none' })
@@ -349,6 +354,14 @@ describe('runPostDeploySmoke', () => {
     const results = await runPostDeploySmoke(parseSmokeArguments([]), environment, fake.dependencies)
     expect(find(results, 'dead-letter-queues').detail).toContain('ScheduledJobsDlqA1=2')
     expect(find(results, 'runtime-control').status).toBe('fail')
+  })
+
+  test('fails when a share link with a dot in its token is served from the bucket', async () => {
+    const fake = fakeDependencies({ shareRouteRewritten: false })
+    const results = await runPostDeploySmoke(parseSmokeArguments([]), environment, fake.dependencies)
+    expect(find(results, 'spa-route').status).toBe('pass')
+    expect(find(results, 'share-route').status).toBe('fail')
+    expect(find(results, 'share-route').detail).toContain('/share/project-status/post-deploy.smoke returned 403')
   })
 
   test('checks the dead-letter queues of optional-module nested stacks', async () => {

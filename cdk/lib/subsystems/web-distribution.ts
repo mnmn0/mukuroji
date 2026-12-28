@@ -45,8 +45,11 @@ const API_VIEWER_ADDRESS_FUNCTION_CODE = `function handler(event) {
  * only for `web:deploy` and `web:rollback`, which read the bucket directly,
  * so the function answers 404 for them instead of serving old entry files.
  * Requests whose last path segment has no file extension are rewritten to
- * `/index.html`. Only the default (S3) behavior runs it, so `/api/*`
- * responses, including API 404s, reach the browser unchanged.
+ * `/index.html`. Paths under `/share/` and `/request/` are rewritten as well:
+ * they are public pages whose token can contain a dot (a Project Status share
+ * token is `<Workspace ID>.<secret>`), and the bucket holds no file there.
+ * Only the default (S3) behavior runs it, so `/api/*` responses, including
+ * API 404s, reach the browser unchanged.
  */
 const SPA_ROUTING_FUNCTION_CODE = `function handler(event) {
   var request = event.request;
@@ -64,8 +67,9 @@ const SPA_ROUTING_FUNCTION_CODE = `function handler(event) {
       headers: { 'cache-control': { value: 'no-store' } },
     };
   }
+  var isPublicTokenPage = uri.indexOf('/share/') === 0 || uri.indexOf('/request/') === 0;
   var lastSegment = request.uri.split('/').pop();
-  if (lastSegment === '' || lastSegment.indexOf('.') === -1) {
+  if (isPublicTokenPage || lastSegment === '' || lastSegment.indexOf('.') === -1) {
     request.uri = '/index.html';
   }
   return request;

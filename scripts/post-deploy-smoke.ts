@@ -304,17 +304,32 @@ function checkSecurityHeaders(
     : { name, status: 'fail', detail: `Missing or unexpected: ${problems.join(', ')}.` }
 }
 
+/** Client-side route whose last segment has no dot. */
+const SPA_ROUTE_PATH = '/login'
+
+/**
+ * Public share page with a dot in its token, as in a Project Status share link
+ * (`<Workspace ID>.<secret>`). The token names no share; only the page shell is fetched.
+ */
+const SHARE_ROUTE_PATH = '/share/project-status/post-deploy.smoke'
+
 /**
  * Checks that a client-side route is rewritten to `index.html`.
  *
- * @param response - Response of `GET <WebUrl>/login`.
+ * @param name - Check name.
+ * @param path - Requested client-side route.
+ * @param response - Response of `GET <WebUrl><path>`.
  * @returns The check result.
  */
-export function checkSpaRoute(response: SmokeHttpResponse | undefined): SmokeCheckResult {
+export function checkSpaRoute(
+  name: 'spa-route' | 'share-route',
+  path: string,
+  response: SmokeHttpResponse | undefined,
+): SmokeCheckResult {
   const contentType = response?.headers.get('content-type') ?? ''
   return response?.status === 200 && contentType.includes('text/html')
-    ? { name: 'spa-route', status: 'pass', detail: 'GET /login returned index.html.' }
-    : { name: 'spa-route', status: 'fail', detail: `GET /login returned ${response?.status ?? 'no response'}; the CloudFront Function may not rewrite paths.` }
+    ? { name, status: 'pass', detail: `GET ${path} returned index.html.` }
+    : { name, status: 'fail', detail: `GET ${path} returned ${response?.status ?? 'no response'}; the CloudFront Function may not rewrite paths.` }
 }
 
 /**
@@ -694,9 +709,10 @@ async function runHttpChecks(
   webUrl: string,
   dependencies: SmokeDependencies,
 ): Promise<{ readonly results: readonly SmokeCheckResult[]; readonly commit: string | undefined }> {
-  const [root, spa, unknownApi, health, ready, maintenance] = await Promise.all([
+  const [root, spa, share, unknownApi, health, ready, maintenance] = await Promise.all([
     dependencies.get(joinUrl(webUrl, '/')),
-    dependencies.get(joinUrl(webUrl, '/login')),
+    dependencies.get(joinUrl(webUrl, SPA_ROUTE_PATH)),
+    dependencies.get(joinUrl(webUrl, SHARE_ROUTE_PATH)),
     dependencies.get(joinUrl(webUrl, '/api/post-deploy-smoke-not-found')),
     dependencies.get(joinUrl(webUrl, '/api/health')),
     dependencies.get(joinUrl(webUrl, '/api/ready')),
@@ -706,7 +722,8 @@ async function runHttpChecks(
   return {
     results: [
       ...checkWebRoot(root),
-      checkSpaRoute(spa),
+      checkSpaRoute('spa-route', SPA_ROUTE_PATH, spa),
+      checkSpaRoute('share-route', SHARE_ROUTE_PATH, share),
       healthCheck.result,
       ...checkApiNotRewritten(unknownApi),
       checkRuntimeMode(request.runtime, ready, maintenance),
