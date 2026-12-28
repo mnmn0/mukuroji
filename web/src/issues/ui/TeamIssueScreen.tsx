@@ -108,6 +108,8 @@ export function TeamIssueScreen({
   canManageDependencyEndpoint,
   canCorrectActualDates,
   customerImpact,
+  canAccessTriage,
+  triageContextSnapshots,
   canManageExternalLinks = false,
   collaboration,
   collaborationRoute,
@@ -1141,6 +1143,8 @@ export function TeamIssueScreen({
       canManageDependencyEndpoint={canManageDependencyEndpoint}
       canCorrectActualDates={canCorrectActualDates}
       customerImpact={customerImpact}
+      canAccessTriage={canAccessTriage}
+      triageContextSnapshots={triageContextSnapshots}
       canManageExternalLinks={canManageExternalLinks}
       collaboration={collaboration}
       collaborationRoute={collaborationRoute}

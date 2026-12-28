@@ -1,5 +1,6 @@
 import type {
   CustomerImpactSignal,
+  WorkItemTriageContextSnapshot,
   PlanningSnapshot,
   WorkItemScheduleCalendarPolicy,
   ResolvedWorkItemConfiguration,
@@ -195,6 +196,10 @@ export type TeamIssueScreenProps = {
   canCorrectActualDates?: (issue: TeamIssue) => boolean
   /** Customer Requests aggregated onto the open Work Item, when its detail has them. */
   customerImpact?: CustomerImpactSignal
+  /** Whether the viewer may open Team Triage, and so see where a Work Item came from there. */
+  canAccessTriage?: boolean
+  /** Context retained from Triage entries merged into the selected Work Item. */
+  triageContextSnapshots?: readonly WorkItemTriageContextSnapshot[]
   /** Creates a canonical Work Item schedule dependency. */
   onCreateScheduleDependency?: (input: WorkItemDependencyCreateDraft) => void | Promise<void>
   /** Deletes a canonical Work Item schedule dependency. */

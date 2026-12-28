@@ -5,6 +5,7 @@ import type {
   CustomerImpactSignal,
   PlanningSnapshot,
   WorkItemConfiguration,
+  WorkItemTriageContextSnapshot,
   WorkItemDetailSectionId,
   WorkItemRelation,
 } from '@mukuroji/contracts'
@@ -50,6 +51,7 @@ import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
 import { TaskActualDatesPanel } from '../../tasks/ui/TaskActualDatesPanel'
 import { TaskScheduleBaselinePanel } from '../../tasks/ui/TaskScheduleBaselinePanel'
 import { CustomerImpactPanel } from '../../customers/ui'
+import { WorkItemTriageProvenanceContainer } from './WorkItemTriageProvenance'
 import { readCompletionGateOverrideSubmission } from '../../work-items/model/completionGateOverride'
 import { WorkItemTimePanelContainer } from '../../features/time-tracking/ui/WorkItemTimePanel'
 import {
@@ -161,6 +163,8 @@ export function IssueDetailPane({
   configuration,
   currentWorkspaceMemberKey,
   customerImpact,
+  canAccessTriage,
+  triageContextSnapshots,
   detailErrorMessage,
   detailErrorReveal,
   externalLinksAccessToken,
@@ -208,6 +212,10 @@ export function IssueDetailPane({
   canCorrectActualDates?: TeamIssueScreenProps['canCorrectActualDates']
   /** Customer Requests aggregated onto this Work Item. */
   customerImpact?: CustomerImpactSignal
+  /** Whether the viewer may open Team Triage, and so see where the Work Item came from there. */
+  canAccessTriage?: boolean
+  /** Context retained from Triage entries merged into the Work Item. */
+  triageContextSnapshots?: readonly WorkItemTriageContextSnapshot[]
   canManageExternalLinks: boolean
   collaboration?: IssueCollaborationController
   collaborationRoute?: IssueCollaborationRoute
@@ -282,6 +290,8 @@ export function IssueDetailPane({
       canManageDependencyEndpoint={canManageDependencyEndpoint}
       canCorrectActualDates={canCorrectActualDates}
       customerImpact={customerImpact}
+      canAccessTriage={canAccessTriage}
+      triageContextSnapshots={triageContextSnapshots}
       canManageExternalLinks={canManageExternalLinks}
       collaboration={collaboration}
       collaborationRoute={collaborationRoute}
@@ -336,6 +346,8 @@ function IssueDetailContent({
   configuration,
   currentWorkspaceMemberKey,
   customerImpact,
+  canAccessTriage,
+  triageContextSnapshots,
   detailErrorMessage,
   detailErrorReveal,
   externalLinksAccessToken,
@@ -386,6 +398,10 @@ function IssueDetailContent({
   canCorrectActualDates?: TeamIssueScreenProps['canCorrectActualDates']
   /** Customer Requests aggregated onto this Work Item. */
   customerImpact?: CustomerImpactSignal
+  /** Whether the viewer may open Team Triage, and so see where the Work Item came from there. */
+  canAccessTriage?: boolean
+  /** Context retained from Triage entries merged into the Work Item. */
+  triageContextSnapshots?: readonly WorkItemTriageContextSnapshot[]
   /** External link の作成、更新、解除が許可されているかどうかです。 */
   canManageExternalLinks: boolean
   /** 選択中 Issue の discussion controller です。 */
@@ -1241,11 +1257,26 @@ function IssueDetailContent({
     ? <CustomerImpactPanel signal={customerImpact} t={t} />
     : null
 
+  /** Renders where the Work Item came from in Team Triage, for members who may open Team Triage. */
+  const renderTriageProvenance = (): ReactNode => canAccessTriage && issue ? (
+    <div className="grid gap-2 empty:hidden">
+      <WorkItemTriageProvenanceContainer
+        accessToken={accessToken}
+        sourceTriageEntryId={issue.sourceTriageEntryId}
+        t={t}
+        teamId={issue.teamId}
+        triageContextSnapshots={triageContextSnapshots ?? []}
+        workItemId={issue.id}
+      />
+    </div>
+  ) : null
+
   /** Renders one configured Team Issue detail section in its persisted order. */
   const renderDetailSection = (section: WorkItemDetailSectionId): ReactNode => {
     switch (section) {
       case 'overview':
         return (
+          <>
           <fieldset
             className="contents"
             disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}
@@ -1258,6 +1289,8 @@ function IssueDetailContent({
               {renderCustomerImpact()}
             </section>
           </fieldset>
+          {renderTriageProvenance()}
+          </>
         )
       case 'description':
         return (
@@ -1681,6 +1714,7 @@ function IssueDetailContent({
             {renderContributors()}
           </fieldset>
           {hasOverviewSection ? renderCustomerImpact() : null}
+          {hasOverviewSection ? renderTriageProvenance() : null}
         </>
       ),
     }]
