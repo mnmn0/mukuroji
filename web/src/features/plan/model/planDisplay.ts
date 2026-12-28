@@ -10,7 +10,7 @@ import {
 } from '../../../tasks/model/taskGanttTimeline'
 import type { TaskGanttDisplaySettings } from '../../../tasks/model/taskGanttDisplay'
 import { resolveWorkItemEffortColumnValue } from '../../../work-items/model/workItemEffort'
-import { addDays, countDaysBetween, type PlanDateRange } from './planRows'
+import { countDaysBetween, type PlanDateRange } from './planRows'
 
 /** How the plan's timeline is drawn: its scale, one-line lines, and the progress line. */
 export type PlanDisplay = TaskGanttDisplaySettings
@@ -223,9 +223,6 @@ export function countPlanProgressStandings(standings: readonly PlanProgressStand
  */
 export function listPlanNonWorkingDates(scaled: PlanTimelineScale, isWorkingDate: (date: string) => boolean): string[] {
   if (scaled.scale !== 'day') return []
-  const dates: string[] = []
-  for (let date = scaled.range.startDate; date <= scaled.range.endDate; date = addDays(date, 1)) {
-    if (!isWorkingDate(date)) dates.push(date)
-  }
-  return dates
+  // Each day column is one day, and the columns already stop at the last supported date.
+  return scaled.columns.map((column) => column.startDate).filter((date) => !isWorkingDate(date))
 }
