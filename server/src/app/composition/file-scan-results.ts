@@ -13,11 +13,23 @@ import { createDefaultFileProofingClient } from '../../modules/files/file-proofi
  */
 export function createSqsFileScanResultQueue(sqs: Pick<SQSClient, 'send'>, queueUrl: string): FileScanResultQueue {
   return {
+    /**
+     * Receives verdict messages without waiting for new ones.
+     *
+     * @param limit - Most messages to receive, at most ten.
+     * @returns Messages that carry both a receipt handle and a body.
+     */
     async receive(limit) {
       const result = await sqs.send(new ReceiveMessageCommand({ QueueUrl: queueUrl, MaxNumberOfMessages: limit, WaitTimeSeconds: 0 }))
       return (result.Messages ?? []).flatMap((message) =>
         message.ReceiptHandle && typeof message.Body === 'string' ? [{ handle: message.ReceiptHandle, body: message.Body }] : [])
     },
+    /**
+     * Deletes handled messages in one batch.
+     *
+     * @param messages - Messages to delete.
+     * @throws When SQS reports a message it did not delete.
+     */
     async acknowledge(messages) {
       const result = await sqs.send(new DeleteMessageBatchCommand({
         QueueUrl: queueUrl,

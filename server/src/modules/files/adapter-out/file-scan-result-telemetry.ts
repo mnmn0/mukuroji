@@ -10,12 +10,23 @@ export function createFileScanResultTelemetry(
   write: (event: string) => void = console.log,
 ): FileScanResultTelemetry {
   return {
+    /** Logs a message that cannot be read. */
     reportInvalid() {
       write(JSON.stringify({ event: 'FileScanResultInvalid' }))
     },
+    /**
+     * Logs a verdict that is kept for another try.
+     *
+     * @param reason - Why the verdict cannot be decided yet.
+     */
     reportUnresolved(reason) {
       write(JSON.stringify({ event: 'FileScanResultUnresolved', reason }))
     },
+    /**
+     * Logs a verdict whose version could not be marked, by error name only.
+     *
+     * @param error - The failure; its message is not logged.
+     */
     reportFailure(error) {
       write(JSON.stringify({
         event: 'FileScanResultFailed',
