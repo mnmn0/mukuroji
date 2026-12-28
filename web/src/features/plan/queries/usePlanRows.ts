@@ -133,16 +133,18 @@ export function usePlanRows(
     }, { revalidate: false })
     const startShown = startCacheKey !== undefined && shownLines !== undefined &&
       cache.get(startCacheKey)?.data === shownLines
+    // The global mutator only starts the reads of the lists it drops, so the scope shown now is
+    // then read through the bound mutator as well, and the reload ends once its lines are in.
+    const dropped = mutateCache(
+      (key: unknown) => isPlanWorkItemListKey(key) &&
+        !(startShown && JSON.stringify(key) === startKey),
+      undefined,
+      { revalidate: true },
+    )
     await Promise.all([
-      startShown ? reloadWorkItems() : Promise.resolve(),
+      dropped.then(() => reloadWorkItems()),
       reloadHierarchies(),
       reloadProjectRecords(),
-      mutateCache(
-        (key: unknown) => isPlanWorkItemListKey(key) &&
-          !(startShown && JSON.stringify(key) === startKey),
-        undefined,
-        { revalidate: true },
-      ),
     ])
   }), [cache, mutateCache, reloadHierarchies, reloadProjectRecords, reloadWorkItems, startCacheKey, startKey])
 
