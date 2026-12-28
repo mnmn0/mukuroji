@@ -1,7 +1,7 @@
 import type { CanonicalWorkItem, ProjectRaidEntry, WorkspaceWorkItemListFilter } from '@mukuroji/contracts'
 import { useMemo } from 'react'
-import useSWR, { useSWRConfig } from 'swr'
-import { isWorkspaceOrProjectWorkItemListKey, useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
+import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
+import { useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
 import { getProjectRaidLog } from '../../../projects/api/raidLog'
 import { getProjectScheduleBaseline } from '../../../work-items/api/scheduleBaseline'
 import {
@@ -113,27 +113,38 @@ export function usePlanRows(
   const { mutate: reloadWorkItems } = workItemsQuery
   const { mutate: reloadHierarchies } = hierarchies
   const { mutate: reloadProjectRecords } = projectRecords
-  const { mutate: mutateCache } = useSWRConfig()
-  const workItemsKey = JSON.stringify(workItemsQuery.key ?? null)
+  const { cache, mutate: mutateCache } = useSWRConfig()
+  // Held as text, so the reload, and the one read it runs at a time, stays the same between renders.
+  const startKey = JSON.stringify(workItemsQuery.key ?? null)
+  const startCacheKey = workItemsQuery.key ? unstable_serialize(workItemsQuery.key) : undefined
   // One read at a time, and each caller waits for a read started after it called, so a reload
   // after a saved change never settles with dates read before the change.
-  // The Workspace lists of other scopes were read before the change too, so they are dropped and
-  // read afresh: a scope opened later, or opened while the change was on its way, shows no lines,
-  // and so no graph, until its lines are read after the change. The bound mutator reads the scope
-  // shown now, so when the scope changed while the change was on its way that scope is read by
-  // both; the plan shows nothing for it until a read after the change is in.
+  // The plan's lists of every scope were read before the change, so they are dropped and read
+  // afresh: a scope opened later, or opened while the change was on its way, shows no lines, and
+  // so no graph, until its lines are read after the change. Only the scope the change was saved
+  // from keeps its lines while it is read again, and only while it is still shown; the bound
+  // mutator reads the scope shown now, which tells whether that is still the one. Lists of other
+  // screens are left to their own reads.
   const retry = useMemo(() => createPlanReload(async () => {
+    let shownLines: unknown
+    await reloadWorkItems((current) => {
+      shownLines = current
+      return current
+    }, { revalidate: false })
+    const startShown = startCacheKey !== undefined && shownLines !== undefined &&
+      cache.get(startCacheKey)?.data === shownLines
     await Promise.all([
-      reloadWorkItems(),
+      startShown ? reloadWorkItems() : Promise.resolve(),
       reloadHierarchies(),
       reloadProjectRecords(),
       mutateCache(
-        (key: unknown) => isWorkspaceOrProjectWorkItemListKey(key) && JSON.stringify(key) !== workItemsKey,
+        (key: unknown) => isPlanWorkItemListKey(key) &&
+          !(startShown && JSON.stringify(key) === startKey),
         undefined,
         { revalidate: true },
       ),
     ])
-  }), [mutateCache, reloadHierarchies, reloadProjectRecords, reloadWorkItems, workItemsKey])
+  }), [cache, mutateCache, reloadHierarchies, reloadProjectRecords, reloadWorkItems, startCacheKey, startKey])
 
   return {
     rows,
@@ -146,6 +157,23 @@ export function usePlanRows(
     retry,
     sourceWorkItems: workItems ?? emptyWorkItems,
   }
+}
+
+/**
+ * Tells whether a cache key holds a Workspace list in the shape the plan reads for one of its
+ * scopes: my Work Items, a Team, or a Project of a Team, with or without completed ones.
+ *
+ * @param key - Cache key supplied by the global mutator.
+ * @returns Whether the key caches a list of a plan scope.
+ */
+function isPlanWorkItemListKey(key: unknown): boolean {
+  if (!Array.isArray(key) || key[0] !== 'workspace-work-items' || typeof key[3] !== 'string') return false
+  const parts: unknown = JSON.parse(key[3])
+  if (!Array.isArray(parts)) return false
+  const [involvement, memberUserId, teamId, projectId, statusCategories] = parts
+  if (memberUserId !== null || !Array.isArray(statusCategories) || statusCategories.length > 0) return false
+  if (involvement === 'mine') return teamId === null && projectId === null
+  return involvement === null && typeof teamId === 'string' && teamId !== ''
 }
 
 /**
