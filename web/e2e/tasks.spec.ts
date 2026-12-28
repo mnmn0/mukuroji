@@ -7189,6 +7189,35 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('input[name="title"]')).toHaveValue('一覧に出る前の Work Item')
   })
 
+  test('Issue #866: 作ったあとに読めなくなった Work Item は、後の一覧の読み直しで残さない', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let created = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        created = true
+        return route.fallback()
+      }
+      // The new Work Item was moved where the person cannot read it, so no list has it.
+      if (created) return route.fulfill({ json: { teamId: 'core-team', issues: [] } })
+      return route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.getByTestId('plan-create').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('後で読めなくなる Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect(page).toHaveURL(/issueId=/u)
+    // The read right after the create does not list it yet, so it is still kept there.
+    await expect(page.locator('input[name="title"]')).toHaveValue('後で読めなくなる Work Item')
+
+    // A later read that succeeds is taken as it is.
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.locator('input[name="title"]')).toHaveCount(0)
+  })
+
   test('Issue #866: Work Item のページに受付から作った元と後から結んだ受付を出す', async ({ page }) => {
     const triagedIssue = createStoredTeamIssue({
       id: 'triaged-issue',
