@@ -6756,7 +6756,12 @@ test.describe('authenticated task page', () => {
     // The late answer of the change does not bring back the graph from before that read.
     const [change] = heldChanges
     if (!change) throw new Error('The change was not sent.')
+    const answered = page.waitForResponse((response) =>
+      response.request().method() === 'DELETE' && response.url().includes(`/work-item-dependencies/${dependency.id}`))
     await change.fulfill({ json: { ...lastSnapshot, revision: savedRevision, workItemDependencies: [] } })
+    await answered
+    // The page gets time to take the answer in before the graph is looked at again.
+    await page.waitForTimeout(500)
     await expect(list.getByTestId(`work-item-dependency-${laterDependency.id}`)).toBeVisible()
     await expect(list.getByTestId(`work-item-dependency-${dependency.id}`)).toHaveCount(0)
   })
