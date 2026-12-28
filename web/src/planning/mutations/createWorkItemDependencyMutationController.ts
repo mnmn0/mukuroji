@@ -3,7 +3,6 @@ import type {
   WorkItemScheduleDependency,
   WorkItemScheduleDependencyPatch,
 } from '@mukuroji/contracts'
-import type { KeyedMutator } from 'swr'
 import type { CurrentUser } from '../../auth/api'
 import type { MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import type { MessageKey } from '../../shared/i18n/i18n'
@@ -28,8 +27,11 @@ export type WorkItemDependencyMutationControllerOptions = {
   accessToken?: string
   /** Applies enterprise-session redirect policy to one API promise. */
   guardEnterpriseSession: <Result>(request: Promise<Result>) => Promise<Result>
-  /** Revalidates or updates the authoritative Planning snapshot cache. */
-  mutatePlanning: KeyedMutator<PlanningSnapshot>
+  /**
+   * Writes a snapshot a change answered into the authoritative Planning snapshot cache, or reads
+   * the snapshot again when called without one.
+   */
+  mutatePlanning: (data?: PlanningSnapshot, options?: { revalidate: boolean }) => Promise<unknown>
   /** Retains idempotency context for retryable logical mutations. */
   mutationRequestRunner: MutationRequestRunner
   /** Current user's Team and Project management scope. */

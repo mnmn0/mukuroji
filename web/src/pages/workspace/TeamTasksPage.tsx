@@ -1,5 +1,5 @@
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-router'
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
@@ -7,6 +7,7 @@ import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQu
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { createPlanAssigneeOptions, createPlanTaskViewRowsKey, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
+import { usePlanDependencies } from '../../features/plan/mutations/usePlanDependencies'
 import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
 import { usePlanTaskView } from '../../features/plan/mutations/usePlanTaskView'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
@@ -135,15 +136,39 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
       resolvePlanTaskViewTarget(scope).scope,
     ).filter((candidate) => writable.has(candidate.id))
   }, [scope, workspace.teams, writableTeamIds])
+  const canEdit = Boolean(team) && canMutateWorkspaceContent(currentUser)
+  const dependencies = usePlanDependencies({
+    accessToken: workspace.accessToken,
+    enabled: canLoad,
+    editable: canEdit,
+    ...(currentUser ? { user: currentUser } : {}),
+    teams: workspace.teams,
+    guardEnterpriseSession: workspace.guardEnterpriseSession,
+    t,
+  })
+  const { retry: retryPlan } = plan
+  const { refresh: refreshDependencies } = dependencies
+  /**
+   * Reads the plan's lines and the dependency graph again after a change. A change can break or
+   * meet a dependency's rule, so the conflicts and the critical path follow the saved dates and
+   * statuses as the bars do. Only the lines are waited for: a saved change reports its result once
+   * they are read, and a graph read that hangs or fails is shown by the dependency list instead.
+   * The graph is told about the lines' read, so it shows again only once both are read.
+   */
+  const refreshPlan = useCallback(async () => {
+    const linesRead = retryPlan()
+    void refreshDependencies(linesRead).catch(() => undefined)
+    await linesRead
+  }, [refreshDependencies, retryPlan])
   const scheduleChange = usePlanScheduleChange({
     accessToken: workspace.accessToken,
     guardEnterpriseSession: workspace.guardEnterpriseSession,
-    refresh: plan.retry,
+    refresh: refreshPlan,
   })
   const bulkHandlers = usePlanBulkEdit({
     accessToken: workspace.accessToken,
     guardEnterpriseSession: workspace.guardEnterpriseSession,
-    refresh: plan.retry,
+    refresh: refreshPlan,
     rows: plan.rows,
     // The view's filters, "Include completed" among them, decide which lines show, so they are part
     // of what the plan shows. Columns and sorting are not, so a shared view's update to those keeps it.
@@ -156,7 +181,6 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     () => scope.kind === 'mine' ? [] : projects.map((project) => ({ id: project.id, label: project.name })),
     [projects, scope.kind],
   )
-  const canEdit = Boolean(team) && canMutateWorkspaceContent(currentUser)
   // Once offered, the bulk toolbar stays for this page even if editing is lost, read-only, so a
   // result it shows, and its undo once editing is back, are not dropped with it.
   const [bulkOffered, setBulkOffered] = useState(canEdit)
@@ -195,7 +219,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   }
 
   return (
-    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workspaceAccess.error, ...taskView.sessionErrors]}>
+    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workspaceAccess.error, ...dependencies.sessionErrors, ...taskView.sessionErrors]}>
       <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
         {layout === 'calendar' && calendarSettings.error ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">
@@ -244,6 +268,12 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
             />
           )}
           onOpenWorkItem={workspace.onOpenTask}
+          dependencies={{
+            ...dependencies,
+            onOpenEndpoint: (workItem) => navigate(workItem.projectId
+              ? createProjectIssuesPath(workItem.projectId, workItem.teamId, workItem.id)
+              : createTeamIssuesPath(workItem.teamId, workItem.id)),
+          }}
           {...(canEdit ? { onCreate: startCreate, scheduleChange } : {})}
           // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
           // viewer loses the right to edit, so it can be sent again once the right comes back.

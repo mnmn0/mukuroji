@@ -7142,6 +7142,515 @@ test.describe('authenticated task page', () => {
     await expect(dependencyRow.getByRole('button', { name: /^削除/u })).toHaveCount(0)
   })
 
+  test('Issue #866: 計画画面は依存を矢印・印・一覧で示し、一覧から依存を追加・削除できる', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    const dependency = {
+      id: 'dependency-plan-arrow',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 1,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    // The viewer is a system administrator, who may change the dependencies without a Project
+    // role, so an unreadable roster does not raise the roles warning.
+    await page.route(/.*\/api\/projects\/[^/]+\/members(?:\?.*)?$/u, async (route) => {
+      await route.fulfill({ status: 500, json: { message: 'Project members are unavailable.' } })
+    })
+    // A change answers with the whole snapshot, built here from the last one the page read.
+    let lastSnapshot: PlanningSnapshot | undefined
+    page.on('response', async (response) => {
+      if (response.request().method() !== 'GET' || !/\/api\/planning(?:\?.*)?$/u.test(response.url()) || !response.ok()) return
+      lastSnapshot = await response.json()
+    })
+    /**
+     * Builds the snapshot a change answers with.
+     *
+     * @param dependencies - Dependencies the snapshot holds after the change.
+     * @returns The last snapshot read, with those dependencies and the next revision.
+     */
+    const changedSnapshot = (dependencies: WorkItemScheduleDependency[]) => {
+      if (!lastSnapshot) throw new Error('The plan has not read the planning snapshot yet.')
+      lastSnapshot = { ...lastSnapshot, revision: lastSnapshot.revision + 1, workItemDependencies: dependencies }
+      return lastSnapshot
+    }
+    const created: unknown[] = []
+    const deleted: string[] = []
+    const addedDependency = {
+      id: 'dependency-plan-added',
+      predecessor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      successor: { teamId: 'core-team', workItemId: 'seo-research' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-05T00:00:00.000Z',
+      updatedAt: '2026-06-05T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await page.route(/.*\/api\/planning\/work-item-dependencies(?:\/[^/?]+)?(?:\?.*)?$/u, async (route) => {
+      const request = route.request()
+      if (request.method() === 'POST') {
+        created.push(request.postDataJSON())
+        // The first change is refused, and the list keeps the graph it read.
+        if (created.length === 1) {
+          await route.fulfill({ status: 503, json: { code: 'PlanningUnavailable', message: 'unavailable' } })
+          return
+        }
+        await route.fulfill({ status: 201, json: changedSnapshot([dependency, addedDependency]) })
+        return
+      }
+      if (request.method() === 'DELETE') {
+        const id = new URL(request.url()).pathname.split('/').at(-1) ?? ''
+        deleted.push(id)
+        await route.fulfill({ json: changedSnapshot([dependency, addedDependency].filter((candidate) => candidate.id !== id)) })
+        return
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const plan = page.getByTestId('plan')
+    await expect(plan.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toBeVisible()
+    const predecessorLine = plan.getByTestId('plan-row').filter({ hasText: '新しいランディングページのワイヤーフレーム作成' })
+    await expect(predecessorLine.getByTestId('work-item-dependency-chips')).toContainText('1 件をブロック')
+
+    const list = page.getByTestId('plan-dependencies')
+    await expect(list.getByTestId('plan-dependencies-roles-error')).toHaveCount(0)
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toContainText('新しいランディングページのワイヤーフレーム作成')
+    await expect(listRow).toContainText('ブランドガイドラインの更新')
+
+    const form = list.getByTestId('work-item-dependency-create')
+    await form.getByLabel('先行 Work Item').selectOption({ label: 'ブランドガイドラインの更新 · core-team' })
+    await form.getByLabel('後続 Work Item').selectOption({ label: 'SEO キーワードリサーチ · core-team' })
+    await form.getByRole('button', { name: 'スケジュール依存関係を追加' }).click()
+    await expect.poll(() => created.length).toBe(1)
+    expect(created[0]).toMatchObject({
+      predecessor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      successor: { teamId: 'core-team', workItemId: 'seo-research' },
+    })
+    await expect(list.getByTestId(`work-item-dependency-${addedDependency.id}`)).toHaveCount(0)
+
+    // Once a change goes through, the list and the chart show the new graph.
+    await form.getByLabel('先行 Work Item').selectOption({ label: 'ブランドガイドラインの更新 · core-team' })
+    await form.getByLabel('後続 Work Item').selectOption({ label: 'SEO キーワードリサーチ · core-team' })
+    await form.getByRole('button', { name: 'スケジュール依存関係を追加' }).click()
+    await expect.poll(() => created.length).toBe(2)
+    await expect(list.getByTestId(`work-item-dependency-${addedDependency.id}`)).toBeVisible()
+    await expect(plan.getByTestId(`plan-dependency-arrow-${addedDependency.id}`)).toBeVisible()
+
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => deleted).toEqual([dependency.id])
+    await expect(listRow).toHaveCount(0)
+    await expect(plan.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toHaveCount(0)
+    await expect(predecessorLine).not.toContainText('1 件をブロック')
+    await expect(plan.getByTestId(`plan-dependency-arrow-${addedDependency.id}`)).toBeVisible()
+  })
+
+  test('Issue #866: 計画画面の依存は両端を変えられない人には参照専用にする', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    const dependency = {
+      id: 'dependency-plan-read-only',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'start-to-start',
+      lagDays: -2,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      currentUser: {
+        username: 'demo@example.com',
+        name: 'Demo User',
+        isSystemAdmin: false,
+        workspaceRole: 'member',
+      },
+      projectMembersByProject: {
+        refero: [{
+          id: 'demo@example.com',
+          email: 'demo@example.com',
+          name: 'Demo User',
+          role: 'viewer',
+          updatedAt: '2026-06-08T00:00:00.000Z',
+          workspaceStatus: 'active',
+        }],
+      },
+      workItemScheduleDependencies: [dependency],
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const listRow = page.getByTestId('plan-dependencies').getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow.getByLabel('依存種別')).toHaveValue('start-to-start')
+    await expect(listRow.getByLabel('依存種別')).toBeDisabled()
+    await expect(listRow.getByLabel(/^リード／ラグ/u)).toHaveValue('-2')
+    await expect(listRow.getByLabel(/^リード／ラグ/u)).toBeDisabled()
+    await expect(listRow).toContainText('スケジュール依存関係は参照専用です。')
+    await expect(listRow.getByRole('button', { name: /^削除/u })).toHaveCount(0)
+    await expect(page.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toBeVisible()
+  })
+
+  test('Issue #866: 計画画面の依存の変更が通ると、その前に失敗した読み直しの知らせを消す', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-change-after-failure',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    let lastSnapshot: PlanningSnapshot | undefined
+    page.on('response', async (response) => {
+      if (response.request().method() !== 'GET' || !/\/api\/planning(?:\?.*)?$/u.test(response.url()) || !response.ok()) return
+      lastSnapshot = await response.json()
+    })
+    let failPlanning = false
+    await page.route(/.*\/api\/planning(?:\?.*)?$/u, async (route) => {
+      if (failPlanning && route.request().method() === 'GET') {
+        await route.fulfill({ status: 500, json: { message: 'Planning is unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    // The change is held until the read on focus has failed.
+    const heldChanges: Route[] = []
+    await page.route(/.*\/api\/planning\/work-item-dependencies\/[^/?]+(?:\?.*)?$/u, (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      heldChanges.push(route)
+      return undefined
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => heldChanges.length).toBe(1)
+
+    failPlanning = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByTestId('plan-dependencies-error')).toBeVisible()
+
+    // The change goes through, and its graph is newer than the failed read.
+    const [change] = heldChanges
+    if (!change || !lastSnapshot) throw new Error('The change or the snapshot was not seen.')
+    await change.fulfill({ json: { ...lastSnapshot, revision: lastSnapshot.revision + 1, workItemDependencies: [] } })
+    await expect(page.getByTestId('plan-dependencies-error')).toHaveCount(0)
+    await expect(list.getByTestId(`work-item-dependency-${dependency.id}`)).toHaveCount(0)
+    await expect(list.getByTestId('work-item-dependency-create')).toBeVisible()
+  })
+
+  test('Issue #866: 計画画面の依存の変更が通っても、送っている間に始めた読み直しの失敗は残す', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-change-keeps-later-failure',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    let lastSnapshot: PlanningSnapshot | undefined
+    page.on('response', async (response) => {
+      if (response.request().method() !== 'GET' || !/\/api\/planning(?:\?.*)?$/u.test(response.url()) || !response.ok()) return
+      lastSnapshot = await response.json()
+    })
+    let failPlanning = false
+    await page.route(/.*\/api\/planning(?:\?.*)?$/u, async (route) => {
+      if (failPlanning && route.request().method() === 'GET') {
+        await route.fulfill({ status: 500, json: { message: 'Planning is unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    // The change is held until the read on focus has failed.
+    const heldChanges: Route[] = []
+    await page.route(/.*\/api\/planning\/work-item-dependencies\/[^/?]+(?:\?.*)?$/u, (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      heldChanges.push(route)
+      return undefined
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => heldChanges.length).toBe(1)
+
+    failPlanning = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByTestId('plan-dependencies-error')).toBeVisible()
+
+    // The graph is read again for the plan while the change is still on its way, and fails too.
+    const planningReads: string[] = []
+    page.on('request', (request) => {
+      if (request.method() === 'GET' && /\/api\/planning(?:\?.*)?$/u.test(request.url())) planningReads.push(request.url())
+    })
+    await page.getByTestId('plan-dependencies-error').getByRole('button', { name: '再読み込み', exact: true }).click()
+    await expect.poll(() => planningReads.length).toBeGreaterThan(0)
+
+    // That read came after the change began, so the change's answer does not hide its failure.
+    const [change] = heldChanges
+    if (!change || !lastSnapshot) throw new Error('The change or the snapshot was not seen.')
+    await change.fulfill({ json: { ...lastSnapshot, revision: lastSnapshot.revision + 1, workItemDependencies: [] } })
+    await expect(list.getByTestId(`work-item-dependency-${dependency.id}`)).toHaveCount(0)
+    await expect(page.getByTestId('plan-dependencies-error')).toBeVisible()
+  })
+
+  test('Issue #866: 計画画面の依存の変更の答えが遅れても、その後に読んだ依存を上書きしない', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-late-answer',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    const laterDependency = {
+      ...dependency,
+      id: 'dependency-plan-read-after-change',
+      type: 'start-to-start',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    let lastSnapshot: PlanningSnapshot | undefined
+    page.on('response', async (response) => {
+      if (response.request().method() !== 'GET' || !/\/api\/planning(?:\?.*)?$/u.test(response.url()) || !response.ok()) return
+      lastSnapshot = await response.json()
+    })
+    // After the change is saved, reads give the graph saved after it.
+    const later: { snapshot?: PlanningSnapshot } = {}
+    await page.route(/.*\/api\/planning(?:\?.*)?$/u, async (route) => {
+      if (later.snapshot && route.request().method() === 'GET') {
+        await route.fulfill({ json: later.snapshot })
+        return
+      }
+      await route.fallback()
+    })
+    const heldChanges: Route[] = []
+    await page.route(/.*\/api\/planning\/work-item-dependencies\/[^/?]+(?:\?.*)?$/u, (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      heldChanges.push(route)
+      return undefined
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => heldChanges.length).toBe(1)
+    if (!lastSnapshot) throw new Error('The snapshot was not seen.')
+    const savedRevision = lastSnapshot.revision + 1
+
+    // The change is saved, and a read on focus brings the graph saved after it before its answer:
+    // by then the dependency was added again, next to another one.
+    later.snapshot = { ...lastSnapshot, revision: savedRevision, workItemDependencies: [dependency, laterDependency] }
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(list.getByTestId(`work-item-dependency-${laterDependency.id}`)).toBeVisible()
+    // The row stays busy while its change is on its way.
+    const confirmDelete = listRow.getByRole('button', { name: /^削除を確定:/u })
+    await expect(confirmDelete).toBeDisabled()
+
+    // The late answer of the change does not bring back the graph from before that read.
+    const [change] = heldChanges
+    if (!change) throw new Error('The change was not sent.')
+    await change.fulfill({ json: { ...lastSnapshot, revision: savedRevision, workItemDependencies: [] } })
+    // The row is no longer busy once the page has taken the answer in, and the graph read after the
+    // change still shows.
+    await expect(confirmDelete).toBeEnabled()
+    await expect(list.getByTestId(`work-item-dependency-${laterDependency.id}`)).toBeVisible()
+  })
+
+  test('Issue #866: 依存の変更を送っている間に計画の行を読めなくなっても、一覧は送信の結果を残す', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-lines-fail',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    const heldChanges: Route[] = []
+    await page.route(/.*\/api\/planning\/work-item-dependencies\/[^/?]+(?:\?.*)?$/u, (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      heldChanges.push(route)
+      return undefined
+    })
+    let failLines = false
+    await page.route('**/api/work-items**', async (route) => {
+      if (failLines && new URL(route.request().url()).pathname === '/api/work-items') {
+        await route.fulfill({ status: 500, json: { message: 'Work Items are unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await listRow.getByRole('button', { name: /^削除:/u }).click()
+    await listRow.getByRole('button', { name: /^削除を確定:/u }).click()
+    await expect.poll(() => heldChanges.length).toBe(1)
+
+    // The lines fail to read while the change is out, so the list hides but stays.
+    failLines = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(list).toBeHidden()
+    await expect(list).toBeAttached()
+
+    const [change] = heldChanges
+    if (!change) throw new Error('The change was not held.')
+    await change.fulfill({ status: 503, json: { code: 'PlanningUnavailable', message: 'Dependency change failed.' } })
+    failLines = false
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    // Once the lines show again, the list still says why the change failed.
+    await expect(listRow).toBeVisible()
+    await expect(list).toContainText('スケジュール依存関係を更新できませんでした。')
+  })
+
+  test('Issue #866: 計画画面の依存を読み直せないときは、古い依存を矢印からも一覧からも外す', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    const dependency = {
+      id: 'dependency-plan-stale',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    let failPlanning = false
+    await page.route(/.*\/api\/planning(?:\?.*)?$/u, async (route) => {
+      if (failPlanning && route.request().method() === 'GET') {
+        await route.fulfill({ status: 500, json: { message: 'Planning is unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const listRow = list.getByTestId(`work-item-dependency-${dependency.id}`)
+    const arrow = page.getByTestId(`plan-dependency-arrow-${dependency.id}`)
+    await expect(listRow).toBeVisible()
+    await expect(arrow).toBeVisible()
+
+    // Past the ten seconds a read is reused, regaining focus reads the graph again, and that read fails.
+    failPlanning = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    const loadError = page.getByTestId('plan-dependencies-error')
+    await expect(loadError).toBeVisible()
+    // The list stays mounted, hidden, so a change sent from it keeps its result.
+    await expect(listRow).toBeHidden()
+    await expect(listRow).toBeAttached()
+    await expect(arrow).toHaveCount(0)
+
+    failPlanning = false
+    await loadError.getByRole('button', { name: '再読み込み' }).click()
+    await expect(loadError).toHaveCount(0)
+    await expect(listRow).toBeVisible()
+    await expect(arrow).toBeVisible()
+  })
+
+  test('Issue #866: 計画画面の依存の一覧から計画にない Work Item も開け、役割を読めないときは再読み込みを出す', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    const externalIssue = createStoredTeamIssue({
+      assignedProjectId: 'product-roadmap',
+      dueDate: '2026-06-08',
+      id: 'external-launch',
+      schedule: {
+        calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+        dueDate: '2026-06-08',
+        mode: 'due-date',
+      },
+      title: '外部ローンチ準備',
+    })
+    const dependency = {
+      id: 'dependency-plan-external',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: externalIssue.id },
+      type: 'finish-to-start',
+      lagDays: 0,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    const manager = {
+      email: 'demo@example.com',
+      id: 'demo@example.com',
+      name: 'Demo User',
+      role: 'manager',
+      updatedAt: '2026-06-08T00:00:00.000Z',
+      workspaceStatus: 'active',
+    } satisfies ProjectMember
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      // A Workspace member changes dependencies through Project roles, so without them changes are held.
+      currentUser: { username: 'demo@example.com', name: 'Demo User', isSystemAdmin: false, workspaceRole: 'member' },
+      projectMembersByProject: { refero: [manager], 'product-roadmap': [manager] },
+      teamIssuesByTeam: { 'core-team': [externalIssue] },
+      workItemScheduleDependencies: [dependency],
+    })
+    let failMembers = true
+    await page.route(/.*\/api\/projects\/[^/]+\/members(?:\?.*)?$/u, async (route) => {
+      if (!failMembers) {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 500, json: { message: 'Project members are unavailable.' } })
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const list = page.getByTestId('plan-dependencies')
+    const rolesError = list.getByTestId('plan-dependencies-roles-error')
+    await expect(rolesError).toBeVisible()
+    failMembers = false
+    await rolesError.getByRole('button', { name: '再読み込み' }).click()
+    await expect(rolesError).toHaveCount(0)
+
+    // The filter leaves only one end of the dependency in the plan, so it has no arrow, yet the list
+    // still opens the other end.
+    await page.getByTestId('plan-filter-keyword').fill('ワイヤーフレーム')
+    await expect(page.getByTestId('plan-row').filter({ hasText: externalIssue.title })).toHaveCount(0)
+    await expect(page.getByTestId(`plan-dependency-arrow-${dependency.id}`)).toHaveCount(0)
+    await list.getByTestId(`work-item-dependency-${dependency.id}`)
+      .getByRole('button', { name: /^後続 Work Item: 外部ローンチ準備/u })
+      .click()
+    await expect(page).toHaveURL(/\/projects\/product-roadmap\/plan\?.*issueId=external-launch/u)
+  })
+
   test('Issue #190: Team Issue の Table・Board・詳細で同じ依存関係を示す', async ({ page }) => {
     const dependency = {
       id: 'dependency-team-surface',
