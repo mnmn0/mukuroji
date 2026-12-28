@@ -52,7 +52,7 @@ export function writePlanDisplay(definition: TaskViewDefinition, display: PlanDi
   }
 }
 
-/** A timeline drawn on a calendar scale: columns of a fixed width that scroll sideways. */
+/** A timeline drawn on a calendar scale: a fixed width per day, scrolling sideways. */
 export type PlanTimelineScale = {
   /** Scale used, coarser than asked for when the range needs too many columns. */
   scale: Exclude<TaskGanttScale, 'auto'>
@@ -87,8 +87,29 @@ export function createPlanTimelineScale(
     scale: scaled.scale,
     columns: scaled.columns,
     range: { startDate: first.startDate, endDate: last.endDate },
-    width: scaled.columns.length * resolveTaskGanttColumnWidth(scaled.scale),
+    width: (countDaysBetween(first.startDate, last.endDate) + 1) * resolvePlanDayWidth(scaled.scale),
   }
+}
+
+/** Average days in one column of each calendar scale. */
+const planColumnDays: Readonly<Record<Exclude<TaskGanttScale, 'auto'>, number>> = {
+  day: 1,
+  week: 7,
+  month: 365.25 / 12,
+  quarter: 365.25 / 4,
+}
+
+/**
+ * Gives the width of one day on a calendar scale. The bars, today's line, and the progress line
+ * are placed by day, so the timeline keeps one width per day and the column headings follow it: a
+ * month or quarter column is as wide as its days, and the same month is equally wide whatever range
+ * is shown.
+ *
+ * @param scale - Calendar scale shown.
+ * @returns Pixels per day, so an average column is as wide as the scale's column width.
+ */
+function resolvePlanDayWidth(scale: Exclude<TaskGanttScale, 'auto'>): number {
+  return resolveTaskGanttColumnWidth(scale) / planColumnDays[scale]
 }
 
 /** Planned dates and progress rate of a plan line, as the progress line reads them. */
@@ -173,8 +194,8 @@ export function describePlanProgressStanding(title: string, progress: PlanRowPro
 }
 
 /**
- * Counts the lines behind, ahead, and on schedule. A line without dates or a rate is counted as
- * on schedule, as its point sits on today's line.
+ * Counts the lines behind, ahead, and on schedule. A line without dates or a rate is in none of
+ * the counts: its point sits on today's line, but whether it is on schedule is not known.
  *
  * @param standings - Standings of the lines.
  * @returns The three counts.
@@ -182,11 +203,14 @@ export function describePlanProgressStanding(title: string, progress: PlanRowPro
 export function countPlanProgressStandings(standings: readonly PlanProgressStanding[]): { behind: number; ahead: number; onSchedule: number } {
   let behind = 0
   let ahead = 0
-  for (const standing of standings) {
-    if (standing.varianceDays !== undefined && standing.varianceDays < 0) behind += 1
-    else if (standing.varianceDays !== undefined && standing.varianceDays > 0) ahead += 1
+  let onSchedule = 0
+  for (const { varianceDays } of standings) {
+    if (varianceDays === undefined) continue
+    if (varianceDays < 0) behind += 1
+    else if (varianceDays > 0) ahead += 1
+    else onSchedule += 1
   }
-  return { behind, ahead, onSchedule: standings.length - behind - ahead }
+  return { behind, ahead, onSchedule }
 }
 
 /**
