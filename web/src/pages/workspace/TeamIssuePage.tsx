@@ -1,3 +1,4 @@
+import { useSWRConfig } from 'swr'
 import {
   type TaskViewScope,
   type WorkItemRelation,
@@ -45,6 +46,7 @@ import {
   updateTeamIssue,
 } from '../../issues/api'
 import {
+  keepCreatedTeamIssue,
   useTeamIssueDetail,
   useTeamIssues,
 } from '../../issues/queries/useWorkItems'
@@ -265,7 +267,9 @@ export function TeamIssuePage() {
     error: issueError,
     isLoading: isIssuesLoading,
     mutate: mutateIssues,
+    key: issuesKey,
   } = useTeamIssues(accessToken, teamId, Boolean(user && !currentUserError), true)
+  const { mutate: mutateCache } = useSWRConfig()
   const {
     data: resolvedConfiguration,
     error: workItemConfigurationError,
@@ -275,13 +279,7 @@ export function TeamIssuePage() {
     teamId,
     Boolean(user && !currentUserError),
   )
-  // A Work Item the server confirmed creating stays openable while a list read fails or does not
-  // have it yet, so the person lands on it instead of on the create form.
-  const [confirmedCreate, setConfirmedCreate] = useState<{ teamId: string; issue: TeamIssue }>()
-  const issues = useMemo(() => confirmedCreate && confirmedCreate.teamId === teamId &&
-      !listedIssues.some((issue) => issue.id === confirmedCreate.issue.id)
-    ? [confirmedCreate.issue, ...listedIssues]
-    : listedIssues, [confirmedCreate, listedIssues, teamId])
+  const issues = listedIssues
   const resolvedSelectedIssueId = resolveTeamIssueSelectionId(issues, requestedIssueId)
   const resolvedSelectedIssue = issues.find((issue) => issue.id === resolvedSelectedIssueId)
   const commentDraftPrincipalKey = user?.username ?? user?.attributes.email ?? ''
@@ -644,7 +642,10 @@ export function TeamIssuePage() {
       JSON.stringify(input),
       (context) => createTeamIssue(teamId, accessToken, input, context),
     ))
-    setConfirmedCreate({ teamId, issue })
+    // The Work Item the server confirmed creating goes into the cached list, so the person lands on
+    // it even when the list does not have it yet or fails to read; the list read after it then
+    // keeps it only that once.
+    const listRead = issuesKey ? keepCreatedTeamIssue(mutateCache, issuesKey, issue) : mutateIssues()
     const navigationPath = preservePlanReturnScope(preserveTaskViewUrlState(
       createTeamIssuesPath(teamId, issue.id),
       searchParams,
@@ -655,7 +656,7 @@ export function TeamIssuePage() {
     // The outline places the new Work Item and the parent roll-ups count it.
     // A Team's first Work Item gives the Team its prefix, which key links must learn.
     void revalidateWorkItemKeyPrefixes()
-    await Promise.all([mutateIssues(), refreshTeamHierarchy(), refreshWorkspaceWorkItemLists()])
+    await Promise.all([listRead, refreshTeamHierarchy(), refreshWorkspaceWorkItemLists()])
     return { issue, navigationPath }
   }
 
