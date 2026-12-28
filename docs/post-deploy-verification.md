@@ -137,7 +137,8 @@ GuardDuty の検査結果の event は実 AWS でしか出ません。rule と j
       （`workspaces/<workspaceId>/files/<fileId>/<versionId>`）の tag を `aws s3api get-object-tagging` で読み、
       `GuardDutyMalwareScanStatus=NO_THREATS_FOUND` と `mukuroji-upload=completed` の両方が付いている。
       `pending` のままなら、`FileScanResultQueue` と `FileScanResultDlq` の message 数、`ScheduledJobsFunctionName` の log group の
-      `file-scan-results` を含む行を見る。
+      `file-scan-results` を含む行を見る。queue に残った event があれば、`detail.s3ObjectDetails.objectKey` と `versionId` が
+      object の key、VersionId と同じ文字列かも見る。
 - [ ] `FileScanResultDlq` に message がなく、`FileScanResultDlqAlarm` が `OK`。
 - [ ] 添付の途中で upload を完了させなかった object（presigned URL へ PUT しただけのもの）は、検査が終わっても
       `mukuroji-upload=pending` のまま。

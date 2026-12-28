@@ -25,12 +25,14 @@ delete marker の下の古い版になり、`FileRetentionDays`（既定 30 日�
   （`GuardDuty Malware Protection Object Scan Result`）のうち、file bucket の `NO_THREATS_FOUND` だけを EventBridge の rule で
   SQS queue `FileScanResultQueue` に入れる。
 - 毎分の scheduled job `file-scan-results` が queue を読む。event の object key から File ID を取り出し、`FileIdIndex` で File の row を
-  見つけ、強整合で読み直す。upload 完了の API が固定した版（`objectVersionId`）と event の版が同じときだけ、tag を `completed` に
+  見つけ（同じ File の注釈や承認の row も同じ index に入るので、最後の page まで読む）、強整合で読み直す。upload 完了の API が固定した版（`objectVersionId`）と event の版が同じときだけ、tag を `completed` に
   書き換える。File の row は書き換えない。scan の状態は、これまでどおり次に読んだ API が row に反映する。
 - 完了していない upload の版、古い PUT URL が作った版、依頼フォームの添付の key は、固定した版に当たらないので何もしない。
   `pending` のまま期限切れになる。clean 以外の判定は rule が queue に入れない。
 - upload 完了の API は、版を row に固定した後で、検査結果をもう一度読む。固定の前に届いた event は「固定した版がない」として
   捨てられるので、その場合は API がここで tag を書き換える。
+- job は tag を書き換える前に、object の判定の tag が clean であることを読んで確かめる。event が判定の tag より先に届いたときは
+  ここで失敗し、event は queue に残って後でやり直す。
 - 読めない event と、tag の書き換えに失敗した event は queue に残す。5 回受信した後に DLQ `FileScanResultDlq` へ移り、
   `FileScanResultDlqAlarm` を出す。
 - `ExpireAbandonedUploads` の期限を 1 日から 7 日に延ばす。job が止まったときや event が DLQ に入ったときに、添付が期限切れになる前に

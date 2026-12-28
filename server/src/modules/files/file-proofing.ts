@@ -1460,24 +1460,31 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
     if (!fileId) {
       return false
     }
-    const response = await this.documentClient.send(new QueryCommand({
-      TableName: this.tableName,
-      IndexName: FILE_ID_INDEX_NAME,
-      KeyConditionExpression: '#fileId = :fileId',
-      ExpressionAttributeNames: { '#fileId': 'fileId' },
-      ExpressionAttributeValues: { ':fileId': fileId },
-    }))
-    for (const located of (response.Items ?? []).filter(isStoredFileItem)) {
-      // The index lags the table, and upload completion may have pinned this version a moment ago.
-      const file = await this.getFile(located.scopeKey, located.fileId, false)
-      const referenced = file?.versions.some((version) =>
-        version.objectKey === objectKey && version.objectVersionId === objectVersionId
-      )
-      if (referenced) {
-        await this.objectClient.markCompleted(objectKey, objectVersionId)
-        return true
+    let exclusiveStartKey: Record<string, unknown> | undefined
+    do {
+      // Annotations and approvals of the File share this index partition, so the File row can sit
+      // on a later page.
+      const response = await this.documentClient.send(new QueryCommand({
+        TableName: this.tableName,
+        IndexName: FILE_ID_INDEX_NAME,
+        KeyConditionExpression: '#fileId = :fileId',
+        ExpressionAttributeNames: { '#fileId': 'fileId' },
+        ExpressionAttributeValues: { ':fileId': fileId },
+        ExclusiveStartKey: exclusiveStartKey,
+      }))
+      for (const located of (response.Items ?? []).filter(isStoredFileItem)) {
+        // The index lags the table, and upload completion may have pinned this version a moment ago.
+        const file = await this.getFile(located.scopeKey, located.fileId, false)
+        const referenced = file?.versions.some((version) =>
+          version.objectKey === objectKey && version.objectVersionId === objectVersionId
+        )
+        if (referenced) {
+          await this.objectClient.markCompleted(objectKey, objectVersionId)
+          return true
+        }
       }
-    }
+      exclusiveStartKey = response.LastEvaluatedKey
+    } while (exclusiveStartKey)
     return false
   }
 

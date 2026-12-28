@@ -1232,6 +1232,44 @@ describe('file proofing domain', () => {
     expect(objectClient.completedObjectVersionIds).toEqual(['unread-object-version-1'])
   })
 
+  test('finds the File row behind other rows of the same File in the index', async () => {
+    const { client, documentClient, objectClient } = createClient()
+    const session = await client.createUpload(
+      scope,
+      manager,
+      { contentType: 'image/png', fileName: 'annotated.png', sizeBytes: 10 },
+      createAuditContext('annotated-upload'),
+    )
+    const objectKey = objectClient.lastObjectKey!
+    objectClient.objects.set(objectKey, {
+      contentType: 'image/png',
+      objectVersionId: 'annotated-object-version-1',
+      scanStatus: 'scanning',
+      sizeBytes: 10,
+    })
+    await client.completeUpload(scope, manager, session.file.id, session.version.id, createAuditContext('annotated-complete'))
+    const fileRow = [...documentClient.items.entries()].find(([, item]) => item.entryType === 'file')!
+    // The index returns an annotation of the File first and the File row on the next page.
+    documentClient.items.delete(fileRow[0])
+    documentClient.items.set('annotation-row', {
+      scopeKey: fileRow[1].scopeKey,
+      recordKey: 'ANNOTATION#first',
+      entryType: 'annotation',
+      fileId: session.file.id,
+    })
+    documentClient.items.set(fileRow[0], fileRow[1])
+    documentClient.queryPageSize = 1
+    objectClient.objects.set(objectKey, {
+      contentType: 'image/png',
+      objectVersionId: 'annotated-object-version-1',
+      scanStatus: 'available',
+      sizeBytes: 10,
+    })
+
+    await expect(client.settleScannedVersion(objectKey, 'annotated-object-version-1')).resolves.toBe(true)
+    expect(objectClient.completedObjectVersionIds).toEqual(['annotated-object-version-1'])
+  })
+
   test('leaves a clean object pending while no completed upload references its version', async () => {
     const { client, objectClient } = createClient()
     const session = await client.createUpload(
