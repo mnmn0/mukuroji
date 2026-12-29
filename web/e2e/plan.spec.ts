@@ -2249,7 +2249,7 @@ test('Issue #866: draws the progress line across Teams with each Team settings, 
   await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
 
   const notice = page.getByTestId('plan-progress-settings-error')
-  await expect(notice).toContainText('一部のチームの設定を読み込めなかった')
+  await expect(notice).toContainText('チームの設定を読み込めなかった')
   const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
   // Without its Team's settings the design line's rate is not known, and it is in none of the counts.
   await expect(summary).toContainText('今日時点で遅れ 0 件、先行 2 件、予定どおり 0 件')
@@ -2270,6 +2270,34 @@ test('Issue #866: draws the progress line across Teams with each Team settings, 
     'Refresh the brand: 予定どおり',
     'Update the roadmap: 20 日先行',
   ])
+})
+
+test('Issue #866: counts no progress on a Team plan while a re-read of its settings fails, and offers a reload', async ({ page }) => {
+  // A running clock lets a window focus read the settings again once the earlier read has aged.
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
+  const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
+  const counted = '今日時点で遅れ 0 件、先行 3 件、予定どおり 0 件'
+  await expect(summary).toContainText(counted)
+
+  // The settings held from before may be out of date, so no line is counted from them.
+  let fails = true
+  await page.route('**/api/teams/core-team/work-item-configuration', (route) => fails
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fallback())
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const notice = page.getByTestId('plan-progress-settings-error')
+  await expect(notice).toBeVisible()
+  await expect(summary).toContainText('今日時点で遅れ 0 件、先行 0 件、予定どおり 0 件')
+
+  fails = false
+  await notice.getByRole('button', { name: '再読み込み' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(summary).toContainText(counted)
 })
 
 test('Issue #866: prints the plan on the timeline fitted to the paper, whatever scale the screen shows', async ({ page }) => {
