@@ -48,8 +48,9 @@ export type FileScanResultTelemetry = {
   /** Reports a verdict whose version could not be marked; it stays queued and is tried again. */
   reportFailure(error: unknown): void
   /**
-   * Reports handled messages that could not be removed from the queue; they are received again,
-   * and marking their versions once more changes nothing.
+   * Reports handled messages that could not be removed from the queue. They are received again and
+   * decided again: a marked version is marked once more, and a discarded verdict is discarded again
+   * unless a completed upload has pinned its version since.
    */
   reportAcknowledgeFailure(error: unknown): void
 }
@@ -145,7 +146,7 @@ export async function drainFileScanResults(dependencies: FileScanResultDependenc
       try {
         await dependencies.queue.acknowledge(handled)
       } catch (error) {
-        // The versions are marked. The run goes on to the messages still waiting, then fails.
+        // The messages are handled. The run goes on to the messages still waiting, then fails.
         dependencies.telemetry.reportAcknowledgeFailure(error)
         failed = true
       }
