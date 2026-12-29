@@ -39,8 +39,8 @@ export type ScannedFileVersionSettler = {
 
 /** Safe logs for scan verdict processing, without object keys. */
 export type FileScanResultTelemetry = {
-  /** Reports how many versions one run marked; not called for a run that marked none. */
-  reportSettled(count: number): void
+  /** Reports one version the run marked, by its storage version ID, so one upload can be traced. */
+  reportSettled(objectVersionId: string): void
   /** Reports a message that cannot be read; it stays queued until the dead-letter queue takes it. */
   reportInvalid(): void
   /** Reports a verdict that cannot be decided yet; it stays queued and is tried again. */
@@ -116,7 +116,10 @@ export async function drainFileScanResults(dependencies: FileScanResultDependenc
       if (result.kind === 'clean' && result.bucketName === dependencies.bucketName) {
         try {
           const outcome = await dependencies.files.settleScannedVersion(result.objectKey, result.objectVersionId)
-          if (outcome === 'settled') settled += 1
+          if (outcome === 'settled') {
+            settled += 1
+            dependencies.telemetry.reportSettled(result.objectVersionId)
+          }
           if (outcome === 'file-not-found' || outcome === 'verdict-not-visible') {
             // The File index trails the table, and the event can arrive ahead of the verdict tag.
             dependencies.telemetry.reportUnresolved(outcome)
@@ -133,7 +136,6 @@ export async function drainFileScanResults(dependencies: FileScanResultDependenc
     }
     if (handled.length > 0) await dependencies.queue.acknowledge(handled)
   }
-  if (settled > 0) dependencies.telemetry.reportSettled(settled)
   if (failed) throw new Error('File scan result processing requires attention.')
   return settled
 }

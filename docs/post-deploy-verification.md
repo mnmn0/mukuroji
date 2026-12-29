@@ -136,13 +136,15 @@ GuardDuty の検査結果の event は実 AWS でしか出ません。rule と j
 - [ ] Work Item に file を添付し、画面を再読み込みせずに Work Item を閉じる。3 分後に、次の 2 つがそろっている。
       - file bucket のその object（`workspaces/<workspaceId>/files/<fileId>/<versionId>`）の tag を
         `aws s3api get-object-tagging` で読むと、`GuardDutyMalwareScanStatus=NO_THREATS_FOUND` と
-        `mukuroji-upload=completed` の両方が付いている。
-      - `ScheduledJobsFunctionName` の log group に、添付した後の時刻の `FileScanResultSettled` の行がある。
-        job がその版の tag を書き換えた印で、rule、queue、job の tag の書き込みが動いたことを示す。
+        `mukuroji-upload=completed` の両方が付いている。応答の `VersionId` を控える。
+      - `ScheduledJobsFunctionName` の log group に、`objectVersionId` が控えた `VersionId` と同じ
+        `FileScanResultSettled` の行がある。job はこの行を、tag を書き換えた版 1 つごとに出す。その版の event が
+        rule と queue を通り、job が tag を書き込んだことを示す。
 
-      tag が `completed` でも `FileScanResultSettled` の行がなければ、この項目は済みにしない。検査が upload 完了より先に
-      終わると upload 完了の API が、画面が添付の一覧を読み直すと API が、job より先に書き換えるので、tag だけでは
-      rule と job が動いたか分からない。もう一度添付してやり直す。
+      tag が `completed` でも、その `VersionId` の `FileScanResultSettled` の行がなければ、この項目は済みにしない。
+      検査が upload 完了より先に終わると upload 完了の API が、画面が添付の一覧を読み直すと API が、job より先に
+      書き換えるので、tag だけでは rule と job が動いたか分からない。ほかの添付の `FileScanResultSettled` の行も、
+      この添付の証拠にはならない。もう一度添付してやり直す。
 
       やり直してもそろわないときは、次を見る。`FileScanResultQueue` と `FileScanResultDlq` の message 数。
       `ScheduledJobsFunctionName` の log group の `FileScanResultInvalid`、`FileScanResultUnresolved`（`reason` を見る）、

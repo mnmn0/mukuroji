@@ -11,12 +11,13 @@ export function createFileScanResultTelemetry(
 ): FileScanResultTelemetry {
   return {
     /**
-     * Logs that the run marked versions, which shows the rule, the queue, and the tag write work.
+     * Logs one version the run marked, which shows the rule, the queue, and the tag write worked for
+     * that upload. The storage version ID is opaque and names no Workspace, File, or member.
      *
-     * @param count - Number of versions marked in the run.
+     * @param objectVersionId - Storage version ID of the marked object version.
      */
-    reportSettled(count) {
-      write(JSON.stringify({ event: 'FileScanResultSettled', count }))
+    reportSettled(objectVersionId) {
+      write(JSON.stringify({ event: 'FileScanResultSettled', objectVersionId }))
     },
     /** Logs a message that cannot be read. */
     reportInvalid() {
