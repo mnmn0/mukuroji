@@ -7240,6 +7240,38 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('task-detail-schedule-baseline')).toBeVisible()
   })
 
+  test('Issue #866: Team の Work Item ページで日程の種別を期間に変え、日程を外す', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    const sentSchedules: unknown[] = []
+    await page.route('**/api/teams/core-team/issues/wireframe', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        const body: unknown = route.request().postDataJSON()
+        sentSchedules.push(typeof body === 'object' && body !== null && 'schedule' in body ? body.schedule : undefined)
+      }
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const editor = page.getByTestId('team-issue-schedule-editor')
+    // A range that ends before it starts is named instead of being sent.
+    await editor.getByLabel('スケジュール種別').selectOption('date-range')
+    await editor.getByLabel('開始日').fill('2026-06-12')
+    await editor.getByLabel('終了日').fill('2026-06-08')
+    await editor.getByRole('button', { name: '日程を保存' }).click()
+    await expect(editor.getByRole('alert')).toHaveText('有効なスケジュールを入力してください。期間には稼働日が必要です。')
+    expect(sentSchedules).toHaveLength(0)
+
+    await editor.getByLabel('終了日').fill('2026-06-19')
+    await editor.getByRole('button', { name: '日程を保存' }).click()
+    await expect.poll(() => sentSchedules.at(-1)).toMatchObject({ mode: 'date-range', startDate: '2026-06-12', endDate: '2026-06-19', durationDays: 6 })
+
+    // The dates can be taken off too, which moving a bar on the plan cannot do.
+    await page.getByTestId('team-issue-schedule-editor').getByLabel('スケジュール種別').selectOption('unscheduled')
+    await page.getByTestId('team-issue-schedule-editor').getByRole('button', { name: '日程を保存' }).click()
+    await expect.poll(() => sentSchedules.at(-1)).toMatchObject({ mode: 'unscheduled' })
+  })
+
   test('Issue #866: 複数 Team が持つ計画タブの Work Item リンクは Team を選ぶと選んだ Team の Work Item ページを開く', async ({ page }) => {
     await page.goto('/projects/shared-launch/plan?issueId=launch-plan&contextItemId=ctx-1')
     const choice = page.getByTestId('project-team-choice')

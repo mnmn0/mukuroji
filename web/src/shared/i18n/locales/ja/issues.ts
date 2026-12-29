@@ -155,4 +155,5 @@ export const issuesMessages = {
   'issues.page.group.relations': '関連',
   'issues.page.group.files': '資料',
   'issues.page.group.classification': '分類',
+  'issues.schedule.save': '日程を保存',
 } as const
