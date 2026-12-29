@@ -2216,3 +2216,142 @@ test('Issue #866: shows the plan with its editing in the Project plan tab, fixed
   await page.goto('/projects/refero/plan?teamId=core-team&mode=list')
   await expect(page.getByTestId('plan')).toHaveCount(0)
 })
+
+test('Issue #866: a Team settings read refused by an ended session for the progress line leads to signing in again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ status: 401, json: { code: 'InvalidRefreshToken', message: 'Sign in again.' } }))
+  await page.goto('/teams/core-team/tasks?scope=mine')
+  await expect(page.getByTestId('plan-row')).toHaveCount(2)
+
+  // Each Team's settings are read on their own, so the refused read reaches the session handling too.
+  await page.route('**/api/teams/*/work-item-configuration', (route) => route.fulfill({ status: 401, json: { code: 'Unauthorized', message: 'Unauthorized' } }))
+  await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
+  await expect(page).toHaveURL(/returnTo=/u)
+})
+
+test('Issue #866: draws the progress line across Teams with each Team settings, and says when they cannot be read', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  // The design Team counts progress from the rate entered by hand, the core Team from the status,
+  // so a line read with the other Team's settings would stand elsewhere.
+  const brand = createWorkItem({ id: 'brand', key: 'DES-1', teamId: 'design-team', assignedProjectId: 'brand-refresh', title: 'Refresh the brand', assigneeUserId: 'demo@example.com', assigneeName: 'Demo', progressPercent: 20, schedule: range('2026-12-01', '2026-12-10') })
+  await mockWorkspace(page, [...workItems, brand])
+  await page.goto('/teams/core-team/tasks?scope=mine')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(rows).toHaveCount(3)
+  let designFails = true
+  await page.route('**/api/teams/*/work-item-configuration', (route) => {
+    const isDesign = new URL(route.request().url()).pathname.startsWith('/api/teams/design-team/')
+    if (isDesign && designFails) return route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    return route.fulfill({ json: { configuration: { ...structuredClone(teamWorkItemConfigurationFixture), progressMode: isDesign ? 'manual' : 'status-category' } } })
+  })
+  await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
+
+  const notice = page.getByTestId('plan-progress-settings-error')
+  await expect(notice).toContainText('チームの設定を読み込めなかった')
+  const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
+  // Without its Team's settings the design line's rate is not known, and it is in none of the counts.
+  await expect(summary).toContainText('今日時点で遅れ 0 件、先行 2 件、予定どおり 0 件')
+  await expect(summary.getByRole('listitem')).toHaveText([
+    'Design the plan screen: 1 日先行',
+    'Refresh the brand: 予定日または進捗率なし',
+    'Update the roadmap: 20 日先行',
+  ])
+  designFails = false
+  await notice.getByRole('button', { name: '再読み込み' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(page.getByTestId('plan-progress-line')).toBeAttached()
+  // Its hand-entered 20% of ten days is two days done by the third day; read with the core Team's
+  // settings, its started status would count as half done and three days ahead.
+  await expect(summary).toContainText('今日時点で遅れ 0 件、先行 2 件、予定どおり 1 件')
+  await expect(summary.getByRole('listitem')).toHaveText([
+    'Design the plan screen: 1 日先行',
+    'Refresh the brand: 予定どおり',
+    'Update the roadmap: 20 日先行',
+  ])
+})
+
+test('Issue #866: counts no progress on a Team plan while a re-read of its settings fails, and offers a reload', async ({ page }) => {
+  // A running clock lets a window focus read the settings again once the earlier read has aged.
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+  await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
+  const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
+  const counted = '今日時点で遅れ 0 件、先行 3 件、予定どおり 0 件'
+  await expect(summary).toContainText(counted)
+
+  // The settings held from before may be out of date, so no line is counted from them.
+  let fails = true
+  await page.route('**/api/teams/core-team/work-item-configuration', (route) => fails
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fallback())
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const notice = page.getByTestId('plan-progress-settings-error')
+  await expect(notice).toBeVisible()
+  await expect(summary).toContainText('今日時点で遅れ 0 件、先行 0 件、予定どおり 0 件')
+
+  fails = false
+  await notice.getByRole('button', { name: '再読み込み' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(summary).toContainText(counted)
+})
+
+test('Issue #866: counts no progress on a Project plan while a re-read of its Team settings fails, and offers a reload', async ({ page }) => {
+  // A running clock lets a window focus read the settings again once the earlier read has aged.
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  await page.goto('/projects/refero/plan?teamId=core-team')
+  await expect(page.getByTestId('plan-row')).toHaveCount(2)
+  await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
+  const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
+  const counted = '今日時点で遅れ 0 件、先行 2 件、予定どおり 0 件'
+  await expect(summary).toContainText(counted)
+
+  // The Project plan reads the progress settings of its Team, so a failed re-read counts nothing.
+  let fails = true
+  await page.route('**/api/teams/core-team/work-item-configuration', (route) => fails
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fallback())
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const notice = page.getByTestId('plan-progress-settings-error')
+  await expect(notice).toBeVisible()
+  await expect(summary).toContainText('今日時点で遅れ 0 件、先行 0 件、予定どおり 0 件')
+
+  fails = false
+  await notice.getByRole('button', { name: '再読み込み' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(summary).toContainText(counted)
+})
+
+test('Issue #866: prints the plan on the timeline fitted to the paper, whatever scale the screen shows', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-row')).toHaveCount(3)
+
+  await page.getByTestId('plan-display').getByLabel('表示倍率').selectOption('day')
+  const timeline = page.getByTestId('plan-timeline')
+  await expect(timeline.getByTestId('plan-timeline-column').first()).toBeAttached()
+  await page.evaluate(() => {
+    window.print = () => {
+      const panel = document.querySelector<HTMLElement>('[data-testid="plan-timeline"]')
+      // What reaches the paper is what is laid out when the print dialog opens.
+      document.body.dataset.e2ePrinted = [
+        String(panel?.querySelectorAll('[data-testid="plan-timeline-column"], [data-testid="plan-today-column"]').length ?? -1),
+        panel?.style.getPropertyValue('--plan-track') ?? '',
+      ].join(',')
+    }
+  })
+  await page.getByTestId('plan-print-a4').click()
+  await expect(page.locator('body')).toHaveAttribute('data-e2e-printed', '0,')
+
+  // Once the print dialog closes, the screen shows the chosen scale again.
+  await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+  await expect(timeline.getByTestId('plan-timeline-column').first()).toBeAttached()
+  await expect(page.getByTestId('plan-display').getByLabel('表示倍率')).toHaveValue('day')
+})

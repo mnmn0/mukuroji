@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/workspaceAskFixtures'
 import { precedentSearchFixture, projectPrecedentFixture } from '../src/features/precedents/precedentFixtures'
-import type { Dialog, Locator, Page } from '@playwright/test'
+import type { Dialog, Locator, Page, Route } from '@playwright/test'
 import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
   DEFAULT_WORK_ITEM_TYPE,
@@ -686,6 +686,25 @@ async function mockAgentCostLimit(page: Page, initial: Partial<AgentCostLimitMoc
     })
   })
   return mock
+}
+
+/**
+ * Answers the Team and Project working calendar reads with Monday-to-Friday weeks.
+ *
+ * @param route - Intercepted calendar read.
+ * @returns A promise that settles once the response is sent.
+ */
+async function fulfillWeekdayWorkCalendar(route: Route): Promise<void> {
+  const policy = { workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], holidays: [], timeZone: 'Asia/Tokyo', calendarSource: 'shared' }
+  await route.fulfill({
+    json: {
+      scope: { kind: 'project', teamId: 'core-team', projectId: 'refero' },
+      changeAdjustment: 'keep-duration',
+      resolvedPolicy: policy,
+      inheritedPolicy: policy,
+      canManage: false,
+    },
+  })
 }
 
 /**
@@ -8034,6 +8053,103 @@ test.describe('authenticated task page', () => {
       page.getByTestId('task-calendar-day-2026-06-07')
         .getByTestId('task-calendar-item-wireframe'),
     ).toBeVisible()
+  })
+
+  test('Issue #866: 計画画面の倍率・今日の列・1 行表示・進捗線・休日の網掛けを切り替え、再読み込み後も残る', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    // A dependency puts a note under the titles of its two lines, which the one-line lines hide.
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [{
+        id: 'dependency-plan-display',
+        predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+        successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+        type: 'finish-to-start',
+        lagDays: 0,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }],
+    })
+    await page.route((url) => url.pathname.endsWith('/work-calendar'), fulfillWeekdayWorkCalendar)
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    const display = page.getByTestId('plan-display')
+    const timeline = page.getByTestId('plan-timeline')
+    await expect(page.getByTestId('plan-row').first()).toBeVisible()
+    const fittedWidth = await timeline.evaluate((element) => element.scrollWidth)
+
+    // The day scale widens the timeline past the panel and shades the days off.
+    const scale = display.getByLabel('表示倍率')
+    await scale.selectOption('day')
+    await expect(scale).toHaveValue('day')
+    await expect(page.getByTestId('plan-today-column')).toHaveAttribute('title', '2026-06-05')
+    await expect.poll(() => timeline.evaluate((element) => element.scrollWidth)).toBeGreaterThan(fittedWidth)
+    await expect(page.getByTestId('plan-non-working-day').first()).toBeAttached()
+
+    await scale.selectOption('week')
+    await expect(scale).toHaveValue('week')
+    await expect(page.getByTestId('plan-today-column')).toHaveAttribute('title', /^2026-06-0\d – 2026-06-\d\d$/u)
+    await expect(page.getByTestId('plan-non-working-day')).toHaveCount(0)
+
+    const firstRow = page.getByTestId('plan-row').first()
+    const standardHeight = (await firstRow.boundingBox())?.height ?? 0
+    // The notes under a title, such as the dependency marks, show until the lines are made one line.
+    const notes = page.getByTestId('plan-rows').getByTestId('work-item-dependency-chips')
+    await expect(notes.first()).toBeVisible()
+    const compact = display.getByRole('button', { name: '1 行表示', exact: true })
+    await compact.click()
+    await expect(compact).toHaveAttribute('aria-pressed', 'true')
+    await expect(firstRow).toHaveAttribute('data-compact', 'true')
+    await expect(notes).toHaveCount(0)
+    await expect.poll(async () => (await firstRow.boundingBox())?.height ?? 0).toBeLessThanOrEqual(standardHeight)
+
+    const progressLine = display.getByRole('button', { name: '進捗線', exact: true })
+    await progressLine.click()
+    await expect(progressLine).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('plan-progress-line')).toBeVisible()
+    // The drawn line is hidden from screen readers, so its standing is also told in words.
+    const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
+    // On 2026-06-05 the fixtures' rates put the wireframe behind, the brand guideline ahead, and
+    // the keyword research on schedule.
+    await expect(summary).toContainText('今日時点で遅れ 1 件、先行 1 件、予定どおり 1 件')
+    await expect(summary.getByRole('listitem')).toHaveText([
+      '新しいランディングページのワイヤーフレーム作成: 2 日遅れ',
+      'ブランドガイドラインの更新: 1 日先行',
+      'SEO キーワードリサーチ: 予定どおり',
+    ])
+
+    await page.reload()
+    const reloaded = page.getByTestId('plan-display')
+    await expect(reloaded.getByLabel('表示倍率')).toHaveValue('week')
+    await expect(reloaded.getByRole('button', { name: '1 行表示', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(reloaded.getByRole('button', { name: '進捗線', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('plan-progress-line')).toBeVisible()
+  })
+
+  test('Issue #866: 計画画面の稼働日カレンダーを読めないときは休日を網掛けせず、再読み込みを出す', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: 1, workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], holidays: [] } })
+    })
+    let failCalendar = true
+    await page.route((url) => url.pathname.endsWith('/work-calendar'), async (route) => {
+      if (!failCalendar) {
+        await fulfillWeekdayWorkCalendar(route)
+        return
+      }
+      await route.fulfill({ status: 500, json: { message: 'Work calendar is unavailable.' } })
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+
+    await page.getByTestId('plan-display').getByLabel('表示倍率').selectOption('day')
+    const notice = page.getByTestId('plan-timeline-calendar-error')
+    await expect(notice).toBeVisible()
+    await expect(page.getByTestId('plan-non-working-day')).toHaveCount(0)
+
+    failCalendar = false
+    await notice.getByRole('button', { name: '再読み込み' }).click()
+    await expect(notice).toHaveCount(0)
+    await expect(page.getByTestId('plan-non-working-day').first()).toBeAttached()
   })
 
   test('Issue #379: Gantt の倍率・今日線・1 行表示・進捗線を切り替え、チャートだけを横向きで印刷する', async ({ page }) => {

@@ -395,3 +395,26 @@ export const DependenciesReadOnly: Story = {
     },
   },
 }
+
+/** The timeline by week, one line per Work Item, with the progress line through today. */
+export const TimelineDisplay: Story = {
+  args: {
+    display: { scale: 'week', isCompact: true, showsProgressLine: true },
+    onDisplayChange: fn(),
+    isWorkingDate: (date: string) => ![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByTestId('plan-progress-line')).toBeInTheDocument()
+    await expect(canvas.getByTestId('plan-today-column')).toBeInTheDocument()
+  },
+}
+
+/** The timeline by day, with the days off shaded. */
+export const TimelineByDay: Story = {
+  args: {
+    display: { scale: 'day', isCompact: false, showsProgressLine: false },
+    onDisplayChange: fn(),
+    isWorkingDate: (date: string) => ![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()),
+  },
+}
