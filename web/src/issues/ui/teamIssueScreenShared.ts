@@ -10,6 +10,8 @@ import type {
   WorkItemScheduleDependency,
   WorkItemScheduleDependencyPatch,
   WorkItemTypeChangePreview,
+  WorkItemScheduleChangePreview,
+  WorkItemScheduleOperation,
 } from '@mukuroji/contracts'
 import { type ReactNode } from 'react'
 import { type FileArtifactsController } from '../../files/mutations/useFileArtifacts'
@@ -276,6 +278,8 @@ export type TeamIssueScreenProps = {
    * Issue 詳細の取得失敗時に表示するエラーメッセージです。
    */
   detailErrorMessage?: string
+  /** Reads the Work Item list and the open Work Item again after either read failed. */
+  onRetryIssues?: () => void
   /**
    * Work Item configuration の取得失敗時に表示するエラーメッセージです。
    */
@@ -342,6 +346,20 @@ export type TeamIssueScreenProps = {
    * Archives (true) or restores (false) one Work Item from the detail pane.
    */
   onArchiveIssue?: (issue: TeamIssue, archived: boolean) => Promise<void>
+  /**
+   * Previews a change of the open Work Item's whole schedule against its current revision. With
+   * `onConfirmScheduleChange`, the Work Item page offers its schedule editor.
+   */
+  onPreviewScheduleChange?: (
+    issue: TeamIssue,
+    operation: WorkItemScheduleOperation,
+  ) => Promise<WorkItemScheduleChangePreview>
+  /** Persists a previewed schedule change and every dependency ripple it showed. */
+  onConfirmScheduleChange?: (
+    issue: TeamIssue,
+    operation: WorkItemScheduleOperation,
+    preview: WorkItemScheduleChangePreview,
+  ) => Promise<TeamIssue>
 }
 
 /** Values a create form starts with when another screen opens it. */

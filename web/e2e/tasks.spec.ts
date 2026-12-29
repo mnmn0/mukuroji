@@ -7243,12 +7243,11 @@ test.describe('authenticated task page', () => {
   test('Issue #866: Team の Work Item ページで日程の種別を期間に変え、日程を外す', async ({ page }) => {
     await setScheduleFixtureClock(page)
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
-    const sentSchedules: unknown[] = []
-    await page.route('**/api/teams/core-team/issues/wireframe', async (route) => {
-      if (route.request().method() === 'PATCH') {
-        const body: unknown = route.request().postDataJSON()
-        sentSchedules.push(typeof body === 'object' && body !== null && 'schedule' in body ? body.schedule : undefined)
-      }
+    const requestCounts = getMockRequestCounts(page)
+    const previewOperations: unknown[] = []
+    await page.route(/\/api\/teams\/core-team\/issues\/wireframe\/schedule\/preview$/, async (route) => {
+      const body: unknown = route.request().postDataJSON()
+      previewOperations.push(typeof body === 'object' && body !== null && 'operation' in body ? body.operation : undefined)
       await route.fallback()
     })
     await page.goto('/teams/core-team/issues?issueId=wireframe')
@@ -7258,18 +7257,54 @@ test.describe('authenticated task page', () => {
     await editor.getByLabel('スケジュール種別').selectOption('date-range')
     await editor.getByLabel('開始日').fill('2026-06-12')
     await editor.getByLabel('終了日').fill('2026-06-08')
-    await editor.getByRole('button', { name: '日程を保存' }).click()
+    await editor.getByRole('button', { name: '日程変更を確認' }).click()
     await expect(editor.getByRole('alert')).toHaveText('有効なスケジュールを入力してください。期間には稼働日が必要です。')
-    expect(sentSchedules).toHaveLength(0)
+    expect(previewOperations).toHaveLength(0)
 
+    // The change is previewed with what it pushes, as on the plan, and applies only once confirmed.
     await editor.getByLabel('終了日').fill('2026-06-19')
-    await editor.getByRole('button', { name: '日程を保存' }).click()
-    await expect.poll(() => sentSchedules.at(-1)).toMatchObject({ mode: 'date-range', startDate: '2026-06-12', endDate: '2026-06-19', durationDays: 6 })
+    await editor.getByRole('button', { name: '日程変更を確認' }).click()
+    await expect.poll(() => previewOperations.at(-1)).toMatchObject({
+      type: 'replace',
+      schedule: { mode: 'date-range', startDate: '2026-06-12', endDate: '2026-06-19', durationDays: 6 },
+    })
+    const preview = page.getByTestId('team-issue-schedule-preview')
+    await expect(preview.getByTestId('team-issue-schedule-after')).toContainText('期間')
+    expect(requestCounts.scheduleConfirms).toBe(0)
+    await preview.getByTestId('team-issue-schedule-confirm').click()
+    await expect.poll(() => requestCounts.scheduleConfirms).toBe(1)
+    await expect(page.getByTestId('team-issue-schedule-preview')).toHaveCount(0)
 
     // The dates can be taken off too, which moving a bar on the plan cannot do.
     await page.getByTestId('team-issue-schedule-editor').getByLabel('スケジュール種別').selectOption('unscheduled')
-    await page.getByTestId('team-issue-schedule-editor').getByRole('button', { name: '日程を保存' }).click()
-    await expect.poll(() => sentSchedules.at(-1)).toMatchObject({ mode: 'unscheduled' })
+    await page.getByTestId('team-issue-schedule-editor').getByRole('button', { name: '日程変更を確認' }).click()
+    await expect.poll(() => previewOperations.at(-1)).toMatchObject({ type: 'replace', schedule: { mode: 'unscheduled' } })
+    await page.getByTestId('team-issue-schedule-cancel').click()
+    await expect(page.getByTestId('team-issue-schedule-preview')).toHaveCount(0)
+    expect(requestCounts.scheduleConfirms).toBe(1)
+    // Schedules change only through the preview and its confirmation.
+    expect(requestCounts.issueUpdates).toBe(0)
+  })
+
+  test('Issue #866: Team の Work Item ページは一覧と詳細の読み込みに失敗したとき再読み込みを出す', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let fails = true
+    await page.route(/\/api\/teams\/core-team\/issues(?:\/wireframe)?(?:\?.*)?$/, async (route) => {
+      if (fails && route.request().method() === 'GET') {
+        await route.fulfill({ status: 503, json: { message: 'Unavailable' } })
+        return
+      }
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const listError = page.getByTestId('work-item-page-list-error')
+    await expect(listError).toBeVisible()
+    fails = false
+    await listError.getByTestId('team-issues-retry').click()
+    await expect(listError).toHaveCount(0)
+    await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
   })
 
   test('Issue #866: 複数 Team が持つ計画タブの Work Item リンクは Team を選ぶと選んだ Team の Work Item ページを開く', async ({ page }) => {

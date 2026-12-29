@@ -9,6 +9,8 @@ import type {
   WorkItemDetailSectionId,
   WorkItemRelation,
   WorkItemSchedule,
+  WorkItemScheduleChangePreview,
+  WorkItemScheduleOperation,
 } from '@mukuroji/contracts'
 import {
   DEFAULT_WORK_ITEM_TYPE_ID,
@@ -168,6 +170,9 @@ export function IssueDetailPane({
   canAccessTriage,
   triageContextSnapshots,
   detailErrorMessage,
+  onRetryDetail,
+  onPreviewScheduleChange,
+  onConfirmScheduleChange,
   detailErrorReveal,
   externalLinksAccessToken,
   focusedCommentId,
@@ -224,6 +229,12 @@ export function IssueDetailPane({
   configuration?: WorkItemConfiguration
   currentWorkspaceMemberKey?: string
   detailErrorMessage?: string
+  /** Reads the Work Item again; given only while the error shown is a failed read. */
+  onRetryDetail?: () => void
+  /** Previews a change of the Work Item's whole schedule; without it the schedule is not edited here. */
+  onPreviewScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation) => Promise<WorkItemScheduleChangePreview>
+  /** Applies a previewed change of the Work Item's schedule with every change the preview showed. */
+  onConfirmScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation, preview: WorkItemScheduleChangePreview) => Promise<unknown>
   /** Page part that the detail mutation error points to, such as Criteria for a completion Gate rejection. */
   detailErrorReveal?: WorkItemPageReveal
   externalLinksAccessToken?: string
@@ -300,6 +311,9 @@ export function IssueDetailPane({
       configuration={configuration}
       currentWorkspaceMemberKey={currentWorkspaceMemberKey}
       detailErrorMessage={detailErrorMessage}
+      {...(onRetryDetail ? { onRetryDetail } : {})}
+      {...(onPreviewScheduleChange ? { onPreviewScheduleChange } : {})}
+      {...(onConfirmScheduleChange ? { onConfirmScheduleChange } : {})}
       detailErrorReveal={detailErrorReveal}
       externalLinksAccessToken={externalLinksAccessToken}
       focusedCommentId={focusedCommentId}
@@ -351,6 +365,9 @@ function IssueDetailContent({
   canAccessTriage,
   triageContextSnapshots,
   detailErrorMessage,
+  onRetryDetail,
+  onPreviewScheduleChange,
+  onConfirmScheduleChange,
   detailErrorReveal,
   externalLinksAccessToken,
   focusedCommentId,
@@ -416,6 +433,12 @@ function IssueDetailContent({
   currentWorkspaceMemberKey?: string
   /** Detail mutation error の表示文言です。 */
   detailErrorMessage?: string
+  /** Reads the Work Item again; given only while the error shown is a failed read. */
+  onRetryDetail?: () => void
+  /** Previews a change of the Work Item's whole schedule; without it the schedule is not edited here. */
+  onPreviewScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation) => Promise<WorkItemScheduleChangePreview>
+  /** Applies a previewed change of the Work Item's schedule with every change the preview showed. */
+  onConfirmScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation, preview: WorkItemScheduleChangePreview) => Promise<unknown>
   /** Detail mutation error が指す Work Item ページの部分です(完了 Gate の拒否なら条件)。 */
   detailErrorReveal?: WorkItemPageReveal
   /** External link management API の Bearer token です。 */
@@ -963,15 +986,28 @@ function IssueDetailContent({
   }
 
   /**
-   * Saves a new schedule mode and dates on their own, outside the editor form.
+   * Previews a new schedule mode and dates as a replacement of the whole schedule, so the server
+   * names the dependent Work Items it pushes before anything changes.
    *
    * @param schedule - Validated schedule that keeps the planned effort.
+   * @returns The server preview.
    */
-  const saveSchedule = async (schedule: WorkItemSchedule) => {
-    if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) return
+  const previewSchedule = async (schedule: WorkItemSchedule) => {
+    if (!onPreviewScheduleChange) throw new Error(t('tasks.action.updateError'))
+    return await onPreviewScheduleChange(issue, { schedule, type: 'replace' })
+  }
+
+  /**
+   * Applies a previewed schedule with every change the preview showed.
+   *
+   * @param schedule - Schedule that was previewed.
+   * @param preview - Preview the viewer confirmed.
+   */
+  const confirmSchedule = async (schedule: WorkItemSchedule, preview: WorkItemScheduleChangePreview) => {
+    if (!onConfirmScheduleChange || isAiSummaryOperationPending || isIssueUpdatePending) return
     setIssueUpdatePending(true)
     try {
-      await onUpdateIssue(issue.id, { schedule })
+      await onConfirmScheduleChange(issue, { schedule, type: 'replace' }, preview)
     } finally {
       setIssueUpdatePending(false)
     }
@@ -1376,13 +1412,14 @@ function IssueDetailContent({
             <output className="min-h-9 rounded-md border border-[var(--workbench-border)] bg-[var(--workbench-surface-muted)] px-3 py-2 font-medium text-[var(--workbench-muted)]">
               {describeTeamIssueSchedule(issue.schedule, t)}
             </output>
-            {isIssueReadOnly ? null : (
+            {isIssueReadOnly || !onPreviewScheduleChange || !onConfirmScheduleChange ? null : (
               <div className="workbench-panel-muted p-3 font-normal">
                 <TeamIssueScheduleEditor
                   disabled={isAiSummaryOperationPending || isIssueUpdatePending}
                   // Starts again from each saved revision, and never carries a draft to another item.
                   key={`${issue.teamId}:${issue.id}:${issue.revision}:schedule`}
-                  onSave={saveSchedule}
+                  onConfirm={confirmSchedule}
+                  onPreview={previewSchedule}
                   schedule={issue.schedule}
                   t={t}
                 />
@@ -1704,7 +1741,16 @@ function IssueDetailContent({
           {t('issues.detail.readOnlyPermission')}
         </p>
       ) : null}
-      {detailErrorMessage ? <p className="text-sm font-bold text-fg-red-600">{detailErrorMessage}</p> : null}
+      {detailErrorMessage ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm font-bold text-fg-red-600">{detailErrorMessage}</p>
+          {onRetryDetail ? (
+            <button className="workbench-button-secondary min-h-[44px] px-3" data-testid="team-issue-detail-retry" onClick={onRetryDetail} type="button">
+              {t('issues.error.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </>
   )
 

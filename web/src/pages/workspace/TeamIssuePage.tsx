@@ -94,6 +94,7 @@ import {
   workspaceCalendarErrorMessageKey,
 } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import { createWorkspaceTaskScheduleCalendarPolicy } from '../../tasks/model/taskSchedule'
+import { createWorkItemListScheduleMutations } from '../../tasks/mutations/createWorkItemListScheduleMutations'
 import { useOptionalWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 import {
   createWorkItemRelation,
@@ -524,6 +525,25 @@ export function TeamIssuePage() {
   const canCreateTeamIssue = canCreateUnassignedIssue || createIssueProjects.length > 0
   // Refreshes the hierarchy of the Team a write went to, even after the person left it.
   const refreshTeamHierarchy = useTeamWorkItemHierarchyRefresh(accessToken, teamId)
+  const scheduleMutations = createWorkItemListScheduleMutations({
+    accessToken,
+    guardEnterpriseSession,
+    mutateCache,
+    mutationRequestRunner,
+    onBackgroundRefreshError: (error) => setAuthenticatedApiError(() => error),
+    planningCacheKey: planningKey,
+    // Archived Work Items are listed too, as the route's list query reads them.
+    listScope: {
+      includeArchived: true,
+      kind: 'team',
+      selectedIssueId: resolvedSelectedIssueId,
+      teamId,
+    },
+    refreshHierarchy: refreshTeamHierarchy,
+    selectedDetailCacheKey: detailKey,
+    t,
+    tasksCacheKey: issuesKey,
+  })
   const currentUserErrorAction = resolveEnterpriseSessionErrorsAction(
     currentUserError,
     [
@@ -966,6 +986,15 @@ export function TeamIssuePage() {
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
       issueErrorMessage={issueErrorMessage}
+      onPreviewScheduleChange={hasWritableWorkItemScope && !workItemConfigurationError
+        ? scheduleMutations.previewScheduleChange
+        : undefined}
+      onConfirmScheduleChange={hasWritableWorkItemScope && !workItemConfigurationError
+        ? scheduleMutations.confirmScheduleChange
+        : undefined}
+      onRetryIssues={issueError || detailError
+        ? () => void Promise.all([mutateIssues(), mutateIssueDetail()]).catch(() => undefined)
+        : undefined}
       issues={screenIssues}
       isLoading={isLoading}
       isPlanningLoading={isPlanningLoading}

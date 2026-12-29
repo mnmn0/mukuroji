@@ -130,6 +130,9 @@ export function TeamIssueScreen({
   focusedCommentId,
   focusedRootCommentId,
   issueErrorMessage,
+  onRetryIssues,
+  onPreviewScheduleChange,
+  onConfirmScheduleChange,
   issues = [],
   isLoading = false,
   isPlanningLoading = false,
@@ -265,6 +268,12 @@ export function TeamIssueScreen({
     taskActionCompletion.cancel()
   }, [taskActionCompletion])
   const activeTeam = teams.find((team) => team.id === teamId)
+  // A failed list or detail read is not retried on its own, so the page offers the read again.
+  const retryIssuesButton = onRetryIssues ? (
+    <button className="workbench-button-secondary min-h-[44px] px-3" data-testid="team-issues-retry" onClick={onRetryIssues} type="button">
+      {t('issues.error.retry')}
+    </button>
+  ) : null
   const selectedIssue = issues.find((issue) => issue.id === selectedIssueId)
   // A page shows one Work Item in place of the list, so it opens only once one is asked for.
   const isWorkItemPage = selectedIssueId !== undefined
@@ -1151,6 +1160,10 @@ export function TeamIssueScreen({
       configuration={configuration}
       currentWorkspaceMemberKey={currentWorkspaceMemberKey}
       detailErrorMessage={detailErrorMessage ?? detailErrorMessageLocal}
+      {...(detailErrorMessage && onRetryIssues ? { onRetryDetail: onRetryIssues } : {})}
+      {...(onPreviewScheduleChange && onConfirmScheduleChange && canEditIssueAction
+        ? { onConfirmScheduleChange, onPreviewScheduleChange }
+        : {})}
       detailErrorReveal={detailErrorRevealLocal}
       externalLinksAccessToken={externalLinksAccessToken}
       focusedCommentId={focusedCommentId}
@@ -1333,13 +1346,14 @@ export function TeamIssueScreen({
               <div className="grid gap-3 px-[clamp(16px,3vw,34px)] pt-5">
                 {/* Without the list, a failed read must not read as a missing Work Item. */}
                 {selectedIssue ? null : listBackLink}
-                <p
-                  className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3"
                   data-testid="work-item-page-list-error"
                   role="alert"
                 >
-                  {issueErrorMessage}
-                </p>
+                  <p className="text-sm font-bold text-fg-red-700">{issueErrorMessage}</p>
+                  {retryIssuesButton}
+                </div>
               </div>
             ) : null}
             <div className="px-[clamp(16px,3vw,34px)] empty:hidden">{renderScheduleAlerts()}</div>
