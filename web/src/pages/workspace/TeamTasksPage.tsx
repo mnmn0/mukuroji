@@ -225,6 +225,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     },
     [calendarSettings.error, calendarSettings.settings, scope.kind, workCalendar.data?.resolvedPolicy, workCalendar.error],
   )
+  // Tells whether a date is a working day under the calendar that applies; absent while unknown.
   const isWorkingDate = useMemo(
     () => workingPolicy ? (date: string) => countTaskSchedulePolicyWorkingDays(date, date, workingPolicy) > 0 : undefined,
     [workingPolicy],
@@ -237,16 +238,32 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     [plan.rows, scope.kind],
   )
   const teamConfigurations = useTeamWorkItemConfigurations(workspace.accessToken, 'plan-progress', progressTeamIds, canLoad && display.showsProgressLine)
-  const { configuration: viewConfiguration } = taskView
+  const { configuration: viewConfiguration, configurationReadFailed, retryConfiguration } = taskView
   const configurationsByTeam = teamConfigurations.data?.configurationsByTeam
+  // A failed re-read may hide a changed progress setting, so a Team or Project plan counts no
+  // progress from the settings held until a retry succeeds, as the viewer's own plan does per Team.
   const progressConfigurationFor = useCallback(
-    (workItem: CanonicalWorkItem) => scope.kind === 'mine'
-      ? configurationsByTeam?.[workItem.teamId]?.configuration ?? null
-      : viewConfiguration ?? null,
-    [configurationsByTeam, scope.kind, viewConfiguration],
+    /**
+     * Picks the Team settings that decide how a line's progress is counted.
+     *
+     * @param workItem - Work Item of the line.
+     * @returns The line's own Team settings on the viewer's own plan, the shown Team's settings
+     * otherwise, or null while those settings are unknown or their latest read failed.
+     */
+    (workItem: CanonicalWorkItem) => {
+      if (scope.kind === 'mine') return configurationsByTeam?.[workItem.teamId]?.configuration ?? null
+      return configurationReadFailed ? null : viewConfiguration ?? null
+    },
+    [configurationReadFailed, configurationsByTeam, scope.kind, viewConfiguration],
   )
-  const progressSettingsFailed = scope.kind === 'mine' && display.showsProgressLine &&
-    (Boolean(teamConfigurations.error) || (teamConfigurations.data?.failedTeamIds.length ?? 0) > 0)
+  const progressSettingsFailed = display.showsProgressLine && (scope.kind === 'mine'
+    ? Boolean(teamConfigurations.error) || (teamConfigurations.data?.failedTeamIds.length ?? 0) > 0
+    : configurationReadFailed)
+  /** Reads again the Team settings whose failed read left progress uncounted. */
+  const retryProgressSettings = () => {
+    if (scope.kind === 'mine') void teamConfigurations.mutate()
+    else retryConfiguration()
+  }
   const hierarchyMove = usePlanHierarchyMove({
     accessToken: workspace.accessToken,
     guardEnterpriseSession: workspace.guardEnterpriseSession,
@@ -359,7 +376,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
         {layout === 'timeline' && progressSettingsFailed ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-progress-settings-error" role="status">
             <span>{t('plan.display.progressSettingsError')}</span>
-            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={() => void teamConfigurations.mutate()} type="button">
+            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={retryProgressSettings} type="button">
               {t('plan.retry')}
             </button>
           </div>
