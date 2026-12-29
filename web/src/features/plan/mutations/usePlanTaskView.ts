@@ -72,6 +72,11 @@ export type PlanTaskView = {
    * status and custom-field filters cannot be checked, and the plan shows the built-in view.
    */
   configurationUnavailable: boolean
+  /**
+   * Whether the latest read of the Team configuration failed, even when an earlier read is still
+   * held. Settings that must be current, such as how progress is counted, are not taken from it then.
+   */
+  configurationReadFailed: boolean
   /** Reads the Team configuration again. */
   retryConfiguration: () => void
   /**
@@ -154,6 +159,7 @@ export function usePlanTaskView(options: PlanTaskViewOptions): PlanTaskView {
     ...(configuration ? { configuration } : {}),
     includeArchived: taskViewDefinitionRequiresArchivedItems(definition),
     configurationUnavailable,
+    configurationReadFailed: Boolean(teamId) && Boolean(configurationQuery.error),
     retryConfiguration: () => void configurationQuery.mutate(),
     sessionErrors: [configurationQuery.error, controller.loadError],
     ready: options.enabled && (configurationReady || configurationUnavailable) && !controller.isLoading,
