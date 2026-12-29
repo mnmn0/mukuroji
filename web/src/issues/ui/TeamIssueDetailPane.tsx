@@ -8,6 +8,7 @@ import type {
   WorkItemTriageContextSnapshot,
   WorkItemDetailSectionId,
   WorkItemRelation,
+  WorkItemSchedule,
 } from '@mukuroji/contracts'
 import {
   DEFAULT_WORK_ITEM_TYPE_ID,
@@ -49,6 +50,7 @@ import { useAgentRunReportCommentDetails } from '../../work-items/ui/useAgentRun
 import { WorkItemAgentRunsPanelContainer } from '../../work-items/ui/WorkItemAgentRunsPanel'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
 import { TaskActualDatesPanel } from '../../tasks/ui/TaskActualDatesPanel'
+import { TeamIssueScheduleEditor } from './TeamIssueScheduleEditor'
 import { TaskScheduleBaselinePanel } from '../../tasks/ui/TaskScheduleBaselinePanel'
 import { CustomerImpactPanel } from '../../customers/ui'
 import { WorkItemTriageProvenanceContainer } from './WorkItemTriageProvenance'
@@ -961,6 +963,21 @@ function IssueDetailContent({
   }
 
   /**
+   * Saves a new schedule mode and dates on their own, outside the editor form.
+   *
+   * @param schedule - Validated schedule that keeps the planned effort.
+   */
+  const saveSchedule = async (schedule: WorkItemSchedule) => {
+    if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) return
+    setIssueUpdatePending(true)
+    try {
+      await onUpdateIssue(issue.id, { schedule })
+    } finally {
+      setIssueUpdatePending(false)
+    }
+  }
+
+  /**
    * Saves a correction of the actual start or finish date on its own, outside the editor form.
    *
    * @param patch - Corrected actual dates.
@@ -1359,6 +1376,18 @@ function IssueDetailContent({
             <output className="min-h-9 rounded-md border border-[var(--workbench-border)] bg-[var(--workbench-surface-muted)] px-3 py-2 font-medium text-[var(--workbench-muted)]">
               {describeTeamIssueSchedule(issue.schedule, t)}
             </output>
+            {isIssueReadOnly ? null : (
+              <div className="workbench-panel-muted p-3 font-normal">
+                <TeamIssueScheduleEditor
+                  disabled={isAiSummaryOperationPending || isIssueUpdatePending}
+                  // Starts again from each saved revision, and never carries a draft to another item.
+                  key={`${issue.teamId}:${issue.id}:${issue.revision}:schedule`}
+                  onSave={saveSchedule}
+                  schedule={issue.schedule}
+                  t={t}
+                />
+              </div>
+            )}
             <div className="workbench-panel-muted p-3 font-normal">
               <WorkItemEffortProgressEditor
                 // Unlike the other forms, it resets to every new revision, including its own saves.

@@ -150,4 +150,5 @@ export const issuesMessages = {
   'issues.page.group.relations': 'Related',
   'issues.page.group.files': 'Files',
   'issues.page.group.classification': 'Classification',
+  'issues.schedule.save': 'Save schedule',
 } as const
