@@ -3,6 +3,8 @@ import {
   type TaskViewScope,
   type WorkItemRelation,
   type WorkItemDependencyEndpoint,
+  type WorkItemScheduleChangePreview,
+  type WorkItemScheduleOperation,
 } from '@mukuroji/contracts'
 import {
   useCallback,
@@ -544,6 +546,27 @@ export function TeamIssuePage() {
     t,
     tasksCacheKey: issuesKey,
   })
+  /**
+   * Confirms a previewed schedule change, then reads again the Workspace lists the Tasks plan shows.
+   *
+   * The Team list scope refreshes only this route's caches, so without this the plan opened from
+   * the back link could show the dates and revisions from before the change and its cascade.
+   *
+   * @param issue - Work Item whose schedule changes.
+   * @param operation - Schedule operation that was previewed.
+   * @param preview - Revision-bound preview the person reviewed.
+   * @returns The confirmed Work Item.
+   */
+  const confirmScheduleChange = async (
+    issue: TeamIssue,
+    operation: WorkItemScheduleOperation,
+    preview: WorkItemScheduleChangePreview,
+  ): Promise<TeamIssue> => {
+    const confirmed = await scheduleMutations.confirmScheduleChange(issue, operation, preview)
+    // The change is saved; a failed re-read only leaves the plan to read again when it opens.
+    await refreshWorkspaceWorkItemLists().catch(() => undefined)
+    return confirmed
+  }
   const currentUserErrorAction = resolveEnterpriseSessionErrorsAction(
     currentUserError,
     [
@@ -990,7 +1013,7 @@ export function TeamIssuePage() {
         ? scheduleMutations.previewScheduleChange
         : undefined}
       onConfirmScheduleChange={hasWritableWorkItemScope && !workItemConfigurationError
-        ? scheduleMutations.confirmScheduleChange
+        ? confirmScheduleChange
         : undefined}
       onRetryIssues={issueError || detailError
         ? () => void Promise.all([mutateIssues(), mutateIssueDetail()]).catch(() => undefined)

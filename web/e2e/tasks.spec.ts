@@ -7286,6 +7286,36 @@ test.describe('authenticated task page', () => {
     expect(requestCounts.issueUpdates).toBe(0)
   })
 
+  test('Issue #866: Work Item ページで日程を変えてタスクに戻ると、計画は一覧を読み直す', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    const requestCounts = getMockRequestCounts(page)
+    let planReadsAfterConfirm = 0
+    let confirmed = false
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url())
+      if (confirmed && request.method() === 'GET' && pathname === '/api/work-items') planReadsAfterConfirm += 1
+    })
+    await page.goto('/teams/core-team/tasks')
+    await expect(page.getByTestId('plan-row').first()).toBeVisible()
+    await openInApp(page, '/teams/core-team/issues?issueId=wireframe')
+
+    const editor = page.getByTestId('team-issue-schedule-editor')
+    await editor.getByLabel('スケジュール種別').selectOption('date-range')
+    await editor.getByLabel('開始日').fill('2026-06-12')
+    await editor.getByLabel('終了日').fill('2026-06-19')
+    await editor.getByRole('button', { name: '日程変更を確認' }).click()
+    confirmed = true
+    await page.getByTestId('team-issue-schedule-preview').getByTestId('team-issue-schedule-confirm').click()
+    await expect.poll(() => requestCounts.scheduleConfirms).toBe(1)
+    await expect(page.getByTestId('team-issue-schedule-preview')).toHaveCount(0)
+
+    // The plan read before the change is not reused, even within the seconds a read is kept.
+    await page.getByTestId('work-item-page-back').click()
+    await expect(page).toHaveURL('/teams/core-team/tasks')
+    await expect.poll(() => planReadsAfterConfirm).toBeGreaterThan(0)
+  })
+
   test('Issue #866: Team の Work Item ページは一覧と詳細の読み込みに失敗したとき再読み込みを出す', async ({ page }) => {
     await setScheduleFixtureClock(page)
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
