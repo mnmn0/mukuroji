@@ -127,6 +127,7 @@ export const issuesMessages = {
   'issues.outline.completeWarningUncounted': 'Open child Work Items could not be checked. Complete this Work Item anyway?',
   'issues.error.loading': 'Failed to load issues',
   'issues.error.detail': 'Failed to load issue details',
+  'issues.error.retry': 'Reload',
   'issues.error.create': 'Failed to create the issue',
   'issues.error.update': 'Failed to update the issue',
   'issues.error.conflict': 'Another member updated this first. Review the latest details and save again.',
@@ -150,5 +151,8 @@ export const issuesMessages = {
   'issues.page.group.relations': 'Related',
   'issues.page.group.files': 'Files',
   'issues.page.group.classification': 'Classification',
-  'issues.schedule.save': 'Save schedule',
+  'issues.schedule.previewLoading': 'Checking the schedule change.',
+  'issues.schedule.saving': 'Changing the schedule.',
+  'issues.schedule.confirm': 'Change to this schedule',
+  'issues.schedule.cancel': 'Cancel',
 } as const

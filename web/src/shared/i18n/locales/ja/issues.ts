@@ -127,6 +127,7 @@ export const issuesMessages = {
   'issues.outline.completeWarningUncounted': '未完了の子 Work Item があるか確認できませんでした。このまま完了にしますか？',
   'issues.error.loading': 'Issue 一覧を取得できませんでした',
   'issues.error.detail': 'Issue 詳細を取得できませんでした',
+  'issues.error.retry': '再読み込み',
   'issues.error.create': 'Issue を作成できませんでした',
   'issues.error.update': 'Issue を更新できませんでした',
   'issues.error.conflict': '別のメンバーが先に更新しました。最新の内容を確認してから、もう一度保存してください。',
@@ -150,5 +151,8 @@ export const issuesMessages = {
   'issues.page.group.relations': '関連',
   'issues.page.group.files': '資料',
   'issues.page.group.classification': '分類',
-  'issues.schedule.save': '日程を保存',
+  'issues.schedule.previewLoading': '日程の変更を確かめています。',
+  'issues.schedule.saving': '日程を変えています。',
+  'issues.schedule.confirm': 'この日程に変える',
+  'issues.schedule.cancel': 'やめる',
 } as const

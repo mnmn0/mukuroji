@@ -1197,6 +1197,9 @@ export function TeamIssuePage() {
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
       issueErrorMessage={issueErrorMessage}
+      onRetryIssues={issueError || detailError
+        ? () => void Promise.all([mutateIssues(), mutateIssueDetail()]).catch(() => undefined)
+        : undefined}
       issueOutline={isOutlineShown
         ? {
             ...(hierarchy

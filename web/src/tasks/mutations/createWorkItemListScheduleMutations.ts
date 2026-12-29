@@ -345,10 +345,10 @@ export function createWorkItemListScheduleMutations({
 /**
  * Returns whether a server conflict invalidates the displayed schedule preview.
  *
- * @param error - Failure raised by the confirmation request.
+ * @param error - Failure raised by the preview or confirmation request.
  * @returns Whether the caches that showed the preview should be revalidated.
  */
-function isSchedulePreviewStaleError(error: unknown): boolean {
+export function isSchedulePreviewStaleError(error: unknown): boolean {
   if (!(error instanceof TeamIssuesApiError)) return false
   return error.code === 'WorkItemRevisionConflict' ||
     error.code === 'WorkItemSchedulePreviewStale' ||
