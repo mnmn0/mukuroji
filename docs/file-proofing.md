@@ -127,7 +127,7 @@ File 作成、version、upload 完了、preview/download access、annotation、d
 
 Delete は metadata を即時非表示にし、file、annotation、approval、reviewer projection に `FILE_RETENTION_DAYS` 後の TTL を設定して、各 S3 key に delete marker を作成する。さらに `file.deleted` audit outbox consumer が tombstone を強整合 read し、immutable object version の deleted tag と従属 metadata TTL を冪等に補完する。S3 tagging または DynamoDB 更新が失敗した record は処理済みにせず stream retry / DLQ へ送るため、API 応答後の同期 cleanup failure も回復できる。
 
-S3 lifecycle は非現行 version を既定 30 日保持してから削除する。delete marker 作成に失敗して `mukuroji-deleted=true` の object が current のまま残った場合は、tagged lifecycle が 1 日後に非現行化し、その後は同じ retention を適用する。正規に完了した live object は通常運用中に期限切れにせず、`pending` の孤立 upload だけを 1 日後に削除する。
+S3 lifecycle は非現行 version を既定 30 日保持してから削除する。delete marker 作成に失敗して `mukuroji-deleted=true` の object が current のまま残った場合は、tagged lifecycle が 1 日後に非現行化し、その後は同じ retention を適用する。正規に完了した live object は通常運用中に期限切れにせず、`pending` の孤立 upload だけを 7 日後に削除する。
 
 ## Validation
 

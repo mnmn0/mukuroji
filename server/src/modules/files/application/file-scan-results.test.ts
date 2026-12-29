@@ -78,6 +78,7 @@ describe('File scan result drain', () => {
           },
         },
         telemetry: {
+          reportSettled: (count: number) => { telemetry.push(`settled:${count}`) },
           reportInvalid: () => { telemetry.push('invalid') },
           reportUnresolved: (reason: string) => { telemetry.push(reason) },
           reportFailure: (error: unknown) => { telemetry.push(error instanceof Error ? error.message : 'failure') },
@@ -97,7 +98,7 @@ describe('File scan result drain', () => {
     expect(await drainFileScanResults(f.dependencies)).toBe(1)
     expect(f.settledVersions).toEqual([`${objectKey}@object-version-1`, `${objectKey}@abandoned-version-3`])
     expect(f.acknowledged).toEqual(['h-0', 'h-1', 'h-2', 'h-3'])
-    expect(f.telemetry).toEqual([])
+    expect(f.telemetry).toEqual(['settled:1'])
   })
   test('keeps a malformed message and a failed verdict queued, and fails the run for the failure', async () => {
     const f = fixture([
@@ -110,7 +111,7 @@ describe('File scan result drain', () => {
     })
     await expect(drainFileScanResults(f.dependencies)).rejects.toThrow('File scan result processing requires attention.')
     expect(f.acknowledged).toEqual(['h-2'])
-    expect(f.telemetry).toEqual(['invalid', 'Tag update was denied.'])
+    expect(f.telemetry).toEqual(['invalid', 'Tag update was denied.', 'settled:1'])
   })
   test('keeps a verdict that cannot be decided yet queued without failing the run', async () => {
     const f = fixture([
@@ -123,7 +124,7 @@ describe('File scan result drain', () => {
     })
     expect(await drainFileScanResults(f.dependencies)).toBe(1)
     expect(f.acknowledged).toEqual(['h-2'])
-    expect(f.telemetry).toEqual(['file-not-found', 'verdict-not-visible'])
+    expect(f.telemetry).toEqual(['file-not-found', 'verdict-not-visible', 'settled:1'])
   })
   test('drains more than one receive and stops on an empty queue', async () => {
     const f = fixture(Array.from({ length: 12 }, (_, index) =>

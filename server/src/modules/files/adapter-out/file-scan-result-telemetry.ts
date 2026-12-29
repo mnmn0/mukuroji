@@ -10,6 +10,14 @@ export function createFileScanResultTelemetry(
   write: (event: string) => void = console.log,
 ): FileScanResultTelemetry {
   return {
+    /**
+     * Logs that the run marked versions, which shows the rule, the queue, and the tag write work.
+     *
+     * @param count - Number of versions marked in the run.
+     */
+    reportSettled(count) {
+      write(JSON.stringify({ event: 'FileScanResultSettled', count }))
+    },
     /** Logs a message that cannot be read. */
     reportInvalid() {
       write(JSON.stringify({ event: 'FileScanResultInvalid' }))

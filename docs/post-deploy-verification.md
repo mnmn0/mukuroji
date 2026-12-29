@@ -133,12 +133,21 @@ unset MUKUROJI_SMOKE_ACCESS_TOKEN
 GuardDuty の検査結果の event は実 AWS でしか出ません。rule と job が実際の event で動くことを、次の手順で確かめます
 （[ADR 0163](adr/0163-settle-upload-tag-on-scan-result-event.md)）。
 
-- [ ] Work Item に file を添付し、画面を再読み込みせずに Work Item を閉じる。3 分後に、file bucket のその object
-      （`workspaces/<workspaceId>/files/<fileId>/<versionId>`）の tag を `aws s3api get-object-tagging` で読み、
-      `GuardDutyMalwareScanStatus=NO_THREATS_FOUND` と `mukuroji-upload=completed` の両方が付いている。
-      `pending` のままなら、`FileScanResultQueue` と `FileScanResultDlq` の message 数、`ScheduledJobsFunctionName` の log group の
-      `file-scan-results` を含む行を見る。queue に残った event があれば、`detail.s3ObjectDetails.objectKey` と `versionId` が
-      object の key、VersionId と同じ文字列かも見る。
+- [ ] Work Item に file を添付し、画面を再読み込みせずに Work Item を閉じる。3 分後に、次の 2 つがそろっている。
+      - file bucket のその object（`workspaces/<workspaceId>/files/<fileId>/<versionId>`）の tag を
+        `aws s3api get-object-tagging` で読むと、`GuardDutyMalwareScanStatus=NO_THREATS_FOUND` と
+        `mukuroji-upload=completed` の両方が付いている。
+      - `ScheduledJobsFunctionName` の log group に、添付した後の時刻の `FileScanResultSettled` の行がある。
+        job がその版の tag を書き換えた印で、rule、queue、job の tag の書き込みが動いたことを示す。
+
+      tag が `completed` でも `FileScanResultSettled` の行がなければ、この項目は済みにしない。検査が upload 完了より先に
+      終わると upload 完了の API が、画面が添付の一覧を読み直すと API が、job より先に書き換えるので、tag だけでは
+      rule と job が動いたか分からない。もう一度添付してやり直す。
+
+      やり直してもそろわないときは、次を見る。`FileScanResultQueue` と `FileScanResultDlq` の message 数。
+      `ScheduledJobsFunctionName` の log group の `FileScanResultInvalid`、`FileScanResultUnresolved`（`reason` を見る）、
+      `file-scan-results`（失敗した job の行）。queue に残った event の `detail.s3ObjectDetails.objectKey` と `versionId` が、
+      object の key、VersionId と同じ文字列か。
 - [ ] `FileScanResultDlq` に message がなく、`FileScanResultDlqAlarm` が `OK`。
 - [ ] 添付の途中で upload を完了させなかった object（presigned URL へ PUT しただけのもの）は、検査が終わっても
       `mukuroji-upload=pending` のまま。
