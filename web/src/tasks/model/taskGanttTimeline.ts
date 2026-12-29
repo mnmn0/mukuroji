@@ -1,7 +1,6 @@
 import {
   DEFAULT_WORKSPACE_CALENDAR_SETTINGS,
   TASK_VIEW_GANTT_SCALES,
-  workspaceFiscalQuarterContaining,
   workspaceWeekContaining,
   type TaskViewGanttScale,
   type WorkspaceCalendarSettings,
@@ -97,6 +96,10 @@ const TASK_GANTT_QUARTER_COLUMN_WIDTH = 72
 /** Most columns a calendar scale renders before falling back to a coarser scale. */
 const MAX_TASK_GANTT_SCALED_COLUMNS = 1_200
 const MILLISECONDS_PER_DAY = 86_400_000
+/** Last date with a four-digit year, where the timeline's columns stop. */
+const LAST_TASK_GANTT_DATE = '9999-12-31'
+/** A `YYYY-MM-DD` date whose year has four digits. */
+const FOUR_DIGIT_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 /** Scales from finest to coarsest, used when a range is too long for the requested scale. */
 const taskGanttCalendarScales: readonly TaskGanttCalendarScale[] = ['day', 'week', 'month', 'quarter']
 
@@ -142,12 +145,13 @@ export function createTaskGanttScaledColumns(
 ): TaskGanttScaledColumns {
   const startIndex = taskGanttCalendarScales.indexOf(scale)
   for (const candidate of taskGanttCalendarScales.slice(startIndex)) {
-    const columns = createCalendarColumns(range, candidate, periods)
-    if (columns.length <= MAX_TASK_GANTT_SCALED_COLUMNS || candidate === 'quarter') {
+    const limit = candidate === 'quarter' ? Number.POSITIVE_INFINITY : MAX_TASK_GANTT_SCALED_COLUMNS
+    const columns = createCalendarColumns(range, candidate, periods, limit)
+    if (columns.length <= limit) {
       return { columns, scale: candidate }
     }
   }
-  return { columns: createCalendarColumns(range, 'quarter', periods), scale: 'quarter' }
+  return { columns: createCalendarColumns(range, 'quarter', periods, Number.POSITIVE_INFINITY), scale: 'quarter' }
 }
 
 /**
@@ -277,23 +281,31 @@ export function resolveTaskGanttProgressVarianceDays(
 }
 
 /**
- * Builds the columns of one calendar scale without a column limit.
+ * Builds the columns of one calendar scale, stopping once they cover the range or pass a limit.
+ *
+ * A unit that ends past year 9999 has no four-digit date, and such a date sorts before every
+ * four-digit one, so the last column ends on 9999-12-31 instead and no column follows it.
  *
  * @param range - Inclusive range the columns must cover.
  * @param scale - Calendar scale of every column.
  * @param periods - Week start day and fiscal year start month.
- * @returns Ordered columns covering the range.
+ * @param limit - Most columns wanted; one more is returned when the range needs more.
+ * @returns Ordered columns covering the range, or `limit + 1` columns when it needs more.
  */
 function createCalendarColumns(
   range: TaskGanttDateRange,
   scale: TaskGanttCalendarScale,
   periods: TaskCalendarPeriods,
+  limit: number,
 ): TaskGanttTimelineColumn[] {
   const columns: TaskGanttTimelineColumn[] = []
   let startDate = startOfCalendarUnit(range.startDate, scale, periods)
   while (startDate <= range.endDate) {
-    const endDate = endOfCalendarUnit(startDate, scale, periods)
+    const unitEndDate = endOfCalendarUnit(startDate, scale, periods)
+    const pastLastDate = !FOUR_DIGIT_DATE_PATTERN.test(unitEndDate)
+    const endDate = pastLastDate ? LAST_TASK_GANTT_DATE : unitEndDate
     columns.push({ endDate, label: formatCalendarColumnLabel(startDate, scale, periods), startDate })
+    if (pastLastDate || endDate >= range.endDate || columns.length > limit) break
     startDate = addTaskGanttDays(endDate, 1)
   }
   return columns
@@ -315,7 +327,7 @@ function startOfCalendarUnit(
   if (scale === 'day') return date
   if (scale === 'week') return workspaceWeekContaining(date, periods.weekStartDay).from
   if (scale === 'quarter') {
-    return workspaceFiscalQuarterContaining(date, periods.fiscalYearStartMonth).range.from
+    return fiscalQuarterContaining(date, periods.fiscalYearStartMonth).from
   }
   return `${date.slice(0, 7)}-01`
 }
@@ -336,7 +348,7 @@ function endOfCalendarUnit(
   if (scale === 'day') return startDate
   if (scale === 'week') return addTaskGanttDays(startDate, 6)
   if (scale === 'quarter') {
-    return workspaceFiscalQuarterContaining(startDate, periods.fiscalYearStartMonth).range.to
+    return fiscalQuarterContaining(startDate, periods.fiscalYearStartMonth).to
   }
   const year = Number(startDate.slice(0, 4))
   const monthIndex = Number(startDate.slice(5, 7)) - 1
@@ -362,8 +374,36 @@ function formatCalendarColumnLabel(
 ): string {
   if (scale === 'day' || scale === 'week') return startDate.slice(5)
   if (scale === 'month') return startDate.slice(0, 7)
-  const { fiscalYear, quarter } = workspaceFiscalQuarterContaining(startDate, periods.fiscalYearStartMonth)
+  const { fiscalYear, quarter } = fiscalQuarterContaining(startDate, periods.fiscalYearStartMonth)
   return periods.fiscalYearStartMonth === 1 ? `${fiscalYear} Q${quarter}` : `FY${fiscalYear} Q${quarter}`
+}
+
+/**
+ * Finds the fiscal quarter containing a date, as `workspaceFiscalQuarterContaining` does, but also
+ * for the last fiscal quarters of year 9999: their end has no four-digit date, so it is given in
+ * the expanded form that `Date` prints, and the caller stops the columns there.
+ *
+ * @param date - Date in `YYYY-MM-DD` form.
+ * @param fiscalYearStartMonth - First month of the fiscal year, from 1 to 12.
+ * @returns The fiscal year, the quarter number from 1 through 4, and the quarter's first and last
+ *   dates.
+ */
+function fiscalQuarterContaining(
+  date: string,
+  fiscalYearStartMonth: number,
+): { fiscalYear: number; quarter: number; from: string; to: string } {
+  const year = Number(date.slice(0, 4))
+  const month = Number(date.slice(5, 7))
+  const fiscalYear = month >= fiscalYearStartMonth ? year : year - 1
+  const quarterIndex = Math.floor(((year - fiscalYear) * 12 + month - fiscalYearStartMonth) / 3)
+  // Month indexes past December roll into the next year, as Date.UTC counts them.
+  const firstMonthIndex = fiscalYearStartMonth - 1 + quarterIndex * 3
+  return {
+    fiscalYear,
+    quarter: quarterIndex + 1,
+    from: formatUtcDate(Date.UTC(fiscalYear, firstMonthIndex, 1)),
+    to: formatUtcDate(Date.UTC(fiscalYear, firstMonthIndex + 3, 0)),
+  }
 }
 
 /**

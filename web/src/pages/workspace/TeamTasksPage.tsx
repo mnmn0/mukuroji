@@ -4,6 +4,7 @@ import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-route
 import { canMutateWorkspaceContent } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
+import { readPlanDisplay, writePlanDisplay, type PlanDisplay } from '../../features/plan/model/planDisplay'
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { createPlanAssigneeOptions, createPlanTaskViewRowsKey, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
@@ -22,6 +23,9 @@ import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDis
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import { WorkspaceAccessApiError } from '../../workspace/api/errors'
 import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
+import { useWorkCalendar } from '../../workspace/queries/useWorkCalendar'
+import { useTeamWorkItemConfigurations } from '../../work-items/queries/useWorkItemConfigurations'
+import { countTaskSchedulePolicyWorkingDays, createWorkspaceTaskScheduleCalendarPolicy } from '../../tasks/model/taskSchedule'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
@@ -186,7 +190,62 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   const [bulkOffered, setBulkOffered] = useState(canEdit)
   if (canEdit && !bulkOffered) setBulkOffered(true)
   const layout = readPlanLayout(searchParams)
-  const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData && layout === 'calendar')
+  // The timeline reads the calendar too: its weeks and quarters start where the Workspace's do, and
+  // the day scale shades the days off.
+  const calendarSettings = useWorkspaceCalendarSettings(workspace.accessToken, workspace.canLoadWorkspaceData)
+  // A Project or Team calendar replaces the Workspace one (ADR 0058); across Teams only the
+  // Workspace one applies.
+  const workCalendar = useWorkCalendar(workspace.accessToken, scope.kind === 'mine' ? undefined : scope.teamId, scope.kind === 'project' ? scope.projectId : undefined, canLoad)
+  const timelineCalendarFailed = Boolean(calendarSettings.error) || (scope.kind !== 'mine' && Boolean(workCalendar.error))
+  // The days off are shaded only from the calendar that applies, once it is read; a stand-in would
+  // shade days that may be working days. While a read of it fails, the calendar held may be out of
+  // date, so nothing is shaded and the timeline offers a reload instead.
+  const workingPolicy = useMemo(
+    () => {
+      if (scope.kind !== 'mine') return workCalendar.error ? undefined : workCalendar.data?.resolvedPolicy
+      return !calendarSettings.error && calendarSettings.settings ? createWorkspaceTaskScheduleCalendarPolicy(calendarSettings.settings) : undefined
+    },
+    [calendarSettings.error, calendarSettings.settings, scope.kind, workCalendar.data?.resolvedPolicy, workCalendar.error],
+  )
+  // Tells whether a date is a working day under the calendar that applies; absent while unknown.
+  const isWorkingDate = useMemo(
+    () => workingPolicy ? (date: string) => countTaskSchedulePolicyWorkingDays(date, date, workingPolicy) > 0 : undefined,
+    [workingPolicy],
+  )
+  const display = readPlanDisplay(taskView.definition)
+  // Across Teams each line counts progress the way its own Team does, so every Team's settings are
+  // read for the progress line; a Team or Project plan uses the settings its views already read.
+  const progressTeamIds = useMemo(
+    () => scope.kind === 'mine' ? [...new Set(plan.rows.map((row) => row.workItem.teamId))].sort() : [],
+    [plan.rows, scope.kind],
+  )
+  const teamConfigurations = useTeamWorkItemConfigurations(workspace.accessToken, 'plan-progress', progressTeamIds, canLoad && display.showsProgressLine)
+  const { configuration: viewConfiguration, configurationReadFailed, retryConfiguration } = taskView
+  const configurationsByTeam = teamConfigurations.data?.configurationsByTeam
+  // A failed re-read may hide a changed progress setting, so a Team or Project plan counts no
+  // progress from the settings held until a retry succeeds, as the viewer's own plan does per Team.
+  const progressConfigurationFor = useCallback(
+    /**
+     * Picks the Team settings that decide how a line's progress is counted.
+     *
+     * @param workItem - Work Item of the line.
+     * @returns The line's own Team settings on the viewer's own plan, the shown Team's settings
+     * otherwise, or null while those settings are unknown or their latest read failed.
+     */
+    (workItem: CanonicalWorkItem) => {
+      if (scope.kind === 'mine') return configurationsByTeam?.[workItem.teamId]?.configuration ?? null
+      return configurationReadFailed ? null : viewConfiguration ?? null
+    },
+    [configurationReadFailed, configurationsByTeam, scope.kind, viewConfiguration],
+  )
+  const progressSettingsFailed = display.showsProgressLine && (scope.kind === 'mine'
+    ? Boolean(teamConfigurations.error) || (teamConfigurations.data?.failedTeamIds.length ?? 0) > 0
+    : configurationReadFailed)
+  /** Reads again the Team settings whose failed read left progress uncounted. */
+  const retryProgressSettings = () => {
+    if (scope.kind === 'mine') void teamConfigurations.mutate()
+    else retryConfiguration()
+  }
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
 
   /** Describes where a Work Item belongs, as "Team · Project". */
@@ -219,7 +278,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   }
 
   return (
-    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workspaceAccess.error, ...dependencies.sessionErrors, ...taskView.sessionErrors]}>
+    <WorkspaceRouteContent sessionErrors={[plan.error, calendarSettings.error, workCalendar.error, teamConfigurations.error, ...(teamConfigurations.data?.errors ?? []), workspaceAccess.error, ...dependencies.sessionErrors, ...taskView.sessionErrors]}>
       <div className="grid gap-3 px-[clamp(16px,3vw,32px)] py-4">
         {layout === 'calendar' && calendarSettings.error ? (
           <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-calendar-settings-error" role="status">
@@ -229,6 +288,29 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
                 : t('plan.calendar.weekStartError')}
             </span>
             <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={calendarSettings.retry} type="button">
+              {t('plan.retry')}
+            </button>
+          </div>
+        ) : null}
+        {layout === 'timeline' && display.scale !== 'auto' && timelineCalendarFailed ? (
+          <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-timeline-calendar-error" role="status">
+            <span>{t('plan.display.calendarError')}</span>
+            <button
+              className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]"
+              onClick={() => {
+                calendarSettings.retry()
+                void workCalendar.mutate()
+              }}
+              type="button"
+            >
+              {t('plan.retry')}
+            </button>
+          </div>
+        ) : null}
+        {layout === 'timeline' && progressSettingsFailed ? (
+          <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-progress-settings-error" role="status">
+            <span>{t('plan.display.progressSettingsError')}</span>
+            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={retryProgressSettings} type="button">
               {t('plan.retry')}
             </button>
           </div>
@@ -283,7 +365,12 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
           layout={layout}
           onLayoutChange={changeLayout}
           {...(projectId === undefined ? { onScopeChange: changeScope } : {})}
-          {...(calendarSettings.settings ? { weekStartDay: calendarSettings.settings.weekStartDay } : {})}
+          {...(calendarSettings.settings ? { weekStartDay: calendarSettings.settings.weekStartDay, fiscalYearStartMonth: calendarSettings.settings.fiscalYearStartMonth } : {})}
+          display={display}
+          // Like the filters, the display waits for the saved views, so a change adds to the view.
+          {...(taskView.editable ? { onDisplayChange: (next: PlanDisplay) => taskView.changeDefinition(writePlanDisplay(taskView.definition, next)) } : {})}
+          {...(isWorkingDate ? { isWorkingDate } : {})}
+          progressConfigurationFor={progressConfigurationFor}
           plan={plan}
           projects={projects}
           scope={scope}
