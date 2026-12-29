@@ -2300,6 +2300,34 @@ test('Issue #866: counts no progress on a Team plan while a re-read of its setti
   await expect(summary).toContainText(counted)
 })
 
+test('Issue #866: counts no progress on a Project plan while a re-read of its Team settings fails, and offers a reload', async ({ page }) => {
+  // A running clock lets a window focus read the settings again once the earlier read has aged.
+  await page.clock.install({ time: new Date('2026-12-03T10:00:00+09:00') })
+  await mockWorkspace(page)
+  await page.goto('/projects/refero/plan?teamId=core-team')
+  await expect(page.getByTestId('plan-row')).toHaveCount(2)
+  await page.getByTestId('plan-display').getByRole('button', { name: '進捗線' }).click()
+  const summary = page.getByRole('region', { name: '進捗線の状況', exact: true })
+  const counted = '今日時点で遅れ 0 件、先行 2 件、予定どおり 0 件'
+  await expect(summary).toContainText(counted)
+
+  // The Project plan reads the progress settings of its Team, so a failed re-read counts nothing.
+  let fails = true
+  await page.route('**/api/teams/core-team/work-item-configuration', (route) => fails
+    ? route.fulfill({ status: 500, json: { message: 'Unavailable' } })
+    : route.fallback())
+  await page.clock.fastForward(15_000)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const notice = page.getByTestId('plan-progress-settings-error')
+  await expect(notice).toBeVisible()
+  await expect(summary).toContainText('今日時点で遅れ 0 件、先行 0 件、予定どおり 0 件')
+
+  fails = false
+  await notice.getByRole('button', { name: '再読み込み' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(summary).toContainText(counted)
+})
+
 test('Issue #866: prints the plan on the timeline fitted to the paper, whatever scale the screen shows', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
   await mockWorkspace(page)
