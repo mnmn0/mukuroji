@@ -42,5 +42,16 @@ export function createFileScanResultTelemetry(
         errorName: error instanceof Error ? error.name : 'UnknownError',
       }))
     },
+    /**
+     * Logs handled messages that could not be removed from the queue, by error name only.
+     *
+     * @param error - The failure; its message is not logged.
+     */
+    reportAcknowledgeFailure(error) {
+      write(JSON.stringify({
+        event: 'FileScanResultAcknowledgeFailed',
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      }))
+    },
   }
 }

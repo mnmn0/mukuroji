@@ -38,6 +38,8 @@ delete marker の下の古い版になり、`FileRetentionDays`（既定 30 日�
   捨てずに queue に残し、次の受信でやり直す。File の row があって版が固定されていない event だけを捨てる。
 - 読めない event、判定の tag がまだ付いていない event、File の row が見つからない event、tag の書き換えに失敗した event は queue に残す。5 回受信した後に DLQ `FileScanResultDlq` へ移り、
   `FileScanResultDlqAlarm` を出す。
+- tag を書き換えた後に queue からの削除に失敗した event も queue に残る。job はその run の残りの event を処理してから失敗で終わる。
+  残った event はもう一度受信され、同じ tag をもう一度書くだけなので結果は変わらない。
 - `ExpireAbandonedUploads` の期限を 1 日から 7 日に延ばす。job が止まったときや event が DLQ に入ったときに、添付が期限切れになる前に
   直して流し直す時間を取るためである。
 - job は runtime control の `automation-schedule` の scope で動かす。IAM の statement は Triage schedule job の managed policy に足す。

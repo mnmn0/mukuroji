@@ -147,7 +147,7 @@ GuardDuty の検査結果の event は実 AWS でしか出ません。rule と j
       この添付の証拠にはならない。もう一度添付してやり直す。
 
       やり直してもそろわないときは、次を見る。`FileScanResultQueue` と `FileScanResultDlq` の message 数。
-      `ScheduledJobsFunctionName` の log group の `FileScanResultInvalid`、`FileScanResultUnresolved`（`reason` を見る）、
+      `ScheduledJobsFunctionName` の log group の `FileScanResultInvalid`、`FileScanResultUnresolved`（`reason` を見る）、`FileScanResultAcknowledgeFailed`、
       `file-scan-results`（失敗した job の行）。queue に残った event の `detail.s3ObjectDetails.objectKey` と `versionId` が、
       object の key、VersionId と同じ文字列か。
 - [ ] `FileScanResultDlq` に message がなく、`FileScanResultDlqAlarm` が `OK`。

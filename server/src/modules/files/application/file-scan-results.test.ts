@@ -58,7 +58,9 @@ describe('File scan result drain', () => {
   function fixture(
     bodies: string[],
     settle: (objectVersionId: string) => Promise<ScannedFileVersionOutcome> = async () => 'settled',
+    acknowledgeFailures = 0,
   ) {
+    let failuresLeft = acknowledgeFailures
     const queued: FileScanResultMessage[] = bodies.map((body, index) => ({ handle: `h-${index}`, body }))
     const acknowledged: string[] = []
     const settledVersions: string[] = []
@@ -68,7 +70,13 @@ describe('File scan result drain', () => {
       dependencies: {
         queue: {
           receive: async (limit: number) => queued.splice(0, limit),
-          acknowledge: async (messages: FileScanResultMessage[]) => { acknowledged.push(...messages.map((message) => message.handle)) },
+          acknowledge: async (messages: FileScanResultMessage[]) => {
+            if (failuresLeft > 0) {
+              failuresLeft -= 1
+              throw new Error('Deletion was throttled.')
+            }
+            acknowledged.push(...messages.map((message) => message.handle))
+          },
         },
         bucketName,
         files: {
@@ -82,6 +90,7 @@ describe('File scan result drain', () => {
           reportInvalid: () => { telemetry.push('invalid') },
           reportUnresolved: (reason: string) => { telemetry.push(reason) },
           reportFailure: (error: unknown) => { telemetry.push(error instanceof Error ? error.message : 'failure') },
+          reportAcknowledgeFailure: (error: unknown) => { telemetry.push(`acknowledge:${error instanceof Error ? error.message : 'failure'}`) },
         },
         now: () => new Date('2026-12-28T00:00:00.000Z'),
       },
@@ -131,5 +140,13 @@ describe('File scan result drain', () => {
       scanResultEvent('NO_THREATS_FOUND', { bucketName, objectKey, versionId: `object-version-${index}` })))
     expect(await drainFileScanResults(f.dependencies)).toBe(12)
     expect(f.acknowledged).toHaveLength(12)
+  })
+  test('goes on to the waiting messages after a failed acknowledgement, then fails the run', async () => {
+    const f = fixture(Array.from({ length: 12 }, (_, index) =>
+      scanResultEvent('NO_THREATS_FOUND', { bucketName, objectKey, versionId: `object-version-${index}` })), undefined, 1)
+    await expect(drainFileScanResults(f.dependencies)).rejects.toThrow('File scan result processing requires attention.')
+    expect(f.settledVersions).toHaveLength(12)
+    expect(f.acknowledged).toEqual(['h-10', 'h-11'])
+    expect(f.telemetry.filter((entry) => entry.startsWith('acknowledge:'))).toEqual(['acknowledge:Deletion was throttled.'])
   })
 })

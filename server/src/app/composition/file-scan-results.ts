@@ -11,14 +11,15 @@ import { createDefaultFileProofingClient } from '../../modules/files/file-proofi
  * @returns A handler that returns the number of versions marked.
  */
 export function createProductionFileScanResultHandler(): () => Promise<number> {
-  const environment = loadServerConfig().environment
+  const config = loadServerConfig()
+  const environment = config.environment
   const queueUrl = environment.FILE_SCAN_RESULT_QUEUE_URL?.trim()
   if (!queueUrl) return async () => 0
   const bucketName = environment.FILE_BUCKET_NAME?.trim()
   if (!bucketName || !environment.FILE_PROOFING_TABLE_NAME?.trim()) {
     throw new Error('File scan result runtime is not configured.')
   }
-  const queue = createSqsFileScanResultQueue(createAwsSdkClient(SQSClient, { region: loadServerConfig().awsRegion }), queueUrl)
+  const queue = createSqsFileScanResultQueue(createAwsSdkClient(SQSClient, { region: config.awsRegion }), queueUrl)
   const files = createDefaultFileProofingClient()
   return () => drainFileScanResults({ queue, bucketName, files, telemetry: createFileScanResultTelemetry(), now: () => new Date() })
 }

@@ -47,6 +47,11 @@ export type FileScanResultTelemetry = {
   reportUnresolved(reason: FileScanResultUnresolvedReason): void
   /** Reports a verdict whose version could not be marked; it stays queued and is tried again. */
   reportFailure(error: unknown): void
+  /**
+   * Reports handled messages that could not be removed from the queue; they are received again,
+   * and marking their versions once more changes nothing.
+   */
+  reportAcknowledgeFailure(error: unknown): void
 }
 
 /** Ports of the scan verdict drain. */
@@ -95,6 +100,8 @@ const RUN_DEADLINE_MS = 30_000
  * messages. A malformed message and a verdict that cannot be decided yet (its File is not found, or
  * its tag is not on the object) are left in the queue, so they are received again and reach the
  * dead-letter queue and its alarm after the last try.
+ * A failed mark or a failed acknowledgement does not stop the run; the run handles the messages
+ * still waiting and then rejects.
  *
  * @param dependencies - Queue, bucket name, marker, telemetry, and clock.
  * @returns Number of versions marked.
@@ -134,7 +141,15 @@ export async function drainFileScanResults(dependencies: FileScanResultDependenc
       }
       handled.push(message)
     }
-    if (handled.length > 0) await dependencies.queue.acknowledge(handled)
+    if (handled.length > 0) {
+      try {
+        await dependencies.queue.acknowledge(handled)
+      } catch (error) {
+        // The versions are marked. The run goes on to the messages still waiting, then fails.
+        dependencies.telemetry.reportAcknowledgeFailure(error)
+        failed = true
+      }
+    }
   }
   if (failed) throw new Error('File scan result processing requires attention.')
   return settled

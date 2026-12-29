@@ -9,11 +9,13 @@ describe('File scan result telemetry', () => {
     telemetry.reportInvalid()
     telemetry.reportUnresolved('file-not-found')
     telemetry.reportFailure(new TypeError('workspaces/workspace-1/files/file-1/version-1 was denied'))
+    telemetry.reportAcknowledgeFailure(new RangeError('receipt handle h-1 was not deleted'))
     expect(lines.map((line) => JSON.parse(line))).toEqual([
       { event: 'FileScanResultSettled', objectVersionId: 'object-version-1' },
       { event: 'FileScanResultInvalid' },
       { event: 'FileScanResultUnresolved', reason: 'file-not-found' },
       { event: 'FileScanResultFailed', errorName: 'TypeError' },
+      { event: 'FileScanResultAcknowledgeFailed', errorName: 'RangeError' },
     ])
   })
 })
