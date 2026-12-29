@@ -49,8 +49,9 @@ export type FileScanResultTelemetry = {
   reportFailure(error: unknown): void
   /**
    * Reports handled messages that could not be removed from the queue. They are received again and
-   * decided again: a marked version is marked once more, and a discarded verdict is discarded again
-   * unless a completed upload has pinned its version since.
+   * decided again: a marked version is marked once more, and a discarded verdict is discarded
+   * again. The one exception is a clean verdict for the file bucket whose version a completed
+   * upload has pinned since; that version is marked.
    */
   reportAcknowledgeFailure(error: unknown): void
 }
