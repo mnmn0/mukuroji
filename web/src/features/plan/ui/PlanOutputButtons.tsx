@@ -1,4 +1,5 @@
 import { useId, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { printTaskView, taskViewPrintPapers, type TaskViewPrintPaper } from '../../../shared/ui/viewPrint'
 import { TaskViewExportButtons } from '../../../tasks/ui/TaskViewExportButtons'
@@ -40,6 +41,11 @@ export type PlanOutputButtonsProps = {
   viewUnsettled?: PlanViewUnsettled
   /** Name of the view the lines come from, for the image title and the table's view column. */
   viewName: string
+  /**
+   * Called with `true` just before the plan is printed and with `false` once the print dialog
+   * closes, so the plan can lay its timeline out for the paper meanwhile.
+   */
+  onPrintingChange?: (printing: boolean) => void
 }
 
 /**
@@ -58,7 +64,7 @@ const imageFormats: readonly TaskGanttImageFormat[] = ['png', 'svg']
  * @param props - Plan lines, timeline, and the print root.
  * @returns The output buttons.
  */
-export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false, viewUnsettled, viewName }: PlanOutputButtonsProps) {
+export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, changing = false, incomplete = false, viewUnsettled, viewName, onPrintingChange }: PlanOutputButtonsProps) {
   const filesHeld = incomplete || viewUnsettled !== undefined
   const [exportingImage, setExportingImage] = useState(false)
   const [imageError, setImageError] = useState<MessageKey>()
@@ -68,12 +74,20 @@ export function PlanOutputButtons({ rows, timeline, today, printRootRef, t, chan
   /**
    * Prints only the plan, zoomed down only when the lines need more than the paper width. The
    * width the lines need is their minimum width, not the width of the screen, as the plan spreads
-   * out to the paper when printed.
+   * out to the paper when printed. The plan is laid out for the paper first, so the width is
+   * measured from that layout.
    */
   const print = (paper: TaskViewPrintPaper) => {
     const root = printRootRef.current
     if (!root || changing || viewUnsettled !== undefined) return
-    printTaskView({ contentWidth: measurePlanPrintWidth(root), paper, root, target: 'plan' })
+    flushSync(() => onPrintingChange?.(true))
+    printTaskView({
+      contentWidth: measurePlanPrintWidth(root),
+      ...(onPrintingChange ? { onAfterPrint: () => onPrintingChange(false) } : {}),
+      paper,
+      root,
+      target: 'plan',
+    })
   }
 
   /** Draws the timeline and starts the image download. */

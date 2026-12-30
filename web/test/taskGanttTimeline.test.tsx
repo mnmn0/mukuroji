@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { workspaceFiscalQuarterContaining } from '@mukuroji/contracts'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { createDefaultDateRangeTaskSchedule } from '../src/tasks/model/taskSchedule'
 import {
@@ -18,6 +19,20 @@ import { taskViewStoryConfigurationsByTeam, taskViewStoryTasks } from '../src/ta
 const t = createTranslator('ja')
 
 describe('task Gantt timeline scales', () => {
+  test('places quarters where the Workspace fiscal quarters are, for every fiscal year start', () => {
+    for (let fiscalYearStartMonth = 1; fiscalYearStartMonth <= 12; fiscalYearStartMonth += 1) {
+      const { columns } = createTaskGanttScaledColumns(
+        { startDate: '2026-01-15', endDate: '2028-12-15' },
+        'quarter',
+        { weekStartDay: 1, fiscalYearStartMonth },
+      )
+      for (const column of columns) {
+        const quarter = workspaceFiscalQuarterContaining(column.startDate, fiscalYearStartMonth)
+        expect({ startDate: column.startDate, endDate: column.endDate }).toEqual({ startDate: quarter.range.from, endDate: quarter.range.to })
+      }
+    }
+  })
+
   afterEach(() => {
     setSystemTime()
   })
