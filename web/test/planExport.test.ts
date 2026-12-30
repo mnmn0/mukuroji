@@ -45,7 +45,8 @@ const parent: PlanRow = {
   planned: { startDate: '2026-12-01', endDate: '2026-12-11' },
   baseline: { startDate: '2026-12-01', endDate: '2026-12-09' },
   baselineEndDelayDays: 2,
-  actual: { startDate: '2026-12-02' },
+  actual: { startDate: '2026-12-02', endDate: '2026-12-05', ongoing: false },
+  completionDelayDays: 3,
   pendingChanges: [{ id: 'change-1', title: 'Slip', type: 'move', date: '2026-12-15' }],
 }
 const child: PlanRow = {
@@ -63,7 +64,7 @@ describe('plan export', () => {
       'WBS', 'Key', 'Task', 'Assignee', 'Start', 'End', 'Baseline start', 'Baseline end', 'Days behind', 'Actual start', 'Actual end', 'Days late', 'Awaiting approval', 'View',
     ])
     expect(table.rows).toEqual([
-      ['1', 'MUK-1', 'Release', 'Aki', '2026-12-01', '2026-12-11', '2026-12-01', '2026-12-09', 2, '2026-12-02', '', '', 'Slip: move to 2026-12-15', 'Open work'],
+      ['1', 'MUK-1', 'Release', 'Aki', '2026-12-01', '2026-12-11', '2026-12-01', '2026-12-09', 2, '2026-12-02', '2026-12-05', 3, 'Slip: move to 2026-12-15', 'Open work'],
       ['1.1', 'MUK-2', 'Ship', '', '2026-12-10', '2026-12-10', '', '', '', '', '', '', '', 'Open work'],
     ])
   })
@@ -72,7 +73,7 @@ describe('plan export', () => {
     const ahead: PlanRow = { ...parent, baselineEndDelayDays: -3, workItem: { ...parent.workItem, title: '-0012' } }
     const file = createTaskViewExportFile(createPlanExportTable([ahead], labels, 'Open work'), 'csv', 'plan', new Date(2026, 11, 3))
     const csv = new TextDecoder().decode(new Uint8Array(await file.blob.arrayBuffer()).slice(3))
-    expect(csv.split('\r\n')[1]).toBe("1,MUK-1,'-0012,Aki,2026-12-01,2026-12-11,2026-12-01,2026-12-09,-3,2026-12-02,,,Slip: move to 2026-12-15,Open work")
+    expect(csv.split('\r\n')[1]).toBe("1,MUK-1,'-0012,Aki,2026-12-01,2026-12-11,2026-12-01,2026-12-09,-3,2026-12-02,2026-12-05,3,Slip: move to 2026-12-15,Open work")
   })
 
   test('draws a short plan with a column per day, the baseline under the bar, and today marked', () => {

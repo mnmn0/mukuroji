@@ -141,6 +141,10 @@ describe('plan rows', () => {
     expect(byId.get('build')?.actual).toEqual({ startDate: '2026-12-09', ongoing: true })
     // A canceled Work Item keeps its start without an end, but its work is not going on.
     expect(byId.get('review')?.actual).toEqual({ startDate: '2026-12-15', ongoing: false })
+    // One moved back before it was finished keeps its start too, without going on to today.
+    const reopened: CanonicalWorkItem = { ...build, actualStartDate: '2026-12-09', statusCategory: 'unstarted' }
+    expect(createPlanRows({ workItems: [reopened], hierarchyByTeam, keepsHierarchy: false })[0]?.actual)
+      .toEqual({ startDate: '2026-12-09', ongoing: false })
     expect(byId.get('build')?.completionDelayDays).toBeUndefined()
     expect(byId.get('loose')?.actual).toBeUndefined()
     expect(resolvePlanWindow(rows)?.startDate).toBe('2026-11-28')
@@ -205,9 +209,10 @@ describe('PlanView', () => {
    * @param withScopeSwitch - Whether the scope switch is shown.
    * @param editable - Whether the schedule can be changed.
    * @param layout - Layout to draw.
+   * @param today - Today as `YYYY-MM-DD`.
    * @returns Static markup.
    */
-  function render(plan: PlanRowsState, withScopeSwitch = true, editable = false, layout: 'timeline' | 'calendar' = 'timeline') {
+  function render(plan: PlanRowsState, withScopeSwitch = true, editable = false, layout: 'timeline' | 'calendar' = 'timeline', today = '2026-12-03') {
     return renderToStaticMarkup(
       <PlanView
         layout={layout}
@@ -221,7 +226,7 @@ describe('PlanView', () => {
         scope={{ kind: 'team', teamId: 'core' }}
         t={t}
         teamId="core"
-        today="2026-12-03"
+        today={today}
         {...(withScopeSwitch ? { onScopeChange: () => undefined } : {})}
       />,
     )
@@ -281,6 +286,23 @@ describe('PlanView', () => {
     expect(html).toContain('実績 12/1–12/8')
     expect(html).toContain('完了: 3 日遅れ')
     expect(html).toContain('実績 12/9〜 進行中')
+  })
+
+  test('runs the actual bar of work in progress on to today', () => {
+    const started = { ...build, actualStartDate: '2026-12-09' }
+    const plan = planState({ rows: createPlanRows({ workItems: [design, started], hierarchyByTeam, keepsHierarchy: true }) })
+    /**
+     * Reads the width of the actual bar drawn for the started line.
+     *
+     * @param today - Today as `YYYY-MM-DD`.
+     * @returns The bar's width in percent of the timeline.
+     */
+    const actualWidth = (today: string) => {
+      const match = /data-testid="plan-bar-actual"[^>]*width:([\d.]+)%|width:([\d.]+)%[^>]*data-testid="plan-bar-actual"/u.exec(render(plan, true, false, 'timeline', today))
+      return Number(match?.[1] ?? match?.[2])
+    }
+    // On its first day the bar covers that day; a week later it reaches today.
+    expect(actualWidth('2026-12-15')).toBeGreaterThan(actualWidth('2026-12-09'))
   })
 
   test('shows the year of a date outside the current year', () => {
