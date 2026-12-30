@@ -1,5 +1,6 @@
 import {
   deriveWorkItemBaselineEndDelayDays,
+  deriveWorkItemScheduleVariance,
   readWorkspaceWorkItemViewerCanEdit,
   type CanonicalWorkItem,
   type ProjectRaidEntry,
@@ -78,6 +79,16 @@ type PlanProjectRef = {
   projectId: string
 }
 
+/** Dates a Work Item was actually worked on. */
+export type PlanActualRange = {
+  /** Day the work started, as `YYYY-MM-DD`. */
+  startDate: string
+  /** Day the work ended, as `YYYY-MM-DD`; absent while it is still in progress or after it was canceled. */
+  endDate?: string
+  /** Whether the work is still going on: it has no end and its status is in progress (`started`). */
+  ongoing: boolean
+}
+
 /** Schedule change of an open change request that is still waiting for a decision. */
 export type PlanPendingChange = {
   /** Project log entry that requests the change. */
@@ -111,6 +122,10 @@ export type PlanRow = {
    * is measured by its actual end, the same number Focus and the Gantt chart show.
    */
   baselineEndDelayDays?: number
+  /** Dates the work was actually done on, once it started. */
+  actual?: PlanActualRange
+  /** Calendar days the actual end is after the planned end; negative when early. */
+  completionDelayDays?: number
   /** Change requests that wait for approval and would change this Work Item's dates. */
   pendingChanges: PlanPendingChange[]
 }
@@ -187,6 +202,8 @@ export function createPlanRows(sources: PlanRowSources): PlanRow[] {
     const baselineEntry = sources.baselineFor?.(workItem)
     const baseline = resolveBaselineRange(baselineEntry)
     const baselineEndDelayDays = baselineEntry ? deriveWorkItemBaselineEndDelayDays(baselineEntry, workItem) : undefined
+    const actual = resolveActualRange(workItem)
+    const { completionDelayDays } = deriveWorkItemScheduleVariance(workItem)
     const parentShown = node?.parentWorkItemId
       ? shown.has(createWorkItemKey(workItem.teamId, node.parentWorkItemId))
       : false
@@ -202,6 +219,8 @@ export function createPlanRows(sources: PlanRowSources): PlanRow[] {
       ...(planned ? { planned } : {}),
       ...(baseline ? { baseline } : {}),
       ...(baselineEndDelayDays === undefined ? {} : { baselineEndDelayDays }),
+      ...(actual ? { actual } : {}),
+      ...(completionDelayDays === undefined ? {} : { completionDelayDays }),
     }
   })
 
@@ -209,15 +228,19 @@ export function createPlanRows(sources: PlanRowSources): PlanRow[] {
 }
 
 /**
- * Finds the dates the plan's timeline must cover, with every bar of every line inside it.
+ * Finds the dates the plan's timeline must cover, with every bar of every line inside it. Work still
+ * going on runs to today, so today is covered too while any line has it.
  *
  * @param rows - Plan lines.
+ * @param today - Today as `YYYY-MM-DD`, the end of the actual bar of work still going on.
  * @returns The covered range, or undefined when no line has a date.
  */
-export function resolvePlanWindow(rows: readonly PlanRow[]): PlanDateRange | undefined {
+export function resolvePlanWindow(rows: readonly PlanRow[], today?: string): PlanDateRange | undefined {
   const dates = rows.flatMap((row) => [
     ...(row.planned ? [row.planned.startDate, row.planned.endDate] : []),
     ...(row.baseline ? [row.baseline.startDate, row.baseline.endDate] : []),
+    ...(row.actual ? [row.actual.startDate, ...(row.actual.endDate ? [row.actual.endDate] : [])] : []),
+    ...(row.actual?.ongoing && today && today > row.actual.startDate ? [today] : []),
     ...row.pendingChanges.flatMap((change) => change.proposed
       ? [change.proposed.startDate, change.proposed.endDate]
       : [change.date]),
@@ -227,6 +250,23 @@ export function resolvePlanWindow(rows: readonly PlanRow[]): PlanDateRange | und
   const startDate = dates[0]
   const endDate = dates[dates.length - 1]
   return startDate && endDate ? { startDate, endDate } : undefined
+}
+
+/**
+ * Reads the dates a Work Item was actually worked on. An end without a start is not drawn, since
+ * the bar would have no left edge.
+ *
+ * @param workItem - Work Item of the line.
+ * @returns The actual range, or undefined before the work started.
+ */
+function resolveActualRange(workItem: CanonicalWorkItem): PlanActualRange | undefined {
+  const { actualStartDate, actualEndDate } = workItem
+  if (!actualStartDate) return undefined
+  if (actualEndDate && actualEndDate >= actualStartDate) return { startDate: actualStartDate, endDate: actualEndDate, ongoing: false }
+  // Only work in progress runs on to today: a canceled Work Item keeps its start but loses its end,
+  // and one moved back to unstarted or backlog keeps its start too.
+  const ongoing = workItem.statusCategory === 'started'
+  return { startDate: actualStartDate, ongoing }
 }
 
 /**

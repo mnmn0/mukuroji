@@ -8,7 +8,7 @@ import {
   resolveTaskScheduleEndDate,
   resolveTaskScheduleStartDate,
 } from '../../../tasks/model/taskSchedule'
-import { addDays, countDaysBetween } from '../model/planRows'
+import { addDays, countDaysBetween, type PlanRow } from '../model/planRows'
 import { planningSnapshotFixture } from '../../../planning/fixtures'
 import { planRowFixtures, planWorkItemFixtures } from '../fixtures'
 import { PlanView } from './PlanView'
@@ -416,5 +416,26 @@ export const TimelineByDay: Story = {
     display: { scale: 'day', isCompact: false, showsProgressLine: false },
     onDisplayChange: fn(),
     isWorkingDate: (date: string) => ![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()),
+  },
+}
+
+/** Lines whose work started or finished, with the actual bar under the plan and the delay at completion. */
+export const ActualDates: Story = {
+  args: {
+    plan: {
+      ...meta.args.plan,
+      rows: planRowFixtures.map((row, index): PlanRow => {
+        const start = row.planned?.startDate
+        if (!start || index > 1) return row
+        return index === 0
+          ? { ...row, actual: { startDate: start, endDate: row.planned?.endDate ?? start, ongoing: false }, completionDelayDays: 2 }
+          : { ...row, actual: { startDate: start, ongoing: true } }
+      }),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getAllByTestId('plan-bar-actual')).toHaveLength(2)
+    await expect(canvas.getByTestId('plan-completion-delay')).toHaveTextContent('2 日遅れ')
   },
 }
