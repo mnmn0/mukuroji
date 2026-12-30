@@ -42,6 +42,12 @@ export type PlanExportLabels = {
   baselineEnd: string
   /** Days behind the baseline column heading. */
   baselineDelay: string
+  /** Actual start column heading. */
+  actualStart: string
+  /** Actual end column heading. */
+  actualEnd: string
+  /** Days the actual end is after the planned end column heading. */
+  completionDelay: string
   /** Changes awaiting approval column heading. */
   pending: string
   /** Text of a move awaiting approval, with `{date}`. */
@@ -54,7 +60,7 @@ export type PlanExportLabels = {
 
 /**
  * Lays the plan's lines out as a table for a CSV or Excel download: one line per Work Item with
- * its WBS number, dates, baseline, and changes awaiting approval. Each line also names the view it
+ * its WBS number, dates, baseline, actual dates, and changes awaiting approval. Each line also names the view it
  * came from, since a table file has no title, so a reader can tell a filtered plan from the whole.
  *
  * @param rows - Plan lines in display order.
@@ -74,6 +80,9 @@ export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExpo
       labels.baselineStart,
       labels.baselineEnd,
       labels.baselineDelay,
+      labels.actualStart,
+      labels.actualEnd,
+      labels.completionDelay,
       labels.pending,
       labels.view,
     ],
@@ -87,6 +96,9 @@ export function createPlanExportTable(rows: readonly PlanRow[], labels: PlanExpo
       row.baseline?.startDate ?? '',
       row.baseline?.endDate ?? '',
       row.baselineEndDelayDays ?? '',
+      row.actual?.startDate ?? '',
+      row.actual?.endDate ?? '',
+      row.completionDelayDays ?? '',
       row.pendingChanges
         .map((change) => `${change.title}: ${(change.type === 'move' ? labels.pendingMove : labels.pendingResize).replace('{date}', change.date)}`)
         .join(' / '),
