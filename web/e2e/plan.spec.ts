@@ -2429,4 +2429,66 @@ test('Issue #866: draws a timeline from today when no line has dates yet, so the
   const research = page.getByTestId('plan-row').filter({ hasText: 'Research the rivals' })
   await expect(research.getByTestId('plan-track')).toBeVisible()
   await expect(research.getByLabel('Research the rivals の日付を置く')).toBeVisible()
+  // The timeline covers the four weeks from today, without the margin added around saved dates.
+  await page.getByTestId('plan-display').getByLabel('表示倍率').selectOption('day')
+  const columns = page.getByTestId('plan-timeline').locator('[data-testid="plan-timeline-column"], [data-testid="plan-today-column"]')
+  await expect(columns).toHaveCount(28)
+  await expect(columns.first()).toHaveAttribute('title', '2026-12-03')
+  await expect(columns.last()).toHaveAttribute('title', '2026-12-30')
+})
+
+test('Issue #866: keeps the date field of a line with no dates inside its line on a narrow screen in one-line view', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await page.setViewportSize({ width: 390, height: 844 })
+  const served = [
+    ...workItems.map((item) => structuredClone(item)),
+    createWorkItem({ id: 'research', key: 'CORE-4', teamId: 'core-team', assignedProjectId: 'refero', title: 'Research the rivals', schedule: createDefaultUnscheduledWorkItemSchedule() }),
+  ]
+  await mockWorkspace(page, served)
+  await mockScheduleChanges(page, served)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-output')).toBeVisible()
+  await page.getByTestId('plan-display').getByRole('button', { name: '1 行表示' }).click()
+
+  const row = page.getByTestId('plan-rows').locator('li').filter({ hasText: 'Research the rivals' })
+  const submit = row.getByTestId('plan-bar-place-submit')
+  await expect(submit).toBeVisible()
+  const rowBox = await row.boundingBox()
+  const fieldBox = await row.getByTestId('plan-bar-place').boundingBox()
+  const submitBox = await submit.boundingBox()
+  expect(rowBox && fieldBox && submitBox).toBeTruthy()
+  if (!rowBox || !fieldBox || !submitBox) return
+  // The field and its button end inside their own line, so the next line's top stays clickable.
+  expect(fieldBox.y + fieldBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height)
+  expect(submitBox.y + submitBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height)
+})
+
+test('Issue #866: keeps the dates typed for lines with no dates while another line is reviewed', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = [
+    ...workItems.map((item) => structuredClone(item)),
+    createWorkItem({ id: 'research', key: 'CORE-4', teamId: 'core-team', assignedProjectId: 'refero', title: 'Research the rivals', schedule: createDefaultUnscheduledWorkItemSchedule() }),
+    createWorkItem({ id: 'interview', key: 'CORE-5', teamId: 'core-team', assignedProjectId: 'refero', title: 'Interview the users', schedule: createDefaultUnscheduledWorkItemSchedule() }),
+  ]
+  await mockWorkspace(page, served)
+  await mockScheduleChanges(page, served)
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-output')).toBeVisible()
+
+  const research = page.getByLabel('Research the rivals の日付を置く')
+  const interview = page.getByLabel('Interview the users の日付を置く')
+  await research.fill('2026-12-08')
+  await interview.fill('2026-12-09')
+  await page.getByTestId('plan-row').filter({ hasText: 'Research the rivals' }).getByTestId('plan-bar-place-submit').click()
+
+  const preview = page.getByTestId('plan-schedule-preview')
+  await expect(preview).toBeVisible()
+  // While one line is reviewed, the other keeps its date but cannot be sent.
+  await expect(interview).toHaveValue('2026-12-09')
+  await expect(interview).toBeDisabled()
+  await preview.getByTestId('plan-schedule-cancel').click()
+  await expect(preview).toHaveCount(0)
+  await expect(research).toHaveValue('2026-12-08')
+  await expect(interview).toHaveValue('2026-12-09')
+  await expect(interview).toBeEnabled()
 })
