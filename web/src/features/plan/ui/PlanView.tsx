@@ -203,7 +203,8 @@ export type PlanViewProps = {
  * On a phone the table columns fold into the line and the timeline becomes a small bar under
  * the title.
  *
- * @param props - Scope, plan lines, and callbacks.
+ * @param props - Scope, plan lines, and callbacks, including `onCreateRange` for creating a Work Item
+ *   over days picked on the calendar.
  * @returns The scope switch, the legend, and the plan lines.
  */
 export function PlanView({
