@@ -463,7 +463,7 @@ export function PlanView({
   const shownViewName = viewName === undefined ? t('plan.views.builtIn') : fillPlanText(t('plan.export.savedView'), { view: viewName })
   const outputViewName = viewChanged ? fillPlanText(t('plan.export.viewChanged'), { view: shownViewName }) : shownViewName
 
-  // Said when no line is shown, with a way back when filters hide them all.
+  /** Said when no line is shown, with a way back when filters hide them all. */
   const emptyNotice = (
     <div className="workbench-panel flex flex-wrap items-center gap-2 px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
       <span>{t(onClearFilters ? 'plan.emptyFiltered' : 'plan.empty')}</span>
