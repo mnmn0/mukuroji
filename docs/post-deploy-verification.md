@@ -51,6 +51,7 @@ MUKUROJI_WEB_URL=https://dxxxx.cloudfront.net bun run deploy:smoke -- --skip-aws
 | --- | --- | --- |
 | `stack` | stack が `CREATE_COMPLETE` か `UPDATE_COMPLETE` | CloudFormation の stack event で原因を見る |
 | `web-root` / `spa-route` | `WebUrl` の `/` と `/login` が `index.html` を返す | `bun run web:deploy` が終わったか、CloudFront Function の書き換えを確認 |
+| `share-route` | token に dot のある共有リンクの path（`/share/project-status/post-deploy.smoke`）が `index.html` を返す。Project Status の共有リンクの token は `<Workspace ID>.<secret>` で dot を含む | CloudFront Function が `/share/` と `/request/` の path を書き換えているか確認 |
 | `cloudfront` | 応答に CloudFront の `Via` / `X-Cache` が付く | `WebUrl` が distribution を指しているか確認 |
 | `web-security-headers` / `api-security-headers` | HSTS、`nosniff`、`DENY`、`no-referrer`、CSP。`/api/*` は `default-src 'none'` | response headers policy が behavior に付いているか確認 |
 | `api-not-rewritten` | 存在しない `/api/*` が `index.html` でなく API の応答になる | `/api/*` の behavior と origin を確認 |
@@ -95,10 +96,12 @@ unset MUKUROJI_SMOKE_ACCESS_TOKEN
 
 ### CloudFront
 
-- [ ] smoke test の `cloudfront`、`web-root`、`spa-route`、`api-not-rewritten`、`*-security-headers`、`web-bucket-private` が `pass`。
+- [ ] smoke test の `cloudfront`、`web-root`、`spa-route`、`share-route`、`api-not-rewritten`、`*-security-headers`、`web-bucket-private` が `pass`。
 - [ ] browser で `WebUrl` を開き、開発者ツールの Console に CSP 違反が出ていない。WebSocket（`RealtimeWebSocketUrl`）と
       file bucket への接続が CSP で止められていない（Document を開く、file を添付する）。
 - [ ] Help 画面の「稼働中の Web build」が deploy した commit と同じ。
+- [ ] Project の進捗レポートで共有リンクを作り、サインインしていない browser で開くとレポートが表示される
+      （link は `/share/project-status/<Workspace ID>.<secret>` で、token に dot がある）。
 
 ### AppConfig の配信（runtime control）
 

@@ -136,6 +136,27 @@ test('rewrites only extensionless routes to the SPA shell', () => {
     .toBe('/manifest.webmanifest');
 });
 
+test('serves the SPA shell for public share and request links whose token has a dot', () => {
+  const code = requireFunctionCode('WebSpaRoutingFunction');
+  const handler = new Function(`${code}; return handler;`)() as (
+    event: { request: { uri: string } },
+  ) => { uri: string };
+  // A Project Status share token is `<base64url Workspace ID>.<43-character secret>`.
+  const projectStatusToken = `d29ya3NwYWNlLTE.${'k'.repeat(43)}`;
+
+  for (const uri of [
+    `/share/project-status/${projectStatusToken}`,
+    '/share/documents/token.with.dots',
+    '/request/token.with.dots',
+    '/%73hare/project-status/token.with.dots',
+  ]) {
+    expect(handler({ request: { uri } }).uri).toBe('/index.html');
+  }
+  // Names that only start like the public prefixes are still files.
+  expect(handler({ request: { uri: '/share.css' } }).uri).toBe('/share.css');
+  expect(handler({ request: { uri: '/requests/form.js' } }).uri).toBe('/requests/form.js');
+});
+
 test('answers 404 for release copies instead of serving them', () => {
   const code = requireFunctionCode('WebSpaRoutingFunction');
   const handler = new Function(`${code}; return handler;`)() as (
