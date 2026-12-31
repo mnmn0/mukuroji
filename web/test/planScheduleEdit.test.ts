@@ -3,12 +3,14 @@ import type { CanonicalWorkItem } from '@mukuroji/contracts'
 import {
   applyPlanBarDraft,
   canResizePlanBar,
+  checkPlanPlaceDate,
+  createPlanPlaceBarOperation,
   createPlanScheduleOperation,
   pixelsToPlanDays,
   widenPlanWindowForEditing,
 } from '../src/features/plan/model/planScheduleEdit'
 import { teamIssueFixtures } from '../src/issues/fixtures'
-import { createDefaultDueDateTaskSchedule } from '../src/tasks/model/taskSchedule'
+import { createDefaultDueDateTaskSchedule, createDefaultUnscheduledTaskSchedule } from '../src/tasks/model/taskSchedule'
 
 const [baseWorkItem] = teamIssueFixtures
 if (!baseWorkItem) throw new Error('Team Work Item fixtures must not be empty.')
@@ -22,6 +24,32 @@ const dueItem: CanonicalWorkItem = { ...baseWorkItem, schedule: due }
 const rangePlanned = { startDate: '2026-12-07', endDate: '2026-12-11' }
 
 describe('plan bar editing', () => {
+  test('gives a line with no dates a one-day bar that keeps its calendar and effort', () => {
+    const unscheduled: CanonicalWorkItem = { ...baseWorkItem, schedule: { ...createDefaultUnscheduledTaskSchedule(), plannedEffortMinutes: 120 } }
+    expect(createPlanPlaceBarOperation(unscheduled, '2026-12-08')).toEqual({
+      type: 'replace',
+      schedule: {
+        calendarPolicy: unscheduled.schedule.calendarPolicy,
+        durationDays: 1,
+        endDate: '2026-12-08',
+        mode: 'date-range',
+        startDate: '2026-12-08',
+        plannedEffortMinutes: 120,
+      },
+    })
+    expect(createPlanPlaceBarOperation(dueItem, '2026-12-08')).toBeUndefined()
+  })
+
+  test('waits for a whole date and names a day off before a first bar is placed', () => {
+    const unscheduled: CanonicalWorkItem = { ...baseWorkItem, schedule: createDefaultUnscheduledTaskSchedule() }
+    // Typing the year digit by digit passes through dates the server does not accept.
+    expect(checkPlanPlaceDate(unscheduled, '0002-12-08')).toEqual({ kind: 'incomplete' })
+    expect(checkPlanPlaceDate(unscheduled, '2026-02-30')).toEqual({ kind: 'incomplete' })
+    expect(checkPlanPlaceDate(unscheduled, '')).toEqual({ kind: 'incomplete' })
+    expect(checkPlanPlaceDate(unscheduled, '2026-12-05')).toEqual({ kind: 'non-working' })
+    expect(checkPlanPlaceDate(unscheduled, '2026-12-08')).toEqual({ kind: 'ready', date: '2026-12-08' })
+  })
+
   test('moves a date range by its start and a deadline by its date', () => {
     expect(createPlanScheduleOperation(rangeItem, rangePlanned, { kind: 'move', days: 3 }))
       .toEqual({ type: 'move', targetDate: '2026-12-10' })
