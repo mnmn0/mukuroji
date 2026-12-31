@@ -244,7 +244,8 @@ export function CreateIssuePanel({
           const dueDate = String(formData.get('dueDate') ?? '').trim()
           const startDate = String(formData.get('startDate') ?? '').trim()
           const calendarMissing: MessageKey = destinationCalendar.error ? 'issues.create.calendarUnavailable' : 'issues.create.calendarLoading'
-          const rangeSchedule: CreateRangeSchedule = rangeCalendar && startDate && !destinationCalendar.data
+          // A calendar kept from an earlier read while the latest one failed may be out of date, so it is not used.
+          const rangeSchedule: CreateRangeSchedule = rangeCalendar && startDate && (!destinationCalendar.data || destinationCalendar.error)
             ? { kind: 'error', message: calendarMissing }
             : readCreateRangeSchedule(startDate, dueDate, destinationCalendar.data?.resolvedPolicy ?? calendarPolicy)
           if (rangeSchedule.kind === 'error') {
