@@ -254,9 +254,13 @@ export function PlanView({
   // A plan of lines with no dates still gets a timeline from today while it can be edited, so each
   // line can be given its first bar.
   const editableWindow = planWindow ?? (scheduleChange && plan.rows.length > 0 ? { startDate: today, endDate: addDays(today, 27) } : undefined)
-  const liveTimeline = editableWindow && scheduleChange ? widenPlanWindowForEditing(editableWindow) : planWindow
+  // Only a window drawn from saved dates is widened for editing; the four weeks from today stay as they are.
+  const liveTimeline = planWindow && scheduleChange ? widenPlanWindowForEditing(planWindow) : editableWindow
   const [draft, setDraft] = useState<{ rowKey: string; revision: number; draft: PlanBarDraft }>()
   const [pending, setPending] = useState<PendingScheduleChange>()
+  // Dates typed for lines with no dates, by scope, line, and revision, so they outlast a review of
+  // another line, and a line given dates and cleared again starts empty.
+  const [placeDates, setPlaceDates] = useState<Readonly<Record<string, string>>>({})
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
   const [frozenTimeline, setFrozenTimeline] = useState<PlanDateRange>()
   const changing = draft !== undefined || pending !== undefined
@@ -713,6 +717,9 @@ export function PlanView({
               const writable = isPlanRowEditable(row)
               // A line with no dates can still get its first bar from a date.
               const editable = Boolean(scheduleChange && (row.planned || row.workItem.schedule.mode === 'unscheduled') && !pending && writable)
+              // The date field of a line with no dates stays while another change is reviewed, only disabled.
+              const placeable = Boolean(scheduleChange && row.workItem.schedule.mode === 'unscheduled' && writable)
+              const placeKey = `${scopeKey}:${rowKey}:${row.workItem.revision}`
               return (
                 // The scope is part of the key, so a drag begun in another scope never carries over.
                 <li className="flex items-stretch border-b border-[var(--workbench-border)] last:border-b-0" key={`${scopeKey}:${rowKey}`}>
@@ -748,10 +755,18 @@ export function PlanView({
                         ...(draft?.rowKey === rowKey && draft.revision === row.workItem.revision ? { draft: draft.draft } : {}),
                         onDraft: (next: PlanBarDraft | undefined) => setDraft(next ? { rowKey, revision: row.workItem.revision, draft: next } : undefined),
                         onCommit: (next: PlanBarDraft) => reviewDraft(row, next),
-                        onPlace: (date: string) => {
-                          const operation = createPlanPlaceBarOperation(row.workItem, date)
-                          if (operation) reviewOperation(row, operation)
-                        },
+                      },
+                    } : {})}
+                    {...(placeable ? {
+                      place: {
+                        value: placeDates[placeKey] ?? '',
+                        onChange: (value: string) => setPlaceDates((current) => ({ ...current, [placeKey]: value })),
+                        ...(editable ? {
+                          onPlace: (date: string) => {
+                            const operation = createPlanPlaceBarOperation(row.workItem, date)
+                            if (operation) reviewOperation(row, operation)
+                          },
+                        } : {}),
                       },
                     } : {})}
                   />
@@ -858,8 +873,16 @@ type PlanBarEdit = {
   onDraft: (draft: PlanBarDraft | undefined) => void
   /** Finishes a change and asks for its review. */
   onCommit: (draft: PlanBarDraft) => void
-  /** Gives a line with no dates a one-day bar on a date and asks for its review. */
-  onPlace: (date: string) => void
+}
+
+/** The date field that gives a line with no dates its first bar. */
+type PlanPlaceEdit = {
+  /** Date typed so far, kept by the plan so it outlasts a review of another line. */
+  value: string
+  /** Keeps the date as it is typed. */
+  onChange: (value: string) => void
+  /** Gives the line a one-day bar on a date and asks for its review; absent while another change is reviewed. */
+  onPlace?: (date: string) => void
 }
 
 /** Where a reviewed schedule change is; see {@link PendingScheduleChange.status}. */
@@ -1029,6 +1052,8 @@ type PlanLineProps = {
   onOpen: () => void
   /** Bar editing of the line, when its schedule can be changed. */
   edit?: PlanBarEdit
+  /** Date field of a line with no dates, when it can be given one. */
+  place?: PlanPlaceEdit
   /** Marks a line the viewer may only read, as the list reported it. */
   readOnly?: boolean
   /** Dependency signals of the Work Item, when the dependency graph is read. */
@@ -1049,7 +1074,7 @@ type PlanLineProps = {
  * @param props - Line, timeline range, and callbacks.
  * @returns The WBS number, title, assignee, dates, and the timeline bars.
  */
-function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = false, dependencySummary, compact = false, nonWorkingDates = [], progressPoint, t }: PlanLineProps) {
+function PlanLine({ row, timeline, context, today, onOpen, edit, place, readOnly = false, dependencySummary, compact = false, nonWorkingDates = [], progressPoint, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
   // While a bar is being changed, the dates follow it, even past the edge of the timeline.
@@ -1127,6 +1152,7 @@ function PlanLine({ row, timeline, context, today, onOpen, edit, readOnly = fals
         // A line that turns read-only draws its bars afresh, so a drag begun before stops with it.
         <PlanTrack
           {...(edit ? { edit } : {})}
+          {...(place ? { place } : {})}
           key={readOnly ? 'read-only' : 'editable'}
           nonWorkingDates={nonWorkingDates}
           onOpen={onOpen}
@@ -1169,6 +1195,8 @@ type PlanTrackProps = {
   onOpen: () => void
   /** Bar editing, when the schedule can be changed. */
   edit?: PlanBarEdit
+  /** Date field of a line with no dates, when it can be given one. */
+  place?: PlanPlaceEdit
   /** Non-working days to shade. */
   nonWorkingDates: readonly string[]
   /** Where the line's point of the progress line sits, in percent of the timeline, when it is drawn. */
@@ -1188,7 +1216,7 @@ type PlanTrackProps = {
  * @param props - Line, timeline range, and editing callbacks.
  * @returns The timeline cell of the line.
  */
-function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progressPoint, t }: PlanTrackProps) {
+function PlanTrack({ row, timeline, today, onOpen, edit, place, nonWorkingDates, progressPoint, t }: PlanTrackProps) {
   const todayInWindow = today >= timeline.startDate && today <= timeline.endDate
   const trackRef = useRef<HTMLSpanElement>(null)
   const gesture = useRef<PlanBarGesture>(undefined)
@@ -1207,6 +1235,7 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
   }
   const shown = row.planned && edit?.draft ? applyPlanBarDraft(row.workItem, row.planned, edit.draft) : row.planned
   const resizable = canResizePlanBar(row.workItem)
+  const placing = !shown && place !== undefined && row.workItem.schedule.mode === 'unscheduled'
 
   /** Starts dragging the bar, or its end. */
   const startDrag = (event: PointerEvent<HTMLElement>, kind: PlanBarEditKind) => {
@@ -1280,7 +1309,8 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
         <span className="sr-only">{t('plan.baselineRange').replace('{range}', formatRange(row.baseline, today))}</span>
       ) : null}
       <span
-        className="relative block h-7 max-[980px]:h-4"
+        // On a narrow screen the date field sits in the line's flow, so the track grows to hold it.
+        className={`relative block h-7 ${placing ? 'max-[980px]:h-auto max-[980px]:min-h-4' : 'max-[980px]:h-4'}`}
         data-plan-progress={progressPoint === undefined ? undefined : String(progressPoint)}
         data-testid="plan-track"
         ref={trackRef}
@@ -1336,9 +1366,9 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
               />
             ) : null}
           </button>
-        ) : !shown && edit && row.workItem.schedule.mode === 'unscheduled' ? (
+        ) : placing && place ? (
           // A line with no dates gets its first bar from a date, then it moves like any other.
-          <PlanPlaceBar onPlace={edit.onPlace} t={t} workItem={row.workItem} />
+          <PlanPlaceBar place={place} t={t} workItem={row.workItem} />
         ) : shown ? (
           <span
             aria-hidden="true"
@@ -1373,8 +1403,8 @@ function PlanTrack({ row, timeline, today, onOpen, edit, nonWorkingDates, progre
 type PlanPlaceBarProps = {
   /** Work Item with no dates. */
   workItem: CanonicalWorkItem
-  /** Asks to review a one-day bar on a date. */
-  onPlace: (date: string) => void
+  /** Date typed so far and the callbacks that keep it and review the bar. */
+  place: PlanPlaceEdit
   /** Translation function. */
   t: PlanTranslator
 }
@@ -1387,12 +1417,11 @@ type PlanPlaceBarProps = {
  * @param props - Work Item and the callback that reviews the bar.
  * @returns The date field and its button.
  */
-function PlanPlaceBar({ workItem, onPlace, t }: PlanPlaceBarProps) {
-  const [value, setValue] = useState('')
+function PlanPlaceBar({ workItem, place: { value, onChange, onPlace }, t }: PlanPlaceBarProps) {
   const check = checkPlanPlaceDate(workItem, value)
-  /** Reviews the bar when the typed date can carry it. */
+  /** Reviews the bar when the typed date can carry it and no other change is being reviewed. */
   const place = () => {
-    if (check.kind === 'ready') onPlace(check.date)
+    if (check.kind === 'ready' && onPlace) onPlace(check.date)
   }
   return (
     <span
@@ -1406,7 +1435,8 @@ function PlanPlaceBar({ workItem, onPlace, t }: PlanPlaceBarProps) {
         className="min-h-[32px] rounded border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-1 text-xs text-[var(--workbench-text)]"
         data-plan-edit-target={`${workItem.teamId}:${workItem.id}`}
         data-testid="plan-bar-place"
-        onChange={(event) => setValue(event.currentTarget.value)}
+        disabled={!onPlace}
+        onChange={(event) => onChange(event.currentTarget.value)}
         onKeyDown={(event) => {
           if (event.key !== 'Enter') return
           event.preventDefault()
@@ -1418,7 +1448,7 @@ function PlanPlaceBar({ workItem, onPlace, t }: PlanPlaceBarProps) {
       <button
         className="min-h-[32px] rounded px-2 font-semibold text-[var(--workbench-text)] disabled:opacity-50"
         data-testid="plan-bar-place-submit"
-        disabled={check.kind !== 'ready'}
+        disabled={check.kind !== 'ready' || !onPlace}
         onClick={place}
         type="button"
       >
