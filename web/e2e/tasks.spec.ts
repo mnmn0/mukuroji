@@ -8911,6 +8911,63 @@ test.describe('authenticated task page', () => {
     expect(createdSchedules).toHaveLength(0)
   })
 
+  test('Issue #866: 作成フォームは稼働日カレンダーを読み直している間、前に読めたカレンダーで期間を送らない', async ({ page }) => {
+    // The clock runs here, so the calendar's read can outlast SWR's dedupe window.
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let calendarReads = 0
+    let releaseHeldRead: (() => void) | undefined
+    const heldRead = new Promise<void>((resolve) => {
+      releaseHeldRead = resolve
+    })
+    await page.route((url) => url.pathname.endsWith('/work-calendar'), async (route) => {
+      calendarReads += 1
+      // The Project's second read waits until the test lets it answer.
+      if (calendarReads >= 2 && route.request().url().includes('refero')) await heldRead
+      await fulfillWeekdayWorkCalendar(route)
+    })
+    const createdSchedules: unknown[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        const body: unknown = route.request().postDataJSON()
+        createdSchedules.push(typeof body === 'object' && body !== null && 'schedule' in body ? body.schedule : undefined)
+      }
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues?create=1&projectId=refero&startDate=2026-06-08&dueDate=2026-06-12')
+    const form = page.getByTestId('create-issue-form')
+    const project = form.locator('select[name="assignedProjectId"]')
+    await expect(project).toHaveValue('refero')
+    await expect.poll(() => calendarReads).toBe(1)
+
+    // Choosing another Project and coming back reads the Project's calendar again, and that read is held.
+    const otherProject = await project.locator('option').evaluateAll((options) => options
+      .map((option) => option instanceof HTMLOptionElement ? option.value : '')
+      .find((value) => value !== '' && value !== 'refero'))
+    expect(otherProject).toBeTruthy()
+    if (!otherProject) return
+    await project.selectOption(otherProject)
+    await page.clock.fastForward(31_000)
+    await project.selectOption('refero')
+    await expect.poll(() => calendarReads).toBeGreaterThanOrEqual(3)
+
+    await form.locator('input[name="title"]').fill('読み直し中は送らない Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    const submit = form.getByRole('button', { name: 'Issue を作成', exact: true })
+    await submit.click()
+    await expect(form.getByTestId('create-issue-schedule-error')).toContainText('稼働日カレンダーを読み込んでいます')
+    expect(createdSchedules).toHaveLength(0)
+
+    // Once the read answers, the same form sends the range.
+    releaseHeldRead?.()
+    await expect(async () => {
+      // Pressed again only while nothing was sent, so a single Work Item is created.
+      if (createdSchedules.length === 0) await submit.click()
+      expect(createdSchedules).toHaveLength(1)
+    }).toPass()
+    await expect(form.getByTestId('create-issue-schedule-error')).toHaveCount(0)
+  })
+
   test('Issue #866: 作成フォームは URL の日付が実在しない日なら初期値に使わない', async ({ page }) => {
     await setScheduleFixtureClock(page)
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
