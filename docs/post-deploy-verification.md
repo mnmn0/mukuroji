@@ -128,6 +128,32 @@ unset MUKUROJI_SMOKE_ACCESS_TOKEN
 - [ ] owner の token で `GET /api/workspace/calendar-settings` の `nationalHolidayDates` に今年の祝日が入っている。
       Gantt で祝日が網掛けされる。
 
+### 添付の検査結果（ADR 0163）
+
+GuardDuty の検査結果の event は実 AWS でしか出ません。rule と job が実際の event で動くことを、次の手順で確かめます
+（[ADR 0163](adr/0163-settle-upload-tag-on-scan-result-event.md)）。
+
+- [ ] Work Item に file を添付し、画面を再読み込みせずに Work Item を閉じる。3 分後に、次の 2 つがそろっている。
+      - file bucket のその object（`workspaces/<workspaceId>/files/<fileId>/<versionId>`）の tag を
+        `aws s3api get-object-tagging` で読むと、`GuardDutyMalwareScanStatus=NO_THREATS_FOUND` と
+        `mukuroji-upload=completed` の両方が付いている。応答の `VersionId` を控える。
+      - `ScheduledJobsFunctionName` の log group に、`objectVersionId` が控えた `VersionId` と同じ
+        `FileScanResultSettled` の行がある。job はこの行を、tag を書き換えた版 1 つごとに出す。その版の event が
+        rule と queue を通り、job が tag を書き込んだことを示す。
+
+      tag が `completed` でも、その `VersionId` の `FileScanResultSettled` の行がなければ、この項目は済みにしない。
+      検査が upload 完了より先に終わると upload 完了の API が、画面が添付の一覧を読み直すと API が、job より先に
+      書き換えるので、tag だけでは rule と job が動いたか分からない。ほかの添付の `FileScanResultSettled` の行も、
+      この添付の証拠にはならない。もう一度添付してやり直す。
+
+      やり直してもそろわないときは、次を見る。`FileScanResultQueue` と `FileScanResultDlq` の message 数。
+      `ScheduledJobsFunctionName` の log group の `FileScanResultInvalid`、`FileScanResultUnresolved`（`reason` を見る）、`FileScanResultAcknowledgeFailed`、
+      `file-scan-results`（失敗した job の行）。queue に残った event の `detail.s3ObjectDetails.objectKey` と `versionId` が、
+      object の key、VersionId と同じ文字列か。
+- [ ] `FileScanResultDlq` に message がなく、`FileScanResultDlqAlarm` が `OK`。
+- [ ] 添付の途中で upload を完了させなかった object（presigned URL へ PUT しただけのもの）は、検査が終わっても
+      `mukuroji-upload=pending` のまま。
+
 ### SES の招待メール（#635）
 
 既定では Cognito が自分で送ります（1 日 50 通、送信元 `no-reply@verificationemail.com`）。手順は

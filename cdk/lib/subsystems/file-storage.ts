@@ -142,7 +142,9 @@ export function buildFileStorage(
         id: 'AbortIncompleteUploads',
       },
       {
-        expiration: cdk.Duration.days(1),
+        // A week, so a scan verdict stuck in the dead-letter queue can be replayed before its
+        // attachment expires (ADR 0163).
+        expiration: cdk.Duration.days(7),
         id: 'ExpireAbandonedUploads',
         tagFilters: { 'mukuroji-upload': 'pending' },
       },

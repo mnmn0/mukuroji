@@ -64,6 +64,7 @@ import {
 } from '../../infrastructure/aws/dynamodb-client'
 import { FILE_UPLOAD_MAX_SIZE_BYTES } from '../file-upload-policy'
 import { PLANNING_STORAGE_SCHEMA_VERSION } from '../planning'
+import type { ScannedFileVersionOutcome } from './application/file-scan-results'
 import { isMissingFileObjectVersionError } from './file-object-errors'
 import {
   isInlineImageFileContentType,
@@ -808,6 +809,18 @@ export interface FileProofingClient {
     actor: FileProofingActor,
     fileId: string,
   ): Promise<FileProofingFileLookup | undefined>
+  /**
+   * Takes one clean object version out of the abandoned-upload lifecycle, when a completed upload
+   * references it.
+   *
+   * @param objectKey - Object key named by the scan verdict.
+   * @param objectVersionId - Immutable object version named by the scan verdict.
+   * @returns `settled` when a completed upload references the version and it was marked,
+   * `unreferenced` when the File exists without such a reference, `file-not-found` when no File
+   * was found for a File body key, and `verdict-not-visible` when the object version does not
+   * carry the clean verdict tag yet.
+   */
+  settleScannedVersion(objectKey: string, objectVersionId: string): Promise<ScannedFileVersionOutcome>
   /** 新規 file upload session を作成します。 */
   createUpload(
     scope: FileProofingScope,
@@ -1434,6 +1447,67 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
     }
   }
 
+  /**
+   * Takes one clean object version out of the abandoned-upload lifecycle, when a completed upload
+   * references it.
+   *
+   * An upload that was never completed has no pinned object version, so its object keeps the
+   * pending tag and expires. The File is located through an eventually consistent index, so a
+   * File that is not found is reported apart from one that does not reference the version; the
+   * caller tries that verdict again. It also tries again a verdict whose tag is not on the object
+   * yet.
+   *
+   * @param objectKey - Object key named by the scan verdict.
+   * @param objectVersionId - Immutable object version named by the scan verdict.
+   * @returns `settled` when a completed upload references the version and it was marked,
+   * `unreferenced` when the File exists without such a reference, `file-not-found` when no File
+   * was found for a File body key, and `verdict-not-visible` when the object version does not
+   * carry the clean verdict tag yet.
+   */
+  async settleScannedVersion(objectKey: string, objectVersionId: string): Promise<ScannedFileVersionOutcome> {
+    await this.ensureReady()
+    const fileId = readFileIdFromObjectKey(objectKey)
+    if (!fileId) {
+      return 'unreferenced'
+    }
+    // Read before the File row. Upload completion reads the tag after it pins the version, so a
+    // version found unpinned below, with its tag already visible here, is marked by that read.
+    if (await this.objectClient.getScanStatus(objectKey, objectVersionId) !== 'available') {
+      return 'verdict-not-visible'
+    }
+    let found = false
+    let exclusiveStartKey: Record<string, unknown> | undefined
+    do {
+      // Annotations and approvals of the File share this index partition, so the File row can sit
+      // on a later page.
+      const response = await this.documentClient.send(new QueryCommand({
+        TableName: this.tableName,
+        IndexName: FILE_ID_INDEX_NAME,
+        KeyConditionExpression: '#fileId = :fileId',
+        ExpressionAttributeNames: { '#fileId': 'fileId' },
+        ExpressionAttributeValues: { ':fileId': fileId },
+        ExclusiveStartKey: exclusiveStartKey,
+      }))
+      for (const located of (response.Items ?? []).filter(isStoredFileItem)) {
+        // The index lags the table, and upload completion may have pinned this version a moment ago.
+        const file = await this.getFile(located.scopeKey, located.fileId, false)
+        if (!file) {
+          continue
+        }
+        found = true
+        const referenced = file.versions.some((version) =>
+          version.objectKey === objectKey && version.objectVersionId === objectVersionId
+        )
+        if (referenced) {
+          await this.objectClient.markCompleted(objectKey, objectVersionId)
+          return 'settled'
+        }
+      }
+      exclusiveStartKey = response.LastEvaluatedKey
+    } while (exclusiveStartKey)
+    return found ? 'unreferenced' : 'file-not-found'
+  }
+
   /** 新規 file upload session を作成します。 */
   async createUpload(
     scope: FileProofingScope,
@@ -1630,7 +1704,12 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
       action: 'upload-completed',
       metadata: createFileAuditMetadata(scope, actor, fileId, versionId),
     }, promotesReplacement ? 0 : undefined)
-    if (verified.scanStatus !== 'available') {
+    // The scan-result job settles only a version this write has pinned, so a verdict that landed
+    // between the read above and this write is read here instead.
+    const scanStatus = verified.scanStatus === 'available'
+      ? verified.scanStatus
+      : await this.objectClient.getScanStatus(version.objectKey, verified.objectVersionId)
+    if (scanStatus !== 'available') {
       return { file: toFileAttachment(staged, actor), version: toFileVersion(stagedVersion) }
     }
 
@@ -4004,6 +4083,24 @@ function createFileObjectKey(
     encodeURIComponent(fileId),
     encodeURIComponent(versionId),
   ].join('/')
+}
+
+/**
+ * Reads the File ID from a File body object key, with or without the legacy file name suffix.
+ *
+ * @param objectKey - Object key in the file bucket.
+ * @returns The File ID, or undefined for a key that is not a File body.
+ */
+function readFileIdFromObjectKey(objectKey: string): string | undefined {
+  const [root, , area, fileId] = objectKey.split('/')
+  if (root !== 'workspaces' || area !== 'files' || !fileId) {
+    return undefined
+  }
+  try {
+    return decodeURIComponent(fileId)
+  } catch {
+    return undefined
+  }
 }
 
 /** Stored file を API response へ変換します。 */

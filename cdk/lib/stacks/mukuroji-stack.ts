@@ -58,6 +58,7 @@ import { defineSlackNotificationJob } from '../subsystems/workers/slack-notifica
 import { defineCalendarTimeOffRefreshJob } from '../subsystems/workers/calendar-time-off';
 import { defineEmailNotificationJob } from '../subsystems/workers/email-notifications';
 import { defineEmailFeedback } from '../subsystems/workers/email-feedback';
+import { defineFileScanResults } from '../subsystems/workers/file-scan-results';
 import { definePushNotificationJob } from '../subsystems/workers/push-notifications';
 import { buildTenantOperationWorker } from '../subsystems/workers/tenant-operation';
 import { defineTriageScheduleJob } from '../subsystems/workers/triage';
@@ -364,6 +365,7 @@ export class MukurojiStack extends cdk.Stack {
       })
       : undefined;
     const emailFeedback = defineEmailFeedback(this, { dataStores, parameters });
+    const fileScanResults = defineFileScanResults(this, { fileStorage });
     // The order matches server/src/handlers/scheduled-jobs-handler.ts.
     const scheduledJobs = buildScheduledJobsWorker(this, {
       lambdaBuildPaths,
@@ -378,6 +380,7 @@ export class MukurojiStack extends cdk.Stack {
         }),
         definePushNotificationJob(this, { dataStores, parameters, webOrigin: webDistribution.webOrigin }),
         emailFeedback.job,
+        fileScanResults.job,
         defineAnalyticsScheduleJob({ dataStores, parameters }),
         defineNotificationScheduleJob({ dataStores, parameters, softwareFactoryEnabled }),
         defineCycleScheduleJob({ dataStores, parameters }),

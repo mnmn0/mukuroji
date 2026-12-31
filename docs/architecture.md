@@ -153,6 +153,7 @@ AuditEventsTable の stream が outbox を兼ねます。業務 table の更新�
 | ConnectorSyncQueue（任意） | ConnectorSyncFunction | audit の投影、Connector の定期 poll |
 | GitHubSyncQueue（任意） | GitHubSyncFunction | API（GitHub App の webhook、repository の link）、GitHubReconcileFunction（[ADR 0079](adr/0079-github-app-pull-request-review-inbox.md)） |
 | Tenant*ExecutionQueue ×6（任意） | テナント操作の各 capability Lambda | TenantOperationFunction |
+| FileScanResultQueue | ScheduledJobsFunction の file-scan-results | EventBridge の rule（GuardDuty の検査結果のうち file bucket の clean な判定、[ADR 0163](adr/0163-settle-upload-tag-on-scan-result-event.md)） |
 
 リクエストへのメール返信は queue を通さず、Provider / SES adapter が署名付き envelope で RequestEmailIngestionFunction
 （`request-intake-email-handler.ts`）を非同期 invoke し、失敗は RequestEmailIngestionDlq に送ります（[`request-intake.md`](request-intake.md)）。
@@ -171,6 +172,7 @@ EventBridge が毎分 ScheduledJobsFunction（`scheduled-jobs-handler.ts`）を�
 | agent-run-triage | 1分 | 失敗・停滞した Agent Run を Triage に起票 |
 | slack-notifications | 1分 | Slack 通知の配信 |
 | email-notifications | 1分 | メール通知の配信（[ADR 0005](adr/0005-notification-email-ses-transport.md)） |
+| file-scan-results | 1分 | 検査結果が clean になった添付の upload tag を確定（[ADR 0163](adr/0163-settle-upload-tag-on-scan-result-event.md)） |
 | analytics-schedule | 5分 | レポートの定期配信 |
 | inbox-digest | 15分 | アップデートの日次・週次ダイジェストを受信箱へ配信（`INBOX_DIGEST_WORKER_ENABLED` が `true` のときだけ、[ADR 0066](adr/0066-inbox-digest-scheduled-job.md)） |
 | notification-schedule | 60分 | 近況の督促、期限通知、顧客データの保持 |

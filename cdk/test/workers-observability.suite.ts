@@ -2051,7 +2051,7 @@ test('hourly schedule emits deterministic events and surfaces bounded scan failu
     },
     MaximumRetryAttempts: 0,
   });
-  template.resourceCountIs('AWS::SQS::Queue', 30);
+  template.resourceCountIs('AWS::SQS::Queue', 32);
   template.hasResourceProperties('AWS::SQS::Queue', {
     MessageRetentionPeriod: 1209600,
     SqsManagedSseEnabled: true,
@@ -3360,6 +3360,51 @@ test('Web Push notifications drain their own queue and read only the VAPID priva
     Namespace: 'Mukuroji/Notifications', MetricName: 'OldestDueAgeSeconds',
     Dimensions: [{ Name: 'Channel', Value: 'Push' }],
     Threshold: 900, EvaluationPeriods: 3, DatapointsToAlarm: 3,
+  });
+});
+
+test('Clean scan verdicts of the file bucket reach the upload tag job through EventBridge and SQS', () => {
+  const template = synthesizedTemplate;
+  template.hasResourceProperties('AWS::Events::Rule', {
+    EventPattern: {
+      source: ['aws.guardduty'], 'detail-type': ['GuardDuty Malware Protection Object Scan Result'],
+      detail: {
+        s3ObjectDetails: { bucketName: [{ Ref: Match.stringLikeRegexp('^FileBucket') }] },
+        scanResultDetails: { scanResultStatus: ['NO_THREATS_FOUND'] },
+      },
+    },
+    Targets: [Match.objectLike({ Arn: { 'Fn::GetAtt': [Match.stringLikeRegexp('^FileScanResultQueue'), 'Arn'] } })],
+  });
+  template.hasResourceProperties('AWS::SQS::Queue', {
+    SqsManagedSseEnabled: true,
+    VisibilityTimeout: 300,
+    RedrivePolicy: { deadLetterTargetArn: { 'Fn::GetAtt': [Match.stringLikeRegexp('^FileScanResultDlq'), 'Arn'] }, maxReceiveCount: 5 },
+  });
+  template.hasResourceProperties('AWS::CloudWatch::Alarm', {
+    AlarmDescription: Match.stringLikeRegexp('clean scan verdict could not be handled'),
+    Dimensions: [{ Name: 'QueueName', Value: { 'Fn::GetAtt': [Match.stringLikeRegexp('^FileScanResultDlq'), 'QueueName'] } }],
+  });
+  // The job reads the queue and the File row, and rewrites only the upload tag to `completed`.
+  // Its statements share the Triage schedule job's managed policy.
+  const { statements } = findScheduledJobPolicy(template, 'TriageSchedule');
+  const queueStatement = statements.find((statement) => JSON.stringify(statement.Resource).includes('FileScanResultQueue'));
+  expect(queueStatement?.Action).toEqual(['sqs:DeleteMessage', 'sqs:ReceiveMessage']);
+  const indexStatement = statements.find((statement) => JSON.stringify(statement.Resource).includes('/index/FileIdIndex'));
+  expect(indexStatement?.Action).toBe('dynamodb:Query');
+  const tagStatement = statements.find((statement) => statement.Action === 's3:PutObjectVersionTagging');
+  expect(tagStatement?.Condition).toEqual({
+    'ForAllValues:StringEquals': {
+      's3:RequestObjectTagKeys': ['GuardDutyMalwareScanStatus', 'mukuroji-deleted', 'mukuroji-upload'],
+    },
+    StringEquals: { 's3:RequestObjectTag/mukuroji-upload': 'completed' },
+  });
+  template.hasResourceProperties('AWS::Lambda::Function', {
+    Description: SCHEDULED_JOBS_FUNCTION_DESCRIPTION,
+    Environment: { Variables: Match.objectLike({
+      FILE_SCAN_RESULT_QUEUE_URL: { Ref: Match.stringLikeRegexp('^FileScanResultQueue') },
+      FILE_BUCKET_NAME: { Ref: Match.stringLikeRegexp('^FileBucket') },
+      FILE_PROOFING_TABLE_NAME: { Ref: Match.stringLikeRegexp('^FileProofingTable') },
+    }) },
   });
 });
 

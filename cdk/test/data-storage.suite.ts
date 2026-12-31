@@ -732,7 +732,7 @@ test('file bucket is private durable and scoped for direct browser transfers', (
           Status: 'Enabled',
         }),
         Match.objectLike({
-          ExpirationInDays: 1,
+          ExpirationInDays: 7,
           Id: 'ExpireAbandonedUploads',
           Status: 'Enabled',
           TagFilters: [{

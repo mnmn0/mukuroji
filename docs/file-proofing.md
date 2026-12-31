@@ -11,8 +11,9 @@
 - object key は `workspaces/<workspaceId>/files/<fileId>/<versionId>` とし、request から S3 key を受け取らない。file 名は key に含めず DynamoDB と download 時の `Content-Disposition` だけに持たせ、長い日本語名でも S3 の key 上限 (1,024 byte) を超えないようにする。以前の version は末尾に encode 済み file 名を持つ key のまま読み書きする。
 - upload session は file 名・MIME type から形式を決め、byte 数を検証し、最大 2 GiB に制限する。形式は `contracts/src/file-types.ts` の catalog の 1 つで、file 名の最後の拡張子で決め、拡張子がないときだけ MIME で決める。最後の拡張子か MIME が実行形式・script・HTML・SVG などの危険な形式なら、Workspace の設定に関わらず `415 FileTypeNotAllowed`（`reason: dangerous`）にする。catalog にない形式は `unrecognized`、Workspace が止めている形式は `not-allowed` で、body の `allowedFileTypes` に Workspace が受け付ける形式の id を返す。保存する `contentType` と S3 の署名に使う MIME は catalog の正規の MIME にする。Workspace の設定は tenant profile の `fileTypes`（既定との差分）で、保存済み version の整合性検査は Workspace の設定ではなく catalog 全体で行う（ADR 0094）。`Content-Type`、`Content-Length`、`If-None-Match: *`、upload tag を署名対象にし、同じ論理 version の上書きを拒否する。object size は完了 API でも再検証する。
 - GuardDuty Malware Protection が `GuardDutyMalwareScanStatus=NO_THREATS_FOUND` を付与するまで、API は access URL を発行せず、bucket policy も browser など API/GuardDuty 以外の principal による object read を拒否する。API execution role の例外は upload metadata と scan tag の検証に使い、access URL は clean と判定した immutable S3 VersionId にだけ固定する。`THREATS_FOUND` は `blocked`、scan failure/unsupported は `failed` として扱う。パスワード付きの圧縮ファイルなど scan できない形式は `failed` になり、画面は「スキャンできません」と、パスワードを外すか別の形式で添付し直す案内を出す。
-- Upload object は最初に `mukuroji-upload=pending` を持ち、clean scan を確認した API だけが `completed` へ更新する。未使用 URL や delete 後に再利用された旧 PUT URL が作った孤立 current object は 1 日後に lifecycle で失効する。
-- Upload 完了は immutable S3 VersionId と `scanning` repair state を DynamoDB に先に確定し、その後に clean tag を保持した `completed` 更新と `available` 反映を行う。後半が一時失敗しても次回 read で同じ VersionId を再検証できる。
+- Upload object は最初に `mukuroji-upload=pending` を持ち、clean scan を確認した API と scheduled job `file-scan-results` だけが `completed` へ更新する。未使用 URL や delete 後に再利用された旧 PUT URL が作った孤立 current object は 7 日後に lifecycle で失効する。
+- GuardDuty の検査結果の event のうち、file bucket の `NO_THREATS_FOUND` を EventBridge の rule が SQS queue `FileScanResultQueue` に入れ、毎分の `file-scan-results` が読む。upload 完了で固定した S3 VersionId と event の版が同じときだけ `completed` へ更新するので、誰も添付を開かなくても、添付済みの版は失効しない。完了していない upload の版は `pending` のまま失効する。判定の tag がまだ object に付いていない event と、File の row がまだ見つからない event（`FileIdIndex` は結果整合）は、捨てずに queue に残してやり直す。読めない event と更新に失敗した event も queue に残り、5 回で DLQ `FileScanResultDlq` に移って `FileScanResultDlqAlarm` を出す（[ADR 0163](adr/0163-settle-upload-tag-on-scan-result-event.md)）。
+- Upload 完了は immutable S3 VersionId と `scanning` repair state を DynamoDB に先に確定し、その後に scan 結果を読み直して、clean tag を保持した `completed` 更新と `available` 反映を行う。確定の前に届いた検査結果の event は job が捨てるので、確定の後に読み直す。後半が一時失敗しても次回 read で同じ VersionId を再検証できる。
 - Delete 確定後は各 immutable S3 VersionId に `mukuroji-deleted=true` を設定し、bucket policy が API や署名済み URL を含む全 principal の read を拒否する。GuardDuty と upload 完了 tag は上書きせず保持する。
 - Guest は read-only とし、manager が upload 時に `guestAccess=true` を明示した file だけ参照できる。署名 URL、S3 key、authorization header は audit metadata に保存しない。
 
@@ -126,7 +127,7 @@ File 作成、version、upload 完了、preview/download access、annotation、d
 
 Delete は metadata を即時非表示にし、file、annotation、approval、reviewer projection に `FILE_RETENTION_DAYS` 後の TTL を設定して、各 S3 key に delete marker を作成する。さらに `file.deleted` audit outbox consumer が tombstone を強整合 read し、immutable object version の deleted tag と従属 metadata TTL を冪等に補完する。S3 tagging または DynamoDB 更新が失敗した record は処理済みにせず stream retry / DLQ へ送るため、API 応答後の同期 cleanup failure も回復できる。
 
-S3 lifecycle は非現行 version を既定 30 日保持してから削除する。delete marker 作成に失敗して `mukuroji-deleted=true` の object が current のまま残った場合は、tagged lifecycle が 1 日後に非現行化し、その後は同じ retention を適用する。正規に完了した live object は通常運用中に期限切れにせず、`pending` の孤立 upload だけを 1 日後に削除する。
+S3 lifecycle は非現行 version を既定 30 日保持してから削除する。delete marker 作成に失敗して `mukuroji-deleted=true` の object が current のまま残った場合は、tagged lifecycle が 1 日後に非現行化し、その後は同じ retention を適用する。正規に完了した live object は通常運用中に期限切れにせず、`pending` の孤立 upload だけを 7 日後に削除する。
 
 ## Validation
 
