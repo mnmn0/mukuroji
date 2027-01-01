@@ -7313,6 +7313,31 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('work-item-triage-sources').getByRole('link')).toHaveAttribute('href', /triage-linked/u)
   })
 
+  test('Issue #866: 概要のない種別の Work Item のページにも、受付から作った元を出す', async ({ page }) => {
+    const triagedIssue = createStoredTeamIssue({
+      id: 'triaged-issue',
+      sourceTriageEntryId: 'triage-origin',
+      title: '受付から作った Work Item',
+    })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamIssuesByTeam: { 'core-team': [triagedIssue] },
+      teamWorkItemConfigurations: {
+        'core-team': {
+          ...teamWorkItemConfigurationFixture,
+          workItemTypes: [{
+            ...DEFAULT_WORK_ITEM_TYPE,
+            detailSections: DEFAULT_WORK_ITEM_TYPE.detailSections.filter((section) => section !== 'overview'),
+          }],
+        },
+      },
+    })
+    await page.route(/.*\/teams\/core-team\/work-items\/triaged-issue\/triage-sources(?:\?.*)?$/u, (route) =>
+      route.fulfill({ json: { entries: [] } }))
+    await page.goto('/teams/core-team/issues?issueId=triaged-issue')
+
+    await expect(page.getByTestId('work-item-triage-source')).toHaveAttribute('href', /triage-origin/u)
+  })
+
   test('Issue #866: 後から結んだ受付の最初の読み込みに失敗しても、欄の中で読み直せる', async ({ page }) => {
     const triagedIssue = createStoredTeamIssue({ id: 'triaged-issue', title: '受付を結んだ Work Item' })
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {

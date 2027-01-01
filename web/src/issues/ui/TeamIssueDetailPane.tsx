@@ -1843,7 +1843,8 @@ function IssueDetailContent({
             {renderContributors()}
           </fieldset>
           {hasOverviewSection ? renderCustomerImpact() : null}
-          {hasOverviewSection ? renderTriageProvenance() : null}
+          {/* Where the Work Item came from stays traceable even for types without an overview. */}
+          {renderTriageProvenance()}
         </>
       ),
     }]
