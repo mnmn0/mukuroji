@@ -7924,6 +7924,25 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('work-item-page-list-error')).toBeVisible()
   })
 
+  test('Issue #866: 担当者の候補が読めなかった作成フォームは、わけを出してその場で読み直せる', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let membersFail = true
+    await page.route(/.*\/api\/projects\/[^/]+\/members(?:\?.*)?$/u, async (route) => {
+      if (!membersFail || route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?create=1')
+
+    // The assignee is required, so the form says why there is no one to choose and reads them again.
+    const form = page.getByTestId('create-issue-form')
+    const alert = form.getByTestId('create-issue-assignees-error')
+    await expect(alert).toContainText('担当者候補を取得できませんでした')
+    membersFail = false
+    await alert.getByTestId('create-issue-assignees-retry').click()
+    await expect(alert).toHaveCount(0)
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+  })
+
   test('Issue #866: Work Item の設定が読めなかったページは、その場で読み直して作成できるようになる', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     let configurationFails = true

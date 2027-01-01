@@ -193,6 +193,8 @@ export function TeamIssueScreen({
   softwareFactoryEnabled = true,
   accessToken,
   assigneeOptions = [],
+  assigneeOptionsErrorMessage,
+  onRetryAssigneeOptions,
   artifacts,
   bulkWorkspaceId,
   canCreateUnassignedIssue = true,
@@ -1751,6 +1753,8 @@ export function TeamIssueScreen({
       // A Team switch starts a new form, so text typed for one Team is never kept for another.
       key={`create-issue-${createEditorGeneration}-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}-${JSON.stringify(createOpenedValues ?? {})}`}
       assigneeOptions={assigneeOptions}
+      assigneeLoadErrorMessage={assigneeOptionsErrorMessage}
+      onRetryAssignees={onRetryAssigneeOptions}
       calendarPolicy={workingCalendar}
       canCreateUnassignedIssue={canCreateUnassignedIssue}
       configuration={configuration}

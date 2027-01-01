@@ -280,6 +280,10 @@ export type TeamIssueScreenProps = {
    * タスク担当者として選択できる project member 一覧です。
    */
   assigneeOptions?: ProjectMember[]
+  /** Message shown in the create form while the assignee candidates could not be read. */
+  assigneeOptionsErrorMessage?: string
+  /** Reads the assignee candidates again after their read failed. */
+  onRetryAssigneeOptions?: () => void
   /**
    * ログインユーザーのアバター頭文字です。
    */

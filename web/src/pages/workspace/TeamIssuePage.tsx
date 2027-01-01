@@ -480,12 +480,19 @@ export function TeamIssuePage() {
     : isSelectedIssueGone
       ? issues.filter((issue) => issue.id !== resolvedSelectedIssueId)
       : issues
-  const { data: assigneeOptionsResult, error: assigneeOptionsError } = useActiveProjectMembers(
+  const {
+    data: assigneeOptionsResult,
+    error: assigneeOptionsError,
+    mutate: mutateAssigneeOptions,
+  } = useActiveProjectMembers(
     accessToken,
     activeTeam?.projects.map((project) => project.id) ?? [],
     Boolean(activeTeam),
   )
   const assigneeOptions = assigneeOptionsResult?.members ?? emptyMembers
+  // A failed read of any Project's members leaves the required assignee choice short, so the form says so.
+  const hasAssigneeOptionsError = Boolean(assigneeOptionsError) ||
+    (assigneeOptionsResult?.errors.length ?? 0) > 0
   const userInitial =
     (user?.attributes.name ?? user?.attributes.email ?? user?.username ?? 'J')
       .trim()
@@ -1292,6 +1299,10 @@ export function TeamIssuePage() {
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
       issueErrorMessage={issueErrorMessage}
+      assigneeOptionsErrorMessage={hasAssigneeOptionsError ? t('tasks.create.assigneeLoadError') : undefined}
+      onRetryAssigneeOptions={hasAssigneeOptionsError
+        ? () => void mutateAssigneeOptions().catch(() => undefined)
+        : undefined}
       onRetryConfiguration={workItemConfigurationError
         ? () => void mutateWorkItemConfiguration().catch(() => undefined)
         : undefined}

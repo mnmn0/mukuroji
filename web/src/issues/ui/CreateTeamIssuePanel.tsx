@@ -61,6 +61,7 @@ import {
  * @returns The create panel.
  */
 export function CreateIssuePanel({
+  assigneeLoadErrorMessage,
   assigneeOptions,
   calendarPolicy,
   canCreateUnassignedIssue,
@@ -75,6 +76,7 @@ export function CreateIssuePanel({
   onApplyTemplate,
   onCancel,
   onDraftDirtyChange,
+  onRetryAssignees,
   onRetryTemplates,
   onSubmit,
   projects,
@@ -86,6 +88,8 @@ export function CreateIssuePanel({
   workflowStatusId,
   workspaceMembers,
 }: {
+  /** Message shown when the assignee candidates could not be read, so the required choice is explained. */
+  assigneeLoadErrorMessage?: string
   assigneeOptions: ProjectMember[]
   /** Workspace working calendar the new Work Item keeps; the default policy is used when omitted. */
   calendarPolicy?: WorkItemScheduleCalendarPolicy
@@ -134,6 +138,8 @@ export function CreateIssuePanel({
   t: (key: MessageKey) => string
   /** Whether the Work Item templates could not be loaded. */
   templateLoadFailed?: boolean
+  /** Reads the assignee candidates again after their read failed. */
+  onRetryAssignees?: () => void
   /** Loads the Work Item templates again after a failed load. */
   onRetryTemplates?: () => void
   /** Enabled Work Item templates of the Team. */
@@ -463,6 +469,22 @@ export function CreateIssuePanel({
                 </option>
               ))}
             </select>
+            {/* The assignee is required, so a failed read of the candidates says so and offers the read again. */}
+            {assigneeLoadErrorMessage ? (
+              <span className="flex flex-wrap items-center gap-2 font-normal text-fg-red-700" data-testid="create-issue-assignees-error" role="alert">
+                {assigneeLoadErrorMessage}
+                {onRetryAssignees ? (
+                  <button
+                    className="workbench-button-secondary min-h-[36px] px-3"
+                    data-testid="create-issue-assignees-retry"
+                    onClick={onRetryAssignees}
+                    type="button"
+                  >
+                    {t('issues.error.retry')}
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
           </label>
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('issues.create.startDate')}
