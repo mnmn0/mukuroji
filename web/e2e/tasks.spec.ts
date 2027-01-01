@@ -12047,6 +12047,43 @@ test.describe('authenticated task page', () => {
     })
   })
 
+  test('Issue #866: 日程のない Work Item を複製すると、日付を入れなければ期限なしのまま作る', async ({ page }) => {
+    const unscheduledIssue = createStoredTeamIssue({
+      assignedProjectId: 'refero',
+      dueDate: undefined,
+      id: 'unscheduled-project-issue',
+      schedule: {
+        calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+        mode: 'unscheduled',
+      },
+      title: '日程のない Work Item',
+    })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamIssuesByTeam: { 'core-team': [unscheduledIssue] },
+    })
+    /** Schedules sent by the create requests, oldest first. */
+    const createdSchedules: unknown[] = []
+    await page.route(/\/api\/teams\/core-team\/issues$/u, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      const body: unknown = route.request().postDataJSON()
+      createdSchedules.push(typeof body === 'object' && body !== null && 'schedule' in body ? body.schedule : undefined)
+      return route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=unscheduled-project-issue')
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    // The copy starts without a deadline, as its source has none.
+    await expect(form.locator('input[name="dueDate"]')).toHaveValue('')
+
+    await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
+    await form.getByRole('button', { name: 'Issue を作成' }).click()
+    await expect.poll(() => createdSchedules.length).toBe(1)
+    expect(createdSchedules[0]).toEqual({
+      calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+      mode: 'unscheduled',
+    })
+  })
+
   test('Issue #866: 複製の日付を変えても、元の見積もりとマイルストーンの種類は残す', async ({ page }) => {
     const milestoneIssue = createStoredTeamIssue({
       assignedProjectId: 'refero',
