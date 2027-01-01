@@ -1,7 +1,7 @@
 # 0158. coding agent の使用量を OTel GenAI Semantic Conventions の traces でも受け取る
 
 - 状態: 提案
-- 日付: 2026-12-21（2026-12-31 に AI 費用の上限との関係を決めた）
+- 日付: 2026-12-21（2027-01-01 に AI 費用の上限との関係を決めた）
 - 関連: Issue #974, PR #967, [ADR 0061](0061-agent-token-usage-over-otlp.md),
   [ADR 0117](0117-agent-run-time-breakdown-and-peer-comparison.md),
   [ADR 0118](0118-agent-telemetry-analytics-store.md), [ADR 0149](0149-work-item-agent-cost-limit.md)
@@ -54,7 +54,7 @@ GenAI Semantic Conventions の中心は span で、操作（`gen_ai.operation.na
 - **runtime**：span の resource（`service.name` など）から runtime を決めない。Run の runtime は MCP の設定から
   記録したままとする。
 - **AI 費用の上限（ADR 0149）との関係**：費用が不明の request は上限の計算に足さない。上限を設定した Work Item でも、
-  費用を送らない runtime の Run は今どおり始められる（2026-12-31 に Shinji が決めた）。その Run には上限が効かないので、
+  費用を送らない runtime の Run は今どおり始められる（2027-01-01 に Shinji が決めた）。その Run には上限が効かないので、
   Work Item の費用の表示と上限の欄に「費用が分からない Run がある」と出し、manager が気づけるようにする。
 - **受ける形式**：GenAI 規約の traces だけを受ける。規約には logs の event（`gen_ai.client.inference.operation.details`
   など）もあるが、会話の中身を載せる用途が中心で、使用量の扱いが版によって変わるため読まない。
