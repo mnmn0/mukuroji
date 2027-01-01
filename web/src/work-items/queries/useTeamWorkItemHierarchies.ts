@@ -1,4 +1,5 @@
-import useSWR from 'swr'
+import { useCallback } from 'react'
+import useSWR, { useSWRConfig } from 'swr'
 import { loadTeamWorkItemHierarchies } from './teamWorkItemHierarchies'
 
 // Reading several whole Team trees is heavy, so focusing the window does not re-read them.
@@ -36,6 +37,22 @@ export function createTeamWorkItemHierarchiesKey(
 }
 
 /**
+ * Tells whether a cache key holds hierarchies read with a token that include one Team, whichever
+ * other Teams were read with it.
+ *
+ * @param key - Any SWR cache key.
+ * @param accessToken - Access token the entry was read with.
+ * @param teamId - Team whose hierarchy the entry must include.
+ * @returns Whether the key is such an entry.
+ */
+export function isTeamWorkItemHierarchiesKeyFor(key: unknown, accessToken: string, teamId: string): boolean {
+  return Array.isArray(key) &&
+    key[0] === 'team-work-item-hierarchies' &&
+    key[1] === accessToken &&
+    key.slice(2).includes(teamId)
+}
+
+/**
  * Reads the hierarchies of every Team a cross-Team view shows.
  *
  * @param accessToken - Access token for the Work Item API.
@@ -54,4 +71,22 @@ export function useTeamWorkItemHierarchies(
     ([, token, ...currentTeamIds]) => loadTeamWorkItemHierarchies(currentTeamIds, token),
     hierarchiesQueryConfig,
   )
+}
+
+/**
+ * Returns a function that reads the hierarchies of several Teams again into their own cache entry,
+ * whether or not a screen still shows them, so a screen opened again within the deduplication
+ * window does not show a tree from before a change.
+ *
+ * @returns Reads the Teams' hierarchies again and settles once the entry holds them.
+ */
+export function useTeamWorkItemHierarchiesRefresh() {
+  const { mutate } = useSWRConfig()
+  return useCallback(async (accessToken: string, teamIds: Iterable<string>) => {
+    const key = createTeamWorkItemHierarchiesKey(accessToken, teamIds)
+    if (!key) return
+    const [, token, ...currentTeamIds] = key
+    // The read replaces the entry when it lands, so a screen still showing it never goes blank.
+    await mutate(key, loadTeamWorkItemHierarchies(currentTeamIds, token), { revalidate: false })
+  }, [mutate])
 }

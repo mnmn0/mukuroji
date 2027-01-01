@@ -142,6 +142,25 @@ export const Editable: Story = {
   },
 }
 
+const moveInHierarchy = fn(async () => true)
+
+/** Lines that move in the WBS with Alt+Shift and the arrow keys, with the last outcome read out. */
+export const HierarchyMove: Story = {
+  args: {
+    hierarchyMove: { move: moveInHierarchy, pending: false, message: '「一覧の実装」を移動しました。' },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('plan-hierarchy-move-hint')).toBeVisible()
+    await expect(canvas.getByTestId('plan-hierarchy-move-status')).toHaveTextContent('「一覧の実装」を移動しました。')
+    const [line] = canvas.getAllByTestId('plan-row-open')
+    if (!line) throw new Error('Expected a plan line.')
+    line.focus()
+    await userEvent.keyboard('{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}')
+    await expect(moveInHierarchy).toHaveBeenCalledWith(expect.anything(), 'indent')
+  },
+}
+
 const [firstPlanWorkItem] = planWorkItemFixtures
 if (!firstPlanWorkItem) throw new Error('Plan Work Item fixtures must not be empty.')
 

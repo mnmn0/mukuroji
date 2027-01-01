@@ -98,3 +98,39 @@ export function applyConfirmedSchedulesToPlanningSnapshot(
 function createWorkItemScheduleKey(teamId: string, workItemId: string): string {
   return JSON.stringify([teamId, workItemId])
 }
+
+/**
+ * Requires a GET projection to include every schedule revision committed by confirmation.
+ *
+ * @param currentItems - Items returned by one authoritative read endpoint.
+ * @param confirmedSchedules - Committed items expected to be visible in that endpoint.
+ * @param source - Human-readable endpoint name included in the diagnostic error.
+ * @returns Nothing after every confirmed revision has been observed.
+ */
+export function assertConfirmedScheduleRevisionsObserved(
+  currentItems: readonly { id: string; revision: number; teamId: string }[],
+  confirmedSchedules: readonly ConfirmedWorkItemSchedule[],
+  source: string,
+): void {
+  const currentRevisions = new Map(currentItems.map((item) => [
+    createConfirmedScheduleKey(item.teamId, item.id),
+    item.revision,
+  ]))
+  const hasEveryConfirmedRevision = confirmedSchedules.every((item) =>
+    (currentRevisions.get(createConfirmedScheduleKey(item.teamId, item.id)) ?? -1) >= item.revision
+  )
+  if (!hasEveryConfirmedRevision) {
+    throw new Error(`${source} has not observed the confirmed schedule revisions yet.`)
+  }
+}
+
+/**
+ * Creates an unambiguous key for one Team-qualified Work Item.
+ *
+ * @param teamId - Owning Team.
+ * @param workItemId - Team-local Work Item identifier.
+ * @returns The key.
+ */
+function createConfirmedScheduleKey(teamId: string, workItemId: string): string {
+  return JSON.stringify([teamId, workItemId])
+}

@@ -151,6 +151,21 @@ export type PlanRowsState = {
   annotationsLoading: boolean
   /** Reads the Work Items and their annotations again; settles once the reads are done. */
   retry: () => Promise<void>
+  /**
+   * Whole hierarchy of a Team the plan shows, with the revision it was read at, so a line can be
+   * moved in it; undefined while it is unread or could not be read.
+   */
+  hierarchyFor?: (teamId: string) => PlanTeamHierarchy | undefined
+}
+
+/** One Team's hierarchy as the plan read it. */
+export type PlanTeamHierarchy = {
+  /** Every node of the Team in outline order, including Work Items the plan hides. */
+  nodes: readonly TeamWorkItemHierarchyNode[]
+  /** Relation graph revision the nodes were read at. */
+  graphRevision: number
+  /** Teams whose hierarchies were read together with this one; they name its cache entry. */
+  readTeamIds: readonly string[]
 }
 
 /** Inputs of {@link createPlanRows}, all of them already filtered to what the viewer may read. */

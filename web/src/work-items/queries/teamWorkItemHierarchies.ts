@@ -7,6 +7,8 @@ export type TeamWorkItemHierarchies = {
   nodesByTeam: ReadonlyMap<string, readonly TeamWorkItemHierarchyNode[]>
   /** Why each Team that could not be read failed, by Team ID. */
   errorsByTeam: ReadonlyMap<string, unknown>
+  /** Relation graph revision each read hierarchy was taken at, by Team ID; a move names it. */
+  graphRevisionByTeam: ReadonlyMap<string, number>
 }
 
 /**
@@ -28,11 +30,15 @@ export async function loadTeamWorkItemHierarchies(
   )
   const nodesByTeam = new Map<string, readonly TeamWorkItemHierarchyNode[]>()
   const errorsByTeam = new Map<string, unknown>()
+  const graphRevisionByTeam = new Map<string, number>()
   results.forEach((result, index) => {
     const teamId = teamIds[index]
     if (teamId === undefined) return
-    if (result.status === 'fulfilled') nodesByTeam.set(teamId, result.value.nodes)
+    if (result.status === 'fulfilled') {
+      nodesByTeam.set(teamId, result.value.nodes)
+      graphRevisionByTeam.set(teamId, result.value.graphRevision)
+    }
     else errorsByTeam.set(teamId, result.reason)
   })
-  return { nodesByTeam, errorsByTeam }
+  return { nodesByTeam, errorsByTeam, graphRevisionByTeam }
 }

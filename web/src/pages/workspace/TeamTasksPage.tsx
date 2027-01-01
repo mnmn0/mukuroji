@@ -8,8 +8,10 @@ import { readPlanDisplay, writePlanDisplay, type PlanDisplay } from '../../featu
 import { planWeekdayKeys, readPlanLayout, writePlanLayout, type PlanLayout } from '../../features/plan/model/planCalendar'
 import { createPlanScopeKey, readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
 import { createPlanAssigneeOptions, createPlanTaskViewRowsKey, removePlanTaskViewParams, resolvePlanTaskViewTarget } from '../../features/plan/model/planTaskView'
+import { useRestoredWorkItemCacheRefresh } from '../../issues/mutations/useRestoredWorkItemCacheRefresh'
 import { usePlanDependencies } from '../../features/plan/mutations/usePlanDependencies'
 import { usePlanBulkEdit } from '../../features/plan/mutations/usePlanBulkEdit'
+import { usePlanHierarchyMove } from '../../features/plan/mutations/usePlanHierarchyMove'
 import { usePlanTaskView } from '../../features/plan/mutations/usePlanTaskView'
 import { usePlanScheduleChange } from '../../features/plan/mutations/usePlanScheduleChange'
 import { usePlanRows } from '../../features/plan/queries/usePlanRows'
@@ -27,6 +29,13 @@ import { useWorkCalendar } from '../../workspace/queries/useWorkCalendar'
 import { useTeamWorkItemConfigurations } from '../../work-items/queries/useWorkItemConfigurations'
 import { countTaskSchedulePolicyWorkingDays, createWorkspaceTaskScheduleCalendarPolicy } from '../../tasks/model/taskSchedule'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
+import { readWorkItemArchiveFailureMessageKey } from '../../bulk-operations/model/workItemArchive'
+import { applyWorkItemArchive } from '../../bulk-operations/mutations/workItemArchive'
+import type { TeamIssue } from '../../issues/api/workItems'
+import { useArchivedWorkItemsRefresh } from '../../issues/queries/useArchivedWorkItems'
+import { ArchivedWorkItemsPanelContainer } from '../../issues/ui/ArchivedWorkItemsPanelContainer'
+import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { canWriteTaskViewWorkItem } from '../../task-views/model/taskViewWorkItemPermission'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 /**
@@ -170,10 +179,18 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
     guardEnterpriseSession: workspace.guardEnterpriseSession,
     refresh: refreshPlan,
   })
+  const refreshArchivedWorkItems = useArchivedWorkItemsRefresh()
+  /**
+   * Reads the plan and the archived Work Items again after a bulk change. An archive, its retry,
+   * or its undo moves Work Items between the plan and the archived list under it, so both follow.
+   */
+  const refreshAfterBulk = useCallback(async () => {
+    await Promise.all([refreshPlan(), refreshArchivedWorkItems()])
+  }, [refreshArchivedWorkItems, refreshPlan])
   const bulkHandlers = usePlanBulkEdit({
     accessToken: workspace.accessToken,
     guardEnterpriseSession: workspace.guardEnterpriseSession,
-    refresh: refreshPlan,
+    refresh: refreshAfterBulk,
     rows: plan.rows,
     // The view's filters, "Include completed" among them, decide which lines show, so they are part
     // of what the plan shows. Columns and sorting are not, so a shared view's update to those keeps it.
@@ -246,6 +263,48 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
   const retryProgressSettings = () => {
     if (scope.kind === 'mine') void teamConfigurations.mutate()
     else retryConfiguration()
+  }
+  const hierarchyMove = usePlanHierarchyMove({
+    accessToken: workspace.accessToken,
+    guardEnterpriseSession: workspace.guardEnterpriseSession,
+    hierarchyFor: plan.hierarchyFor,
+    refresh: refreshPlan,
+    t,
+  })
+  const [archiveRunner] = useState(() => createMutationRequestRunner())
+  const { writableProjectScopes } = taskView.controller
+  /** Tells whether the viewer may restore one archived Work Item in its current Team or Project. */
+  const canRestoreArchived = useCallback(
+    (workItem: TeamIssue) => canEdit && canWriteTaskViewWorkItem({ writableProjectScopes, writableTeamIds }, workItem),
+    [canEdit, writableProjectScopes, writableTeamIds],
+  )
+  /**
+   * Restores one archived Work Item, then reads the plan, the archived list, and the Work Item's
+   * Team list and detail again, whether or not the restore went through, since a failure is often
+   * a revision someone else changed.
+   *
+   * @param workItem - Archived Work Item at the revision the viewer saw.
+   */
+  const refreshRestoredWorkItem = useRestoredWorkItemCacheRefresh(workspace.accessToken)
+  const restoreArchived = async (workItem: TeamIssue) => {
+    const workspaceId = workspace.workspaceId
+    if (!workspace.accessToken || !workspaceId) return
+    try {
+      await workspace.guardEnterpriseSession(applyWorkItemArchive({
+        accessToken: workspace.accessToken,
+        archived: false,
+        fallbackErrorMessage: t('issues.archive.restoreError'),
+        localizeFailure: (code) => {
+          const key = readWorkItemArchiveFailureMessageKey(code)
+          return key ? t(key) : undefined
+        },
+        runner: archiveRunner,
+        target: workItem,
+        workspaceId,
+      }))
+    } finally {
+      await Promise.all([refreshPlan(), refreshArchivedWorkItems(), refreshRestoredWorkItem(workItem)]).catch(() => undefined)
+    }
   }
   const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
 
@@ -362,7 +421,7 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
             onOpenEndpoint: (workItem) => navigate(createTeamIssuesPath(workItem.teamId, workItem.id)),
           }}
           {...(canEdit
-            ? { onCreate: () => startCreate(), onCreateRange: (startDate: string, endDate: string) => startCreate({ endDate, startDate }), scheduleChange }
+            ? { onCreate: () => startCreate(), onCreateRange: (startDate: string, endDate: string) => startCreate({ endDate, startDate }), scheduleChange, hierarchyMove }
             : {})}
           // An apply whose answer is unknown keeps the bulk edit on the page, read-only, when the
           // viewer loses the right to edit, so it can be sent again once the right comes back.
@@ -385,6 +444,18 @@ export function PlanScreen({ teamId, projectId }: PlanScreenProps) {
           teamId={teamId}
           today={formatLocalCalendarDate(new Date())}
         />
+        {/* Archived Work Items leave the plan, so a Team's or a Project's are listed under it to be restored. */}
+        {scope.kind === 'mine' ? null : (
+          <ArchivedWorkItemsPanelContainer
+            accessToken={workspace.accessToken}
+            canRestore={canRestoreArchived}
+            key={createPlanScopeKey(scope)}
+            locale={workspace.locale}
+            {...(canEdit && workspace.workspaceId ? { onRestore: restoreArchived } : {})}
+            scope={scope.kind === 'project' ? { kind: 'project', id: scope.projectId } : { kind: 'team', id: scope.teamId }}
+            t={t}
+          />
+        )}
       </div>
     </WorkspaceRouteContent>
   )

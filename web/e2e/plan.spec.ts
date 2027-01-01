@@ -1184,10 +1184,17 @@ test('Issue #866: selects lines and changes their priority together after a prev
       },
     })
   })
+  let archivedReads = 0
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) => {
+    archivedReads += 1
+    return route.fulfill({ json: { issues: [] } })
+  })
   await page.goto('/teams/core-team/tasks')
 
   const rows = page.getByTestId('plan-rows').locator('li')
   await expect(rows).toHaveCount(3)
+  await page.getByTestId('archived-work-items').getByText('アーカイブ済み Work Item', { exact: true }).click()
+  await expect.poll(() => archivedReads).toBeGreaterThan(0)
   const toolbar = page.getByTestId('bulk-operation-toolbar')
   await expect(toolbar).toContainText('一括操作するタスクを選択してください。')
   await rows.filter({ hasText: 'Design the plan screen' }).getByTestId('plan-row-select').check()
@@ -1212,11 +1219,14 @@ test('Issue #866: selects lines and changes their priority together after a prev
   expect(readItems(requests.at(-1)?.body).find((item) => item.workItemId === 'design')?.expectedRevision).toBe(selectedRevision)
 
   const reads = listQueries.length
+  const archivedReadsBeforeApply = archivedReads
   await preview.getByRole('button', { name: '適用', exact: true }).click()
   await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
   expect(requests.at(-1)?.path).toBe('apply')
-  // The plan is read again, and the lines the change reached are no longer selected.
+  // The plan is read again, and the lines the change reached are no longer selected. A bulk
+  // change can archive lines too, so the archived list under the plan is read again as well.
   await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
+  await expect.poll(() => archivedReads).toBeGreaterThan(archivedReadsBeforeApply)
   await expect(page.getByTestId('plan-row-select').first()).not.toBeChecked()
   await expect(page.getByTestId('plan-row-select').nth(1)).not.toBeChecked()
   // The result and its undo survive a trip to the calendar.
@@ -1233,6 +1243,200 @@ test('Issue #866: selects lines and changes their priority together after a prev
   await page.getByTestId('plan-layout-calendar').click()
   await expect(page.getByTestId('plan-row-select')).toHaveCount(0)
   await expect(page.getByTestId('bulk-operation-toolbar')).toBeHidden()
+})
+
+test('Issue #866: lists the Team\'s archived Work Items under the plan and restores one', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const served = structuredClone(workItems)
+  const listQueries = await mockWorkspace(page, served)
+  const [source] = served
+  if (!source) throw new Error('Expected a Work Item fixture.')
+  // The views grant the Team itself, so the archived Work Item is one in no Project.
+  const unassigned = structuredClone(source)
+  delete unassigned.assignedProjectId
+  let archived: CanonicalWorkItem | undefined = { ...unassigned, id: 'old-research', title: 'Old research', archivedAt: '2026-12-01T00:00:00.000Z' }
+  const archiveActions: unknown[] = []
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) => route.fulfill({
+    json: { issues: archived ? [archived] : [] },
+  }))
+  await page.route(/\/api\/bulk-operations\/preview$/u, (route) => {
+    const body: unknown = route.request().postDataJSON()
+    if (typeof body === 'object' && body !== null && 'action' in body) archiveActions.push(body.action)
+    return route.fulfill({ json: {
+      action: { type: 'archive', archived: false },
+      canApply: true,
+      items: [{ expectedRevision: source.revision, retryable: false, status: 'ready', teamId: 'core-team', undoable: false, workItemId: 'old-research' }],
+      operationToken: 'restore-preview',
+    } })
+  })
+  await page.route(/\/api\/bulk-operations$/u, (route) => {
+    archived = undefined
+    return route.fulfill({ json: {
+      action: { type: 'archive', archived: false },
+      actorMemberKey: 'demo@example.com',
+      createdAt: '2026-12-03T01:00:00.000Z',
+      id: 'restore-operation',
+      items: [{ expectedRevision: source.revision, resultingRevision: source.revision + 1, retryable: false, status: 'succeeded', teamId: 'core-team', undoable: false, workItemId: 'old-research' }],
+      revision: 1,
+      schemaVersion: AUTOMATION_SCHEMA_VERSION,
+      status: 'succeeded',
+      updatedAt: '2026-12-03T01:00:01.000Z',
+      workspaceId: 'workspace-demo',
+    } })
+  })
+  await page.goto('/teams/core-team/tasks')
+  await expect(page.getByTestId('plan-rows').locator('li')).toHaveCount(3)
+
+  // Archived Work Items leave the plan, so the Team's are listed under it.
+  const panel = page.getByTestId('archived-work-items')
+  await panel.getByText('アーカイブ済み Work Item', { exact: true }).click()
+  const item = panel.getByTestId('archived-work-item-old-research')
+  await expect(item).toContainText('Old research')
+  const reads = listQueries.length
+  await item.getByRole('button', { name: /^復元/u }).click()
+  await expect(item).toHaveCount(0)
+  expect(archiveActions).toEqual([{ type: 'archive', archived: false }])
+  // The restored Work Item comes back to the plan, so the plan is read again.
+  await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
+
+  // Across Teams there is no single list to restore from.
+  await page.getByTestId('plan-scope-mine').click()
+  await expect(panel).toHaveCount(0)
+})
+
+test('Issue #866: moves a line in the Team WBS with Alt+Shift and the arrow keys', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  const moves: { workItemId: string; body: unknown }[] = []
+  let answer: 'ok' | 'conflict' = 'ok'
+  await page.route(/\/api\/teams\/core-team\/issues\/([^/]+)\/parent$/u, (route) => {
+    const workItemId = /\/issues\/([^/]+)\/parent$/u.exec(new URL(route.request().url()).pathname)?.[1] ?? ''
+    moves.push({ workItemId, body: route.request().postDataJSON() })
+    if (answer === 'conflict') {
+      return route.fulfill({ status: 409, json: { code: 'WorkItemRelationGraphConflict', message: 'The hierarchy changed.' } })
+    }
+    return route.fulfill({ json: { previousParentWorkItemId: 'design', parentWorkItemId: null, graphRevision: 2 } })
+  })
+  await page.goto('/teams/core-team/tasks')
+  const rows = page.getByTestId('plan-rows').locator('li')
+  await expect(rows).toHaveCount(3)
+  await expect(page.getByTestId('plan-hierarchy-move-hint')).toBeVisible()
+  const status = page.getByTestId('plan-hierarchy-move-status')
+
+  // A top-level line has no level above it, so nothing is sent.
+  await rows.filter({ hasText: 'Design the plan screen' }).getByTestId('plan-row-open').focus()
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await expect(status).toHaveText('最上位の Work Item は 1 つ上の階層に移せません。')
+  expect(moves).toHaveLength(0)
+
+  // The child moves up a level, against the revision the hierarchy was read at, and the plan is read again.
+  const build = rows.filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-open')
+  await build.focus()
+  const reads = listQueries.length
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await expect(status).toHaveText('「Build the plan screen」を移動しました。')
+  expect(moves).toEqual([{ workItemId: 'build', body: expect.objectContaining({ parentWorkItemId: null, expectedGraphRevision: 1 }) }])
+  await expect.poll(() => listQueries.length).toBeGreaterThan(reads)
+  // The next move waits until the plan is read again.
+  await expect(status).not.toHaveAttribute('aria-busy', 'true')
+  await expect(build).toBeFocused()
+
+  // A hierarchy someone else changed is refused, not overwritten.
+  answer = 'conflict'
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await expect(status).not.toHaveText('「Build the plan screen」を移動しました。')
+  await expect(status).not.toHaveText('')
+  expect(moves).toHaveLength(2)
+
+  // Across Teams the lines follow the dates, so they cannot be moved in a WBS.
+  await page.getByTestId('plan-scope-mine').click()
+  await expect(page.getByTestId('plan-hierarchy-move-hint')).toHaveCount(0)
+})
+
+test('Issue #866: a Work Item moved in the WBS reads its detail again when it is opened next', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await page.route(/\/api\/teams\/core-team\/issues\/build\/parent$/u, (route) =>
+    route.fulfill({ json: { previousParentWorkItemId: 'design', parentWorkItemId: null, graphRevision: 2 } }))
+  // The Work Item page reads the Team's list and then the opened Work Item's detail.
+  const coreTeamItems = workItems.filter((workItem) => workItem.teamId === 'core-team')
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) =>
+    route.fulfill({ json: { teamId: 'core-team', issues: coreTeamItems } }))
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues/build', (route) =>
+    route.fulfill({ json: { issue: coreTeamItems.find((workItem) => workItem.id === 'build'), activity: [] } }))
+  const detailReads: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/teams/core-team/issues/build') detailReads.push(request.url())
+  })
+  await page.goto('/teams/core-team/tasks')
+  const rows = page.getByTestId('plan-rows').locator('li')
+  await expect(rows).toHaveCount(3)
+
+  // The detail is read once when the Work Item opens, then the plan comes back.
+  await rows.filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-open').click()
+  await expect(page).toHaveURL(/issueId=build/u)
+  await expect.poll(() => detailReads.length).toBeGreaterThan(0)
+  await page.goBack()
+  const build = rows.filter({ hasText: 'Build the plan screen' }).getByTestId('plan-row-open')
+  await build.focus()
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await expect(page.getByTestId('plan-hierarchy-move-status')).toHaveText('「Build the plan screen」を移動しました。')
+
+  // Opening it again reads the detail with its new parent instead of reusing the one from before.
+  const readsBefore = detailReads.length
+  await build.click()
+  await expect(page).toHaveURL(/issueId=build/u)
+  await expect.poll(() => detailReads.length).toBeGreaterThan(readsBefore)
+})
+
+test('Issue #866: a WBS move finished after leaving the plan still shows its new place on return', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  let moved = false
+  await page.route('**/api/teams/*/work-item-hierarchy', (route) => route.fulfill({ json: {
+    schemaVersion: 1,
+    teamId: 'core-team',
+    graphRevision: moved ? 2 : 1,
+    nodes: moved
+      ? [
+          { workItemId: 'design', parentWorkItemId: null, depth: 0, wbsNumber: '1', hierarchyRank: 'a', childWorkItemIds: [] },
+          { workItemId: 'build', parentWorkItemId: null, depth: 0, wbsNumber: '2', hierarchyRank: 'b', childWorkItemIds: [] },
+          { workItemId: 'roadmap', parentWorkItemId: null, depth: 0, wbsNumber: '3', hierarchyRank: 'c', childWorkItemIds: [] },
+        ]
+      : [
+          { workItemId: 'design', parentWorkItemId: null, depth: 0, wbsNumber: '1', hierarchyRank: 'a', childWorkItemIds: ['build'] },
+          { workItemId: 'build', parentWorkItemId: 'design', depth: 1, wbsNumber: '1.1', hierarchyRank: 'a', childWorkItemIds: [] },
+          { workItemId: 'roadmap', parentWorkItemId: null, depth: 0, wbsNumber: '2', hierarchyRank: 'b', childWorkItemIds: [] },
+        ],
+  } }))
+  const answer = { release: () => {} }
+  const held = new Promise<void>((resolve) => { answer.release = resolve })
+  await page.route(/\/api\/teams\/core-team\/issues\/build\/parent$/u, async (route) => {
+    await held
+    moved = true
+    await route.fulfill({ json: { previousParentWorkItemId: 'design', parentWorkItemId: null, graphRevision: 2 } })
+  })
+  const coreTeamItems = workItems.filter((workItem) => workItem.teamId === 'core-team')
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) =>
+    route.fulfill({ json: { teamId: 'core-team', issues: coreTeamItems } }))
+  await page.route((url) => /^\/api\/teams\/core-team\/issues\/[^/]+$/u.test(url.pathname), (route) =>
+    route.fulfill({ json: coreTeamItems.find((workItem) => route.request().url().includes(`/issues/${workItem.id}`)) }))
+  await page.goto('/teams/core-team/tasks')
+  const rows = page.getByTestId('plan-rows').locator('li')
+  const build = rows.filter({ hasText: 'Build the plan screen' })
+  await expect(build).toContainText('1.1')
+
+  // The move is sent, and the person opens another Work Item before its answer comes back.
+  await build.getByTestId('plan-row-open').focus()
+  await page.keyboard.press('Alt+Shift+ArrowLeft')
+  await rows.filter({ hasText: 'Update the roadmap' }).getByTestId('plan-row-open').click()
+  await expect(page).toHaveURL(/issueId=roadmap/u)
+  answer.release()
+
+  // Back on the plan, the WBS is the one saved by the move, not the one from before it.
+  await page.waitForResponse((response) => response.url().endsWith('/work-item-hierarchy') && moved)
+  await page.goBack()
+  await expect(build.locator('span.font-mono').first()).toHaveText('2')
 })
 
 test('Issue #866: sends a bulk apply again when its answer was lost, whatever is selected now', async ({ page }) => {
@@ -2136,6 +2340,107 @@ test('Issue #866: keeps the filters waiting until the saved view in the link is 
   await expect(page.getByTestId('plan-include-completed')).toBeEnabled()
   await expect(page.getByTestId('plan-row')).toHaveCount(1)
   await expect(page).toHaveURL(/view=build-view/u)
+})
+
+test('Issue #866: an old Team list link with a saved view opens the same view on the tasks', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await mockTaskViews(page, [{
+    schemaVersion: 1,
+    id: 'build-view',
+    name: 'ビルド',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'build' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: false, isPersonalDefault: false, isTeamDefault: false, isProjectDefault: false },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }])
+  await page.goto('/teams/core-team/issues?view=build-view')
+
+  await expect(page).toHaveURL('/teams/core-team/tasks?view=build-view')
+  await expect(page.getByTestId('plan-filters').getByLabel('キーワード')).toHaveValue('build')
+  await expect(page.getByTestId('plan-row')).toHaveCount(1)
+
+  // A Work Item opened with the view in its link goes back to the same view.
+  const coreTeamItems = workItems.filter((workItem) => workItem.teamId === 'core-team')
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues', (route) =>
+    route.fulfill({ json: { teamId: 'core-team', issues: coreTeamItems } }))
+  await page.route((url) => url.pathname === '/api/teams/core-team/issues/build', (route) =>
+    route.fulfill({ json: { issue: coreTeamItems.find((workItem) => workItem.id === 'build'), activity: [] } }))
+  await page.goto('/teams/core-team/issues?issueId=build&view=build-view')
+  await expect(page.getByTestId('work-item-page-back').first()).toHaveAttribute('href', '/teams/core-team/tasks?view=build-view')
+})
+
+test('Issue #866: the command menu create from a saved view of the tasks keeps the view for going back', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await mockTaskViews(page, [{
+    schemaVersion: 1,
+    id: 'build-view',
+    name: 'ビルド',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'team',
+      scope: { kind: 'team', teamId: 'core-team' },
+      filters: { keyword: 'build' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: false, isPersonalDefault: false, isTeamDefault: false, isProjectDefault: false },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }])
+  await page.goto('/teams/core-team/tasks?view=build-view')
+  await expect(page.getByTestId('plan-filters').getByLabel('キーワード')).toHaveValue('build')
+
+  await page.keyboard.press('ControlOrMeta+K')
+  const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+  await commandMenu.getByRole('option', { name: /この一覧で Work Item を作成/u }).click()
+  await expect(page).toHaveURL(/\/teams\/core-team\/issues\?(?:.*&)?view=build-view/u)
+})
+
+test('Issue #866: the command menu create from a Project\'s saved view goes back to that Project\'s tasks', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  await mockWorkspace(page)
+  await mockTaskViews(page, [{
+    schemaVersion: 1,
+    id: 'roadmap-view',
+    name: 'ロードマップ',
+    visibility: 'personal',
+    ownerUserId: 'demo@example.com',
+    definition: {
+      surface: 'project',
+      scope: { kind: 'project', teamId: 'core-team', projectId: 'product-roadmap' },
+      filters: { keyword: 'roadmap' },
+      layout: { mode: 'gantt', sort: [], columns: [{ field: 'title' }], density: 'comfortable', displayOptions: { showCompleted: false } },
+    },
+    revision: 1,
+    canEdit: true,
+    preference: { favorite: false, pinned: false, isDefault: false, isPersonalDefault: false, isTeamDefault: false, isProjectDefault: false },
+    createdAt: '2026-11-22T00:00:00.000Z',
+    updatedAt: '2026-11-22T00:00:00.000Z',
+  }])
+  await page.goto('/teams/core-team/tasks?scope=project&projectId=product-roadmap&view=roadmap-view')
+  await expect(page.getByTestId('plan-filters').getByLabel('キーワード')).toHaveValue('roadmap')
+
+  await page.keyboard.press('ControlOrMeta+K')
+  const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+  await commandMenu.getByRole('option', { name: /この一覧で Work Item を作成/u }).click()
+  await page.getByRole('button', { name: 'キャンセル', exact: true }).click()
+
+  // The way back opens the same Project's tasks, where the view was saved, not the Team's.
+  await expect(page).toHaveURL('/teams/core-team/tasks?projectId=product-roadmap&scope=project&view=roadmap-view')
+  await expect(page.getByTestId('plan-filters').getByLabel('キーワード')).toHaveValue('roadmap')
 })
 
 test('Issue #866: holds files and printing while the view in the link cannot be found, until the standard plan is chosen', async ({ page }) => {

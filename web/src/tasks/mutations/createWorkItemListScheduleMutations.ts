@@ -18,8 +18,7 @@ import { loadWorkspaceWorkItems } from '../../issues/queries/workspaceWorkItemLo
 import { getPlanningSnapshot } from '../../planning/api/snapshot'
 import type { MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import type { MessageKey } from '../../shared/i18n/i18n'
-import { applyConfirmedSchedulesToTasks } from '../model/scheduleConfirmation'
-import { assertConfirmedScheduleRevisionsObserved } from './createTaskScheduleMutationController'
+import { applyConfirmedSchedulesToTasks, assertConfirmedScheduleRevisionsObserved } from '../model/scheduleConfirmation'
 import {
   refreshScheduleConfirmationCache,
   revalidateScheduleConfirmationCachesBestEffort,

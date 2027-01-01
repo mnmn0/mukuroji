@@ -1,14 +1,10 @@
 import type {
   CustomerImpactSignal,
   WorkItemTriageContextSnapshot,
-  BulkOperation,
-  BulkOperationPreview,
-  BulkOperationRequest,
   PlanningSnapshot,
   WorkItemScheduleCalendarPolicy,
   ResolvedWorkItemConfiguration,
   TeamWorkItemHierarchyNode,
-  TaskViewDefinition,
   WorkItemRelation,
   WorkItemDependencyEndpoint,
   WorkItemScheduleDependency,
@@ -26,11 +22,8 @@ import { type IssueCollaborationRoute } from '../model/collaborationTabs'
 import { type CancelledTeamIssueUpdate } from '../model/teamIssueUpdateOutcome'
 import { type ProjectDirectoryTeam, type ProjectMember } from '../../projects/api'
 import type { WorkspaceMember } from '../../workspace/api'
-import type { TaskCalendarPeriods } from '../../tasks/model/taskGanttTimeline'
 import { type WorkItemDependencyCreateDraft } from '../../work-items/model/workItemDependencies'
 import { type WorkItemRelationEditorInput } from '../../work-items/ui/WorkItemRelationsEditor'
-import { type TeamIssueViewState } from '../../task-views/model/taskViewSurfaceState'
-import { type TaskViewPresentationSettings } from '../../task-views/model/taskViewPresentation'
 import type { TaskActionContextMenuAnchorPoint } from '../../task-views/model/taskActionContextMenu'
 
 /** Stable empty Workspace member list used before the member query resolves. */
@@ -141,20 +134,6 @@ export type TeamIssueScreenProps = {
   softwareFactoryEnabled?: boolean
   /** Saved task view active when canonical Team actions are invoked. */
   activeTaskViewId?: string
-  /** Shared saved-view lifecycle and display controls. */
-  taskViewToolbar?: ReactNode
-  /** Complete effective definition used for multi-value filtering and sorting. */
-  taskViewDefinition?: TaskViewDefinition
-  /** Presentation settings rendered by Team table and board layouts. */
-  taskViewPresentation?: TaskViewPresentationSettings
-  /** Applies presentation settings changed inside a layout, such as the Gantt scale. */
-  onTaskViewPresentationChange?: (settings: TaskViewPresentationSettings) => void
-  /** Hierarchy shown as an outline when the table view turns the outline on. */
-  issueOutline?: TeamIssueOutlineSource
-  /** Optional route-controlled Team Issue view state. */
-  viewState?: TeamIssueViewState
-  /** Persists one complete next route-controlled Team Issue view state. */
-  onViewStateChange?: (state: TeamIssueViewState) => void
   /** Checks whether one visible Team Issue belongs to a server-authorized write scope. */
   canMutateIssue?: (issue: TeamIssue) => boolean
   /** Whether the current viewer may create an unassigned Work Item in the Team scope. */
@@ -200,8 +179,6 @@ export type TeamIssueScreenProps = {
    * default calendar is used and nothing is shaded when it is omitted.
    */
   workingCalendar?: WorkItemScheduleCalendarPolicy
-  /** Workspace week start and fiscal year start that the Gantt and Calendar headings follow. */
-  calendarPeriods?: TaskCalendarPeriods
   /** Shown when the Workspace working calendar could not be read, so the default is in use. */
   workingCalendarErrorMessage?: string
   /** Reads the Workspace working calendar again after a failure. */
@@ -274,6 +251,11 @@ export type TeamIssueScreenProps = {
   onCommentDraftDirtyChange?: (isDirty: boolean, issueId?: string) => void
   /** Reports whether the create form holds typed text, so the page can ask before leaving it. */
   onCreateDraftDirtyChange?: (isDirty: boolean) => void
+  /**
+   * Shown when there is no Work Item and no create form to show. The page passes what its route
+   * does then, such as leaving for the Team's tasks screen; nothing is shown by default.
+   */
+  emptyContent?: ReactNode
   /** Confirms a destructive Issue selection before action focus or ownership changes. */
   onBeforeSelectIssue?: (issueId: string) => boolean
   /**
@@ -303,13 +285,23 @@ export type TeamIssueScreenProps = {
    */
   configurationErrorMessage?: string
   /**
+   * Message shown when the scopes the viewer may write to could not be read, so creating and
+   * editing are held back until a retry.
+   */
+  writeAccessErrorMessage?: string
+  /**
+   * Why the create form cannot be drawn once the viewer's writable scopes are read, such as
+   * holding no scope in this Team where a Work Item may be created; nothing while it can be.
+   */
+  createUnavailableMessage?: string
+  /**
+   * Reads the writable scopes again after they failed to load.
+   */
+  onRetryWriteAccess?: () => void
+  /**
    * Relation 候補の取得中かどうかです。
    */
   isRelationsLoading?: boolean
-  /**
-   * Storybook などで初期表示に使う Issue 一覧モードです。
-   */
-  initialViewMode?: IssueViewMode
   /**
    * 初期表示時に Issue 作成フォームを開くかどうかです。
    */
@@ -320,13 +312,13 @@ export type TeamIssueScreenProps = {
    * 現在選択中の Issue ID です。
    */
   selectedIssueId?: string
-  /**
-   * How a selected Work Item opens: beside the list (`split`, the default), or as its own page in
-   * place of the list (`pages`), where the list shows only while nothing is selected.
-   */
-  presentation?: 'split' | 'pages'
   /** Link back to the list, shown in the header of a Work Item page. */
   listBackLink?: ReactNode
+  /**
+   * Link shown in place of {@link listBackLink} while the create form is open on the page: it
+   * leaves the Work Item for the create form alone, so the text being written stays.
+   */
+  createBackLink?: ReactNode
   /**
    * Issue を選択したときの callback です。
    */
@@ -355,27 +347,13 @@ export type TeamIssueScreenProps = {
    */
   onArchiveIssue?: (issue: TeamIssue, archived: boolean) => Promise<void>
   /**
-   * Previews one schedule change from the Calendar or Gantt chart against the current revision.
-   * With `onConfirmScheduleChange`, cards and bars of writable Work Items can be moved.
+   * Previews a change of the open Work Item's whole schedule against its current revision. With
+   * `onConfirmScheduleChange`, the Work Item page offers its schedule editor.
    */
   onPreviewScheduleChange?: (
     issue: TeamIssue,
     operation: WorkItemScheduleOperation,
   ) => Promise<WorkItemScheduleChangePreview>
-  /** Workspace ID that bulk operations are requested in; the table offers them only with it. */
-  bulkWorkspaceId?: string
-  /** Validates a bulk edit, move, or archive of the selected rows before it is applied. */
-  onBulkPreview?: (request: BulkOperationRequest) => Promise<BulkOperationPreview>
-  /** Applies a previewed bulk operation. */
-  onBulkApply?: (
-    request: BulkOperationRequest,
-    preview: BulkOperationPreview,
-    resumedOperation?: BulkOperation,
-  ) => Promise<BulkOperation>
-  /** Retries the failed items of a bulk operation. */
-  onBulkRetry?: (operationId: string, operation?: BulkOperation) => Promise<BulkOperation>
-  /** Undoes the succeeded items of a bulk operation. */
-  onBulkUndo?: (operationId: string, operation?: BulkOperation) => Promise<BulkOperation>
   /** Persists a previewed schedule change and every dependency ripple it showed. */
   onConfirmScheduleChange?: (
     issue: TeamIssue,

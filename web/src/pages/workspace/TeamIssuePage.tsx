@@ -3,7 +3,8 @@ import {
   type TaskViewScope,
   type WorkItemRelation,
   type WorkItemDependencyEndpoint,
-  type BulkOperationRequest,
+  type WorkItemScheduleChangePreview,
+  type WorkItemScheduleOperation,
 } from '@mukuroji/contracts'
 import {
   useCallback,
@@ -14,6 +15,7 @@ import {
 } from 'react'
 import {
   Link,
+  Navigate,
   useBlocker,
   useLocation,
   useNavigate,
@@ -30,10 +32,10 @@ import { resolveEnterpriseSessionErrorsAction } from '../../auth/enterpriseSessi
 import { clearAuthSession, getAuthSession } from '../../auth/session'
 import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssistanceRollout'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
-import { createBulkOperationHandlers } from '../../bulk-operations/mutations/createBulkOperationHandlers'
 import { readWorkItemArchiveFailureMessageKey } from '../../bulk-operations/model/workItemArchive'
 import { applyWorkItemArchive } from '../../bulk-operations/mutations/workItemArchive'
-import { ArchivedWorkItemsPanelContainer } from '../../issues/ui/ArchivedWorkItemsPanelContainer'
+import { createPlanReturnPath, preservePlanReturnScope } from '../../features/plan/model/planReturnScope'
+import { useWorkspaceWorkItemListsRefresh } from '../../issues/mutations/useWorkspaceWorkItemListsRefresh'
 import { useArchivedWorkItemsRefresh } from '../../issues/queries/useArchivedWorkItems'
 import { type FileArtifactScope, useFileArtifacts } from '../../files/mutations/useFileArtifacts'
 import { createTranslator, getInitialLocale, type Locale } from '../../shared/i18n/i18n'
@@ -55,10 +57,8 @@ import { useIssueCollaboration } from '../../issues/mutations/useIssueCollaborat
 import {
   confirmParentCompletion,
   confirmParentCompletionInBrowser,
-  confirmParentsCompletion,
 } from '../../issues/mutations/confirmParentCompletion'
 import { CANCELLED_TEAM_ISSUE_UPDATE } from '../../issues/model/teamIssueUpdateOutcome'
-import { useTeamWorkItemHierarchyMove } from '../../issues/mutations/useTeamWorkItemHierarchyMove'
 import { useTeamWorkItemHierarchyRefresh } from '../../issues/mutations/useTeamWorkItemHierarchyRefresh'
 import {
   applyIssueCollaborationTabToSearchParams,
@@ -88,7 +88,7 @@ import {
   useActiveProjectMembers,
   usePlanningProjectRoles,
 } from '../../projects/queries/useProjectMembers'
-import { createTeamIssuesPath } from '../../shared/routing/paths'
+import { createTeamIssuesPath, createTeamViewPath } from '../../shared/routing/paths'
 import { resolveCurrentMemberKey } from '../../workspace/model/currentMemberKey'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
 import {
@@ -96,6 +96,7 @@ import {
   workspaceCalendarErrorMessageKey,
 } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import { createWorkspaceTaskScheduleCalendarPolicy } from '../../tasks/model/taskSchedule'
+import { createWorkItemListScheduleMutations } from '../../tasks/mutations/createWorkItemListScheduleMutations'
 import { useOptionalWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 import {
   createWorkItemRelation,
@@ -103,9 +104,6 @@ import {
   replaceWorkItemParent,
 } from '../../work-items/api'
 import { useWorkItemConfiguration } from '../../work-items/queries/useWorkItemConfigurations'
-import {
-  useTeamWorkItemHierarchy,
-} from '../../work-items/queries/useTeamWorkItemHierarchy'
 import { type WorkItemRelationEditorInput } from '../../work-items/ui/WorkItemRelationsEditor'
 import {
   readSelectedRelationGraphRevision,
@@ -115,29 +113,16 @@ import {
 } from '../../work-items/model/workItemDisplay'
 import {
   createBuiltInTaskViewDefinition,
-  filterTaskViewAudienceTeams,
-  presentationSettingsToTaskViewDefinition,
-  taskViewDefinitionToPresentationSettings,
-  taskViewDefinitionToTeamState,
-  teamStateToTaskViewDefinition,
 } from '../../task-views/model/taskViewSurfaceState'
 import { preserveTaskViewUrlState } from '../../task-views/model/taskViewUrlState'
 import { useTaskViewController } from '../../task-views/mutations/useTaskViewController'
 import { canWriteTaskViewWorkItem } from '../../task-views/model/taskViewWorkItemPermission'
-import { TaskViewToolbar, type TaskViewFieldOption } from '../../task-views/ui/TaskViewToolbar'
-import {
-  createTaskViewOption,
-  formatTaskViewMigrationWarning,
-} from '../../task-views/ui/taskViewToolbarAdapter'
 import { TeamIssueScreen } from '../../issues/ui/TeamIssueScreen'
-import { createWorkItemListScheduleMutations } from '../../tasks/mutations/createWorkItemListScheduleMutations'
 import {
   emptyWorkspaceMembers,
   type TeamIssueCreateValues,
-  type TeamIssueHierarchyPlacement,
 } from '../../issues/ui/teamIssueScreenShared'
-import { WORK_ITEM_EFFORT_COLUMN_FIELDS, isWorkItemEffortColumnField } from '../../work-items/model/workItemEffort'
-import type { TaskViewPresentationSettings } from '../../task-views/model/taskViewPresentation'
+import { WORK_ITEM_EFFORT_COLUMN_FIELDS, } from '../../work-items/model/workItemEffort'
 import { revalidateWorkItemKeyPrefixes } from '../../issues/queries/workItemKeyPrefixesCache'
 
 const emptyTeams: ProjectDirectoryTeam[] = []
@@ -182,6 +167,8 @@ export function TeamIssuePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [mutationRequestRunner] = useState(() => createMutationRequestRunner())
   const refreshArchivedWorkItems = useArchivedWorkItemsRefresh()
+  // The tasks plan reads the Workspace lists, so a change saved here shows there when going back.
+  const refreshWorkspaceWorkItemLists = useWorkspaceWorkItemListsRefresh()
   const teamId = params.teamId ?? 'core-team'
   const [session] = useState(() => getAuthSession())
   const [locale] = useState<Locale>(() => getInitialLocale())
@@ -285,6 +272,7 @@ export function TeamIssuePage() {
     mutate: mutateIssues,
     key: issuesKey,
   } = useTeamIssues(accessToken, teamId, Boolean(user && !currentUserError), true)
+  const { mutate: mutateCache } = useSWRConfig()
   const {
     data: resolvedConfiguration,
     error: workItemConfigurationError,
@@ -537,22 +525,8 @@ export function TeamIssuePage() {
     teamId,
   ])
   const canCreateTeamIssue = canCreateUnassignedIssue || createIssueProjects.length > 0
-  const taskViewState = taskViewDefinitionToTeamState(taskViewController.effectiveDefinition)
-  // The table nests rows only without grouping; the Gantt chart nests them within each group.
-  const isOutlineShown =
-    (taskViewController.effectiveDefinition.layout.displayOptions.showOutline ?? false) && (
-      taskViewState.viewMode === 'gantt' ||
-      (taskViewState.viewMode === 'table' && !taskViewController.effectiveDefinition.layout.group)
-    )
-  const {
-    data: hierarchy,
-    error: hierarchyError,
-    mutate: mutateHierarchy,
-    isValidating: isHierarchyValidating,
-  } = useTeamWorkItemHierarchy(accessToken, teamId, Boolean(user && !currentUserError) && isOutlineShown)
   // Refreshes the hierarchy of the Team a write went to, even after the person left it.
   const refreshTeamHierarchy = useTeamWorkItemHierarchyRefresh(accessToken, teamId)
-  const { mutate: mutateCache } = useSWRConfig()
   const scheduleMutations = createWorkItemListScheduleMutations({
     accessToken,
     guardEnterpriseSession,
@@ -572,16 +546,27 @@ export function TeamIssuePage() {
     t,
     tasksCacheKey: issuesKey,
   })
-  const moveIssueInHierarchy = useTeamWorkItemHierarchyMove({
-    accessToken,
-    teamId,
-    graphRevision: hierarchy?.graphRevision,
-    issuesKey,
-    detailKey,
-    guardEnterpriseSession,
-    mutationRequestRunner,
-    conflictMessage: t('issues.error.conflict'),
-  })
+  /**
+   * Confirms a previewed schedule change, then reads again the Workspace lists the Tasks plan shows.
+   *
+   * The Team list scope refreshes only this route's caches, so without this the plan opened from
+   * the back link could show the dates and revisions from before the change and its cascade.
+   *
+   * @param issue - Work Item whose schedule changes.
+   * @param operation - Schedule operation that was previewed.
+   * @param preview - Revision-bound preview the person reviewed.
+   * @returns The confirmed Work Item.
+   */
+  const confirmScheduleChange = async (
+    issue: TeamIssue,
+    operation: WorkItemScheduleOperation,
+    preview: WorkItemScheduleChangePreview,
+  ): Promise<TeamIssue> => {
+    const confirmed = await scheduleMutations.confirmScheduleChange(issue, operation, preview)
+    // The change is saved; a failed re-read only leaves the plan to read again when it opens.
+    await refreshWorkspaceWorkItemLists().catch(() => undefined)
+    return confirmed
+  }
   const currentUserErrorAction = resolveEnterpriseSessionErrorsAction(
     currentUserError,
     [
@@ -593,7 +578,6 @@ export function TeamIssuePage() {
       issueError,
       workItemConfigurationError,
       detailError,
-      hierarchyError,
       assigneeOptionsError,
       ...(assigneeOptionsResult?.errors ?? []),
       authenticatedApiError,
@@ -614,16 +598,6 @@ export function TeamIssuePage() {
     : issueError
       ? describeScopedWorkItemListError(issueError, t) ?? t('issues.error.loading')
       : undefined
-  const taskViewTeams = useMemo(
-    () => {
-      const writableTeamIds = new Set(taskViewController.writableTeamIds)
-      return filterTaskViewAudienceTeams(
-        teams.map((team) => ({ id: team.id, name: team.name })),
-        taskViewScope,
-      ).filter((team) => writableTeamIds.has(team.id))
-    },
-    [taskViewController.writableTeamIds, taskViewScope, teams],
-  )
 
   /**
    * Mirrors the server's check for correcting actual dates and overriding the completion Gate:
@@ -715,17 +689,17 @@ export function TeamIssuePage() {
     // it even when the list does not have it yet or fails to read; the list read after it then
     // keeps it only that once.
     const listRead = issuesKey ? keepCreatedTeamIssue(mutateCache, issuesKey, issue) : mutateIssues()
-    const navigationPath = preserveTaskViewUrlState(
+    const navigationPath = preservePlanReturnScope(preserveTaskViewUrlState(
       createTeamIssuesPath(teamId, issue.id),
       searchParams,
-    )
+    ), searchParams)
     if (window.location.pathname === sentFromPath) {
       navigate(navigationPath)
     }
     // The outline places the new Work Item and the parent roll-ups count it.
     // A Team's first Work Item gives the Team its prefix, which key links must learn.
     void revalidateWorkItemKeyPrefixes()
-    await Promise.all([listRead, refreshTeamHierarchy()])
+    await Promise.all([listRead, refreshTeamHierarchy(), refreshWorkspaceWorkItemLists()])
     return { issue, navigationPath }
   }
 
@@ -796,7 +770,7 @@ export function TeamIssuePage() {
       await mutateIssues()
       await mutateIssueDetail()
       // Status, estimate, and dates feed the parent roll-ups shown in the outline.
-      await refreshTeamHierarchy()
+      await Promise.all([refreshTeamHierarchy(), refreshWorkspaceWorkItemLists()])
       return updatedIssue
     } catch (error) {
       if (error instanceof TeamIssuesApiError && error.code === 'WorkItemRevisionConflict') {
@@ -810,80 +784,6 @@ export function TeamIssuePage() {
       throw error
     }
   }
-
-  /**
-   * Requires every bulk target, and the Project a move or edit assigns, to be writable.
-   *
-   * @param items - Work Items of the bulk request or operation.
-   * @param action - Bulk action applied to every item.
-   */
-  const requireBulkOperationWriteScopes = (
-    items: readonly { teamId: string; workItemId: string }[],
-    action: BulkOperationRequest['action'],
-  ) => {
-    const allowed = items.every((item) => {
-      const issue = issues.find((candidate) =>
-        candidate.teamId === item.teamId && candidate.id === item.workItemId
-      )
-      if (!issue || !canMutateTeamIssue(issue)) return false
-      const assignedProjectId = action.type === 'move'
-        ? action.targetProjectId
-        : action.type === 'edit'
-          ? action.patch.assignedProjectId
-          : undefined
-      if (assignedProjectId === undefined) return true
-      if (assignedProjectId !== null && typeof assignedProjectId !== 'string') return false
-      return canMutateTeamIssue({ ...issue, assignedProjectId: assignedProjectId ?? undefined })
-    })
-    if (allowed) return
-    throw new TeamIssuesApiError(403, t('taskViews.action.unavailable'), 'TeamTaskActionAccessDenied')
-  }
-
-  /**
-   * Asks once before a bulk status edit completes parents whose children are still open.
-   *
-   * @param request - Bulk request about to be applied.
-   * @returns Whether the apply may go ahead.
-   */
-  const confirmBulkParentCompletion = (request: BulkOperationRequest) => {
-    const workflowStatusId = request.action.type === 'edit'
-      ? request.action.patch.workflowStatusId
-      : undefined
-    if (!accessToken || typeof workflowStatusId !== 'string') return Promise.resolve(true)
-    const targets = request.items.flatMap((item) => {
-      const issue = issues.find((candidate) =>
-        candidate.teamId === item.teamId && candidate.id === item.workItemId
-      )
-      if (!issue) return []
-      return [{
-        nextStatusCategory: resolveWorkflowStatusDefinition(
-          { ...issue, workflowStatusId },
-          taskViewConfiguration,
-        )?.category,
-        workItem: issue,
-      }]
-    })
-    return confirmParentsCompletion({
-      accessToken,
-      configuration: taskViewConfiguration,
-      confirm: (openChildCount) => confirmParentCompletionInBrowser(t, openChildCount),
-      targets,
-    })
-  }
-
-  const bulkOperationHandlers = createBulkOperationHandlers({
-    accessToken,
-    confirmApply: confirmBulkParentCompletion,
-    guardRequest: guardEnterpriseSession,
-    mutationRequestRunner,
-    requireWriteScopes: requireBulkOperationWriteScopes,
-    // Archived or moved Work Items change the outline and its roll-ups as well.
-    revalidate: async () => {
-      await Promise.all([mutateIssues(), mutateIssueDetail(), refreshArchivedWorkItems()])
-      await refreshTeamHierarchy()
-    },
-    t,
-  })
 
   /**
    * Archives or restores one Work Item through a one-item bulk archive operation.
@@ -915,7 +815,7 @@ export function TeamIssuePage() {
     } finally {
       // A failed preview is often a stale revision, so a retry needs the current one.
       // A refresh failure must not hide the archive outcome, which the server already decided.
-      await Promise.all([mutateIssues(), mutateIssueDetail(), refreshArchivedWorkItems()])
+      await Promise.all([mutateIssues(), mutateIssueDetail(), refreshArchivedWorkItems(), refreshWorkspaceWorkItemLists()])
         // Archived Work Items leave the outline, so the roll-ups change too.
         .then(() => refreshTeamHierarchy())
         .catch(() => undefined)
@@ -976,21 +876,6 @@ export function TeamIssuePage() {
       await refreshRelationDetailAfterConflict(error, mutateIssueDetail)
       throw error
     }
-  }
-
-  /**
-   * Saves an indent, outdent, or sibling move planned on the outline.
-   *
-   * @param issueId - Work Item to move.
-   * @param placement - Parent and sibling rank after the move.
-   * @returns Nothing; rejects when the move is not allowed or the hierarchy changed meanwhile.
-   */
-  const handleMoveIssueInHierarchy = async (issueId: string, placement: TeamIssueHierarchyPlacement) => {
-    const currentIssue = issues.find((issue) => issue.id === issueId)
-    if (!accessToken || !hierarchy || !currentIssue || !canMutateTeamIssue(currentIssue)) {
-      throw new TeamIssuesApiError(403, t('taskViews.action.unavailable'), 'TeamTaskActionAccessDenied')
-    }
-    await moveIssueInHierarchy(issueId, placement)
   }
 
   const handleDeleteRelation = async (issueId: string, relation: WorkItemRelation) => {
@@ -1058,94 +943,13 @@ export function TeamIssuePage() {
     )
   }
 
-  const taskViewFieldOptions: TaskViewFieldOption[] = [
-    { id: 'title', label: t('tasks.column.name') },
-    { id: 'status', label: t('tasks.column.status') },
-    { id: 'assignee', label: t('tasks.column.assignee') },
-    { id: 'dueDate', label: t('tasks.column.dueDate') },
-    { id: 'priority', label: t('tasks.column.priority') },
-    { id: 'workItemType', label: t('tasks.column.workItemType') },
-    { id: 'project', label: t('issues.column.project') },
-    { id: 'estimate', label: t('tasks.column.estimate') },
-    { id: 'remainingEffort', label: t('tasks.column.remainingEffort') },
-    { id: 'progress', label: t('tasks.column.progress') },
-    { id: 'baselineEndDelayDays', label: t('tasks.column.baselineEndDelayDays') },
-    ...(taskViewCustomFields.length > 0
-      ? [{ id: 'customFields', label: t('workItems.fields.title') }]
-      : []),
-    ...taskViewCustomFields.map((field) => ({
-      id: `custom:${field.id}`,
-      label: field.name,
-    })),
-  ]
-  const taskViewSortOptions = taskViewFieldOptions.filter((option) =>
-    option.id !== 'customFields' && !taskViewDisplayOnlyColumns.includes(option.id))
-  const taskViewGroupOptions = taskViewSortOptions.filter((option) => !isWorkItemEffortColumnField(option.id))
-  const taskViewOptions = taskViewController.views.map(createTaskViewOption)
-  const selectedTaskView = taskViewController.activeSavedView
-    ? createTaskViewOption(taskViewController.activeSavedView)
-    : undefined
   /**
-   * Applies presentation settings from the toolbar or a layout to the effective task view.
-   *
-   * @param settings - Next presentation settings.
+   * Team tasks path carrying the saved view of the current link, in the scope the page was opened
+   * from, so a view saved for that scope is found there again.
    */
-  const changeTaskViewPresentation = (settings: TaskViewPresentationSettings) => {
-    taskViewController.setEffectiveDefinition(
-      presentationSettingsToTaskViewDefinition(
-        taskViewController.effectiveDefinition,
-        settings,
-      ),
-    )
-  }
-  const taskViewToolbar = (
-    <>
-    <TaskViewToolbar
-      builtInName={t('issues.title')}
-      canManageShared={taskViewController.canManageShared}
-      canSetTeamDefault={taskViewController.canSetTeamDefault}
-      canWrite={taskViewController.canWrite}
-      columnOptions={taskViewFieldOptions}
-      errorMessage={taskViewController.errorMessage}
-      groupOptions={taskViewGroupOptions}
-      sortOptions={taskViewSortOptions}
-      isDirty={taskViewController.isDirty}
-      isSaving={taskViewController.isSaving}
-      migrationWarnings={taskViewController.migrationWarnings.map(
-        formatTaskViewMigrationWarning,
-      )}
-      onCopyLink={taskViewController.copyPermalink}
-      onDelete={taskViewController.deleteView}
-      onDuplicate={taskViewController.duplicateView}
-      onPatchPreference={taskViewController.patchPreference}
-      onReset={taskViewController.resetOverrides}
-      onSaveAs={taskViewController.saveAs}
-      onSelectView={taskViewController.selectView}
-      onSettingsChange={changeTaskViewPresentation}
-      onUpdate={taskViewController.updateActiveView}
-      selectedView={selectedTaskView}
-      settings={taskViewDefinitionToPresentationSettings(
-        taskViewController.effectiveDefinition,
-      )}
-      supportsColumnLayoutMetadata={taskViewState.viewMode === 'table'}
-      supportsEmptyGroups={taskViewState.viewMode === 'board'}
-      supportsOutline={taskViewState.viewMode === 'table' || taskViewState.viewMode === 'gantt'}
-      t={t}
-      teams={taskViewTeams}
-      views={taskViewOptions}
-    />
-    <ArchivedWorkItemsPanelContainer
-      accessToken={accessToken}
-      canRestore={canMutateTeamIssue}
-      key={teamId}
-      locale={locale}
-      onRestore={hasWritableWorkItemScope && archiveWorkspaceId
-        ? (issue) => handleArchiveIssue(issue, false)
-        : undefined}
-      scope={{ kind: 'team', id: teamId }}
-      t={t}
-    />
-    </>
+  const tasksPath = preserveTaskViewUrlState(
+    createPlanReturnPath(createTeamViewPath(teamId, 'tasks'), searchParams),
+    searchParams,
   )
 
   return (
@@ -1184,8 +988,16 @@ export function TeamIssuePage() {
       onBeforeSelectIssue={confirmCommentDraftIssueChange}
       onCommentDraftDirtyChange={reportCommentDraftDirty}
       onCreateDraftDirtyChange={reportCreateDraftDirty}
+      // The Team's Work Items are listed on its tasks screen, so the route goes there when nothing
+      // is open; an old Team list link with a saved view opens the same view on the tasks.
+      emptyContent={<Navigate replace to={tasksPath} />}
       canManageExternalLinks={canManageStructure}
       configurationErrorMessage={configurationErrorMessage}
+      onRetryWriteAccess={taskViewController.retryLoad}
+      writeAccessErrorMessage={taskViewController.loadFailed ? t('issues.writeAccess.loadError') : undefined}
+      createUnavailableMessage={!taskViewController.isLoading && !taskViewController.loadFailed && !canCreateTeamIssue
+        ? t('issues.create.unavailable')
+        : undefined}
       currentWorkspaceMemberKey={resolveCurrentMemberKey(
         workspaceAccess?.currentMember.memberKey,
         user?.attributes.email,
@@ -1197,23 +1009,14 @@ export function TeamIssuePage() {
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
       issueErrorMessage={issueErrorMessage}
+      onPreviewScheduleChange={hasWritableWorkItemScope && !workItemConfigurationError
+        ? scheduleMutations.previewScheduleChange
+        : undefined}
+      onConfirmScheduleChange={hasWritableWorkItemScope && !workItemConfigurationError
+        ? confirmScheduleChange
+        : undefined}
       onRetryIssues={issueError || detailError
         ? () => void Promise.all([mutateIssues(), mutateIssueDetail()]).catch(() => undefined)
-        : undefined}
-      issueOutline={isOutlineShown
-        ? {
-            ...(hierarchy
-              ? { nodes: hierarchy.nodes }
-              : { isLoading: !hierarchyError && isHierarchyValidating }),
-            ...(hierarchyError
-              ? {
-                  errorMessage: t('issues.outline.unavailable'),
-                  onRetry: () => void mutateHierarchy(),
-                  isRetrying: isHierarchyValidating,
-                }
-              : {}),
-            ...(hasWritableWorkItemScope ? { onMove: handleMoveIssueInHierarchy } : {}),
-          }
         : undefined}
       issues={screenIssues}
       isLoading={isLoading}
@@ -1222,11 +1025,6 @@ export function TeamIssuePage() {
       key={JSON.stringify([teamId, commentDraftPrincipalKey, commentDraftWorkspaceKey])}
       locale={locale}
       onAddRelation={hasWritableWorkItemScope ? handleAddRelation : undefined}
-      bulkWorkspaceId={hasWritableWorkItemScope && archiveWorkspaceId ? archiveWorkspaceId : undefined}
-      onBulkApply={hasWritableWorkItemScope ? bulkOperationHandlers.apply : undefined}
-      onBulkPreview={hasWritableWorkItemScope ? bulkOperationHandlers.preview : undefined}
-      onBulkRetry={hasWritableWorkItemScope ? bulkOperationHandlers.retry : undefined}
-      onBulkUndo={hasWritableWorkItemScope ? bulkOperationHandlers.undo : undefined}
       onArchiveIssue={hasWritableWorkItemScope && archiveWorkspaceId
         ? handleArchiveIssue
         : undefined}
@@ -1238,12 +1036,6 @@ export function TeamIssuePage() {
         ? dependencyMutations.create
         : undefined}
       onDeleteRelation={hasWritableWorkItemScope ? handleDeleteRelation : undefined}
-      onPreviewScheduleChange={hasWritableWorkItemScope && !workItemConfigurationError
-        ? scheduleMutations.previewScheduleChange
-        : undefined}
-      onConfirmScheduleChange={hasWritableWorkItemScope && !workItemConfigurationError
-        ? scheduleMutations.confirmScheduleChange
-        : undefined}
       onDeleteScheduleDependency={accessToken && planningSnapshot
         ? dependencyMutations.delete
         : undefined}
@@ -1251,10 +1043,10 @@ export function TeamIssuePage() {
         ? () => void Promise.all([mutatePlanning(), mutateProjectRoles()])
             .catch(() => undefined)
         : undefined}
-      onSelectIssue={(issueId) => navigate(preserveTaskViewUrlState(
+      onSelectIssue={(issueId) => navigate(preservePlanReturnScope(preserveTaskViewUrlState(
         createTeamIssuesPath(teamId, issueId),
         searchParams,
-      ))}
+      ), searchParams))}
       onUpdateIssue={hasWritableWorkItemScope && !workItemConfigurationError
         ? handleUpdateIssue
         : undefined}
@@ -1264,43 +1056,37 @@ export function TeamIssuePage() {
       planningErrorMessage={planningErrorMessage}
       planningSnapshot={planningSnapshot}
       workingCalendar={workspaceCalendarPolicy}
-      calendarPeriods={workspaceCalendar.settings}
       workingCalendarErrorMessage={workspaceCalendarErrorKey ? t(workspaceCalendarErrorKey) : undefined}
       onRetryWorkingCalendar={workspaceCalendar.retry}
       selectedIssueId={resolvedSelectedIssueId ?? requestedIssueId}
-      presentation="pages"
       listBackLink={(
         <Link
           className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
           data-testid="work-item-page-back"
-          to={preserveTaskViewUrlState(createTeamIssuesPath(teamId), searchParams)}
+          // Going back keeps the saved view and filters the Work Item was opened with.
+          to={tasksPath}
         >
           ← {t('issues.page.back')}
+        </Link>
+      )}
+      createBackLink={(
+        <Link
+          className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
+          data-testid="work-item-page-back"
+          // The form keeps the saved view and scope of the tasks it was opened from.
+          to={preservePlanReturnScope(preserveTaskViewUrlState(createTeamIssuesPath(teamId), searchParams), searchParams)}
+        >
+          ← {t('issues.page.backToCreate')}
         </Link>
       )}
       relations={issueDetail && issueDetail.issue.id === resolvedSelectedIssueId
         ? issueDetail.relations ?? []
         : []}
       resolvedConfiguration={resolvedConfiguration ?? issueDetail?.resolvedConfiguration}
-      taskViewToolbar={taskViewToolbar}
-      taskViewDefinition={taskViewController.effectiveDefinition}
-      onTaskViewPresentationChange={changeTaskViewPresentation}
-      taskViewPresentation={taskViewDefinitionToPresentationSettings(
-        taskViewController.effectiveDefinition,
-      )}
       teamId={teamId}
       teamName={activeTeam?.name}
       teams={teams}
       userInitial={userInitial}
-      viewState={taskViewState}
-      onViewStateChange={(nextViewState) => {
-        taskViewController.setEffectiveDefinition(
-          teamStateToTaskViewDefinition(
-            taskViewController.effectiveDefinition,
-            nextViewState,
-          ),
-        )
-      }}
       workspaceMembers={workspaceAccess?.members ?? emptyWorkspaceMembers}
     />
   )
