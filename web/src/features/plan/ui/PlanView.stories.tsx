@@ -291,6 +291,14 @@ export const Calendar: Story = {
   },
 }
 
+/** The calendar for someone who can create: two picked days open the create form over them. */
+export const CalendarCreateRange: Story = {
+  args: {
+    layout: 'calendar',
+    onCreateRange: fn(),
+  },
+}
+
 /** The calendar at phone width: only the days that hold Work Items are listed. */
 export const CalendarPhone: Story = {
   args: { layout: 'calendar' },

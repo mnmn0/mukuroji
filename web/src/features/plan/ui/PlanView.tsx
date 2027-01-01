@@ -127,6 +127,8 @@ export type PlanViewProps = {
   onOpenWorkItem: (workItem: CanonicalWorkItem) => void
   /** Starts a new Work Item in the scope; without it the create button is hidden. */
   onCreate?: () => void
+  /** Opens the create form for a Work Item over two days picked on the calendar. */
+  onCreateRange?: (startDate: string, endDate: string) => void
   /** Short "Team · Project" text of a Work Item, shown when the scope spans Projects. */
   describeWorkItem?: (workItem: CanonicalWorkItem) => string | undefined
   /**
@@ -201,7 +203,8 @@ export type PlanViewProps = {
  * On a phone the table columns fold into the line and the timeline becomes a small bar under
  * the title.
  *
- * @param props - Scope, plan lines, and callbacks.
+ * @param props - Scope, plan lines, and callbacks, including `onCreateRange` for creating a Work Item
+ *   over days picked on the calendar.
  * @returns The scope switch, the legend, and the plan lines.
  */
 export function PlanView({
@@ -215,6 +218,7 @@ export function PlanView({
   includeCompletedDisabled = false,
   onOpenWorkItem,
   onCreate,
+  onCreateRange,
   describeWorkItem,
   scheduleChange,
   bulkEdit,
@@ -459,6 +463,18 @@ export function PlanView({
   const shownViewName = viewName === undefined ? t('plan.views.builtIn') : fillPlanText(t('plan.export.savedView'), { view: viewName })
   const outputViewName = viewChanged ? fillPlanText(t('plan.export.viewChanged'), { view: shownViewName }) : shownViewName
 
+  /** Said when no line is shown, with a way back when filters hide them all. */
+  const emptyNotice = (
+    <div className="workbench-panel flex flex-wrap items-center gap-2 px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
+      <span>{t(onClearFilters ? 'plan.emptyFiltered' : 'plan.empty')}</span>
+      {onClearFilters ? (
+        <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-testid="plan-empty-clear-filters" onClick={onClearFilters} type="button">
+          {t('plan.filters.clear')}
+        </button>
+      ) : null}
+    </div>
+  )
+
   return (
     <section className="grid gap-3" data-print-root="plan" data-testid="plan" ref={sectionRef}>
       {/* The title names where the paper came from, so only the plan's own print, which waits for
@@ -655,27 +671,25 @@ export function PlanView({
         </div>
       ) : plan.isLoading ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-loading" role="status">{t('plan.loading')}</p>
-      ) : plan.rows.length === 0 ? (
-        <div className="workbench-panel flex flex-wrap items-center gap-2 px-4 py-6 text-sm text-[var(--workbench-muted)]" data-testid="plan-empty">
-          <span>{t(onClearFilters ? 'plan.emptyFiltered' : 'plan.empty')}</span>
-          {onClearFilters ? (
-            <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" data-testid="plan-empty-clear-filters" onClick={onClearFilters} type="button">
-              {t('plan.filters.clear')}
-            </button>
-          ) : null}
-        </div>
+      ) : plan.rows.length === 0 && !(layout === 'calendar' && onCreateRange) ? (
+        emptyNotice
       ) : layout === 'calendar' ? (
+        <>
+        {/* An empty plan keeps its calendar for someone who can create, so the first Work Item can be made from it. */}
+        {plan.rows.length === 0 ? emptyNotice : null}
         <PlanCalendar
           key={scopeKey}
           month={calendarMonth}
           onMonthChange={setCalendarMonth}
           onOpen={(row) => onOpenWorkItem(row.workItem)}
           {...(scheduleChange && !pending ? { onScheduleChange: reviewOperation } : {})}
+          {...(onCreateRange ? { onCreateRange } : {})}
           rows={plan.rows}
           t={t}
           today={today}
           weekStartDay={weekStartDay}
         />
+        </>
       ) : (
         <div
           className="workbench-panel overflow-x-auto"

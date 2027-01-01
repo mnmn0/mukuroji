@@ -110,6 +110,7 @@ import {
   type IssueViewMode,
   issueViewPanelId,
   type TeamIssueActionMenuOpenHandler,
+  type TeamIssueCreateValues,
   type TeamIssueScreenProps,
 } from './teamIssueScreenShared'
 import { IssueTable } from './TeamIssueTable'
@@ -206,6 +207,7 @@ export function TeamIssueScreen({
   configurationErrorMessage,
   currentWorkspaceMemberKey,
   defaultCreateIssueOpen = false,
+  defaultCreateValues,
   detailErrorMessage,
   externalLinksAccessToken,
   focusedCommentId,
@@ -277,6 +279,20 @@ export function TeamIssueScreen({
   const [createDuplicateDraft, setCreateDuplicateDraft] = useState<WorkItemDuplicateDraft>()
   // Due date entered before a template was picked or cleared, so the restarted form keeps it.
   const [createKeptDueDate, setCreateKeptDueDate] = useState<string>()
+  // Start date entered before a template was picked or cleared, kept the same way.
+  const [createKeptStartDate, setCreateKeptStartDate] = useState<string>()
+  // Values another screen opened the form with; they apply to that opening only.
+  const [createOpenedValues, setCreateOpenedValues] = useState<TeamIssueCreateValues | undefined>(() =>
+    defaultCreateIssueOpen ? defaultCreateValues : undefined)
+  // The opening asked for by another screen, as text, so a new one is taken in during render.
+  const requestedCreateValuesKey = defaultCreateIssueOpen && defaultCreateValues
+    ? JSON.stringify(defaultCreateValues)
+    : undefined
+  const [takenCreateValuesKey, setTakenCreateValuesKey] = useState(requestedCreateValuesKey)
+  if (requestedCreateValuesKey !== takenCreateValuesKey) {
+    setTakenCreateValuesKey(requestedCreateValuesKey)
+    if (requestedCreateValuesKey !== undefined) setCreateOpenedValues(defaultCreateValues)
+  }
   const [createErrorMessage, setCreateErrorMessage] = useState<string | undefined>()
   const createTemplates = useWorkItemCreateTemplates(accessToken, isCreateOpen && Boolean(onCreateIssue))
   const teamCreateTemplates = useMemo(
@@ -453,6 +469,8 @@ export function TeamIssueScreen({
     setCreateWorkItemTypeId(undefined)
     setCreateDuplicateDraft(undefined)
     setCreateKeptDueDate(undefined)
+    setCreateKeptStartDate(undefined)
+    setCreateOpenedValues(undefined)
     setIsCreateOpen(false)
   }, [])
 
@@ -463,6 +481,8 @@ export function TeamIssueScreen({
     setCreateWorkItemTypeId(context?.workItemTypeId)
     setCreateDuplicateDraft(context?.duplicateDraft)
     setCreateKeptDueDate(undefined)
+    setCreateKeptStartDate(undefined)
+    setCreateOpenedValues(undefined)
     setIsCreateOpen(true)
   }, [])
 
@@ -1664,18 +1684,22 @@ export function TeamIssueScreen({
   const renderCreatePanel = (): ReactNode => isCreateOpen && onCreateIssue ? (
     <CreateIssuePanel
       // A Team switch starts a new form, so text typed for one Team is never kept for another.
-      key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}`}
+      key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}-${JSON.stringify(createOpenedValues ?? {})}`}
       assigneeOptions={assigneeOptions}
       calendarPolicy={workingCalendar}
       canCreateUnassignedIssue={canCreateUnassignedIssue}
       configuration={configuration}
       duplicateDraft={createDuplicateDraft}
-      initialDueDate={createKeptDueDate}
+      initialDueDate={createKeptDueDate ?? createOpenedValues?.dueDate}
+      initialProjectId={createOpenedValues?.projectId}
+      initialStartDate={createKeptStartDate ?? createOpenedValues?.startDate}
+      {...(accessToken ? { rangeCalendar: { accessToken, teamId } } : {})}
       errorMessage={createErrorMessage}
-      onApplyTemplate={(template, dueDate) => {
+      onApplyTemplate={(template, dueDate, startDate) => {
         setCreateErrorMessage(undefined)
-        // The restarted form keeps the due date the member entered, with or without a template.
+        // The restarted form keeps the dates the member entered, with or without a template.
         setCreateKeptDueDate(dueDate)
+        setCreateKeptStartDate(startDate)
         setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
       }}
       templateLoadFailed={createTemplates.hasLoadError}

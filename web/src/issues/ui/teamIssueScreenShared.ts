@@ -297,6 +297,8 @@ export type TeamIssueScreenProps = {
    * 初期表示時に Issue 作成フォームを開くかどうかです。
    */
   defaultCreateIssueOpen?: boolean
+  /** Values the create form opened by `defaultCreateIssueOpen` starts with, such as a plan's Project and dates. */
+  defaultCreateValues?: TeamIssueCreateValues
   /**
    * 現在選択中の Issue ID です。
    */
@@ -363,4 +365,14 @@ export type TeamIssueScreenProps = {
     operation: WorkItemScheduleOperation,
     preview: WorkItemScheduleChangePreview,
   ) => Promise<TeamIssue>
+}
+
+/** Values a create form starts with when another screen opens it. */
+export type TeamIssueCreateValues = {
+  /** Project the new Work Item starts in. */
+  projectId?: string
+  /** Start date, making the new Work Item a date range. */
+  startDate?: string
+  /** Due date, or the end of the range. */
+  dueDate?: string
 }

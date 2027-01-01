@@ -3,8 +3,11 @@ import { useId, useState } from 'react'
 import { type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { type CreateTeamIssueInput } from '../api'
 import { type ProjectDirectoryTeam, type ProjectMember } from '../../projects/api'
+import { useWorkCalendar } from '../../workspace/queries/useWorkCalendar'
 import {
+  countTaskSchedulePolicyWorkingDays,
   createDefaultDueDateTaskSchedule,
+  createDefaultTaskScheduleCalendarPolicy,
   createDefaultUnscheduledTaskSchedule,
 } from '../../tasks/model/taskSchedule'
 import type { WorkspaceMember } from '../../workspace/api'
@@ -65,6 +68,9 @@ export function CreateIssuePanel({
   duplicateDraft,
   errorMessage,
   initialDueDate,
+  initialProjectId,
+  initialStartDate,
+  rangeCalendar,
   locale,
   onApplyTemplate,
   onCancel,
@@ -90,13 +96,27 @@ export function CreateIssuePanel({
   errorMessage?: string
   /** Due date the form starts with, such as one kept across a template change; today when absent. */
   initialDueDate?: string
+  /** Project the form starts in, such as the Project whose plan opened it; ignored when it cannot be chosen. */
+  initialProjectId?: string
+  /** Start date the form starts with, making the new Work Item a date range up to its due date. */
+  initialStartDate?: string
+  /**
+   * Reads the working calendar of the Team, or of the chosen Project, to count the days of a date
+   * range; without it the range is counted with `calendarPolicy`.
+   */
+  rangeCalendar?: {
+    /** Session access token. */
+    accessToken: string
+    /** Team the Work Item is created in. */
+    teamId: string
+  }
   locale: Locale
   /**
    * Restarts the panel from a Work Item template, or from an empty form when undefined. The due
    * date entered so far is passed along so the restarted form keeps it. Without the callback, the
    * template picker is hidden.
    */
-  onApplyTemplate?: (template: WorkItemTemplate | undefined, dueDate: string) => void
+  onApplyTemplate?: (template: WorkItemTemplate | undefined, dueDate: string, startDate: string) => void
   onCancel: () => void
   onSubmit: (input: CreateTeamIssueInput) => Promise<void>
   projects: ProjectDirectoryTeam['projects']
@@ -135,9 +155,13 @@ export function CreateIssuePanel({
   const draftCriteria = duplicateDraft?.acceptanceCriteria ?? []
   const [acceptanceCriteriaDraft, setAcceptanceCriteriaDraft] = useState<AcceptanceCriteriaDraft>(() =>
     createNewWorkItemAcceptanceCriteriaDraft(draftCriteria))
-  const [selectedProjectId, setSelectedProjectId] = useState(
-    resolveInitialProjectId(projects, canCreateUnassignedIssue, duplicateDraft?.assignedProjectId),
-  )
+  // Until a Project is picked, the starting Project follows the directory, which can arrive after the panel opens.
+  const [pickedProjectId, setSelectedProjectId] = useState<string>()
+  const selectedProjectId = pickedProjectId ??
+    resolveInitialProjectId(projects, canCreateUnassignedIssue, duplicateDraft?.assignedProjectId ?? initialProjectId)
+  const [scheduleError, setScheduleError] = useState<MessageKey>()
+  // A range is counted in the working days of where the Work Item goes: the chosen Project, or the Team.
+  const destinationCalendar = useWorkCalendar(rangeCalendar?.accessToken, rangeCalendar?.teamId, selectedProjectId || undefined, rangeCalendar !== undefined)
   const [carriesContributors, setCarriesContributors] = useState(true)
   const duplicatedContributors = duplicateDraft?.contributorAssignments ?? []
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string | undefined>>>({})
@@ -218,12 +242,25 @@ export function CreateIssuePanel({
           const assignedProjectId = String(formData.get('assignedProjectId') ?? '').trim()
           const assigneeUserId = String(formData.get('assigneeUserId') ?? '').trim()
           const dueDate = String(formData.get('dueDate') ?? '').trim()
+          const startDate = String(formData.get('startDate') ?? '').trim()
+          const calendarMissing: MessageKey = destinationCalendar.error ? 'issues.create.calendarUnavailable' : 'issues.create.calendarLoading'
+          // A calendar kept from an earlier read may be out of date while the latest read is running or after it failed, so it is not used then.
+          const rangeSchedule: CreateRangeSchedule = rangeCalendar && startDate && (!destinationCalendar.data || destinationCalendar.error || destinationCalendar.isValidating)
+            ? { kind: 'error', message: calendarMissing }
+            : readCreateRangeSchedule(startDate, dueDate, destinationCalendar.data?.resolvedPolicy ?? calendarPolicy)
+          if (rangeSchedule.kind === 'error') {
+            setScheduleError(rangeSchedule.message)
+            return
+          }
+          setScheduleError(undefined)
           const defaultSchedule = dueDate
             ? createDefaultDueDateTaskSchedule(dueDate)
             : createDefaultUnscheduledTaskSchedule()
-          const schedule = calendarPolicy
-            ? { ...defaultSchedule, calendarPolicy: structuredClone(calendarPolicy) }
-            : defaultSchedule
+          const schedule = rangeSchedule.kind === 'range'
+            ? rangeSchedule.schedule
+            : calendarPolicy
+              ? { ...defaultSchedule, calendarPolicy: structuredClone(calendarPolicy) }
+              : defaultSchedule
           const workflowStatusId = String(
             formData.get('workflowStatusId') ?? initialWorkflowStatusId,
           ).trim()
@@ -284,8 +321,10 @@ export function CreateIssuePanel({
             onRetry={onRetryTemplates}
             onSelect={(template) => {
               const form = globalThis.document.getElementById(formId)
-              const dueDate = form instanceof HTMLFormElement ? new FormData(form).get('dueDate') : null
-              onApplyTemplate(template, typeof dueDate === 'string' ? dueDate : today)
+              const formData = form instanceof HTMLFormElement ? new FormData(form) : undefined
+              const dueDate = formData?.get('dueDate')
+              const startDate = formData?.get('startDate')
+              onApplyTemplate(template, typeof dueDate === 'string' ? dueDate : today, typeof startDate === 'string' ? startDate : '')
             }}
             selectedTemplateId={duplicateDraft?.sourceTemplate?.id}
             t={t}
@@ -382,9 +421,32 @@ export function CreateIssuePanel({
             </select>
           </label>
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
+            {t('issues.create.startDate')}
+            <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialStartDate ?? ''} name="startDate" type="date" />
+          </label>
+          <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('tasks.column.dueDate')}
             <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialDueDate ?? duplicateDraft?.dueDate ?? today} name="dueDate" type="date" />
           </label>
+          {scheduleError ? (
+            <div className="flex flex-wrap items-center gap-2 min-[1180px]:col-span-2">
+              <p className="text-sm font-bold text-fg-red-600" data-testid="create-issue-schedule-error" role="alert">{t(scheduleError)}</p>
+              {scheduleError === 'issues.create.calendarUnavailable' ? (
+                // The calendar is read again in place, so the values typed into the form stay.
+                <button
+                  className="workbench-button-secondary h-8 px-3 text-sm"
+                  data-testid="create-issue-calendar-retry"
+                  onClick={() => {
+                    setScheduleError(undefined)
+                    void destinationCalendar.mutate()
+                  }}
+                  type="button"
+                >
+                  {t('issues.create.calendarRetry')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('tasks.column.status')}
             <select
@@ -469,6 +531,73 @@ export function CreateIssuePanel({
       </form>
     </section>
   )
+}
+
+/** Schedule the start and due dates of the form ask for: a date range, none, or a reason to fix them. */
+type CreateRangeSchedule =
+  | {
+      /** Both dates are usable and the new Work Item covers them. */
+      kind: 'range'
+      /** Date range sent with the new Work Item. */
+      schedule: DateRangeSchedule
+    }
+  | {
+      /** No start date, so the schedule is left as the form builds it. */
+      kind: 'none'
+    }
+  | {
+      /** The dates cannot be used. */
+      kind: 'error'
+      /** Message that says why. */
+      message: MessageKey
+    }
+
+/** Date-range schedule the form sends when a start date is given. */
+type DateRangeSchedule = Extract<CreateTeamIssueInput['schedule'], { mode: 'date-range' }>
+
+/**
+ * Reads the start date of the form. With one, the new Work Item covers the start through the due
+ * date, counted in working days of the calendar it keeps; without one it keeps a deadline.
+ *
+ * @param startDate - Start date entered, or an empty string.
+ * @param dueDate - Due date entered, or an empty string.
+ * @param calendarPolicy - Working calendar the new Work Item keeps, when known.
+ * @returns The date range, nothing to change, or why the dates cannot be used.
+ */
+function readCreateRangeSchedule(
+  startDate: string,
+  dueDate: string,
+  calendarPolicy: WorkItemScheduleCalendarPolicy | undefined,
+): CreateRangeSchedule {
+  if (!startDate) return { kind: 'none' }
+  if (!dueDate || dueDate < startDate) return { kind: 'error', message: 'issues.create.startAfterDue' }
+  const policy = calendarPolicy ? structuredClone(calendarPolicy) : createDefaultTaskScheduleCalendarPolicy()
+  const durationDays = countCreateRangeWorkingDays(startDate, dueDate, policy)
+  if (durationDays === undefined) return { kind: 'error', message: 'issues.create.rangeOutOfBounds' }
+  if (durationDays === 0) return { kind: 'error', message: 'issues.create.noWorkingDay' }
+  return { kind: 'range', schedule: { calendarPolicy: policy, durationDays, endDate: dueDate, mode: 'date-range', startDate } }
+}
+
+/**
+ * Counts the working days of the entered range, turning the counter's range checks (a year
+ * before 1000, or a range longer than the counter allows) into a missing count.
+ *
+ * @param startDate - Start date entered.
+ * @param dueDate - Due date entered.
+ * @param policy - Working calendar the new Work Item keeps.
+ * @returns The working-day count, or undefined when the dates are out of the counter's range.
+ */
+function countCreateRangeWorkingDays(
+  startDate: string,
+  dueDate: string,
+  policy: WorkItemScheduleCalendarPolicy,
+): number | undefined {
+  try {
+    return countTaskSchedulePolicyWorkingDays(startDate, dueDate, policy)
+  } catch (error) {
+    if (error instanceof RangeError) return undefined
+    throw error
+  }
 }
 
 /**

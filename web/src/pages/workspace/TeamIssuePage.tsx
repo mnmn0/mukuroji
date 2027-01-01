@@ -131,6 +131,7 @@ import { TeamIssueScreen } from '../../issues/ui/TeamIssueScreen'
 import { createWorkItemListScheduleMutations } from '../../tasks/mutations/createWorkItemListScheduleMutations'
 import {
   emptyWorkspaceMembers,
+  type TeamIssueCreateValues,
   type TeamIssueHierarchyPlacement,
 } from '../../issues/ui/teamIssueScreenShared'
 import { WORK_ITEM_EFFORT_COLUMN_FIELDS, isWorkItemEffortColumnField } from '../../work-items/model/workItemEffort'
@@ -200,6 +201,7 @@ export function TeamIssuePage() {
     focusedActivityEventId,
   })
   const isCreateIssueRequested = searchParams.get('create') === '1'
+  const createValues = useMemo(() => readTeamIssueCreateValues(searchParams), [searchParams])
   const t = useMemo(() => createTranslator(locale), [locale])
   const accessToken = session?.accessToken
   const {
@@ -641,6 +643,7 @@ export function TeamIssuePage() {
 
     const nextSearchParams = new URLSearchParams(searchParams)
     nextSearchParams.delete('create')
+    for (const name of teamIssueCreateValueParams) nextSearchParams.delete(name)
     setSearchParams(nextSearchParams, { replace: true })
   }, [isCreateIssueRequested, searchParams, setSearchParams])
 
@@ -1130,6 +1133,7 @@ export function TeamIssuePage() {
       detailErrorMessage={detailErrorMessage}
       externalLinksAccessToken={accessToken}
       defaultCreateIssueOpen={isCreateIssueRequested}
+      {...(isCreateIssueRequested && createValues ? { defaultCreateValues: createValues } : {})}
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
       issueErrorMessage={issueErrorMessage}
@@ -1242,4 +1246,39 @@ export function TeamIssuePage() {
 /** Resolves the normalized directory key used to match the current user to Project roles. */
 function resolveCurrentUserProjectKey(user: CurrentUser | undefined) {
   return (user?.attributes.email ?? user?.username ?? '').trim().toLowerCase()
+}
+
+/** URL parameters that seed the create form opened with `create=1`. */
+const teamIssueCreateValueParams = ['projectId', 'startDate', 'dueDate']
+
+/**
+ * Reads the values another screen asks the create form to start with, such as the plan's Project
+ * and the days picked on its calendar. A value that is not a date is left out.
+ *
+ * @param searchParams - Current URL query.
+ * @returns The values, or undefined when none is given.
+ */
+function readTeamIssueCreateValues(searchParams: URLSearchParams): TeamIssueCreateValues | undefined {
+  const projectId = searchParams.get('projectId')?.trim()
+  const startDate = readIsoDate(searchParams.get('startDate'))
+  const dueDate = readIsoDate(searchParams.get('dueDate'))
+  if (!projectId && !startDate && !dueDate) return undefined
+  return {
+    ...(projectId ? { projectId } : {}),
+    ...(startDate ? { startDate } : {}),
+    ...(dueDate ? { dueDate } : {}),
+  }
+}
+
+/**
+ * Keeps a `YYYY-MM-DD` value that names a day that exists.
+ *
+ * @param value - Raw query value.
+ * @returns The date, or undefined when it is not one.
+ */
+function readIsoDate(value: string | null): string | undefined {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return undefined
+  // A date that does not exist, such as 2026-02-31, is not one: the parsed day must read back the same.
+  const parsed = Date.parse(`${value}T00:00:00Z`)
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value ? value : undefined
 }
