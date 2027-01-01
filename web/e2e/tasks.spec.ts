@@ -8145,6 +8145,35 @@ test.describe('authenticated task page', () => {
     expect(askedOnClose).toBe(false)
   })
 
+  test('Issue #866: 日程変更の確定が別の更新で断られたら、読み直したあとも理由を出す', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      revisionConflictIssueKeys: [createIssueCollaborationKey('core-team', 'wireframe')],
+    })
+    const requestCounts = getMockRequestCounts(page)
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    const editor = page.getByTestId('team-issue-schedule-editor')
+    await editor.getByLabel('スケジュール種別').selectOption('date-range')
+    await editor.getByLabel('開始日').fill('2026-06-12')
+    await editor.getByLabel('終了日').fill('2026-06-19')
+    await editor.getByRole('button', { name: '日程変更を確認' }).click()
+    await page.getByTestId('team-issue-schedule-preview').getByTestId('team-issue-schedule-confirm').click()
+    await expect.poll(() => requestCounts.scheduleConfirms).toBe(1)
+
+    // Another member's update restarts the editor on the new revision, and the refusal is still explained.
+    await expect(page.getByTestId('team-issue-schedule-stale')).toHaveText('日程または依存関係が変更されました。最新のプレビューを確認してから、もう一度確定してください。')
+    await expect(page.getByTestId('team-issue-schedule-preview')).toHaveCount(0)
+    // The next review starts over without the old reason.
+    const restarted = page.getByTestId('team-issue-schedule-editor')
+    await restarted.getByLabel('スケジュール種別').selectOption('date-range')
+    await restarted.getByLabel('開始日').fill('2026-06-12')
+    await restarted.getByLabel('終了日').fill('2026-06-19')
+    await restarted.getByRole('button', { name: '日程変更を確認' }).click()
+    await expect(page.getByTestId('team-issue-schedule-preview')).toBeVisible()
+    await expect(page.getByTestId('team-issue-schedule-stale')).toHaveCount(0)
+  })
+
   test('Issue #866: Project から開いた作成フォームは、入力したまま別の画面へ移る前に確かめる', async ({ page }) => {
     await mockAuthenticatedTaskPage(page)
     await page.goto('/projects/refero/plan?teamId=core-team&create=1')

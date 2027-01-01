@@ -53,6 +53,7 @@ import { WorkItemAgentRunsPanelContainer } from '../../work-items/ui/WorkItemAge
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
 import { TaskActualDatesPanel } from '../../tasks/ui/TaskActualDatesPanel'
 import { TeamIssueScheduleEditor } from './TeamIssueScheduleEditor'
+import { isSchedulePreviewStaleError } from '../../tasks/mutations/createWorkItemListScheduleMutations'
 import { TaskScheduleBaselinePanel } from '../../tasks/ui/TaskScheduleBaselinePanel'
 import { CustomerImpactPanel } from '../../customers/ui'
 import { WorkItemTriageProvenanceContainer } from './WorkItemTriageProvenance'
@@ -1039,7 +1040,10 @@ function IssueDetailContent({
     }
   }
 
-  /**
+    // Work Item (Team and ID) whose last schedule confirmation was refused as stale.
+  const [staleScheduleConfirm, setStaleScheduleConfirm] = useState<string>()
+
+/**
    * Previews a new schedule mode and dates as a replacement of the whole schedule, so the server
    * names the dependent Work Items it pushes before anything changes.
    *
@@ -1047,6 +1051,7 @@ function IssueDetailContent({
    * @returns The server preview.
    */
   const previewSchedule = async (schedule: WorkItemSchedule) => {
+    setStaleScheduleConfirm(undefined)
     if (!onPreviewScheduleChange) throw new Error(t('tasks.action.updateError'))
     return await onPreviewScheduleChange(issue, { schedule, type: 'replace' })
   }
@@ -1062,6 +1067,11 @@ function IssueDetailContent({
     setIssueUpdatePending(true)
     try {
       await onConfirmScheduleChange(issue, { schedule, type: 'replace' }, preview)
+    } catch (error) {
+      // A stale confirmation reloads the Work Item, and its new revision starts the editor again, so
+      // the reason is kept here, outside the editor, until the next preview.
+      if (isSchedulePreviewStaleError(error)) setStaleScheduleConfirm(`${issue.teamId}:${issue.id}`)
+      throw error
     } finally {
       setIssueUpdatePending(false)
     }
@@ -1467,7 +1477,12 @@ function IssueDetailContent({
               {describeTeamIssueSchedule(issue.schedule, t)}
             </output>
             {isIssueReadOnly || !onPreviewScheduleChange || !onConfirmScheduleChange ? null : (
-              <div className="workbench-panel-muted p-3 font-normal">
+              <div className="workbench-panel-muted grid gap-2 p-3 font-normal">
+                {staleScheduleConfirm === `${issue.teamId}:${issue.id}` ? (
+                  <p className="text-sm font-semibold text-fg-red-700" data-testid="team-issue-schedule-stale" role="alert">
+                    {t('tasks.schedule.previewStale')}
+                  </p>
+                ) : null}
                 <TeamIssueScheduleEditor
                   disabled={isAiSummaryOperationPending || isIssueUpdatePending}
                   // Starts again from each saved revision, and never carries a draft to another item.
