@@ -7899,6 +7899,31 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('team-issue-schedule-editor')).toHaveCount(0)
   })
 
+  test('Issue #866: 一覧の読み直しに失敗して残った Work Item でも、詳細の読み直しが 404 なら前の行を出し続けない', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let gone = false
+    // The list read after the move fails, so the list read before still holds the Work Item.
+    await page.route(/\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET' || !gone) return route.fallback()
+      await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.route(/\/api\/teams\/core-team\/issues\/wireframe$/, async (route) => {
+      if (route.request().method() !== 'GET' || !gone) return route.fallback()
+      await route.fulfill({ status: 404, json: { code: 'IssueNotFound', message: 'Issue not found.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
+
+    gone = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    // Its own detail says it is gone, which wins over the row the list read before; the failed list
+    // read is what the page says, with the way to read it again.
+    await expect(page.getByTestId('team-issue-schedule-editor')).toHaveCount(0)
+    await expect(page.getByTestId('work-item-page-list-error')).toBeVisible()
+  })
+
   test('Issue #866: Work Item の設定が読めなかったページは、その場で読み直して作成できるようになる', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     let configurationFails = true

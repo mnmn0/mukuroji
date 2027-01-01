@@ -448,16 +448,17 @@ export function TeamIssuePage() {
     resolvedSelectedIssueId,
   )
   // A detail read the server refuses or cannot find means the Work Item is gone for this person, so
-  // the detail kept from an earlier read no longer shows; a read that merely failed keeps it.
-  const issueDetail = detailError instanceof TeamIssuesApiError &&
+  // neither the detail kept from an earlier read nor its row in a list read before shows; a read
+  // that merely failed keeps them.
+  const isSelectedIssueGone = detailError instanceof TeamIssuesApiError &&
     (detailError.status === 403 || detailError.status === 404)
-    ? undefined
-    : cachedIssueDetail
+  const issueDetail = isSelectedIssueGone ? undefined : cachedIssueDetail
+  const selectedListedIssue = isSelectedIssueGone ? undefined : resolvedSelectedIssue
   const collaboration = useIssueCollaboration({
     accessToken,
     issueId: resolvedSelectedIssueId,
     // A Work Item the list leaves out still has its Project from its own detail.
-    projectId: (resolvedSelectedIssue ?? (issueDetail?.issue.id === resolvedSelectedIssueId ? issueDetail?.issue : undefined))
+    projectId: (selectedListedIssue ?? (issueDetail?.issue.id === resolvedSelectedIssueId ? issueDetail?.issue : undefined))
       ?.assignedProjectId,
     teamId,
   })
@@ -476,7 +477,9 @@ export function TeamIssuePage() {
       ? issues.map((issue) => issue.id === issueDetail.issue.id ? issueDetail.issue : issue)
       // A Work Item the list leaves out or could not read still shows from its own detail.
       : [...issues, issueDetail.issue]
-    : issues
+    : isSelectedIssueGone
+      ? issues.filter((issue) => issue.id !== resolvedSelectedIssueId)
+      : issues
   const { data: assigneeOptionsResult, error: assigneeOptionsError } = useActiveProjectMembers(
     accessToken,
     activeTeam?.projects.map((project) => project.id) ?? [],
@@ -507,11 +510,9 @@ export function TeamIssuePage() {
     t,
     user,
   })
-  // A Work Item the list leaves out is only as found as its own detail says: a 404 there means the
-  // Team has no such Work Item the person can view, which the page says plainly, not as a failed read.
-  const isUnlistedIssueMissing = !resolvedSelectedIssue &&
-    detailError instanceof TeamIssuesApiError && detailError.status === 404
-  const detailErrorMessage = detailError && !isUnlistedIssueMissing
+  // A Work Item is only as found as its own detail says: a 403 or 404 there means the Team has no
+  // such Work Item the person can view, which the page says plainly, not as a failed read.
+  const detailErrorMessage = detailError && !isSelectedIssueGone
     ? t('issues.error.detail')
     : undefined
   const configurationErrorMessage = workItemConfigurationError
