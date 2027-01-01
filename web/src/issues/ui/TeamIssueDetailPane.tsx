@@ -206,8 +206,11 @@ export function IssueDetailPane({
   aiPlanningAssistanceEnabled?: boolean
   /** Whether the deployment serves Software factory: agent handoff, Agent Run history, and report chips. */
   softwareFactoryEnabled?: boolean
+  /** Access token used to read the related Documents. */
   accessToken?: string
+  /** Members offered in the assignee picker. */
   assigneeOptions: ProjectMember[]
+  /** Controller for the selected Work Item's files, versions, annotations and approvals. */
   artifacts?: FileArtifactsController
   /** Link back to the list, shown in the page header; only the page layout uses it. */
   backLink?: ReactNode
@@ -223,11 +226,17 @@ export function IssueDetailPane({
   canAccessTriage?: boolean
   /** Context retained from Triage entries merged into the Work Item. */
   triageContextSnapshots?: readonly WorkItemTriageContextSnapshot[]
+  /** Whether external links may be created, updated and removed. */
   canManageExternalLinks: boolean
+  /** Controller for the selected Work Item's discussion. */
   collaboration?: IssueCollaborationController
+  /** Collaboration section selected by route state. */
   collaborationRoute?: IssueCollaborationRoute
+  /** Configuration that applies to the selected Work Item. */
   configuration?: WorkItemConfiguration
+  /** The current viewer's Workspace member key. */
   currentWorkspaceMemberKey?: string
+  /** Message shown for a failed detail read or change. */
   detailErrorMessage?: string
   /** Reads the Work Item again; given only while the error shown is a failed read. */
   onRetryDetail?: () => void
@@ -237,16 +246,23 @@ export function IssueDetailPane({
   onConfirmScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation, preview: WorkItemScheduleChangePreview) => Promise<unknown>
   /** Page part that the detail mutation error points to, such as Criteria for a completion Gate rejection. */
   detailErrorReveal?: WorkItemPageReveal
+  /** Bearer token for the external link management API. */
   externalLinksAccessToken?: string
+  /** Comment to focus when opened from a notification link. */
   focusedCommentId?: string
+  /** Root comment of the reply a notification link points to. */
   focusedRootCommentId?: string
+  /** Work Item to show; nothing is shown without it. */
   issue?: TeamIssue
   /** Whether the mounted Brief assistant currently fences Team Issue navigation. */
   isAiSummaryOperationPending: boolean
+  /** Whether relation candidates are still loading. */
   isRelationsLoading: boolean
   /** Whether the Work Item sits beside a list (`pane`) or fills its own page with a right column (`page`). */
   layout?: WorkItemDetailLayout
+  /** Locale the detail is shown in. */
   locale: Locale
+  /** Adds a relation to the Work Item. */
   onAddRelation?: (issueId: string, input: WorkItemRelationEditorInput) => Promise<void>
   /** Reports an authenticated AI API failure to the route-level session guard. */
   onAuthenticatedApiError?: (error: unknown) => void
@@ -256,6 +272,7 @@ export function IssueDetailPane({
   onCommentDraftDirtyChange?: (isDirty: boolean, issueId?: string) => void
   /** Creates a canonical schedule dependency. */
   onCreateScheduleDependency?: TeamIssueScreenProps['onCreateScheduleDependency']
+  /** Removes a relation from the Work Item. */
   onDeleteRelation?: (issueId: string, relation: WorkItemRelation) => Promise<void>
   /** Deletes a canonical schedule dependency. */
   onDeleteScheduleDependency?: TeamIssueScreenProps['onDeleteScheduleDependency']
@@ -263,15 +280,21 @@ export function IssueDetailPane({
   onArchiveIssue?: (issue: TeamIssue, archived: boolean) => Promise<void>
   /** Opens the create form with a draft copied from this Work Item. */
   onDuplicateIssue?: (issue: TeamIssue) => void
+  /** Saves a change to the Work Item. */
   onUpdateIssue?: (issueId: string, input: UpdateTeamIssueInput) => Promise<void>
   /** Updates a canonical schedule dependency. */
   onUpdateScheduleDependency?: TeamIssueScreenProps['onUpdateScheduleDependency']
   /** Authoritative canonical dependency graph. */
   planningSnapshot?: PlanningSnapshot
+  /** Projects of the Work Item's Team. */
   projects: ProjectDirectoryTeam['projects']
+  /** Work Items that may be linked as relations. */
   relationCandidates: TeamIssue[]
+  /** The Work Item's current relations. */
   relations: readonly WorkItemRelation[]
+  /** Translates a message key for the current locale. */
   t: (key: MessageKey) => string
+  /** Members of the Workspace, used for names and mentions. */
   workspaceMembers: WorkspaceMember[]
 }) {
   if (!issue) {
