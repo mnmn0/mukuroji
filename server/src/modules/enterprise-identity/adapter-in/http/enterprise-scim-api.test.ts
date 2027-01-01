@@ -748,7 +748,7 @@ test('revokes old API keys before SCIM reactivates a deactivated member (ADR 009
     const apiKey = await platform.apiKeys.createApiKey({
       workspaceId,
       createdByUserId: 'managed@example.com',
-      input: { name: 'Old key', scopes: ['work-items:read'], expiresAt: '2027-01-01T00:00:00.000Z' },
+      input: { name: 'Old key', scopes: ['work-items:read'], expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() },
     })
     setTestAppDependencies({ apiKeys: platform.apiKeys, oauthCredentials: platform.oauthCredentials })
 
