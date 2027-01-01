@@ -4,6 +4,7 @@ import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { TeamIssueScheduleEditor } from './TeamIssueScheduleEditor'
 
+/** Japanese translator the stories label their fields with. */
 const t = createTranslator('ja')
 
 /** A five-day range with a planned effort, as a Work Item may have it. */

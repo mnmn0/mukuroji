@@ -4,6 +4,7 @@ import { createTranslator } from '../../shared/i18n/i18n'
 import { triageEntryFixtures } from '../../triage/fixtures'
 import { WorkItemTriageProvenance } from './WorkItemTriageProvenance'
 
+/** Storybook metadata for the triage provenance panel of a Work Item page. */
 const meta = {
   title: 'Application/Issues/Work Item Triage Provenance',
   component: WorkItemTriageProvenance,
