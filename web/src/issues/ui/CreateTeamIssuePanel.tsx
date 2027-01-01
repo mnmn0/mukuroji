@@ -252,6 +252,9 @@ export function CreateIssuePanel({
         // Restored text remounts the fields so they start from it.
         key={restoredSessionDraft ? 'restored' : 'initial'}
         onChange={(event) => {
+          // Only typing in the title or description changes the draft. Other controls, such as the
+          // template picker that restarts the form, would otherwise report the text from before the restart.
+          if (!isTypedTextField(event.target)) return
           const formData = new FormData(event.currentTarget)
           const title = formData.get('title')
           const description = formData.get('description')
@@ -627,6 +630,17 @@ type CreateRangeSchedule =
 
 /** Date-range schedule the form sends when a start date is given. */
 type DateRangeSchedule = Extract<CreateTeamIssueInput['schedule'], { mode: 'date-range' }>
+
+/**
+ * Tells whether a form change came from the title or description field, the only text a draft keeps.
+ *
+ * @param target - Element the change event came from.
+ * @returns True for the title input or the description textarea.
+ */
+function isTypedTextField(target: EventTarget): boolean {
+  return (target instanceof HTMLInputElement && target.name === 'title') ||
+    (target instanceof HTMLTextAreaElement && target.name === 'description')
+}
 
 /**
  * Tells whether the create form holds a title or description the member typed.

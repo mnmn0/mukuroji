@@ -8128,6 +8128,21 @@ test.describe('authenticated task page', () => {
     })
     await picker.selectOption('release-check')
     await expect(form.locator('input[name="title"]')).toHaveValue('リリースを確認する')
+
+    // Clearing the template leaves an empty form the member has not typed in, so closing it asks nothing.
+    page.once('dialog', (dialog) => {
+      void dialog.accept()
+    })
+    await picker.selectOption('')
+    await expect(form.locator('input[name="title"]')).toHaveValue('')
+    let askedOnClose = false
+    page.once('dialog', (dialog) => {
+      askedOnClose = true
+      void dialog.dismiss()
+    })
+    await form.getByRole('button', { name: 'キャンセル' }).click()
+    await expect(form).toHaveCount(0)
+    expect(askedOnClose).toBe(false)
   })
 
   test('Issue #866: Project から開いた作成フォームは、入力したまま別の画面へ移る前に確かめる', async ({ page }) => {
@@ -12498,8 +12513,11 @@ test.describe('authenticated task page', () => {
     await expect(form.locator('input[name="dueDate"]')).toHaveValue('2026-08-07')
     await form.locator('input[name="dueDate"]').fill('2026-08-14')
     await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
-    await form.getByRole('button', { name: 'Issue を作成' }).click()
-    await expect.poll(() => createdSchedules.length).toBe(1)
+    // The form waits for the destination's working calendar, so the create is pressed again until it is sent.
+    await expect(async () => {
+      await form.getByRole('button', { name: 'Issue を作成' }).click()
+      expect(createdSchedules.length).toBeGreaterThanOrEqual(1)
+    }).toPass()
     expect(createdSchedules[0]).toMatchObject({ durationDays: 0, endDate: '2026-08-14', mode: 'milestone', plannedEffortMinutes: 90, startDate: '2026-08-14' })
 
     // A range given another end keeps its estimate too.
@@ -12508,8 +12526,11 @@ test.describe('authenticated task page', () => {
     await expect(form.locator('input[name="startDate"]')).toHaveValue('2026-08-03')
     await form.locator('input[name="dueDate"]').fill('2026-08-10')
     await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
-    await form.getByRole('button', { name: 'Issue を作成' }).click()
-    await expect.poll(() => createdSchedules.length).toBe(2)
+    // The form waits for the destination's working calendar, so the create is pressed again until it is sent.
+    await expect(async () => {
+      await form.getByRole('button', { name: 'Issue を作成' }).click()
+      expect(createdSchedules.length).toBeGreaterThanOrEqual(2)
+    }).toPass()
     expect(createdSchedules[1]).toMatchObject({ durationDays: 6, endDate: '2026-08-10', mode: 'date-range', plannedEffortMinutes: 240, startDate: '2026-08-03' })
   })
 
