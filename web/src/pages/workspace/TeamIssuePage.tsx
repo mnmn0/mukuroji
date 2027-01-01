@@ -756,11 +756,20 @@ export function TeamIssuePage() {
     window.addEventListener('popstate', noteHistoryMove)
     let issue: TeamIssue
     try {
-      issue = await guardEnterpriseSession(mutationRequestRunner.run(
+      issue = await mutationRequestRunner.run(
         `issue:create:${teamId}`,
         JSON.stringify(input),
         (context) => createTeamIssue(teamId, accessToken, input, context),
-      ))
+      )
+    } catch (error) {
+      // An ended session sends the person to sign in again, but only from the page the create was
+      // sent from and with the session it was sent with: a create left behind by moving to another
+      // Team, or one sent before signing in again, does not interrupt the page the person is on.
+      if (!movedThroughHistory && window.location.pathname === sentFromPath &&
+        getAuthSession()?.accessToken === accessToken) {
+        setAuthenticatedApiError(() => error)
+      }
+      throw error
     } finally {
       window.removeEventListener('popstate', noteHistoryMove)
     }

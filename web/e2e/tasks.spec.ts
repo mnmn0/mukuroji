@@ -7532,6 +7532,47 @@ test.describe('authenticated task page', () => {
     expect(page.url()).toBe(urlBefore)
   })
 
+  test('Issue #866: 作成の送信中に別の Team の画面へ移ると、前の作成のセッション切れでその画面からサインインへ移らない', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createSent = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      createSent = true
+      await createReleased
+      await route.fulfill({ status: 401, json: { code: 'Unauthorized', message: 'Unauthorized.' } })
+    })
+    // The design Team's page comes first in history, so going back reaches it without leaving the Team page.
+    await page.goto('/teams/design-team/issues')
+    await page.getByTestId('sidebar-team-design-team').getByRole('button', { name: 'タスク', exact: true }).click()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    await page.getByTitle('チームを切り替える').click()
+    await page.getByRole('button', { name: 'コアチーム' }).click()
+    await expect(page).toHaveURL('/teams/core-team/tasks')
+    await page.getByTestId('plan-create').click()
+    await expect(page).toHaveURL('/teams/core-team/issues')
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('Team を移るあいだにセッションが切れる Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createSent).toBe(true)
+
+    await page.evaluate(() => window.history.go(-3))
+    await expect(page).toHaveURL('/teams/design-team/issues')
+    const refused = page.waitForResponse((response) => response.request().method() === 'POST' && response.status() === 401)
+    releaseCreate()
+    await refused
+    // The page handles the refused response a moment after it arrives.
+    await page.waitForTimeout(500)
+    // The create belonged to the other Team's page, so this page stays where the person is.
+    await expect(page).toHaveURL('/teams/design-team/issues')
+    await expect(page.getByTestId('team-issues-heading')).toBeVisible()
+  })
+
   test('Issue #866: 送信中に閉じた作成フォームの失敗は、開き直したフォームにも離れるときの確認にも残らない', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     /** Lets the held request go on; the promise below sets it. */
