@@ -12513,11 +12513,14 @@ test.describe('authenticated task page', () => {
     await expect(form.locator('input[name="dueDate"]')).toHaveValue('2026-08-07')
     await form.locator('input[name="dueDate"]').fill('2026-08-14')
     await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
-    // The form waits for the destination's working calendar, so the create is pressed again until it is sent.
+    // The form waits for the destination's working calendar, so the create is pressed again only while nothing was sent.
     await expect(async () => {
+      const sent = page.waitForRequest((request) =>
+        request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/teams/core-team/issues'), { timeout: 1_000 })
       await form.getByRole('button', { name: 'Issue を作成' }).click()
-      expect(createdSchedules.length).toBeGreaterThanOrEqual(1)
+      await sent
     }).toPass()
+    await expect.poll(() => createdSchedules.length).toBe(1)
     expect(createdSchedules[0]).toMatchObject({ durationDays: 0, endDate: '2026-08-14', mode: 'milestone', plannedEffortMinutes: 90, startDate: '2026-08-14' })
 
     // A range given another end keeps its estimate too.
@@ -12526,11 +12529,14 @@ test.describe('authenticated task page', () => {
     await expect(form.locator('input[name="startDate"]')).toHaveValue('2026-08-03')
     await form.locator('input[name="dueDate"]').fill('2026-08-10')
     await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
-    // The form waits for the destination's working calendar, so the create is pressed again until it is sent.
+    // The form waits for the destination's working calendar, so the create is pressed again only while nothing was sent.
     await expect(async () => {
+      const sent = page.waitForRequest((request) =>
+        request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/teams/core-team/issues'), { timeout: 1_000 })
       await form.getByRole('button', { name: 'Issue を作成' }).click()
-      expect(createdSchedules.length).toBeGreaterThanOrEqual(2)
+      await sent
     }).toPass()
+    await expect.poll(() => createdSchedules.length).toBe(2)
     expect(createdSchedules[1]).toMatchObject({ durationDays: 6, endDate: '2026-08-10', mode: 'date-range', plannedEffortMinutes: 240, startDate: '2026-08-03' })
   })
 
