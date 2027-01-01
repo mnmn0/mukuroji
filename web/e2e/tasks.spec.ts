@@ -7227,6 +7227,12 @@ test.describe('authenticated task page', () => {
       if (created) return route.fulfill({ json: { teamId: 'core-team', issues: [] } })
       return route.fallback()
     })
+    let hidden = false
+    // Once it is moved, its own detail cannot be read either.
+    await page.route(/.*\/api\/teams\/core-team\/issues\/[^/?]+(?:\?.*)?$/, async (route) => {
+      if (!hidden || route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ status: 404, json: { code: 'IssueNotFound', message: 'Issue not found.' } })
+    })
     await page.goto('/projects/refero/plan?teamId=core-team')
     await page.getByTestId('plan-create').click()
     const form = page.getByTestId('create-issue-form')
@@ -7238,6 +7244,7 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('input[name="title"]')).toHaveValue('後で読めなくなる Work Item')
 
     // A later read that succeeds is taken as it is.
+    hidden = true
     await page.clock.fastForward(15_000)
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await expect(page.locator('input[name="title"]')).toHaveCount(0)
@@ -7395,6 +7402,94 @@ test.describe('authenticated task page', () => {
     // The create the person left does not switch the page they came back to.
     await expect(form).toBeVisible()
     expect(page.url()).toBe(returnedUrl)
+  })
+
+  test('Issue #866: 作成の送信中に離れてブラウザーの戻る・進むで戻っても、終わった作成で画面を切り替えない', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createSent = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        createSent = true
+        await createReleased
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.getByTestId('plan-create').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('戻る・進むで戻る Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createSent).toBe(true)
+
+    // Back to the plan and forward again restores the same history entry the create was sent from.
+    await page.goBack()
+    await expect(page).toHaveURL(/\/projects\/refero\/plan/)
+    await page.goForward()
+    await expect(page).toHaveURL('/teams/core-team/issues')
+    const returnedUrl = page.url()
+    const created = page.waitForResponse((response) => response.request().method() === 'POST' && /\/api\/teams\/core-team\/issues/.test(response.url()))
+    releaseCreate()
+    await created
+    // The reads that follow a create run after its page switch, so they settle first.
+    await page.waitForLoadState('networkidle')
+    // The create the person left does not switch the page they came back to.
+    expect(page.url()).toBe(returnedUrl)
+  })
+
+  test('Issue #866: 作成の送信中に別の Team の画面へ移ると、前の Team の失敗は離れるときの確認に残らない', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createSent = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      createSent = true
+      await createReleased
+      await route.fulfill({ status: 500, json: { code: 'InternalError', message: '作れませんでした' } })
+    })
+    /** Dialogs shown by the page, such as a discard question. */
+    const dialogs: string[] = []
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.message())
+      void dialog.accept()
+    })
+    // The design Team's page comes first in history, so going back reaches it without leaving the Team page.
+    await page.goto('/teams/design-team/issues')
+    await page.getByTestId('sidebar-team-design-team').getByRole('button', { name: 'タスク', exact: true }).click()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    await page.getByTitle('チームを切り替える').click()
+    await page.getByRole('button', { name: 'コアチーム' }).click()
+    await expect(page).toHaveURL('/teams/core-team/tasks')
+    await page.getByTestId('plan-create').click()
+    await expect(page).toHaveURL('/teams/core-team/issues')
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('Team を移る Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createSent).toBe(true)
+
+    // Text already sent is not at risk, so going back to the design Team's page asks nothing.
+    await page.evaluate(() => window.history.go(-3))
+    await expect(page).toHaveURL('/teams/design-team/issues')
+    const failed = page.waitForResponse((response) => response.request().method() === 'POST' && response.status() === 500)
+    releaseCreate()
+    await failed
+    // The page handles the failed response a moment after it arrives.
+    await page.waitForTimeout(300)
+
+    // The failure belonged to the other Team's form, so leaving this Team's page asks nothing.
+    await page.getByTestId('sidebar-team-design-team').getByRole('button', { name: 'タスク', exact: true }).click()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    expect(dialogs).toEqual([])
   })
 
   test('Issue #866: 送信中に閉じた作成フォームの失敗は、開き直したフォームにも離れるときの確認にも残らない', async ({ page }) => {
@@ -7577,6 +7672,20 @@ test.describe('authenticated task page', () => {
 
     // The list says it could not be read, and the Work Item the link names still opens.
     await expect(page.getByTestId('work-item-page-list-error')).toBeVisible()
+    await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
+  })
+
+  test('Issue #866: 一覧にまだ載っていない Work Item も、URL から詳細で開く', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    // The list reads fine but does not carry the Work Item yet, as right after another person creates it.
+    await page.route(/\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ json: { teamId: 'core-team', issues: [] } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    // The Work Item the link names opens from its own detail.
     await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
   })
 

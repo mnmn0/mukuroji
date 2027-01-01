@@ -14,6 +14,7 @@ import {
 } from 'react'
 import {
   Link,
+  matchPath,
   useBlocker,
   useLocation,
   useNavigate,
@@ -159,30 +160,24 @@ const taskViewBuiltInFields = [
   'team',
 ]
 
+/** The route this page serves, which names the Team whose page is on screen. */
+const teamIssuesRoutePattern = '/teams/:teamId/issues'
+
 /** Columns that only the table shows, without filters, sorting, or grouping. */
 const taskViewDisplayOnlyColumns = ['baselineEndDelayDays']
 
 /**
- * Resolves the Team Issue the URL asks for, or nothing when it names none the Team has.
+ * Resolves the Team Issue the URL asks for.
  *
- * @param issues - The Team's listed Work Items.
+ * The list does not decide: a Work Item it leaves out, such as one created a moment ago or one past
+ * the list limit, still opens, and its own detail read decides whether the Team has it.
+ *
  * @param requestedIssueId - The Work Item the URL names, if any.
- * @param isListUnavailable - Whether the list failed to read, so it cannot say whether the Team has the Work Item.
- * @returns The Work Item to open, or nothing.
+ * @returns The Work Item to open, or nothing when the URL names none.
  */
-function resolveTeamIssueSelectionId(
-  issues: readonly TeamIssue[],
-  requestedIssueId: string | undefined,
-  isListUnavailable: boolean,
-) {
-  const trimmedIssueId = requestedIssueId?.trim()
+function resolveTeamIssueSelectionId(requestedIssueId: string | undefined) {
   // Each Work Item opens as its own page, so nothing is selected until one is asked for.
-  if (!trimmedIssueId) return undefined
-  // A list that could not be read, such as one past the list limit, does not hide the Work Item:
-  // its own detail read decides whether the Team has it.
-  return isListUnavailable || issues.some((issue) => issue.id === trimmedIssueId)
-    ? trimmedIssueId
-    : undefined
+  return requestedIssueId?.trim() || undefined
 }
 
 /**
@@ -320,7 +315,7 @@ export function TeamIssuePage() {
     Boolean(user && !currentUserError),
   )
   const issues = listedIssues
-  const resolvedSelectedIssueId = resolveTeamIssueSelectionId(issues, requestedIssueId, Boolean(issueError))
+  const resolvedSelectedIssueId = resolveTeamIssueSelectionId(requestedIssueId)
   const resolvedSelectedIssue = issues.find((issue) => issue.id === resolvedSelectedIssueId)
   const commentDraftPrincipalKey = user?.username ?? user?.attributes.email ?? ''
   const commentDraftWorkspaceKey = user?.attributes['custom:workspace_id'] ??
@@ -345,9 +340,7 @@ export function TeamIssuePage() {
       commentDraftDirtyScopeRef.current !== commentDraftScopeKey) return false
     if (currentLocation.pathname !== nextLocation.pathname) return true
     const nextIssueId = resolveTeamIssueSelectionId(
-      issues,
       new URLSearchParams(nextLocation.search).get('issueId') ?? undefined,
-      Boolean(issueError),
     )
     return nextIssueId !== resolvedSelectedIssueId
   })
@@ -370,9 +363,12 @@ export function TeamIssuePage() {
    * @param isDirty - Whether the title or the description holds text.
    */
   const reportCreateDraftDirty = useCallback((isDirty: boolean) => {
+    // A create form left behind by a Team switch can still report, when its send fails late;
+    // only the form of the Team on screen now speaks for the page.
+    if (matchPath(teamIssuesRoutePattern, window.location.pathname)?.params.teamId !== teamId) return
     createDraftDirtyRef.current = isDirty
     setIsCreateDraftDirty(isDirty)
-  }, [])
+  }, [teamId])
   useEffect(() => {
     if (navigationBlocker.state !== 'blocked') return
     const leavesCreateDraft = createDraftDirtyRef.current
@@ -411,12 +407,6 @@ export function TeamIssuePage() {
     window.addEventListener('beforeunload', preventUnload)
     return () => window.removeEventListener('beforeunload', preventUnload)
   }, [isCommentDraftDirty, isCreateDraftDirty])
-  const collaboration = useIssueCollaboration({
-    accessToken,
-    issueId: resolvedSelectedIssueId,
-    projectId: resolvedSelectedIssue?.assignedProjectId,
-    teamId,
-  })
   const artifactIssueId = resolvedSelectedIssueId
   const issueFileScope = useMemo<FileArtifactScope | undefined>(() =>
     artifactIssueId
@@ -434,6 +424,14 @@ export function TeamIssuePage() {
     teamId,
     resolvedSelectedIssueId,
   )
+  const collaboration = useIssueCollaboration({
+    accessToken,
+    issueId: resolvedSelectedIssueId,
+    // A Work Item the list leaves out still has its Project from its own detail.
+    projectId: (resolvedSelectedIssue ?? (issueDetail?.issue.id === resolvedSelectedIssueId ? issueDetail?.issue : undefined))
+      ?.assignedProjectId,
+    teamId,
+  })
   /** Re-reads the Work Item detail after a file or approval change, so the completion Gate sees new approval counts. */
   const refreshIssueDetailAfterArtifactChange = useCallback(async () => {
     await mutateIssueDetail()
@@ -447,7 +445,7 @@ export function TeamIssuePage() {
   const screenIssues = issueDetail?.issue
     ? issues.some((issue) => issue.id === issueDetail.issue.id)
       ? issues.map((issue) => issue.id === issueDetail.issue.id ? issueDetail.issue : issue)
-      // Opened while the list could not be read, the Work Item still shows from its own detail.
+      // A Work Item the list leaves out or could not read still shows from its own detail.
       : [...issues, issueDetail.issue]
     : issues
   const { data: assigneeOptionsResult, error: assigneeOptionsError } = useActiveProjectMembers(
@@ -739,15 +737,27 @@ export function TeamIssuePage() {
     }
 
     // The page the create was sent from; leaving it while the request runs keeps the person
-    // where they went instead of pulling them back to the new Work Item, even after coming
-    // back to the same path through other pages, which makes a new history entry.
+    // where they went instead of pulling them back to the new Work Item. Coming back to the
+    // same path through other pages makes a new history entry, and coming back with the
+    // browser's back or forward button moves through history, which the listener notes.
     const sentFromPath = window.location.pathname
     const sentFromEntry = readHistoryEntryKey()
-    const issue = await guardEnterpriseSession(mutationRequestRunner.run(
-      `issue:create:${teamId}`,
-      JSON.stringify(input),
-      (context) => createTeamIssue(teamId, accessToken, input, context),
-    ))
+    let movedThroughHistory = false
+    /** Notes that the person moved through the browser history while the create ran. */
+    const noteHistoryMove = () => {
+      movedThroughHistory = true
+    }
+    window.addEventListener('popstate', noteHistoryMove)
+    let issue: TeamIssue
+    try {
+      issue = await guardEnterpriseSession(mutationRequestRunner.run(
+        `issue:create:${teamId}`,
+        JSON.stringify(input),
+        (context) => createTeamIssue(teamId, accessToken, input, context),
+      ))
+    } finally {
+      window.removeEventListener('popstate', noteHistoryMove)
+    }
     // The Work Item the server confirmed creating goes into the cached list, so the person lands on
     // it even when the list does not have it yet or fails to read; the list read after it then
     // keeps it only that once.
@@ -756,7 +766,7 @@ export function TeamIssuePage() {
       createTeamIssuesPath(teamId, issue.id),
       searchParams,
     )
-    if (window.location.pathname === sentFromPath && readHistoryEntryKey() === sentFromEntry) {
+    if (!movedThroughHistory && window.location.pathname === sentFromPath && readHistoryEntryKey() === sentFromEntry) {
       navigate(navigationPath)
     }
     // The outline places the new Work Item and the parent roll-ups count it.
