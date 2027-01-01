@@ -35,6 +35,7 @@ const meta = {
 
 export default meta
 
+/** Story variants of the Work Item triage provenance panel. */
 type Story = StoryObj<typeof meta>
 
 /** The entry a Work Item was created from, entries linked later, and merged context. */
