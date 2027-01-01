@@ -7875,6 +7875,30 @@ test.describe('authenticated task page', () => {
     await expect(pane.getByRole('alert')).toHaveCount(0)
   })
 
+  test('Issue #866: 一覧にない Work Item の詳細が後の読み直しで 404 になったら、前に読んだ詳細を出し続けない', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-05T03:00:00.000Z') })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.route(/\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ json: { teamId: 'core-team', issues: [] } })
+    })
+    let gone = false
+    await page.route(/\/api\/teams\/core-team\/issues\/wireframe$/, async (route) => {
+      if (route.request().method() !== 'GET' || !gone) return route.fallback()
+      await route.fulfill({ status: 404, json: { code: 'IssueNotFound', message: 'Issue not found.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
+
+    // The Work Item is moved where the person cannot read it, and the next read says so.
+    gone = true
+    await page.clock.fastForward(15_000)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    const pane = page.getByTestId('team-issue-detail-pane')
+    await expect(pane).toContainText('この Work Item は見つからないか、表示する権限がありません。')
+    await expect(page.getByTestId('team-issue-schedule-editor')).toHaveCount(0)
+  })
+
   test('Issue #866: 複数 Team が持つ計画タブの Work Item リンクは Team を選ぶと選んだ Team の Work Item ページを開く', async ({ page }) => {
     await page.goto('/projects/shared-launch/plan?issueId=launch-plan&contextItemId=ctx-1')
     const choice = page.getByTestId('project-team-choice')

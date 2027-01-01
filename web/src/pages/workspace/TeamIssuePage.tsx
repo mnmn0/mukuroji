@@ -436,7 +436,7 @@ export function TeamIssuePage() {
       : undefined,
   [artifactIssueId, teamId])
   const {
-    data: issueDetail,
+    data: cachedIssueDetail,
     error: detailError,
     isLoading: isIssueDetailLoading,
     mutate: mutateIssueDetail,
@@ -446,6 +446,12 @@ export function TeamIssuePage() {
     teamId,
     resolvedSelectedIssueId,
   )
+  // A detail read the server refuses or cannot find means the Work Item is gone for this person, so
+  // the detail kept from an earlier read no longer shows; a read that merely failed keeps it.
+  const issueDetail = detailError instanceof TeamIssuesApiError &&
+    (detailError.status === 403 || detailError.status === 404)
+    ? undefined
+    : cachedIssueDetail
   const collaboration = useIssueCollaboration({
     accessToken,
     issueId: resolvedSelectedIssueId,
