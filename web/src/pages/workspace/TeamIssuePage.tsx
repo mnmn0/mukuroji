@@ -688,6 +688,12 @@ export function TeamIssuePage() {
     setSearchParams(nextSearchParams, { replace: true })
   }, [isCreateIssueRequested, searchParams, setSearchParams])
 
+  /**
+   * Creates a Work Item in the Team from the create form.
+   *
+   * @param input - Values entered in the create form.
+   * @returns Nothing; a create that is refused or fails throws, and the form shows it.
+   */
   const handleCreateIssue = async (input: CreateTeamIssueInput) => {
     if (!accessToken) {
       return

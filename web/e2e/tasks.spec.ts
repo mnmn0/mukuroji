@@ -7157,6 +7157,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #866: 作成の送信中は入力と作成ボタンを止め、2 件目を作らない', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
     let releaseCreate: () => void = () => undefined
     const createReleased = new Promise<void>((resolve) => {
       releaseCreate = resolve
@@ -7303,6 +7304,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #866: 作成の送信中に別の画面へ移ると、作成が終わっても元の画面へ引き戻さない', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
     let releaseCreate: () => void = () => undefined
     const createReleased = new Promise<void>((resolve) => {
       releaseCreate = resolve
@@ -8884,6 +8886,7 @@ test.describe('authenticated task page', () => {
     const savedByOther = { revision: 1, limited: false, amounts: { ...amounts, workItemLimitMicroUsd: 30_000_000, effectiveLimitMicroUsd: 30_000_000 } }
     let state: typeof loaded | typeof savedByOther = loaded
     let failReads = false
+    /** Lets the held request go on; the promise below sets it. */
     let releaseSave = () => {}
     const saveHeld = new Promise<void>((resolve) => { releaseSave = resolve })
     await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
@@ -9327,6 +9330,7 @@ test.describe('authenticated task page', () => {
     const mock = await mockAgentCostLimit(page, { revision: 1, ownLimitMicroUsd: 50_000_000 })
     let displayReads = 0
     let refused = false
+    /** Lets the held request go on; the promise below sets it. */
     let releaseRead = () => {}
     const readHeld = new Promise<void>((resolve) => { releaseRead = resolve })
     await page.route(/.*\/api\/teams\/[^/]+\/work-items\/[^/]+\/agent-cost-limit$/, async (route) => {
@@ -10547,6 +10551,7 @@ test.describe('authenticated task page', () => {
           revision: 0,
         },
       }
+      /** Lets the held request go on; the promise below sets it. */
       let releaseSave: () => void = () => undefined
       const saveReleased = new Promise<void>((resolve) => {
         releaseSave = resolve
@@ -11316,6 +11321,7 @@ test.describe('authenticated task page', () => {
         },
       },
     })
+    /** Lets the held request go on; the promise below sets it. */
     let releaseConfiguration: () => void = () => undefined
     const configurationGate = new Promise<void>((resolve) => {
       releaseConfiguration = resolve
@@ -13654,6 +13660,7 @@ test.describe('authenticated task page', () => {
       governanceEnforcement: { dataResidency: 'ap-northeast-1', encryptionKeyPolicy: 'aws-managed' },
     })
     let administrationReads = 0
+    /** Lets the held request go on; the promise below sets it. */
     let releaseReload = () => {}
     const reloadReleased = new Promise<void>((resolve) => { releaseReload = resolve })
     await page.route('**/api/tenant/administration', async (route) => {
@@ -13999,6 +14006,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #875: 接続を押してすぐ設定画面を離れると Google の同意画面へ移らない', async ({ page }) => {
+    /** Lets the held request go on; the promise below sets it. */
     let releaseAuthorization: () => void = () => undefined
     const authorizationReleased = new Promise<void>((resolve) => {
       releaseAuthorization = resolve

@@ -368,6 +368,12 @@ export function IssueDetailPane({
   )
 }
 
+/**
+ * Renders the detail of a Work Item that is known to exist, in the pane or page layout.
+ *
+ * @param props - Detail props, with the Work Item always given.
+ * @returns The Work Item detail.
+ */
 function IssueDetailContent({
   aiAssistanceEnabled = true,
   aiPlanningAssistanceEnabled = false,
