@@ -332,9 +332,13 @@ export type TeamIssueScreenProps = {
    */
   onSelectIssue?: (issueId: string) => void
   /**
-   * Issue 作成時の callback です。
+   * Issue 作成時の callback です。`isSentFormCurrent` は、送った作成フォームがまだ画面に
+   * あるかを返し、閉じたり作り直したりしたフォームの作成では作った Work Item へ移らないために使います。
    */
-  onCreateIssue?: (input: CreateTeamIssueInput) => Promise<CreatedTeamIssueMutation | void>
+  onCreateIssue?: (
+    input: CreateTeamIssueInput,
+    isSentFormCurrent?: () => boolean,
+  ) => Promise<CreatedTeamIssueMutation | void>
   /**
    * Updates a Work Item; resolves with the cancelled outcome when the person declines.
    */

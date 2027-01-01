@@ -478,7 +478,11 @@ export function TeamIssuePage() {
     t,
     user,
   })
-  const detailErrorMessage = detailError
+  // A Work Item the list leaves out is only as found as its own detail says: a 404 there means the
+  // Team has no such Work Item the person can view, which the page says plainly, not as a failed read.
+  const isUnlistedIssueMissing = !resolvedSelectedIssue &&
+    detailError instanceof TeamIssuesApiError && detailError.status === 404
+  const detailErrorMessage = detailError && !isUnlistedIssueMissing
     ? t('issues.error.detail')
     : undefined
   const configurationErrorMessage = workItemConfigurationError
@@ -719,9 +723,11 @@ export function TeamIssuePage() {
    * Creates a Work Item in the Team from the create form.
    *
    * @param input - Values entered in the create form.
+   * @param isSentFormCurrent - Whether the form that sent the create is still on screen; a create
+   * from a form closed or replaced meanwhile does not move the page to the new Work Item.
    * @returns Nothing; a create that is refused or fails throws, and the form shows it.
    */
-  const handleCreateIssue = async (input: CreateTeamIssueInput) => {
+  const handleCreateIssue = async (input: CreateTeamIssueInput, isSentFormCurrent?: () => boolean) => {
     if (!accessToken) {
       return
     }
@@ -766,7 +772,8 @@ export function TeamIssuePage() {
       createTeamIssuesPath(teamId, issue.id),
       searchParams,
     )
-    if (!movedThroughHistory && window.location.pathname === sentFromPath && readHistoryEntryKey() === sentFromEntry) {
+    if (!movedThroughHistory && isSentFormCurrent?.() !== false &&
+      window.location.pathname === sentFromPath && readHistoryEntryKey() === sentFromEntry) {
       navigate(navigationPath)
     }
     // The outline places the new Work Item and the parent roll-ups count it.

@@ -7492,6 +7492,46 @@ test.describe('authenticated task page', () => {
     expect(dialogs).toEqual([])
   })
 
+  test('Issue #866: 送信中に閉じて開き直した作成フォームは、前の作成が終わっても閉じず画面も移らない', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createSent = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        createSent = true
+        await createReleased
+      }
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues')
+    const newButton = page.getByRole('button', { name: '+ 新規 Issue' })
+    await newButton.click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('送信中に開き直す Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createSent).toBe(true)
+
+    // Closing and opening the form again while the create runs gives a new form, where the person types.
+    await newButton.click()
+    await expect(form).toHaveCount(0)
+    await newButton.click()
+    await form.locator('input[name="title"]').fill('次に書いている Work Item')
+    const urlBefore = page.url()
+    const created = page.waitForResponse((response) => response.request().method() === 'POST' && /\/api\/teams\/core-team\/issues/.test(response.url()))
+    releaseCreate()
+    await created
+    // The reads that follow a create run after its page switch, so they settle first.
+    await page.waitForLoadState('networkidle')
+    // The earlier create belongs to the closed form, so the new form and the page stay as they are.
+    await expect(form.locator('input[name="title"]')).toHaveValue('次に書いている Work Item')
+    expect(page.url()).toBe(urlBefore)
+  })
+
   test('Issue #866: 送信中に閉じた作成フォームの失敗は、開き直したフォームにも離れるときの確認にも残らない', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     /** Lets the held request go on; the promise below sets it. */
@@ -7687,6 +7727,45 @@ test.describe('authenticated task page', () => {
 
     // The Work Item the link names opens from its own detail.
     await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
+  })
+
+  test('Issue #866: 一覧にない Work Item の詳細が読めなかったときは、見つからないとせず読み直せる', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.route(/\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ json: { teamId: 'core-team', issues: [] } })
+    })
+    let detailFails = true
+    await page.route(/\/api\/teams\/core-team\/issues\/wireframe$/, async (route) => {
+      if (route.request().method() !== 'GET' || !detailFails) return route.fallback()
+      await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    // A failed read is not taken as a missing Work Item, and the page reads it again on request.
+    const pane = page.getByTestId('team-issue-detail-pane')
+    await expect(pane.getByRole('alert')).toBeVisible()
+    await expect(pane).not.toContainText('この Work Item は見つからないか')
+    detailFails = false
+    await pane.getByTestId('team-issue-detail-retry').click()
+    await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
+  })
+
+  test('Issue #866: 一覧にない Work Item の詳細が 404 なら、見つからないと出す', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.route(/\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ json: { teamId: 'core-team', issues: [] } })
+    })
+    await page.route(/\/api\/teams\/core-team\/issues\/gone$/, async (route) => {
+      await route.fulfill({ status: 404, json: { code: 'IssueNotFound', message: 'Issue not found.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=gone')
+
+    const pane = page.getByTestId('team-issue-detail-pane')
+    await expect(pane).toContainText('この Work Item は見つからないか、表示する権限がありません。')
+    await expect(pane.getByRole('alert')).toHaveCount(0)
   })
 
   test('Issue #866: 複数 Team が持つ計画タブの Work Item リンクは Team を選ぶと選んだ Team の Work Item ページを開く', async ({ page }) => {

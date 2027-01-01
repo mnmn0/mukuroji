@@ -302,7 +302,21 @@ export function IssueDetailPane({
       return (
         <article className="min-w-0 px-[clamp(16px,3vw,34px)] py-5" data-testid="team-issue-detail-pane">
           {backLink}
-          <p className="mt-4 text-sm font-medium text-[var(--workbench-muted)]">{t('issues.page.notFound')}</p>
+          {/* A Work Item the list leaves out shows from its own detail, so that read decides what the page says. */}
+          {detailErrorMessage ? (
+            <div className="mt-4 flex flex-wrap items-center gap-3" role="alert">
+              <p className="text-sm font-bold text-fg-red-600">{detailErrorMessage}</p>
+              {onRetryDetail ? (
+                <button className="workbench-button-secondary min-h-[44px] px-3" data-testid="team-issue-detail-retry" onClick={onRetryDetail} type="button">
+                  {t('issues.error.retry')}
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <p className="mt-4 text-sm font-medium text-[var(--workbench-muted)]">
+              {t(isRelationsLoading ? 'issues.loading' : 'issues.page.notFound')}
+            </p>
+          )}
         </article>
       )
     }

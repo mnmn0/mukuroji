@@ -1775,13 +1775,14 @@ export function TeamIssueScreen({
           ? pendingContext
           : undefined
         try {
-          const createdMutation = await onCreateIssue(input)
-          const canDismissOwner = claimedContext
+          const createdMutation = await onCreateIssue(input, () => createFormOwnerRef.current === sentFromForm)
+          // A form closed or replaced while the create ran is not this create's to close.
+          const canDismissOwner = createFormOwnerRef.current === sentFromForm && (claimedContext
             ? canDismissCompletedTaskActionOwner(
                 taskActionCompletion,
                 claimedContext,
               )
-            : true
+            : true)
           if (claimedContext) {
             taskActionCompletion.settle(claimedContext, createSucceededTaskCreateActionResult(
               createdMutation
