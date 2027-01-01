@@ -1334,11 +1334,14 @@ function readTeamIssueCreateValues(searchParams: URLSearchParams): TeamIssueCrea
 }
 
 /**
- * Keeps a `YYYY-MM-DD` value.
+ * Keeps a `YYYY-MM-DD` value that names a day that exists.
  *
  * @param value - Raw query value.
  * @returns The date, or undefined when it is not one.
  */
 function readIsoDate(value: string | null): string | undefined {
-  return value && /^\d{4}-\d{2}-\d{2}$/u.test(value) ? value : undefined
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return undefined
+  // A date that does not exist, such as 2026-02-31, is not one: the parsed day must read back the same.
+  const parsed = Date.parse(`${value}T00:00:00Z`)
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value ? value : undefined
 }

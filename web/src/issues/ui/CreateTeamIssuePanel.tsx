@@ -269,9 +269,10 @@ export function CreateIssuePanel({
             ? structuredClone(duplicateDraft.schedule)
             : undefined
           const calendarMissing: MessageKey = destinationCalendar.error ? 'issues.create.calendarUnavailable' : 'issues.create.calendarLoading'
+          // A calendar kept from an earlier read may be out of date while the latest read is running or after it failed, so it is not used then.
           const rangeSchedule: CreateRangeSchedule = copiedSchedule
             ? { kind: 'none' }
-            : rangeCalendar && startDate && !destinationCalendar.data
+            : rangeCalendar && startDate && (!destinationCalendar.data || destinationCalendar.error || destinationCalendar.isValidating)
             ? { kind: 'error', message: calendarMissing }
             : readCreateRangeSchedule(startDate, dueDate, destinationCalendar.data?.resolvedPolicy ?? calendarPolicy)
           if (rangeSchedule.kind === 'error') {
