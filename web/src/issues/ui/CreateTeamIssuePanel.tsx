@@ -1,4 +1,4 @@
-import type { WorkItemConfiguration, WorkItemScheduleCalendarPolicy } from '@mukuroji/contracts'
+import type { WorkItemConfiguration, WorkItemSchedule, WorkItemScheduleCalendarPolicy } from '@mukuroji/contracts'
 import { useId, useRef, useState } from 'react'
 import { type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { type CreateTeamIssueInput } from '../api'
@@ -283,11 +283,13 @@ export function CreateIssuePanel({
           const defaultSchedule = dueDate
             ? createDefaultDueDateTaskSchedule(dueDate)
             : createDefaultUnscheduledTaskSchedule()
-          const schedule = copiedSchedule ?? (rangeSchedule.kind === 'range'
+          const enteredSchedule: WorkItemSchedule = rangeSchedule.kind === 'range'
             ? rangeSchedule.schedule
             : calendarPolicy
               ? { ...defaultSchedule, calendarPolicy: structuredClone(calendarPolicy) }
-              : defaultSchedule)
+              : defaultSchedule
+          const schedule = copiedSchedule ??
+            (duplicateDraft?.schedule ? keepDuplicatedScheduleFields(enteredSchedule, duplicateDraft.schedule) : enteredSchedule)
           const workflowStatusId = String(
             formData.get('workflowStatusId') ?? initialWorkflowStatusId,
           ).trim()
@@ -630,6 +632,29 @@ function readCreateRangeSchedule(
   if (durationDays === undefined) return { kind: 'error', message: 'issues.create.rangeOutOfBounds' }
   if (durationDays === 0) return { kind: 'error', message: 'issues.create.noWorkingDay' }
   return { kind: 'range', schedule: { calendarPolicy: policy, durationDays, endDate: dueDate, mode: 'date-range', startDate } }
+}
+
+/**
+ * Keeps what a copy takes from its source when the member gave it other dates: the source's
+ * planned effort, and a milestone stays a milestone on the new date unless a start date was entered.
+ *
+ * @param entered - Schedule built from the dates entered on the form.
+ * @param source - Schedule of the Work Item being copied.
+ * @returns The entered schedule with the source's milestone mode and planned effort carried over.
+ */
+function keepDuplicatedScheduleFields(entered: WorkItemSchedule, source: WorkItemSchedule): WorkItemSchedule {
+  const effort = source.plannedEffortMinutes === undefined ? {} : { plannedEffortMinutes: source.plannedEffortMinutes }
+  if (source.mode === 'milestone' && entered.mode === 'due-date') {
+    return {
+      calendarPolicy: entered.calendarPolicy,
+      durationDays: 0,
+      endDate: entered.dueDate,
+      mode: 'milestone',
+      startDate: entered.dueDate,
+      ...effort,
+    }
+  }
+  return { ...entered, ...effort }
 }
 
 /**
