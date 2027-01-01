@@ -11365,6 +11365,37 @@ test.describe('authenticated task page', () => {
     page.off('dialog', returnDialogHandler)
   })
 
+  test('Issue #866: コメントの下書きだけを捨てて戻っても、作成フォームの下書きは離れるときに確かめる', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.goto('/teams/core-team/issues')
+    await page.getByTestId('issue-row-seo-research').click()
+    await expect(page).toHaveURL(/issueId=seo-research/)
+    // A duplicate's create form stays on the Team's page while the Work Item changes.
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('残しておく Work Item')
+    await page.locator('textarea[name="body"]').fill('戻るときに捨てるコメント')
+
+    /** Dialogs shown by the page, in order. */
+    const dialogs: string[] = []
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.message())
+      // The comment is given up; the create form's text is kept.
+      void (dialogs.length === 1 ? dialog.accept() : dialog.dismiss())
+    })
+    // Going back stays on the Team's page, so only the comment is left behind.
+    await page.goBack()
+    await expect(page).toHaveURL(/\/teams\/core-team\/issues$/)
+    await expect(form.locator('input[name="title"]')).toHaveValue('残しておく Work Item')
+    await expect.poll(() => dialogs.length).toBe(1)
+
+    // Leaving the page still asks for the create form's text.
+    await page.getByTestId('sidebar-team-core-team').getByRole('button', { name: 'タスク', exact: true }).click()
+    await expect.poll(() => dialogs.length).toBe(2)
+    await expect(page).toHaveURL(/\/teams\/core-team\/issues$/)
+    await expect(form.locator('input[name="title"]')).toHaveValue('残しておく Work Item')
+  })
+
   test('Team Issue の canonical 編集失敗でもコメント下書きと詳細を保持する', async ({ page }) => {
     let shouldFailUpdate = true
     let successfulUpdateCount = 0

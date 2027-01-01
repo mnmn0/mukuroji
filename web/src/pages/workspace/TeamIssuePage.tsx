@@ -390,7 +390,10 @@ export function TeamIssuePage() {
   }, [teamId])
   useEffect(() => {
     if (navigationBlocker.state !== 'blocked') return
-    const leavesCreateDraft = createDraftDirtyRef.current
+    // The create form stays on screen while the Work Item changes within the Team's page, so only a
+    // move to another page leaves its text; a move that only leaves a comment keeps it guarded.
+    const leavesCreateDraft = createDraftDirtyRef.current &&
+      navigationBlocker.location.pathname !== location.pathname
     const message = leavesCreateDraft ? 'tasks.create.discardConfirm' : 'collaboration.composer.discardConfirm'
     if (window.confirm(createTranslator(locale)(message))) {
       if (leavesCreateDraft) reportCreateDraftDirty(false)
@@ -402,7 +405,7 @@ export function TeamIssuePage() {
     } else {
       navigationBlocker.reset()
     }
-  }, [locale, navigationBlocker, reportCommentDraftDirty, reportCreateDraftDirty])
+  }, [locale, location.pathname, navigationBlocker, reportCommentDraftDirty, reportCreateDraftDirty])
   /** Confirms a local Issue selection before the action registry mutates focus or ownership. */
   const confirmCommentDraftIssueChange = useCallback((nextIssueId: string) => {
     if (!commentDraftDirtyRef.current ||
