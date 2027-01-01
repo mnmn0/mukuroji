@@ -11728,6 +11728,70 @@ test.describe('authenticated task page', () => {
     })
   })
 
+  test('Issue #866: 複製の日付を変えても、元の見積もりとマイルストーンの種類は残す', async ({ page }) => {
+    const milestoneIssue = createStoredTeamIssue({
+      assignedProjectId: 'refero',
+      dueDate: '2026-08-07',
+      id: 'milestone-project-issue',
+      schedule: {
+        calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+        durationDays: 0,
+        endDate: '2026-08-07',
+        mode: 'milestone',
+        plannedEffortMinutes: 90,
+        startDate: '2026-08-07',
+      },
+      title: 'マイルストーンの Work Item',
+    })
+    const rangedIssue = createStoredTeamIssue({
+      assignedProjectId: 'refero',
+      dueDate: '2026-08-07',
+      id: 'estimated-range-issue',
+      schedule: {
+        calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+        durationDays: 5,
+        endDate: '2026-08-07',
+        mode: 'date-range',
+        plannedEffortMinutes: 240,
+        startDate: '2026-08-03',
+      },
+      title: '見積もりのある期間の Work Item',
+    })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamIssuesByTeam: { 'core-team': [milestoneIssue, rangedIssue] },
+    })
+    await page.route((url) => url.pathname.endsWith('/work-calendar'), fulfillWeekdayWorkCalendar)
+    /** Schedules sent by the create requests, oldest first. */
+    const createdSchedules: unknown[] = []
+    await page.route(/\/api\/teams\/core-team\/issues$/u, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      const body: unknown = route.request().postDataJSON()
+      createdSchedules.push(typeof body === 'object' && body !== null && 'schedule' in body ? body.schedule : undefined)
+      return route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+
+    // A milestone moved to another day stays a milestone and keeps its estimate.
+    await page.goto('/teams/core-team/issues?issueId=milestone-project-issue')
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    await expect(form.locator('input[name="dueDate"]')).toHaveValue('2026-08-07')
+    await form.locator('input[name="dueDate"]').fill('2026-08-14')
+    await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
+    await form.getByRole('button', { name: 'Issue を作成' }).click()
+    await expect.poll(() => createdSchedules.length).toBe(1)
+    expect(createdSchedules[0]).toMatchObject({ durationDays: 0, endDate: '2026-08-14', mode: 'milestone', plannedEffortMinutes: 90, startDate: '2026-08-14' })
+
+    // A range given another end keeps its estimate too.
+    await page.goto('/teams/core-team/issues?issueId=estimated-range-issue')
+    await page.getByTestId('team-issue-duplicate').click()
+    await expect(form.locator('input[name="startDate"]')).toHaveValue('2026-08-03')
+    await form.locator('input[name="dueDate"]').fill('2026-08-10')
+    await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
+    await form.getByRole('button', { name: 'Issue を作成' }).click()
+    await expect.poll(() => createdSchedules.length).toBe(2)
+    expect(createdSchedules[1]).toMatchObject({ durationDays: 6, endDate: '2026-08-10', mode: 'date-range', plannedEffortMinutes: 240, startDate: '2026-08-03' })
+  })
+
   test('成果物を API body 経由せず upload し、annotation と approval を保存できる', async ({ page }) => {
     const proofingIssue = createStoredTeamIssue({
       assignedProjectId: 'refero',
