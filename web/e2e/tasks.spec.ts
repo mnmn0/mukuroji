@@ -11809,10 +11809,11 @@ test.describe('authenticated task page', () => {
     await save.click()
     const requestCounts = getMockRequestCounts(page)
     await expect.poll(() => requestCounts.issueUpdates).toBe(1)
+    const status = page.locator('select[name="workflowStatusId"]').first()
+    const adoptedOnStatus = await status.inputValue()
     const assistant = page.getByTestId('ai-work-item-planning-assistant')
     await assistant.getByRole('button', { name: 'Work plan を生成' }).click()
     await assistant.getByRole('button', { name: '対応する項目をフォームで使用' }).click()
-    const status = page.locator('select[name="workflowStatusId"]').first()
     await expect(status).toHaveValue('review')
     await save.click()
     await expect.poll(() => requestCounts.issueUpdates).toBe(2)
@@ -11830,6 +11831,41 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('[data-testid="team-issue-detail-pane"]')).toBeVisible()
     await expect(save).toBeEnabled()
     await expect(status).toHaveValue(otherStatus)
+
+    // Saving the status the draft was adopted on again does not bring the proposal back.
+    await status.selectOption(adoptedOnStatus)
+    await save.click()
+    await expect.poll(() => requestCounts.issueUpdates).toBe(4)
+    await expect(save).toBeEnabled()
+    await expect(status).toHaveValue(adoptedOnStatus)
+  })
+
+  test('Issue #866: Brief の生成中は作成フォームを送らず、書いた下書きは離れるときに確かめる', async ({ page }) => {
+    await page.route('**/api/ai-assistance/preferences/me', (route) => route.fulfill({ json: aiAssistancePreferenceFixture }))
+    await page.route('**/api/ai-assistance/policy', (route) => route.fulfill({ json: aiAssistancePolicyFixture }))
+    // The generation never answers, so the Brief stays in progress for the rest of the test.
+    await page.route('**/api/ai-assistance/generations', () => new Promise<void>(() => undefined))
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('Brief の途中で書いた Work Item')
+    await page.getByRole('tab', { name: /^Brief/u }).click()
+    await page.getByRole('button', { name: 'Brief を生成' }).click()
+    await expect(page.getByRole('button', { name: 'Brief 生成を中止' })).toBeVisible()
+
+    // Creating waits for the Brief, so the form cannot send and the draft stays unsent.
+    const submit = form.locator('button[type="submit"]')
+    await expect(submit).toBeDisabled()
+    await form.locator('input[name="title"]').press('Enter')
+    expect(getMockRequestCounts(page).issueCreates).toBe(0)
+    let asked = false
+    page.once('dialog', (dialog) => {
+      asked = true
+      void dialog.dismiss()
+    })
+    await form.getByRole('button', { name: 'キャンセル' }).click()
+    await expect.poll(() => asked).toBe(true)
+    await expect(form.locator('input[name="title"]')).toHaveValue('Brief の途中で書いた Work Item')
   })
 
   test('Brief の生成中は Work Item のページから一覧に戻らない', async ({ page }) => {

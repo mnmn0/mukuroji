@@ -81,6 +81,7 @@ export function CreateIssuePanel({
   onSubmit,
   projects,
   sessionDraftKey,
+  submitPaused = false,
   t,
   templateLoadFailed = false,
   templates = [],
@@ -135,6 +136,11 @@ export function CreateIssuePanel({
    * session and come back after the same account signs in again. Without it nothing is kept.
    */
   sessionDraftKey?: string
+  /**
+   * Holds the form back from sending while another operation on the page blocks creating, so the
+   * typed draft is neither sent nor marked as saved.
+   */
+  submitPaused?: boolean
   t: (key: MessageKey) => string
   /** Whether the Work Item templates could not be loaded. */
   templateLoadFailed?: boolean
@@ -262,7 +268,7 @@ export function CreateIssuePanel({
         }}
         onSubmit={(event) => {
           event.preventDefault()
-          if (submittingRef.current || !hasLoadedWorkItemConfiguration || !hasCreatableWorkItemType) return
+          if (submittingRef.current || submitPaused || !hasLoadedWorkItemConfiguration || !hasCreatableWorkItemType) return
           const formData = new FormData(event.currentTarget)
           const title = String(formData.get('title') ?? '').trim()
           const description = String(formData.get('description') ?? '').trim()
@@ -586,7 +592,7 @@ export function CreateIssuePanel({
           </label>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          <button className="workbench-button-primary h-10 px-4 disabled:cursor-not-allowed disabled:border-slate-300 disabled:bg-slate-300" disabled={!hasCreatableWorkItemType} type="submit">
+          <button className="workbench-button-primary h-10 px-4 disabled:cursor-not-allowed disabled:border-slate-300 disabled:bg-slate-300" disabled={!hasCreatableWorkItemType || submitPaused} type="submit">
             {t('issues.create.submit')}
           </button>
           <button className="workbench-button-secondary h-10 px-4" onClick={onCancel} type="button">

@@ -1783,6 +1783,8 @@ export function TeamIssueScreen({
         closeCreateIssue()
       }}
       onDraftDirtyChange={reportCreateDraftDirty}
+      // Creating waits while an AI operation holds the page, so the draft stays unsent and dirty.
+      submitPaused={isAiSummaryOperationPending}
       onSubmit={async (input) => {
         if (!onCreateIssue || isAiSummaryOperationPendingRef.current) {
           return

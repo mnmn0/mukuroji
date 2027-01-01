@@ -140,6 +140,11 @@ type AiPlanningFormSeed = {
    * revision, so once another status is saved the draft's status no longer seeds the editor.
    */
   workflowStatusId?: string
+  /**
+   * True once a status other than the adoption-time one was saved. Saving the adoption-time
+   * status again must not bring the draft's status back, so the seed's status stays spent.
+   */
+  isStatusSpent?: boolean
 }
 /** Where the Work Item detail renders: beside a list, or as its own page with a right column. */
 export type WorkItemDetailLayout = 'pane' | 'page'
@@ -817,7 +822,13 @@ function IssueDetailContent({
   const activeAiDraft = activeAiFormSeed?.draft
   const aiSeedRevision = activeAiFormSeed?.revision ?? 0
   const editorWorkflowStatusId = isWorkItemTypeChangeRequested ? selectedTypeWorkflowStatusId : currentWorkflowStatusId
-  const seededWorkflowStatusId = activeAiDraft?.status && activeAiFormSeed?.workflowStatusId === currentWorkflowStatusId &&
+  // The first saved status change spends the draft's status for good; this adjusts state while rendering.
+  if (activeAiFormSeed?.draft?.status && !activeAiFormSeed.isStatusSpent &&
+    activeAiFormSeed.workflowStatusId !== currentWorkflowStatusId) {
+    setAiFormSeed((current) => current.identity === editorIdentity ? { ...current, isStatusSpent: true } : current)
+  }
+  const seededWorkflowStatusId = activeAiDraft?.status && !activeAiFormSeed?.isStatusSpent &&
+    activeAiFormSeed?.workflowStatusId === currentWorkflowStatusId &&
     workflowStatuses.some((status) => status.id === activeAiDraft.status?.value)
     ? activeAiDraft.status.value
     : editorWorkflowStatusId
