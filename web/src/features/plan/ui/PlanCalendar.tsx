@@ -83,6 +83,8 @@ export function PlanCalendar({ rows, month, onMonthChange, weekStartDay, onOpen,
   const [storedDraft, setDraft] = useState<PlanCalendarMove>()
   // Picking days for a new Work Item: off, waiting for the first day, or holding the first day.
   const [rangePick, setRangePick] = useState<PlanCalendarRangePick>({ kind: 'off' })
+  // Once days can no longer be picked for a new Work Item, a pick in progress ends with it.
+  if (!onCreateRange && rangePick.kind !== 'off') setRangePick({ kind: 'off' })
   const [dragged, setDragged] = useState<PlanRow>()
   const sectionRef = useRef<HTMLElement>(null)
   const cancelledRowKey = useRef<string | undefined>(undefined)

@@ -85,7 +85,7 @@ export type PlanActualRange = {
   startDate: string
   /** Day the work ended, as `YYYY-MM-DD`; absent while it is still in progress or after it was canceled. */
   endDate?: string
-  /** Whether the work is still going on: it started, has no end, and was neither completed nor canceled. */
+  /** Whether the work is still going on: it has no end and its status is in progress (`started`). */
   ongoing: boolean
 }
 
@@ -278,8 +278,9 @@ function resolveActualRange(workItem: CanonicalWorkItem): PlanActualRange | unde
   const { actualStartDate, actualEndDate } = workItem
   if (!actualStartDate) return undefined
   if (actualEndDate && actualEndDate >= actualStartDate) return { startDate: actualStartDate, endDate: actualEndDate, ongoing: false }
-  // A canceled Work Item keeps its start but loses its end, so only open work runs on to today.
-  const ongoing = workItem.statusCategory !== 'completed' && workItem.statusCategory !== 'canceled'
+  // Only work in progress runs on to today: a canceled Work Item keeps its start but loses its end,
+  // and one moved back to unstarted or backlog keeps its start too.
+  const ongoing = workItem.statusCategory === 'started'
   return { startDate: actualStartDate, ongoing }
 }
 
