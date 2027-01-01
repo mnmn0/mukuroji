@@ -278,6 +278,8 @@ export function TeamIssueScreen({
   })
   const createSessionDraftKey = createWorkItemCreateSessionDraftKey(['team', teamId])
   // A create form whose text was kept when the session ended opens again so the text comes back.
+  // Each accepted create opens a new form, even for the same defaults, so discarded text is never kept on screen.
+  const [createEditorGeneration, setCreateEditorGeneration] = useState(0)
   const [isCreateOpen, setIsCreateOpen] = useState(() =>
     defaultCreateIssueOpen || hasPendingSessionDraft(createSessionDraftKey))
   const [createWorkflowStatusId, setCreateWorkflowStatusId] = useState<string>()
@@ -509,6 +511,7 @@ export function TeamIssueScreen({
     setCreateKeptDueDate(undefined)
     setCreateKeptStartDate(undefined)
     setCreateOpenedValues(undefined)
+    setCreateEditorGeneration((generation) => generation + 1)
     setIsCreateOpen(true)
   }, [])
 
@@ -1720,7 +1723,7 @@ export function TeamIssueScreen({
   const renderCreatePanel = (): ReactNode => isCreateOpen && onCreateIssue ? (
     <CreateIssuePanel
       // A Team switch starts a new form, so text typed for one Team is never kept for another.
-      key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}-${JSON.stringify(createOpenedValues ?? {})}`}
+      key={`create-issue-${createEditorGeneration}-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}-${JSON.stringify(createOpenedValues ?? {})}`}
       assigneeOptions={assigneeOptions}
       calendarPolicy={workingCalendar}
       canCreateUnassignedIssue={canCreateUnassignedIssue}

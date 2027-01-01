@@ -11843,6 +11843,31 @@ test.describe('authenticated task page', () => {
     expect(createdSchedules[1]).toMatchObject({ durationDays: 6, endDate: '2026-08-10', mode: 'date-range', plannedEffortMinutes: 240, startDate: '2026-08-03' })
   })
 
+  test('Issue #866: 書きかけの複製を捨ててもう一度複製すると、書いた文は残らない', async ({ page }) => {
+    const sourceIssue = createStoredTeamIssue({
+      assignedProjectId: 'refero',
+      description: '元の説明',
+      id: 'duplicate-source-issue',
+      title: '複製する Work Item',
+    })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamIssuesByTeam: { 'core-team': [sourceIssue] },
+    })
+    await page.route((url) => url.pathname.endsWith('/work-calendar'), fulfillWeekdayWorkCalendar)
+
+    await page.goto('/teams/core-team/issues?issueId=duplicate-source-issue')
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    const title = form.locator('input[name="title"]')
+    const copiedTitle = await title.inputValue()
+    await title.fill('書きかけのタイトル')
+
+    // Accepting the discard question starts the copy over, so the typed title is gone.
+    page.once('dialog', (dialog) => { void dialog.accept() })
+    await page.getByTestId('team-issue-duplicate').click()
+    await expect(title).toHaveValue(copiedTitle)
+  })
+
   test('成果物を API body 経由せず upload し、annotation と approval を保存できる', async ({ page }) => {
     const proofingIssue = createStoredTeamIssue({
       assignedProjectId: 'refero',
