@@ -286,8 +286,11 @@ const mockRequestCountsByPage = new WeakMap<Page, MockRequestCounts>()
  * 認証済みタスク画面 mock の追加設定です。
  */
 type MockAuthenticatedTaskPageOptions = {
-  /** Session written to storage instead of the fixture session. */
-  authSession?: typeof authSession
+  /** Session written to storage instead of the fixture session, with a refresh token when a test renews it. */
+  authSession?: typeof authSession & {
+    /** Refresh token the session renews with. */
+    refreshToken?: string
+  }
   /** Optional GET detail responses used to exercise selected Work Item reconciliation boundaries. */
   issueDetailOverrides?: Partial<Record<string, {
     /** HTTP status returned instead of the canonical detail response. */
@@ -672,6 +675,46 @@ async function fulfillWeekdayWorkCalendar(route: Route): Promise<void> {
       canManage: false,
     },
   })
+}
+
+/**
+ * Starts noting when the page's Work Item create finishes, including its failure handling.
+ *
+ * The create removes its browser history listener once it has handled the response, so the
+ * first such removal after this call marks it done.
+ *
+ * @param page - Page that sends the create.
+ * @returns Nothing; call {@link waitForCreateSettled} to wait for it.
+ */
+async function watchCreateSettled(page: Page) {
+  await page.evaluate(() => {
+    const flags = document.documentElement.dataset
+    flags.createSettled = 'no'
+    if (flags.createSettledWatch === 'on') return
+    flags.createSettledWatch = 'on'
+    const removeListener = window.removeEventListener.bind(window)
+    /** Removes a listener, noting a history listener's removal. */
+    const noteRemoval: typeof window.removeEventListener = (type, listener, options) => {
+      removeListener(type, listener, options)
+      if (type === 'popstate') flags.createSettled = 'yes'
+    }
+    window.removeEventListener = noteRemoval
+  })
+}
+
+/**
+ * Waits until the create noted by {@link watchCreateSettled} has handled its response and the
+ * page has drawn what that changed.
+ *
+ * @param page - Page that sent the create.
+ * @returns Nothing once the page has settled.
+ */
+async function waitForCreateSettled(page: Page) {
+  await page.waitForFunction(() => document.documentElement.dataset.createSettled === 'yes')
+  // A state change from the handler draws on the next task, and a navigation it starts on the one after.
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(resolve, 0)), 0))
+  }))
 }
 
 /**
@@ -7563,14 +7606,37 @@ test.describe('authenticated task page', () => {
 
     await page.evaluate(() => window.history.go(-3))
     await expect(page).toHaveURL('/teams/design-team/issues')
-    const refused = page.waitForResponse((response) => response.request().method() === 'POST' && response.status() === 401)
+    await watchCreateSettled(page)
     releaseCreate()
-    await refused
-    // The page handles the refused response a moment after it arrives.
-    await page.waitForTimeout(500)
+    await waitForCreateSettled(page)
     // The create belonged to the other Team's page, so this page stays where the person is.
     await expect(page).toHaveURL('/teams/design-team/issues')
     await expect(page.getByTestId('team-issues-heading')).toBeVisible()
+  })
+
+  test('Issue #866: 作成の送信中にセッションの更新が断られると、その画面からサインインへ移る', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      authSession: { ...authSession, refreshToken: 'test-refresh-token' },
+    })
+    let refreshRefused = false
+    await page.route(/.*\/auth\/refresh$/, async (route) => {
+      refreshRefused = true
+      await route.fulfill({ status: 401, json: { code: 'RefreshTokenRejected', message: 'The refresh token was refused.' } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      await route.fulfill({ status: 401, json: { code: 'Unauthorized', message: 'Unauthorized.' } })
+    })
+    await page.goto('/teams/core-team/issues')
+    await page.getByRole('button', { name: '+ 新規 Issue' }).click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('セッションの更新が断られる Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+
+    // The refused refresh ends the session the create was sent with, on the page it was sent from.
+    await expect.poll(() => refreshRefused).toBe(true)
+    await expect(page).toHaveURL(/\/login\?returnTo=/u)
   })
 
   test('Issue #866: 送信中に閉じた作成フォームの失敗は、開き直したフォームにも離れるときの確認にも残らない', async ({ page }) => {

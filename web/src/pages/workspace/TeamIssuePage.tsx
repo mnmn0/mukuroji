@@ -28,7 +28,7 @@ import {
 } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { resolveEnterpriseSessionErrorsAction } from '../../auth/enterpriseSessionErrors'
-import { clearAuthSession, getAuthSession } from '../../auth/session'
+import { clearAuthSession, getAuthSession, type AuthSession } from '../../auth/session'
 import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssistanceRollout'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createBulkOperationHandlers } from '../../bulk-operations/mutations/createBulkOperationHandlers'
@@ -159,6 +159,25 @@ const taskViewBuiltInFields = [
   'project',
   'team',
 ]
+
+/**
+ * Tells whether a request's failure still belongs to the session on this page.
+ *
+ * The session a request was sent with stays the same session when a refresh renews its access
+ * token, which keeps its refresh token, and when a refused refresh or a sign-out ends it, which
+ * leaves no session. Signing in again, as the same account or another, gives a session with new
+ * tokens, so a request sent before it does not speak for it.
+ *
+ * @param sent - Session signed in when the request was sent.
+ * @param current - Session signed in now.
+ * @returns Whether the request's failure can act on the current session.
+ */
+function isSentSessionCurrentOrEnded(sent: AuthSession | null, current: AuthSession | null): boolean {
+  if (!sent) return false
+  if (!current) return true
+  if (current.accessToken === sent.accessToken) return true
+  return Boolean(sent.refreshToken) && current.refreshToken === sent.refreshToken
+}
 
 /** The route this page serves, which names the Team whose page is on screen. */
 const teamIssuesRoutePattern = '/teams/:teamId/issues'
@@ -748,6 +767,7 @@ export function TeamIssuePage() {
     // browser's back or forward button moves through history, which the listener notes.
     const sentFromPath = window.location.pathname
     const sentFromEntry = readHistoryEntryKey()
+    const sentWithSession = getAuthSession()
     let movedThroughHistory = false
     /** Notes that the person moved through the browser history while the create ran. */
     const noteHistoryMove = () => {
@@ -763,10 +783,11 @@ export function TeamIssuePage() {
       )
     } catch (error) {
       // An ended session sends the person to sign in again, but only from the page the create was
-      // sent from and with the session it was sent with: a create left behind by moving to another
-      // Team, or one sent before signing in again, does not interrupt the page the person is on.
+      // sent from and while the session it was sent with is still the one here, renewed or ended:
+      // a create left behind by moving to another Team, or one sent before signing in again, does
+      // not interrupt the page the person is on.
       if (!movedThroughHistory && window.location.pathname === sentFromPath &&
-        getAuthSession()?.accessToken === accessToken) {
+        isSentSessionCurrentOrEnded(sentWithSession, getAuthSession())) {
         setAuthenticatedApiError(() => error)
       }
       throw error
