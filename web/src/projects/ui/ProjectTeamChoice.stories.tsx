@@ -6,6 +6,7 @@ import { projectDirectoryFixtures } from '../fixtures'
 import { listProjectTeams } from '../model/projectTabs'
 import { ProjectTeamChoice } from './ProjectTeamChoice'
 
+/** Storybook metadata for the Team choice of a Project link. */
 const meta = {
   title: 'Projects/ProjectTeamChoice',
   component: ProjectTeamChoice,
@@ -40,6 +41,18 @@ export const SeveralTeams: Story = {
       .toHaveAttribute('href', '/projects/shared-launch/records?teamId=core-team')
     await expect(canvas.getByRole('link', { name: 'デザインチーム / 共通ローンチ' }))
       .toHaveAttribute('href', '/projects/shared-launch/records?teamId=design-team')
+  },
+}
+
+/** A link with a query keeps it through the choice, while the chosen Team replaces any Team the query named. */
+export const CarriedSearch: Story = {
+  args: { carriedSearch: '?issueId=launch-plan&teamId=other-team&contextItemId=ctx-1', tab: 'plan' },
+  play: async ({ canvasElement }) => {
+    const href = within(canvasElement).getByRole('link', { name: 'デザインチーム / 共通ローンチ' }).getAttribute('href') ?? ''
+    const search = new URLSearchParams(href.split('?')[1])
+    await expect(search.get('teamId')).toBe('design-team')
+    await expect(search.get('issueId')).toBe('launch-plan')
+    await expect(search.get('contextItemId')).toBe('ctx-1')
   },
 }
 

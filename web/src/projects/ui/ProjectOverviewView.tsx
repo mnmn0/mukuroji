@@ -20,8 +20,8 @@ import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import {
   createPlanningPath,
   createPlanningProjectUpdatePath,
-  createProjectIssuesPath,
   createProjectTabPath,
+  createTeamIssuesPath,
   createTeamViewPath,
 } from '../../shared/routing/paths'
 import { ProgressBar } from '../../shared/ui/WorkbenchPrimitives'
@@ -445,7 +445,6 @@ export function ProjectOverviewView({
             isLoading={isWorkItemsLoading}
             locale={locale}
             onRetry={onRetryWorkItems}
-            projectId={project.id}
             t={t}
             teamId={team.id}
           />
@@ -1005,8 +1004,6 @@ type ActivityContentProps = {
   locale: Locale
   /** Reads the Work Items again after a retryable failure. */
   onRetry?: (() => void) | undefined
-  /** Project whose plan tab opens a Work Item. */
-  projectId: string
   /** Resolves localized labels. */
   t: (key: MessageKey) => string
   /** Team that owns the Project. */
@@ -1014,12 +1011,12 @@ type ActivityContentProps = {
 }
 
 /**
- * Lists the Work Items being worked on now, each opening on the plan tab.
+ * Lists the Work Items being worked on now, each opening on its own page.
  *
  * @param props - Activity and load state.
  * @returns Activity content.
  */
-function ActivityContent({ activity, error, isLoading, locale, onRetry, projectId, t, teamId }: ActivityContentProps) {
+function ActivityContent({ activity, error, isLoading, locale, onRetry, t, teamId }: ActivityContentProps) {
   if (error) {
     return (
       <StatusText isError onRetry={error === 'load' ? onRetry : undefined} t={t}>
@@ -1037,7 +1034,7 @@ function ActivityContent({ activity, error, isLoading, locale, onRetry, projectI
             <Link
               className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--workbench-surface-muted)]"
               data-testid={`project-overview-activity-${item.id}`}
-              to={createProjectIssuesPath(projectId, teamId, item.id)}
+              to={createTeamIssuesPath(teamId, item.id)}
             >
               {item.key ? <span className="text-xs font-semibold text-[var(--workbench-muted)]">{item.key}</span> : null}
               <span className="min-w-0 flex-1 break-words font-semibold text-[var(--workbench-text)]">{item.title}</span>

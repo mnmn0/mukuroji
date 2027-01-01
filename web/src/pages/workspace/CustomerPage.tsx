@@ -11,7 +11,6 @@ import { downloadCustomerExport } from '../../customers/ui/downloadCustomerExpor
 import type { ProjectDirectoryTeam } from '../../projects/api/directory'
 import { createTranslator } from '../../shared/i18n/i18n'
 import {
-  createProjectIssuesPath,
   createProjectSearchPath,
   createTeamIssuesPath,
 } from '../../shared/routing/paths'
@@ -186,11 +185,7 @@ export function CustomerPage() {
           isLoading={isLoading}
           isLoadingMoreCustomers={customers.isLoadingMore}
           locale={workspace.locale}
-          onOpenWorkItem={(workItem) => navigate(
-            workItem.projectId
-              ? createProjectIssuesPath(workItem.projectId, workItem.teamId, workItem.workItemId)
-              : createTeamIssuesPath(workItem.teamId, workItem.workItemId),
-          )}
+          onOpenWorkItem={(workItem) => navigate(createTeamIssuesPath(workItem.teamId, workItem.workItemId))}
           onOpenProject={(project) => navigate(createProjectSearchPath(project.projectId))}
           onApplySavedView={applySavedView}
           onFiltersChange={replaceFilters}

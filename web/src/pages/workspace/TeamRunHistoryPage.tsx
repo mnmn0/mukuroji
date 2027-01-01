@@ -5,7 +5,7 @@ import { DEFAULT_RUN_HISTORY_PERIOD_DAYS, runHistoryProjectKey, toRunHistoryCsv 
 import { useAgentRunHistory } from '../../features/factory-board/queries/useFactoryBoard'
 import { RunHistoryView, type RunHistoryFilterState } from '../../features/factory-board/ui/RunHistoryView'
 import { createRunHistoryLabels } from '../../features/factory-board/ui/runHistoryLabels'
-import { createProjectIssuesPath, createTeamIssuesPath, createTeamViewPath } from '../../shared/routing/paths'
+import { createTeamIssuesPath, createTeamViewPath } from '../../shared/routing/paths'
 import { SoftwareFactoryGate } from '../../workspace/ui/SoftwareFactoryGate'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -124,9 +124,7 @@ function TeamRunHistoryContent({ teamId }: TeamRunHistoryContentProps) {
           errorMessage={history.error ? labels.loadError : undefined}
           filters={filters}
           formatDateTime={formatDateTime}
-          getWorkItemHref={(row) => row.projectId
-            ? createProjectIssuesPath(row.projectId, row.teamId, row.workItemId)
-            : createTeamIssuesPath(row.teamId, row.workItemId)}
+          getWorkItemHref={(row) => createTeamIssuesPath(row.teamId, row.workItemId)}
           history={history.data}
           isLoading={history.isLoading}
           labels={labels}

@@ -1,3 +1,4 @@
+import { DEFAULT_WORK_ITEM_TYPE, type CustomerImpactSignal } from '@mukuroji/contracts'
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -42,6 +43,46 @@ function renderDetail(layout: 'pane' | 'page', withIssue = true) {
 }
 
 describe('Work Item page', () => {
+  test('shows customer impact with the overview even when the type has no schedule', () => {
+    const signal: CustomerImpactSignal = {
+      businessValueTotal: 5,
+      customerCount: 1,
+      customers: [],
+      openRequestCount: 1,
+      prioritySignal: 'watch',
+      requestCount: 1,
+      requests: [],
+    }
+    const configuration = {
+      ...teamWorkItemConfigurationFixture,
+      workItemTypes: [{
+        ...DEFAULT_WORK_ITEM_TYPE,
+        detailSections: DEFAULT_WORK_ITEM_TYPE.detailSections.filter((section) => section !== 'schedule'),
+      }],
+    }
+    for (const layout of ['page', 'pane'] satisfies ReadonlyArray<'page' | 'pane'>) {
+      const html = renderToStaticMarkup(<IssueDetailPane
+        assigneeOptions={[]}
+        canAssignUnassigned={false}
+        canManageExternalLinks={false}
+        collaboration={issueCollaborationControllerFixture}
+        configuration={configuration}
+        customerImpact={signal}
+        isAiSummaryOperationPending={false}
+        isRelationsLoading={false}
+        issue={issue}
+        layout={layout}
+        locale="ja"
+        projects={[]}
+        relationCandidates={[]}
+        relations={[]}
+        t={t}
+        workspaceMembers={[]}
+      />)
+      expect(html).toContain('data-testid="customer-impact-panel"')
+    }
+  })
+
   test('puts who, when, and how the Work Item is classified in the right column', () => {
     const html = renderDetail('page')
     const aside = html.slice(html.indexOf('data-testid="work-item-page-aside"'))
@@ -147,5 +188,40 @@ describe('Work Item page', () => {
     expect(html).toContain('Issue を取得できませんでした。')
     expect(html).toContain('一覧に戻る')
     expect(html).not.toContain('この Work Item は見つからないか')
+  })
+
+  test('lets a manager of the Work Item correct its actual dates and complete it past the Gate', () => {
+    /**
+     * Renders a Project Work Item whose required acceptance criterion is still open.
+     *
+     * @param isManager - Whether the viewer manages the Work Item's Team or Project.
+     * @returns Static markup of the page.
+     */
+    const renderGatedPage = (isManager: boolean) => renderToStaticMarkup(<IssueDetailPane
+      assigneeOptions={[]}
+      canAssignUnassigned={false}
+      canCorrectActualDates={() => isManager}
+      canManageExternalLinks={false}
+      collaboration={issueCollaborationControllerFixture}
+      configuration={{ ...teamWorkItemConfigurationFixture, completionGate: { acceptanceCriteria: 'required' } }}
+      isAiSummaryOperationPending={false}
+      isRelationsLoading={false}
+      issue={{ ...fixture, acceptanceCriteria: [{ id: 'a', text: 'Open', satisfied: false }] }}
+      layout="page"
+      locale="ja"
+      onUpdateIssue={async () => undefined}
+      projects={[]}
+      relationCandidates={[]}
+      relations={[]}
+      t={t}
+      workspaceMembers={[]}
+    />)
+
+    const manager = renderGatedPage(true)
+    expect(manager).toContain('name="completionGateOverrideReason"')
+    expect(manager).toContain(t('tasks.detail.actualDatesSave'))
+    const member = renderGatedPage(false)
+    expect(member).not.toContain('name="completionGateOverrideReason"')
+    expect(member).not.toContain(t('tasks.detail.actualDatesSave'))
   })
 })

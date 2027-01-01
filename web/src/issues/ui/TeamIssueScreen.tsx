@@ -193,16 +193,23 @@ export function TeamIssueScreen({
   softwareFactoryEnabled = true,
   accessToken,
   assigneeOptions = [],
+  assigneeOptionsErrorMessage,
+  onRetryAssigneeOptions,
   artifacts,
   bulkWorkspaceId,
   canCreateUnassignedIssue = true,
   canMutateIssue,
   canManageDependencyEndpoint,
+  canCorrectActualDates,
+  customerImpact,
+  canAccessTriage,
+  triageContextSnapshots,
   canManageExternalLinks = false,
   collaboration,
   collaborationRoute,
   onAuthenticatedApiError,
   onCommentDraftDirtyChange,
+  onCreateDraftDirtyChange,
   onBeforeSelectIssue,
   configurationErrorMessage,
   currentWorkspaceMemberKey,
@@ -214,6 +221,8 @@ export function TeamIssueScreen({
   focusedRootCommentId,
   initialViewMode = 'table',
   issueErrorMessage,
+  onRetryIssues,
+  onRetryConfiguration,
   issueOutline,
   issues = [],
   isLoading = false,
@@ -271,6 +280,10 @@ export function TeamIssueScreen({
     customFieldId: '',
   })
   const createSessionDraftKey = createWorkItemCreateSessionDraftKey(['team', teamId])
+  // Each accepted create opens a new form, even for the same defaults, so discarded text is never kept on screen.
+  const [createEditorGeneration, setCreateEditorGeneration] = useState(0)
+  // The form a create was sent from; closing or replacing it makes a late failure belong to no open form.
+  const createFormOwnerRef = useRef(0)
   // A create form whose text was kept when the session ended opens again so the text comes back.
   const [isCreateOpen, setIsCreateOpen] = useState(() =>
     defaultCreateIssueOpen || hasPendingSessionDraft(createSessionDraftKey))
@@ -373,6 +386,9 @@ export function TeamIssueScreen({
   }, [onSelectIssue])
   useEffect(() => () => {
     taskActionCompletion.cancel()
+    // A create still running when the screen goes away no longer owns any form, so it cannot close
+    // or mark clean a draft typed on the screen that replaces this one.
+    createFormOwnerRef.current += 1
   }, [taskActionCompletion])
   const viewMode = viewState?.viewMode ?? localViewMode
   const searchQuery = viewState?.searchQuery ?? localSearchQuery
@@ -398,6 +414,32 @@ export function TeamIssueScreen({
     onViewStateChange?.(nextViewState)
   }
   const activeTeam = teams.find((team) => team.id === teamId)
+  // A failed list or detail read is not retried on its own, so the page offers the read again.
+  const retryIssuesButton = onRetryIssues ? (
+    <button className="workbench-button-secondary min-h-[44px] px-3" data-testid="team-issues-retry" onClick={onRetryIssues} type="button">
+      {t('issues.error.retry')}
+    </button>
+  ) : null
+  // Without the configuration the page cannot create or change Work Items, so it offers the read again.
+  const configurationAlert = configurationErrorMessage ? (
+    <div
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3"
+      data-testid="team-issues-configuration-error"
+      role="alert"
+    >
+      <p className="text-sm font-bold text-fg-red-700">{configurationErrorMessage}</p>
+      {onRetryConfiguration ? (
+        <button
+          className="workbench-button-secondary min-h-[44px] px-3"
+          data-testid="team-issues-configuration-retry"
+          onClick={onRetryConfiguration}
+          type="button"
+        >
+          {t('issues.error.retry')}
+        </button>
+      ) : null}
+    </div>
+  ) : null
   const selectedIssue = issues.find((issue) => issue.id === selectedIssueId)
   // A page shows one Work Item in place of the list, so it opens only once one is asked for.
   const isWorkItemPage = presentation === 'pages' && selectedIssueId !== undefined
@@ -462,6 +504,18 @@ export function TeamIssueScreen({
     ? detailUpdateError[2]
     : undefined
 
+  /** Whether the create form holds typed text, read when the form is closed. */
+  const [isCreateDraftDirty, setIsCreateDraftDirty] = useState(false)
+  /**
+   * Records whether the create form holds typed text and tells the page.
+   *
+   * @param isDirty - Whether the title or the description holds text.
+   */
+  const reportCreateDraftDirty = useCallback((isDirty: boolean) => {
+    setIsCreateDraftDirty(isDirty)
+    onCreateDraftDirtyChange?.(isDirty)
+  }, [onCreateDraftDirtyChange])
+
   /** Dismisses the Team create form without completing another invocation. */
   const dismissCreateIssueEditor = useCallback(() => {
     setCreateErrorMessage(undefined)
@@ -472,7 +526,9 @@ export function TeamIssueScreen({
     setCreateKeptStartDate(undefined)
     setCreateOpenedValues(undefined)
     setIsCreateOpen(false)
-  }, [])
+    // The form and its text are gone, so leaving the page needs no question for them.
+    reportCreateDraftDirty(false)
+  }, [reportCreateDraftDirty])
 
   /** Opens the Team create form for an already accepted canonical invocation. */
   const showCreateIssueEditor = useCallback((context?: TeamIssueCreateContext) => {
@@ -483,14 +539,19 @@ export function TeamIssueScreen({
     setCreateKeptDueDate(undefined)
     setCreateKeptStartDate(undefined)
     setCreateOpenedValues(undefined)
+    setCreateEditorGeneration((generation) => generation + 1)
+    createFormOwnerRef.current += 1
     setIsCreateOpen(true)
   }, [])
 
-  /** Closes the Team create form and clears its contextual defaults. */
+  /** Closes the Team create form and clears its contextual defaults, asking first when it holds typed text. */
   const closeCreateIssue = useCallback(() => {
+    if (isCreateDraftDirty && !globalThis.window.confirm(t('tasks.create.discardConfirm'))) return
     taskActionCompletion.cancel('create')
+    // A create still running belonged to the form being closed, so its late failure is shown nowhere.
+    createFormOwnerRef.current += 1
     dismissCreateIssueEditor()
-  }, [dismissCreateIssueEditor, taskActionCompletion])
+  }, [dismissCreateIssueEditor, isCreateDraftDirty, t, taskActionCompletion])
 
   const visibleIssues = useMemo(
     () => taskViewDefinition
@@ -1029,6 +1090,13 @@ export function TeamIssueScreen({
           create: (context) => {
             const createContext = pendingCreateContextRef.current
             pendingCreateContextRef.current = undefined
+            // A create opened over typed text, such as Duplicate, replaces it only once confirmed.
+            if (isCreateDraftDirty) {
+              if (!globalThis.window.confirm(t('tasks.create.discardConfirm'))) {
+                return createCancelledTaskActionResult(context.actionId, [])
+              }
+              reportCreateDraftDirty(false)
+            }
             const completion = taskActionCompletion.begin(context, dismissCreateIssueEditor)
             showCreateIssueEditor(createContext)
             return completion
@@ -1112,7 +1180,9 @@ export function TeamIssueScreen({
     dismissCreateIssueEditor,
     executeTeamIssueDetailAction,
     executeTeamIssueMoveAction,
+    isCreateDraftDirty,
     opensWatchOnPage,
+    reportCreateDraftDirty,
     selectedIssue,
     showCreateIssueEditor,
     t,
@@ -1684,8 +1754,10 @@ export function TeamIssueScreen({
   const renderCreatePanel = (): ReactNode => isCreateOpen && onCreateIssue ? (
     <CreateIssuePanel
       // A Team switch starts a new form, so text typed for one Team is never kept for another.
-      key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}-${JSON.stringify(createOpenedValues ?? {})}`}
+      key={`create-issue-${createEditorGeneration}-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}-${JSON.stringify(createOpenedValues ?? {})}`}
       assigneeOptions={assigneeOptions}
+      assigneeLoadErrorMessage={assigneeOptionsErrorMessage}
+      onRetryAssignees={onRetryAssigneeOptions}
       calendarPolicy={workingCalendar}
       canCreateUnassignedIssue={canCreateUnassignedIssue}
       configuration={configuration}
@@ -1701,6 +1773,8 @@ export function TeamIssueScreen({
         setCreateKeptDueDate(dueDate)
         setCreateKeptStartDate(startDate)
         setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
+        // The restarted form starts without typed text.
+        reportCreateDraftDirty(false)
       }}
       templateLoadFailed={createTemplates.hasLoadError}
       onRetryTemplates={createTemplates.retry}
@@ -1711,12 +1785,16 @@ export function TeamIssueScreen({
       onCancel={() => {
         closeCreateIssue()
       }}
+      onDraftDirtyChange={reportCreateDraftDirty}
+      // Creating waits while an AI operation holds the page, so the draft stays unsent and dirty.
+      submitPaused={isAiSummaryOperationPending}
       onSubmit={async (input) => {
         if (!onCreateIssue || isAiSummaryOperationPendingRef.current) {
           return
         }
 
         setCreateErrorMessage(undefined)
+        const sentFromForm = createFormOwnerRef.current
 
         const pendingContext = resolvePendingTaskActionContext(
           taskActionCompletion,
@@ -1727,13 +1805,14 @@ export function TeamIssueScreen({
           ? pendingContext
           : undefined
         try {
-          const createdMutation = await onCreateIssue(input)
-          const canDismissOwner = claimedContext
+          const createdMutation = await onCreateIssue(input, () => createFormOwnerRef.current === sentFromForm)
+          // A form closed or replaced while the create ran is not this create's to close.
+          const canDismissOwner = createFormOwnerRef.current === sentFromForm && (claimedContext
             ? canDismissCompletedTaskActionOwner(
                 taskActionCompletion,
                 claimedContext,
               )
-            : true
+            : true)
           if (claimedContext) {
             taskActionCompletion.settle(claimedContext, createSucceededTaskCreateActionResult(
               createdMutation
@@ -1749,10 +1828,6 @@ export function TeamIssueScreen({
           if (canDismissOwner) dismissCreateIssueEditor()
         } catch (error) {
           if (claimedContext) {
-            const canDismissOwner = canDismissCompletedTaskActionOwner(
-              taskActionCompletion,
-              claimedContext,
-            )
             taskActionCompletion.settle(claimedContext, createFailedTaskActionResult(
               claimedContext.actionId,
               undefined,
@@ -1760,14 +1835,16 @@ export function TeamIssueScreen({
               'unknown',
               describeWorkflowRuleRejection(error, t) ?? t('issues.error.create'),
             ))
-            if (canDismissOwner) dismissCreateIssueEditor()
           }
-          if (!claimedContext) {
-            setCreateErrorMessage(
-              describeWorkflowRuleRejection(error, t)
-                ?? (error instanceof Error ? error.message : t('issues.error.create')),
-            )
-          }
+          // A form closed or replaced while the create ran is gone, so the failure is not its to show.
+          if (createFormOwnerRef.current !== sentFromForm) return
+          // The form stays open with its error and the text that was not created, whichever action
+          // opened it, such as Duplicate, so it can be corrected and sent again; leaving asks again.
+          setCreateErrorMessage(
+            describeWorkflowRuleRejection(error, t)
+              ?? (error instanceof Error ? error.message : t('issues.error.create')),
+          )
+          reportCreateDraftDirty(true)
         }
       }}
       sessionDraftKey={createSessionDraftKey}
@@ -1794,12 +1871,20 @@ export function TeamIssueScreen({
       assigneeOptions={assigneeOptions}
       artifacts={artifacts}
       canManageDependencyEndpoint={canManageDependencyEndpoint}
+      canCorrectActualDates={canCorrectActualDates}
+      customerImpact={customerImpact}
+      canAccessTriage={canAccessTriage}
+      triageContextSnapshots={triageContextSnapshots}
       canManageExternalLinks={canManageExternalLinks}
       collaboration={collaboration}
       collaborationRoute={collaborationRoute}
       configuration={configuration}
       currentWorkspaceMemberKey={currentWorkspaceMemberKey}
       detailErrorMessage={detailErrorMessage ?? detailErrorMessageLocal}
+      {...(detailErrorMessage && onRetryIssues ? { onRetryDetail: onRetryIssues } : {})}
+      {...(onPreviewScheduleChange && onConfirmScheduleChange && canEditIssueAction
+        ? { onConfirmScheduleChange, onPreviewScheduleChange }
+        : {})}
       detailErrorReveal={detailErrorRevealLocal}
       externalLinksAccessToken={externalLinksAccessToken}
       focusedCommentId={focusedCommentId}
@@ -1899,13 +1984,8 @@ export function TeamIssueScreen({
           </div>
         ) : isWorkItemPage ? (
           <div className="min-h-0 flex-1">
-            {configurationErrorMessage ? (
-              <p
-                className="mx-[clamp(16px,3vw,34px)] mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
-                role="alert"
-              >
-                {configurationErrorMessage}
-              </p>
+            {configurationAlert ? (
+              <div className="mx-[clamp(16px,3vw,34px)] mt-5">{configurationAlert}</div>
             ) : null}
             {/* The list under the page is hidden, so a failed action such as Duplicate reports here. */}
             {taskActionErrorMessage ? (
@@ -1921,13 +2001,14 @@ export function TeamIssueScreen({
               <div className="grid gap-3 px-[clamp(16px,3vw,34px)] pt-5">
                 {/* Without the list, a failed read must not read as a missing Work Item. */}
                 {selectedIssue ? null : listBackLink}
-                <p
-                  className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3"
                   data-testid="work-item-page-list-error"
                   role="alert"
                 >
-                  {issueErrorMessage}
-                </p>
+                  <p className="text-sm font-bold text-fg-red-700">{issueErrorMessage}</p>
+                  {retryIssuesButton}
+                </div>
               </div>
             ) : null}
             <div className="px-[clamp(16px,3vw,34px)] empty:hidden">{renderScheduleAlerts()}</div>
@@ -1942,14 +2023,7 @@ export function TeamIssueScreen({
               : 'grid min-h-full grid-cols-[minmax(0,1fr)_minmax(360px,440px)] gap-0 max-[1080px]:grid-cols-1'}
             >
               <section className="min-w-0 px-[clamp(20px,3vw,34px)] py-5">
-                {configurationErrorMessage ? (
-                  <p
-                    className="mb-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
-                    role="alert"
-                  >
-                    {configurationErrorMessage}
-                  </p>
-                ) : null}
+                {configurationAlert ? <div className="mb-5">{configurationAlert}</div> : null}
                 {presentation === 'pages' ? null : renderCreatePanel()}
                 {taskViewToolbar}
                 <IssueToolbar
@@ -1992,9 +2066,10 @@ export function TeamIssueScreen({
                   />
                 </div>
                 {issueErrorMessage ? (
-                  <p className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700">
-                    {issueErrorMessage}
-                  </p>
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3" role="alert">
+                    <p className="text-sm font-bold text-fg-red-700">{issueErrorMessage}</p>
+                    {retryIssuesButton}
+                  </div>
                 ) : null}
                 {isWorkItemPage ? null : renderScheduleAlerts()}
                 {taskActionErrorMessage && !isWorkItemPage ? (

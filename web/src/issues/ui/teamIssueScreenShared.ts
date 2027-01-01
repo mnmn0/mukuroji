@@ -1,4 +1,6 @@
 import type {
+  CustomerImpactSignal,
+  WorkItemTriageContextSnapshot,
   BulkOperation,
   BulkOperationPreview,
   BulkOperationRequest,
@@ -212,6 +214,17 @@ export type TeamIssueScreenProps = {
   onRetryPlanning?: () => void
   /** Determines whether the current user may manage one canonical dependency endpoint. */
   canManageDependencyEndpoint?: CanManageWorkItemDependencyEndpoint
+  /**
+   * Determines whether the current user manages the Team or Project of one Work Item, which lets
+   * them correct its actual dates and complete it past an unmet completion Gate.
+   */
+  canCorrectActualDates?: (issue: TeamIssue) => boolean
+  /** Customer Requests aggregated onto the open Work Item, when its detail has them. */
+  customerImpact?: CustomerImpactSignal
+  /** Whether the viewer may open Team Triage, and so see where a Work Item came from there. */
+  canAccessTriage?: boolean
+  /** Context retained from Triage entries merged into the selected Work Item. */
+  triageContextSnapshots?: readonly WorkItemTriageContextSnapshot[]
   /** Creates a canonical Work Item schedule dependency. */
   onCreateScheduleDependency?: (input: WorkItemDependencyCreateDraft) => void | Promise<void>
   /** Deletes a canonical Work Item schedule dependency. */
@@ -259,12 +272,18 @@ export type TeamIssueScreenProps = {
   onAuthenticatedApiError?: (error: unknown) => void
   /** Reports retained comment input with the Team-local Issue owner to the navigation guard. */
   onCommentDraftDirtyChange?: (isDirty: boolean, issueId?: string) => void
+  /** Reports whether the create form holds typed text, so the page can ask before leaving it. */
+  onCreateDraftDirtyChange?: (isDirty: boolean) => void
   /** Confirms a destructive Issue selection before action focus or ownership changes. */
   onBeforeSelectIssue?: (issueId: string) => boolean
   /**
    * タスク担当者として選択できる project member 一覧です。
    */
   assigneeOptions?: ProjectMember[]
+  /** Message shown in the create form while the assignee candidates could not be read. */
+  assigneeOptionsErrorMessage?: string
+  /** Reads the assignee candidates again after their read failed. */
+  onRetryAssigneeOptions?: () => void
   /**
    * ログインユーザーのアバター頭文字です。
    */
@@ -281,6 +300,10 @@ export type TeamIssueScreenProps = {
    * Issue 詳細の取得失敗時に表示するエラーメッセージです。
    */
   detailErrorMessage?: string
+  /** Reads the Work Item list and the open Work Item again after either read failed. */
+  onRetryIssues?: () => void
+  /** Reads the Team's Work Item configuration again after its read failed. */
+  onRetryConfiguration?: () => void
   /**
    * Work Item configuration の取得失敗時に表示するエラーメッセージです。
    */
@@ -315,9 +338,13 @@ export type TeamIssueScreenProps = {
    */
   onSelectIssue?: (issueId: string) => void
   /**
-   * Issue 作成時の callback です。
+   * Issue 作成時の callback です。`isSentFormCurrent` は、送った作成フォームがまだ画面に
+   * あるかを返し、閉じたり作り直したりしたフォームの作成では作った Work Item へ移らないために使います。
    */
-  onCreateIssue?: (input: CreateTeamIssueInput) => Promise<CreatedTeamIssueMutation | void>
+  onCreateIssue?: (
+    input: CreateTeamIssueInput,
+    isSentFormCurrent?: () => boolean,
+  ) => Promise<CreatedTeamIssueMutation | void>
   /**
    * Updates a Work Item; resolves with the cancelled outcome when the person declines.
    */

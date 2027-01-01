@@ -7,10 +7,6 @@ import { HelpPage } from '../src/pages/workspace/HelpPage'
 import { HomePage } from '../src/pages/workspace/HomePage'
 import { PlanningPage } from '../src/pages/workspace/PlanningPage'
 import { resolvePlanningProjectNavigationPath } from '../src/planning/model/navigation'
-import {
-  createProjectGanttTaskViewPath,
-  parseTaskViewUrlState,
-} from '../src/task-views/model/taskViewUrlState'
 import { ProjectsPage } from '../src/pages/workspace/ProjectsPage'
 import { PROJECT_TABS } from '../src/projects/model/projectTabs'
 import { ReportsPage } from '../src/pages/workspace/ReportsPage'
@@ -33,7 +29,6 @@ import {
   createProjectsPath,
   createQuickAccessProjectsPath,
   createPublicRequestPath,
-  createProjectIssuesPath,
   createProjectOverviewPath,
   createProjectTabPath,
   createRequestFormsPath,
@@ -104,12 +99,6 @@ async function expectSharedWorkspaceShell(
 }
 
 describe('Work Item detail paths', () => {
-  test('keeps assigned Work Items scoped by project, team, and issue', () => {
-    expect(createProjectIssuesPath('shared launch', 'design/team', 'issue/1')).toBe(
-      '/projects/shared%20launch/plan?teamId=design%2Fteam&issueId=issue%2F1&mode=list',
-    )
-  })
-
   test('keeps a Project overview qualified by its owning Team', () => {
     expect(createProjectOverviewPath('shared launch', 'design/team')).toBe(
       '/projects/shared%20launch/overview?teamId=design%2Fteam',
@@ -127,7 +116,7 @@ describe('Work Item detail paths', () => {
     expect(matchRoutes(appRoutes, '/projects/refero/issues')?.at(-1)?.route.path).toBe('*')
   })
 
-  test('opens unassigned Work Items from the owning Team issue view', () => {
+  test('opens every Work Item from the owning Team issue view', () => {
     expect(createTeamIssuesPath('core/team', 'unassigned issue')).toBe(
       '/teams/core%2Fteam/issues?issueId=unassigned+issue',
     )
@@ -135,9 +124,6 @@ describe('Work Item detail paths', () => {
   })
 
   test('keeps a notification comment focus inside the selected Work Item', () => {
-    expect(createProjectIssuesPath('project', 'team', 'issue', 'comment/1', 'root/1')).toBe(
-      '/projects/project/plan?teamId=team&issueId=issue&commentId=comment%2F1&rootCommentId=root%2F1&mode=list',
-    )
     expect(createTeamIssuesPath('team', 'issue', 'comment/1', 'root/1')).toBe(
       '/teams/team/issues?issueId=issue&commentId=comment%2F1&rootCommentId=root%2F1',
     )
@@ -335,18 +321,3 @@ describe('Analytics report path', () => {
   })
 })
 
-describe('Planning Project Gantt path', () => {
-  test('opens a Project Gantt chart through a temporary task-view layout override', () => {
-    const path = createProjectGanttTaskViewPath('unique/project', 'core/team')
-    const [pathname, query] = path.split('?')
-    expect(pathname).toBe('/projects/unique%2Fproject/plan')
-    const searchParams = new URLSearchParams(query)
-    expect(searchParams.get('teamId')).toBe('core/team')
-    const parsed = parseTaskViewUrlState(searchParams, {
-      surface: 'project',
-      scope: { kind: 'project', projectId: 'unique/project', teamId: 'core/team' },
-    })
-    expect(parsed.warnings).toEqual([])
-    expect(parsed.state.override?.layout?.mode).toBe('gantt')
-  })
-})

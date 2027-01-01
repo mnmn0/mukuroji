@@ -1,5 +1,5 @@
-import type { WorkItemConfiguration, WorkItemScheduleCalendarPolicy } from '@mukuroji/contracts'
-import { useId, useState } from 'react'
+import type { WorkItemConfiguration, WorkItemSchedule, WorkItemScheduleCalendarPolicy } from '@mukuroji/contracts'
+import { useId, useRef, useState } from 'react'
 import { type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { type CreateTeamIssueInput } from '../api'
 import { type ProjectDirectoryTeam, type ProjectMember } from '../../projects/api'
@@ -61,6 +61,7 @@ import {
  * @returns The create panel.
  */
 export function CreateIssuePanel({
+  assigneeLoadErrorMessage,
   assigneeOptions,
   calendarPolicy,
   canCreateUnassignedIssue,
@@ -74,10 +75,13 @@ export function CreateIssuePanel({
   locale,
   onApplyTemplate,
   onCancel,
+  onDraftDirtyChange,
+  onRetryAssignees,
   onRetryTemplates,
   onSubmit,
   projects,
   sessionDraftKey,
+  submitPaused = false,
   t,
   templateLoadFailed = false,
   templates = [],
@@ -85,6 +89,8 @@ export function CreateIssuePanel({
   workflowStatusId,
   workspaceMembers,
 }: {
+  /** Message shown when the assignee candidates could not be read, so the required choice is explained. */
+  assigneeLoadErrorMessage?: string
   assigneeOptions: ProjectMember[]
   /** Workspace working calendar the new Work Item keeps; the default policy is used when omitted. */
   calendarPolicy?: WorkItemScheduleCalendarPolicy
@@ -118,6 +124,11 @@ export function CreateIssuePanel({
    */
   onApplyTemplate?: (template: WorkItemTemplate | undefined, dueDate: string, startDate: string) => void
   onCancel: () => void
+  /**
+   * Reports whether the title or the description holds text the member typed, so the page can
+   * ask before leaving the form.
+   */
+  onDraftDirtyChange?: (isDirty: boolean) => void
   onSubmit: (input: CreateTeamIssueInput) => Promise<void>
   projects: ProjectDirectoryTeam['projects']
   /**
@@ -125,9 +136,16 @@ export function CreateIssuePanel({
    * session and come back after the same account signs in again. Without it nothing is kept.
    */
   sessionDraftKey?: string
+  /**
+   * Holds the form back from sending while another operation on the page blocks creating, so the
+   * typed draft is neither sent nor marked as saved.
+   */
+  submitPaused?: boolean
   t: (key: MessageKey) => string
   /** Whether the Work Item templates could not be loaded. */
   templateLoadFailed?: boolean
+  /** Reads the assignee candidates again after their read failed. */
+  onRetryAssignees?: () => void
   /** Loads the Work Item templates again after a failed load. */
   onRetryTemplates?: () => void
   /** Enabled Work Item templates of the Team. */
@@ -150,8 +168,14 @@ export function CreateIssuePanel({
       if (sessionDraft) return
       setRestoredSessionDraft(draft)
       setSessionDraft(draft)
+      // The kept draft is gone once restored, so closing the form with its text asks first as typed text does.
+      onDraftDirtyChange?.(draft.title.trim() !== '' || draft.description.trim() !== '')
     },
   })
+  // A copied date range starts the form from its first day, so keeping the dates keeps the range.
+  const duplicateDraftStartDate = duplicateDraft?.schedule?.mode === 'date-range'
+    ? duplicateDraft.schedule.startDate
+    : ''
   const draftCriteria = duplicateDraft?.acceptanceCriteria ?? []
   const [acceptanceCriteriaDraft, setAcceptanceCriteriaDraft] = useState<AcceptanceCriteriaDraft>(() =>
     createNewWorkItemAcceptanceCriteriaDraft(draftCriteria))
@@ -160,6 +184,9 @@ export function CreateIssuePanel({
   const selectedProjectId = pickedProjectId ??
     resolveInitialProjectId(projects, canCreateUnassignedIssue, duplicateDraft?.assignedProjectId ?? initialProjectId)
   const [scheduleError, setScheduleError] = useState<MessageKey>()
+  // While a create is sent the form is locked, so a changed title cannot be sent as a second Work Item.
+  const submittingRef = useRef(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
   // A range is counted in the working days of where the Work Item goes: the chosen Project, or the Team.
   const destinationCalendar = useWorkCalendar(rangeCalendar?.accessToken, rangeCalendar?.teamId, selectedProjectId || undefined, rangeCalendar !== undefined)
   const [carriesContributors, setCarriesContributors] = useState(true)
@@ -225,17 +252,26 @@ export function CreateIssuePanel({
         // Restored text remounts the fields so they start from it.
         key={restoredSessionDraft ? 'restored' : 'initial'}
         onChange={(event) => {
+          // Only typing in the title or description changes the draft. Other controls, such as the
+          // template picker that restarts the form, would otherwise report the text from before the restart.
+          if (!isTypedTextField(event.target)) return
           const formData = new FormData(event.currentTarget)
           const title = formData.get('title')
           const description = formData.get('description')
-          setSessionDraft(createWorkItemCreateSessionDraft(
-            typeof title === 'string' ? title : '',
-            typeof description === 'string' ? description : '',
-          ))
+          const titleText = typeof title === 'string' ? title : ''
+          const descriptionText = typeof description === 'string' ? description : ''
+          setSessionDraft(createWorkItemCreateSessionDraft(titleText, descriptionText))
+          onDraftDirtyChange?.(titleText.trim() !== '' || descriptionText.trim() !== '')
+        }}
+        onKeyDown={(event) => {
+          // Enter that confirms Japanese text in an input method never sends the form.
+          if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
+            event.preventDefault()
+          }
         }}
         onSubmit={(event) => {
           event.preventDefault()
-          if (!hasLoadedWorkItemConfiguration || !hasCreatableWorkItemType) return
+          if (submittingRef.current || submitPaused || !hasLoadedWorkItemConfiguration || !hasCreatableWorkItemType) return
           const formData = new FormData(event.currentTarget)
           const title = String(formData.get('title') ?? '').trim()
           const description = String(formData.get('description') ?? '').trim()
@@ -243,9 +279,17 @@ export function CreateIssuePanel({
           const assigneeUserId = String(formData.get('assigneeUserId') ?? '').trim()
           const dueDate = String(formData.get('dueDate') ?? '').trim()
           const startDate = String(formData.get('startDate') ?? '').trim()
+          // A copy whose dates were kept keeps the source's whole schedule, its planned effort too, so
+          // it needs no working calendar to count the range again.
+          const copiedSchedule = duplicateDraft?.schedule &&
+            startDate === duplicateDraftStartDate && dueDate === (duplicateDraft.dueDate ?? '')
+            ? structuredClone(duplicateDraft.schedule)
+            : undefined
           const calendarMissing: MessageKey = destinationCalendar.error ? 'issues.create.calendarUnavailable' : 'issues.create.calendarLoading'
           // A calendar kept from an earlier read may be out of date while the latest read is running or after it failed, so it is not used then.
-          const rangeSchedule: CreateRangeSchedule = rangeCalendar && startDate && (!destinationCalendar.data || destinationCalendar.error || destinationCalendar.isValidating)
+          const rangeSchedule: CreateRangeSchedule = copiedSchedule
+            ? { kind: 'none' }
+            : rangeCalendar && startDate && (!destinationCalendar.data || destinationCalendar.error || destinationCalendar.isValidating)
             ? { kind: 'error', message: calendarMissing }
             : readCreateRangeSchedule(startDate, dueDate, destinationCalendar.data?.resolvedPolicy ?? calendarPolicy)
           if (rangeSchedule.kind === 'error') {
@@ -256,11 +300,13 @@ export function CreateIssuePanel({
           const defaultSchedule = dueDate
             ? createDefaultDueDateTaskSchedule(dueDate)
             : createDefaultUnscheduledTaskSchedule()
-          const schedule = rangeSchedule.kind === 'range'
+          const enteredSchedule: WorkItemSchedule = rangeSchedule.kind === 'range'
             ? rangeSchedule.schedule
             : calendarPolicy
               ? { ...defaultSchedule, calendarPolicy: structuredClone(calendarPolicy) }
               : defaultSchedule
+          const schedule = copiedSchedule ??
+            (duplicateDraft?.schedule ? keepDuplicatedScheduleFields(enteredSchedule, duplicateDraft.schedule) : enteredSchedule)
           const workflowStatusId = String(
             formData.get('workflowStatusId') ?? initialWorkflowStatusId,
           ).trim()
@@ -294,7 +340,11 @@ export function CreateIssuePanel({
           }
 
           setFieldErrors({})
+          // Sent text is no longer at risk of being lost by leaving; a failed create reports it again.
+          onDraftDirtyChange?.(false)
 
+          submittingRef.current = true
+          setIsSubmitting(true)
           void onSubmit({
             title,
             description,
@@ -312,9 +362,13 @@ export function CreateIssuePanel({
             ...(acceptanceCriteria && acceptanceCriteria.criteria.length > 0
               ? { acceptanceCriteria: acceptanceCriteria.criteria.map(({ text, satisfied }) => ({ text, satisfied })) }
               : {}),
+          }).finally(() => {
+            submittingRef.current = false
+            setIsSubmitting(false)
           })
         }}
       >
+        <fieldset aria-busy={isSubmitting} className="contents" data-testid="create-issue-fields" disabled={isSubmitting}>
         {onApplyTemplate && !(duplicateDraft && !duplicateDraft.sourceTemplate) ? (
           <WorkItemTemplatePicker
             hasLoadError={templateLoadFailed}
@@ -324,6 +378,11 @@ export function CreateIssuePanel({
               const formData = form instanceof HTMLFormElement ? new FormData(form) : undefined
               const dueDate = formData?.get('dueDate')
               const startDate = formData?.get('startDate')
+              // A template restarts the form, so typed text is only dropped once the member agrees.
+              if (
+                hasTypedCreateText(formData) &&
+                !globalThis.window.confirm(t('tasks.create.discardConfirm'))
+              ) return
               onApplyTemplate(template, typeof dueDate === 'string' ? dueDate : today, typeof startDate === 'string' ? startDate : '')
             }}
             selectedTemplateId={duplicateDraft?.sourceTemplate?.id}
@@ -419,10 +478,26 @@ export function CreateIssuePanel({
                 </option>
               ))}
             </select>
+            {/* The assignee is required, so a failed read of the candidates says so and offers the read again. */}
+            {assigneeLoadErrorMessage ? (
+              <span className="flex flex-wrap items-center gap-2 font-normal text-fg-red-700" data-testid="create-issue-assignees-error" role="alert">
+                {assigneeLoadErrorMessage}
+                {onRetryAssignees ? (
+                  <button
+                    className="workbench-button-secondary min-h-[36px] px-3"
+                    data-testid="create-issue-assignees-retry"
+                    onClick={onRetryAssignees}
+                    type="button"
+                  >
+                    {t('issues.error.retry')}
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
           </label>
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('issues.create.startDate')}
-            <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialStartDate ?? ''} name="startDate" type="date" />
+            <input className="workbench-input h-10 w-full min-w-0 px-3" defaultValue={initialStartDate ?? duplicateDraftStartDate} name="startDate" type="date" />
           </label>
           <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
             {t('tasks.column.dueDate')}
@@ -520,7 +595,7 @@ export function CreateIssuePanel({
           </label>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          <button className="workbench-button-primary h-10 px-4 disabled:cursor-not-allowed disabled:border-slate-300 disabled:bg-slate-300" disabled={!hasCreatableWorkItemType} type="submit">
+          <button className="workbench-button-primary h-10 px-4 disabled:cursor-not-allowed disabled:border-slate-300 disabled:bg-slate-300" disabled={!hasCreatableWorkItemType || submitPaused} type="submit">
             {t('issues.create.submit')}
           </button>
           <button className="workbench-button-secondary h-10 px-4" onClick={onCancel} type="button">
@@ -528,6 +603,7 @@ export function CreateIssuePanel({
           </button>
           {errorMessage ? <p className="text-sm font-bold text-fg-red-600">{errorMessage}</p> : null}
         </div>
+        </fieldset>
       </form>
     </section>
   )
@@ -556,6 +632,30 @@ type CreateRangeSchedule =
 type DateRangeSchedule = Extract<CreateTeamIssueInput['schedule'], { mode: 'date-range' }>
 
 /**
+ * Tells whether a form change came from the title or description field, the only text a draft keeps.
+ *
+ * @param target - Element the change event came from.
+ * @returns True for the title input or the description textarea.
+ */
+function isTypedTextField(target: EventTarget): boolean {
+  return (target instanceof HTMLInputElement && target.name === 'title') ||
+    (target instanceof HTMLTextAreaElement && target.name === 'description')
+}
+
+/**
+ * Tells whether the create form holds a title or description the member typed.
+ *
+ * @param formData - Current values of the create form, when the form is found.
+ * @returns Whether the title or description has text beyond spaces.
+ */
+function hasTypedCreateText(formData: FormData | undefined): boolean {
+  const title = formData?.get('title')
+  const description = formData?.get('description')
+  return (typeof title === 'string' && title.trim() !== '') ||
+    (typeof description === 'string' && description.trim() !== '')
+}
+
+/**
  * Reads the start date of the form. With one, the new Work Item covers the start through the due
  * date, counted in working days of the calendar it keeps; without one it keeps a deadline.
  *
@@ -576,6 +676,29 @@ function readCreateRangeSchedule(
   if (durationDays === undefined) return { kind: 'error', message: 'issues.create.rangeOutOfBounds' }
   if (durationDays === 0) return { kind: 'error', message: 'issues.create.noWorkingDay' }
   return { kind: 'range', schedule: { calendarPolicy: policy, durationDays, endDate: dueDate, mode: 'date-range', startDate } }
+}
+
+/**
+ * Keeps what a copy takes from its source when the member gave it other dates: the source's
+ * planned effort, and a milestone stays a milestone on the new date unless a start date was entered.
+ *
+ * @param entered - Schedule built from the dates entered on the form.
+ * @param source - Schedule of the Work Item being copied.
+ * @returns The entered schedule with the source's milestone mode and planned effort carried over.
+ */
+function keepDuplicatedScheduleFields(entered: WorkItemSchedule, source: WorkItemSchedule): WorkItemSchedule {
+  const effort = source.plannedEffortMinutes === undefined ? {} : { plannedEffortMinutes: source.plannedEffortMinutes }
+  if (source.mode === 'milestone' && entered.mode === 'due-date') {
+    return {
+      calendarPolicy: entered.calendarPolicy,
+      durationDays: 0,
+      endDate: entered.dueDate,
+      mode: 'milestone',
+      startDate: entered.dueDate,
+      ...effort,
+    }
+  }
+  return { ...entered, ...effort }
 }
 
 /**

@@ -185,6 +185,7 @@ export const workItemsMessages = {
   'tasks.detail.triageSources.loadMore': 'Load more sources',
   'tasks.detail.triageSources.loadingMore': 'Loading more sources...',
   'tasks.detail.triageSources.error': 'Related Team Triage sources could not be loaded.',
+  'tasks.detail.triageSources.retry': 'Reload Triage sources',
   'tasks.detail.triageContext.title': 'Retained intake context',
   'tasks.detail.triageContext.counts':
     '{comments} comments · {attachments} attachments · {watchers} watchers',

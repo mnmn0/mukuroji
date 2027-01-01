@@ -118,13 +118,11 @@ import { useProjectDirectory } from '../../projects/queries/useProjectDirectory'
 import { createWorkItemDependencyMutationId } from '../../work-items/model/workItemDependencies'
 import {
   createPlanningPath,
-  createProjectIssuesPath,
   createProjectOverviewPath,
   createProjectTabPath,
   createTeamIssuesPath,
   type PlanningViewId,
 } from '../../shared/routing/paths'
-import { createProjectGanttTaskViewPath } from '../../task-views/model/taskViewUrlState'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 const emptyTeams: ProjectDirectoryTeam[] = []
@@ -900,11 +898,7 @@ export function PlanningPage() {
           onSelectUpdateTarget={(target) => navigate(
             createPlanningUpdateTargetPath(activeView, target),
           )}
-          onOpenWorkItem={(workItem) => navigate(
-            workItem.projectId
-              ? createProjectIssuesPath(workItem.projectId, workItem.teamId, workItem.id)
-              : createTeamIssuesPath(workItem.teamId, workItem.id),
-          )}
+          onOpenWorkItem={(workItem) => navigate(createTeamIssuesPath(workItem.teamId, workItem.id))}
           onOpenMilestone={(milestoneId) => navigate(createPlanningPath('timeline', milestoneId))}
           onOpenProject={(project) => navigate(
             createProjectTabPath(project.projectId, project.teamId, 'plan'),
@@ -913,7 +907,7 @@ export function PlanningPage() {
             createProjectOverviewPath(project.projectId, project.teamId),
           )}
           onOpenProjectGantt={(project) => navigate(
-            createProjectGanttTaskViewPath(project.projectId, project.teamId),
+            createProjectTabPath(project.projectId, project.teamId, 'plan'),
           )}
           onCreateEntity={canManagePlanning && snapshot && accessToken
             ? (input) => {

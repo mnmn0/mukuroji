@@ -9,7 +9,7 @@ import { useFactoryAnalytics, useFactoryBoardReports, useTeamAgentRunBoardPages 
 import { FactoryAnalyticsSummary, type ComparisonField } from '../../features/factory-board/ui/FactoryAnalyticsSummary'
 import { FactoryBoard } from '../../features/factory-board/ui/FactoryBoard'
 import { createFactoryAnalyticsLabels, createFactoryBoardLabels } from '../../features/factory-board/ui/factoryBoardLabels'
-import { createProjectIssuesPath, createTeamIssuesPath, createTeamRunHistoryPath } from '../../shared/routing/paths'
+import { createTeamIssuesPath, createTeamRunHistoryPath } from '../../shared/routing/paths'
 import { useWorkItemConfiguration } from '../../work-items/queries/useWorkItemConfigurations'
 import { SoftwareFactoryGate } from '../../workspace/ui/SoftwareFactoryGate'
 import { useWorkspaceWorkPhases } from '../../workspace/queries/useWorkspaceWorkPhases'
@@ -102,9 +102,7 @@ function TeamFactoryBoardContent({ teamId }: TeamFactoryBoardContentProps) {
           board={board.data}
           errorMessage={board.error ? labels.loadError : undefined}
           formatDateTime={formatDateTime}
-          getWorkItemHref={(item) => item.workItem.assignedProjectId && teamId
-            ? createProjectIssuesPath(item.workItem.assignedProjectId, teamId, item.workItem.id)
-            : createTeamIssuesPath(teamId ?? '', item.workItem.id)}
+          getWorkItemHref={(item) => createTeamIssuesPath(teamId ?? '', item.workItem.id)}
           {...(teamId ? { historyHref: createTeamRunHistoryPath(teamId) } : {})}
           isLoading={board.isLoading}
           isLoadingMore={board.isLoadingMore}

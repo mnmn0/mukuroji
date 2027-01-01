@@ -1,10 +1,11 @@
 import type { WorkspaceWorkItemListFilter } from '@mukuroji/contracts'
 import useSWR, { useSWRConfig } from 'swr'
-import type { Arguments, KeyedMutator, MutatorCallback, MutatorOptions } from 'swr'
+import type { Arguments, KeyedMutator, MutatorCallback, MutatorOptions, ScopedMutator } from 'swr'
 import { useMemo } from 'react'
 import {
   getTeamIssueDetail,
   getWorkspaceWorkItemSummary,
+  type TeamIssue,
 } from '../api/workItems'
 import { resolveEnterpriseSessionErrorAction } from '../../auth/enterpriseSessionErrors'
 import { TeamIssuesApiError } from '../api/errors'
@@ -64,6 +65,34 @@ export function createTeamIssuesKey(
   scope = 'team-issues',
 ) {
   return [scope, accessToken, teamId, includeArchived] as const
+}
+
+/**
+ * Keeps a Work Item the server confirmed creating in the cached Team list, then reads the list
+ * again. Only that first read keeps the new Work Item when it does not list it yet, so the person
+ * lands on it even while the list catches up or fails to read; any later read that succeeds is
+ * taken as it is, so a Work Item later moved out of the person's reach is not kept.
+ *
+ * @param mutate - Global SWR mutator.
+ * @param key - Key of the Team list the Work Item was created in.
+ * @param issue - Work Item the create returned.
+ * @returns A promise that settles once the read after the create is done, well or not.
+ */
+export async function keepCreatedTeamIssue(
+  mutate: ScopedMutator,
+  key: ReturnType<typeof createTeamIssuesKey>,
+  issue: TeamIssue,
+): Promise<void> {
+  const [, token, teamId, includeArchived] = key
+  /** Puts the new Work Item first in a list that does not hold it yet. */
+  const withIssue = (listed: TeamIssue[] | undefined): TeamIssue[] =>
+    listed?.some((item) => item.id === issue.id) ? listed : [issue, ...listed ?? []]
+  await mutate<TeamIssue[]>(key, withIssue, { revalidate: false })
+  await mutate<TeamIssue[]>(
+    key,
+    async () => withIssue(await loadTeamIssues(teamId, token, includeArchived)),
+    { revalidate: false },
+  ).catch(() => undefined)
 }
 
 /**

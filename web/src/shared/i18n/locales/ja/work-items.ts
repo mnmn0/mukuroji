@@ -185,6 +185,7 @@ export const workItemsMessages = {
   'tasks.detail.triageSources.loadMore': '受付元を追加で読み込む',
   'tasks.detail.triageSources.loadingMore': '受付元を追加で読み込んでいます…',
   'tasks.detail.triageSources.error': '関連する Team Triage の受付元を読み込めませんでした。',
+  'tasks.detail.triageSources.retry': '受付元を再読み込み',
   'tasks.detail.triageContext.title': '保存された受付コンテキスト',
   'tasks.detail.triageContext.counts':
     'コメント {comments}件 · 添付 {attachments}件 · ウォッチャー {watchers}人',

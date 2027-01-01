@@ -1,40 +1,24 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  keepProjectPlanListView,
-  namesProjectPlanList,
-  opensProjectPlanList,
-  showsProjectPlanList,
+  createProjectPlanWorkItemTarget,
+  opensProjectPlanWorkItem,
   withProjectPlanTeam,
 } from '../src/projects/model/projectPlanMode'
 
-/** Two Teams that both own `shared-launch`, and one that alone owns `refero`. */
-const teams = [
-  { id: 'core-team', projects: [{ id: 'refero' }, { id: 'shared-launch' }] },
-  { id: 'design-team', projects: [{ id: 'shared-launch' }] },
-]
-
-describe('Project plan tab view in the URL', () => {
-  test('tells a URL that names list mode from one that only opens a Work Item', () => {
-    expect(namesProjectPlanList('?teamId=core-team&mode=list')).toBe(true)
-    expect(namesProjectPlanList('?teamId=core-team&create=1')).toBe(false)
-    expect(opensProjectPlanList('?teamId=core-team&create=1')).toBe(true)
-    expect(opensProjectPlanList('?teamId=core-team')).toBe(false)
+describe('Project plan tab URL', () => {
+  test('tells a URL that opens a Work Item or the create form from the plan', () => {
+    expect(opensProjectPlanWorkItem('?teamId=core-team&issueId=build')).toBe(true)
+    expect(opensProjectPlanWorkItem('?teamId=core-team&create=1')).toBe(true)
+    expect(opensProjectPlanWorkItem('?teamId=core-team&layout=calendar')).toBe(false)
   })
 
-  test('shows the list for a Project with several owners only while no owner is named', () => {
-    expect(showsProjectPlanList({ pathname: '/projects/shared-launch/plan', search: '' }, teams)).toBe(true)
-    expect(showsProjectPlanList({ pathname: '/projects/shared-launch/plan', search: '?teamId=design-team' }, teams)).toBe(false)
-    expect(showsProjectPlanList({ pathname: '/projects/refero/plan', search: '' }, teams)).toBe(false)
-    expect(showsProjectPlanList({ pathname: '/projects/refero/plan', search: '?create=1' }, teams)).toBe(true)
-    expect(showsProjectPlanList({ pathname: '/projects/shared-launch/overview', search: '' }, teams)).toBe(false)
-  })
-
-  test('keeps list mode in the queries the list writes on a plan tab only', () => {
-    const next = keepProjectPlanListView('/projects/refero/plan', new URLSearchParams('teamId=core-team&issueId=build'))
-    expect(next.get('mode')).toBe('list')
-    expect(next.get('teamId')).toBe('core-team')
-    expect(next.get('issueId')).toBe('build')
-    expect(keepProjectPlanListView('/teams/core-team/issues', new URLSearchParams('issueId=build')).has('mode')).toBe(false)
+  test('sends a Work Item, with its comment, and the create form to the owning Team', () => {
+    expect(createProjectPlanWorkItemTarget('?teamId=core-team&issueId=build&commentId=c1&rootCommentId=r1', 'refero', 'core-team'))
+      .toBe('/teams/core-team/issues?issueId=build&commentId=c1&rootCommentId=r1')
+    expect(createProjectPlanWorkItemTarget('?teamId=core-team&issueId=build&contextItemId=ctx-1&mode=list', 'refero', 'core-team'))
+      .toBe('/teams/core-team/issues?issueId=build&contextItemId=ctx-1')
+    expect(createProjectPlanWorkItemTarget('?teamId=core-team&create=1', 'refero', 'core-team'))
+      .toBe('/teams/core-team/issues?create=1&projectId=refero')
   })
 
   test('names the shown Team and keeps the other parameters', () => {

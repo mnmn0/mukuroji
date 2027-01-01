@@ -64,9 +64,8 @@ test('Issue #388: opens the Project overview and Gantt chart from the cross-Proj
   await expect(chart.getByTestId('cross-project-timeline-today')).toHaveCount(1)
 
   await chart.getByRole('button', { name: 'Refero の Project のガントを開く' }).click()
-  await expect(page).toHaveURL((url) => url.pathname === '/projects/refero/plan' && url.searchParams.get('mode') === 'list' &&
-    url.searchParams.get('teamId') === 'core-team' &&
-    url.searchParams.get('view.override') === JSON.stringify({ layout: { mode: 'gantt' } }))
+  // The plan tab is the Project's Gantt chart.
+  await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
 
   await page.goBack()
   await page.getByTestId('planning-cross-project-timeline')

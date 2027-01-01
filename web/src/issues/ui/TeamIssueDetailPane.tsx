@@ -1,16 +1,21 @@
 import { WorkItemSlackMessagesPanelContainer } from '../../features/slack-ingest/ui/WorkItemSlackMessagesPanel'
 import type {
+  AiPlanningDraft,
   AiWorkItemSource,
+  CustomerImpactSignal,
   PlanningSnapshot,
   WorkItemConfiguration,
+  WorkItemTriageContextSnapshot,
   WorkItemDetailSectionId,
   WorkItemRelation,
+  WorkItemSchedule,
+  WorkItemScheduleChangePreview,
+  WorkItemScheduleOperation,
 } from '@mukuroji/contracts'
 import {
   DEFAULT_WORK_ITEM_TYPE_ID,
   DEFAULT_WORK_ITEM_TYPE,
   hasWorkItemDetailPanel,
-  WORK_ITEM_DETAIL_SURFACE_CAPABILITIES,
 } from '@mukuroji/contracts'
 import {
   Fragment,
@@ -47,6 +52,12 @@ import { useAgentRunReportCommentDetails } from '../../work-items/ui/useAgentRun
 import { WorkItemAgentRunsPanelContainer } from '../../work-items/ui/WorkItemAgentRunsPanel'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
 import { TaskActualDatesPanel } from '../../tasks/ui/TaskActualDatesPanel'
+import { TeamIssueScheduleEditor } from './TeamIssueScheduleEditor'
+import { isSchedulePreviewStaleError } from '../../tasks/mutations/createWorkItemListScheduleMutations'
+import { TaskScheduleBaselinePanel } from '../../tasks/ui/TaskScheduleBaselinePanel'
+import { CustomerImpactPanel } from '../../customers/ui'
+import { WorkItemTriageProvenanceContainer } from './WorkItemTriageProvenance'
+import { readCompletionGateOverrideSubmission } from '../../work-items/model/completionGateOverride'
 import { WorkItemTimePanelContainer } from '../../features/time-tracking/ui/WorkItemTimePanel'
 import {
   resolveRecordedRemainingEffortMinutes,
@@ -116,6 +127,26 @@ import {
 import { usePromoteProjectRisk } from '../../projects/mutations/usePromoteProjectRisk'
 import { RecordDecisionButton } from '../../projects/ui/RecordDecisionButton'
 
+
+/** Approved AI planning draft copied into the editor, for one editor identity. */
+type AiPlanningFormSeed = {
+  /** Draft whose supported fields seed the editor; absent before any adoption. */
+  draft?: AiPlanningDraft
+  /** Editor identity (Team, Work Item, draft revision) the draft was adopted for. */
+  identity: string
+  /** Increases with each adoption, so the seeded fields remount with the new values. */
+  revision: number
+  /**
+   * Saved workflow status when the draft was adopted. The status is not part of the draft
+   * revision, so once another status is saved the draft's status no longer seeds the editor.
+   */
+  workflowStatusId?: string
+  /**
+   * True once a status other than the adoption-time one was saved. Saving the adoption-time
+   * status again must not bring the draft's status back, so the seed's status stays spent.
+   */
+  isStatusSpent?: boolean
+}
 /** Where the Work Item detail renders: beside a list, or as its own page with a right column. */
 export type WorkItemDetailLayout = 'pane' | 'page'
 
@@ -135,12 +166,19 @@ export function IssueDetailPane({
   backLink,
   canAssignUnassigned,
   canManageDependencyEndpoint,
+  canCorrectActualDates,
   canManageExternalLinks,
   collaboration,
   collaborationRoute,
   configuration,
   currentWorkspaceMemberKey,
+  customerImpact,
+  canAccessTriage,
+  triageContextSnapshots,
   detailErrorMessage,
+  onRetryDetail,
+  onPreviewScheduleChange,
+  onConfirmScheduleChange,
   detailErrorReveal,
   externalLinksAccessToken,
   focusedCommentId,
@@ -174,8 +212,11 @@ export function IssueDetailPane({
   aiPlanningAssistanceEnabled?: boolean
   /** Whether the deployment serves Software factory: agent handoff, Agent Run history, and report chips. */
   softwareFactoryEnabled?: boolean
+  /** Access token used to read the related Documents. */
   accessToken?: string
+  /** Members offered in the assignee picker. */
   assigneeOptions: ProjectMember[]
+  /** Controller for the selected Work Item's files, versions, annotations and approvals. */
   artifacts?: FileArtifactsController
   /** Link back to the list, shown in the page header; only the page layout uses it. */
   backLink?: ReactNode
@@ -183,24 +224,51 @@ export function IssueDetailPane({
   canAssignUnassigned: boolean
   /** Determines whether the current user may manage one canonical dependency endpoint. */
   canManageDependencyEndpoint?: CanManageWorkItemDependencyEndpoint
+  /** Determines whether the current user may correct actual dates and override the completion Gate. */
+  canCorrectActualDates?: TeamIssueScreenProps['canCorrectActualDates']
+  /** Customer Requests aggregated onto this Work Item. */
+  customerImpact?: CustomerImpactSignal
+  /** Whether the viewer may open Team Triage, and so see where the Work Item came from there. */
+  canAccessTriage?: boolean
+  /** Context retained from Triage entries merged into the Work Item. */
+  triageContextSnapshots?: readonly WorkItemTriageContextSnapshot[]
+  /** Whether external links may be created, updated and removed. */
   canManageExternalLinks: boolean
+  /** Controller for the selected Work Item's discussion. */
   collaboration?: IssueCollaborationController
+  /** Collaboration section selected by route state. */
   collaborationRoute?: IssueCollaborationRoute
+  /** Configuration that applies to the selected Work Item. */
   configuration?: WorkItemConfiguration
+  /** The current viewer's Workspace member key. */
   currentWorkspaceMemberKey?: string
+  /** Message shown for a failed detail read or change. */
   detailErrorMessage?: string
+  /** Reads the Work Item again; given only while the error shown is a failed read. */
+  onRetryDetail?: () => void
+  /** Previews a change of the Work Item's whole schedule; without it the schedule is not edited here. */
+  onPreviewScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation) => Promise<WorkItemScheduleChangePreview>
+  /** Applies a previewed change of the Work Item's schedule with every change the preview showed. */
+  onConfirmScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation, preview: WorkItemScheduleChangePreview) => Promise<unknown>
   /** Page part that the detail mutation error points to, such as Criteria for a completion Gate rejection. */
   detailErrorReveal?: WorkItemPageReveal
+  /** Bearer token for the external link management API. */
   externalLinksAccessToken?: string
+  /** Comment to focus when opened from a notification link. */
   focusedCommentId?: string
+  /** Root comment of the reply a notification link points to. */
   focusedRootCommentId?: string
+  /** Work Item to show; nothing is shown without it. */
   issue?: TeamIssue
   /** Whether the mounted Brief assistant currently fences Team Issue navigation. */
   isAiSummaryOperationPending: boolean
+  /** Whether relation candidates are still loading. */
   isRelationsLoading: boolean
   /** Whether the Work Item sits beside a list (`pane`) or fills its own page with a right column (`page`). */
   layout?: WorkItemDetailLayout
+  /** Locale the detail is shown in. */
   locale: Locale
+  /** Adds a relation to the Work Item. */
   onAddRelation?: (issueId: string, input: WorkItemRelationEditorInput) => Promise<void>
   /** Reports an authenticated AI API failure to the route-level session guard. */
   onAuthenticatedApiError?: (error: unknown) => void
@@ -210,6 +278,7 @@ export function IssueDetailPane({
   onCommentDraftDirtyChange?: (isDirty: boolean, issueId?: string) => void
   /** Creates a canonical schedule dependency. */
   onCreateScheduleDependency?: TeamIssueScreenProps['onCreateScheduleDependency']
+  /** Removes a relation from the Work Item. */
   onDeleteRelation?: (issueId: string, relation: WorkItemRelation) => Promise<void>
   /** Deletes a canonical schedule dependency. */
   onDeleteScheduleDependency?: TeamIssueScreenProps['onDeleteScheduleDependency']
@@ -217,15 +286,21 @@ export function IssueDetailPane({
   onArchiveIssue?: (issue: TeamIssue, archived: boolean) => Promise<void>
   /** Opens the create form with a draft copied from this Work Item. */
   onDuplicateIssue?: (issue: TeamIssue) => void
+  /** Saves a change to the Work Item. */
   onUpdateIssue?: (issueId: string, input: UpdateTeamIssueInput) => Promise<void>
   /** Updates a canonical schedule dependency. */
   onUpdateScheduleDependency?: TeamIssueScreenProps['onUpdateScheduleDependency']
   /** Authoritative canonical dependency graph. */
   planningSnapshot?: PlanningSnapshot
+  /** Projects of the Work Item's Team. */
   projects: ProjectDirectoryTeam['projects']
+  /** Work Items that may be linked as relations. */
   relationCandidates: TeamIssue[]
+  /** The Work Item's current relations. */
   relations: readonly WorkItemRelation[]
+  /** Translates a message key for the current locale. */
   t: (key: MessageKey) => string
+  /** Members of the Workspace, used for names and mentions. */
   workspaceMembers: WorkspaceMember[]
 }) {
   if (!issue) {
@@ -233,7 +308,21 @@ export function IssueDetailPane({
       return (
         <article className="min-w-0 px-[clamp(16px,3vw,34px)] py-5" data-testid="team-issue-detail-pane">
           {backLink}
-          <p className="mt-4 text-sm font-medium text-[var(--workbench-muted)]">{t('issues.page.notFound')}</p>
+          {/* A Work Item the list leaves out shows from its own detail, so that read decides what the page says. */}
+          {detailErrorMessage ? (
+            <div className="mt-4 flex flex-wrap items-center gap-3" role="alert">
+              <p className="text-sm font-bold text-fg-red-600">{detailErrorMessage}</p>
+              {onRetryDetail ? (
+                <button className="workbench-button-secondary min-h-[44px] px-3" data-testid="team-issue-detail-retry" onClick={onRetryDetail} type="button">
+                  {t('issues.error.retry')}
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <p className="mt-4 text-sm font-medium text-[var(--workbench-muted)]">
+              {t(isRelationsLoading ? 'issues.loading' : 'issues.page.notFound')}
+            </p>
+          )}
         </article>
       )
     }
@@ -255,12 +344,19 @@ export function IssueDetailPane({
       backLink={backLink}
       canAssignUnassigned={canAssignUnassigned}
       canManageDependencyEndpoint={canManageDependencyEndpoint}
+      canCorrectActualDates={canCorrectActualDates}
+      customerImpact={customerImpact}
+      canAccessTriage={canAccessTriage}
+      triageContextSnapshots={triageContextSnapshots}
       canManageExternalLinks={canManageExternalLinks}
       collaboration={collaboration}
       collaborationRoute={collaborationRoute}
       configuration={configuration}
       currentWorkspaceMemberKey={currentWorkspaceMemberKey}
       detailErrorMessage={detailErrorMessage}
+      {...(onRetryDetail ? { onRetryDetail } : {})}
+      {...(onPreviewScheduleChange ? { onPreviewScheduleChange } : {})}
+      {...(onConfirmScheduleChange ? { onConfirmScheduleChange } : {})}
       detailErrorReveal={detailErrorReveal}
       externalLinksAccessToken={externalLinksAccessToken}
       focusedCommentId={focusedCommentId}
@@ -292,6 +388,12 @@ export function IssueDetailPane({
   )
 }
 
+/**
+ * Renders the detail of a Work Item that is known to exist, in the pane or page layout.
+ *
+ * @param props - Detail props, with the Work Item always given.
+ * @returns The Work Item detail.
+ */
 function IssueDetailContent({
   aiAssistanceEnabled = true,
   aiPlanningAssistanceEnabled = false,
@@ -302,12 +404,19 @@ function IssueDetailContent({
   backLink,
   canAssignUnassigned,
   canManageDependencyEndpoint,
+  canCorrectActualDates,
   canManageExternalLinks,
   collaboration,
   collaborationRoute,
   configuration,
   currentWorkspaceMemberKey,
+  customerImpact,
+  canAccessTriage,
+  triageContextSnapshots,
   detailErrorMessage,
+  onRetryDetail,
+  onPreviewScheduleChange,
+  onConfirmScheduleChange,
   detailErrorReveal,
   externalLinksAccessToken,
   focusedCommentId,
@@ -353,6 +462,14 @@ function IssueDetailContent({
   canAssignUnassigned: boolean
   /** Determines whether the current user may manage one canonical dependency endpoint. */
   canManageDependencyEndpoint?: CanManageWorkItemDependencyEndpoint
+  /** Determines whether the current user may correct actual dates and override the completion Gate. */
+  canCorrectActualDates?: TeamIssueScreenProps['canCorrectActualDates']
+  /** Customer Requests aggregated onto this Work Item. */
+  customerImpact?: CustomerImpactSignal
+  /** Whether the viewer may open Team Triage, and so see where the Work Item came from there. */
+  canAccessTriage?: boolean
+  /** Context retained from Triage entries merged into the Work Item. */
+  triageContextSnapshots?: readonly WorkItemTriageContextSnapshot[]
   /** External link の作成、更新、解除が許可されているかどうかです。 */
   canManageExternalLinks: boolean
   /** 選択中 Issue の discussion controller です。 */
@@ -365,6 +482,12 @@ function IssueDetailContent({
   currentWorkspaceMemberKey?: string
   /** Detail mutation error の表示文言です。 */
   detailErrorMessage?: string
+  /** Reads the Work Item again; given only while the error shown is a failed read. */
+  onRetryDetail?: () => void
+  /** Previews a change of the Work Item's whole schedule; without it the schedule is not edited here. */
+  onPreviewScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation) => Promise<WorkItemScheduleChangePreview>
+  /** Applies a previewed change of the Work Item's schedule with every change the preview showed. */
+  onConfirmScheduleChange?: (issue: TeamIssue, operation: WorkItemScheduleOperation, preview: WorkItemScheduleChangePreview) => Promise<unknown>
   /** Detail mutation error が指す Work Item ページの部分です(完了 Gate の拒否なら条件)。 */
   detailErrorReveal?: WorkItemPageReveal
   /** External link management API の Bearer token です。 */
@@ -550,6 +673,9 @@ function IssueDetailContent({
     collaborationRoute?.onCollaborationTabChange,
   )
   const isIssueReadOnly = !onUpdateIssue
+  // A manager of the Work Item's Team or Project may correct its actual dates and complete it past
+  // an unmet completion Gate with a reason.
+  const canCorrectIssueActualDates = Boolean(onUpdateIssue && canCorrectActualDates?.(issue))
   // A save in flight locks the editors, so a draft cannot change or be submitted twice
   // before the refreshed issue remounts them.
   const [isIssueUpdatePending, setIssueUpdatePending] = useState(false)
@@ -691,6 +817,45 @@ function IssueDetailContent({
   // True while the description field is still inserting uploaded attachments; saving waits for it.
   const [isDescriptionUploading, setIsDescriptionUploading] = useState(false)
   const editorIdentity = [issue.teamId, issue.id, draftRevision].join(':')
+  // An approved AI planning draft seeds the editor's fields once, for the revision it was adopted at.
+  const [aiFormSeed, setAiFormSeed] = useState<AiPlanningFormSeed>({ identity: '', revision: 0 })
+  const activeAiFormSeed = aiFormSeed.identity === editorIdentity ? aiFormSeed : undefined
+  const activeAiDraft = activeAiFormSeed?.draft
+  const aiSeedRevision = activeAiFormSeed?.revision ?? 0
+  const editorWorkflowStatusId = isWorkItemTypeChangeRequested ? selectedTypeWorkflowStatusId : currentWorkflowStatusId
+  // The first saved status change spends the draft's status for good; this adjusts state while rendering.
+  if (activeAiFormSeed?.draft?.status && !activeAiFormSeed.isStatusSpent &&
+    activeAiFormSeed.workflowStatusId !== currentWorkflowStatusId) {
+    setAiFormSeed((current) => current.identity === editorIdentity ? { ...current, isStatusSpent: true } : current)
+  }
+  const seededWorkflowStatusId = activeAiDraft?.status && !activeAiFormSeed?.isStatusSpent &&
+    activeAiFormSeed?.workflowStatusId === currentWorkflowStatusId &&
+    workflowStatuses.some((status) => status.id === activeAiDraft.status?.value)
+    ? activeAiDraft.status.value
+    : editorWorkflowStatusId
+  const hasApplicableAiWorkflowStatus = Boolean(activeAiDraft?.status && seededWorkflowStatusId === activeAiDraft.status.value)
+
+  /** Copies the supported fields of an approved planning draft into the editor without saving them. */
+  const adoptAiPlanningDraft = (draft: AiPlanningDraft) => {
+    if (isIssueUpdatePending || isAiSummaryOperationPending) return
+    setAiFormSeed((current) => ({
+      draft,
+      identity: editorIdentity,
+      revision: current.revision + 1,
+      ...(currentWorkflowStatusId ? { workflowStatusId: currentWorkflowStatusId } : {}),
+    }))
+  }
+
+  /** Tells whether the editor holds unsaved edits to a field a planning draft would replace. */
+  const hasUnsavedPlanningFieldEdits = (): boolean => {
+    if (hasUnsavedEditorText(editorFormId, { title: resolveIssueTitle(issue, t), description: issue.description ?? '' })) return true
+    const form = document.getElementById(editorFormId)
+    if (!(form instanceof HTMLFormElement)) return false
+    const priority = form.elements.namedItem('priority')
+    const status = form.elements.namedItem('workflowStatusId')
+    return (priority instanceof HTMLSelectElement && priority.value !== issue.priority) ||
+      (status instanceof HTMLSelectElement && status.value !== editorWorkflowStatusId)
+  }
   // Held here so a Work Item Type change that moves the contributor editor keeps its draft.
   const contributorDraftState = useContributorDraft(editorIdentity)
   const acceptanceCriteriaDraftState = useAcceptanceCriteriaDraft(editorIdentity)
@@ -812,6 +977,10 @@ function IssueDetailContent({
     if (acceptanceCriteriaSubmission) {
       nextIssueInput.acceptanceCriteria = acceptanceCriteriaSubmission.criteria
     }
+    const completionGateOverride = canCorrectIssueActualDates ? readCompletionGateOverrideSubmission(formData) : undefined
+    if (completionGateOverride) {
+      nextIssueInput.completionGateOverride = completionGateOverride
+    }
 
     setIssueUpdatePending(true)
     void onUpdateIssue(issue.id, nextIssueInput)
@@ -866,6 +1035,58 @@ function IssueDetailContent({
     setIssueUpdatePending(true)
     try {
       await onUpdateIssue(issue.id, toWorkItemEffortPatch(change, issue.schedule))
+    } finally {
+      setIssueUpdatePending(false)
+    }
+  }
+
+    // Work Item (Team and ID) whose last schedule confirmation was refused as stale.
+  const [staleScheduleConfirm, setStaleScheduleConfirm] = useState<string>()
+
+/**
+   * Previews a new schedule mode and dates as a replacement of the whole schedule, so the server
+   * names the dependent Work Items it pushes before anything changes.
+   *
+   * @param schedule - Validated schedule that keeps the planned effort.
+   * @returns The server preview.
+   */
+  const previewSchedule = async (schedule: WorkItemSchedule) => {
+    setStaleScheduleConfirm(undefined)
+    if (!onPreviewScheduleChange) throw new Error(t('tasks.action.updateError'))
+    return await onPreviewScheduleChange(issue, { schedule, type: 'replace' })
+  }
+
+  /**
+   * Applies a previewed schedule with every change the preview showed.
+   *
+   * @param schedule - Schedule that was previewed.
+   * @param preview - Preview the viewer confirmed.
+   */
+  const confirmSchedule = async (schedule: WorkItemSchedule, preview: WorkItemScheduleChangePreview) => {
+    if (!onConfirmScheduleChange || isAiSummaryOperationPending || isIssueUpdatePending) return
+    setIssueUpdatePending(true)
+    try {
+      await onConfirmScheduleChange(issue, { schedule, type: 'replace' }, preview)
+    } catch (error) {
+      // A stale confirmation reloads the Work Item, and its new revision starts the editor again, so
+      // the reason is kept here, outside the editor, until the next preview.
+      if (isSchedulePreviewStaleError(error)) setStaleScheduleConfirm(`${issue.teamId}:${issue.id}`)
+      throw error
+    } finally {
+      setIssueUpdatePending(false)
+    }
+  }
+
+  /**
+   * Saves a correction of the actual start or finish date on its own, outside the editor form.
+   *
+   * @param patch - Corrected actual dates.
+   */
+  const correctActualDates = async (patch: Pick<UpdateTeamIssueInput, 'actualStartDate' | 'actualEndDate'>) => {
+    if (!onUpdateIssue || isAiSummaryOperationPending || isIssueUpdatePending) return
+    setIssueUpdatePending(true)
+    try {
+      await onUpdateIssue(issue.id, patch)
     } finally {
       setIssueUpdatePending(false)
     }
@@ -1013,6 +1234,10 @@ function IssueDetailContent({
         acceptanceCriteria={issue.acceptanceCriteria}
         approvalSummary={issue.approvalSummary}
         locale={locale}
+        {...(canCorrectIssueActualDates && issue.statusCategory !== 'completed'
+          // The manager who may correct actual dates is the one who may override the Gate.
+          ? { overrideFormId: editorFormId }
+          : {})}
         policy={configuration?.completionGate}
         pullRequestSource={{
           accessToken: softwareFactoryEnabled ? accessToken : undefined,
@@ -1069,9 +1294,9 @@ function IssueDetailContent({
       {t('issues.column.title')}
       <input
         className="workbench-input w-full min-w-0 px-3 py-2 text-lg font-semibold disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-        defaultValue={resolveIssueTitle(issue, t)}
+        defaultValue={activeAiDraft?.title?.value ?? resolveIssueTitle(issue, t)}
         form={editorFormId}
-        key={editorIdentity + ':title'}
+        key={`${editorIdentity}:title:${activeAiDraft?.title ? aiSeedRevision : 0}`}
         name="title"
         required
       />
@@ -1131,9 +1356,9 @@ function IssueDetailContent({
         {t('tasks.column.priority')}
         <select
           className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-          defaultValue={issue.priority}
+          defaultValue={activeAiDraft?.priority?.value ?? issue.priority}
           form={editorFormId}
-          key={editorIdentity + ':priority'}
+          key={`${editorIdentity}:priority:${activeAiDraft?.priority ? aiSeedRevision : 0}`}
           name="priority"
         >
           {issuePriorities.map((priority) => (
@@ -1144,11 +1369,31 @@ function IssueDetailContent({
     </div>
   )
 
+  /** Renders the customer impact of the overview, which does not depend on scheduling being shown. */
+  const renderCustomerImpact = (): ReactNode => customerImpact && hasWorkItemDetailPanel('team', 'customer-impact')
+    ? <CustomerImpactPanel signal={customerImpact} t={t} />
+    : null
+
+  /** Renders where the Work Item came from in Team Triage, for members who may open Team Triage. */
+  const renderTriageProvenance = (): ReactNode => canAccessTriage && issue ? (
+    <div className="grid gap-2 empty:hidden">
+      <WorkItemTriageProvenanceContainer
+        accessToken={accessToken}
+        sourceTriageEntryId={issue.sourceTriageEntryId}
+        t={t}
+        teamId={issue.teamId}
+        triageContextSnapshots={triageContextSnapshots ?? []}
+        workItemId={issue.id}
+      />
+    </div>
+  ) : null
+
   /** Renders one configured Team Issue detail section in its persisted order. */
   const renderDetailSection = (section: WorkItemDetailSectionId): ReactNode => {
     switch (section) {
       case 'overview':
         return (
+          <>
           <fieldset
             className="contents"
             disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}
@@ -1158,18 +1403,21 @@ function IssueDetailContent({
               {renderTitleInput()}
               {renderOverviewFields()}
               {renderContributorsEditor()}
+              {renderCustomerImpact()}
             </section>
           </fieldset>
+          {renderTriageProvenance()}
+          </>
         )
       case 'description':
         return (
           <>
             <MarkdownDescriptionField
               artifacts={artifacts}
-              defaultValue={issue.description}
+              defaultValue={activeAiDraft?.description?.value ?? issue.description}
               disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}
               form={editorFormId}
-              key={editorIdentity + ':description'}
+              key={`${editorIdentity}:description:${activeAiDraft?.description ? aiSeedRevision : 0}`}
               label={t('issues.create.description')}
               name="description"
               onUploadingChange={setIsDescriptionUploading}
@@ -1209,9 +1457,9 @@ function IssueDetailContent({
               {t('tasks.column.status')}
               <select
                 className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-                defaultValue={isWorkItemTypeChangeRequested ? selectedTypeWorkflowStatusId : currentWorkflowStatusId}
+                defaultValue={seededWorkflowStatusId}
                 form={editorFormId}
-                key={editorIdentity + ':workflow:' + selectedWorkItemTypeId + ':' + currentWorkflowStatusId}
+                key={editorIdentity + ':workflow:' + selectedWorkItemTypeId + ':' + currentWorkflowStatusId + ':' + (hasApplicableAiWorkflowStatus ? aiSeedRevision : 0)}
                 name="workflowStatusId"
               >
                 {workflowStatuses.map((status) => (
@@ -1228,6 +1476,24 @@ function IssueDetailContent({
             <output className="min-h-9 rounded-md border border-[var(--workbench-border)] bg-[var(--workbench-surface-muted)] px-3 py-2 font-medium text-[var(--workbench-muted)]">
               {describeTeamIssueSchedule(issue.schedule, t)}
             </output>
+            {isIssueReadOnly || !onPreviewScheduleChange || !onConfirmScheduleChange ? null : (
+              <div className="workbench-panel-muted grid gap-2 p-3 font-normal">
+                {staleScheduleConfirm === `${issue.teamId}:${issue.id}` ? (
+                  <p className="text-sm font-semibold text-fg-red-700" data-testid="team-issue-schedule-stale" role="alert">
+                    {t('tasks.schedule.previewStale')}
+                  </p>
+                ) : null}
+                <TeamIssueScheduleEditor
+                  disabled={isAiSummaryOperationPending || isIssueUpdatePending}
+                  // Starts again from each saved revision, and never carries a draft to another item.
+                  key={`${issue.teamId}:${issue.id}:${issue.revision}:schedule`}
+                  onConfirm={confirmSchedule}
+                  onPreview={previewSchedule}
+                  schedule={issue.schedule}
+                  t={t}
+                />
+              </div>
+            )}
             <div className="workbench-panel-muted p-3 font-normal">
               <WorkItemEffortProgressEditor
                 // Unlike the other forms, it resets to every new revision, including its own saves.
@@ -1246,10 +1512,22 @@ function IssueDetailContent({
             </div>
             {hasWorkItemDetailPanel('team', 'actual-dates') ? (
               <TaskActualDatesPanel
-                // Correcting needs Project management, which the Project screen resolves.
-                canCorrect={WORK_ITEM_DETAIL_SURFACE_CAPABILITIES.team.correctsActualDates}
-                disabled
-                onCorrect={() => undefined}
+                canCorrect={canCorrectIssueActualDates && !isIssueReadOnly}
+                disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}
+                onCorrect={(patch) => {
+                  void correctActualDates(patch).catch(() => undefined)
+                }}
+                t={t}
+                task={issue}
+              />
+            ) : null}
+            {accessToken && issue.assignedProjectId && hasWorkItemDetailPanel('team', 'schedule-baseline') ? (
+              <TaskScheduleBaselinePanel
+                accessToken={accessToken}
+                // Capturing needs Project management, not Work Item write access.
+                canCapture={Boolean(canCorrectActualDates?.(issue))}
+                disabled={false}
+                projectId={issue.assignedProjectId}
                 t={t}
                 task={issue}
               />
@@ -1466,6 +1744,12 @@ function IssueDetailContent({
     {aiPlanningAssistanceEnabled && accessToken ? (
       <AiWorkItemPlanningAssistant
         accessToken={accessToken}
+        // Only fields this editor shows are copied, and a status must be one the type offers.
+        canAdoptDraft={(draft) => {
+          const offersField = Boolean((hasOverviewSection && (draft.title || draft.priority)) ||
+            (hasDescriptionSection && draft.description) || (hasWorkflowSection && draft.status))
+          return offersField && (draft.status === undefined || workflowStatuses.some((status) => status.id === draft.status?.value))
+        }}
         isMutationPending={isIssueUpdatePending || isAiSummaryOperationPending}
         key={createAiAssistantSessionKey(aiSummarySource)}
         locale={locale}
@@ -1473,6 +1757,8 @@ function IssueDetailContent({
         // Decisions and structure adoption hold the same save guard as the Summary assistant,
         // so a save cannot change the source revision and remount this assistant mid-way.
         onOperationPendingChange={(pending) => reportAiOperationPending('planning', pending)}
+        {...(isIssueReadOnly ? {} : { onAdopt: adoptAiPlanningDraft, shouldConfirmAdoption: hasUnsavedPlanningFieldEdits })}
+        resolveStatusLabel={(statusId) => workflowStatuses.find((status) => status.id === statusId)?.name ?? statusId}
         resolveWorkItemLabel={(endpoint) => planningSnapshot?.workItems.find(
           (workItem) => workItem.teamId === endpoint.teamId && workItem.id === endpoint.workItemId,
         )?.title ?? `${endpoint.teamId} / ${endpoint.workItemId}`}
@@ -1524,7 +1810,16 @@ function IssueDetailContent({
           {t('issues.detail.readOnlyPermission')}
         </p>
       ) : null}
-      {detailErrorMessage ? <p className="text-sm font-bold text-fg-red-600">{detailErrorMessage}</p> : null}
+      {detailErrorMessage ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm font-bold text-fg-red-600">{detailErrorMessage}</p>
+          {onRetryDetail ? (
+            <button className="workbench-button-secondary min-h-[44px] px-3" data-testid="team-issue-detail-retry" onClick={onRetryDetail} type="button">
+              {t('issues.error.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </>
   )
 
@@ -1557,10 +1852,15 @@ function IssueDetailContent({
     const groups: WorkItemPageGroup[] = [{
       id: 'assignment',
       content: (
-        <fieldset className="contents" disabled={fieldsDisabled}>
-          {hasOverviewSection ? renderOverviewFields() : null}
-          {renderContributors()}
-        </fieldset>
+        <>
+          <fieldset className="contents" disabled={fieldsDisabled}>
+            {hasOverviewSection ? renderOverviewFields() : null}
+            {renderContributors()}
+          </fieldset>
+          {hasOverviewSection ? renderCustomerImpact() : null}
+          {/* Where the Work Item came from stays traceable even for types without an overview. */}
+          {renderTriageProvenance()}
+        </>
       ),
     }]
     if (hasWorkflowSection || hasScheduleSection) {

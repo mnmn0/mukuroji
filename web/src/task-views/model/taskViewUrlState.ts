@@ -11,7 +11,6 @@ import {
   hasTaskViewUrlOverride,
   parseTaskViewUrlOverride,
 } from './taskViewDefinition'
-import { createProjectIssuesPath } from '../../shared/routing/paths'
 
 /** Query parameter containing a selected saved-view identifier. */
 export const TASK_VIEW_ID_PARAMETER = 'view'
@@ -414,23 +413,3 @@ function cloneTaskViewScope(scope: TaskViewScope): TaskViewScope {
   return { kind: scope.kind }
 }
 
-/**
- * Creates the Project Issues route that opens the Work Item Gantt chart for one Project.
- *
- * The Gantt layout is carried as a temporary task-view override, so the viewer's saved
- * views and the Project's default view stay unchanged.
- *
- * @param projectId - Team-local Project identifier.
- * @param teamId - Team that owns the Project.
- * @returns Same-origin Project Issues path that shows the Gantt layout.
- */
-export function createProjectGanttTaskViewPath(projectId: string, teamId: string): string {
-  const issuesPath = createProjectIssuesPath(projectId, teamId)
-  const [pathname = issuesPath, query = ''] = issuesPath.split('?')
-  const searchParams = updateTaskViewUrlState(
-    new URLSearchParams(query),
-    { surface: 'project', scope: { kind: 'project', projectId, teamId } },
-    { override: { layout: { mode: 'gantt' } } },
-  )
-  return `${pathname}?${searchParams.toString()}`
-}

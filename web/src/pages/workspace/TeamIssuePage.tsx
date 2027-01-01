@@ -14,6 +14,7 @@ import {
 } from 'react'
 import {
   Link,
+  matchPath,
   useBlocker,
   useLocation,
   useNavigate,
@@ -27,7 +28,7 @@ import {
 } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { resolveEnterpriseSessionErrorsAction } from '../../auth/enterpriseSessionErrors'
-import { clearAuthSession, getAuthSession } from '../../auth/session'
+import { clearAuthSession, getAuthSession, type AuthSession } from '../../auth/session'
 import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssistanceRollout'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createBulkOperationHandlers } from '../../bulk-operations/mutations/createBulkOperationHandlers'
@@ -46,6 +47,7 @@ import {
   updateTeamIssue,
 } from '../../issues/api'
 import {
+  keepCreatedTeamIssue,
   useTeamIssueDetail,
   useTeamIssues,
 } from '../../issues/queries/useWorkItems'
@@ -69,6 +71,7 @@ import {
 } from '../../issues/model/collaborationTabs'
 import { readIssueSourceKind } from '../../issues/model/contextSources'
 import {
+  canManagePlanningWorkItem,
   canManagePlanningWorkItemDependencyEndpoint,
   createPlanningAccessSnapshot,
 } from '../../planning/model/permissions'
@@ -157,16 +160,54 @@ const taskViewBuiltInFields = [
   'team',
 ]
 
+/**
+ * Tells whether a request's failure still belongs to the session on this page.
+ *
+ * The session a request was sent with stays the same session when a refresh renews its access
+ * token, which keeps its refresh token, and when a refused refresh or a sign-out ends it, which
+ * leaves no session. Signing in again, as the same account or another, gives a session with new
+ * tokens, so a request sent before it does not speak for it.
+ *
+ * @param sent - Session signed in when the request was sent.
+ * @param current - Session signed in now.
+ * @returns Whether the request's failure can act on the current session.
+ */
+function isSentSessionCurrentOrEnded(sent: AuthSession | null, current: AuthSession | null): boolean {
+  if (!sent) return false
+  if (!current) return true
+  if (current.accessToken === sent.accessToken) return true
+  return Boolean(sent.refreshToken) && current.refreshToken === sent.refreshToken
+}
+
+/** The route this page serves, which names the Team whose page is on screen. */
+const teamIssuesRoutePattern = '/teams/:teamId/issues'
+
 /** Columns that only the table shows, without filters, sorting, or grouping. */
 const taskViewDisplayOnlyColumns = ['baselineEndDelayDays']
 
-/** Resolves the Team Issue the URL asks for, or nothing when it names none the Team has. */
-function resolveTeamIssueSelectionId(issues: readonly TeamIssue[], requestedIssueId?: string) {
-  const trimmedIssueId = requestedIssueId?.trim()
+/**
+ * Resolves the Team Issue the URL asks for.
+ *
+ * The list does not decide: a Work Item it leaves out, such as one created a moment ago or one past
+ * the list limit, still opens, and its own detail read decides whether the Team has it.
+ *
+ * @param requestedIssueId - The Work Item the URL names, if any.
+ * @returns The Work Item to open, or nothing when the URL names none.
+ */
+function resolveTeamIssueSelectionId(requestedIssueId: string | undefined) {
   // Each Work Item opens as its own page, so nothing is selected until one is asked for.
-  return trimmedIssueId && issues.some((issue) => issue.id === trimmedIssueId)
-    ? trimmedIssueId
-    : undefined
+  return requestedIssueId?.trim() || undefined
+}
+
+/**
+ * Reads the key the router gave the current history entry, which changes whenever the person moves to another page.
+ *
+ * @returns The entry key, or nothing when the entry has none.
+ */
+function readHistoryEntryKey(): string | undefined {
+  const state: unknown = window.history.state
+  if (typeof state !== 'object' || state === null || !('key' in state)) return undefined
+  return typeof state.key === 'string' ? state.key : undefined
 }
 
 /**
@@ -186,6 +227,9 @@ export function TeamIssuePage() {
   const [authenticatedApiError, setAuthenticatedApiError] = useState<unknown>()
   const commentDraftDirtyRef = useRef(false)
   const commentDraftDirtyScopeRef = useRef<string | undefined>(undefined)
+  // Text typed into the create form, so leaving the page asks first as the old Project list did.
+  const createDraftDirtyRef = useRef(false)
+  const [isCreateDraftDirty, setIsCreateDraftDirty] = useState(false)
   const requestedIssueId = searchParams.get('issueId')?.trim() || undefined
   const focusedCommentId = searchParams.get('commentId')?.trim() || undefined
   const focusedRootCommentId = searchParams.get('rootCommentId')?.trim() || undefined
@@ -274,7 +318,7 @@ export function TeamIssuePage() {
   )
   const activeTeam = teams.find((team) => team.id === teamId)
   const {
-    data: issues = emptyIssues,
+    data: listedIssues = emptyIssues,
     error: issueError,
     isLoading: isIssuesLoading,
     mutate: mutateIssues,
@@ -284,12 +328,14 @@ export function TeamIssuePage() {
     data: resolvedConfiguration,
     error: workItemConfigurationError,
     isLoading: isWorkItemConfigurationLoading,
+    mutate: mutateWorkItemConfiguration,
   } = useWorkItemConfiguration(
     accessToken,
     teamId,
     Boolean(user && !currentUserError),
   )
-  const resolvedSelectedIssueId = resolveTeamIssueSelectionId(issues, requestedIssueId)
+  const issues = listedIssues
+  const resolvedSelectedIssueId = resolveTeamIssueSelectionId(requestedIssueId)
   const resolvedSelectedIssue = issues.find((issue) => issue.id === resolvedSelectedIssueId)
   const commentDraftPrincipalKey = user?.username ?? user?.attributes.email ?? ''
   const commentDraftWorkspaceKey = user?.attributes['custom:workspace_id'] ??
@@ -308,11 +354,12 @@ export function TeamIssuePage() {
   const isCommentDraftDirty = commentDraftDirtyState.isDirty &&
     commentDraftDirtyState.scopeKey === commentDraftScopeKey
   const navigationBlocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (getAuthSession() && createDraftDirtyRef.current &&
+      currentLocation.pathname !== nextLocation.pathname) return true
     if (!getAuthSession() || !commentDraftDirtyRef.current ||
       commentDraftDirtyScopeRef.current !== commentDraftScopeKey) return false
     if (currentLocation.pathname !== nextLocation.pathname) return true
     const nextIssueId = resolveTeamIssueSelectionId(
-      issues,
       new URLSearchParams(nextLocation.search).get('issueId') ?? undefined,
     )
     return nextIssueId !== resolvedSelectedIssueId
@@ -330,16 +377,36 @@ export function TeamIssuePage() {
     commentDraftDirtyScopeRef.current = commentDraftScopeKey
     setCommentDraftDirtyState({ isDirty, scopeKey: commentDraftScopeKey })
   }, [commentDraftPrincipalKey, commentDraftScopeKey, commentDraftWorkspaceKey, resolvedSelectedIssueId, teamId])
+  /**
+   * Records whether the create form holds typed text.
+   *
+   * @param isDirty - Whether the title or the description holds text.
+   */
+  const reportCreateDraftDirty = useCallback((isDirty: boolean) => {
+    // A create form left behind by a Team switch can still report, when its send fails late;
+    // only the form of the Team on screen now speaks for the page.
+    if (matchPath(teamIssuesRoutePattern, window.location.pathname)?.params.teamId !== teamId) return
+    createDraftDirtyRef.current = isDirty
+    setIsCreateDraftDirty(isDirty)
+  }, [teamId])
   useEffect(() => {
     if (navigationBlocker.state !== 'blocked') return
-    if (window.confirm(createTranslator(locale)('collaboration.composer.discardConfirm'))) {
-      reportCommentDraftDirty(false)
-      commentDraftDirtyScopeRef.current = undefined
+    // The create form stays on screen while the Work Item changes within the Team's page, so only a
+    // move to another page leaves its text; a move that only leaves a comment keeps it guarded.
+    const leavesCreateDraft = createDraftDirtyRef.current &&
+      navigationBlocker.location.pathname !== location.pathname
+    const message = leavesCreateDraft ? 'tasks.create.discardConfirm' : 'collaboration.composer.discardConfirm'
+    if (window.confirm(createTranslator(locale)(message))) {
+      if (leavesCreateDraft) reportCreateDraftDirty(false)
+      if (commentDraftDirtyRef.current) {
+        reportCommentDraftDirty(false)
+        commentDraftDirtyScopeRef.current = undefined
+      }
       navigationBlocker.proceed()
     } else {
       navigationBlocker.reset()
     }
-  }, [locale, navigationBlocker, reportCommentDraftDirty])
+  }, [locale, location.pathname, navigationBlocker, reportCommentDraftDirty, reportCreateDraftDirty])
   /** Confirms a local Issue selection before the action registry mutates focus or ownership. */
   const confirmCommentDraftIssueChange = useCallback((nextIssueId: string) => {
     if (!commentDraftDirtyRef.current ||
@@ -353,7 +420,7 @@ export function TeamIssuePage() {
     return true
   }, [commentDraftScopeKey, locale, reportCommentDraftDirty, resolvedSelectedIssueId])
   useEffect(() => {
-    if (!isCommentDraftDirty) return
+    if (!isCommentDraftDirty && !isCreateDraftDirty) return
     /** Protects a dirty comment draft from browser-level navigation while authenticated. */
     const preventUnload = (event: BeforeUnloadEvent) => {
       if (!getAuthSession()) return
@@ -362,13 +429,7 @@ export function TeamIssuePage() {
     }
     window.addEventListener('beforeunload', preventUnload)
     return () => window.removeEventListener('beforeunload', preventUnload)
-  }, [isCommentDraftDirty])
-  const collaboration = useIssueCollaboration({
-    accessToken,
-    issueId: resolvedSelectedIssueId,
-    projectId: resolvedSelectedIssue?.assignedProjectId,
-    teamId,
-  })
+  }, [isCommentDraftDirty, isCreateDraftDirty])
   const artifactIssueId = resolvedSelectedIssueId
   const issueFileScope = useMemo<FileArtifactScope | undefined>(() =>
     artifactIssueId
@@ -376,7 +437,7 @@ export function TeamIssuePage() {
       : undefined,
   [artifactIssueId, teamId])
   const {
-    data: issueDetail,
+    data: cachedIssueDetail,
     error: detailError,
     isLoading: isIssueDetailLoading,
     mutate: mutateIssueDetail,
@@ -386,6 +447,21 @@ export function TeamIssuePage() {
     teamId,
     resolvedSelectedIssueId,
   )
+  // A detail read the server refuses or cannot find means the Work Item is gone for this person, so
+  // neither the detail kept from an earlier read nor its row in a list read before shows; a read
+  // that merely failed keeps them.
+  const isSelectedIssueGone = detailError instanceof TeamIssuesApiError &&
+    (detailError.status === 403 || detailError.status === 404)
+  const issueDetail = isSelectedIssueGone ? undefined : cachedIssueDetail
+  const selectedListedIssue = isSelectedIssueGone ? undefined : resolvedSelectedIssue
+  const collaboration = useIssueCollaboration({
+    accessToken,
+    issueId: resolvedSelectedIssueId,
+    // A Work Item the list leaves out still has its Project from its own detail.
+    projectId: (selectedListedIssue ?? (issueDetail?.issue.id === resolvedSelectedIssueId ? issueDetail?.issue : undefined))
+      ?.assignedProjectId,
+    teamId,
+  })
   /** Re-reads the Work Item detail after a file or approval change, so the completion Gate sees new approval counts. */
   const refreshIssueDetailAfterArtifactChange = useCallback(async () => {
     await mutateIssueDetail()
@@ -397,14 +473,26 @@ export function TeamIssuePage() {
     scope: issueFileScope,
   })
   const screenIssues = issueDetail?.issue
-    ? issues.map((issue) => issue.id === issueDetail.issue.id ? issueDetail.issue : issue)
-    : issues
-  const { data: assigneeOptionsResult, error: assigneeOptionsError } = useActiveProjectMembers(
+    ? issues.some((issue) => issue.id === issueDetail.issue.id)
+      ? issues.map((issue) => issue.id === issueDetail.issue.id ? issueDetail.issue : issue)
+      // A Work Item the list leaves out or could not read still shows from its own detail.
+      : [...issues, issueDetail.issue]
+    : isSelectedIssueGone
+      ? issues.filter((issue) => issue.id !== resolvedSelectedIssueId)
+      : issues
+  const {
+    data: assigneeOptionsResult,
+    error: assigneeOptionsError,
+    mutate: mutateAssigneeOptions,
+  } = useActiveProjectMembers(
     accessToken,
     activeTeam?.projects.map((project) => project.id) ?? [],
     Boolean(activeTeam),
   )
   const assigneeOptions = assigneeOptionsResult?.members ?? emptyMembers
+  // A failed read of any Project's members leaves the required assignee choice short, so the form says so.
+  const hasAssigneeOptionsError = Boolean(assigneeOptionsError) ||
+    (assigneeOptionsResult?.errors.length ?? 0) > 0
   const userInitial =
     (user?.attributes.name ?? user?.attributes.email ?? user?.username ?? 'J')
       .trim()
@@ -429,7 +517,9 @@ export function TeamIssuePage() {
     t,
     user,
   })
-  const detailErrorMessage = detailError
+  // A Work Item is only as found as its own detail says: a 403 or 404 there means the Team has no
+  // such Work Item the person can view, which the page says plainly, not as a failed read.
+  const detailErrorMessage = detailError && !isSelectedIssueGone
     ? t('issues.error.detail')
     : undefined
   const configurationErrorMessage = workItemConfigurationError
@@ -603,6 +693,25 @@ export function TeamIssuePage() {
     [taskViewController.writableTeamIds, taskViewScope, teams],
   )
 
+  /**
+   * Mirrors the server's check for correcting actual dates and overriding the completion Gate:
+   * a manager of the Work Item's Project, a direct manager of its Team, or a system administrator.
+   *
+   * @param issue - Work Item to check.
+   * @returns Whether the current user may correct it.
+   */
+  const canCorrectActualDates = (issue: TeamIssue): boolean =>
+    Boolean(user && canMutateWorkspaceContent(user)) && (
+      Boolean(user?.isSystemAdmin) ||
+      canManagePlanningWorkItem(
+        user,
+        issue.assignedProjectId
+          ? { teamId: issue.teamId, projectId: issue.assignedProjectId }
+          : { teamId: issue.teamId },
+        planningAccess,
+      )
+    )
+
   /** Mirrors the server's manager check for one visible dependency endpoint. */
   const canManageDependencyEndpoint = (endpoint: WorkItemDependencyEndpoint) =>
     canManagePlanningWorkItemDependencyEndpoint(
@@ -647,7 +756,15 @@ export function TeamIssuePage() {
     setSearchParams(nextSearchParams, { replace: true })
   }, [isCreateIssueRequested, searchParams, setSearchParams])
 
-  const handleCreateIssue = async (input: CreateTeamIssueInput) => {
+  /**
+   * Creates a Work Item in the Team from the create form.
+   *
+   * @param input - Values entered in the create form.
+   * @param isSentFormCurrent - Whether the form that sent the create is still on screen; a create
+   * from a form closed or replaced meanwhile does not move the page to the new Work Item.
+   * @returns Nothing; a create that is refused or fails throws, and the form shows it.
+   */
+  const handleCreateIssue = async (input: CreateTeamIssueInput, isSentFormCurrent?: () => boolean) => {
     if (!accessToken) {
       return
     }
@@ -662,20 +779,55 @@ export function TeamIssuePage() {
       )
     }
 
-    const issue = await guardEnterpriseSession(mutationRequestRunner.run(
-      `issue:create:${teamId}`,
-      JSON.stringify(input),
-      (context) => createTeamIssue(teamId, accessToken, input, context),
-    ))
+    // The page the create was sent from; leaving it while the request runs keeps the person
+    // where they went instead of pulling them back to the new Work Item. Coming back to the
+    // same path through other pages makes a new history entry, and coming back with the
+    // browser's back or forward button moves through history, which the listener notes.
+    const sentFromPath = window.location.pathname
+    const sentFromEntry = readHistoryEntryKey()
+    const sentWithSession = getAuthSession()
+    let movedThroughHistory = false
+    /** Notes that the person moved through the browser history while the create ran. */
+    const noteHistoryMove = () => {
+      movedThroughHistory = true
+    }
+    window.addEventListener('popstate', noteHistoryMove)
+    let issue: TeamIssue
+    try {
+      issue = await mutationRequestRunner.run(
+        `issue:create:${teamId}`,
+        JSON.stringify(input),
+        (context) => createTeamIssue(teamId, accessToken, input, context),
+      )
+    } catch (error) {
+      // An ended session sends the person to sign in again, but only from the page the create was
+      // sent from and while the session it was sent with is still the one here, renewed or ended:
+      // a create left behind by moving to another Team, or one sent before signing in again, does
+      // not interrupt the page the person is on.
+      if (!movedThroughHistory && window.location.pathname === sentFromPath &&
+        isSentSessionCurrentOrEnded(sentWithSession, getAuthSession())) {
+        setAuthenticatedApiError(() => error)
+      }
+      throw error
+    } finally {
+      window.removeEventListener('popstate', noteHistoryMove)
+    }
+    // The Work Item the server confirmed creating goes into the cached list, so the person lands on
+    // it even when the list does not have it yet or fails to read; the list read after it then
+    // keeps it only that once.
+    const listRead = issuesKey ? keepCreatedTeamIssue(mutateCache, issuesKey, issue) : mutateIssues()
     const navigationPath = preserveTaskViewUrlState(
       createTeamIssuesPath(teamId, issue.id),
       searchParams,
     )
-    navigate(navigationPath)
+    if (!movedThroughHistory && isSentFormCurrent?.() !== false &&
+      window.location.pathname === sentFromPath && readHistoryEntryKey() === sentFromEntry) {
+      navigate(navigationPath)
+    }
     // The outline places the new Work Item and the parent roll-ups count it.
     // A Team's first Work Item gives the Team its prefix, which key links must learn.
     void revalidateWorkItemKeyPrefixes()
-    await Promise.all([mutateIssues(), refreshTeamHierarchy()])
+    await Promise.all([listRead, refreshTeamHierarchy()])
     return { issue, navigationPath }
   }
 
@@ -1110,6 +1262,15 @@ export function TeamIssuePage() {
       canCreateUnassignedIssue={canCreateUnassignedIssue}
       canMutateIssue={canMutateTeamIssue}
       canManageDependencyEndpoint={canManageDependencyEndpoint}
+      canCorrectActualDates={canCorrectActualDates}
+      customerImpact={issueDetail && issueDetail.issue.id === resolvedSelectedIssueId
+        ? issueDetail.customerImpact
+        : undefined}
+      // Team Triage is open to active members other than guests, so only they see where a Work Item came from there.
+      canAccessTriage={workspaceAccess?.currentMember.status === 'active' && workspaceAccess.currentMember.role !== 'guest'}
+      triageContextSnapshots={issueDetail && issueDetail.issue.id === resolvedSelectedIssueId
+        ? issueDetail.triageContextSnapshots
+        : undefined}
       collaboration={collaboration}
       collaborationRoute={{
         collaborationTab,
@@ -1124,6 +1285,7 @@ export function TeamIssuePage() {
       onAuthenticatedApiError={setAuthenticatedApiError}
       onBeforeSelectIssue={confirmCommentDraftIssueChange}
       onCommentDraftDirtyChange={reportCommentDraftDirty}
+      onCreateDraftDirtyChange={reportCreateDraftDirty}
       canManageExternalLinks={canManageStructure}
       configurationErrorMessage={configurationErrorMessage}
       currentWorkspaceMemberKey={resolveCurrentMemberKey(
@@ -1137,6 +1299,16 @@ export function TeamIssuePage() {
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
       issueErrorMessage={issueErrorMessage}
+      assigneeOptionsErrorMessage={hasAssigneeOptionsError ? t('tasks.create.assigneeLoadError') : undefined}
+      onRetryAssigneeOptions={hasAssigneeOptionsError
+        ? () => void mutateAssigneeOptions().catch(() => undefined)
+        : undefined}
+      onRetryConfiguration={workItemConfigurationError
+        ? () => void mutateWorkItemConfiguration().catch(() => undefined)
+        : undefined}
+      onRetryIssues={issueError || detailError
+        ? () => void Promise.all([mutateIssues(), mutateIssueDetail()]).catch(() => undefined)
+        : undefined}
       issueOutline={isOutlineShown
         ? {
             ...(hierarchy
