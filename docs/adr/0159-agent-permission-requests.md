@@ -1,7 +1,7 @@
 # 0159. Project が許していない runtime で断られた agent が Work Item ごとに許可を申請し、人の承認で続ける
 
 - 状態: 提案
-- 日付: 2026-12-21（2026-12-31 に範囲を runtime だけに絞った）
+- 日付: 2026-12-21（2026-12-31 に範囲を runtime だけに絞り、2027-01-02 に承認の期限と承認できる人を決めた）
 - 関連: Issue #970, [ADR 0137](0137-project-agent-runtime-policy.md),
   [ADR 0100](0100-completion-gate-manager-override.md), Issue #929
 
@@ -32,10 +32,13 @@ Team が新しい Run を止めている（`acceptNewRuns=false`）、完了 Gat
   後で別の種類の申請を足せるよう、行には種類（今は `runtime` だけ）を持たせる。
 - **事実は server が決める**：申請の body で agent が渡せるのはメモだけ。runtime は Run の開始と同じく MCP の設定から
   送られる値を使う。申請のときに Project がその runtime を許していれば `409 not_needed` で断る。
-- **承認できる人**：Work Item の Project の manager（Team manager・Workspace 管理者を含む、ADR 0137 の保存と同じ判定）。
-  service account は承認できない。承認と却下には理由を必須にする。
+- **承認できる人**：Work Item の Project の manager。Team manager と Workspace 管理者も承認できる。Project の runtime の
+  policy を保存できる人（ADR 0137）と同じ判定にし、2027-01-02 に Shinji が決めた。service account は承認できない。
+  承認と却下には理由を必須にする。
 - **承認の範囲**：その Work Item で、その runtime の Run の開始・再開・引き継ぎだけを許す。Project の policy は変えない。
-  Work Item が完了・中止になるか、承認から 7 日で効かなくなる。Run の開始の transaction は承認の行を
+  承認から 7 日で効かなくなり（2027-01-02 に Shinji が決めた）、その前に Work Item が完了・中止になればそこで効かなく
+  なる。期限はすでに始まった Run を止めず、新しい開始・再開・引き継ぎだけを断る。7 日が過ぎた後に新しい Run を始めるには、
+  agent がもう一度申請する。Run の開始の transaction は承認の行を
   ConditionCheck に入れ、判定から commit までに取り消された承認では始めない。
 - **agent からの見え方**：MCP に `request_permission` を足し、Public API の Work Item の sub-resource
   （`POST /v1/work-items/{workItemId}/agent-permission-requests`）を呼ぶ。`get_task` は申請と結果を返す。
@@ -46,12 +49,12 @@ Team が新しい Run を止めている（`acceptNewRuns=false`）、完了 Gat
   「agent が書いた文」として分けて小さく出す。判断の材料は事実で足りるように作る。
 - **監査**：`agent-permission.requested`・`approved`・`rejected`・`expired` を audit event に残す。
 
-## 保留（Shinji の判断が要る）
-
-- 承認の期限（案は 7 日）と、Team manager に Project の runtime を承認させてよいか（案は ADR 0137 と同じく許す）。
-
 ## 検討した選択肢
 
+- 承認できるのを Project manager だけにする：Team manager と Workspace 管理者は Project の runtime の policy を
+  保存できるのに、1 件の承認はできないことになり、範囲が食い違う。却下。
+- 承認に期限を付けず、Work Item が完了・中止になるまで効かせる：止まった作業が長く経ってから同じ runtime で
+  再開でき、承認した人の判断が古くなる。却下。
 - 完了 Gate の申請も入れる：人の承認を挟むので迂回ではないが、Web の override と役割が重なり、ADR 0100 の
   「Gate は agent から迂回させない」と読み違えやすい。2026-12-31 に Shinji が runtime だけで始めると決めた。
   運用で必要になれば、行の種類を足して別の ADR で扱う。
