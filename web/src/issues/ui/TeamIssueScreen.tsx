@@ -220,6 +220,7 @@ export function TeamIssueScreen({
   initialViewMode = 'table',
   issueErrorMessage,
   onRetryIssues,
+  onRetryConfiguration,
   issueOutline,
   issues = [],
   isLoading = false,
@@ -413,6 +414,26 @@ export function TeamIssueScreen({
     <button className="workbench-button-secondary min-h-[44px] px-3" data-testid="team-issues-retry" onClick={onRetryIssues} type="button">
       {t('issues.error.retry')}
     </button>
+  ) : null
+  // Without the configuration the page cannot create or change Work Items, so it offers the read again.
+  const configurationAlert = configurationErrorMessage ? (
+    <div
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3"
+      data-testid="team-issues-configuration-error"
+      role="alert"
+    >
+      <p className="text-sm font-bold text-fg-red-700">{configurationErrorMessage}</p>
+      {onRetryConfiguration ? (
+        <button
+          className="workbench-button-secondary min-h-[44px] px-3"
+          data-testid="team-issues-configuration-retry"
+          onClick={onRetryConfiguration}
+          type="button"
+        >
+          {t('issues.error.retry')}
+        </button>
+      ) : null}
+    </div>
   ) : null
   const selectedIssue = issues.find((issue) => issue.id === selectedIssueId)
   // A page shows one Work Item in place of the list, so it opens only once one is asked for.
@@ -1954,13 +1975,8 @@ export function TeamIssueScreen({
           </div>
         ) : isWorkItemPage ? (
           <div className="min-h-0 flex-1">
-            {configurationErrorMessage ? (
-              <p
-                className="mx-[clamp(16px,3vw,34px)] mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
-                role="alert"
-              >
-                {configurationErrorMessage}
-              </p>
+            {configurationAlert ? (
+              <div className="mx-[clamp(16px,3vw,34px)] mt-5">{configurationAlert}</div>
             ) : null}
             {/* The list under the page is hidden, so a failed action such as Duplicate reports here. */}
             {taskActionErrorMessage ? (
@@ -1998,14 +2014,7 @@ export function TeamIssueScreen({
               : 'grid min-h-full grid-cols-[minmax(0,1fr)_minmax(360px,440px)] gap-0 max-[1080px]:grid-cols-1'}
             >
               <section className="min-w-0 px-[clamp(20px,3vw,34px)] py-5">
-                {configurationErrorMessage ? (
-                  <p
-                    className="mb-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
-                    role="alert"
-                  >
-                    {configurationErrorMessage}
-                  </p>
-                ) : null}
+                {configurationAlert ? <div className="mb-5">{configurationAlert}</div> : null}
                 {presentation === 'pages' ? null : renderCreatePanel()}
                 {taskViewToolbar}
                 <IssueToolbar

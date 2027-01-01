@@ -298,6 +298,8 @@ export type TeamIssueScreenProps = {
   detailErrorMessage?: string
   /** Reads the Work Item list and the open Work Item again after either read failed. */
   onRetryIssues?: () => void
+  /** Reads the Team's Work Item configuration again after its read failed. */
+  onRetryConfiguration?: () => void
   /**
    * Work Item configuration の取得失敗時に表示するエラーメッセージです。
    */

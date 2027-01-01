@@ -328,6 +328,7 @@ export function TeamIssuePage() {
     data: resolvedConfiguration,
     error: workItemConfigurationError,
     isLoading: isWorkItemConfigurationLoading,
+    mutate: mutateWorkItemConfiguration,
   } = useWorkItemConfiguration(
     accessToken,
     teamId,
@@ -1290,6 +1291,9 @@ export function TeamIssuePage() {
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
       issueErrorMessage={issueErrorMessage}
+      onRetryConfiguration={workItemConfigurationError
+        ? () => void mutateWorkItemConfiguration().catch(() => undefined)
+        : undefined}
       onRetryIssues={issueError || detailError
         ? () => void Promise.all([mutateIssues(), mutateIssueDetail()]).catch(() => undefined)
         : undefined}

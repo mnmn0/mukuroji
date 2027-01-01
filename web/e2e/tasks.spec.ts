@@ -7899,6 +7899,25 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('team-issue-schedule-editor')).toHaveCount(0)
   })
 
+  test('Issue #866: Work Item の設定が読めなかったページは、その場で読み直して作成できるようになる', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    let configurationFails = true
+    await page.route(/.*\/api\/teams\/core-team\/work-item-configuration$/, async (route) => {
+      if (!configurationFails) return route.fallback()
+      await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    // Without the configuration the page offers to read it again instead of staying read-only.
+    const alert = page.getByTestId('team-issues-configuration-error').filter({ visible: true })
+    await expect(alert).toBeVisible()
+    await expect(page.getByTestId('team-issue-duplicate')).toHaveCount(0)
+    configurationFails = false
+    await alert.getByTestId('team-issues-configuration-retry').click()
+    await expect(alert).toHaveCount(0)
+    await expect(page.getByTestId('team-issue-duplicate')).toBeVisible()
+  })
+
   test('Issue #866: 複数 Team が持つ計画タブの Work Item リンクは Team を選ぶと選んだ Team の Work Item ページを開く', async ({ page }) => {
     await page.goto('/projects/shared-launch/plan?issueId=launch-plan&contextItemId=ctx-1')
     const choice = page.getByTestId('project-team-choice')
