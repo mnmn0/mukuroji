@@ -13,6 +13,8 @@ type WorkItemTriageProvenanceProps = {
   reverseSources: readonly TriageEntry[]
   /** Whether the linked entries could not be read. */
   sourcesFailed: boolean
+  /** Reads the linked entries again after a failed read; without it no retry is offered. */
+  onRetrySources?: () => void
   /** Whether more linked entries remain to be read. */
   hasMoreSources: boolean
   /** Whether the next page of linked entries is being read. */
@@ -48,7 +50,7 @@ export function WorkItemTriageProvenanceContainer({
   workItemId,
   ...props
 }: WorkItemTriageProvenanceContainerProps) {
-  const { data: pages, error, isValidating, setSize, size } = useTriageWorkItemSources(
+  const { data: pages, error, isValidating, mutate, setSize, size } = useTriageWorkItemSources(
     accessToken,
     props.teamId,
     workItemId,
@@ -59,6 +61,7 @@ export function WorkItemTriageProvenanceContainer({
       hasMoreSources={Boolean(pages?.at(-1)?.nextCursor)}
       isLoadingMoreSources={Boolean(pages && size > pages.length && isValidating)}
       onLoadMoreSources={() => void setSize(size + 1)}
+      onRetrySources={() => void mutate()}
       reverseSources={pages
         ?.flatMap((page) => page.entries)
         .filter((entry) => entry.id !== props.sourceTriageEntryId) ?? []}
@@ -79,6 +82,7 @@ export function WorkItemTriageProvenance({
   sourceTriageEntryId,
   reverseSources,
   sourcesFailed,
+  onRetrySources,
   hasMoreSources,
   isLoadingMoreSources,
   onLoadMoreSources,
@@ -117,9 +121,20 @@ export function WorkItemTriageProvenance({
             ))}
           </ul>
           {sourcesFailed ? (
-            <p className="mt-2 text-xs text-fg-red-700" role="alert">
-              {t('tasks.detail.triageSources.error')}
-            </p>
+            // A first read that failed leaves no page to load more from, so the retry lives here.
+            <div className="mt-2 flex flex-wrap items-center gap-2" role="alert">
+              <p className="text-xs text-fg-red-700">{t('tasks.detail.triageSources.error')}</p>
+              {onRetrySources ? (
+                <button
+                  className="workbench-button-secondary min-h-9 px-3 text-xs"
+                  data-testid="work-item-triage-sources-retry"
+                  onClick={onRetrySources}
+                  type="button"
+                >
+                  {t('tasks.detail.triageSources.retry')}
+                </button>
+              ) : null}
+            </div>
           ) : null}
           {hasMoreSources ? (
             <button

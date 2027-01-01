@@ -51,7 +51,11 @@ export const MoreSources: Story = {
   },
 }
 
-/** The linked entries could not be read. */
+/** The linked entries could not be read, and the read is tried again on request. */
 export const SourcesFailed: Story = {
-  args: { reverseSources: [], sourcesFailed: true, triageContextSnapshots: [] },
+  args: { onRetrySources: fn(), reverseSources: [], sourcesFailed: true, triageContextSnapshots: [] },
+  play: async ({ args, canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: '受付元を再読み込み' }))
+    await expect(args.onRetrySources).toHaveBeenCalled()
+  },
 }

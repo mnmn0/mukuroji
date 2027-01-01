@@ -162,13 +162,38 @@ const taskViewBuiltInFields = [
 /** Columns that only the table shows, without filters, sorting, or grouping. */
 const taskViewDisplayOnlyColumns = ['baselineEndDelayDays']
 
-/** Resolves the Team Issue the URL asks for, or nothing when it names none the Team has. */
-function resolveTeamIssueSelectionId(issues: readonly TeamIssue[], requestedIssueId?: string) {
+/**
+ * Resolves the Team Issue the URL asks for, or nothing when it names none the Team has.
+ *
+ * @param issues - The Team's listed Work Items.
+ * @param requestedIssueId - The Work Item the URL names, if any.
+ * @param isListUnavailable - Whether the list failed to read, so it cannot say whether the Team has the Work Item.
+ * @returns The Work Item to open, or nothing.
+ */
+function resolveTeamIssueSelectionId(
+  issues: readonly TeamIssue[],
+  requestedIssueId: string | undefined,
+  isListUnavailable: boolean,
+) {
   const trimmedIssueId = requestedIssueId?.trim()
   // Each Work Item opens as its own page, so nothing is selected until one is asked for.
-  return trimmedIssueId && issues.some((issue) => issue.id === trimmedIssueId)
+  if (!trimmedIssueId) return undefined
+  // A list that could not be read, such as one past the list limit, does not hide the Work Item:
+  // its own detail read decides whether the Team has it.
+  return isListUnavailable || issues.some((issue) => issue.id === trimmedIssueId)
     ? trimmedIssueId
     : undefined
+}
+
+/**
+ * Reads the key the router gave the current history entry, which changes whenever the person moves to another page.
+ *
+ * @returns The entry key, or nothing when the entry has none.
+ */
+function readHistoryEntryKey(): string | undefined {
+  const state: unknown = window.history.state
+  if (typeof state !== 'object' || state === null || !('key' in state)) return undefined
+  return typeof state.key === 'string' ? state.key : undefined
 }
 
 /**
@@ -295,7 +320,7 @@ export function TeamIssuePage() {
     Boolean(user && !currentUserError),
   )
   const issues = listedIssues
-  const resolvedSelectedIssueId = resolveTeamIssueSelectionId(issues, requestedIssueId)
+  const resolvedSelectedIssueId = resolveTeamIssueSelectionId(issues, requestedIssueId, Boolean(issueError))
   const resolvedSelectedIssue = issues.find((issue) => issue.id === resolvedSelectedIssueId)
   const commentDraftPrincipalKey = user?.username ?? user?.attributes.email ?? ''
   const commentDraftWorkspaceKey = user?.attributes['custom:workspace_id'] ??
@@ -322,6 +347,7 @@ export function TeamIssuePage() {
     const nextIssueId = resolveTeamIssueSelectionId(
       issues,
       new URLSearchParams(nextLocation.search).get('issueId') ?? undefined,
+      Boolean(issueError),
     )
     return nextIssueId !== resolvedSelectedIssueId
   })
@@ -419,7 +445,10 @@ export function TeamIssuePage() {
     scope: issueFileScope,
   })
   const screenIssues = issueDetail?.issue
-    ? issues.map((issue) => issue.id === issueDetail.issue.id ? issueDetail.issue : issue)
+    ? issues.some((issue) => issue.id === issueDetail.issue.id)
+      ? issues.map((issue) => issue.id === issueDetail.issue.id ? issueDetail.issue : issue)
+      // Opened while the list could not be read, the Work Item still shows from its own detail.
+      : [...issues, issueDetail.issue]
     : issues
   const { data: assigneeOptionsResult, error: assigneeOptionsError } = useActiveProjectMembers(
     accessToken,
@@ -710,8 +739,10 @@ export function TeamIssuePage() {
     }
 
     // The page the create was sent from; leaving it while the request runs keeps the person
-    // where they went instead of pulling them back to the new Work Item.
+    // where they went instead of pulling them back to the new Work Item, even after coming
+    // back to the same path through other pages, which makes a new history entry.
     const sentFromPath = window.location.pathname
+    const sentFromEntry = readHistoryEntryKey()
     const issue = await guardEnterpriseSession(mutationRequestRunner.run(
       `issue:create:${teamId}`,
       JSON.stringify(input),
@@ -725,7 +756,7 @@ export function TeamIssuePage() {
       createTeamIssuesPath(teamId, issue.id),
       searchParams,
     )
-    if (window.location.pathname === sentFromPath) {
+    if (window.location.pathname === sentFromPath && readHistoryEntryKey() === sentFromEntry) {
       navigate(navigationPath)
     }
     // The outline places the new Work Item and the parent roll-ups count it.

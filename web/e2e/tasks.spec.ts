@@ -758,6 +758,8 @@ async function mockAuthenticatedTaskPage(
   ) => Promise<'fail' | undefined> | 'fail' | undefined,
   options: MockAuthenticatedTaskPageOptions = {},
 ) {
+  /** Authorization header every mocked request must carry, for the session the page signs in with. */
+  const expectedAuthorization = `Bearer ${(options.authSession ?? authSession).accessToken}`
   const requestCounts: MockRequestCounts = {
     projectDirectory: 0,
     projectIssues: {},
@@ -1102,7 +1104,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route('**/api/workspace/access', async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     await route.fulfill({ json: workspaceAccess })
   })
 
@@ -1125,13 +1127,13 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route('**/api/projects/quick-access', async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     expect(route.request().method()).toBe('GET')
     await route.fulfill({ json: projectQuickAccess })
   })
 
   await page.route(/.*\/api\/task-views(?:\?.*)?$/, async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     expect(route.request().method()).toBe('GET')
     await route.fulfill({
       json: {
@@ -1152,7 +1154,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route('**/api/work-item-configuration', async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     if (route.request().method() === 'GET') {
       requestCounts.workItemConfigurationReads += 1
@@ -1187,7 +1189,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route(/.*\/api\/teams\/[^/]+\/work-item-configuration$/, async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const teamId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] ?? '')
     const teamConfiguration = teamWorkItemConfigurations[teamId]
@@ -1237,7 +1239,7 @@ async function mockAuthenticatedTaskPage(
   await page.route('**/api/teams/projects**', async (route) => {
     requestCounts.projectDirectory += 1
 
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     await route.fulfill({
       json: {
@@ -1279,7 +1281,7 @@ async function mockAuthenticatedTaskPage(
     }
 
     requestCounts.teamCreates += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const body = route.request().postDataJSON() as { name?: string }
     const name = body.name ?? '新規チーム'
@@ -1302,7 +1304,7 @@ async function mockAuthenticatedTaskPage(
 
   await page.route('**/api/teams/core-team/projects', async (route) => {
     requestCounts.projectCreates += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const body = route.request().postDataJSON() as { name?: string; tone?: string }
     const name = body.name ?? '新規プロジェクト'
@@ -1340,7 +1342,7 @@ async function mockAuthenticatedTaskPage(
     }
 
     requestCounts.teamArchives += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const teamId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] ?? '')
     const teamIndex = projectDirectory.findIndex((team) => team.id === teamId)
@@ -1368,7 +1370,7 @@ async function mockAuthenticatedTaskPage(
     }
 
     requestCounts.projectArchives += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const pathSegments = new URL(route.request().url()).pathname.split('/')
     const teamId = decodeURIComponent(pathSegments[3] ?? '')
@@ -1401,7 +1403,7 @@ async function mockAuthenticatedTaskPage(
     const projectId = decodeURIComponent(pathSegments[3] ?? '')
     recordProjectIssueRequest(requestCounts, projectId)
 
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     if (requestCounts.scheduleConfirms > 0 && remainingPostConfirmProjectIssueFailures > 0) {
       remainingPostConfirmProjectIssueFailures -= 1
@@ -1457,7 +1459,7 @@ async function mockAuthenticatedTaskPage(
       return
     }
     requestCounts.workspaceWorkItems += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const projectWorkItems = Object.values(taskResponsesByProject).flat()
     const workItems = [...projectWorkItems, ...Object.values(teamIssuesByTeam).flat()]
@@ -1478,7 +1480,7 @@ async function mockAuthenticatedTaskPage(
 
   // The Project overview reads its Team with `?teamId=`.
   await page.route(/.*\/api\/planning(?:\?.*)?$/, async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     expect(route.request().method()).toBe('GET')
 
     if (remainingPlanningFailures > 0) {
@@ -1523,7 +1525,7 @@ async function mockAuthenticatedTaskPage(
     }
 
     requestCounts.focusReads += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     await route.fulfill({ json: focusQueue })
   })
 
@@ -1536,7 +1538,7 @@ async function mockAuthenticatedTaskPage(
       }
 
       requestCounts.focusSnoozeUpdates += 1
-      expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+      expect(route.request().headers().authorization).toBe(expectedAuthorization)
       if (failedFocusSnoozeRequestNumbers.has(requestCounts.focusSnoozeUpdates)) {
         await route.fulfill({
           status: 503,
@@ -1584,7 +1586,7 @@ async function mockAuthenticatedTaskPage(
       }
 
       requestCounts.focusWatchUpdates += 1
-      expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+      expect(route.request().headers().authorization).toBe(expectedAuthorization)
       const { teamId, workItemId } = readMockFocusItemRoute(route.request().url())
       const body: unknown = route.request().postDataJSON()
       const item = findMockFocusItem(focusQueue, teamId, workItemId)
@@ -1616,7 +1618,7 @@ async function mockAuthenticatedTaskPage(
     }
 
     requestCounts.focusPolicyUpdates += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     const body: unknown = route.request().postDataJSON()
     requestCounts.focusPolicyInputs.push(structuredClone(body))
     const target: FocusPolicy['target'] = isMockRecord(body) &&
@@ -1681,7 +1683,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route('**/api/notifications/unread-count', async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     await route.fulfill({
       json: {
         unreadCount: countUnreadNotifications(notifications),
@@ -1844,7 +1846,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route('**/api/notification-preferences', async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     if (route.request().method() === 'PUT') {
       requestCounts.notificationPreferenceUpdates += 1
@@ -1904,7 +1906,7 @@ async function mockAuthenticatedTaskPage(
     const teamId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] ?? '')
     const projects = projectDirectory.find((team) => team.id === teamId)?.projects ?? []
 
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     if (route.request().method() === 'POST') {
       requestCounts.issueCreates += 1
@@ -1999,14 +2001,14 @@ async function mockAuthenticatedTaskPage(
 
   // Fixture tasks have no children, so completing one never needs the parent completion warning.
   await page.route(/.*\/api\/teams\/[^/]+\/issues\/[^/]+\/children\/open-count$/, async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     expect(route.request().method()).toBe('GET')
     await route.fulfill({ json: { openChildCount: 0 } })
   })
 
   await page.route(/.*\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/preview$/, async (route) => {
     requestCounts.schedulePreviews += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     expect(route.request().method()).toBe('POST')
 
     const pathSegments = new URL(route.request().url()).pathname.split('/')
@@ -2062,7 +2064,7 @@ async function mockAuthenticatedTaskPage(
 
   await page.route(/.*\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/confirm$/, async (route) => {
     requestCounts.scheduleConfirms += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     expect(route.request().method()).toBe('POST')
 
     const pathSegments = new URL(route.request().url()).pathname.split('/')
@@ -2192,7 +2194,7 @@ async function mockAuthenticatedTaskPage(
         .find((candidate) => candidate.teamId === teamId && candidate.id === issueId)
       ?? activeDetailOverride?.issue
 
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const detailOverrideKey = createIssueCollaborationKey(teamId, issueId)
     const shouldApplyDetailStatus = activeDetailOverride?.status !== undefined && (
@@ -2339,7 +2341,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route(/.*\/api\/teams\/[^/]+\/issues\/[^/]+\/files$/, async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     await route.fulfill({
       status: 200,
       json: {
@@ -2389,7 +2391,7 @@ async function mockAuthenticatedTaskPage(
     }
 
     requestCounts.workItemRelationCreates += 1
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const pathSegments = new URL(route.request().url()).pathname.split('/')
     const teamId = decodeURIComponent(pathSegments[3] ?? '')
@@ -2448,7 +2450,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route(/.*\/api\/teams\/[^/]+\/projects\/[^/]+\/files$/, async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
     await route.fulfill({
       status: 200,
       json: {
@@ -2468,7 +2470,7 @@ async function mockAuthenticatedTaskPage(
       }
 
       requestCounts.workItemRelationDeletes += 1
-      expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+      expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
       const pathSegments = new URL(route.request().url()).pathname.split('/')
       const teamId = decodeURIComponent(pathSegments[3] ?? '')
@@ -2636,7 +2638,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route(/.*\/api\/projects\/[^/]+\/users(?:\?.*)?$/, async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const url = new URL(route.request().url())
     const query = url.searchParams.get('query')?.trim().toLowerCase() ?? ''
@@ -2663,7 +2665,7 @@ async function mockAuthenticatedTaskPage(
   })
 
   await page.route(/.*\/api\/projects\/[^/]+\/members(?:\/[^/?]+)?(?:\?.*)?$/, async (route) => {
-    expect(route.request().headers().authorization).toBe('Bearer test-access-token')
+    expect(route.request().headers().authorization).toBe(expectedAuthorization)
 
     const pathSegments = new URL(route.request().url()).pathname.split('/')
     const projectId = decodeURIComponent(pathSegments[3] ?? '')
@@ -7261,6 +7263,28 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('work-item-triage-sources').getByRole('link')).toHaveAttribute('href', /triage-linked/u)
   })
 
+  test('Issue #866: 後から結んだ受付の最初の読み込みに失敗しても、欄の中で読み直せる', async ({ page }) => {
+    const triagedIssue = createStoredTeamIssue({ id: 'triaged-issue', title: '受付を結んだ Work Item' })
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamIssuesByTeam: { 'core-team': [triagedIssue] },
+    })
+    const [linkedFixture] = triageEntryFixtures
+    if (!linkedFixture) throw new Error('A Triage entry fixture is missing.')
+    const linked = { ...structuredClone(linkedFixture), id: 'triage-linked', teamId: 'core-team' }
+    let fails = true
+    await page.route(/.*\/teams\/core-team\/work-items\/triaged-issue\/triage-sources(?:\?.*)?$/u, (route) =>
+      fails
+        ? route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+        : route.fulfill({ json: { entries: [linked] } }))
+    await page.goto('/teams/core-team/issues?issueId=triaged-issue')
+
+    const sources = page.getByTestId('work-item-triage-sources')
+    await expect(sources).toContainText('受付元を読み込めませんでした')
+    fails = false
+    await sources.getByTestId('work-item-triage-sources-retry').click()
+    await expect(sources.getByRole('link')).toHaveAttribute('href', /triage-linked/u)
+  })
+
   test('Issue #866: 複製から作った作成が失敗しても、フォームと入力を残して理由を出す', async ({ page }) => {
     await page.route(/\/api\/teams\/core-team\/issues$/u, async (route) => {
       if (route.request().method() !== 'POST') return route.fallback()
@@ -7333,6 +7357,121 @@ test.describe('authenticated task page', () => {
     await created
     await expect(page.getByTestId('plan-create')).toBeVisible()
     await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+  })
+
+  test('Issue #866: 作成の送信中に離れて同じ Team の画面へ戻っても、終わった作成で画面を切り替えない', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createSent = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        createSent = true
+        await createReleased
+      }
+      await route.fallback()
+    })
+    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.getByTestId('plan-create').click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('送信中に離れて戻る Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createSent).toBe(true)
+
+    // Leaving for the plan and opening the Team's create form again comes back to the same path.
+    await page.goBack()
+    await page.getByTestId('plan-create').click()
+    await expect(form).toBeVisible()
+    const returnedUrl = page.url()
+    const created = page.waitForResponse((response) => response.request().method() === 'POST' && /\/api\/teams\/core-team\/issues/.test(response.url()))
+    releaseCreate()
+    await created
+    // The reads that follow a create run after its page switch, so they settle first.
+    await page.waitForLoadState('networkidle')
+    // The create the person left does not switch the page they came back to.
+    await expect(form).toBeVisible()
+    expect(page.url()).toBe(returnedUrl)
+  })
+
+  test('Issue #866: 送信中に閉じた作成フォームの失敗は、開き直したフォームにも離れるときの確認にも残らない', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createSent = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      createSent = true
+      await createReleased
+      await route.fulfill({ status: 500, json: { code: 'InternalError', message: '作れませんでした' } })
+    })
+    /** Dialogs shown by the page, such as a discard question. */
+    const dialogs: string[] = []
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.message())
+      void dialog.accept()
+    })
+    await page.goto('/teams/core-team/issues')
+    const newButton = page.getByRole('button', { name: '+ 新規 Issue' })
+    await newButton.click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('送信中に閉じる Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createSent).toBe(true)
+
+    // Closing and opening the form again while the create runs gives a new, empty form.
+    await newButton.click()
+    await expect(form).toHaveCount(0)
+    await newButton.click()
+    await expect(form.locator('input[name="title"]')).toHaveValue('')
+    const failed = page.waitForResponse((response) => response.request().method() === 'POST' && response.status() === 500)
+    releaseCreate()
+    await failed
+    // The page handles the failed response a moment after it arrives.
+    await page.waitForTimeout(300)
+    // The failure belonged to the closed form, so the new one shows no error and closes without a question.
+    await expect(form).not.toContainText('作れませんでした')
+    await newButton.click()
+    await expect(form).toHaveCount(0)
+    expect(dialogs).toEqual([])
+  })
+
+  test('Issue #866: セッションの終わりで残した作成の下書きは、戻したあと閉じる前に確かめる', async ({ page }) => {
+    // Drafts are kept for an account, so the session names one.
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      authSession: { ...authSession, accessToken: createJwtShapedAccessToken('member-a', 'first') },
+    })
+    await page.goto('/teams/core-team/issues')
+    await expect(page.getByTestId('team-issues-heading')).toBeVisible()
+    // Keep a create draft as the app does when the session ends, through its own modules.
+    await page.evaluate(`(async () => {
+      const session = await import('/src/auth/session.ts')
+      const drafts = await import('/src/auth/sessionDrafts.ts')
+      const owner = session.readAccessTokenSubject(session.readStoredAuthSession().accessToken)
+      drafts.registerSessionDraft('work-item-create:["team","core-team"]', owner, () => ({ title: '戻った下書き', description: '' }))
+      drafts.preserveSessionDrafts(owner)
+    })()`)
+    await page.reload()
+    const form = page.getByTestId('create-issue-form')
+    await expect(form.locator('input[name="title"]')).toHaveValue('戻った下書き')
+
+    // The kept draft is gone once restored, so closing the untouched form still asks first.
+    /** Questions the page asked before closing the form. */
+    const dialogs: string[] = []
+    page.once('dialog', (dialog) => {
+      dialogs.push(dialog.message())
+      void dialog.dismiss()
+    })
+    await page.getByRole('button', { name: '+ 新規 Issue' }).click()
+    await expect.poll(() => dialogs.length).toBe(1)
+    await expect(form.locator('input[name="title"]')).toHaveValue('戻った下書き')
   })
 
   test('Issue #866: Team の Work Item ページで Project のマネージャーが実績日を補正できる', async ({ page }) => {
@@ -7424,6 +7563,20 @@ test.describe('authenticated task page', () => {
     fails = false
     await listError.getByTestId('team-issues-retry').click()
     await expect(listError).toHaveCount(0)
+    await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
+  })
+
+  test('Issue #866: Team の一覧が上限を超えて読めなくても、URL の Work Item は詳細から開く', async ({ page }) => {
+    await setScheduleFixtureClock(page)
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    await page.route(/\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ status: 413, json: { code: 'WorkItemListLimitExceeded', message: 'Too many Work Items.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+
+    // The list says it could not be read, and the Work Item the link names still opens.
+    await expect(page.getByTestId('work-item-page-list-error')).toBeVisible()
     await expect(page.getByTestId('team-issue-schedule-editor')).toBeVisible()
   })
 
@@ -13292,7 +13445,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Project と Team 画面のサイドバーもホームの対応待ち件数を表示する', async ({ page }) => {
-    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team')
     await expect(page.getByLabel('対応待ち 2件')).toBeVisible()
 
     await page.goto('/teams/core-team/issues?issueId=wireframe')

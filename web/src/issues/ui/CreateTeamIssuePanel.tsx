@@ -156,6 +156,8 @@ export function CreateIssuePanel({
       if (sessionDraft) return
       setRestoredSessionDraft(draft)
       setSessionDraft(draft)
+      // The kept draft is gone once restored, so closing the form with its text asks first as typed text does.
+      onDraftDirtyChange?.(draft.title.trim() !== '' || draft.description.trim() !== '')
     },
   })
   // A copied date range starts the form from its first day, so keeping the dates keeps the range.

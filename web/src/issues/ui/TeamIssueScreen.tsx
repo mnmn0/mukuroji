@@ -277,9 +277,11 @@ export function TeamIssueScreen({
     customFieldId: '',
   })
   const createSessionDraftKey = createWorkItemCreateSessionDraftKey(['team', teamId])
-  // A create form whose text was kept when the session ended opens again so the text comes back.
   // Each accepted create opens a new form, even for the same defaults, so discarded text is never kept on screen.
   const [createEditorGeneration, setCreateEditorGeneration] = useState(0)
+  // The form a create was sent from; closing or replacing it makes a late failure belong to no open form.
+  const createFormOwnerRef = useRef(0)
+  // A create form whose text was kept when the session ended opens again so the text comes back.
   const [isCreateOpen, setIsCreateOpen] = useState(() =>
     defaultCreateIssueOpen || hasPendingSessionDraft(createSessionDraftKey))
   const [createWorkflowStatusId, setCreateWorkflowStatusId] = useState<string>()
@@ -512,6 +514,7 @@ export function TeamIssueScreen({
     setCreateKeptStartDate(undefined)
     setCreateOpenedValues(undefined)
     setCreateEditorGeneration((generation) => generation + 1)
+    createFormOwnerRef.current += 1
     setIsCreateOpen(true)
   }, [])
 
@@ -519,6 +522,8 @@ export function TeamIssueScreen({
   const closeCreateIssue = useCallback(() => {
     if (isCreateDraftDirty && !globalThis.window.confirm(t('tasks.create.discardConfirm'))) return
     taskActionCompletion.cancel('create')
+    // A create still running belonged to the form being closed, so its late failure is shown nowhere.
+    createFormOwnerRef.current += 1
     dismissCreateIssueEditor()
   }, [dismissCreateIssueEditor, isCreateDraftDirty, t, taskActionCompletion])
 
@@ -1759,6 +1764,7 @@ export function TeamIssueScreen({
         }
 
         setCreateErrorMessage(undefined)
+        const sentFromForm = createFormOwnerRef.current
 
         const pendingContext = resolvePendingTaskActionContext(
           taskActionCompletion,
@@ -1799,6 +1805,8 @@ export function TeamIssueScreen({
               describeWorkflowRuleRejection(error, t) ?? t('issues.error.create'),
             ))
           }
+          // A form closed or replaced while the create ran is gone, so the failure is not its to show.
+          if (createFormOwnerRef.current !== sentFromForm) return
           // The form stays open with its error and the text that was not created, whichever action
           // opened it, such as Duplicate, so it can be corrected and sent again; leaving asks again.
           setCreateErrorMessage(
