@@ -7560,6 +7560,57 @@ test.describe('authenticated task page', () => {
     expect(dialogs).toEqual([])
   })
 
+  test('Issue #866: 作成の送信中に Team を行き来して書き始めた作成フォームは、前の作成が終わっても離れるときに確かめる', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures)
+    /** Lets the held request go on; the promise below sets it. */
+    let releaseCreate: () => void = () => undefined
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createSent = false
+    await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        createSent = true
+        await createReleased
+      }
+      await route.fallback()
+    })
+    // The design Team's page comes first in history, so going back and forth stays on the Team page.
+    await page.goto('/teams/design-team/issues')
+    await page.evaluate(() => window.history.pushState(null, '', '/teams/core-team/issues'))
+    await page.evaluate(() => window.dispatchEvent(new PopStateEvent('popstate')))
+    await expect(page).toHaveURL('/teams/core-team/issues')
+    const newButton = page.getByRole('button', { name: '+ 新規 Issue' })
+    await newButton.click()
+    const form = page.getByTestId('create-issue-form')
+    await form.locator('input[name="title"]').fill('行き来する前の Work Item')
+    await form.locator('select[name="assigneeUserId"]').selectOption({ label: 'Demo User (demo@example.com)' })
+    await form.getByRole('button', { name: 'Issue を作成', exact: true }).click()
+    await expect.poll(() => createSent).toBe(true)
+
+    // Team A to B and back gives a new screen, where the person starts another draft.
+    await page.goBack()
+    await expect(page).toHaveURL('/teams/design-team/issues')
+    await page.goForward()
+    await expect(page).toHaveURL('/teams/core-team/issues')
+    await newButton.click()
+    await form.locator('input[name="title"]').fill('行き来したあとに書いている Work Item')
+    const created = page.waitForResponse((response) => response.request().method() === 'POST' && /\/api\/teams\/core-team\/issues/.test(response.url()))
+    releaseCreate()
+    await created
+    await page.waitForLoadState('networkidle')
+
+    // The earlier create belonged to the screen that was left, so the new draft is still guarded.
+    let asked = false
+    page.once('dialog', (dialog) => {
+      asked = true
+      void dialog.dismiss()
+    })
+    await page.getByTestId('sidebar-team-core-team').getByRole('button', { name: 'タスク', exact: true }).click()
+    await expect.poll(() => asked).toBe(true)
+    await expect(form.locator('input[name="title"]')).toHaveValue('行き来したあとに書いている Work Item')
+  })
+
   test('Issue #866: 送信中に閉じて開き直した作成フォームは、前の作成が終わっても閉じず画面も移らない', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
     /** Lets the held request go on; the promise below sets it. */

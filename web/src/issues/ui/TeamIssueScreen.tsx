@@ -386,6 +386,9 @@ export function TeamIssueScreen({
   }, [onSelectIssue])
   useEffect(() => () => {
     taskActionCompletion.cancel()
+    // A create still running when the screen goes away no longer owns any form, so it cannot close
+    // or mark clean a draft typed on the screen that replaces this one.
+    createFormOwnerRef.current += 1
   }, [taskActionCompletion])
   const viewMode = viewState?.viewMode ?? localViewMode
   const searchQuery = viewState?.searchQuery ?? localSearchQuery
