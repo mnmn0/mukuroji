@@ -1,7 +1,7 @@
 # 0158. coding agent の使用量を OTel GenAI Semantic Conventions の traces でも受け取る
 
 - 状態: 提案
-- 日付: 2026-12-21
+- 日付: 2026-12-21（2026-12-31 に AI 費用の上限との関係を決めた）
 - 関連: Issue #974, PR #967, [ADR 0061](0061-agent-token-usage-over-otlp.md),
   [ADR 0117](0117-agent-run-time-breakdown-and-peer-comparison.md),
   [ADR 0118](0118-agent-telemetry-analytics-store.md), [ADR 0149](0149-work-item-agent-cost-limit.md)
@@ -53,15 +53,11 @@ GenAI Semantic Conventions の中心は span で、操作（`gen_ai.operation.na
   （0 ではない）。Mukuroji は model の単価表を持たない。画面と分析は、費用が不明の request があることを示す。
 - **runtime**：span の resource（`service.name` など）から runtime を決めない。Run の runtime は MCP の設定から
   記録したままとする。
-
-## 保留（Shinji の判断が要る）
-
-- **AI 費用の上限（ADR 0149）との関係**：費用が不明の request は上限の計算に足せない。上限を設定した Work Item で、
-  費用を送らない runtime が Run を始めたときに (a) 今どおり始めさせる（上限が効かない）、(b) 始めさせない、
-  (c) トークン数の上限を別に持つ、のどれにするか。この ADR の Draft では (a) を仮に置き、画面に「費用が分からない
-  Run がある」と出す。
-- **logs 形式の GenAI event も読むか**：GenAI 規約には logs の event（`gen_ai.client.inference.operation.details`
-  など）もあるが、会話の中身を載せる用途が中心で、使用量の扱いが版によって変わる。この ADR では traces だけにする。
+- **AI 費用の上限（ADR 0149）との関係**：費用が不明の request は上限の計算に足さない。上限を設定した Work Item でも、
+  費用を送らない runtime の Run は今どおり始められる（2026-12-31 に Shinji が決めた）。その Run には上限が効かないので、
+  Work Item の費用の表示と上限の欄に「費用が分からない Run がある」と出し、manager が気づけるようにする。
+- **受ける形式**：GenAI 規約の traces だけを受ける。規約には logs の event（`gen_ai.client.inference.operation.details`
+  など）もあるが、会話の中身を載せる用途が中心で、使用量の扱いが版によって変わるため読まない。
 
 ## 検討した選択肢
 
@@ -71,6 +67,10 @@ GenAI Semantic Conventions の中心は span で、操作（`gen_ai.operation.na
   発表の事例でも GenAI 規約へ変換すれば通った。却下。必要なら送る側の collector で GenAI 規約へ変換してもらう。
 - OTel collector（ADOT など）を常駐させて変換する：形式の違いを吸収できるが、常駐の費用がかかり、オンプレ版
   （ADR 0153・0155）でも別に動かす必要がある。却下（ADR 0061 と同じ理由）。
+- 上限を設定した Work Item では、費用を送らない runtime の Run を始めさせない：上限は確実に守れるが、Codex などでも
+  動くことが要件なのに、上限を設けたタスクでは使えなくなる。却下。
+- 費用の代わりにトークン数の上限を別に持つ：費用が不明でも止められるが、Team と Work Item の設定が 1 つ増え、
+  費用の上限と 2 つを見比べることになる。今は採らず、費用が分からない Run が多くなったら見直す。
 - 単価表を持って traces の費用を推定する：model と価格の更新を Mukuroji が追うことになり、外れた値が上限の判定に
   使われる。却下。
 
